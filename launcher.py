@@ -264,19 +264,37 @@ def clear_cache(given):
 
 # --- the server -----------------------------------------------------------------------------------
 
-def _say_aside(text):
-    """text printed from a thread of its own that nothing waits on (tq259 round 6, Codex r259e #1): the parent
-    watcher's lines were printed and flushed on its way to the kill, and a console or log pipe that blocks or fails
-    held back (or, raising, ended) the server's stop. A line that cannot be written is lost; the stop is not."""
-    def say_it():
-        try:
-            print(text, flush=True)
-        except Exception:
-            pass
+def _aside_channel():
+    """A way to say the parent watcher's lines that never blocks or starts anything on the watcher's own path (tq259
+    round 9, Codex r259n P2 #3; round 6, r259e #1 before it): a queue drained by a thread of its own, started here,
+    BEFORE the watcher, so the watcher's stop (killpg / taskkill, the retry's notice) only puts a line on a queue
+    (SimpleQueue.put: no lock to wait on, no thread start: a Thread.start waits for the new thread, which a stalled
+    process may never schedule, and held the stop from its _exit). A console that blocks holds only the drain; a line
+    that cannot be written, or a drain that could not be started, is lost; the stop is not. Returns aside(text);
+    aside(None) ends the drain (the watcher's last word)."""
+    import queue
+    lines = queue.SimpleQueue()
+
+    def drain():
+        while True:
+            text = lines.get()
+            if text is None:
+                return
+            try:
+                print(text, flush=True)
+            except Exception:
+                pass
     try:
-        threading.Thread(target=say_it, name="watch-parent-log", daemon=True).start()
-    except Exception:               # (no thread to be had: the line is lost, the stop goes on)
+        threading.Thread(target=drain, name="watch-parent-log", daemon=True).start()
+    except Exception:               # (no thread to be had: the lines are lost, the stop goes on)
         pass
+
+    def aside(text):
+        try:
+            lines.put(text)
+        except Exception:           # (MemoryError: the line is lost)
+            pass
+    return aside
 
 
 def watch_parent(world_server=False):
@@ -290,6 +308,7 @@ def watch_parent(world_server=False):
     if parent <= 0:
         return
     import threading
+    aside = _aside_channel()        # (made here, before the watcher: it starts no thread of its own, round 9)
 
     def gone():
         if IS_WIN:
@@ -325,7 +344,7 @@ def watch_parent(world_server=False):
                 # Access denied or a failed wait does not establish that the
                 # launcher exited. Retry without killing a possibly live session.
                 if not warned:
-                    _say_aside(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying")
+                    aside(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying")
                     warned = True
                 time.sleep(2)
         while os.getppid() == parent:
@@ -335,7 +354,8 @@ def watch_parent(world_server=False):
     def run():
         # (the stop first, its line after it: no thread is started and nothing is printed before the group's signal
         # (Linux) or the bounded taskkill (Windows), tq259 round 7, Codex r259f #4 / design review r259g: a
-        # Thread.start waits for the new thread, a console can block; the line is said aside once the kill is sent)
+        # Thread.start waits for the new thread, a console can block; the line is put on the aside channel once the
+        # kill is sent, and no thread is started on this path at all, round 9, Codex r259n P2 #3)
         parent_gone = gone()
         line = "[BeamNG.Earth] the launcher is gone: the world server stops" if parent_gone else None
         try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
@@ -361,7 +381,8 @@ def watch_parent(world_server=False):
                 except Exception:
                     pass
             if line:
-                _say_aside(line)
+                aside(line)
+            aside(None)         # (the drain's end: after the line, nothing more to say)
             time.sleep(10)
         finally:
             os._exit(1)

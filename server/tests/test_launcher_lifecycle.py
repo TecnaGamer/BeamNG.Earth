@@ -433,11 +433,12 @@ class RunServerWatchTest(unittest.TestCase):
         seen = []
 
         class Now:
-            def __init__(self, target, **k):
-                self.target = target
+            def __init__(self, target, name=None, **k):
+                self.target, self.name = target, name
 
             def start(self):
-                self.target()
+                if self.name != "watch-parent-log":     # (the aside channel's drain waits for lines: not run here)
+                    self.target()
         with mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "424242"}), \
                 mock.patch.object(launcher.os, "getppid", return_value=1), \
@@ -549,14 +550,15 @@ class Round7StopOrderTest(unittest.TestCase):
 
     def test_linux_kill_before_any_thread_or_line(self):
         order = self.run_stop(False)
-        self.assertEqual(order[0], "thread:watch-parent")
-        self.assertEqual(order[1], "killpg", order)
+        # (the aside channel's drain is started by watch_parent before the watcher, round 9: Codex r259n P2 #3)
+        self.assertEqual(order[:2], ["thread:watch-parent-log", "thread:watch-parent"], order)
+        self.assertEqual(order[2], "killpg", order)
         self.assertEqual(order[-1], "exit")
-        self.assertIn("thread:watch-parent-log", order[2:], "the line said aside, after the kill")
+        self.assertFalse([o for o in order[2:] if str(o).startswith("thread:")], "no thread after the watcher's")
 
     def test_windows_taskkill_bounded_and_first(self):
         order = self.run_stop(True)
-        self.assertEqual(order[1], ("taskkill", 10), order)
+        self.assertEqual(order[2], ("taskkill", 10), order)
         self.assertEqual(order[-1], "exit")
 
     def test_windows_taskkill_timeout_still_exits(self):
@@ -592,7 +594,7 @@ class Round8WindowsParentDeathTest(Round7StopOrderTest):
 
     def test_windows_taskkill_bounded_and_first(self):
         order = self.run_stop(True)
-        self.assertEqual(order[1], ("taskkill", 10), order)
+        self.assertEqual(order[2], ("taskkill", 10), order)
         self.assertNotIn("thread:server-stop", order, "no drain thread on the parent-death path")
         self.assertEqual(order[-1], "exit")
 
@@ -623,6 +625,73 @@ class Round8WindowsParentDeathTest(Round7StopOrderTest):
             self._go(order)
         self.assertLess(order.index("thread:server-stop"), order.index(("taskkill", 10)), order)
         self.assertEqual(order[-1], "exit")
+
+
+class Round9WatcherNoThreadTest(unittest.TestCase):
+    """tq259 round 9 (Codex r259n P2 #3): the parent watcher creates no thread on any path from its start to _exit
+    (Linux after the group's SIGTERM, Windows after a failed or timed-out taskkill, the Windows access-denied retry);
+    its lines go through a channel made before the watcher started (a queue drained by a thread started then), and
+    every line still reaches the console."""
+
+    def watch(self, win, taskkill=None, open_errors=(87,)):
+        import threading
+        import time as _t
+        made = []                       # (thread that called start, thread started)
+        real_start = threading.Thread.start
+        lines = []
+
+        def start(t):
+            made.append((threading.current_thread().name, t.name))
+            real_start(t)
+        errors = list(open_errors)
+        done = []
+        k32 = mock.MagicMock()
+        k32.OpenProcess.return_value = 0
+        with mock.patch.object(launcher, "IS_WIN", win), \
+                mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
+                mock.patch.object(launcher.os, "getppid", return_value=1), \
+                mock.patch.object(launcher.os, "getpgid", return_value=77, create=True), \
+                mock.patch.object(launcher.os, "killpg", create=True), \
+                mock.patch.object(launcher.subprocess, "run", side_effect=taskkill or (lambda *a, **k: None)), \
+                mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: done.append("exit")), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(threading.Thread, "start", start), \
+                mock.patch.object(launcher, "print", create=True, side_effect=lambda *a, **k: lines.append(a[0])), \
+                mock.patch("ctypes.WinDLL", create=True, return_value=k32), \
+                mock.patch("ctypes.get_last_error", create=True,
+                           side_effect=lambda: errors.pop(0) if len(errors) > 1 else errors[0]):
+            before = set(threading.enumerate())
+            launcher.watch_parent()
+            end = _t.monotonic() + 3
+            while not done and _t.monotonic() < end:
+                _t.sleep(0.01)
+            for t in set(threading.enumerate()) - before:
+                t.join(3)
+                self.assertFalse(t.is_alive(), f"{t.name} still running")
+        self.assertEqual(done, ["exit"])
+        return made, lines
+
+    def check(self, made, lines, want):
+        self.assertEqual([m for m in made if m[0] == "watch-parent"], [], "no thread started by the watcher")
+        for w in want:
+            self.assertTrue(any(w in line for line in lines), (w, lines))
+
+    def test_linux_after_sigterm(self):
+        self.check(*self.watch(False), ["the launcher is gone"])
+
+    def test_windows_failed_taskkill(self):
+        def refused(*a, **k):
+            raise OSError("no taskkill")
+        self.check(*self.watch(True, taskkill=refused), ["the launcher is gone"])
+
+    def test_windows_taskkill_timeout(self):
+        def hung(*a, **k):
+            raise subprocess.TimeoutExpired("taskkill", k.get("timeout"))
+        self.check(*self.watch(True, taskkill=hung), ["the launcher is gone"])
+
+    def test_windows_access_denied_retry(self):
+        self.check(*self.watch(True, open_errors=(5, 87)), ["cannot confirm launcher state (Windows error 5)",
+                                                            "the launcher is gone"])
 
 
 @unittest.skipIf(os.name == "nt", "POSIX process groups")
