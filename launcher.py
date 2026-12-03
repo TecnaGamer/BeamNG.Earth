@@ -689,14 +689,17 @@ def served_folder(user_dir, extra):
 
 
 def start_settings(user_dir):
-    """(settings, ok): the settings file read once for a server start (experimental.read_settings: {} when absent or
+    """(settings, ok, text): the settings file read once for a server start (experimental.read_settings: {} when absent or
     unreadable), the one dict the ground grid, the Experimental switches, the Ground's source and the restart page's
     start view are all applied from (tq259: a file saved between two reads gave a server env and a START_ENV of
     different files). The dict is {} also when the reader cannot be loaded or raises (round 4, Codex r259c #3: None
     let each helper read for itself, a newer file); ok is False then, only for the log line (start_server): the
     restart page's START_ENV is of the same {} (what the server got; the cliff workers read it, not the file).
     The server gets this same dict (cpupin.SNAPSHOT_ENV, start_server) and reads no file of its own (round 5, Codex
-    r259d #3); a dict too large for that variable is {} here too, so the start keeps one view."""
+    r259d #3); a dict too large for that variable is {} here too, so the start keeps one view. text is that
+    variable's value, the one serialization the dict was checked with: start_server publishes it as it is, never a
+    second serialization that could fail where this one did not (round 17, Codex r259w P3-4: the 2 m grid applied and
+    "{}" published, so Performance cores became Auto)."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
@@ -705,10 +708,11 @@ def start_settings(user_dir):
         import cpupin
         d = experimental.read_settings(user_dir)
         if not isinstance(d, dict):
-            return {}, False
-        return (d, True) if cpupin.snapshot_text(d)[1] else ({}, False)
+            return {}, False, "{}"
+        text, fits = cpupin.snapshot_text(d)
+        return (d, True, text) if fits else ({}, False, "{}")
     except Exception:
-        return {}, False
+        return {}, False, "{}"
 
 
 def ground_square_setting(user_dir, settings=None):
@@ -944,13 +948,14 @@ def install_env(user_dir, settings, served):
 
 def first_start(user_dir, served):
     """The first server generation's one settings read and its one cliff freeze (tq259 round 16, Codex r259t P3-3):
-    ((settings, ok, the frozen CHOICES_ENV value or None), the mod's texture plan environment (install_env)). The
+    ((settings, ok, text, the frozen CHOICES_ENV value or None), the mod's texture plan environment (install_env);
+    text: start_settings' one serialization of settings). The
     first start_server takes this read and this choice for its preparation and its child, so the plan, the preparation
     and the server cannot disagree when one of two freezes failed (read before install_mod: round 7, r259g F2)."""
     import cliffsettings
-    settings, ok = start_settings(served.profile)
+    settings, ok, text = start_settings(served.profile)
     env = install_env(user_dir, settings, served)
-    return (settings, ok, env.get(cliffsettings.CHOICES_ENV)), env
+    return (settings, ok, text, env.get(cliffsettings.CHOICES_ENV)), env
 
 
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
@@ -977,8 +982,17 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
     # (one read of the settings file for all below, tq259; read: the first start's, made before install_mod so the
     # mod's texture plan had the same cliff choice, round 7 design review r259g F2)
-    settings, settings_ok, *frozen = start_settings(user_dir) if read is None else read
-    frozen = frozen[0] if frozen else None      # (first_start's cliff choice: the first generation's one freeze)
+    settings, settings_ok, *more = start_settings(user_dir) if read is None else read
+    snapshot = more[0] if more else None        # (start_settings' one serialization of settings: published as it is)
+    frozen = more[1] if len(more) > 1 else None     # (first_start's cliff choice: the first generation's one freeze)
+    if snapshot is None:        # (a read given without its text: serialized here, once, before anything is applied;
+        try:                    # a failure or a dict too large is the {} applied and published, round 17, r259w P3-4)
+            import cpupin
+            snapshot, fits = cpupin.snapshot_text(settings)
+        except Exception:
+            snapshot, fits = "{}", False
+        if not fits:
+            settings, settings_ok, snapshot = {}, False, "{}"
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
         sq = ground_square_setting(user_dir, settings)
         if sq:
@@ -993,11 +1007,9 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # the launcher's own variables after that overlay, which cannot replace them (tq259 round 6, Codex r259e #4: an
     # empty BNGEARTH_PARENT turned both parent guards off, a snapshot of its own made the server's a second view)
     childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))     # the server ends when this launcher does (watch_parent)
-    try:            # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well)
-        import cpupin
-        childenv.put(env, cpupin.SNAPSHOT_ENV, cpupin.snapshot_text(settings)[0])
-    except Exception:
-        childenv.put(env, SNAPSHOT_ENV, "{}")
+    # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well; the text the
+    # dict was checked with, not a second serialization: round 17, Codex r259w P3-4)
+    childenv.put(env, SNAPSHOT_ENV, snapshot)
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
     if not settings_ok:
         say("The settings file could not be read; the world server starts with the default settings.")

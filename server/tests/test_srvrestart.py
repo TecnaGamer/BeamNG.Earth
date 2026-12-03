@@ -1885,5 +1885,62 @@ class Round8UploadsTest(unittest.TestCase):
         self.assertNotIn('os.environ.get("BNE_TELEMETRY", "on").lower()', src, "one copy: earthargs")
 
 
+
+class Round17OneSerializationTest(unittest.TestCase):
+    """tq259 round 17 (Codex r259w P3-4). Invariant: one server start publishes (cpupin.SNAPSHOT_ENV) the very text its
+    applied settings dict was checked with; nothing serializes the dict a second time, so a failure after the first
+    cannot hand the child another view (Codex: the 2 m grid applied, then "{}" published: Performance became Auto).
+    Both launcher paths: the first generation (first_start's read) and a restart's own read."""
+
+    SETTINGS = {"version": 4, "groundGrid": "2", "serverCoreClass": "performance"}
+
+    def start(self, first, fails_from):
+        """The child's env and how many serializations ran; fails_from: the 1-based call of cpupin.snapshot_text
+        from which it raises MemoryError (None: never)."""
+        import cliffstock
+        import cpupin
+        import launcher
+        real, calls = cpupin.snapshot_text, []
+
+        def text(d):
+            calls.append(1)
+            if fails_from is not None and len(calls) >= fails_from:
+                raise MemoryError("injected")
+            return real(d)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        write_settings(folder, self.SETTINGS)
+        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BNE_", "BNGEARTH_", "BNGE_"))}
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(cpupin, "snapshot_text", side_effect=text), \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "telemetry_on", return_value=False), \
+                mock.patch.object(launcher, "app_settings", return_value={}), \
+                mock.patch.object(cliffstock, "prepare_enabled", return_value=None):
+            read = launcher.first_start(folder, launcher.server_profile(folder, []))[0] if first else None
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"), read=read)
+        return popen.call_args.kwargs["env"], len(calls)
+
+    def test_one_view_whichever_serialization_fails(self):
+        import cpupin
+        for first in (True, False):
+            for fails_from in (None, 2):            # (the second call, had there been one: Codex's MemoryError)
+                with self.subTest(first=first, fails_from=fails_from):
+                    env, calls = self.start(first, fails_from)
+                    self.assertEqual(calls, 1, "one serialization per start")
+                    self.assertEqual(json.loads(env[cpupin.SNAPSHOT_ENV]), self.SETTINGS)
+                    self.assertEqual(env.get("BNGE_GROUND_SQUARE"), "2")
+
+    def test_first_serialization_fails_one_view_of_defaults(self):
+        import cpupin
+        for first in (True, False):
+            with self.subTest(first=first):
+                env, calls = self.start(first, 1)
+                self.assertEqual(calls, 1)
+                self.assertEqual(env[cpupin.SNAPSHOT_ENV], "{}")
+                self.assertNotIn("BNGE_GROUND_SQUARE", env, "the {} applied, as published")
+
+
 if __name__ == "__main__":
     unittest.main()
