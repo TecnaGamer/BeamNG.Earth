@@ -2876,6 +2876,28 @@ class PinAntimeridianTest(unittest.TestCase):
                                           -180.0001, -179.999))
 
 
+class RegionEdgeCompareTest(unittest.TestCase):
+    """(tq259 r259c) The finite region-edge change of a0c0d7c66, synthetic (tools/roadsys_region_edge.py: round 694's
+    per-region-run members against one member per line, through the native field): a line crossing the edge once with
+    its dig on the evaluated region's side, or no dig, is bit-identical; with its dig only across the edge it is now a
+    member here (its zero change holds its own ground against a neighbour's dig: the change Codex measured, -4.985 vs
+    -1.612 m). The acceptance and the real-corpus compare are the coordinator's (p259-roadgen.md Round 4)."""
+
+    def test_the_change_is_confined_to_the_stated_categories(self):
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
+        try:
+            import roadsys_region_edge
+        finally:
+            sys.path.pop(0)
+        got = roadsys_region_edge.compare(n=30, seed=259)
+        for cat in ("in", "none"):
+            self.assertEqual(got[cat]["identical"], 30, (cat, got[cat]))
+        self.assertEqual(got["across"]["changed"], 30, got["across"])
+        self.assertGreater(got["across"]["max_abs_m"], 1.0)
+
+
 class NativePinMissingTest(unittest.TestCase):
     """(tq259) earthfast.profile_pin_field: a knot with a non-finite x, y, dz, height today, fade, share or own taper is
     MISSING: its two segments are out of its member, nothing else changes (_ref_pin_field with the knot dropped, bit
