@@ -1373,7 +1373,7 @@ class CeilTest(unittest.TestCase):
         st = roads.BridgeProfiles.__new__(roads.BridgeProfiles)
         st.lock = threading.Lock()
         st.done = {("w1", 0): ("spec", np.zeros((2, 2)), np.zeros(2), 0.0)}
-        st.__dict__["short"] = {("w1", 0): (1, 0)}
+        st.__dict__["short"] = {("w1", 0): (1, 0, 0)}     # (n, lidar, standin: _note_short's note since #222)
         st.__dict__["profile_retry"] = {("w1", 0): ("c", 0.0)}
         asked = []
         st._retry_due = lambda k: asked.append(k)
