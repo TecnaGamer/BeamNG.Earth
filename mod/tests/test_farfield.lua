@@ -1031,4 +1031,26 @@ do
   T.check(not farfield._pending(later.key).loaded, 'ordinary imports respect the remaining cooldown after the rebase')
 end
 
+-- tq263 r263a: setPreview(false) records the preview off only after its tiles were hidden again: a failure part way
+-- is retried by the next setPreview(false) (it returned early on preview.on already false)
+do
+  local pend
+  for i = 1, 200 do
+    local n, v = debug.getupvalue(farfield.setPreview, i)
+    if not n then break end
+    if n == 'pending' then pend = v end
+  end
+  T.check(pend ~= nil, 'preview retry: pending found (test setup)')
+  local o = S.newObject('TSStatic'); o:registerObject('ffPreviewRetry')
+  local inst = { key = 'zzPreview', id = o.id, x = 0, y = 0, z = 0, preview = true, hidden = false, off = 5 }
+  pend.zzPreview = inst
+  farfield.setPreview(true, 100)
+  local real = o.setHidden
+  o.setHidden = function(self) self.setHidden = real; error('injected setHidden failure') end
+  T.check(not pcall(farfield.setPreview, false), 'preview retry: the shutdown threw (test setup)')
+  farfield.setPreview(false)
+  T.check(inst.preview == nil and inst.hidden == true and o.hidden == true, 'a failed preview shutdown is retried')
+  pend.zzPreview = nil; o:delete()
+end
+
 T.done('test_farfield')

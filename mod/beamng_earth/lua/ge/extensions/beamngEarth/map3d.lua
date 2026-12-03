@@ -910,9 +910,8 @@ function M.onUpdate(dtReal)
     -- (closed, the default in every level: nothing to restore makes holdShadows(false) a no-op, and setPreview(false)
     -- once is enough as only this file turns the preview on: no engine lookup or closure a frame, tq263)
     if shadowSaved ~= nil then holdShadows(false) end
-    if previewSent then
-      previewSent = false
-      pcall(function() require('beamngEarth/farfield').setPreview(false) end)
+    if previewSent then         -- (cleared only once it worked: a failure is tried again the next frame)
+      previewSent = not pcall(function() require('beamngEarth/farfield').setPreview(false) end)
     end
     if labels.sent ~= -1 then       -- (the map closed: the screen's labels go)
       labels.sent = -1

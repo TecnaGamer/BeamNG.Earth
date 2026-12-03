@@ -740,7 +740,6 @@ function M.setPreview(on, eye)
   on = on and true or false
   preview.eye = tonumber(eye) or 0
   if on == preview.on then return end
-  preview.on = on
   if not on then          -- (back to the swap's own rule: previewed tiles hidden until their group starts)
     for _, inst in pairs(pending) do
       if inst.preview then
@@ -750,6 +749,9 @@ function M.setPreview(on, eye)
       end
     end
   end
+  -- (recorded after the tiles: a failure part way leaves preview.on as it was, so the next setPreview(false) finishes
+  -- the job instead of returning early, tq263)
+  preview.on = on
 end
 
 local function previewGroup(g)
