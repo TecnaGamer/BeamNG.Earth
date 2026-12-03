@@ -1558,7 +1558,8 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares. (694, Codex r252r P1) A line that can dig anywhere along it is a member whatever part of it the box
     shows (one per line, its knots between the box's runs of it missing: their segments out), the members in the order
-    of their lines' identities (region, square, line), then the kept ends' ramps sorted by content (roadshape.pins_near):
+    of their lines' identities (region, square, line), then the kept ends' ramps in the order of their kept ends
+    (roadshape.pins_near by _ramp_pins' ids, tq259 r259c: never by a hole's bytes):
     membership and the field's sums the same in every box. today_ll is read only at the kept points.
     legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
     LEGACY_REACH_M along it; asked at the range's end nearest the line) that the record does not build (under water, or a

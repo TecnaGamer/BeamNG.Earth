@@ -1266,7 +1266,8 @@ def _pins_legacy(planner):
 def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     """grading.PROFILE_PINS (BNE_ROADSHAPE=profile, P3b; BNE_ROADSYS=heights, M2): the approach pins of the bridge
     chains whose parts come within pad + roadshape.PIN_REACH_M of the box (heights: roadsys.pins_near), each chain solved (or taken) in this process's bridge
-    store on the plans' first stage, the pins within pad of the box (roadshape.pins_near: sorted by content)."""
+    store on the plans' first stage, the pins within pad of the box (roadshape.pins_near: each member once, in the order
+    of the members' source identities, _built's pin_ids)."""
     import mapcells
     import roads as roadsmod
     import roadshape

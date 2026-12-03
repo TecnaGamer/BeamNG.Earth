@@ -2725,9 +2725,12 @@ class PinIdentityTest(unittest.TestCase):
         la, lo, _ = frame.enu_to_geodetic(far[0], far[1], 0.0)
         la, lo = float(np.asarray(la)[0]), float(np.asarray(lo)[0])
         seen = set()
-        for ha, hb in itertools.product((False, True), repeat=2):
-            xa = self._built(100.0, -1.0, ground_bad=(yh,) if ha else ())[0]
-            xb = self._built(100.0, -1.0, ground_bad=(yh,) if hb else ())[0]
+        # (a hole of either kind: the ground at one station, or the solve at knot 30 (its stations 20+ m from far))
+        holes = {"none": {}, "ground": {"ground_bad": (yh,)}, "solve": {"zsol_bad": (30,)}}
+        self.assertGreater(abs(far[1][0] - 160.0), 20.0)
+        for ha, hb in itertools.product(holes, repeat=2):
+            xa = self._built(100.0, -1.0, **holes[ha])[0]
+            xb = self._built(100.0, -1.0, **holes[hb])[0]
             self.assertEqual(xa.get("pin_ids"), ref.get("pin_ids"))
             for perm in itertools.permutations([xa, xb, y_rec]):
                 with self.subTest(ha=ha, hb=hb):
