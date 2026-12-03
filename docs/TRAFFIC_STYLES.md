@@ -26,7 +26,9 @@ off, because both would fight it over the same cars.
   driver pushed from behind speeds up if the lane ahead is clear.
 - **Respawns.** Cars are not taken away in sight. A respawned car starts at its style's speed, never faster than the
   car ahead in its lane allows (`S.pushCap`, also applied to BeamNG.Earth's own launch), and is not placed on top of
-  another car in its lane.
+  another car in its lane. Near a junction or before a bend, where `navgraph.launch` doesn't launch at all, it is
+  launched softly (`S.softLaunch`: 30 km/h near a junction, 54 down to 30 km/h before a 20-90 degree bend) instead of
+  crawling off from a standstill.
 - **Speed cameras** (OpenStreetMap `highway=speed_camera`): drivers slow down for them; optionally a warning.
 - **Mod cars in traffic** (off by default): installed mod vehicles join the simple traffic, with a soft, capped launch.
 - The game's AI still does the driving: the module only sets each car's speed mode, cap, aggression and lane moves.

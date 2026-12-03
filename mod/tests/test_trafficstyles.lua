@@ -262,7 +262,7 @@ for _, cmd in ipairs(cmds[7] or {}) do if cmd:find('pcall%(thrusters%.applyVeloc
 local lv = launched and tonumber(launched:match('_d%*([%d%.]+)'))
 check('respawned reckless launched to the limit +15 %', lv and math.abs(lv * 3.6 - 103.5) < 0.2, launched)
 check('the launch spread over 0.5 s, not the one-frame push', launched and launched:find('applyVelocity,_d%*[%d%.]+,0%.50%)') ~= nil, launched)
--- near a junction (b has 3 links): not launched
+-- near a junction (b has 3 links): launched softly, to 30 km/h, not left standing
 car(8, 'a', 'b', 195, 0)
 traffic[8].tracking.alignment = 1
 M.onUpdate(0.6)
@@ -270,8 +270,9 @@ traffic[8].respawnCount = 1
 cmds[8] = {}
 for _ = 1, 4 do M.onUpdate(0.6) end
 local l8 = false
-for _, cmd in ipairs(cmds[8] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then l8 = true end end
-check('not launched near a junction', not l8)
+for _, cmd in ipairs(cmds[8] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then l8 = cmd end end
+local l8v = l8 and tonumber(l8:match('_d%*([%d%.]+)'))
+check('near a junction: launched softly to 30 km/h', l8v and math.abs(l8v - 8.3) < 0.01, l8)
 -- a car already at speed: not pushed
 car(9, 'b', 'c', 300, 40)
 traffic[9].tracking.alignment = 1
@@ -406,7 +407,7 @@ local m3 = modInfo('LXRGall', 'LP_550_2')
 check('mod car with no figures at all: hot by its brand', m3 and m3['0-100 km/h'] == 6)
 check('mod car with no figures, plain name: nothing known', modInfo('renault_symbol', 'stock_16') == nil)
 
--- no launch with a bend ahead: a road turning 90 degrees 60 m on
+-- a bend ahead (a road turning 90 degrees 60 m on): a soft launch only
 nodes.t1 = { pos = P(1000, 0), links = {} }
 nodes.t2 = { pos = P(1060, 0), links = {} }
 nodes.t3 = { pos = P(1060, 200), links = {} }
@@ -422,8 +423,9 @@ traffic[41].respawnCount = 1
 cmds[41] = {}
 for _ = 1, 4 do M.onUpdate(0.6) end
 local l41 = false
-for _, cmd in ipairs(cmds[41] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then l41 = true end end
-check('not launched with a bend ahead', not l41)
+for _, cmd in ipairs(cmds[41] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then l41 = cmd end end
+local l41v = l41 and tonumber(l41:match('_d%*([%d%.]+)'))
+check('a 90 degree bend ahead: launched softly to 30 km/h', l41v and math.abs(l41v - 8.3) < 0.01, l41)
 traffic[41] = nil
 -- a car ahead in the lane: launched no faster than it
 car(42, 'b', 'c', 230, 0)

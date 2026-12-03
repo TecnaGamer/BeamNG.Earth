@@ -221,6 +221,15 @@ S.LAUNCH_JUNCTION_M = 20       -- ... and not this close to a junction
 S.LAUNCH_BEND_M = 150          -- ... nor with a bend over LAUNCH_BEND_DEG this far ahead
 S.LAUNCH_BEND_DEG = 20
 S.LAUNCH_AHEAD_M = 120         -- ... and no faster than a car ahead in its lane this close
+-- ... and near a junction or before a bend not left at a standstill (BeamNG.Earth launches none within 20 m of a
+-- junction, and this mod none there nor before a bend over LAUNCH_BEND_DEG: in town 11 % of the respawned cars crawled
+-- off from 0 to 25-30 km/h, a tester's "cars don't spawn at road speed", 2026-12-03): pushed softly instead, to
+-- LAUNCH_SOFT_JUNCTION_MS near a junction, before a bend to LAUNCH_SOFT_BEND_MS (a bend of LAUNCH_BEND_DEG) down to
+-- LAUNCH_SOFT_SHARP_MS (LAUNCH_SOFT_SHARP_DEG and over): speeds the AI takes such a bend or crossing at, braking itself.
+S.LAUNCH_SOFT_JUNCTION_MS = 8.3   -- 30 km/h
+S.LAUNCH_SOFT_BEND_MS = 15        -- 54 km/h
+S.LAUNCH_SOFT_SHARP_MS = 8.3
+S.LAUNCH_SOFT_SHARP_DEG = 90
 -- BeamNG.Earth's own launch (0.4 s after the respawn, to 90 % of the limit) looks at no car ahead: put back 20 m behind a
 -- mod car respawned in the same second (its push capped at 14 m/s, modcars.lua), a stock van was at 31 m/s a second later
 -- and ran into it; 33 of 49 crashes in game 2026-12-03 were such pairs. So every push of a car just respawned is capped
@@ -245,6 +254,17 @@ S.LAUNCH_OVER = 1.10           -- at most this share of the limit (the user, 202
 -- reckless driver speeds up by itself, it has no cap)
 S.LAUNCH_OVER_RECKLESS = 1.15
 S.LAUNCH_RECKLESS_MAX = 45     -- (162 km/h)
+-- Pure: the soft launch's cap (m/s) near a junction (nearJunction) or before a bend of bendDeg degrees; nil: none.
+function S.softLaunch(nearJunction, bendDeg)
+  local cap = nil
+  local b = tonumber(bendDeg)
+  if b and b > S.LAUNCH_BEND_DEG then
+    local r = math.min(1, (b - S.LAUNCH_BEND_DEG) / (S.LAUNCH_SOFT_SHARP_DEG - S.LAUNCH_BEND_DEG))
+    cap = S.LAUNCH_SOFT_BEND_MS + (S.LAUNCH_SOFT_SHARP_MS - S.LAUNCH_SOFT_BEND_MS) * r
+  end
+  if nearJunction then cap = math.min(cap or math.huge, S.LAUNCH_SOFT_JUNCTION_MS) end
+  return cap
+end
 function S.launchSpeed(d, limit, cap)
   limit = tonumber(limit)
   if not limit or limit <= 0 or limit == math.huge then return nil end

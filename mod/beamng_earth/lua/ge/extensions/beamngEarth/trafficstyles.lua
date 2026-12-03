@@ -1321,21 +1321,24 @@ local function tryLaunch(id, v, c, nodes, wf, data)
   if modCars.ids[id] then return true end      -- (a mod car: Earth's push only, made soft in it: MC.NO_LAUNCH)
   local tr = v.tracking
   if not (tr and tr.n1 ~= '' and tr.pos) then return clock > w.expires end
-  if math.abs(tonumber(tr.alignment) or 0) < S.LAUNCH_ALIGN or tr.isOnRoad == false or nearJunction(nodes, tr) then
-    return true
-  end
+  if math.abs(tonumber(tr.alignment) or 0) < S.LAUNCH_ALIGN or tr.isOnRoad == false then return true end
   local bend = bendAhead(nodes, tr.pos, tr.n1, tr.n2, S.LAUNCH_BEND_M)
-  if not bend or bend > S.LAUNCH_BEND_DEG then return true end      -- (a bend ahead: the AI's own speed, as placed)
+  if not bend then return true end                                  -- (the road not known: as placed)
   local limit = limitOf(edgeOf(nodes, tr.n1, tr.n2)) or tonumber(tr.speedLimit)
   local target = S.launchSpeed(c.d, limit, S.cap(c.d, limit, wf))
   if w.flee then target = S.fleeTarget(target, w.flee, c.hp, c.kg) end
+  -- (near a junction or before a bend: softly, S.softLaunch, not left standing)
+  local nearJ = nearJunction(nodes, tr)
+  local soft = S.softLaunch(nearJ, bend)
+  if target and soft and soft < target then target = soft else soft = nil end
   local ahead = carAhead(data or {}, id, tr, S.LAUNCH_AHEAD_M)
   if target and ahead then target = math.min(target, ahead) end
   if not target or target < 5 or (tonumber(v.speed) or 0) >= target - 2 then return true end
   send(id, launchCommand(target))
   c.launched = target
   if st.log then pcall(LOG.note, id, 'launch', { target = math.floor(target * 36) / 10, from = math.floor((v.speed or 0) * 36) / 10,
-    flee = w.flee and math.floor(w.flee * 36) / 10 or nil }) end
+    flee = w.flee and math.floor(w.flee * 36) / 10 or nil, soft = soft and (nearJ and 'junction' or 'bend') or nil,
+    bend = soft and math.floor(bend) or nil }) end
   return true
 end
 

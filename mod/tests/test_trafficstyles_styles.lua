@@ -196,5 +196,10 @@ check('sign: Vienna elsewhere', S.signStyle('DE') == 'vienna' and S.signStyle('R
 check('push cap: 20 m behind a car at 14 m/s -> 16; 10 m behind one standing -> 0; 100 m -> 36',
   S.pushCap(20, 14) == 16 and S.pushCap(10, 0) == 0 and S.pushCap(100, 14) == 36)
 
+check('soft launch: a junction 30 km/h, a 20 degree bend none, 55 degrees halfway, 90 and over 30 km/h',
+  S.softLaunch(true, 0) == 8.3 and S.softLaunch(false, 20) == nil and math.abs(S.softLaunch(false, 55) - 11.65) < 1e-9
+  and S.softLaunch(false, 90) == 8.3 and S.softLaunch(false, 170) == 8.3 and S.softLaunch(false, 0) == nil
+  and S.softLaunch(true, 40) == 8.3)
+
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)
