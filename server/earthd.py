@@ -8045,8 +8045,11 @@ class Server:
         """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
         still holds the slot publishes (farowner O2): a finished writer whose lease went changes nothing."""
         held = farowner.release(self, lease)
-        if lease.kind == "retex" and ck not in self.far_owner:
-            self.__dict__.get("retex_want", {}).pop(ck, None)  # (its size need: read by that render only, _retex_pump)
+        cur = self.far_owner.get(ck)
+        if lease.kind == "retex" and (cur is None or cur.kind != "retex"):
+            # (its size need, read by that render only (_retex_pump); a newer re-render's own need is kept for it, any
+            # other holder's slot drops it: a later Server.tile retexture must not render at a stale viewer's size)
+            self.__dict__.get("retex_want", {}).pop(ck, None)
         if not held:
             if not fut.cancelled():
                 fut.exception()             # (retrieved: no "never retrieved" warning)
@@ -8065,6 +8068,7 @@ class Server:
             return
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
+        self.__dict__.get("renew_refused", {}).pop(ck, None)   # (a published write ends a run of refused restamps)
         self.note_lod_err(ck, info)
         recovered = False                   # (a degraded tile's new texture: its stale re-render count starts over)
         if before is not None and info.texture != before.texture:
@@ -8280,6 +8284,7 @@ class Server:
 
     def _evict_tile(self, ck):
         info = self.tiles.pop(ck)
+        self.__dict__.get("renew_refused", {}).pop(ck, None)   # (its refusal run: of a record that is gone)
         self.degraded.discard(ck)
         self.degraded_fails.pop(ck, None)
         self.degraded_retry.pop(ck, None)
@@ -8501,8 +8506,12 @@ class Server:
             # (rendered at the largest size any viewer's active anchor needs, not the first viewer's: _retexture reads
             # it, this lease's _tile_done pops it; Codex r259h S4)
             wants = self.__dict__.setdefault("retex_want", {})
-            wants[ck] = max((self.tile_tex_px(self.anchors[c.active], tile) for c in viewers
-                             if c.active in self.anchors), default=0)
+            try:
+                wants[ck] = max((self.tile_tex_px(self.anchors[c.active], tile) for c in viewers
+                                 if c.active in self.anchors), default=0)
+            except Exception as e:          # (a size bug must not end the pump's caller, a game's far stream)
+                log.debug("tile %s: viewer texture sizes not read (%r)", ck[1], e)
+                wants[ck] = 0
             try:
                 lease = farowner.start(self, ck, "retex", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
             except Exception as e:          # refused (a shut pool, no thread to start): fn never runs, ck stays free
