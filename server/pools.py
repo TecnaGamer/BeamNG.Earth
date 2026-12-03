@@ -12,6 +12,7 @@ import functools
 import logging
 import os
 import signal
+import stat
 import sys
 import runtimeprofiler
 import threading
@@ -502,21 +503,44 @@ def _look_exit(popen):
 
 
 def _look_fd(fd):
-    """(POSIX; _look_exit) The sentinel pipe looked at without waiting: POLLIN / POLLHUP EXITED (end of file: the
-    worker's write end closed; no one writes to it), POLLNVAL / POLLERR UNKNOWN, nothing ALIVE. Without poll() (some
-    macOS builds) select(), which raises for an invalid descriptor (UNKNOWN, _look_exit)."""
+    """(POSIX; _look_exit) The sentinel pipe looked at without waiting, only once proven (_fd_id: an open pipe; never
+    a number select() or poll() is handed unchecked, Codex r259l-ram P2: Linux's and XNU's select() leave the bit of
+    a number past the descriptor table set, "ready") and only if still the same pipe after the call (closed and
+    replaced meanwhile: UNKNOWN): POLLIN / POLLHUP EXITED (end of file: the worker's write end closed; no one writes
+    to it), POLLNVAL / POLLERR UNKNOWN, nothing ALIVE. Without poll() (some macOS builds) select() (a descriptor past
+    FD_SETSIZE: CPython raises, UNKNOWN through _look_exit)."""
     import select
+    before = _fd_id(fd)
+    if before is None:
+        return UNKNOWN
     poll = getattr(select, "poll", None)
     if poll is None:
-        return EXITED if select.select([fd], [], [], 0)[0] else ALIVE
-    p = poll()
-    p.register(fd, select.POLLIN)
-    seen = 0
-    for _, ev in p.poll(0):
-        seen |= ev
-    if seen & (select.POLLNVAL | select.POLLERR):
-        return UNKNOWN
-    return EXITED if seen & (select.POLLIN | select.POLLHUP) else ALIVE
+        seen = EXITED if select.select([fd], [], [], 0)[0] else ALIVE
+    else:
+        p = poll()
+        p.register(fd, select.POLLIN)
+        ev = 0
+        for _, e in p.poll(0):
+            ev |= e
+        if ev & (select.POLLNVAL | select.POLLERR):
+            return UNKNOWN
+        seen = EXITED if ev & (select.POLLIN | select.POLLHUP) else ALIVE
+    return seen if _fd_id(fd) == before else UNKNOWN
+
+
+def _fd_id(fd):
+    """(_look_fd) What a sentinel descriptor names, (device, inode), when a look can trust it: a plain int >= 0 that
+    os.fstat finds open and a pipe (every POSIX start method's sentinel: os.pipe) or a socket; else None (not open,
+    not an int, negative, too big, a regular file, a device or a directory: select() / poll() call those "ready")."""
+    if type(fd) is not int or fd < 0:
+        return None
+    try:
+        st = os.fstat(fd)
+    except Exception:
+        return None
+    if not (stat.S_ISFIFO(st.st_mode) or stat.S_ISSOCK(st.st_mode)):
+        return None
+    return st.st_dev, st.st_ino
 
 
 def _look_handle(handle):

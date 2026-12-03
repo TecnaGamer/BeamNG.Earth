@@ -1190,14 +1190,151 @@ class KillTest(unittest.TestCase):
             os.close(w)
 
     @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
+    def test_every_descriptor_is_proven_before_it_is_looked_at(self):
+        """Codex r259l-ram P2 (the whole invariant): a look hands select() / poll() only a descriptor proven first (a
+        plain int >= 0 naming an open pipe or socket: os.fstat) and still the same one after the call (its device and
+        inode); anything else is UNKNOWN whatever the call answers: a closed descriptor; a number past the descriptor
+        table but under FD_SETSIZE (Linux's and XNU's select() leave its bit set: "ready"); one past FD_SETSIZE; a
+        negative or non-int one; a regular file, a device or a directory (always "ready"); one closed and replaced
+        during the look. Both paths (poll(); select() where there is no poll()), each with the call faked to answer
+        "ready" (the worst it can say; never called for a descriptor not proven) and real. A live pipe ALIVE, a closed
+        pipe or socket EXITED on both; an open pipe past FD_SETSIZE ALIVE through poll(), UNKNOWN through select()."""
+        import select
+        import socket
+        import tempfile
+        import types
+        real_poll = getattr(select, "poll", None)
+        live_r, live_w = os.pipe()
+        hup_r, hup_w = os.pipe()
+        os.close(hup_w)
+        sock_a, sock_b = socket.socketpair()
+        sock_b.close()
+        swap_r, swap_w = os.pipe()          # (looked at; another pipe's read end put in its place during the look)
+        other_r, other_w = os.pipe()
+        swap_keep = os.dup(swap_r)
+        regular = tempfile.TemporaryFile()
+        device = os.open(os.devnull, os.O_RDONLY)
+        directory = os.open(os.path.dirname(os.path.abspath(__file__)), os.O_RDONLY)
+        high = None
+        try:
+            high = os.dup2(live_r, 4000)    # (an open pipe past FD_SETSIZE: CPython's select() refuses it)
+        except OSError:
+            pass
+        past_table = next((n for n in range(1000, 1024) if not self._open_fd(n)), None)
+        self.assertIsNotNone(past_table, "no free descriptor number between the table and FD_SETSIZE")
+        closed_r, closed_w = os.pipe()      # (made last: nothing opens a descriptor after it is closed)
+        os.close(closed_r)
+        os.close(closed_w)
+        mine = [live_r, live_w, hup_r, swap_r, swap_w, other_r, other_w, swap_keep, device, directory]
+        self.addCleanup(lambda: [os.close(fd) for fd in mine + ([high] if high is not None else [])])
+        self.addCleanup(sock_a.close)
+        self.addCleanup(regular.close)
+        unproven = [("closed", closed_r), ("past the table", past_table), ("past FD_SETSIZE", 1 << 20),
+                    ("negative", -1), ("bool", True), ("float", 3.0), ("str", "3"), ("regular file", regular.fileno()),
+                    ("device", device), ("directory", directory)]
+
+        def look(fd):
+            return pools._look_exit(types.SimpleNamespace(returncode=None, sentinel=fd))
+
+        paths = [("select", None)] + ([("poll", real_poll)] if real_poll is not None else [])
+        for path, poll in paths:
+            calls = []
+
+            def faked(during=None):
+                """The path's call faked: it answers "ready" for whatever it is given (during: run inside it)."""
+                def sel(r, w, x, timeout=None):
+                    self.assertEqual(timeout, 0, "a look never waits")
+                    calls.append(list(r))
+                    if during:
+                        during()
+                    return list(r), [], []
+
+                class Poll:
+                    def register(self, fd, events):
+                        calls.append([fd])
+                        self.fd = fd
+
+                    def poll(self, timeout=None):
+                        if during:
+                            during()
+                        return [(self.fd, select.POLLIN)]
+                if path == "select":
+                    return contextlib.ExitStack(), sel
+                return unittest.mock.patch.object(select, "poll", Poll), select.select
+            for name, fd in unproven:
+                for kind in ("faked ready", "real"):
+                    with self.subTest(path=path, fd=name, call=kind):
+                        if name == "closed":
+                            self.assertFalse(self._open_fd(fd), "the closed number was reused")
+                        calls.clear()
+                        with unittest.mock.patch.object(select, "poll", poll, create=True):
+                            if kind == "real":
+                                self.assertEqual(look(fd), pools.UNKNOWN)
+                                continue
+                            cm, sel = faked()
+                            with cm, unittest.mock.patch.object(select, "select", sel):
+                                self.assertEqual(look(fd), pools.UNKNOWN)
+                            self.assertEqual(calls, [], "an unproven descriptor handed to the call")
+            with self.subTest(path=path, fd="replaced during the look"):
+                with unittest.mock.patch.object(select, "poll", poll, create=True):
+                    cm, sel = faked(during=lambda: os.dup2(other_r, swap_r))
+                    try:
+                        with cm, unittest.mock.patch.object(select, "select", sel):
+                            self.assertEqual(look(swap_r), pools.UNKNOWN)
+                        self.assertEqual(calls, [[swap_r]])
+                    finally:
+                        os.dup2(swap_keep, swap_r)
+            with self.subTest(path=path, fd="proven"), unittest.mock.patch.object(select, "poll", poll, create=True):
+                self.assertEqual(look(live_r), pools.ALIVE)
+                self.assertEqual(look(hup_r), pools.EXITED)
+                self.assertEqual(look(sock_a.fileno()), pools.EXITED)
+                self.assertEqual(look(swap_r), pools.ALIVE)
+                if high is not None:
+                    self.assertEqual(look(high), pools.UNKNOWN if path == "select" else pools.ALIVE)
+
+    @staticmethod
+    def _open_fd(fd):
+        try:
+            os.fstat(fd)
+            return True
+        except OSError:
+            return False
+
+    @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
+    def test_an_invalid_sentinel_select_calls_ready_is_never_ended(self):
+        """Codex r259l-ram's reproducer: no poll(), a sentinel number past the descriptor table that select() reports
+        ready: before, EXITED and _kill returned False with no signal and no warning (the worker left running,
+        silently); now the look is UNKNOWN: nothing signalled (the bound path closes its pidfd, the kill by pid is
+        withheld) and one warning, on every POSIX path."""
+        import select
+        bad = next((n for n in range(1000, 1024) if not self._open_fd(n)), None)
+        self.assertIsNotNone(bad)
+
+        def ready(r, w, x, timeout=None):
+            return list(r), [], []
+        for kw, steps in (({}, ["open", "close"]), ({"pidfd": False}, []),
+                          ({"sent": OSError(errno.EPERM, "x")}, ["open", "close"])):
+            with self.subTest(**kw):
+                proc = self._fake()
+                proc._popen.sentinel = bad
+                with unittest.mock.patch.object(select, "poll", None, create=True), \
+                        unittest.mock.patch.object(select, "select", ready), \
+                        unittest.mock.patch.object(pools.log, "warning") as warned:
+                    self.assertEqual(self._run(proc, **kw), (False, steps))
+                self.assertEqual(warned.call_count, 1)
+                proc.kill.assert_not_called()
+
+    @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
     def test_every_poll_answer_and_failure(self):
         """POSIX poll() answers: POLLIN or POLLHUP EXITED; POLLNVAL or POLLERR (alone or with POLLHUP) UNKNOWN; none
-        ALIVE; register or poll raising any exception UNKNOWN."""
+        ALIVE; register or poll raising any exception UNKNOWN. (fd: a real pipe, as a look proves one before the call.)"""
         import select
         import types
         if not hasattr(select, "poll"):
             self.skipTest("no poll() here")
-        fd = 7
+        fd, w = os.pipe()
+        self.addCleanup(os.close, fd)
+        self.addCleanup(os.close, w)
         answers = [([(fd, select.POLLIN)], pools.EXITED), ([(fd, select.POLLHUP)], pools.EXITED),
                    ([(fd, select.POLLIN | select.POLLHUP)], pools.EXITED), ([(fd, select.POLLNVAL)], pools.UNKNOWN),
                    ([(fd, select.POLLERR)], pools.UNKNOWN), ([(fd, select.POLLERR | select.POLLHUP)], pools.UNKNOWN),
