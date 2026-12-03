@@ -920,7 +920,7 @@ do
   local q = settings.detectQuality({ name = 'AMD Custom GPU 0405 (RADV VANGOGH)', memoryMB = 1024 }, 16e9)
   T.check(q == 'medium' and settings.PRESETS[q].plumeDetail == 'low', 'a Steam Deck starts on the lightest plumes')
 end
--- tq250/tq257: the maps' ONE GPS write: the stops go to gps.setRoute (its refusal comes back as the error), one point is
+-- tq250/tq257/tq266: the maps' ONE GPS write: the stops go to gps.setQueue (its refusal comes back as the error), one point is
 -- a plain destination, none is Clear; every write needs the GPS state's revision
 do
   local savedGps = package.loaded['beamngEarth/gps']
@@ -928,7 +928,7 @@ do
   package.loaded['beamngEarth/gps'] = {
     stopsRev = function() return rev end,
     clear = function() cleared, rev = true, rev + 1 end,
-    setRoute = function(points)
+    setQueue = function(points)
       got = points
       if #points > 11 then return false, 'at most 11 points' end
       rev = rev + 1
@@ -964,7 +964,8 @@ do
   T.check(st0.gps == nil and type(st0.gpsRev) == 'number' and st0.gpsRev == gps.stopsRev(),
     'no destination: the poll still has the revision')
   local r = settings.uiMapRoute({ { 1, 1, 'A' }, { 2, 2, 'B' }, { 3, 3, 'Home' } }, st0.gpsRev)
-  T.check(r.ok and type(r.rev) == 'number' and r.rev ~= st0.gpsRev, 'stops set: the new revision comes back')
+  T.check(r.ok and type(r.rev) == 'number' and r.rev ~= st0.gpsRev and gps.status().queue == true,
+    'stops set as a queue: the new revision comes back')
   local rev = gps.status().stopsRev
   T.check(rev == r.rev, 'status() has the same revision')
   r = settings.uiMapRoute({ { 2, 2, 'B' }, { 3, 3, 'Home' } }, rev)       -- (remove A, from the polled list)

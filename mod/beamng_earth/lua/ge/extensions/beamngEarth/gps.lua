@@ -10,23 +10,16 @@
 -- cleared.
 -- Waypoints (M.setRoute, GitHub #935 / #886: a charging stop on the way, a route with several stops): the places the
 -- route passes through before the destination, planned in one request (the server's routing.py, OSRM's intermediate
--- coordinates; at most MAX_VIA). ONE rule passes them (tq257): each plan gives every waypoint sent with it its place on
--- the line (`vtx`: the router's leg end, an index into the points, routing.leg_ends); the first waypoint ahead is passed
--- when the car's progress along that plan moves from before it to it or past it, on the line, at a speed the car can
--- drive (M.stopCrossed): never out of order, never twice, never by a teleport or from a road beside the route, never on
--- an earlier lap through the same place. One left behind unpassed (M.STOP_MISS_M) is planned back to. Only without a
--- planned route (offline) is it reached within ARRIVE_M of it, as the destination is. Then a message, the API's
--- waypointReached event (fired after the update: a listener may set or clear the route), and the re-routes from then on
--- leave it out. The destination is not arrived at while a waypoint is still ahead (a round trip ends where it starts).
+-- coordinates; at most MAX_VIA). Each is reached within ARRIVE_M of it, in order: a message, the API's
+-- waypointReached event, and the re-routes from then on leave it out. The destination is not arrived at while a
+-- waypoint is still ahead (a round trip ends where it starts).
+-- The maps' stops (M.setQueue, tq266) are a queue of plain destinations instead: the route goes to the first stop
+-- only, which is arrived at by the same rule as the destination (M.arrived); then, once, the next one is planned
+-- (a message, waypointReached, autodrive stops there with the brakes). routeArrived only at the destination.
+-- Messages and API events fire after the check (a listener may set or clear the GPS, and that stays).
 local M = {}
 
 M.MAX_VIA = 10          -- (server routing.MAX_VIA)
-M.STOP_ON_M = 30        -- a waypoint passed only with the car this near the route line at both checks (not a road beside)
-M.STOP_BACK_M = 30      -- ... from at most this far past its place at the check before (a car stopped at the stop)
-M.STOP_SLACK_M = 60     -- ... moving along the route no more than this + STOP_SPEED_K x speed x time (else a teleport)
-M.STOP_SPEED_K = 1.5
-M.STOP_DT_MAX_S = 3     -- (time counted at most this much: a pause is no licence to jump)
-M.STOP_MISS_M = 60      -- the car this far past the next waypoint's place without passing it: planned back to it
 
 M.CHECK_S = 1.0
 M.ARRIVE_M = 40         -- this close (horizontally): arrived
@@ -79,17 +72,21 @@ M.AUTO_AGGRESSION = 0.3
 M.AUTO_DAMAGE = 20000
 
 local dest = nil        -- { lat, lon, name }
-local vias = {}         -- { { lat, lon, name, vtx }... } the waypoints still ahead, in order (M.setRoute); vtx: its
-                        -- place on the current plan's points (the leg end), nil without one
-local routeKey = (os.time() % 100000) * 1000   -- the stop list's identity: new when the destination or the waypoints are
-                        -- set, kept while they are passed (server same_route: a failed re-plan keeps only its own route)
-local stopsRev = routeKey -- the GPS state's revision: bumped by every change of the destination or the waypoints (set,
-                        -- passed, cleared, arrived; changed()); the maps' edits are made from one (settings.uiMapRoute;
-                        -- started from the clock: a page's revision from before a reload is not taken after it)
-local sentVias = nil    -- the waypoint objects sent with the pending request (its leg ends are theirs, in this order)
-local stopPrev = nil    -- the car on the current plan at the last check with waypoints ahead: { s, off, at, speed,
-                        -- carry } (nil: none since this plan; M.stopCrossed)
-local events = {}       -- messages and API events of this update, fired after it (flushEvents)
+local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
+local chained = false   -- the waypoints are the maps' queue (M.setQueue): the route goes to vias[1] only
+-- The GPS state's revision (the maps' writes are made from one, settings.uiMapRoute): every change of the destination
+-- or the stops moves it on, never back, to at least the process clock in 10 ns units. os.clock() never goes back in
+-- the game's process, a change costs more than 10 ns of it (the count runs ahead of the clock by at most its own tick:
+-- 1 ms on Windows), a Lua reload takes far longer, and the last one is kept in a global (codeswap reloads without a
+-- gap): a load's revisions are above every one an earlier load gave, even in the same second (Codex r250c #7).
+local REV_G = 'beamngEarthGpsRev'
+local function clockRev() return math.floor(os.clock() * 1e8) end
+local stopsRev = math.max(clockRev(), (tonumber(rawget(_G, REV_G)) or 0) + 1)
+rawset(_G, REV_G, stopsRev)
+local function changed()
+  stopsRev = math.max(stopsRev + 1, clockRev())
+  rawset(_G, REV_G, stopsRev)
+end
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
 local routeVersion = 0
 local routeError = nil
@@ -301,13 +298,13 @@ local function requestRoute(player)
   local veh = playerVeh()
   local d = veh and veh.getDirectionVector and veh:getDirectionVector()
   local b = d and M.compass(d.x, d.y)
-  local via, sent = nil, {}
-  if #vias > 0 then
+  local to, via = chained and vias[1] or dest, nil    -- (the maps' queue: to its first stop, alone)
+  if not chained and #vias > 0 then
     via = {}
-    for k, w in ipairs(vias) do via[k], sent[k] = { w.lat, w.lon }, w end
+    for k, w in ipairs(vias) do via[k] = { w.lat, w.lon } end
   end
-  if c.requestRoute(nextId, player.lat, player.lon, dest.lat, dest.lon, b, via, routeKey) then
-    pendingId, lastRequest, routedAvoid, sentVias = nextId, os.clock(), avoidHighways(), sent
+  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via) then
+    pendingId, lastRequest, routedAvoid = nextId, os.clock(), avoidHighways()
   end
 end
 
@@ -316,21 +313,22 @@ local function placeOk(lat, lon)
   return lat ~= nil and lon ~= nil and lat == lat and lon == lon and math.abs(lat) <= 90 and math.abs(lon) <= 180
 end
 
--- (every change of the destination or the waypoints: the maps' edits made before it are stale)
-local function changed() stopsRev = stopsRev + 1 end
-
-function M.setDestination(lat, lon, name)
-  lat, lon = tonumber(lat), tonumber(lon)
-  if not placeOk(lat, lon) then return false end
-  dest = { lat = lat, lon = lon, name = name }
+-- A new leg: the planned route, its request and the car's place on it start again (planned at the next update).
+local function newLeg()
   autoFinished = nil
-  vias, routeKey, sentVias, stopPrev = {}, routeKey + 1, nil, nil
-  changed()
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails = nil, 0
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
+end
+
+function M.setDestination(lat, lon, name)
+  lat, lon = tonumber(lat), tonumber(lon)
+  if not placeOk(lat, lon) then return false end
+  dest, vias, chained = { lat = lat, lon = lon, name = name }, {}, false
+  newLeg()
+  changed()
   return true
 end
 
@@ -350,47 +348,21 @@ function M.routeStops(points)
   return out
 end
 
--- Pure: the next waypoint passed between two checks? prev, cur: the car on the current plan { s: along the route (m),
--- off: from the line (m), at: clock (s), speed (m/s), carry: m the GPS itself moved the car on (recoverAhead) }; mark:
--- the waypoint's place along the route (m: its leg end vertex). Passed when the car moved from before it (or at most
--- STOP_BACK_M past it: stopped there) to it or past it, on the line both times (STOP_ON_M: not a road beside the
--- route), by no more than it could drive (STOP_SLACK_M + STOP_SPEED_K x speed x time: not a teleport). Distances along
--- the plan, so an earlier lap through the same place is before the mark, not at it. (tq257, Codex r250b P1 #1-#3.)
-function M.stopCrossed(prev, cur, mark)
-  if not prev or not cur or not mark then return false end
-  if prev.off > M.STOP_ON_M or cur.off > M.STOP_ON_M then return false end
-  local dt = math.min(math.max(0, cur.at - prev.at), M.STOP_DT_MAX_S)
-  local allowed = M.STOP_SLACK_M + M.STOP_SPEED_K * math.max(prev.speed or 0, cur.speed or 0) * dt + (prev.carry or 0)
-  if math.abs(cur.s - prev.s) > allowed then return false end
-  return cur.s >= mark and prev.s <= mark + M.STOP_BACK_M
-end
-
--- Pure: each of plan's legs' ends ({{dist, dur, index0}...}, routing.parse: an index into points, from 0) as a vertex
--- (1-based) of points for the waypoints sent with it (in order): { vtx... }, a gap where a leg has none, is out of
--- range or goes back.
-function M.legEnds(legs, npoints, nsent)
-  local out, last = {}, 1
-  if type(legs) ~= 'table' or #legs ~= nsent + 1 then return out end
-  for k = 1, nsent do
-    local g = legs[k]
-    local v = type(g) == 'table' and tonumber(g[3])
-    v = v and v == math.floor(v) and v + 1 or nil
-    if v and v >= last and v <= npoints then out[k], last = v, v end
-  end
-  return out
-end
-
--- The GPS through waypoints: points as M.routeStops takes them, the last the destination. True, or false and why.
-function M.setRoute(points)
+local function setStops(points, queue)
   local stops, why = M.routeStops(points)
   if not stops then return false, why end
   local last = table.remove(stops)
   if not M.setDestination(last.lat, last.lon, last.name) then return false, 'bad coordinates' end
-  vias = stops            -- (setDestination: a new revision and stop list key)
+  vias, chained = stops, queue and #stops > 0
   return true
 end
+-- The GPS through waypoints (the API, one route): points as M.routeStops takes them, the last the destination. True,
+-- or false and why.
+function M.setRoute(points) return setStops(points, false) end
+-- The maps' stops: the same points as a queue of plain destinations, driven to one after another (tq266).
+function M.setQueue(points) return setStops(points, true) end
 
--- The GPS state's revision: changes whenever the destination or the waypoints ahead do (set, passed, cleared).
+-- The GPS state's revision: changes whenever the destination or the stops ahead do (set, passed, cleared, arrived).
 function M.stopsRev() return stopsRev end
 
 -- The waypoints still ahead: { { lat, lon, name }... } (a copy).
@@ -403,7 +375,7 @@ end
 function M.clear()
   surfaceGap=false
   if auto then M.setAutodrive(false) end
-  vias, routeKey, sentVias, stopPrev = {}, routeKey + 1, nil, nil
+  vias, chained = {}, false
   changed()
   dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
   downloadProgress = nil
@@ -432,7 +404,8 @@ function M.status()
            autodrive = auto, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
            avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
-           waypoints = #vias > 0 and M.waypoints() or nil, stopsRev = stopsRev, legs = route and route.legs or nil }
+           waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil,
+           queue = chained or nil, stopsRev = stopsRev }  -- (queue: remaining, eta and the route are to the next stop)
 end
 
 -- The planned route for the map: { version, points = {{lat, lon}...}, dist, dur, elev = {{distM, elevM}...} } or nil.
@@ -1382,9 +1355,10 @@ function M.backtracking(least, remaining, speed)
   return remaining - least > M.BACKTRACK_M and speed > M.BACKTRACK_MPS, least
 end
 
--- A message and an API event, fired after this update (flushEvents): a listener may set or clear the route then
--- without pulling the state from under the update (tq257, Codex r250b P2 #4).
-local function queue(kind, a, b) events[#events + 1] = { kind, a, b } end
+-- A message or an API event, fired after this check (flushEvents): a listener may set or clear the GPS then without
+-- pulling the state from under the check, and what it set stays (tq257, Codex r250b P2 #4).
+local events = {}
+local function defer(kind, a, b) events[#events + 1] = { kind, a, b } end
 local function flushEvents()
   if #events == 0 then return end
   local q = events
@@ -1399,32 +1373,7 @@ local function flushEvents()
   end
 end
 
--- The waypoints passed at this check, the first ahead first, each once: on a plan where it has a place (vtx) by
--- M.stopCrossed from the last check (stopPrev) to now (cur: { s, off, at, speed }, nil without a plan); without either,
--- within ARRIVE_M of it. -> the next one's place along the route (m), or nil.
-local function passStops(anchor, player, e, cur)
-  while vias[1] do
-    local w = vias[1]
-    local mark = e and cur and w.vtx and e.cum[w.vtx]
-    local passed
-    if mark then
-      passed = M.stopCrossed(stopPrev, cur, mark)
-    else
-      local wx, wy = anchor:geodeticToEnu(w.lat, w.lon, 0)
-      passed = math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) < M.ARRIVE_M
-    end
-    if not passed then break end
-    table.remove(vias, 1)
-    changed()
-    queue('message', 'Waypoint: ' .. (w.name or 'reached'))
-    queue('event', 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
-  end
-  stopPrev = cur
-  local w = vias[1]
-  return w and e and w.vtx and e.cum[w.vtx] or nil
-end
-
--- Every frame (anchor: the current geodesy anchor; player: {x, y, lat, lon}): the route kept to the destination.
+-- Every check (anchor: the current geodesy anchor; player: {x, y, lat, lon}): the route kept to the destination.
 local function step(anchor, player)
   if not dest or not anchor or not player then return end
   local now = os.clock()
@@ -1451,12 +1400,6 @@ local function step(anchor, player)
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
         avoided = r.avoided, steps = r.steps }
-        -- each waypoint sent with it: its place on this plan (the router's leg end); the car's samples start again
-        local sent = sentVias or {}
-        local ends = M.legEnds(r.legs, #r.points, #sent)
-        for k, w in ipairs(sent) do w.vtx = ends[k] end
-        -- (distances along the new plan: the old plan's progress is no hint there, a loop's other lap would win)
-        stopPrev, progressS = nil, nil
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
         autoForce = true
       else
@@ -1471,19 +1414,36 @@ local function step(anchor, player)
     requestRoute(player)
   end
 
-  -- the next waypoints reached without a planned route (on one: in the route block below)
-  if not route then passStops(anchor, player) end
-  local tx, ty = anchor:geodeticToEnu(dest.lat, dest.lon, 0)
+  -- the next waypoint of a through route reached: passed on (the route through it stays; re-routes leave it out)
+  while not chained and vias[1] do
+    local wx, wy = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0)
+    if math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) >= M.ARRIVE_M then break end
+    local w = table.remove(vias, 1)
+    changed()
+    defer('message', 'Waypoint: ' .. (w.name or 'reached'))
+    defer('event', 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
+  end
+  local stop = chained and vias[1] or nil     -- the maps' queue: its first stop is this leg's end, arrived as a destination
+  local goal = stop or dest
+  local tx, ty = anchor:geodeticToEnu(goal.lat, goal.lon, 0)
   local dx, dy = tx - player.x, ty - player.y
   local dist = math.sqrt(dx * dx + dy * dy)
   info = { dist = dist, bearing = M.bearing(player.x, player.y, tx, ty), remaining = dist }
-  local ahead = #vias > 0             -- (a waypoint still ahead: not arrived, steered toward it without a route)
+  local ahead = not stop and #vias > 0   -- (a through route's waypoint still ahead: not arrived, steered toward it)
   if ahead then tx, ty = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0) end
   local function arrive()
-    -- (the modding API's event: other mods' jobs end here; fired after the GPS is cleared, so a listener's new route
-    -- stays)
-    queue('message', 'Arrived: ' .. (dest.name or 'destination'))
-    queue('event', 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name })
+    if stop then          -- the queue's stop reached: the one move to the next entry (planned at the next check)
+      table.remove(vias, 1)
+      chained = #vias > 0
+      defer('message', 'Stop: ' .. (stop.name or 'reached'))
+      defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
+      if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
+      newLeg()
+      changed()
+      return
+    end
+    defer('message', 'Arrived: ' .. (dest.name or 'destination'))
+    defer('event', 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name })   -- (other mods' jobs end here)
     -- Finish with the stock brakes and parking brake rather than releasing the controls and coasting.
     -- Manual cancellation still releases control immediately; a local path ending is not arrival.
     if auto then M.setAutodrive(false, true) end
@@ -1505,15 +1465,6 @@ local function step(anchor, player)
     end
     progress = i
     progressS = e.cum[i] + t * (e.cum[i + 1] - e.cum[i])
-    if ahead then           -- the waypoints the car passed along the route; one left behind unpassed: planned back to
-      local mark = passStops(anchor, player, e, { s = progressS, off = off, at = now, speed = math.sqrt(vx * vx + vy * vy) })
-      if mark and progressS > mark + M.STOP_MISS_M and not pendingId and now - lastRequest > M.REROUTE_S then
-        requestRoute(player)
-      end
-      ahead = #vias > 0
-      local w = vias[1] or dest
-      tx, ty = anchor:geodeticToEnu(w.lat, w.lon, 0)
-    end
     local remaining = e.cum[n] - (e.cum[i] + t * (e.cum[i + 1] - e.cum[i]))
     info.remaining = remaining + off
     info.off = off
@@ -1550,10 +1501,7 @@ local function step(anchor, player)
         stuckTries = stuckTries + 1
         if stuckTries >= 2 then         -- the path given again did not help: onto the route ahead
           stuckTries = 0
-          if nodes and recoverAhead(e, nodes, i, t) then
-            M.autoRecoveries = (M.autoRecoveries or 0) + 1
-            if stopPrev then stopPrev.carry = M.AUTO_RECOVER_M + M.STOP_SLACK_M end   -- (moved on along the route)
-          end
+          if nodes and recoverAhead(e, nodes, i, t) then M.autoRecoveries = (M.autoRecoveries or 0) + 1 end
         end
         routedTo, progRemaining = nil, nil          -- planned and given again at this check
         autoForce = true
@@ -1600,7 +1548,7 @@ function M.reset()
   signalWaitAt, signalWaitSince = nil, nil
   surfaceGap=false
   routedTo, info, lastCheck, enu, progress, progressS = nil, nil, -math.huge, nil, 1, nil
-  lineKey, stopPrev = nil, nil
+  lineKey = nil
   autoPath, autoRoadPath, autoSerial, pathWait, vehGraph = nil, nil, nil, nil, {}
   autoForce, autoBlocked = true, false
   autoFinished = nil
@@ -1614,7 +1562,7 @@ do
   local carry = rawget(_G, M.CARRY)
   if carry ~= nil then
     rawset(_G, M.CARRY, nil)
-    if type(carry) == 'table' then pcall(M.setRoute, carry) end
+    if type(carry) == 'table' then pcall(carry.queue and M.setQueue or M.setRoute, carry) end   -- (queue: the maps')
   end
 end
 

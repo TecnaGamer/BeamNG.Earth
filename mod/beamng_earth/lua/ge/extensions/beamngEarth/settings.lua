@@ -1239,8 +1239,8 @@ function M.uiMapTeleport(lat, lon, name)
 end
 
 -- The maps' ONE GPS write (tq250/tq257, GitHub #935 / #886): set the destination, the stops, or Clear. points
--- { {lat, lon, name}... }: the stops in order, the destination last (gps.setRoute; one point: a plain destination; none:
--- Clear). rev: the GPS state's revision the edit was made from (gps.stopsRev, uiMapState's gpsRev), required: a write
+-- { {lat, lon, name}... }: the stops in order, the destination last (gps.setQueue: driven to one after another, tq266;
+-- one point: a plain destination; none: Clear). rev: the GPS state's revision the edit was made from (gps.stopsRev, uiMapState's gpsRev), required: a write
 -- from any other (a stop passed, arrived, another edit taken first, a reload, none given) is refused (stale), never
 -- written over the GPS (tq255/tq257, Codex r250a/r250b). { ok, error, stale, rev: the revision now }.
 function M.uiMapRoute(points, rev)
@@ -1253,7 +1253,7 @@ function M.uiMapRoute(points, rev)
     gps.clear()
     return { ok = true, rev = gps.stopsRev() }
   end
-  local ok, why = gps.setRoute(points)
+  local ok, why = gps.setQueue(points)
   return { ok = ok == true, error = (not ok) and why or nil, rev = gps.stopsRev() }
 end
 
