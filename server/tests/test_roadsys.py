@@ -1641,6 +1641,37 @@ class PinBoxTest(unittest.TestCase):
         b = self._field(frame, pe, pn, (e0 - 50.0, n0 - 50.0, e0 + 70.0, n0 + 450.0))
         self.assertEqual(a.tobytes(), b.tobytes(), (a, b))
 
+    def test_box_independence_property(self):
+        """(tq259 r14, the invariant kept by the scope cut, finite inputs) for random winding lines with random digs
+        (0..5 m: tapers 12..62.5 m), the change at fixed points is byte-identical in the tight box round them and in
+        boxes grown by 0..600 m on each side, whatever the box shows of each line."""
+        rng = np.random.default_rng(259)
+        e0, n0 = 300.0, 300.0
+        for trial in range(16):
+            shapes = []
+            for _ in range(int(rng.integers(2, 5))):
+                nk = int(rng.integers(40, 200))
+                hd = rng.uniform(0.0, 2.0 * np.pi) + np.cumsum(rng.normal(0.0, 0.06, nk))
+                e = e0 + rng.uniform(-80.0, 80.0) + np.concatenate([[0.0], np.cumsum(2.5 * np.cos(hd[1:]))])
+                n = n0 + rng.uniform(-80.0, 80.0) + np.concatenate([[0.0], np.cumsum(2.5 * np.sin(hd[1:]))])
+                dig = np.zeros(nk)
+                for _ in range(int(rng.integers(0, 3))):
+                    a = int(rng.integers(0, nk))
+                    dig[a:a + int(rng.integers(5, 80))] = rng.uniform(0.2, 5.0)
+                shapes.append((e, n, 7.0 - dig))
+            frame, _, _ = self._setup(shapes)
+            pe = e0 + rng.uniform(-60.0, 60.0, 8)
+            pn = n0 + rng.uniform(-60.0, 60.0, 8)
+            tight = (float(pe.min()), float(pn.min()), float(pe.max()), float(pn.max()))
+            ref = self._field(frame, pe, pn, tight)
+            for _ in range(5):
+                g = rng.uniform(0.0, 600.0, 4)
+                box = (tight[0] - g[0], tight[1] - g[1], tight[2] + g[2], tight[3] + g[3])
+                got = self._field(frame, pe, pn, box)
+                self.assertEqual(ref.tobytes(), got.tobytes(), (trial, box, ref, got))
+            self.doCleanups()
+
+
 class PinTaperVersionTest(unittest.TestCase):
     """(694, Codex r252r P2) a dig pin's own taper (qtaper) needs a native module that has it: an R1-only build claimed
     690 too and passed the check, then rejected qtaper. Every distinct native behaviour its own version."""

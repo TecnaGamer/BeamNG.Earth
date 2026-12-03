@@ -83,6 +83,11 @@ pins are today.
 | R4 | - | - | SURFACE_KERNEL, same build | same bump | unchanged |
 | R3 | 11 | 6 (seg tags) | later | later | unchanged |
 One bump for R1 + R2 + R4 together. Native numbers to be re-checked against roads-worse-fix's claims at merge.
+As built (tq259 round 14, the scope cut): R1 and R2 only (R3 and R4 not built). QP_FORMAT 11 (10: R1, 11: the
+landing's knot bounds, Codex r252r P2); SQ_FORMAT unchanged at 4 (the square does not store the credited dig);
+earthfast 694 (697 at the merge with roads-worse-fix), HEIGHTS / SURFACE / PIN_TAPER_KERNEL 694; BNE_ROADSYS 15 (17
+at that merge); BNE_ROADSHAPE (P3b) unchanged: its pins carry no taper and take the same bits. Squares on disk are
+re-keyed by the earthfast VERSION in their rssq name (roadsys square cache), not by QP_FORMAT itself.
 
 ## 6. Risks
 - R1 gives clearance back at real underpasses that sit close to a mapped bridge end (short bridges over a sunken
@@ -93,7 +98,7 @@ One bump for R1 + R2 + R4 together. Native numbers to be re-checked against road
 - R2 widens digs: more ground under neighbours moves (surface_buried, lips).
 - R4 narrows shoulders of decks beside ground roads; where the pair really is stacked away from its crossing
   (a long along run with floors) the 15 m test must keep it exempt. Cause not confirmed (section 1).
-- Old and new mixing: one BNE_ROADSYS bump, squares re-keyed by QP_FORMAT.
+- Old and new mixing: one BNE_ROADSYS bump, squares re-keyed by the earthfast VERSION (each QP_FORMAT has its own).
 
 ## 7. Tests (fail first)
 - prof.rs: a_street_at_a_decks_landing_is_not_dug (street 15 m from a free deck end, ground level: lower stays
