@@ -1163,7 +1163,8 @@ class KillTest(unittest.TestCase):
     def test_the_posix_look_on_real_descriptors(self):
         """_look_exit on POSIX: a pipe whose write end is open ALIVE, closed EXITED (POLLHUP), a descriptor not open
         UNKNOWN (POLLNVAL; CPython's selector calls it ready), its exit code collected EXITED whatever the sentinel;
-        the same through select() where there is no poll() (EBADF raised: UNKNOWN)."""
+        the same through select() where there is no poll() (the closed one refused by _fd_id before the call:
+        UNKNOWN)."""
         import select
         import types
         r, w = os.pipe()
@@ -1601,7 +1602,8 @@ class KillTest(unittest.TestCase):
 
     def test_every_exit_look_is_the_tri_state_one(self):
         """Codex r259e-ram P2 (sibling sweep): no pool code reads a worker's sentinel or waits on it but _look_exit's
-        helpers (one place decides "ended" from it, three-valued); the two-valued _exited is gone; every "running"
+        helpers (one place decides "ended" from it, three-valued); select() / poll() only after _fd_id proved the
+        descriptor and checked again after (Codex r259l-ram P2); the two-valued _exited is gone; every "running"
         reader reads the collected exit code alone (_running)."""
         import inspect
         src = inspect.getsource(pools)
@@ -1611,9 +1613,17 @@ class KillTest(unittest.TestCase):
         self.assertNotIn(".sentinel", src)
         self.assertEqual(src.count("connection.wait("), 1)
         self.assertIn("connection.wait(", inspect.getsource(pools._look_handle))
+        look = inspect.getsource(pools._look_fd).split('"""')[2]
         for call in ("select.select(", ".poll(0)", "register("):
             self.assertEqual(src.count(call), 1, call)
-            self.assertIn(call, inspect.getsource(pools._look_fd))
+            self.assertIn(call, look)
+            # (Codex r259l-ram P2: proven before the call, the same after it)
+            self.assertLess(look.index("before = _fd_id(fd)"), look.index(call), call)
+            self.assertLess(look.index(call), look.index("_fd_id(fd) == before"), call)
+        self.assertEqual(look.count("_fd_id(fd)"), 2)
+        self.assertIn("if before is None:\n        return UNKNOWN", look)
+        self.assertEqual(src.count("os.fstat("), 1)
+        self.assertIn("os.fstat(", inspect.getsource(pools._fd_id))
         for name in ("_kill", "_kill_bound"):
             body = inspect.getsource(getattr(pools, name))
             self.assertNotIn("returncode", body.split('"""')[2], name)    # (ended only through _look_exit / ESRCH)

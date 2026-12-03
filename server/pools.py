@@ -488,9 +488,9 @@ def _look_exit(popen):
     """Whether a worker process has ended, three-valued (Codex r259e-ram P2: a probe that fails is no proof of
     either): EXITED only on proof (its exit code collected; its sentinel ready on a valid descriptor: POSIX, the
     worker's end of that pipe closed by its exit, before anyone collects it; Windows, its process handle signalled);
-    ALIVE when the look worked and saw no end; UNKNOWN for anything else (no sentinel; an invalid or erroring
-    descriptor, POLLNVAL / POLLERR, which CPython's selector reports as ready; the look raising any exception). Never
-    waits."""
+    ALIVE when the look worked and saw no end; UNKNOWN for anything else (no sentinel; a descriptor _fd_id cannot
+    prove an open pipe, before or after the call; an erroring one, POLLNVAL / POLLERR, which CPython's selector
+    reports as ready; the look raising any exception). Never waits."""
     try:
         if getattr(popen, "returncode", None) is not None:
             return EXITED
