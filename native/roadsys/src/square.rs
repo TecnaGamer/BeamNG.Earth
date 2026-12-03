@@ -378,6 +378,7 @@ pub struct SqStroke {
     pub mlows: Vec<f64>,                    // (693, tq255) its record's portals (runs' mouth ends): dug as lows are, kept apart
     pub kcases: Vec<KeepCase>,              // (694, tq257) every station that may be kept with its whole question (keep: those kept with nothing flagged)
     pub tq: Vec<[TunEnd; 2]>,               // (694, tq257) with the record: per tunnel range (sup order) its two ends' questions
+    pub tpts: Vec<[P2; 2]>,                 // (695, tq259) with the record: per tunnel range its two mapped end points, exact (the net line's, not the knots' chord): tunnel_mouths' owner point
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
@@ -564,7 +565,11 @@ impl Square {
                     let e = if own.hi { rb } else { ra };
                     let inside = if own.hi { (e - 0.01).max(ra) } else { (e + 0.01).min(rb) };
                     let of = st.feature_at(inside).or(st.feature_at(s)).unwrap_or("").to_string();
-                    let op = if own.inner { at(e).map(|x| x.0).unwrap_or(p) } else { p };
+                    // (the owner point: the range end's exact mapped point (tpts, the net line's: the map vertex Python's
+                    // part ends at), not the knots' chord through it, which cuts a corner by up to h / 2; a square
+                    // without tpts (none: tunnels off) the chord's)
+                    let op = st.tpts.get(own.range).map(|q| q[own.hi as usize])
+                        .unwrap_or_else(|| if own.inner { at(e).map(|x| x.0).unwrap_or(p) } else { p });
                     out.push((p, [t[0] * sign, t[1] * sign], hole, f, st.uid, TunEnd { feat: of, p: op }, own.inner));
                 }
             }
@@ -664,6 +669,8 @@ impl Square {
             put_cases(&mut b, &st.kcases);
             u(&mut b, st.tq.len() as u64);
             for q in &st.tq { put_end(&mut b, &q[0]); put_end(&mut b, &q[1]); }
+            u(&mut b, st.tpts.len() as u64);
+            for e in &st.tpts { for q in e { f(&mut b, q[0]); f(&mut b, q[1]); } }
             f(&mut b, st.hand_m);
             u(&mut b, st.floors.len() as u64);
             for a in &st.floors { f(&mut b, *a); }
@@ -752,6 +759,10 @@ impl Square {
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
             for _ in 0..n { st.mlows.push(fl(&mut pos)?); }
             { let mut r = Rd { b: body, pos }; st.kcases = r.cases()?; let n = r.n(48)?; for _ in 0..n { st.tq.push([r.end()?, r.end()?]); } pos = r.pos; }
+            // (695: the ranges' exact end points, one pair per question pair or none)
+            let n = rd(&mut pos)? as usize;
+            if n != 0 && n != st.tq.len() { return Err("roadsys square: tunnel end points".into()); }
+            for _ in 0..n { st.tpts.push([[fl(&mut pos)?, fl(&mut pos)?], [fl(&mut pos)?, fl(&mut pos)?]]); }
             st.hand_m = fl(&mut pos)?;
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
@@ -1029,7 +1040,11 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
         kk.dedup_by(|a, b| absf(*a - *b) < 1e-9);
         strokes[k].keep = kk;
         strokes[k].kcases = cs;
-        if tunnels { strokes[k].tq = (0..ranges[si].len()).map(|r| [tend(si, r, false), tend(si, r, true)]).collect(); }
+        if tunnels {
+            strokes[k].tq = (0..ranges[si].len()).map(|r| [tend(si, r, false), tend(si, r, true)]).collect();
+            let so = &net.strokes[si];
+            strokes[k].tpts = ranges[si].iter().map(|&(a, b)| [so.line.at(a).0, so.line.at(b).0]).collect();
+        }
     }
 }
 
@@ -1255,6 +1270,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         let mut b: Vec<u8> = Vec::new();
         put_cases(&mut b, &st.kcases);
         for q in &st.tq { put_end(&mut b, &q[0]); put_end(&mut b, &q[1]); }
+        for e in &st.tpts { for q in e { put_f(&mut b, q[0]); put_f(&mut b, q[1]); } }
         h = net::uid_of("kcases", &[h, st.uid, fnv(&b)]);
     }
     out.key = h;
@@ -1923,6 +1939,35 @@ mod tests {
     /// owner: the feature and that mapped end's point), the pin lines' mouth distances (dm) and so legacy_weights, and
     /// the bytes. One legacy question per tunnel (tq[r][0] == tq[r][1]), the two tunnels' apart.
     #[test]
+    fn a_portals_owner_point_is_the_mapped_vertex_not_the_knots_chord() {
+        // (695, tq259 own pass) a tunnel ending at a 60 degree corner of its way: the squares' knots (h apart) cut the
+        // corner, so the portal's point on their chord lies off the map vertex Python's part ends at; tunnelrec._ends
+        // matches the owner point within OWN_M (1 m), so the owner point must be the vertex itself (tpts, exact),
+        // through the bytes too
+        let (c, sn) = (0.5f64, 0.866_025_403_784_438_6f64);
+        let v = [602.5, 1000.0];
+        let mut t = seg("t|0", &[[100.0, 1000.0], v, [v[0] + 800.0 * c, v[1] + 800.0 * sn]], 4, 0, 60.0, &[], None);
+        let len = 502.5 + 800.0;
+        t.tunnel = vec![(300.0 / len, 502.5 / len)];
+        t.level = vec![(300.0 / len, 502.5 / len, -1.0)];
+        let p = Place { segs: vec![t], ..Default::default() };
+        let flat = |pts: &[P2]| -> Vec<f64> { vec![50.0; pts.len()] };
+        prof::store_clear();
+        let sq = solve(&p, (0, 0), &flat, Opts { tunnels: true, ..Default::default() });
+        let pm = sq.tunnel_mouths();
+        let hi = pm.iter().find(|m| absf(m.5.p[0] - v[0]) < 5.0 && absf(m.5.p[1] - v[1]) < 5.0).unwrap_or_else(|| panic!("no portal near the corner: {:?}", pm));
+        assert!(absf(hi.5.p[0] - v[0]) < 1e-6 && absf(hi.5.p[1] - v[1]) < 1e-6, "owner {:?}, vertex {:?}, chord point {:?}", hi.5.p, v, hi.0);
+        let back = Square::from_bytes(&sq.to_bytes()).unwrap();
+        let pb = back.tunnel_mouths();
+        assert_eq!(format!("{:?}", pb), format!("{:?}", pm));
+        // (the bytes refuse end points that do not pair with the questions)
+        let mut bad = sq.clone();
+        let k = bad.strokes.iter().position(|s| !s.tpts.is_empty()).unwrap();
+        bad.strokes[k].tpts.push([[0.0, 0.0], [0.0, 0.0]]);
+        assert!(Square::from_bytes(&bad.to_bytes()).is_err());
+    }
+
+    #[test]
     fn a_portal_names_its_own_tunnels_end_for_every_reader() {
         let mut t = seg("t|0", &[[100.0, 1000.0], [1900.0, 1000.0]], 4, 0, 60.0, &[], None);
         t.tunnel = vec![(500.0 / 1800.0, 600.0 / 1800.0), (616.0 / 1800.0, 800.0 / 1800.0)];
@@ -1951,7 +1996,7 @@ mod tests {
         // (Python's portals: four, each its own owner: feature t, the owner's point the portal's own)
         let pm = sq.tunnel_mouths();
         assert_eq!(pm.len(), 4, "{:?}", pm);
-        for m in &pm { assert!(m.5.feat == "t" && m.5.p == m.0 && !m.6, "{:?}", m); }
+        for m in &pm { assert!(m.5.feat == "t" && absf(m.5.p[0] - m.0[0]) < 1e-9 && absf(m.5.p[1] - m.0[1]) < 1e-9 && !m.6, "{:?}", m); }
         for x in [600.0, 700.0, 716.0, 900.0] { assert!(pm.iter().any(|m| absf(m.0[0] - x) < 1e-6), "{} in {:?}", x, pm); }
         let mut seen = 0;
         for l in pins(&sq).into_iter().filter(|l| l.feat == "t") {
