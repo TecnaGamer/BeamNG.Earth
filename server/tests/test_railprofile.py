@@ -387,6 +387,28 @@ class RailTunnelCopiesTest(unittest.TestCase):
             dx = float(rng.uniform(0.0004, 0.003))
             self.check(int(rng.integers(1, 4)), dx, 0.5 - float(rng.uniform(0.1, 0.9)) * dx)
 
+    def test_a_bed_kept_meanwhile_by_another_thread_is_the_one(self):
+        """Two threads lay one key at once (walks from two parts, two copies): each takes the first bed kept."""
+        load, mids, cells = self.fixture(1, 0.002, 0.499)
+        _r, alone = self.bed(load, mids[1], cells[1])
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        real = railprofile._tunnel_in
+        other = {}
+
+        def racing(*a):
+            got = real(*a)
+            if got is not None and got[2] and not other:   # (another thread keeps its bed under the key meanwhile)
+                other["bed"] = (got[1][0], got[1][1] + 1.0)
+                with railprofile._TUNNELS_LOCK:
+                    railprofile._TUNNELS[got[0]] = other["bed"]
+            return got
+        with unittest.mock.patch.object(railprofile, "_tunnel_in", racing):
+            _r, z = self.bed(load, mids[1], cells[1])
+        self.assertEqual(len(railprofile._TUNNELS), 1)
+        np.testing.assert_array_equal(z, alone + 1.0, "the bed the other thread kept, not its own")
+        self.assertIs(railprofile._TUNNELS[next(iter(railprofile._TUNNELS))], other["bed"])
+
     @unittest.expectedFailure
     def test_the_bed_is_the_same_whichever_part_is_laid_first(self):
         """The whole invariant (one canonical copy per part): not met, as before 5b9f57727. The bed kept is the one

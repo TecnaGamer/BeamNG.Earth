@@ -294,6 +294,11 @@ def _tunnel(frame, akey, load, ground, part):
     key, got, made = got
     if made and b.complete:     # (a short read: laid again by the build made again)
         with _TUNNELS_LOCK:
+            # (another thread's bed laid meanwhile under this key is the one: two threads walking from two parts read
+            # two copies, and each kept its own, two beds in one run; the first kept wins, as for a later caller)
+            if key in _TUNNELS:
+                _TUNNELS.move_to_end(key)
+                return _TUNNELS[key]
             _TUNNELS[key] = got
             while len(_TUNNELS) > TUNNEL_MEMO:
                 _TUNNELS.popitem(last=False)
