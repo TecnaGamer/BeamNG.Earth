@@ -8389,7 +8389,16 @@ class Server:
             if anchor is None:
                 continue
             loop = self.loop
-            lease = farowner.start(self, ck, "retex", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
+            try:
+                lease = farowner.start(self, ck, "retex", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
+            except Exception as e:          # refused (a shut pool, no thread to start): fn never runs, ck stays free
+                # (the raise went to retex_request, the done callbacks and Connection._stream's pump: it ended that
+                # game's far stream); asked again at the next pump, rate-bounded by _retex_next above
+                self.retex_todo.add(ck)
+                self.retex_stats["refused"] = self.retex_stats.get("refused", 0) + 1
+                if self.retex_stats["refused"] <= 3:
+                    log.warning("live retexture not started: %r", e)
+                return
             if lease is None:               # (_retex_pick passed over busy slots: not reached)
                 continue
             fut = lease.fut

@@ -1710,6 +1710,49 @@ class DispatchGuard(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(ran, ["started"])
 
+    def test_refused_live_retexture_stays_asked_and_raises_nowhere(self):
+        """A live re-render whose dispatch is refused (a shut tile pool, or one that cannot start a thread): the raise
+        went out of _retex_pump into retex_request, the _tile_done/_retex_done callbacks and Connection._stream (whose
+        pump call would end that game's far stream). Now nothing raises, the tile stays asked (retex_todo), no lease
+        or writer is left, a warning names it, and the next pump with a working pool re-renders it."""
+        for mode in ("before", "after"):
+            with self.subTest(mode=mode):
+                if self.h is not None:
+                    self.h.close()
+                h = self.harness()
+                s = h.s
+                tile = ff.Tile(1, 4, 0)
+                ck = h.ck = s.far_ck(1, tile.key)
+                h.connect(shown=[ck])
+                writers = lambda: [w for k, c, w in h.entered if k == "build" and c == ck]     # noqa: E731
+
+                async def run():
+                    s.loop = asyncio.get_running_loop()
+                    self.cache(ck, tile).stale = True
+                    # (every submit refused: RaisingPool lets the ones after its first through)
+                    refusing = SimpleNamespace(submit=lambda *a, **k: RaisingPool(mode).submit(*a, **k))
+                    real, s.tile_pool = s.tile_pool, refusing
+                    s._retex_next = 0
+                    with self.assertLogs(earthd.log, "WARNING") as logs:
+                        s.retex_request(ck)                 # (raised RuntimeError before the fix)
+                        s._retex_pump()                     # (as Connection._stream's pump: no raise)
+                    self.assertTrue(any("live retexture not started" in m for m in logs.output), logs.output)
+                    self.assertIn(ck, s.retex_todo, "the refused re-render was forgotten")
+                    self.assertEqual((s.far_owner, s.tile_inflight, s.retex_busy, writers()), ({}, {}, 0, []))
+                    self.assertGreaterEqual(s.retex_stats.get("refused", 0), 1)
+                    s.tile_pool = real
+                    if s._retex_timer is not None:
+                        s._retex_timer.cancel()
+                        s._retex_timer = None
+                    s._retex_next = 0
+                    s._retex_pump()
+                    await h.entered_n("build", ck, 1)
+                    h.open_all()
+                    await h.until(lambda: not s.far_owner and not s.retex_busy, "the re-render done")
+                    self.assertEqual((len(writers()), s.retex_stats["started"]), (1, 1))
+                asyncio.run(run())
+                self.assertEqual(h.violations, [])
+
     def test_every_far_submit_goes_through_dispatch(self):
         """No far slot writer is handed to an executor any other way (AST: run_in_executor / submit of tile_pool,
         restore_pool or _delete_pool in earthd.py; the native rebuild by Server._far_dispatch)."""
