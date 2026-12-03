@@ -471,6 +471,37 @@ def telemetry_on():
 
 
 SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
+USER_DIR_OPT = "--user-dir"
+USER_DIR_MIN = len("--us")      # (earthd's argparse takes any unambiguous prefix; "--u" is also --update-check's)
+
+
+def server_profile(user_dir, extra):
+    """(profile, extra): the user folder the server will serve, as an absolute path, and the server options without
+    any --user-dir of their own. The supervisor puts its folder first and the player's options after it, and earthd's
+    argparse takes the last one, in any of its forms ("--user-dir B", "--user-dir=B", an unambiguous prefix such as
+    "--user B"; none after a bare "--"): the snapshot of that start was of the supervisor's folder while the server
+    served the forwarded one (tq259 round 6, Codex r259e #3). A relative folder is the supervisor's cwd's (what the
+    player typed it against; the server runs in ROOT). Both supervisors call this once per start and use the result
+    for the settings read, the cliff preparation, the restart page's view and the one --user-dir of the command.
+    A trailing option with no value is left in place (the server's argparse refuses it, as before)."""
+    profile, out, i = user_dir, [], 0
+    items = list(extra)
+    while i < len(items):
+        a = items[i]
+        if a == "--":
+            out += items[i:]
+            break
+        name, eq, value = a.partition("=")
+        if len(name) >= USER_DIR_MIN and USER_DIR_OPT.startswith(name):
+            if eq:
+                profile, i = value, i + 1
+                continue
+            if i + 1 < len(items):
+                profile, i = items[i + 1], i + 2
+                continue
+        out.append(a)
+        i += 1
+    return (os.path.abspath(profile) if profile else profile), out
 
 
 def start_settings(user_dir):
@@ -658,12 +689,13 @@ def restart_extra(own, first):
 
 
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None):
+    # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6)
+    user_dir, extra = server_profile(user_dir, extra)
     cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
     cmd += ["--server", "--user-dir", user_dir] + RECOMMENDED + extra
     if telemetry_on() and "--offline" not in extra:
         cmd += ["--telemetry", "on"]
     env = dict(os.environ)
-    env["BNGEARTH_PARENT"] = str(os.getpid())      # the server ends when this launcher does (watch_parent)
     if sys.platform.startswith("linux"):    # (gamescope's WSI layer aborted the server's GPU kernels: earthd.main)
         env.setdefault("DISABLE_GAMESCOPE_WSI", "1")
     try:            # (the game's own files: an add-on mod replacing one needs a restart, addonrun.mod_code)
@@ -675,11 +707,6 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
     settings, settings_ok = start_settings(user_dir)    # (one read of the settings file for all below, tq259)
-    try:            # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well)
-        import cpupin
-        env[cpupin.SNAPSHOT_ENV] = cpupin.snapshot_text(settings)[0]
-    except Exception:
-        env[SNAPSHOT_ENV] = "{}"
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
         sq = ground_square_setting(user_dir, settings)
         if sq:
@@ -692,6 +719,14 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         k, sep, v = kv.partition("=")
         if sep and k:
             env[k] = v
+    # the launcher's own variables after that overlay, which cannot replace them (tq259 round 6, Codex r259e #4: an
+    # empty BNGEARTH_PARENT turned both parent guards off, a snapshot of its own made the server's a second view)
+    env["BNGEARTH_PARENT"] = str(os.getpid())      # the server ends when this launcher does (watch_parent)
+    try:            # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well)
+        import cpupin
+        env[cpupin.SNAPSHOT_ENV] = cpupin.snapshot_text(settings)[0]
+    except Exception:
+        env[SNAPSHOT_ENV] = "{}"
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
     if not settings_ok:
         say("The settings file could not be read; the world server starts with the default settings.")

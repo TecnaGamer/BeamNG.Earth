@@ -79,15 +79,7 @@ def main():
         install.setup_venv(dry_run=False)
 
     help_text = server_flags(py)
-    cmd = [py, EARTHD, "--user-dir", user_dir]
-    skipped = []
-    for flag, value in RECOMMENDED:
-        if has_flag(help_text, flag):
-            cmd += [flag, value]
-        else:
-            skipped.append(flag)
-    extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-    cmd += extra
+    cmd, user_dir, extra, skipped = server_command(py, user_dir, args.extra, help_text)
     # anonymous usage reports (server/telemetry.py), as the app's launcher: BNE_TELEMETRY=off turns them off
     telemetry = os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no") \
         and not os.environ.get("CI")        # (never the CI's or a test's servers: they are not players)
@@ -116,6 +108,24 @@ def main():
         sys.exit(run_restarting(cmd, user_dir, base_env, pick=pick))
     except KeyboardInterrupt:
         sys.exit(0)
+
+
+def server_command(py, user_dir, args_extra, help_text):
+    """(cmd, profile, extra, skipped): the server's command for this start, the user folder it serves (absolute, the
+    player's forwarded --user-dir included: launcher.server_profile, tq259 round 6, Codex r259e #3; the start's
+    settings read, the lines below and every restart use it), the player's options without their --user-dir, and the
+    recommended flags this server version does not have."""
+    from launcher import server_profile
+    extra = args_extra[1:] if args_extra[:1] == ["--"] else args_extra
+    profile, extra = server_profile(user_dir, extra)
+    cmd = [py, EARTHD, "--user-dir", profile]
+    skipped = []
+    for flag, value in RECOMMENDED:
+        if has_flag(help_text, flag):
+            cmd += [flag, value]
+        else:
+            skipped.append(flag)
+    return cmd + extra, profile, extra, skipped
 
 
 def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None):

@@ -898,6 +898,120 @@ class Round6OneViewTest(unittest.TestCase):
                 self.assertEqual(reader(folder), {}, "located but unreadable: {}")
 
 
+class Round6ProfileTest(unittest.TestCase):
+    """tq259 round 6 (Codex r259e #3, #4): the folder a server start reads its settings from is the folder the server
+    serves (a forwarded --user-dir in any form argparse takes, a relative one resolved once against the supervisor's
+    cwd), on every spawn path (the launcher's first start and restarts: start_server; start.py: server_command), and
+    the launcher's own variables are set after BNGE_SERVER_ENV, which cannot replace them."""
+    A = {"version": 4, "serverCores": "2"}
+    B = {"version": 4, "serverCores": "4"}
+
+    def spawn(self, a_dir, extra, server_env=""):
+        """launcher.start_server with the process faked: (cmd, env, the folders read)."""
+        import launcher
+        reads = []
+        real = experimental.read_settings
+
+        def read(user_dir):
+            reads.append(user_dir)
+            return real(user_dir)
+        with mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "row"), mock.patch.object(launcher, "game_install_dir", return_value=None), \
+                mock.patch.object(experimental, "read_settings", side_effect=read), \
+                mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": server_env, "BNE_CLIFFS": "off"}, clear=False):
+            launcher.start_server(a_dir, list(extra), os.path.join(a_dir, "logs", "server.log"))
+        return popen.call_args.args[0], popen.call_args.kwargs["env"], reads
+
+    def folders(self, root):
+        a, b = os.path.join(root, "A"), os.path.join(root, "B")
+        write_settings(a, self.A)
+        write_settings(b, self.B)
+        return a, b
+
+    def assert_one_profile(self, cmd, env, reads, want):
+        import cpupin
+        flags = [i for i, x in enumerate(cmd) if x.startswith("--us") or x == "--user-dir"]
+        self.assertEqual(len(flags), 1, f"one --user-dir in {cmd}")
+        self.assertEqual(cmd[flags[0] + 1], want)
+        self.assertTrue(os.path.isabs(cmd[flags[0] + 1]))
+        self.assertEqual(reads, [want], "the start's one read is of the folder the server serves")
+        self.assertEqual(json.loads(env[cpupin.SNAPSHOT_ENV]).get("serverCores"), self.B["serverCores"])
+
+    def test_profile_forms(self):
+        import launcher
+        sp = launcher.server_profile
+        a, b = os.path.abspath("A"), os.path.abspath("B")
+        self.assertEqual(sp("A", ["--verbose"]), (a, ["--verbose"]))
+        for extra in (["--user-dir", "B"], ["--user-dir=B"], ["--user", "B"], ["--us=B"], ["--user-d", "B"],
+                      ["--user-dir", "C", "--user-dir=B"]):
+            with self.subTest(extra=extra):
+                self.assertEqual(sp("A", ["--port", "1"] + extra + ["--verbose"]), (b, ["--port", "1", "--verbose"]))
+        self.assertEqual(sp("A", ["--u", "B"]), (a, ["--u", "B"]), "ambiguous with --update-check: not ours")
+        self.assertEqual(sp("A", ["--update-check", "off"]), (a, ["--update-check", "off"]))
+        self.assertEqual(sp("A", ["--", "--user-dir", "B"]), (a, ["--", "--user-dir", "B"]), "after --: positional")
+        self.assertEqual(sp("A", ["--user-dir"]), (a, ["--user-dir"]), "no value: left for argparse to refuse")
+        self.assertEqual(sp("A", ["--user-dir=C:\\x"])[0], os.path.abspath("C:\\x"))
+
+    def test_launcher_forwarded_profile(self):
+        with tempfile.TemporaryDirectory() as root:
+            a, b = self.folders(root)
+            for extra in (["--user-dir=" + b], ["--user-dir", b], ["--user", b]):
+                with self.subTest(extra=extra):
+                    self.assert_one_profile(*self.spawn(a, extra), b)
+
+    def test_launcher_restart_keeps_the_forwarded_profile(self):
+        import launcher
+        with tempfile.TemporaryDirectory() as root:
+            a, b = self.folders(root)
+            with mock.patch.object(launcher, "cache_dir_arg", return_value=None):
+                extra = launcher.restart_extra(["--user-dir", b], ["--user-dir", b])
+            self.assert_one_profile(*self.spawn(a, extra), b)
+
+    def test_relative_profile_is_the_supervisors_cwd(self):
+        with tempfile.TemporaryDirectory() as root:
+            a, b = self.folders(root)
+            here = os.getcwd()
+            os.chdir(root)
+            try:
+                cmd, env, reads = self.spawn(a, ["--user-dir", "B"])
+            finally:
+                os.chdir(here)
+            self.assert_one_profile(cmd, env, reads, os.path.join(os.path.realpath(root), "B"))
+
+    def test_overlay_cannot_replace_launcher_variables(self):
+        import cpupin
+        with tempfile.TemporaryDirectory() as root:
+            a, b = self.folders(root)
+            cmd, env, reads = self.spawn(b, [], server_env=f"BNGEARTH_PARENT= {cpupin.SNAPSHOT_ENV}={{}} OTHER=1")
+        self.assertEqual(env["BNGEARTH_PARENT"], str(os.getpid()))
+        self.assertEqual(json.loads(env[cpupin.SNAPSHOT_ENV]).get("serverCores"), "4")
+        self.assertEqual(env["OTHER"], "1", "the overlay still applies to anything else")
+
+    def test_start_py_forwarded_profile(self):
+        import start
+        with tempfile.TemporaryDirectory() as root:
+            a, b = self.folders(root)
+            for args_extra in (["--", "--user-dir=" + b], ["--user", b], [f"--user-dir={b}", "--verbose"]):
+                with self.subTest(extra=args_extra):
+                    cmd, profile, extra, _skipped = start.server_command("py", a, args_extra, "")
+                    self.assertEqual(profile, b)
+                    self.assertEqual([x for x in cmd if x.startswith("--us")], ["--user-dir"])
+                    self.assertEqual(cmd[cmd.index("--user-dir") + 1], b)
+                    self.assertNotIn(b, extra)
+                    reads = []
+                    with mock.patch.object(start.install, "say"), \
+                            mock.patch.object(start, "server_log_path", return_value=None), \
+                            mock.patch.object(experimental, "read_settings",
+                                              side_effect=lambda u: reads.append(u) or dict(self.B)):
+                        envs = []
+                        start.run_restarting(cmd, profile, {"PATH": "x"}, run=lambda c, p, e: envs.append(e) or 0)
+                    self.assertEqual(set(reads), {b})
+        import inspect
+        src = inspect.getsource(start.main)
+        self.assertIn("cmd, user_dir, extra, skipped = server_command(", src, "main serves and reads the one profile")
+
+
 class RestartExtraTest(unittest.TestCase):
     def test_cache_folder_read_again(self):
         import launcher
