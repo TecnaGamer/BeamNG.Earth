@@ -123,8 +123,10 @@ What changed in each release of BeamNG.Earth, newest first.
   while the game keeps at least four performance cores. That can leave the game fewer threads than before (on a 6
   performance + 8 efficiency core CPU: 10 of 20 instead of 13), and on some CPUs and settings Auto is the old split
   exactly. A new Performance setting, **World server CPU core type** (Auto, Performance cores, Efficiency cores
-  first), chooses; Performance cores starts the world server on performance cores only. It is set once
-  when the world server starts. Where the core types cannot be told apart for sure, the old split is used. On
+  first), chooses; Performance cores is meant to start the world server on performance cores only, where the game
+  can spare them; otherwise (for example four or fewer performance cores and no core count picked) it falls back to
+  Auto. A core count you pick is the most the world server takes, within the same limits. It is set once when the
+  world server starts. Where the core types cannot be told apart for sure, the old split is used. On
   Windows, a world server that a CPU Sets rule (from Process Lasso, for example) places is left alone at its start,
   and under the new split the game is moved to its cores only when it has no CPU Sets of its own; the loading boosts
   still move the world server's processes as before. CPUs whose cores are all alike should split as before. We have

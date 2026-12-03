@@ -280,7 +280,8 @@ M.SCHEMA = {
     label = 'World server CPU cores' },
   -- which kind of core it takes where a CPU has two (Intel 12th gen and later: performance and efficiency cores;
   -- server cpupin.plan_split, tq256): auto = every E-core that fits and at least one P-core
-  -- (more only while its share is short), performance = P-cores only, efficiency = the
+  -- (more only while its share is short), performance = P-cores only where the game can spare them (else
+  -- auto: cpupin.plan_split's fallback), efficiency = the
   -- E-cores first as before. A CPU whose cores are all alike splits the same whatever this says
   serverCoreClass = { kind = 'enum', default = 'auto', values = { 'auto', 'performance', 'efficiency' },
     label = 'World server CPU core type' },
