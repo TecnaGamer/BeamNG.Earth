@@ -291,18 +291,24 @@ class TileTest(unittest.TestCase):
         self.assertLess(float(np.abs(np.diff(e)).max()), 0.1, e)
 
     def test_no_lane_shift_on_a_placed_feature(self):
-        """An exit ramp at the 3-lane piece's end: unplaced, lane_shifts shift its lines toward the ramp; placed, none
-        (the placement says where the lanes are)."""
-        for placed, want_rows in ((False, True), (True, False)):
+        """An exit ramp at the 3-lane piece's end: no lane_shifts of its lines toward the ramp, placed (the placement
+        says where the lanes are) or not (laid by its lanes, roads.road_layout: the road stands where they are; GitHub
+        fork #331)."""
+        for placed in (False, True):
             f = carriageways(placed=placed, ramp=True)[0]
             ids = [str(v) for v in f.ids]
-            self.assertEqual(bool(roads.lane_shifts(f)[ids.index("eB")]), want_rows, placed)
+            self.assertFalse(roads.lane_shifts(f)[ids.index("eB")], placed)
 
-    def test_unplaced_unchanged(self):
-        cells = carriageways(placed=False)
-        rows = roads_out(cells)
-        for fid, sp, pts, _ in rows:
-            self.assertTrue(np.allclose(np.abs(pts[:, 1]), 6.7, atol=0.05), fid)     # (the frame's own metres)
+    def test_unplaced_laid_as_tagged(self):
+        """Without placement=*, the 3-lane pieces stand where right_of:1 puts them (GitHub fork #331: a one-way road
+        adding a lane keeps the median edge of the road it goes on from, the added lane on the driving side): 2 m
+        outward past their tapers, the 2-lane pieces on their lines."""
+        a, b = roads_out(carriageways(placed=False)), roads_out(carriageways(placed=True))
+        for fid in ("eB", "wB"):
+            self.assertAlmostEqual(y_of(a, fid, 0.0), y_of(b, fid, 0.0), delta=0.05, msg=fid)
+            self.assertAlmostEqual(abs(y_of(a, fid, 0.0)), 8.7, delta=0.05, msg=fid)
+        for fid, x in (("eA", -400.0), ("eC", 400.0), ("wA", -400.0), ("wC", 400.0)):
+            self.assertAlmostEqual(abs(y_of(a, fid, x)), 6.7, delta=0.05, msg=fid)
 
 
 def east_with_deck(deck_placed):
@@ -330,7 +336,7 @@ class ConsumersTest(unittest.TestCase):
         from test_grading import FakeMD
 
         def south_side(placed):
-            g = grading.Grader(FRAME, FakeMD(carriageways(placed=placed)[0]),
+            g = grading.Grader(FRAME, FakeMD(carriageways(placed=placed, outer=3)[0]),
                                lambda la, lo: np.full(np.shape(la), 10.0))
             ys = np.arange(-40.0, 0.0, 0.02)
             la, lo, _ = FRAME.enu_to_geodetic(np.zeros(len(ys)), ys, 0.0)
@@ -343,12 +349,13 @@ class ConsumersTest(unittest.TestCase):
         were, away from the joints)."""
         import navgraph
 
-        cells = carriageways()
-        mid = 150.0 - taper_span(cells, "eB")           # (past its tapers' reach: its speed's length)
-        far = -150.0 - taper_span(cells, "eA")
+        # (one lane count all along: no taper, the placed piece eased at one width, PLACEMENT_EASE_*; past its reach)
+        ease = float(np.clip(roads.PLACEMENT_EASE_M_PER_M * 2.0, *roads.PLACEMENT_EASE_M))
+        mid = 150.0 - ease
+        far = -150.0 - ease
 
         def nodes(placed):
-            g = navgraph.build(FRAME, carriageways(placed=placed), flat, (0.0, 0.0))
+            g = navgraph.build(FRAME, carriageways(placed=placed, outer=3), flat, (0.0, 0.0))
             return {k: v for k, v in g["nodes"].items() if -mid <= v[0] <= mid or v[0] <= far}
         a, b = nodes(False), nodes(True)
         moved = [b[k][1] - a[k][1] for k in a if k.startswith("seB_") and k in b]
@@ -362,7 +369,7 @@ class ConsumersTest(unittest.TestCase):
         import signroads
 
         def line_y(placed):
-            f = carriageways(placed=placed)[0]
+            f = carriageways(placed=placed, outer=3)[0]
             rows = signroads.Context(lambda key: f).pavements(FRAME, [[LON, LAT]])
             got = [(fid, sp, line, None) for fid, sp, line, _w in rows if fid == "eB"]
             self.assertTrue(got)
@@ -410,7 +417,7 @@ class ConsumersTest(unittest.TestCase):
         import surface
 
         def rows_at_0(placed):
-            got = surface._road_segments(FRAME, -128.0, -128.0, 256.0, 256, 256, carriageways(placed=placed))
+            got = surface._road_segments(FRAME, -128.0, -128.0, 256.0, 256, 256, carriageways(placed=placed, outer=3))
             segs = got[0]
             cross = segs[(np.minimum(segs[:, 0], segs[:, 2]) <= 128.0) & (np.maximum(segs[:, 0], segs[:, 2]) > 128.0)]
             return np.sort((cross[:, 1] + cross[:, 3]) / 2)
@@ -428,7 +435,7 @@ class ConsumersTest(unittest.TestCase):
         lon = LON + (cols - n / 2) / M_LON
 
         def south_edge(placed):
-            out = sf.paint_roads(np.full(lat.shape, sf.GRASS, np.uint8), lat, lon, carriageways(placed=placed), 1.0)
+            out = sf.paint_roads(np.full(lat.shape, sf.GRASS, np.uint8), lat, lon, carriageways(placed=placed, outer=3), 1.0)
             col = out[:, n // 2]
             paved = np.nonzero(col == sf.ASPHALT)[0]
             return float(n / 2 - paved.max())           # (m north of the middle; rows run south)
