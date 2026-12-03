@@ -1227,6 +1227,7 @@ class ServerRetextureTest(unittest.TestCase):
         self.addCleanup(s.imagery.close)
         res = imagery.ground_res(LAT0, 16)
         a = s.new_anchor(*lonlat(world, world.P[0] - 128 / res, world.P[1] + 128 / res))    # P mid-tile
+        s.anchors[a.id] = a                         # (a kept anchor: farowner O5 admits no writer for a pruned one)
         tile = ff.tile_of("0_0_0")
         ck = (a.id, tile.key)
 
