@@ -106,16 +106,6 @@ class RecordEnds(unittest.TestCase):
         self.assertEqual(E([self.A], ["a"], [t1, t2]), [(None, 12.0)])
         self.assertEqual(E([self.A], ["a"], [t2, t1]), [(None, 30.0)])
 
-    def test_gap_reach_reads_only_gap_mouths_of_the_feature(self):
-        G = tunnelrec._gap_reach
-        q = np.array([50.0, 0.0])
-        self.assertIsNone(G([self.m(50.0, 0.0, 9.0, "a")], "a", q), "a range end's portal is no gap mouth")
-        self.assertIsNone(G([self.m(50.0, 0.0, 9.0, "b", inner=True)], "a", q))
-        self.assertIsNone(G([self.m(50.0 + tunnelrec.MOUTH_NEAR_M + 0.01, 0.0, 9.0, "a", inner=True)], "a", q))
-        # (an inner mouth is matched on its own feature, not the owner's: the range's end may be another way)
-        self.assertEqual(G([self.m(53.0, 0.0, 9.0, "a", of="z", inner=True), self.m(51.0, 0.0, 4.0, "a", of="z", inner=True)],
-                           "a", q), 4.0)
-
     def test_whole_invariant_over_random_networks(self):
         """For random networks and portals (brute force): an end's answer is the reach of the nearest mouth (ties the
         first) that is not inner, whose owner feature is the part's and whose owner point is within OWN_M, else None;
@@ -169,10 +159,11 @@ class RecordEnds(unittest.TestCase):
 
 
 class FillAndGaps(unittest.TestCase):
-    """(695, tq259) _fill, and a record gap mouth INSIDE a part (the only gap portal left since round 12: a gap mouth
-    at a feature seam is a joint, and a network with a joint is the legacy solve, RecordHasNoJoints)."""
+    """(695, tq259) _fill, and (round 13) no portal INSIDE a part: a part with a daylight gap is the legacy solve
+    (LoneBore.test_no_gap_portal_inside_a_part), so solve frames a part's owned ends and nothing else."""
 
     OUT = (0.0, 0.0, -1.0, 0.0, 20.0, "a", "a", 0.0, 0.0, False)
+    END = (104.0, 0.0, 1.0, 0.0, 14.0, "a", "a", 104.0, 0.0, False)
     GAP = (95.0, 0.0, 1.0, 0.0, 12.0, "a", "a", 0.0, 0.0, True)       # (inner: owner point the range's far end)
 
     def test_fill(self):
@@ -188,9 +179,11 @@ class FillAndGaps(unittest.TestCase):
         self.assertEqual(F(0, 2, 1), [0, 2, 1])
         self.assertEqual([s for s in tunnelrec._runs(F(255, 1, 1, 0)) if s[2] and s[0] == s[1]], [])
 
-    def test_solve_frames_a_gap_inside_the_part(self):
-        """solve end to end: one part covered 0..95, the record's gap from 95 on: its owned portal's 20 m hole at 0,
-        the gap mouth's 12 m hole and a frame at 95, the hand-over only at the owned end; the daylight end nothing."""
+    def test_solve_frames_only_the_owned_ends(self):
+        """solve end to end: one part, a lid 0..50 going on as a tube to 104, a record gap mouth lying at 95 (another
+        range's: nothing of this part reads daylight): the owned portals' 20 m and 14 m holes and frames at 0 and 104,
+        the hand-over at both; the section boundary at 50 and the gap mouth at 95: no frame, no hole. The same part
+        with daylight from 95 on (round 12 framed the gap mouth there) is not built."""
         from types import SimpleNamespace
         from unittest import mock
         import fast
@@ -198,15 +191,18 @@ class FillAndGaps(unittest.TestCase):
             self.skipTest("earthfast")
         A = np.array([[0.0, 0.0], [50.0, 0.0], [95.0, 0.0], [99.0, 0.0], [104.0, 0.0]])
         key = ("a", 0)
-        per = [("a", None, np.zeros(5), np.array([2, 2, 2, 0, 0]), np.full(5, 20.0))]
+        kinds = np.array([1, 1, 2, 2, 2])
+        per = [("a", None, np.zeros(5), kinds, np.full(5, 20.0))]
         pool = {key: (Spec(7.0, "primary"), A)}
         frame = SimpleNamespace(geodetic_to_enu=lambda la, lo, z: (None, None, np.asarray(z, np.float64)))
-        store = SimpleNamespace(frame=frame, raw=None, _ground=lambda xy: np.where(np.asarray(xy)[:, 0] < 95.5, 30.0, 0.5),
-                                _ends_ground=lambda q: np.zeros(len(q)), _road_caps=None,
+        store = SimpleNamespace(frame=frame, raw=None, _ground=lambda xy: np.full(len(xy), 30.0),
+                                _ends_ground=lambda q: np.zeros(len(q)),
+                                _road_caps=lambda xy, floor, th, ups, m, w, ground: (None, ups),
                                 _observed_heights=lambda k, pool, xy: None)
-        mouths = [self.OUT, self.GAP]
-        own, fill, free = tunnelrec._decide([A], ["a"], [per[0][3]], mouths)
-        self.assertEqual((own, free), ([(20.0, None)], []))
+        mouths = [self.OUT, self.END, self.GAP]
+        self.assertTrue(tunnelrec._decide([A], ["a"], [np.array([2, 2, 2, 0, 0])], [self.OUT, self.GAP], False)[2])
+        own, fill, free = tunnelrec._decide([A], ["a"], [kinds], mouths)
+        self.assertEqual((own, free), ([(20.0, 14.0)], []))
         seen = []
         real = fast._ef.roadsys_end_lifts
         with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: ([key], [(np.zeros(5), np.zeros(5))], [A], [None], per,
@@ -214,10 +210,9 @@ class FillAndGaps(unittest.TestCase):
                 mock.patch.object(fast._ef, "roadsys_end_lifts", lambda pl, eg, *a: (seen.append(list(eg)), real(pl, eg, *a))[1]):
             out = tunnelrec.solve(store, {key}, pool)
         floor, secs, subs, holes = out[key]
-        self.assertEqual((secs, holes), ([(0, 2, 2), (2, 4, 0)], {0: (20.0, 12.0)}))
-        self.assertEqual(subs[0][3], (True, True))
-        self.assertEqual(subs[1], (0, None, None, None, None))
-        self.assertTrue(np.isfinite(seen[0][0][0]) and np.isnan(seen[0][0][1]))
+        self.assertEqual((secs, holes), ([(0, 1, 1), (1, 4, 2)], {0: (20.0, 0.0), 1: (0.0, 14.0)}))
+        self.assertEqual((subs[0][3], subs[1][3]), ((True, False), (False, True)))
+        self.assertTrue(np.isfinite(seen[0][0][0]) and np.isfinite(seen[0][0][1]))
 
 
 class RecordHasNoJoints(unittest.TestCase):
@@ -368,7 +363,9 @@ class RecordHasNoJoints(unittest.TestCase):
         # a covered end owning no portal is free whether or not anything meets it; a daylight end needs none
         self.assertEqual(D([A], ["a"], [cov(3)], [m(0.0, 0.0, 20.0, "a"), m(100.0, 0.0, 20.0, "a")])[2], [])
         self.assertEqual(D([A], ["a"], [cov(3)], [m(0.0, 0.0, 20.0, "a")])[2], [(0, 1)])
-        self.assertEqual(D([A], ["a"], [np.array([2, 2, 0])], [m(0.0, 0.0, 20.0, "a")])[2], [])
+        self.assertEqual(D([A], ["a"], [np.zeros(3, np.int64)], [])[2], [])
+        # (round 13) daylight and cover in one part: a portal inside the part, the legacy solve
+        self.assertTrue(D([A], ["a"], [np.array([2, 2, 0])], [m(0.0, 0.0, 20.0, "a")])[2])
 
     def solo(self, net, idx):
         """None (the legacy solve) or True: part idx of net as a network of its own, every check of the docstring."""
@@ -455,8 +452,42 @@ class RecordHasNoJoints(unittest.TestCase):
                     if len(errs) < 4:
                         f, ln, k, m = net["parts"][idx]
                         errs.append(f"trial {trial} part {idx} {(f, ln[[0, -1]].tolist(), k.tolist(), m)}: {ex}")
+        # (round 13: a part with a gap is cut, most of the generator's built parts had one: lone covered parts, lids
+        # and tubes mixed, 255s at the ends, reversed, measured, a road over a lid's mouth, both ends owned)
+        lone = 0
+        for trial in range(200):
+            x = np.r_[0.0, np.cumsum(rng.choice([0.5, 1.0, 4.0, 6.0, 30.0], int(rng.integers(2, 9))))] + 3.0
+            k = np.full(len(x), 2, np.int64)
+            for _ in range(int(rng.integers(0, 3))):
+                i0 = int(rng.integers(0, len(x)))
+                k[i0:i0 + int(rng.integers(1, 4))] = 1
+            if rng.random() < 0.3:
+                k[-1] = 255
+            if rng.random() < 0.3:
+                k[0] = 255
+            ln = np.column_stack((x, np.zeros(len(x))))
+            mouths = [(float(x[0]), 0.0, -1.0, 0.0, 20.0, "a", "a", float(x[0]), 0.0, False),
+                      (float(x[-1]), 0.0, 1.0, 0.0, 14.0, "a", "a", float(x[-1]), 0.0, False)]
+            if rng.random() < 0.5:
+                ln, k = ln[::-1].copy(), k[::-1].copy()
+            road = None
+            if rng.random() < 0.5:
+                bx = float(rng.choice(x)) + float(rng.choice([-3.0, 3.0]))
+                road = np.array([[bx, -30.0], [bx, 30.0]])
+            net = dict(parts=[("a", ln, k, rng.choice([None, None, -3.0, -5.0]))], mouths=mouths,
+                       ends_z=float(rng.choice([0.0, -1.0])), road=road)
+            if float(x[-1] - x[0]) <= tunnelrec.JOIN_M:
+                self.assertIsNone(self.solo(net, 0))
+                continue
+            try:
+                lone += self.solo(net, 0) is not None
+            except AssertionError as ex:
+                fails += 1
+                if len(errs) < 4:
+                    errs.append(f"lone {trial} {(ln[[0, -1]].tolist(), k.tolist())}: {ex}")
         self.assertEqual(fails, 0, f"{fails} solo parts; first: " + " || ".join(errs))
-        self.assertGreater(built, 100, "the record builds these (a fallback is no answer here)")
+        self.assertGreater(built, 50, "the record builds these (a fallback is no answer here)")
+        self.assertGreater(lone, 150, "every lone covered part is built")
 
 
 class LoneBore(unittest.TestCase):
@@ -1020,13 +1051,17 @@ class FreeEnds(unittest.TestCase):
         self.assertEqual(D([self.A, self.B], ["a", "a"], [cov(3), cov(2)], [self.m(0.0), self.m(150.0)])[2], every)
         far = self.B + [tunnelrec.OWN_M + 0.01, 0.0]
         self.assertEqual(D([self.A, far], ["a", "a"], [cov(3), cov(2)], [self.m(0.0), self.m(far[-1][0])])[2], every)
-        # a daylight end (the record's kinds 0 there: a stub, a gap) needs no portal
-        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 0])], [self.m(0.0)])[2], [])
+        # a part daylight from end to end (a stub) needs no portal; (round 13) daylight beside cover in one part is
+        # a portal inside the part: the legacy solve, whole
+        self.assertEqual(D([self.A], ["a"], [np.zeros(3, np.int64)], [])[2], [])
+        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 0])], [self.m(0.0)])[2], [(0, 0), (0, 1)])
         # a 255 end (a hair past the run) takes its neighbour's kind: covered, free
         self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 255])], [self.m(0.0)])[2], [(0, 1)])
-        # an owned end reading daylight, or a sliver (covered vertex, daylight neighbour): no section carries its portal
+        # an owned end of a daylight part: no section carries its portal; a sliver (covered vertex, daylight
+        # neighbour) is a gap
         end = self.m(100.0, 9.0)
-        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 0])], [self.m(0.0), end])[2], [(0, 1)])
+        self.assertEqual(D([self.A], ["a"], [np.zeros(3, np.int64)], [end])[2], [(0, 1)])
+        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 0])], [self.m(0.0), end])[2], [(0, 0), (0, 1)])
         self.assertEqual(D([self.A], ["a"], [np.array([2, 0, 2])], [self.m(0.0), end])[2], [(0, 0), (0, 1)])
         # a loop: the part's own other end meets it (a joint with itself): the legacy solve
         loop = np.array([[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 0.0]])
@@ -1036,8 +1071,10 @@ class FreeEnds(unittest.TestCase):
         D([self.A, self.B], ["a", "a"], [cov(3), cov(2)], [])
         D([loop], ["a"], [cov(4)], [])
         D([self.A], ["a"], [cov(3)], [self.m(0.0)])
-        self.assertEqual([tunnelrec.STATS[k] - before.get(k, 0) for k in ("cut_joint", "cut_loop", "unowned_free", "bad_owned")],
-                         [1, 1, 1, 0])
+        D([self.A], ["a"], [np.array([2, 0, 2])], [self.m(0.0), end])
+        D([self.A], ["a"], [np.zeros(3, np.int64)], [end])
+        self.assertEqual([tunnelrec.STATS[k] - before.get(k, 0)
+                          for k in ("cut_joint", "cut_loop", "unowned_free", "bad_owned", "cut_gap", "cut_alone")], [1, 1, 1, 1, 1, 0])
 
     def test_prep_refuses_a_network_of_two_parts_before_reading_anything(self):
         """(round 12, own pass) _prep's own part count is _decide's first rule on the network as the pool has it: two

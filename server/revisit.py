@@ -648,6 +648,14 @@ def keyed_env(k):
 # BNE_ROADSYS_TUNNELS 6 (tq259 round 12, Codex r259d-roadfix: THE CUT): the record builds a tunnel network only when
 # it is ONE pool part (ends over 2 m apart, every covered end owning the record's outer portal); every network of two
 # parts or more is the legacy solve, its terrain targets with it (tunnelrec._decide; Python only, no kernel change).
+# BNE_ROADSYS_TUNNELS 7 (tq259 round 13, Codex r259f-roadfix: THE FURTHER CUT): the record builds only a LONE BORE: one
+# part with no other tunnel part of the map within twin reach of its line and not back on itself (tunnelrec._alone,
+# read from the map's cells round the part, not the resolver's component), covered or daylight from end to end (no
+# portal inside a part); a record section's mesh chunks take their portal where a chunk's end is the section's own
+# (roads._tunnel_chunks, by provenance); the mesher never pairs a record part as a twin. Twin bores, junctions in a
+# tunnel, split segments and parts with a gap keep the legacy tunnel (Python only, no kernel change).
+# EXPERIMENTAL, DEFAULT OFF: read from the server's environment only (ON_ONLY below; roadsys.TUNNELS), in no player
+# setting (experimental.py), set by no launcher, mod, build or packaging script. Keep it so until its gate passes.
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
@@ -731,7 +739,7 @@ ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 16, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_TUNNELS": 6}
+                   "BNE_ROADSYS_TUNNELS": 7}
 
 
 def keyed_value(k, v):

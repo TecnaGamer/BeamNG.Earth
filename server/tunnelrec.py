@@ -11,7 +11,24 @@ mouths, the lane check), so none decides a tunnel of its own.
                             (a square not at hand, a vertex on no stroke of its feature, under water: T3).
   holes(...)                the record's hole rule on a terrain block's lattice (earthfast tunnel_record_holes).
 
-Off (the default) and Revamped without the switch: nothing here runs."""
+EXPERIMENTAL, DEFAULT OFF (tq259 round 13). The switch is read from the server's environment only (roadsys.TUNNELS,
+revisit.switch_on): it is in no player setting (experimental.py), and no launcher, mod, build or packaging script sets
+it. Off (the default, every player today) and Revamped without the switch: nothing here runs. It stays experimental
+because the record builds only what can be shown whole here, and the rest of the plan's open decisions are not taken
+(publication / reset, feature_legacy's seam lookup, the legacy mesh clip's 0.5 m portal test, as on the default path).
+
+THE RECORD BUILDS ONLY A LONE BORE (round 13, Codex r259f-roadfix F1-F4, the further cut): one pool part that
+  on the MAP ITSELF has no other tunnel part within twin reach of its line and does not come back onto itself
+    (_alone: the cells round the part read here, not the resolver's component, which a cell cap can cut short and whose
+    grouping radius is not the pins' nor the mesher's);
+  is covered from end to end, each end owning the record's outer portal, or is daylight from end to end (_decide: no
+    portal inside a part);
+  and whose mesh chunks take a portal only where a chunk's end IS the section's own end (roads._tunnel_chunks, by
+    provenance, for record sections).
+Every other tunnel is the legacy solve, whole: twin bores, junctions inside a tunnel, a tunnel the map splits into
+several segments, a tunnel crossing or passing close to another, a part with a daylight gap inside. Player cost with
+the switch on: those keep today's tunnel (the hull floor, the old approach dip at the mouth, nearest-mouth holes);
+only isolated single-segment bores get the record's floor, portals and holes."""
 import logging
 import threading
 
@@ -25,14 +42,21 @@ log = logging.getLogger("earthd.tunnelrec")
 KERNEL = 695                # earthfast roadsys_square(tunnels=), roadsys_tunnel_kinds / _mouths, tunnel_record_holes (631: mouths dig the approach; 636: lids under a road over the tube kept; 637: tunnel_lines, roadsys_pins_legacy; 695: roadsys_tunnel_mouths' 10-tuple with each portal's owner end, the stub rule and the portal at the mapped end in the record)
 JOIN_M = 2.0                # m: two parts' ends this close are one joint of the network (_covered_way's own test only)
 OWN_M = 1.0                 # (695, tq259) m: a record portal's owner point (the mapped end) from a part's end point: the same map vertex in two frames (_ends)
-MOUTH_NEAR_M = 6.0          # m a record gap mouth may lie from a section's end vertex to be that end's
+MOUTH_NEAR_M = 6.0          # m: a record portal of the part's feature this near an end that owns none is counted (STATS unowned: a diagnostic)
+ALONE_HALO_M = 40.0         # (round 13) m round the part's line whose map cells _alone reads
+ALONE_STEP_M = 10.0         # m between the samples of the part's line whose squares of +-ALONE_HALO_M give those cells
+ALONE_SLACK_M = 1.0         # m of the halo kept for the squares' edges (a lat / lon box round an ENU square)
+ALONE_MARGIN_M = 1.0        # m over twin_tunnels' reach another part must keep (the cells' copies of a line differ <= 0.33 m)
+ALONE_SELF_STEP_M = 2.0     # m between the samples of the part's line read against its own segments
+ALONE_CHUNK = 256           # samples a block of the distance tables (memory; the answer does not depend on it)
 HOLE_MARGIN_M = 0.5         # m round the tube's footprint the holes reach (tunnel plan 4.4)
 HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is under all its corners' ground
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
 WAY_STEP_M = 2.0            # (r4) m between the ground samples of the covered-way test (_covered_way)
 STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0, "unowned": 0, "unowned_free": 0,
-         "bad_owned": 0, "cut_joint": 0, "cut_loop": 0}     # (networks per _decide rule; round 12: cut_joint, a network of
-                                                            # more than one part, cut_loop: THE CUT, the legacy solve)
+         "bad_owned": 0, "cut_joint": 0, "cut_loop": 0, "cut_alone": 0, "cut_gap": 0}
+# (networks per rule; round 12: cut_joint, a network of more than one part, cut_loop; round 13: cut_alone, another
+# tunnel part of the map near the part or the part back on itself (_alone), cut_gap, daylight inside a covered part)
 _lock = threading.Lock()
 
 
@@ -89,22 +113,165 @@ def _ends(lines, feats, mouths):
     return out
 
 
-def _gap_reach(mouths, feat, q):
-    """The hole reach of the record's gap mouth (inner: a portal next to a daylight gap inside a range) of the part's
-    map feature feat nearest q within MOUTH_NEAR_M (ties the first), or None. Matched on the mouth's own feature (an
-    inner mouth's owner feature names its range's end, which may be another way of the same range). Asked only for a
-    section boundary INSIDE the one part of a network (round 12: no joint ever asks; Codex r259d F3). By place, not
-    by station: another range of the same way with a gap mouth within MOUTH_NEAR_M of this boundary could answer
-    (stated, not handled)."""
-    feats = (feat,)
-    best = None
-    for mx, my, _dx, _dy, reach, f, _of, _ox, _oy, inner in mouths:
-        if not inner or f not in feats:
+def _near(p, line):
+    """(d, t) per point of p (n, 2) and segment of line (m + 1, 2): the distance to the segment's nearest point and
+    that point's arc along line. Elementwise products and dnp.hypot only (no BLAS): the same bits everywhere."""
+    ax, ay = line[:-1, 0], line[:-1, 1]
+    dx, dy = line[1:, 0] - ax, line[1:, 1] - ay
+    l2 = dx * dx + dy * dy
+    ln = dnp.hypot(dx, dy)
+    arc = np.r_[0.0, np.cumsum(ln)][:-1]
+    ok = l2 > 0.0
+    px, py = p[:, 0][:, None], p[:, 1][:, None]
+    t = np.where(ok, np.clip(((px - ax) * dx + (py - ay) * dy) / np.where(ok, l2, 1.0), 0.0, 1.0), 0.0)
+    return dnp.hypot(ax + t * dx - px, ay + t * dy - py), arc + t * ln
+
+
+def _blocks(p, line, r, over=0):
+    """(i, points, [(j0, j1)]) blocks for the distance tables: ALONE_CHUNK points of p at a time (from index i) with
+    the runs of segments j0 .. j1 - 1 of line whose box comes within r of the block's (a segment left out is over r
+    from every point of the block: exact). over = 1: each block with the next block's first point too (the block as
+    segments: none of p's is in no block)."""
+    lo = np.minimum(line[:-1], line[1:])
+    hi = np.maximum(line[:-1], line[1:])
+    for i in range(0, len(p), ALONE_CHUNK):
+        q = p[i:i + ALONE_CHUNK + over]
+        q0, q1 = q.min(0) - r, q.max(0) + r
+        idx = np.flatnonzero((hi[:, 0] >= q0[0]) & (lo[:, 0] <= q1[0]) & (hi[:, 1] >= q0[1]) & (lo[:, 1] <= q1[1]))
+        if len(idx):
+            cut = np.flatnonzero(np.diff(idx) != 1) + 1
+            yield i, q, [(int(run[0]), int(run[-1]) + 1) for run in np.split(idx, cut)]
+
+
+def _within(a, b, r):
+    """Are the polylines a and b ((n, 2), a point is a line of one) nearer than r anywhere? Exact: a vertex of one
+    against the other's segments, both ways (two segments that do not cross are nearest at an end of one), and a
+    crossing (each segment's ends on both sides of the other: 0 m)."""
+    if len(a) < 2 and len(b) < 2:
+        return bool(float(dnp.hypot(float(a[0, 0]) - float(b[0, 0]), float(a[0, 1]) - float(b[0, 1]))) < r)
+    for p, ln in ((a, b), (b, a)):
+        if len(ln) < 2:
             continue
-        dd = float(dnp.hypot(float(mx) - float(q[0]), float(my) - float(q[1])))
-        if dd < MOUTH_NEAR_M and (best is None or dd < best[0]):
-            best = (dd, float(reach))
-    return None if best is None else best[1]
+        for _i, q, runs in _blocks(p, ln, r):
+            for j0, j1 in runs:
+                if bool((_near(q, ln[j0:j1 + 1])[0] < r).any()):
+                    return True
+    if len(a) < 2 or len(b) < 2:
+        return False
+    for _i, q, runs in _blocks(a, b, 0.0, 1):
+        if len(q) < 2:
+            continue
+        ax0, ay0, ax1, ay1 = q[:-1, 0][:, None], q[:-1, 1][:, None], q[1:, 0][:, None], q[1:, 1][:, None]
+        j = np.concatenate([np.arange(j0, j1) for j0, j1 in runs])
+        bx0, by0, bx1, by1 = b[j, 0], b[j, 1], b[j + 1, 0], b[j + 1, 1]
+        # (which side of b's segment each end of a's lies on, and of a's each end of b's)
+        d1 = (bx1 - bx0) * (ay0 - by0) - (by1 - by0) * (ax0 - bx0)
+        d2 = (bx1 - bx0) * (ay1 - by0) - (by1 - by0) * (ax1 - bx0)
+        d3 = (ax1 - ax0) * (by0 - ay0) - (ay1 - ay0) * (bx0 - ax0)
+        d4 = (ax1 - ax0) * (by1 - ay0) - (ay1 - ay0) * (bx1 - ax0)
+        if bool((((d1 > 0) != (d2 > 0)) & ((d1 < 0) != (d2 < 0)) & ((d3 > 0) != (d4 > 0)) & ((d3 < 0) != (d4 < 0))).any()):
+            return True
+    return False
+
+
+def _folds(line, r):
+    """Does the line come back onto itself: a point of it (its vertices and samples every ALONE_SELF_STEP_M) nearer
+    than r to another point of it (the nearest of each segment) that lies more than twice that distance along the line
+    from it? A bend never does (two points of a straight line or of a corner up to ~127 degrees of turn are at least
+    half their arc apart; a doubled vertex is its neighbour's point); a hairpin's legs inside each other's tube, a
+    leg returning past the start, a line crossing itself, a spiral over itself do. 1e-6 m: a point against its own
+    segment reads 0 m at an arc of 0 up to rounding."""
+    arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+    sa = np.unique(np.r_[np.arange(0.0, arc[-1], ALONE_SELF_STEP_M), arc])
+    p = np.column_stack((dnp.interp(sa, arc, line[:, 0]), dnp.interp(sa, arc, line[:, 1])))
+    for i, q, runs in _blocks(p, line, r):
+        s_ = sa[i:i + len(q)][:, None]
+        for j0, j1 in runs:
+            d, t = _near(q, line[j0:j1 + 1])
+            if bool(((d < r) & (d < 0.5 * np.abs(arc[j0] + t - s_) - 1e-6)).any()):
+                return True
+    return False
+
+
+def _same(a, b, tol):
+    """Is b a copy of the line a (a map cell's own copy of the piece): every point of each within tol of the other's
+    line (roads.TUNNEL_COPY_TOL_M, the pool's copy rule's tolerance; a shorter, clipped copy is not one)."""
+    if len(a) < 2 or len(b) < 2:
+        return False
+    return all(bool((_near(p, ln)[0].min(1) < tol).all()) for p, ln in ((a, b), (b, a)))
+
+
+def _alone(store, key, pool):
+    """(round 13, Codex r259f-roadfix F1 / F2 / F3) Is the pool part key a LONE BORE on the map itself: no other
+    tunnel part within twin reach of its line, and its line not back on itself (_folds)? Read from the map's cells,
+    not from the resolver's component or pool (roads._resolve_canon keeps the first 24 cells: the part's continuation
+    past them is not in the pool, and the first part asked decided; the pool's grouping joins ends within 0.5 m, the
+    legacy pins and the player see a joint at 1.5 m; the mesher pairs any two parts whose tubes overlap). So it is the
+    same answer whichever part of the map asks, from whichever cell, in whichever order:
+      cells: the part's line sampled every ALONE_STEP_M (and at its vertices); per sample the square +-ALONE_HALO_M
+        round it (ENU), the lat / lon box of its corners, the cells of that box's corners (a box under a cell's size
+        lies in the cells of its corners; a latitude past the cells' range: not alone);
+      parts: every tunnel part copy those cells give (store._cell_entries: what the pool is made of; wet, open, of
+        another network too), in the cells' and keys' order. A copy of the part itself (the same feature, _same) is
+        skipped. Any other within r = twin_tunnels' reach ((w + w') / 2 + 2 shoulders + 1 m) + ALONE_MARGIN_M of the
+        line (_within, exact): not alone. Not alone either: a width unknown (a spec None), a line not finite or under
+        two points, r + ALONE_STEP_M / 2 + ALONE_SLACK_M over the halo (a part so wide could reach in from a cell
+        not read), a cell read short (the read's own revisit scope: a short map is never "nothing there").
+    r is over every later reader's radius (the pins' 1.5 m, JOIN_M 2 m, the mesh clip's 0.5 m, the twin pairing's
+    reach itself, which needs 80 % of a part's samples under it: a least distance under it first), so none of them can
+    find a neighbour the record did not see. Rests on: a road is whole in every cell it touches (the cells' roads are
+    not clipped), and a cell's parts do not change during a store's life."""
+    import mapcells
+    import revisit
+    import roadmesh
+    import roads
+    spec = pool[key][0]
+    line = np.ascontiguousarray(np.asarray(pool[key][1], np.float64)[:, :2])
+    if spec is None or len(line) < 2 or not np.isfinite(line).all():
+        return False
+    w = float(spec.width)
+    base = 2.0 * roadmesh.TUNNEL_SHOULDER + 1.0 + ALONE_MARGIN_M
+    if not (np.isfinite(w) and w > 0.0) or w + base + ALONE_STEP_M / 2 + ALONE_SLACK_M > ALONE_HALO_M:
+        return False
+    if _folds(line, w + base):
+        return False
+    arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+    sa = np.unique(np.r_[np.arange(0.0, arc[-1], ALONE_STEP_M), arc])
+    px, py = dnp.interp(sa, arc, line[:, 0]), dnp.interp(sa, arc, line[:, 1])
+    h = ALONE_HALO_M
+    la, lo, _ = store.frame.enu_to_geodetic(np.concatenate((px - h, px + h, px - h, px + h)),
+                                            np.concatenate((py - h, py - h, py + h, py + h)), 0.0)
+    la, lo = np.asarray(la, np.float64).reshape(4, -1), np.asarray(lo, np.float64).reshape(4, -1)
+    if not (np.isfinite(la).all() and np.isfinite(lo).all()):
+        return False
+    la0, la1, lo0, lo1 = la.min(0), la.max(0), lo.min(0), lo.max(0)
+    try:
+        cells = sorted(set(mapcells.cells_of(np.concatenate((la0, la0, la1, la1)), np.concatenate((lo0, lo1, lo0, lo1)))))
+    except ValueError:              # (past the cells' latitudes)
+        return False
+    fid = str(key[0] if isinstance(key, tuple) else key)
+    seen = set()
+    with revisit.scope() as read:
+        for ck in cells:
+            for k, v in store._cell_entries(ck)[0]:
+                other = np.ascontiguousarray(np.asarray(v[1], np.float64)[:, :2])
+                mark = (str(k), other.tobytes())
+                if mark in seen:
+                    continue
+                seen.add(mark)
+                if not len(other):
+                    continue
+                if str(k[0] if isinstance(k, tuple) else k) == fid and _same(line, other, float(roads.TUNNEL_COPY_TOL_M)):
+                    continue
+                if v[0] is None or not np.isfinite(other).all():
+                    return False
+                w2 = float(v[0].width)
+                r = (w + w2) / 2 + base
+                if not (np.isfinite(w2) and w2 > 0.0) or r + ALONE_STEP_M / 2 + ALONE_SLACK_M > ALONE_HALO_M:
+                    return False
+                if _within(line, other, r):
+                    return False
+    return bool(read.complete)
 
 
 def _covered_way(store, keys, pool):
@@ -154,7 +321,9 @@ def _prep(store, comp, pool, count=True):
     (_covered_way), a square not at hand, a vertex on no stroke of its feature, a floor not finite, a loop, a covered
     end without its portal or an owned end reading daylight (_decide's free)). mouths: roadsys_tunnel_mouths; own:
     each part end's owned outer portal reach or None (_ends); fill: the kinds with 255 filled (_fill). One decision
-    for the solve and for the grading's legacy targets (builds), so the two never differ."""
+    for the solve and for the grading's legacy targets (builds), so the two never differ. (round 13) A part that is no
+    lone bore on the map (_alone: asked of the map's cells before any square is read, so it does not depend on the
+    asking cell, the pool handed over or the order of the asks) or has daylight inside (_decide) is the legacy solve."""
     import fast
     fast.require(KERNEL, "roadsys_tunnel_kinds")
     keys = [k for k in sorted(comp, key=str) if len(pool[k][1]) >= 2]
@@ -167,6 +336,10 @@ def _prep(store, comp, pool, count=True):
         # counted too; nothing of a multi-part network is read)
         if count:
             _count("cut_joint")
+        return None
+    if not _alone(store, keys[0], pool):
+        if count:
+            _count("cut_alone")
         return None
     if _covered_way(store, keys, pool):
         if count:
@@ -223,13 +396,17 @@ def _decide(lines, feats, kinds_of, mouths, count=True):
         frames and the mesh's clip (0.5 m): four review rounds each found the next reader. Without a joint id carried
         from here to the mesh none of them can be shown to agree, so none is asked;
       its two ends are over JOIN_M apart (a loop is a joint with itself for every reader above: cut_loop);
-      every end that reads covered owns its outer portal (unowned_free: a covered end with no portal has no frame, no
-        hole, no hand-over and, with one part, no continuation either);
-      no owned end reads daylight or is a sliver (covered vertex, daylight neighbour: the record's covered run there
-        is shorter than a pool segment, no section can carry its portal: bad_owned).
+      it is covered from end to end or daylight from end to end (round 13, cut_gap: a daylight vertex and a covered
+        one in one part is a portal INSIDE the part, a frame and a hole the record's gap mouth was matched to by place
+        within 6 m (_gap_reach, deleted: another range of the same way could answer); a lid going on as a tube is
+        covered, a stub (636) is daylight throughout);
+      every covered end owns its outer portal (unowned_free: a covered end with no portal has no frame, no hole, no
+        hand-over and, with one part, no continuation either);
+      no daylight end owns one (bad_owned).
     So past this point a part is solved, lifted, tied (roads._tie_beside: nothing to tie), staged and clipped alone;
-    a frame is an owned end or a daylight gap inside the part, a hole at an end is that end's own reach.
-    count: STATS, one of cut_joint / cut_loop, or bad_owned and / or unowned_free, per network sent back."""
+    a frame is an owned end of the part and nothing else, its hole that end's own reach. (_prep asks _alone first:
+    the part is a lone bore on the map too.)
+    count: STATS, one of cut_joint / cut_loop / cut_gap, or bad_owned and / or unowned_free, per network sent back."""
     own = _ends(lines, feats, mouths)
     fill = _fill(kinds_of)
     free, why = [], set()
@@ -240,15 +417,17 @@ def _decide(lines, feats, kinds_of, mouths, count=True):
                                              float(lines[0][0][1]) - float(lines[0][-1][1]))) <= JOIN_M:
         free = [(0, 0), (0, 1)]
         why.add("cut_loop")
+    elif bool((fill[0] == 0).any()) and bool((fill[0] != 0).any()):
+        free = [(0, 0), (0, 1)]
+        why.add("cut_gap")
     else:
-        last = len(lines[0]) - 1
-        for e, at, nb in ((0, 0, 1), (1, last, last - 1)):
-            k_at, k_nb = int(fill[0][at]), int(fill[0][nb])
+        covered = bool(fill[0][0] != 0)     # (the whole part: no gap)
+        for e in (0, 1):
             if own[0][e] is None:
-                if k_at != 0:
+                if covered:
                     free.append((0, e))
                     why.add("unowned_free")
-            elif k_at == 0 or k_nb == 0:
+            elif not covered:
                 free.append((0, e))
                 why.add("bad_owned")
     if count:
@@ -289,9 +468,10 @@ def solve(store, comp, pool, ground=None):
     """{part key: (floor (k,) store frame, sections, subs, holes)} for the network comp (TunnelProfiles' pool), or
     None for the legacy solve. subs[n] = (kind, tube height, portal ups, mouths, caps) as TunnelProfiles stages them;
     holes[n] = (reach in from the start portal, from the end portal) (0: no portal there).
-    (round 12, the cut) The network is ONE part (_decide), so there is no joint state: an owned outer portal has its
-    frame, its own reach's hole and the hand-over (the lift's target); a daylight gap inside the part its frames and
-    the nearest gap mouth's holes; a daylight end nothing. Written over the list of parts as before; it holds one."""
+    (round 12, the cut; round 13, the further cut) The network is ONE part, a lone bore on the map (_alone), covered
+    from end to end or daylight from end to end (_decide): there is no joint state and no portal inside the part. An
+    owned outer end has its frame, its own reach's hole and the hand-over (the lift's target); a section's end where a
+    lid goes on as a tube has none; a daylight part (a stub) nothing. Written over the list of parts; it holds one."""
     import fast
     import roads
     import roadmesh
@@ -321,7 +501,7 @@ def solve(store, comp, pool, ground=None):
         la, lo = lls[i]
         pre.append((feat, np.asarray(sf.geodetic_to_enu(la, lo, z)[2], np.float64), kinds, cmin))
     # the measured floors (roadz) before the lift, each covered section eased onto the record's floor at its portals
-    # (roads.observed_blend: every end of a section here is a portal or goes on as a lid inside the part)
+    # (roads.observed_blend: every end of a section here is the part's owned portal or goes on as a lid / tube inside it)
     xys = [np.asarray(pool[k][1], np.float64) for k in keys]
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy[:, :2], axis=0).T))] for xy in xys]
     secs_of = [_runs(p[2]) for p in pre]
@@ -357,7 +537,6 @@ def solve(store, comp, pool, ground=None):
     for i in range(len(keys)):
         pre[i] = (pre[i][0], pre[i][1] + np.round(np.asarray(lifts[i], np.float64), 4), pre[i][2], pre[i][3])
     for i, k in enumerate(keys):
-        d = lines[i]
         feat, floor, kinds, cmin = pre[i]
         secs = secs_of[i]
         xy = xys[i][:, :2]
@@ -375,23 +554,10 @@ def solve(store, comp, pool, ground=None):
             if kd == 1:
                 c = float(np.nanmin(cmin[a:b + 1])) if np.isfinite(cmin[a:b + 1]).any() else 0.0
                 th = float(np.clip(c - roads.TUNNEL_SOIL_M, low_h, roadmesh.TUNNEL_H))
-            # a portal: next to a daylight gap, or the part's end that owns a record portal (_ends; a covered end
-            # always does, _decide)
-            gap0, gap1 = n > 0 and secs[n - 1][2] == 0, n + 1 < len(secs) and secs[n + 1][2] == 0
-            end0, end1 = n == 0 and own[i][0] is not None, n == len(secs) - 1 and own[i][1] is not None
-            m0, m1 = gap0 or end0, gap1 or end1
-            # each portal's hole reach, the record's: a part end's its owned portal's; a gap's its nearest gap mouth of
-            # this feature (none there, e.g. the gap's mouth in a square off this network's box: the tube's whole
-            # cover decides, as the record's rule would)
-            hr = []
-            for on, gap, at, e in ((m0, gap0, a, 0), (m1, gap1, b, 1)):
-                h = 0.0
-                if on and not gap and own[i][e] is not None:
-                    h = float(own[i][e])
-                elif on:
-                    g_ = _gap_reach(mouths, feat, d[at])
-                    h = float(g_) if g_ is not None else float(min(s[b] - s[a], 60.0))
-                hr.append(h)
+            # a portal: the part's end that owns a record portal, nothing else (a covered end always does, a section
+            # boundary inside the part is a lid going on as a tube: _decide), its hole that portal's own reach
+            m0, m1 = n == 0 and own[i][0] is not None, n == len(secs) - 1 and own[i][1] is not None
+            hr = [float(own[i][0]) if m0 else 0.0, float(own[i][1]) if m1 else 0.0]
             ups = []
             for near in (s[a:b + 1] <= s[a] + roads.PORTAL_LOOK_M, s[a:b + 1] >= s[b] - roads.PORTAL_LOOK_M):
                 cv = float(np.max(cover[a:b + 1][near])) if near.any() else th
