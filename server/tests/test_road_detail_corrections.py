@@ -127,6 +127,23 @@ class PlacementTest(unittest.TestCase):
         self.assertEqual(row[4], old[0][4])
         self.assertTrue(obs.post(row[1:3], (0, 1), 0.94, [(100, row[2] + 12), (100, row[2] + 25)]))
 
+    def test_deck_with_per_segment_half_widths_reaches_sign_search(self):
+        # tq187: a deck's half width may be an array of k-1 segment widths (RoadClearance reads it so); the
+        # sign search's pavement took float(h) of it (TypeError, road geotile 71216_46686).
+        rr = [
+            road("west", [(50, 100), (100, 100)], "secondary"),
+            road("east", [(100, 100), (150, 100)], "secondary"),
+            road("north", [(100, 100), (100, 160)]),
+        ]
+        obs = placement.Context([], ground=lambda x, y: np.full_like(x, 5.0))
+        deck = np.array([(20.0, 60.0, 8.0), (60.0, 60.0, 8.0), (120.0, 60.0, 8.0)])
+        same = furniture.junction_props(rr, BOX, signals=[], sign_obstacles=obs, decks=[(deck, 3.0)])
+        per = furniture.junction_props(rr, BOX, signals=[], sign_obstacles=obs,
+                                       decks=[(deck, np.array([3.0, 3.0]))])
+        self.assertEqual(same, per)
+        furniture.junction_props(rr, BOX, signals=[], sign_obstacles=obs,
+                                 decks=[(deck, np.array([2.0, 4.0]))])
+
 
 class GoreTest(unittest.TestCase):
     def fork(self, ramp_points=((20, 0), (95, -26), (140, -65)), reverse=False):
