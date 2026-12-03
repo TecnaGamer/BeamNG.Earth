@@ -1,4 +1,5 @@
 """cpupin: the core split and the loading boost's CPU sets."""
+import io
 import os
 import sys
 import unittest
@@ -472,8 +473,9 @@ class CoreClassDetectionTest(unittest.TestCase):
 
     def test_cpu_list(self):
         self.assertEqual(cpupin.cpu_list("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11])
-        for bad in ("", None, "a-b", "5-2", "0-99999"):
-            self.assertEqual(cpupin.cpu_list(bad), [])
+        self.assertEqual(cpupin.cpu_list(""), [], "the empty list")
+        for bad in (None, "a-b", "5-2", "0-99999"):
+            self.assertIsNone(cpupin.cpu_list(bad), "malformed (round 7: None, distinct from the empty list)")
 
     @staticmethod
     def slpi_ex(cores, ptr=8):
@@ -1971,7 +1973,7 @@ class Round6ClassEvidenceTest(unittest.TestCase):
                 files2 = dict(pmu, **{"/sys/devices/cpu_core/cpus": bad + "\n"})
                 if bad.strip() == "0-11":
                     continue        # (surrounding blanks are the file's newline: still the kernel's list)
-                self.assertEqual(cpupin.cpu_list(bad), [])
+                self.assertIsNone(cpupin.cpu_list(bad))
                 self.assertIsNone(cpupin.core_capacities(cores, sys_reader(files2))[0])
         self.assertEqual(cpupin.cpu_list("0-3,8\n"), [0, 1, 2, 3, 8])
         self.assertEqual(cpupin.cpu_list("\n"), [])
@@ -2424,6 +2426,134 @@ class EntryOrderTest(unittest.TestCase):
         self.assertLessEqual(len(reads), len(set(reads)), "each detection file read once")
         self.assertIn("3 threads", info.get("source", ""), "the class setting cannot matter")
         self.assertEqual((s.server, s.game), old_split(cores))
+
+
+class Round7FormatTest(unittest.TestCase):
+    """tq259 round 7, design review r259g F6: the CPU readers take the kernel's (and Windows') exact formats; any
+    anomaly anywhere (partial, malformed, unreadable, padded) is the split of one class (decide: "dev"), never a
+    class-aware write. Threshold fixtures of capacity_tiers just below, exactly at and just above."""
+
+    CORES, FILES = hybrid(6, 8)         # 6 P-cores of two threads (CPUs 0-11), 8 E-cores (CPUs 12-19)
+    CPUS = frozenset(range(20))
+
+    def decide(self, files, topo=None, read=None):
+        det = cpupin.detect_classes(sorted(self.CPUS), read or sys_reader(files), win=False)
+        topo = topo or {c: key for key, cs in self.CORES for c in cs}
+        return cpupin.decide(cpupin.Snap(False, self.CPUS, 1, topo, None, None, det))
+
+    def test_cpu_list_grammar(self):
+        for good, want in (("0-3,5\n", [0, 1, 2, 3, 5]), ("0,1,2", [0, 1, 2]), ("7", [7]), ("\n", []), ("", []),
+                           ("0-1,3-4\n", [0, 1, 3, 4])):
+            with self.subTest(good=good):
+                self.assertEqual(cpupin.cpu_list(good), want)
+        for bad in ("0-5,2-3", "5-3", "3-3", "0,0", "2,1", "007", "01-3", "0-03", " 0-3", "0-3 ", "0-3\n\n",
+                    "0-3\r\n", "\n0-3", "6e2", "0-3\t", "-1", "0-", "99999", None):
+            with self.subTest(bad=bad):
+                self.assertIsNone(cpupin.cpu_list(bad))
+
+    def test_pmu_lists_disjoint_before_the_clip(self):
+        pmu = dict(self.FILES, **pmu_files(self.CORES, set(range(12))))
+        self.assertEqual(self.decide(pmu).action, "classes", "the well-formed lists")
+        # (CPU 20 is outside this process's CPU set, named by both lists: the lists contradict each other)
+        lists = dict(pmu, **{"/sys/devices/cpu_core/cpus": "0-11,20\n", "/sys/devices/cpu_atom/cpus": "12-20\n"})
+        d = self.decide(lists)
+        self.assertEqual(d.action, "dev")
+        self.assertIn("unclear", d.why)
+        for bad in ("0-5,2-11\n", "11-0\n", "00-11\n"):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.decide(dict(pmu, **{"/sys/devices/cpu_core/cpus": bad})).action, "dev")
+
+    def test_capacity_formats(self):
+        self.assertEqual(self.decide(self.FILES).action, "classes", "the numbers alone: 1024 / 640")
+        path = "/sys/devices/system/cpu/cpu{}/cpu_capacity"
+        for bad in ("6e2\n", " 1024\n", "1025\n", "1024.0\n", "0\n", "+640\n", "0640\n", "inf\n", "1024\n\n",
+                    "1_024\n", "", "\n", "640 \n"):
+            with self.subTest(bad=bad):
+                for pmu in ({}, pmu_files(self.CORES, set(range(12)))):
+                    files = dict(self.FILES, **pmu, **{path.format(0): bad})
+                    self.assertEqual(self.decide(files).action, "dev")
+        self.assertEqual(self.decide(dict(self.FILES, **{path.format(5): "1024"})).action, "classes",
+                         "no trailing newline: still the number")
+
+    def test_bad_file_on_cpu0_and_denied_on_cpu13(self):
+        path = "/sys/devices/system/cpu/cpu{}/cpu_capacity"
+        for pmu in ({}, pmu_files(self.CORES, set(range(12)))):
+            files = dict(self.FILES, **pmu, **{path.format(0): "6e2\n"})
+            seen = []
+
+            def read(p, files=files):
+                seen.append(p)
+                if p == path.format(13):
+                    raise cpupin.Unreadable(p + ": PermissionError")
+                return files.get(p)
+            with self.subTest(pmu=bool(pmu)):
+                d = self.decide(files, read=read)
+                self.assertEqual(d.action, "dev")
+                self.assertIn(path.format(13), seen, "every CPU's file read: the later denied one seen too")
+                del files[path.format(13)]          # (partial: absent on 13 while the others are present)
+                self.assertEqual(self.decide(files).action, "dev")
+
+    def test_topology_id_formats(self):
+        def topo_files(core0):
+            files = {}
+            for key, cs in self.CORES:
+                for c in cs:
+                    base = f"/sys/devices/system/cpu/cpu{c}/topology/"
+                    files[base + "core_id"] = f"{key[1]}\n"
+                    files[base + "physical_package_id"] = "0\n"
+            files["/sys/devices/system/cpu/cpu0/topology/core_id"] = core0
+            return files
+
+        def fake_open(files):
+            def opener(path, *a, **k):
+                if path not in files:
+                    raise FileNotFoundError(path)
+                return io.StringIO(files[path])
+            return opener
+        for text, want in (("0\n", (0, 0)), ("0", (0, 0)), ("-1\n", (0, -1))):
+            with self.subTest(good=text), mock.patch.object(cpupin, "open", fake_open(topo_files(text)), create=True):
+                self.assertEqual(cpupin._core_of(0), want)
+        for bad in ("0_1\n", "+0\n", " 0\n", "00\n", "0 \n", "0\n\n", "-0\n", "-2\n", "1e0\n", ""):
+            with self.subTest(bad=bad), mock.patch.object(cpupin, "open", fake_open(topo_files(bad)), create=True):
+                self.assertIsNone(cpupin._core_of(0))
+                topo = cpupin._topology(sorted(self.CPUS))
+            d = self.decide(self.FILES, topo=topo)
+            self.assertEqual(d.action, "dev")
+            self.assertIn("unreadable", d.why)
+
+    @staticmethod
+    def record(mask, eff, ptr=8, rel=0, pad=0, groups=1):
+        import struct
+        rec = struct.pack("<BB20sH", 0, eff, b"\0" * 20, groups) + mask.to_bytes(ptr, "little") \
+            + struct.pack("<H6x", 0) + b"\0" * pad
+        return struct.pack("<II", rel, 8 + len(rec)) + rec
+
+    def test_windows_records_exact(self):
+        good = [(0b11, 1), (0b1100, 1), (1 << 4, 0)]
+        for ptr in (8, 4):
+            with self.subTest(ptr=ptr):
+                buf = b"".join(self.record(m, e, ptr) for m, e in good)
+                self.assertEqual(len(self.record(1, 0, ptr)), 32 + ptr + 8)
+                self.assertEqual(cpupin.parse_core_classes(buf, ptr), [(0, m, e) for m, e in good])
+                padded = self.record(0b11, 1, ptr, pad=8) + buf
+                self.assertEqual(cpupin.parse_core_classes(padded, ptr), [], "a padded record")
+                other = self.record(0b11, 1, ptr, rel=1) + buf
+                self.assertEqual(cpupin.parse_core_classes(other, ptr), [], "a non-core record first")
+                last = buf + self.record(0b11, 1, ptr, rel=2)
+                self.assertEqual(cpupin.parse_core_classes(last, ptr), [], "a non-core record last")
+
+    def test_capacity_tier_thresholds(self):
+        from fractions import Fraction
+        tiers = cpupin.capacity_tiers
+        self.assertEqual(tiers({0: 1024, 1: 931}), ({}, "one class"), "just inside the spread: 931 x 1.1 = 1024.1")
+        self.assertEqual(tiers({0: 1024, 1: Fraction(10240, 11)}), ({}, "one class"), "exactly at the spread")
+        self.assertEqual(tiers({0: 1024, 1: 930})[1], "cpu_capacity unclear", "just outside, and no gap")
+        two = {0: 1024, 1: 1000}
+        self.assertEqual(tiers({**two, 2: 799})[1], "cpu_capacity", "the gap more than met")
+        self.assertEqual(tiers({**two, 2: 800})[1], "cpu_capacity", "exactly at the gap: 1000 = 1.25 x 800")
+        self.assertEqual(tiers({**two, 2: 801})[1], "cpu_capacity unclear", "just short of the gap")
+        self.assertEqual(tiers({0: 1024, 1: 931, 2: 400})[1], "cpu_capacity", "931 x 1.1 >= 1024: fast tier")
+        self.assertEqual(tiers({0: 1024, 1: 930, 2: 400})[1], "cpu_capacity unclear", "930 in neither tier")
 
 
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)

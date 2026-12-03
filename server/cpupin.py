@@ -31,17 +31,27 @@ WIN_EXE = EXE.lower() + ".exe"
 SERVER_SHARE = 0.25         # of the physical cores, at least one, never more than half
 
 
+TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n?")   # a topology id file: the kernel's "%d\n" (-1: unknown)
+
+
+def _topology_id(path):
+    """The id in a topology file, None when it cannot be read or is not the kernel's own decimal form (tq259 round 7,
+    design review r259g F6: int() took "0_1", "+1", " 1" and "01"; never a class plan over such a read)."""
+    with open(path, encoding="ascii") as f:
+        text = f.read()
+    return int(text) if TOPOLOGY_ID.fullmatch(text) else None
+
+
 def _core_of(cpu):
-    """(physical_package_id, core_id) of a Linux CPU, None when either cannot be read."""
+    """(physical_package_id, core_id) of a Linux CPU, None when either cannot be read or is malformed (decide: "core
+    topology unreadable", the split of one class); -1 is the kernel's unknown, kept (decide's _sentinel)."""
     base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
     try:
-        with open(base + "core_id") as f:
-            core = int(f.read())
-        with open(base + "physical_package_id") as f:
-            pkg = int(f.read())
+        core = _topology_id(base + "core_id")
+        pkg = _topology_id(base + "physical_package_id")
     except (OSError, ValueError):
         return None
-    return pkg, core
+    return None if core is None or pkg is None else (pkg, core)
 
 
 def _topology(cpus):
@@ -304,29 +314,36 @@ def _read_sys(path):
         raise Unreadable(f"{path}: {type(e).__name__}") from e
 
 
-CPU_LIST = re.compile(r"\d+(-\d+)?(,\d+(-\d+)?)*")
+CPU_NUM = r"(?:0|[1-9][0-9]{0,4})"
+MAX_CPUS = 8192             # the kernel's largest NR_CPUS: a higher id is no list it writes
+CPU_LIST = re.compile(rf"{CPU_NUM}(?:-{CPU_NUM})?(?:,{CPU_NUM}(?:-{CPU_NUM})?)*")
 
 
 def cpu_list(text):
-    """The CPU ids of a Linux cpu list ("0-15,20"), [] when it does not parse: the kernel's own format only, whole
-    (tq259 round 6, Codex r259e #6: "0-11," or " 3,,5" or "1--2" is not a list the kernel writes; their parts used to
-    count, and a PMU list read short made a class plan); an empty or blank text is no CPUs."""
-    text = (text or "").strip()
-    if not text:
+    """The CPU ids of a Linux cpu list ("0-15,20\n"), [] for the empty list ("" or "\n"), None when it is not the
+    kernel's own format, whole: decimal ids without leading zeros, each range "lo-hi" with lo < hi, every item above
+    the one before (ascending, disjoint), at most one trailing newline and no other blank (tq259 round 6, Codex r259e
+    #6: "0-11," or " 3,,5" or "1--2"; round 7, design review r259g F6: "0-5,2-3", "5-3", "007", " 0-3"; their parts
+    used to count, and a PMU list read short made a class plan)."""
+    if text is None:
+        return None
+    body = text[:-1] if text.endswith("\n") else text
+    if not body:
         return []
-    if not CPU_LIST.fullmatch(text):
-        return []
-    out = []
-    try:
-        for part in text.split(","):
-            a, _, b = part.partition("-")
-            lo, hi = int(a), int(b or a)
-            if hi < lo or hi - lo > 4096:
-                return []
-            out.extend(range(lo, hi + 1))
-    except ValueError:
-        return []
+    if not CPU_LIST.fullmatch(body):
+        return None
+    out, prev = [], -1
+    for part in body.split(","):
+        a, dash, b = part.partition("-")
+        lo, hi = int(a), int(b) if dash else int(a)
+        if lo <= prev or (dash and hi <= lo) or hi >= MAX_CPUS:
+            return None
+        out.extend(range(lo, hi + 1))
+        prev = hi
     return out
+
+
+CAPACITY = re.compile(r"[1-9][0-9]{0,3}\n?")       # a cpu_capacity file: the kernel's "%lu\n", 1 .. 1024
 
 
 def _numbers(cpus, read, fmt):
@@ -347,11 +364,10 @@ def _numbers(cpus, read, fmt):
         return None
     out = {}
     for c, t in texts.items():
-        try:
-            v = float((t or "").strip()) if t is not None else None
-        except ValueError:
-            v = None
-        if v is None or not (math.isfinite(v) and v > 0):
+        # (the kernel's decimal form only, 1 .. CAPACITY_SCALE: round 7, design review r259g F6: float() took "6e2",
+        # " 1024", "1024.0", "inf"; anything else malformed, the whole source then)
+        v = int(t) if t is not None and CAPACITY.fullmatch(t) else None
+        if v is None or v > CAPACITY_SCALE:
             raise Unreadable(f"{fmt.format(c)}: " + ("absent while others are present" if t is None else "malformed"))
         out[c] = v
     return out
@@ -372,16 +388,17 @@ def _pmu_classes(cpus, read):
     texts = {name: read(f"/sys/devices/{name}/cpus") for name, _ in PMU_CLASSES}
     if all(t is None for t in texts.values()):
         return None, ""
-    lists, seen, want = {}, set(), set(cpus)
+    lists, seen, every, want = {}, set(), set(), set(cpus)
     for name, _ in PMU_CLASSES:
         if texts[name] is None:
             continue
         listed = cpu_list(texts[name])
-        if not listed and texts[name].strip():
+        if listed is None:
             return {}, "hybrid PMU lists unclear"           # (a list that does not parse)
-        got = set(listed) & want
-        if got & seen:
+        if every & set(listed):         # (disjoint as read, before the clip to the CPU set: round 7 r259g F6)
             return {}, "hybrid PMU lists unclear"
+        every |= set(listed)
+        got = set(listed) & want
         seen |= got
         if got:
             lists[name] = got
@@ -408,15 +425,19 @@ def capacity_tiers(vals):
     also need the fast tier to hold the machine's top capacity, CAPACITY_SCALE (the kernel scales the biggest CPU of
     the system to it): a set of E and LP-E cores only (no PMU lists) made its E-cores the fast class (tq259 round 6,
     Codex r259e #6); ({}, "cpu_capacity: no top-tier CPU in the set") then, the positional split. Pure."""
-    hi, lo = max(vals.values()), min(vals.values())
-    if hi <= lo * TIER_SPREAD:
+    from fractions import Fraction      # (exact: the thresholds' comparisons are rational, the same on every platform,
+    spread, gap = Fraction(str(TIER_SPREAD)), Fraction(str(TIER_GAP))     # 1.10 as 11/10: round 7 r259g F6)
+    q = {c: Fraction(v) for c, v in vals.items()}
+    hi, lo = max(q.values()), min(q.values())
+    if hi <= lo * spread:
         return {}, "one class"
     if hi != CAPACITY_SCALE:
         return {}, "cpu_capacity: no top-tier CPU in the set"
-    fast = {c for c, v in vals.items() if v * TIER_SPREAD >= hi}
-    slow = {c for c, v in vals.items() if v <= lo * TIER_SPREAD}
-    if fast & slow or fast | slow != set(vals) or min(vals[c] for c in fast) < TIER_GAP * max(vals[c] for c in slow):
+    fast = {c for c, v in q.items() if v * spread >= hi}
+    slow = {c for c, v in q.items() if v <= lo * spread}
+    if fast & slow or fast | slow != set(vals) or min(q[c] for c in fast) < gap * max(q[c] for c in slow):
         return {}, "cpu_capacity unclear"
+    hi = max(vals.values())
     return {c: (1.0 if c in fast else v / hi) for c, v in vals.items()}, "cpu_capacity"
 
 
@@ -447,9 +468,11 @@ def parse_core_classes(buf, ptr=8):
         rel, size = struct.unpack_from("<II", buf, off)
         if size < 8 or off + size > len(buf):
             return []
+        # (a RelationProcessorCore query's buffer: every record a core record of exactly one group's size, 32 + gsz;
+        # another relation or a padded record is a buffer this reader does not know: round 7, design review r259g F6)
+        if rel != 0 or size != 32 + gsz:
+            return []
         if rel == 0:                    # RelationProcessorCore: Flags, EfficiencyClass, Reserved[20], GroupCount
-            if size < 32 + gsz:
-                return []
             eff = buf[off + 9]
             count = struct.unpack_from("<H", buf, off + 30)[0]
             if count != 1:              # (a core record holds one group: 0 (round 5 Codex r259d P3) or 2 and more
