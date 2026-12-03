@@ -5,10 +5,11 @@ and then 4 (an auxiliary lane opening before an exit). The segment had one lane 
 where its ways' lane counts change, into sections with their own counts (their own widths), before any geometry
 consumer sees the roads and before the bends are rounded (mapdata: levelways, lane sections, roadsmooth). Sections
 retain linear-referenced rules and connector identities; painting, grading, structures and traffic consequently consume
-the same physical carriageway centre lines. Where the auxiliary lane's placement=* keeps the through lanes on one grid,
-the section's line moves out to its placement, eased so the through edge runs straight and the added lane's edge
-tapers (roads._section_tapers); its placement is then in its line (roads.Placement reads it at its ends as an end
-shift: its neighbours meet it there). A segment whose ways all hold one count is left to roads.Placement.
+the same physical carriageway centre lines. Each section stays on the map's line, with its own placement=*: where its
+lanes stand is the build's, as for any road (roads.road_layout, roads.Placement: a placed section where its placement
+says, an unplaced one beside the section of fewer lanes it goes on from, widened toward its added lanes, its median
+edge where it was; the width tapers at their joint on that side alone, tapers::joint_sides; GitHub fork #331). A slip
+road's mouth at a placed auxiliary lane's end still moves out to the lane here (_ramp_mouths: the placement says where).
 No geographic or feature-ID overrides. BNE_LANE_SECTIONS=off: none (as before).
 """
 import os
@@ -17,34 +18,18 @@ import re
 import numpy as np
 
 import fast
-import dnp
-import geodesy
 import mapgeom
 import railtags
 
 ON = os.environ.get("BNE_LANE_SECTIONS", "on").lower() not in ("off", "0", "false")
-VERSION = 3                 # (mapdata.versions(): the derived caches are built again when it changes; 2: a link's
+VERSION = 4                 # (mapdata.versions(): the derived caches are built again when it changes; 2: a link's
                             # mouth on its bridge or tunnel stays on its joint, _structure_mouth; 3: every section
-                            # carries its road's most lanes, LANE_MAX)
+                            # carries its road's most lanes, LANE_MAX; 4: every section on the map's line with its own
+                            # placement=*, laid by the build: GitHub fork #331)
 PROFILE = "lane_section_profile"
 LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave the road before it was split
                                 # (roads._lane_evidence of the unsplit layer): its mapped width is judged by them
                                 # (roads.width_rejected), not by the one section's count
-
-
-def _ease(s, length, reach, ends):
-    """The eased share of a section's change at stations s (earthfast roadnet::lanesplit::lane_ease)."""
-    fast.require(383, "lane_ease")
-    return fast._ef.lane_ease(np.ascontiguousarray(s, np.float64).reshape(-1), float(length),
-                              (float(reach[0]), float(reach[1])), (float(ends[0]), float(ends[1])))
-
-
-def _offset(ll, offsets):
-    """The lon / lat line ll moved offsets m (one, or one per point) to its left, in the ENU frame at its first point
-    (earthfast roadnet::lanesplit::lane_offset)."""
-    fast.require(383, "lane_offset")
-    return fast._ef.lane_offset(np.ascontiguousarray(np.asarray(ll, np.float64)[:, :2]),
-                                np.ascontiguousarray(np.atleast_1d(np.asarray(offsets, np.float64)).reshape(-1)))
 
 
 def _cols(f):
@@ -95,7 +80,7 @@ def split(f, frame=None, context=None):
         return f
     # (the sections, their lines and profiles and the slip roads' mouths: earthfast roadnet::lanesplit; None: the
     # layer as it is)
-    fast.require(383, "lane_split_jobs")
+    fast.require(686, "lane_split_jobs (sections on the map's line)")
     jobs = fast._ef.lane_split_jobs(*_cols(f), f, context, _joint_specs, lambda i, end: _structure_mouth(f, i, end))
     if jobs is None:
         return f
@@ -105,16 +90,17 @@ def split(f, frame=None, context=None):
 
 def _new_layer(f, jobs):
     """The new layer of split's jobs (earthfast roadnet::splitlayer): each job a copy of its feature, or its section's
-    (or moved mouth's) line, with its columns (the section's profile, count and lane tags; every road with its road's
+    (or moved mouth's) line, with its columns (the section's profile, count and lane tags, its placement=* among them;
+    every road with its road's
     most lanes before the split clears its lane parts, LANE_MAX; the lane tag columns as objects: a section's tag strings
     may be longer than its road's) and its rule rows (the sections' cut points' connectors after each job's own). Join
     versions are retained; geometry / specification memos intentionally are not."""
     import roads
-    fast.require(403, "lane_split_layer")
+    fast.require(686, "lane_split_layer (a section's placement its own)")
     out = fast._ef.lane_split_layer(
         f, jobs, lambda: roads._lane_evidence(f), PROFILE, LANE_MAX,
         [(k, railtags.lane_attr(k)) for k in railtags.LANE_COLUMNS], railtags.lane_attr("lanes"),
-        railtags.lane_attr("placement"), railtags.LANE_PARTS, mapgeom.Features, mapgeom.RuleTable)
+        railtags.LANE_PARTS, mapgeom.Features, mapgeom.RuleTable)
     for key in ("_lanes_built", "_rails_built"):
         if key in f.__dict__:
             out.__dict__[key] = f.__dict__[key]
@@ -156,62 +142,7 @@ def replaced_roads(cells):
     return covered
 
 
-def end_shift(f, i, e):
-    """m left of its geometry's raw line the lanes of section i stand at its end e (0 start, 1 end): its placement,
-    in its line already (roads._end_shift); None for any other road."""
-    prof = profile(f, i)
-    if not prof:
-        return None
-    return float(prof.get("end_off", (0., 0.))[1 if e else 0])
-
-
-def growth(prof, lon, lat):
-    """Evaluate the same source-station profile on clipped/resampled geometry (each point's station: its nearest spot
-    on the section's line, earthfast.polyline_project)."""
-    if not any(prof["reach"]):
-        return np.ones(np.shape(lon), np.float64)
-    import fast
-    ll = np.array(prof["line"], np.float64)
-    fr = geodesy.EnuFrame(float(ll[0, 1]), float(ll[0, 0]), 0.)
-    e, n, _ = fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)
-    pe, pn, _ = fr.geodetic_to_enu(np.ravel(lat), np.ravel(lon), 0.)
-    line = np.ascontiguousarray(np.c_[e, n], np.float64)
-    if len(line) < 2:
-        return np.ones(np.shape(lon), np.float64)
-    fast.require(164, "polyline_project")
-    at = fast._ef.polyline_project(line, np.ascontiguousarray(np.c_[np.ravel(pe), np.ravel(pn)], np.float64))[0]
-    # (the line's own metres to its source stations: geodesic, the same within millimetres)
-    s = np.asarray(prof["stations"], np.float64)
-    arc = np.r_[0., np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
-    at = dnp.interp(at, arc, s)
-    return _ease(at, prof["length"], prof["reach"], prof["ends"]).reshape(np.shape(lon))
-
-
-def unplaced(f, i, rings):
-    """rings (lon / lat pieces of section i's line: its ground_parts) moved back onto the map's line it was cut from,
-    off its placement (split moved a section's line out to where its lanes stand, by its offset eased along it: growth).
-    The bridge chain solver's ground roads (roads.BridgeProfiles._cell_entries): its decks are the map's lines, and a
-    section's end held its placement off the joint it meets them at. The A7's southbound section ending 2.0 m off its
-    junction with the decks over the B 286 at Schweinfurt (2026-11-16) was no ground road going on from that joint
-    (roads.PIN_M), so the joint was no abutment: the decks stood 2.8 m over the road at their start, a wall at 116 km/h.
-    rings themselves for any other road and a section left in place."""
-    prof = profile(f, i)
-    if not prof or not (prof.get("extra") or abs(float(prof.get("offset") or 0.)) > 1e-9):
-        return rings
-    out = []
-    for ring in rings:
-        ll = np.asarray(ring, np.float64)[:, :2]
-        if len(ll) < 2:
-            out.append(ring)
-            continue
-        if prof["extra"]:       # (split's: its reference offset plus its shift eased along it)
-            placed = prof["offset"] - prof["shift"] + prof["shift"] * growth(prof, ll[:, 0], ll[:, 1])
-        else:
-            placed = np.full(len(ll), float(prof["offset"]))
-        out.append(_offset(ll, -placed) if np.any(np.abs(placed) > 1e-9) else ring)
-    return out
-
-
 def phase(f, i):
+    """m of its road before section i (its broken lines' dashes go on from the road's), 0. for any other road."""
     prof = profile(f, i)
     return prof["phase"] if prof else 0.
