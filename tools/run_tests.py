@@ -14,6 +14,7 @@
   --timeout S    a module still running after S seconds is killed with its child processes (default 1500);
                  shortly before, faulthandler prints every thread's stack (where it hangs)
   --logs DIR     one live log per module (pytest -v): tail -f DIR/<module>.log (default build/test-logs)
+  --slow         also the tests too slow to run unasked (bnge_timeouts.SLOW: BNGE_SLOW=1); the whole suite on main asks
 
 Every module runs under pytest, unittest TestCases and plain test functions alike, with server/tests/conftest.py's
 guards (BNGE_GPU=0, no browser, the per-test time limits of bnge_timeouts.py). (The modules written for pytest alone,
@@ -385,7 +386,10 @@ def main():
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--logs", default=os.path.join(BUILD, "test-logs"))
     ap.add_argument("--changed", nargs="+", metavar="FILE", help="the files a change touches: the modules it can affect")
+    ap.add_argument("--slow", action="store_true", help="also the tests too slow to run unasked (bnge_timeouts.SLOW)")
     a = ap.parse_args()
+    if a.slow:
+        os.environ["BNGE_SLOW"] = "1"           # (the workers' environment)
     named = [m[:-3] if m.endswith(".py") else m for m in a.modules]
     if a.changed:
         named += affected(a.changed)
