@@ -57,7 +57,7 @@ TODAY = {
         not_built=14,           # 8 street trams on the ground, 6 paths under or on the bridges: Earth builds none
         shape_p95=2.3,          # m: a service ramp's deck (was 3.4)
         under_laws=2, steeper=1,
-        dug=(6, 6),             # 3.3 m at the deepest. (12 while every rail bridge dug the road under it; 3 before findground's
+        dug=(6, 0),             # none with the 3D solve (#116 / #121); 3.3 m at the deepest before it. (12 while every rail bridge dug the road under it; 3 before findground's
                                 # cost law: one rail bridge 12 m from its structure's end, 5.2 m short of clearing a service
                                 # road there, is judged by the law (a rise of 91 m of fill against a dip of 61 m), the road
                                 # dipping 1 m or less along the service roads that meet it)
