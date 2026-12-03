@@ -5,7 +5,9 @@ barriers and write real files, so each schedule pins one interleaving. Invariant
   I2 tracked: while a producer runs, a request for its slot joins it (never a second producer);
   I3 published files stay: a queued delete never removes a file a later producer wrote for the same slot;
   I4 liveness: every request resolves (a restore that misses hands its waiters to a build).
-Seeded variants vary the order of independent events (which bypass asks, shield or not, hit or miss, batch size)."""
+Seeded variants vary the order of independent events (which bypass asks, shield or not, hit or miss, batch size).
+WholeInvariant enumerates every ordered pair of the five writer families (build, re-render, renewal, restore, eviction
+delete) in both release orders; LeaseTable checks farowner O1-O4 directly."""
 import asyncio
 import itertools
 import os
@@ -22,6 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
 import fast  # noqa: E402
+import farowner  # noqa: E402
 
 SEEDS = range(6)
 WAIT_S = 5.0
@@ -105,7 +108,7 @@ class Harness:
     def connect(self, shown=(), queue=()):
         c = Conn()
         c.__dict__.update(active=1, far=FakeFar(shown, queue), view_focus=(0.0, 0.0), lod_ramp=1.0,
-                          map_view=False, map_open=False, slot_holds={}, sent_msgs=[], closing=False,
+                          map_view=False, map_open=False, slot_holds={}, sent_msgs=[], closing=False, held=set(),
                           credits=SimpleNamespace(poke=lambda c: None), wake=asyncio.Event())
         c.send = c.sent_msgs.append
         self.s.connections.append(c) if isinstance(self.s.connections, list) else self.s.connections.add(c)
@@ -136,9 +139,10 @@ class Harness:
         paths = [s.tile_name(*ck), s.texture_name(*ck, s.tex_rev.get(ck, 0))]
         for name in paths:
             p = os.path.join(s.out_dir, name)
-            with open(p + ".tmp", "wb") as f:
+            tmp = "%s.tmp%d" % (p, wid)     # (each writer its own: two writers fail I1, not on a shared tmp name)
+            with open(tmp, "wb") as f:
                 f.write(b"writer %d" % wid)
-            os.replace(p + ".tmp", p)
+            os.replace(tmp, p)
         return paths
 
     def info(self, ck, tile, wid):
@@ -199,7 +203,7 @@ class Harness:
         self.gates[wid].set()
 
     def open_all(self):
-        self.auto.update(("build", "restore", "post"))
+        self.auto.update(("build", "restore", "post", "reslot", "delete"))
         for g in list(self.gates.values()):
             g.set()
 
@@ -391,6 +395,215 @@ class FarOwnerRaces(unittest.TestCase):
                 self.h.close()
                 self.h = Harness(self)
                 self.schedule_delete_window(random.Random(seed))
+
+
+class LeaseTable(unittest.TestCase):
+    """farowner's table on its own: O1 admission, O2 a lease that went changes nothing, O4 deletes hold admission,
+    O3 waiters asked again once the slot is free of a restore and of deletes (and not before)."""
+
+    def test_one_owner_and_only_the_holder_acts(self):
+        s = SimpleNamespace(snow_gen=3)
+        farowner.init(s)
+        ck = (1, "k")
+        a = farowner.admit(s, ck, "build")
+        self.assertIsNone(farowner.admit(s, ck, "restore"))             # O1
+        farowner.bind(s, a, "fa")
+        self.assertEqual((s.tile_inflight, a.snow_gen), ({ck: "fa"}, 3))
+        self.assertTrue(farowner.release(s, a))
+        b = farowner.admit(s, ck, "renew")
+        farowner.bind(s, b, "fb")
+        self.assertFalse(farowner.release(s, a))                        # O2: a's second release leaves b
+        self.assertIs(s.far_owner[ck], b)
+        self.assertEqual((s.tile_inflight, s.renewing), ({ck: "fb"}, {ck}))
+        farowner.bind(s, a, "late")                                     # (a late bind of a gone lease: no view)
+        self.assertEqual(s.tile_inflight, {ck: "fb"})
+        old = b.attempt
+        self.assertGreater(farowner.regen(s, b), old)
+        self.assertTrue(farowner.release(s, b))
+        self.assertEqual((s.far_owner, s.tile_inflight, s.renewing), ({}, {}, set()))
+
+    def test_waiters_wait_for_restores_and_deletes(self):
+        async def run():
+            s = SimpleNamespace()
+            farowner.init(s)
+            ck = (1, "k")
+            loop = asyncio.get_running_loop()
+            r = farowner.admit(s, ck, "restore")
+            self.assertEqual(s.restoring, {ck})
+            asked = []
+
+            def again():
+                asked.append(1)
+                f = loop.create_future()
+                f.set_result("record")
+                return f
+            out = farowner.after(s, ck, again)
+            farowner.deleting(s, ck)
+            self.assertTrue(farowner.release(s, r))                    # the restore went, a delete still runs
+            await asyncio.sleep(0)
+            self.assertEqual(asked, [])
+            self.assertIsNone(farowner.admit(s, ck, "build"))           # O4
+            farowner.deleted(s, ck)
+            self.assertEqual(await asyncio.wait_for(out, 1), "record")
+            self.assertEqual((asked, s.far_waiters, s.far_deleting), ([1], {}, {}))
+        asyncio.run(run())
+
+
+class WholeInvariant(unittest.TestCase):
+    """farowner O1-O4 over EVERY ordered pair of slot writers: writer A is held inside its write (or the delete worker
+    inside its unlink), writer B is asked for the same slot the way production asks it, then A finishes first or B is
+    let go first (a B that got a writer of its own then writes beside A: I1). Afterwards: I1, every request resolved
+    (I4), the cached record's files on disk (I3) and the lease table empty (no leaked owner, delete count or waiter).
+    Writers: build (Server.tile, nothing cached), rerender (Server.tile on a stale record: --colormatch), retex (the
+    live re-render pump), renew (renew_slot: restamp), rebuild (renew_slot whose restamp fails: its rebuild), restore
+    (maybe_restore) and evict (the eviction's queued delete). A B that production never asks in A's state (a cached
+    record's writer while nothing is cached; an eviction of a slot in use) is skipped, and the skips are pinned."""
+    KINDS = ("build", "rerender", "retex", "renew", "rebuild", "restore", "evict")
+    CACHED = {"rerender", "retex", "renew", "rebuild", "evict"}       # need a cached record
+    HOLD = {"build": "build", "rerender": "build", "retex": "build", "renew": "reslot", "rebuild": "build",
+            "restore": "restore", "evict": "delete"}                  # the fake writer A is held in
+
+    def setUp(self):
+        fast.require(557, "far restore")
+        self.h = None
+
+    def tearDown(self):
+        if self.h is not None:
+            self.h.close()
+
+    def harness(self):
+        h = self.h = Harness(self)
+        s = h.s
+        remove = earthd.Server._remove
+
+        def gated_remove(path):             # every unlink is a writer of the slot (the only deletes queued: its own)
+            wid, gate = h._enter("delete", h.ck)
+            try:
+                if not gate.wait(WAIT_S):
+                    raise AssertionError("delete gate not opened")
+                return remove(path)
+            finally:
+                h._leave(h.ck, wid)
+        s._remove = gated_remove
+
+        def reslot(ck, info):
+            wid, gate = h._enter("reslot", ck)
+            try:
+                if not gate.wait(WAIT_S):
+                    raise AssertionError("reslot gate not opened")
+                if h.reslot_fails:
+                    raise OSError("disk full")
+                return earthd.Server._write_reslot(s, ck, info)
+            finally:
+                h._leave(ck, wid)
+        s._write_reslot = reslot
+        h.reslot_fails = False
+        return h
+
+    def cache(self, ck, tile):
+        h, s = self.h, self.h.s
+        wid = next(h.ids)
+        h._write(ck, wid)
+        s.tiles[ck] = earthd.TileInfo([0.0, 0.0, 0.0], 0.0, None, 0.0, None, wid, 0.0, s.matslots.take(ck),
+                                      s.texture_name(*ck), 1, tile=tile)
+        return s.tiles[ck]
+
+    def ask(self, kind, ck, tile, shield):
+        """Writer `kind` asked as production asks it: the request futures to await, or None (not asked in this
+        state)."""
+        h, s = self.h, self.h.s
+        info = s.tiles.get(ck)
+        if kind in self.CACHED and info is None:
+            return None
+        if kind == "build":
+            return [s.tile(h.anchor, tile, shield=shield)]
+        if kind == "rerender":
+            info.stale = True
+            return [s.tile(h.anchor, tile, shield=shield)]
+        if kind == "retex":
+            info.stale = True
+            s.retex_request(ck)
+            return []
+        if kind in ("renew", "rebuild"):
+            h.reslot_fails = kind == "rebuild"
+            return [s.renew_slot(ck, info, h.anchor, tile)]
+        if kind == "restore":
+            s.maybe_restore(h.conn, h.anchor)
+            return []
+        assert kind == "evict"
+        if ck in s.in_use():                # (_tile_done's eviction passes over slots in use)
+            return None
+        s._evict_tile(ck)
+        s.queue_delete([])
+        return []
+
+    def schedule(self, a, b, b_first, rng):
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, rng.randrange(4), rng.randrange(4))
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[] if a == "evict" else [ck], queue=[tile])
+        h.restore_hit[ck] = rng.random() < 0.6
+        h.auto.add("post")
+        if a == "rebuild":
+            h.auto.add("reslot")
+        shield = rng.random() < 0.5
+        out = {"b_asked": False}
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            if a in self.CACHED:
+                self.cache(ck, tile)
+            with mock.patch.object(fast._ef, "restore_batches", h.restore_batches):
+                reqs = self.ask(a, ck, tile, shield)
+                self.assertIsNotNone(reqs, a)
+                wa = await h.entered_n(self.HOLD[a], ck, 1)
+                breqs = self.ask(b, ck, tile, not shield)
+                out["b_asked"] = breqs is not None
+                reqs += breqs or []
+                await asyncio.sleep(0.02)
+                if b_first:                 # B's writer (if it got one) goes now, A still inside its write
+                    h.auto.update(("build", "restore", "reslot", "delete"))
+                    for w, g in list(h.gates.items()):
+                        if w != wa:
+                            g.set()
+                    await asyncio.sleep(0.04)
+                h.open(wa)
+                await asyncio.sleep(0.02)
+                h.open_all()
+                for r in reqs:
+                    await asyncio.wait_for(asyncio.shield(r), WAIT_S)
+                    self.assertFalse(r.cancelled())
+                await h.until(lambda: not s.delete_queue and not s._deleting and not s.far_owner
+                              and not s.far_deleting and not s.retex_busy, "the slot idle")
+                await asyncio.sleep(0.01)   # (waiters asked again on the next turn)
+                await h.until(lambda: not s.far_owner and not s.retex_busy, "the slot idle again")
+            self.assertEqual((s.far_owner, s.far_deleting, s.far_waiters, s.tile_inflight, s.restoring, s.renewing),
+                             ({}, {}, {}, {}, set(), set()), "lease table leaked")
+            info = s.tiles.get(ck)
+            if info is not None:
+                for p in h.files_of(ck, info):
+                    self.assertTrue(os.path.exists(p), f"I3: {os.path.basename(p)} of the cached record missing")
+
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+        return out["b_asked"]
+
+    def test_every_writer_pair_in_every_order(self):
+        asked = {}
+        for i, (a, b, b_first) in enumerate(itertools.product(self.KINDS, self.KINDS, (False, True))):
+            with self.subTest(a=a, b=b, b_first=b_first):
+                if self.h is not None:
+                    self.h.close()
+                    self.h = None
+                asked[a, b] = self.schedule(a, b, b_first, random.Random(i))
+        skipped = sorted(k for k, v in asked.items() if not v)
+        # B not asked: a cached record's writer while A's write keeps nothing cached (a build, a restore, a rebuild:
+        # it dropped the record, an eviction), and an eviction of a slot in use (a writer holds it)
+        expect = sorted((a, b) for a in self.KINDS for b in self.KINDS
+                        if (b in self.CACHED and a in ("build", "restore", "rebuild", "evict"))
+                        or (b == "evict" and a not in ("build", "restore", "rebuild", "evict")))
+        self.assertEqual(skipped, expect)
 
 
 if __name__ == "__main__":
