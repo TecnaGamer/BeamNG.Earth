@@ -28,6 +28,7 @@ terminal when started from a file manager (else it logs to ~/.cache/beamng-earth
     launcher.py -- --verbose     anything after -- goes to the server
 """
 
+import _thread
 import argparse
 import multiprocessing
 import os
@@ -332,11 +333,14 @@ def watch_parent(world_server=False):
         # (the stop first, its line after it: no thread is started and nothing is printed before the group's signal
         # (Linux) or the bounded taskkill (Windows), tq259 round 7, Codex r259f #4 / design review r259g: a
         # Thread.start waits for the new thread, a console can block; the line is said aside once the kill is sent)
-        line = "[BeamNG.Earth] the launcher is gone: the world server stops" if gone() else None
+        parent_gone = gone()
+        line = "[BeamNG.Earth] the launcher is gone: the world server stops" if parent_gone else None
         try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
             if IS_WIN:
-                try:            # (dev's drain: a thread that cannot start never skips the tree's taskkill)
-                    if world_server:
+                try:            # (dev's drain only when the launcher ASKED for the stop (gone() False): on its death
+                    # the taskkill is first, no thread before it, tq259 round 8, Codex r259j #2: a Thread.start that
+                    # stalls skipped the join and the kill)
+                    if world_server and not parent_gone:
                         cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
                                                    name="server-stop", daemon=True)
                         cleanup.start()
@@ -776,6 +780,9 @@ class RestartingServer:
         while server_port_busy(self.port) and time.monotonic() < deadline:
             time.sleep(0.25)
         self.proc = self.start()
+        if self.stopping:           # (stop_server ran during the start, on the old proc: this one is stopped too,
+            stop_server(self.proc)  # never left running unowned, tq259 round 8, Codex r259j #1)
+            return False
         if self.log_path:
             threading.Thread(target=self._follow, args=(self.proc,), name="server-restart", daemon=True).start()
         return True
@@ -1051,10 +1058,42 @@ def server_up(server, log_path, port, game_started):
     raise SystemExit(1)
 
 
+def signal_group(proc, sig):
+    """Linux: sig to the server's process group (proc.pid, its session leader) only while proc is unreaped, decided
+    under proc's own reap lock (tq259 round 8, Codex r259j #1). CPython's Popen reaps (poll, wait) and sets returncode
+    only while holding Popen._waitpid_lock; held here, no thread (echo_server_log, RestartingServer._follow,
+    wait_for_game) can reap in between, and an unreaped server, even a zombie, keeps its pid and group number, so the
+    signal cannot reach a group that took the number later. True when sent. A Popen without that lock (another
+    Python, a test double) is dev's poll-then-signal. Nothing in the launcher holds the lock across a blocking wait
+    (wait_server polls), so the acquire waits only for a WNOHANG poll."""
+    lock = getattr(proc, "_waitpid_lock", None)
+    if not isinstance(lock, _thread.LockType):
+        if proc.poll() is not None:
+            return False
+        os.killpg(proc.pid, sig)
+        return True
+    if not lock.acquire(timeout=5):
+        return False                    # (a reaper holding it this long: the server is being reaped, no signal)
+    try:
+        if proc.returncode is not None:
+            return False
+        os.killpg(proc.pid, sig)
+        return True
+    finally:
+        lock.release()
+
+
+def wait_server(server):
+    """Until the server (a RestartingServer: its restarts included) has ended, by polling: never a blocking wait(),
+    which holds the Popen's reap lock across waitpid and would hold off stop_server's signal (signal_group)."""
+    while server.poll() is None:
+        time.sleep(0.5)
+
+
 def stop_server(proc):
     if isinstance(proc, RestartingServer):
-        proc.stopping = True                    # (its exit now is the end: never started again)
-        proc = proc.proc
+        proc.stopping = True                    # (its exit now is the end: never started again; a restart starting
+        proc = proc.proc                        # now stops its new server itself: RestartingServer._again)
     if proc is None or proc.poll() is not None:
         return
     row("World server", "stopping")
@@ -1068,14 +1107,14 @@ def stop_server(proc):
                     pass
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
         else:
-            os.killpg(proc.pid, signal.SIGTERM)
+            signal_group(proc, signal.SIGTERM)  # (only while unreaped: a follower may reap it meanwhile, round 8)
         proc.wait(15)
     except (OSError, subprocess.TimeoutExpired):
         try:
             if IS_WIN:
                 proc.kill()
             else:
-                os.killpg(proc.pid, signal.SIGKILL)
+                signal_group(proc, signal.SIGKILL)
             proc.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -3241,7 +3280,7 @@ def run(args):
         if args.no_game:
             say()
             say("Start BeamNG.drive and pick 'BeamNG.Earth' in Freeroam. Ctrl+C stops the server.")
-            server.wait()
+            wait_server(server)
             return
         watch_game_log(user_dir, time.time() - 5)
         if running:

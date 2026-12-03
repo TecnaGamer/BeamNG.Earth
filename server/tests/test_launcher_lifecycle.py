@@ -576,6 +576,137 @@ class Round7StopOrderTest(unittest.TestCase):
         kp.assert_not_called()
 
 
+class Round8WindowsParentDeathTest(Round7StopOrderTest):
+    """tq259 round 8 (Codex r259j #2): the PACKAGED Windows server (world_server=True) on a confirmed parent death sends
+    the bounded taskkill first: no drain thread (a Thread.start that stalls skipped both), nothing before it. The
+    drain stays on the explicit stop request (gone() False), as dev. (Round7's other cases rerun in this branch.)"""
+
+    def _go(self, order):
+        import time as _t
+        launcher.watch_parent(world_server=True)
+        end = _t.monotonic() + 3
+        while "exit" not in order and _t.monotonic() < end:
+            _t.sleep(0.01)
+        for t in threading_threads("watch-parent"):
+            t.join(3)
+
+    def test_windows_taskkill_bounded_and_first(self):
+        order = self.run_stop(True)
+        self.assertEqual(order[1], ("taskkill", 10), order)
+        self.assertNotIn("thread:server-stop", order, "no drain thread on the parent-death path")
+        self.assertEqual(order[-1], "exit")
+
+    def test_explicit_stop_drains_then_taskkill(self):
+        """gone() False (the launcher asked for the stop: wait_parent_or_stop 1): dev's drain, then the taskkill."""
+        import threading
+        order = []
+        real_start = threading.Thread.start
+
+        def start(t):
+            order.append("thread:" + t.name)
+            if t.name == "watch-parent":
+                real_start(t)
+        k32 = mock.MagicMock()
+        k32.OpenProcess.return_value = 5
+        sr = mock.Mock()
+        sr.wait_parent_or_stop.return_value = 1
+        with mock.patch.object(launcher, "IS_WIN", True), \
+                mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
+                mock.patch("ctypes.WinDLL", create=True, return_value=k32), \
+                mock.patch.object(launcher, "_srvrestart", return_value=sr), \
+                mock.patch.object(launcher.subprocess, "run",
+                                  side_effect=lambda *a, **k: order.append(("taskkill", k.get("timeout")))), \
+                mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: order.append("exit")), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(threading.Thread, "start", start), \
+                mock.patch.object(launcher, "print", create=True):
+            self._go(order)
+        self.assertLess(order.index("thread:server-stop"), order.index(("taskkill", 10)), order)
+        self.assertEqual(order[-1], "exit")
+
+
+@unittest.skipIf(os.name == "nt", "POSIX process groups")
+class Round8ReapRaceTest(unittest.TestCase):
+    """tq259 round 8 (Codex r259j #1): stop_server signals the server's group only while that Popen is unreaped: under
+    its reap lock (every Popen reap happens under it) with returncode None. A follower thread (echo_server_log,
+    RestartingServer._follow) polling the same Popen during stop_server's row() reaped it first, and the killpg then
+    named a group number that may have been reused. Real short child in its own session; killpg checked, then real."""
+
+    def spawn(self, seconds):
+        p = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"], start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        return p
+
+    def stop_with_follower(self, proc, row_s):
+        import threading
+        import time as _t
+        bad, sent, done = [], [], threading.Event()
+        real_killpg = os.killpg
+
+        def checked(pgid, sig):
+            lock = getattr(proc, "_waitpid_lock", None)
+            if proc.returncode is not None or lock is None or not lock.locked():
+                bad.append((pgid, sig, proc.returncode))
+                return              # (never a real signal to a reaped group)
+            sent.append(sig)
+            real_killpg(pgid, sig)
+
+        def follow():
+            while not done.is_set() and proc.poll() is None:
+                _t.sleep(0.005)
+        t = threading.Thread(target=follow, daemon=True)
+        t.start()
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher, "row", side_effect=lambda *a, **k: _t.sleep(row_s)), \
+                mock.patch.object(launcher.os, "killpg", side_effect=checked):
+            launcher.stop_server(proc)
+        done.set()
+        t.join(3)
+        return bad, sent
+
+    def test_reaped_during_row_gets_no_signal(self):
+        proc = self.spawn(0.2)
+        bad, sent = self.stop_with_follower(proc, 0.8)
+        self.assertEqual(bad, [], "a group signal after the follower reaped the server")
+        self.assertEqual(sent, [])
+        self.assertIsNotNone(proc.returncode)
+
+    def test_live_server_signalled_under_its_reap_lock(self):
+        proc = self.spawn(30)
+        bad, sent = self.stop_with_follower(proc, 0.0)
+        self.assertEqual(bad, [])
+        self.assertEqual(sent[:1], [launcher.signal.SIGTERM])
+        self.assertIsNotNone(proc.returncode)
+
+    def test_restart_published_during_a_stop_is_stopped(self):
+        """RestartingServer: a stop arriving while a restart starts the next server stops that server (stop_server
+        read the old proc; the new one was published after)."""
+        old, new = mock.Mock(pid=1), mock.Mock(pid=2)
+        rs = launcher.RestartingServer.__new__(launcher.RestartingServer)
+        rs.port, rs.log_path, rs.restarts, rs.stopping, rs.proc = 1, None, 0, False, old
+        rs.limiter = mock.Mock(allow=mock.Mock(return_value=True))
+
+        def start():
+            rs.stopping = True          # (stop_server ran meanwhile, on the old proc)
+            return new
+        rs.start = start
+        sr = mock.Mock(wants_restart=mock.Mock(return_value=True))
+        with mock.patch.object(launcher, "_srvrestart", return_value=sr), mock.patch.object(launcher, "row"), \
+                mock.patch.object(launcher, "server_port_busy", return_value=False), \
+                mock.patch.object(launcher, "stop_server") as stop:
+            rs._again(sr.EXIT_CODE)
+        stop.assert_called_once_with(new)
+
+    def test_no_game_wait_holds_no_reap_lock(self):
+        """--no-game waits by polling (wait_server): no thread holds the reap lock across a blocking waitpid, so
+        stop_server never waits for it."""
+        server = mock.Mock()
+        server.poll.side_effect = [None, None, 0]
+        with mock.patch.object(launcher.time, "sleep"):
+            launcher.wait_server(server)
+        server.wait.assert_not_called()
+
+
 def threading_threads(name):
     import threading
     return [t for t in threading.enumerate() if t.name == name]
