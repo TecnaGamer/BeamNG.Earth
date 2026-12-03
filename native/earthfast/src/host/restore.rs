@@ -74,7 +74,8 @@ pub(super) fn restore_finished(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResu
             }
         }
     }
-    if released {
+    // (a release that raised may have freed its slot before raising: woken too, a spare wake costs a pass)
+    if released || first.is_some() {
         if let Err(e) = wake(s) {
             first.get_or_insert(e);
         }
@@ -96,9 +97,10 @@ pub(super) fn restore_finished(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResu
 
 /// A chunk on the loop: each slot's restored record published (as a build's: _tile_done,
 /// which releases the lease first and publishes only if it still held the slot); a miss
-/// releases its lease (the usual build then). Every slot is handled and the streamers are
-/// woken even when one slot's publication raises (the first error is returned after): a
-/// release that freed a slot must always wake the native restore_wait (Codex r259 #3).
+/// releases its lease (the usual build then). Every slot is handled, a slot whose publication
+/// raised has its lease released there, and the streamers are woken even when one slot's
+/// publication raises (the first error is returned after): a release that freed a slot must
+/// always wake the native restore_wait (Codex r259 #3).
 #[pyfunction]
 #[pyo3(signature = (s, *rest))]
 pub(super) fn restore_publish(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResult<()> {
@@ -126,8 +128,23 @@ pub(super) fn restore_publish(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResul
         Ok(loop_) => match cks.try_iter() {
             Ok(it) => {
                 for ck in it {
-                    if let Err(e) = ck.and_then(|ck| one(ck, &loop_)) {
+                    let ck = match ck {
+                        Ok(ck) => ck,
+                        Err(e) => {
+                            first.get_or_insert(e);
+                            continue;
+                        }
+                    };
+                    if let Err(e) = one(ck.clone(), &loop_) {
                         first.get_or_insert(e);
+                        // its lease released now (still held if the publication raised before
+                        // _tile_done's release; by identity: a no-op once released): its waiters
+                        // go to a build at once, not behind the batch's later chunks (Codex r259b #4)
+                        if let Ok(Some(lease)) = leases.get_item(&ck) {
+                            if let Err(e) = s.call_method1("_far_release", (lease,)) {
+                                first.get_or_insert(e);
+                            }
+                        }
                     }
                 }
             }

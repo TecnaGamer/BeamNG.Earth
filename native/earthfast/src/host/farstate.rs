@@ -1761,7 +1761,14 @@ impl FarState {
                     continue;           // superseded meanwhile; the file stays cached
                 }
             }
-            if !exc.is_none() {
+            // a failed writer of a slot whose published record is still cached (a live re-render
+            // joined through Server.tile on a stale record): that record is what the server publishes
+            // for the slot, so it is sent as a success's would be; only a slot with no record fails
+            // (Codex r259b #4: a failed retexture blocked its group with a usable record cached)
+            if !exc.is_none() && !tiles.call_method1("get", (ck_tuple(py, &ck)?,))?.is_none() {
+                log.call_method1("warning", ("far tile %s of anchor %d: its writer failed (%r), the cached record sent",
+                                             t.key.as_ref(), ck.0, &exc))?;
+            } else if !exc.is_none() {
                 let first = !self.lock(py)?.failed.contains(&t.key);
                 let kw = PyDict::new(py);
                 kw.set_item("exc_info", if first { exc.clone() } else { py.None().into_bound(py) })?;

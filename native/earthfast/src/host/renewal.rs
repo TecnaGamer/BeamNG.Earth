@@ -1,5 +1,6 @@
-//! A reclaimed material is restamped by a tile worker. A single producer owns the
-//! cache entry until it publishes, including when a connection cancels its waiter.
+//! A reclaimed material is restamped by a tile worker. The renewal's lease (server/farowner.py,
+//! kind "renew") owns the slot until it publishes, including when a connection cancels its
+//! waiter: a request meanwhile joins it (start_renewal: _far_join), never a second writer.
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
