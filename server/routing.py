@@ -65,24 +65,14 @@ def _unwrap(points):
 def simplify(points, tol_m=SIMPLIFY_M):
     """points [(lat, lon)] with the vertices closer than tol_m to their neighbours' line dropped (Ramer-Douglas-
     Peucker, iterative). Pure."""
-    return simplify_keep(points, tol_m)[0]
-
-
-def simplify_keep(points, tol_m=SIMPLIFY_M, forced=()):
-    """simplify(), never dropping the vertices at indices forced (a route's leg ends: the stops' places on the line;
-    each span between two kept ones simplified on its own) -> (points, forced's indices in them, in forced's order).
-    Pure."""
     n = len(points)
     if n < 3:
-        return list(points), [min(max(0, int(i)), max(0, n - 1)) for i in forced]
+        return list(points)
     lat_ref = points[0][0]
     xy = [_xy(la, lo, lat_ref) for la, lo in _unwrap(points)]
     keep = [False] * n
     keep[0] = keep[-1] = True
-    for i in forced:
-        keep[i] = True
-    ends = sorted({0, n - 1, *forced})
-    stack = list(zip(ends, ends[1:]))
+    stack = [(0, n - 1)]
     while stack:
         a, b = stack.pop()
         ax, ay = xy[a]
@@ -103,54 +93,7 @@ def simplify_keep(points, tol_m=SIMPLIFY_M, forced=()):
         if bi > 0 and best > tol_m * tol_m:
             keep[bi] = True
             stack += [(a, bi), (bi, b)]
-    index, k = [0] * n, -1
-    for i in range(n):
-        k += keep[i]
-        index[i] = k
-    return [p for p, k in zip(points, keep) if k], [index[i] for i in forced]
-
-
-def leg_ends(pts, waypoints, legs):
-    """The vertex index in pts (the route's full line, [(lat, lon)]) where each leg but the last ends (the stops:
-    OSRM's waypoints[1:-1], snapped onto the line), never going back: a vertex at OSRM's snapped location (equal to
-    5e-7 degrees) at or after the previous leg end, the one whose distance along the line from there best fits the leg's
-    own distance (a route through the same place twice: the right lap); with none, the vertex nearest that distance.
-    Pure. (tq257, Codex r250b: the stop's place was searched as the line's nearest point, an earlier lap's.)"""
-    n = len(pts)
-    if n < 2 or len(legs) < 2:
-        return []
-    lat_ref = pts[0][0]
-    xy = [_xy(la, lo, lat_ref) for la, lo in _unwrap(pts)]
-    cum = [0.0] * n
-    for i in range(1, n):
-        cum[i] = cum[i - 1] + dmath.sqrt(dnp.sq(xy[i][0] - xy[i - 1][0]) + dnp.sq(xy[i][1] - xy[i - 1][1]))
-    dists = [_nonnegative(g.get("distance") if isinstance(g, dict) else None) for g in legs]
-    total = sum(dists)
-    scale = cum[-1] / total if total > 0 else 0.0
-    wps = waypoints if isinstance(waypoints, list) else []
-    out, prev, want = [], 0, 0.0
-    for k in range(len(legs) - 1):
-        want += dists[k] * scale
-        loc = None
-        try:
-            w = wps[k + 1]
-            loc = (float(w["location"][1]), float(w["location"][0]))
-        except (IndexError, KeyError, TypeError, ValueError):
-            pass
-        best, bi = None, None
-        for i in range(prev, n):
-            if loc is not None and abs(pts[i][0] - loc[0]) <= 5e-7 and abs(pts[i][1] - loc[1]) <= 5e-7:
-                d = abs(cum[i] - want)
-                if best is None or d < best:
-                    best, bi = d, i
-        if bi is None:
-            for i in range(prev, n):
-                d = abs(cum[i] - want)
-                if best is None or d < best:
-                    best, bi = d, i
-        out.append(bi)
-        prev = bi
-    return out
+    return [p for p, k in zip(points, keep) if k]
 
 
 def resample(points, max_points=120, min_step_m=50.0):
@@ -256,24 +199,20 @@ def parse(data):
     r = data["routes"][0]
     coords = r["geometry"]["coordinates"]
     pts = [(float(c[1]), float(c[0])) for c in coords]
-    legs = r.get("legs") or []
-    legs = legs if isinstance(legs, list) else []
-    ends = leg_ends(pts, data.get("waypoints"), legs)     # (with stops: where each is on the line, kept through)
-    pts, ends = simplify_keep(pts, SIMPLIFY_M, ends)
+    pts = simplify(pts)
     tol = SIMPLIFY_M
     while len(pts) > MAX_POINTS:            # very long routes: coarser
         tol *= 2
-        pts, ends = simplify_keep(pts, tol, ends)
+        pts = simplify(pts, tol)
     out = {"points": [[round(a, 6), round(b, 6)] for a, b in pts], "dist": float(r.get("distance") or 0),
            "dur": float(r.get("duration") or 0)}
+    legs = r.get("legs") or []
     steps = _steps(legs)
     if steps is not None:
         out["steps"] = steps
     if len(legs) > 1:               # (a route through waypoints: each leg's length and time, start to the first ...)
-        # [dist m, dur s, the index in points where the leg ends] (the last leg's end: the last point). The mod passes a
-        # stop where the car's progress along the line crosses its index (gps.lua, tq257)
-        out["legs"] = [[round(float(g.get("distance") or 0), 1), round(float(g.get("duration") or 0), 1),
-                        ends[k] if k < len(ends) else len(pts) - 1] for k, g in enumerate(legs)]
+        out["legs"] = [[round(float(g.get("distance") or 0), 1), round(float(g.get("duration") or 0), 1)]
+                       for g in legs]
     return out
 
 
@@ -396,29 +335,17 @@ def valhalla_steps(maneuvers, pts):
     return out
 
 
-def coordinate_pair(p):
-    """(lat, lon) from p, a [lat, lon] list or tuple of two numbers (not bools or strings) in range, else None. NaN and
-    infinities fail the range. Pure. (tq255, Codex r250a: a string was a pair of its first two characters.)"""
-    if not isinstance(p, (list, tuple)) or len(p) != 2:
-        return None
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p):
-        return None
-    try:
-        la, lo = float(p[0]), float(p[1])
-    except OverflowError:       # (an int too large for a float: no coordinate, tq257 Codex r250b nit)
-        return None
-    return (la, lo) if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0 else None
-
-
 def via_points(raw):
-    """A route message's via ([[lat, lon], ...]) as [(lat, lon)]: the valid pairs (coordinate_pair) of its first
-    MAX_VIA entries (the mod never sends more; a longer list is not read on). Pure."""
+    """A route message's via ([[lat, lon], ...]) as [(lat, lon)]: the valid coordinates, at most MAX_VIA. Pure."""
     out = []
-    for p in raw[:MAX_VIA] if isinstance(raw, (list, tuple)) else ():
-        q = coordinate_pair(p)
-        if q is not None:
-            out.append(q)
-    return out
+    for p in raw if isinstance(raw, (list, tuple)) else ():
+        try:
+            la, lo = float(p[0]), float(p[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
+            out.append((la, lo))
+    return out[:MAX_VIA]
 
 
 def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=False):

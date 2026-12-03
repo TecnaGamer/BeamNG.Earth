@@ -258,10 +258,7 @@ function M.gpsClear()
   if gps then gps.clear() end
 end
 
--- Route legs as add-ons get them: pairs { dist m, dur s }. The GPS's own rows carry a third element since tq257 (the
--- leg's end: a 0-based index into the route's points, server routing.leg_ends; gps.legEnds binds each waypoint to it);
--- that stays internal (no has() name for it), so the public shape is unchanged. Neither public read may hand an add-on
--- the GPS's own rows.
+-- Route legs are pairs of distance/time. Neither public read may hand an add-on the GPS's own rows.
 local function copyLegs(legs)
   if type(legs) ~= 'table' then return nil end
   local out = {}

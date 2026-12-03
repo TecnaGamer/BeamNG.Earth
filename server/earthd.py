@@ -8545,22 +8545,16 @@ def route_profile_smooth(z):
     return (q[:-2] + q[1:-1] + q[2:]) / 3.0
 
 
-def same_route(saved, msg):
-    """Is route request msg a re-plan of the saved route (saved: (lat, lon, key) or None)? The same stop list -- msg
-    "key", gps.lua's routeKey: new whenever the destination or the stops are set, kept while stops are passed (a re-plan
-    leaves the passed ones out) -- toward the same destination (within ROUTE_SAME_DEST_DEG). A re-plan (off route, a
-    retried 429) moves only its start; an edited list is another route, whatever its coordinates (tq257, Codex r250b:
-    the coordinate suffix rule kept an edited-away route). Pure."""
-    if saved is None:
-        return False
-    key = msg.get("key")
-    if isinstance(key, bool) or not isinstance(key, (int, float)) or key != saved[2]:
+def same_route_dest(dest, msg):
+    """Is route request msg bound for dest ((lat, lon): the saved route's destination, or None)? Within
+    ROUTE_SAME_DEST_DEG: a re-plan of the saved route (off route, a retried 429) moves only its start. Pure."""
+    if dest is None:
         return False
     try:
         lat, lon = float(msg["lat1"]), float(msg["lon1"])
-    except (KeyError, TypeError, ValueError, OverflowError):
+    except (KeyError, TypeError, ValueError):
         return False
-    return abs(lat - saved[0]) <= ROUTE_SAME_DEST_DEG and abs(lon - saved[1]) <= ROUTE_SAME_DEST_DEG
+    return abs(lat - dest[0]) <= ROUTE_SAME_DEST_DEG and abs(lon - dest[1]) <= ROUTE_SAME_DEST_DEG
 
 
 class Connection:
@@ -8677,8 +8671,8 @@ class Connection:
         self.decks = None                       # ... its deckspans.Spans (made at the first pose)
         self.route_dl_version = 0               # bumped by every route(): supersedes a running route_download job
         self.route_points = []                  # the last planned route's points ([lat, lon]: a saved route's)
-        self.route_dest = None                  # that route's (lat, lon, key): a failed re-plan of it (same_route) keeps
-                                                # route_points (the mod keeps drawing the route it has)
+        self.route_dest = None                  # that route's asked destination (lat, lon): a failed re-plan toward
+                                                # it keeps route_points (the mod keeps drawing the route it has)
         self.sea_busy = False                   # a water-tile plan is running (sea_tiles)
         self.sea_checked = None                 # (anchor id, 512 m square, monotonic, complete) of the last plan
         self.sea_sent = None                    # (anchor id, tiles) of the last "sea" message
@@ -8745,13 +8739,7 @@ class Connection:
         ...] the route passes through in order, routing.MAX_VIA at most; legs: with via, each leg's). Also (re)starts this route's corridor prefetch
         (route_download, routeahead.py; download: "off", "ahead" (ROUTE_AHEAD_MAX_M, the default) or "route" (the
         whole route, up to ROUTE_WHOLE_MAX_M)). A failed plan toward the saved route's destination (a re-plan)
-        keeps the saved points; another route (a new destination or stop list) drops them (same_route). Endpoints that are not
-        numbers in range are refused before anything else (the saved route and its download stay)."""
-        if (routingmod.coordinate_pair([msg.get("lat0"), msg.get("lon0")]) is None
-                or routingmod.coordinate_pair([msg.get("lat1"), msg.get("lon1")]) is None):
-            self.send({"type": "route_result", "id": msg.get("id"), "points": [], "dist": 0.0, "dur": 0.0,
-                       "error": "bad coordinates"})
-            return
+        keeps the saved points; toward a new destination it drops them (same_route_dest)."""
         self.route_dl_version += 1
         version = self.route_dl_version
         out = {"type": "route_result", "id": msg.get("id"), "points": [], "dist": 0.0, "dur": 0.0}
@@ -8786,17 +8774,9 @@ class Connection:
                  {True: ", highways avoided", False: ", highways not avoided"}.get(out.get("avoided"), ""),
                  (" (" + out["error"] + ")") if "error" in out else "")
         self.send(out)
-        if version != self.route_dl_version:
-            # (a newer request came while this one planned: it is the saved route and the corridor download; stops
-            # reordered twice, the first plan finishing last, overwrote the second for Pre-cache route, tq255 r250a)
-            log.info("route %s: superseded while planning, not saved", msg.get("id"))
-            return
         if "error" not in out:
-            self.route_points = out["points"]
-            key = msg.get("key")
-            self.route_dest = (float(msg["lat1"]), float(msg["lon1"]),
-                               key if isinstance(key, (int, float)) and not isinstance(key, bool) else None)
-        elif not same_route(self.route_dest, msg):
+            self.route_points, self.route_dest = out["points"], (float(msg["lat1"]), float(msg["lon1"]))
+        elif not same_route_dest(self.route_dest, msg):
             # a failed plan toward a NEW destination: the mod draws no route (gps.lua setDestination dropped its
             # own), so pre-cache must see none either; a failed RE-plan of the saved destination keeps the points
             # instead (the mod keeps drawing the route it has, and "Pre-cache route" answered "no route: plan one
@@ -8858,8 +8838,7 @@ class Connection:
                     log.debug("route download: imagery keys: %s: %s", type(e).__name__, e)
             total = len(dem_keys) + len(cell_layer_pairs) + len(img_keys)
             if total == 0:
-                if self.route_dl_version == version:
-                    self.loop.call_soon_threadsafe(self.send, empty)
+                self.loop.call_soon_threadsafe(self.send, empty)
                 return
             # counted once, up front: an already-cached key is skipped below (has() is re-checked only to
             # decide what to fetch), never re-counted, or a route with nothing left to do would inflate past
@@ -8869,8 +8848,6 @@ class Connection:
             last_push = [0.0]
 
             def push(active):
-                if self.route_dl_version != version:
-                    return          # (superseded: a newer route's job shows its own bar; tq257, Codex r250b nit)
                 now = time.monotonic()
                 if active and done < total and now - last_push[0] < 0.25:
                     return

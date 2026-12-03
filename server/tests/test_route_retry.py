@@ -43,7 +43,7 @@ class RouteRetryTest(unittest.TestCase):
         earthd.routingmod.plan = plan
         return calls
 
-    MSG = {"id": 2, "lat0": 63.77, "lon0": -18.09, "lat1": 64.05, "lon1": -16.18, "key": 1}
+    MSG = {"id": 2, "lat0": 63.77, "lon0": -18.09, "lat1": 64.05, "lon1": -16.18}
 
     def test_a_429_is_asked_again(self):
         calls = self.answers(netfetch.RateLimited("HTTP 429"), {"points": [[63.77, -18.09], [64.05, -16.18]],
@@ -111,73 +111,6 @@ class RouteRetryTest(unittest.TestCase):
         earthd.routingmod.plan = plan
         asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
         self.assertEqual(sent, [])
-
-    # tq255 (Codex r250a P1 #2): stops reordered twice, the first plan finishing last: it is answered (the mod matches
-    # by id) but not saved over the newer one, and starts no corridor download
-    def test_a_superseded_plan_is_not_saved(self):
-        A = {"points": [[1.0, 1.0], [1.5, 1.5], [2.0, 2.0]], "dist": 1000.0, "dur": 60.0}
-        B = {"points": [[1.0, 1.0], [1.7, 1.2], [2.0, 2.0]], "dist": 1100.0, "dur": 70.0}
-        c, sent = connection()
-
-        def plan(*a):                               # (A: a newer request B comes and is saved while A plans)
-            c.route_dl_version += 1
-            c.route_points, c.route_dest = B["points"], (2.0, 2.0, 9)
-            return dict(A)
-        earthd.routingmod.plan = plan
-        msg = {"id": 5, "lat0": 1.0, "lon0": 1.0, "lat1": 2.0, "lon1": 2.0, "via": [[1.5, 1.5]]}
-        asyncio.run(earthd.Connection.route(c, msg))
-        self.assertEqual(sent[0]["points"], A["points"], "A still answered (by its id)")
-        self.assertEqual(c.route_points, B["points"], "B, the newer plan, stays the saved route")
-        self.assertEqual(c.downloads, [], "no corridor download for the superseded plan")
-
-    # tq257 (Codex r250b P2 #6): a failed re-plan keeps the saved route only for the same stop list (the mod's route
-    # key: new when the destination or the stops are set, kept while stops are passed), never by comparing coordinates
-    def test_a_failed_plan_with_reordered_stops_drops_the_route(self):
-        self.answers(self.PLANNED, netfetch.FetchFailed("HTTP 500"))
-        c, sent = connection()
-        via = [[63.8, -17.5], [63.9, -17.1]]
-        asyncio.run(earthd.Connection.route(c, dict(self.MSG, via=via, key=7)))
-        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, via=via[::-1], key=8)))
-        self.assertEqual(c.route_points, [], "reordered stops: the mod draws no route")
-
-    def test_a_failed_plan_after_removing_the_first_stop_drops_the_route(self):
-        # (the old suffix rule took [B] as [A, B] with A passed and kept A's geometry under the new version)
-        self.answers(self.PLANNED, netfetch.FetchFailed("HTTP 500"))
-        c, sent = connection()
-        via = [[63.8, -17.5], [63.9, -17.1]]
-        asyncio.run(earthd.Connection.route(c, dict(self.MSG, via=via, key=7)))
-        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, via=via[1:], key=8)))
-        self.assertEqual(c.route_points, [], "an edited list is another route")
-        self.assertEqual(c.downloads[1], [], "no corridor download of the edited-away route")
-
-    def test_a_failed_replan_past_a_stop_keeps_the_route(self):
-        self.answers(self.PLANNED, netfetch.FetchFailed("HTTP 500"))
-        c, sent = connection()
-        via = [[63.8, -17.5], [63.9, -17.1]]
-        asyncio.run(earthd.Connection.route(c, dict(self.MSG, via=via, key=7)))
-        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, lat0=63.85, via=via[1:], key=7)))
-        self.assertEqual(c.route_points, self.PLANNED["points"], "the first stop passed: the same route")
-
-    def test_same_route_needs_the_key(self):
-        saved = (2.0, 2.0, 7)
-        self.assertTrue(earthd.same_route(saved, {"lat1": 2.0, "lon1": 2.0, "key": 7}))
-        self.assertTrue(earthd.same_route(saved, {"lat1": 2.0, "lon1": 2.0, "key": 7.0}))
-        for msg in ({"lat1": 2.0, "lon1": 2.0}, {"lat1": 2.0, "lon1": 2.0, "key": 8}, {"lat1": 2.0, "lon1": 2.0, "key": True},
-                    {"lat1": 2.0, "lon1": 2.0, "key": "7"}, {"lat1": 2.5, "lon1": 2.0, "key": 7}, {"key": 7}):
-            self.assertFalse(earthd.same_route(saved, msg), msg)
-        self.assertFalse(earthd.same_route(None, {"lat1": 2.0, "lon1": 2.0, "key": 7}))
-        self.assertFalse(earthd.same_route((2.0, 2.0, None), {"lat1": 2.0, "lon1": 2.0}), "no key: never the same")
-
-    def test_bad_endpoints_are_refused_before_planning(self):   # (tq255, Codex r250a P2 #4)
-        calls = self.answers(self.PLANNED)
-        for bad in ({"lat0": "nan"}, {"lon1": float("inf")}, {"lat1": 91.0}, {"lon0": None}, {"lat1": True}):
-            c, sent = connection()
-            c.route_points, c.route_dest = [[1.0, 1.0], [2.0, 2.0]], (2.0, 2.0, 1)
-            asyncio.run(earthd.Connection.route(c, dict(self.MSG, **bad)))
-            self.assertEqual(sent[0]["error"], "bad coordinates", bad)
-            self.assertEqual(c.route_points, [[1.0, 1.0], [2.0, 2.0]], "the saved route stays")
-            self.assertEqual(c.route_dl_version, 0, "nor is the running download superseded")
-        self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":
