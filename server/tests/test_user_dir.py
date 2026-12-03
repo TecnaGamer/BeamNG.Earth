@@ -81,5 +81,89 @@ class SteamUserPathTest(unittest.TestCase):
             self.assertIsNone(launcher.steam_user_path(line))
 
 
+class NoNewUserpathInferenceTest(unittest.TestCase):
+    """tq262 own pass (Codex r262 P2 'effective -userpath still unresolved': CARRIED, dev behaviour). The skypatch
+    branch must not make it worse: no new place reads, guesses or passes a -userpath, and the one rule that reads it
+    from Steam's launch options is dev's. The effective profile stays unresolved exactly as on dev (relative paths,
+    BNGE_GAME_ARGS, -nouserpath, a later -userpath in Steam's options beside ours)."""
+    ROOT = os.path.join(HERE, "..", "..")
+    # (module, enclosing function): what each -userpath site does (the same set as dev at bb9014a92)
+    DEV_SITES = {("launcher.py", "run"): "adopts steam_user_path(Steam's line) as the profile (GitHub #770)",
+                 ("launcher.py", "start_game"): "passes -userpath <the launcher's profile> to the native game",
+                 ("launcher.py", "steam_user_path"): "the one regex reading -userpath from Steam's line",
+                 ("gameinstall.py", "direct_args"): "passes -userpath to a direct start"}
+
+    def sites(self):
+        import ast
+        out = set()
+        for fn in ("launcher.py", "install.py", "gameinstall.py", "bmplaunch.py", "apppaths.py", "skypatch.py"):
+            with open(os.path.join(self.ROOT, fn), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+
+            def walk(node, stack):
+                for ch in ast.iter_child_nodes(node):
+                    st = stack + [ch.name] if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                               ast.ClassDef)) else stack
+                    doc = isinstance(node, ast.Expr)            # (a docstring or a bare string: not code)
+                    if (isinstance(ch, ast.Constant) and isinstance(ch.value, str) and not doc and
+                            "userpath" in ch.value.lower()) or \
+                            (isinstance(ch, ast.Name) and ch.id == "steam_user_path") or \
+                            (isinstance(ch, ast.Attribute) and ch.attr == "steam_user_path"):
+                        out.add((fn, ".".join(stack) or "<module>"))
+                    walk(ch, st)
+            walk(tree, [])
+        return out
+
+    def test_the_userpath_sites_are_dev_s(self):
+        self.assertEqual(sorted(self.sites()), sorted(self.DEV_SITES), "a new -userpath site: is it a new inference?")
+
+    def test_the_rule_is_dev_s(self):
+        # (an independent copy of dev's steam_user_path, bb9014a92; the branch's must answer the same)
+        import re
+        import launcher
+
+        def dev(line):
+            m = re.search(r'(?:^|\s)-userpath\s+(?:"([^"]+)"|(\S+))', line or "")
+            if not m:
+                return None
+            p = apppaths.clean(m.group(1) or m.group(2))
+            if not p or not os.path.isdir(p):
+                return None
+            cur = os.path.join(p, "current")
+            return cur if os.path.isdir(cur) else p
+        with tempfile.TemporaryDirectory() as d:
+            a, b = os.path.join(d, "a b"), os.path.join(d, "c")
+            os.makedirs(os.path.join(a, "current"))
+            os.makedirs(b)
+            words = ["-userpath", f'"{a}"', b, a, "-gfx", "dx11", "-USERPATH", "%command%", "-noLoadShaderCache",
+                     '"', "-userpath=" + b, "x-userpath", ""]
+            import itertools
+            for n in range(1, 4):
+                for combo in itertools.product(words, repeat=n):
+                    for sep in (" ", "\t"):
+                        line = sep.join(combo)
+                        self.assertEqual(launcher.steam_user_path(line), dev(line), repr(line))
+
+    def test_disagreeing_steam_configs_adopt_no_profile(self):
+        # (r262 cut 2: several Steam configs with different lines are unknown; dev adopted the first root's line.
+        # Fewer adoptions, never another folder: the profile is then the launcher's own, as with no -userpath)
+        import launcher
+        from server.tests.test_launcher_linux import SteamLaunchOptionsTest
+        reg = SteamLaunchOptionsTest.REGISTRY
+        with tempfile.TemporaryDirectory() as d:
+            mine = os.path.join(d, "mine")
+            os.makedirs(os.path.join(mine, "current"))
+            one, two = os.path.join(d, "one"), os.path.join(d, "two")
+            for root, line in ((one, f"-userpath {mine}"), (two, "-gfx dx11")):
+                os.makedirs(root)
+                with open(os.path.join(root, "registry.vdf"), "w") as f:
+                    f.write(reg.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
+            self.assertEqual(launcher.steam_user_path(launcher.steam_launch_options([one])),
+                             os.path.join(mine, "current"), "one config: adopted, as on dev")
+            self.assertIsNone(launcher.steam_launch_options([one, two]))
+            self.assertIsNone(launcher.steam_user_path(launcher.steam_launch_options([one, two])),
+                              "two that disagree: none adopted (dev: the first)")
+
+
 if __name__ == "__main__":
     unittest.main()

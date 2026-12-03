@@ -451,8 +451,9 @@ def _gfx_device(line):
 
 # The launcher's static hint where it did not pass -noLoadShaderCache itself (tq262, Codex d262 3): the cache is never
 # looked at (no listing, no stat, no mtime: a rewritten stale cache can look newer than the patch), so the line says
-# only that its freshness is unknown and points at the README's manual step (the game closed, its confirmed active
-# user folder, the CACHE_FILES names, or the flag in Steam's launch options). No folder is guessed, no restart promised.
+# only that its freshness is unknown and points at the README's manual step (the game closed, the user folder its
+# beamng.log names, the CACHE_FILES names; the flag in Steam's launch options is untested). No folder is guessed, no
+# restart promised.
 def cache_hint(who):
     """The launcher's 'Shader cache' line for a start it did not pass -noLoadShaderCache to: who says why (e.g.
     "the launcher handed the start to Steam")."""
