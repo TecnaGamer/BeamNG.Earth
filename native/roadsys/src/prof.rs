@@ -75,8 +75,9 @@ const FACE_REACH_MAX_M: f64 = 20.0;     // (m from the crossing point at most)
 
 /// (QP 8) The face of a crossing: (du, dl, c): m along the upper stroke from its crossing station us to the lower road's
 /// edges (+ FACE_MARGIN_M), m along the lower stroke from ls to the upper's edges, and the signed cosine between the two
-/// strokes' directions there (a step t along one is a step t c along the other). square.rs holds the same du
-/// (chain_heights' holds). Pure: abs / dot / cross / min.
+/// strokes' directions there (a step t along one is a step t c along the other). Pure: abs / dot / cross / min.
+/// (tq259 r15, Codex r259m P2-2: square.rs no longer holds us +- du as chain_heights' holds; the crossings' own
+/// stations only. The solve's face floors here are unchanged.)
 pub(crate) fn face_reach(net: &Net, up: usize, us: f64, lo: usize, ls: f64) -> (f64, f64, f64) {
     let (tu, tl) = (net.strokes[up].line.at(us).1, net.strokes[lo].line.at(ls).1);
     let sin = { let v = absf(cross(tu, tl)); if v < FACE_SIN_MIN { FACE_SIN_MIN } else { v } };
