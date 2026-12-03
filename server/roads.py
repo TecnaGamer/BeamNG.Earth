@@ -5628,6 +5628,36 @@ def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M, soil=BORE_FIT_M
     return kinds
 
 
+def under_ceiling(s, kinds, floor, ceil, low_h, min_m=SECTION_MIN_M):
+    """kinds (a tube's sections, at its samples' arcs s) as the builder lays them under the decks and tracks the 3D
+    solve holds over it (ceil: the underside of the lowest one per sample, TUNNEL_CEIL_HOOK; NaN where none): the
+    solver decides where the roads go and the tube conforms (the user's SOP). Where the room under it (ceil less the
+    floor) holds the lowest tube (low_h) and its soil (ARCH_SOIL_MIN), the tube goes on, its vault fitted under it (the
+    sections' sizing; a long full section's piece under it a tube of its own, bore_pieces); where it does not, that
+    stretch is open, the deck or track its roof and the ground under it cut to the floor (grade3d.decks: the deck the
+    solve makes where the tube has no room under a road). The solve clears a road in a tunnel by a truck's headroom, not
+    by the builder's box: the A25's 5 m boxes at Popoli under the street deck the solve made over them (4.5 m of room)
+    stood in its girders (#266), and raising the solve's clearance to the box made drivability worse elsewhere. A
+    covered piece left between two open stretches shorter than min_m is open too (the sections' least length). Pure."""
+    kinds = np.array(kinds, np.int64)
+    s = np.asarray(s, np.float64)
+    roof = np.asarray(ceil, np.float64) - np.asarray(floor, np.float64)
+    fin = np.isfinite(roof)
+    short = fin & (roof < low_h + ARCH_SOIL_MIN)
+    kinds[short & (kinds > 0)] = 0
+    n, i = len(kinds), 0
+    while i < n:                        # (the covered pieces too short between two open stretches)
+        j = i
+        while j + 1 < n and (kinds[j + 1] > 0) == (kinds[i] > 0):
+            j += 1
+        if kinds[i] > 0 and 0 < i and j < n - 1 and s[j + 1] - s[i - 1] < min_m:
+            kinds[i:j + 1] = 0
+        i = j + 1
+    fits = np.flatnonzero(fin & ~short & (kinds > 0))
+    return bore_pieces(s, kinds, floor, [(float(s[q]), BORE_DIP_STEP_M, float(ceil[q])) for q in fits],
+                       min_m=min_m, soil=ARCH_SOIL_MIN)
+
+
 def cover_roads(xy, s, kinds, lines, halves, cover=None):
     """kinds (tunnel_sections') with each covered section carried on until the ground roads crossing over it (lines
     (k, 2) in xy's frame, carriageway half widths) are covered, TUNNEL_ROAD_*: earthfast.tunnel_cover_roads. The
@@ -10522,11 +10552,7 @@ class TunnelProfiles(BridgeProfiles):
                 # fits and smoothing put Riva Pontera's floor 2.2 m under it at the portal, a 54x lift past the limit)
                 floor = np.where(np.isfinite(shaped), shaped, floor)
             if ceil is not None:
-                # (under what the solve holds over the tube (TUNNEL_CEIL_HOOK: a deck, a track, a road over it), a long
-                # full section's piece is a tube of its own, sized under it below, as under a ground road)
-                cq = np.flatnonzero(np.isfinite(ceil))
-                kinds = bore_pieces(s, kinds, floor, [(float(s[q]), BORE_DIP_STEP_M, float(ceil[q])) for q in cq],
-                                    soil=0.0)
+                kinds = under_ceiling(s, kinds, floor, ceil, low_tube_h(pool[k][0]))
             secs, i = [], 0
             while i < len(kinds):
                 j = i
@@ -10584,13 +10610,12 @@ class TunnelProfiles(BridgeProfiles):
                         room = min(room, fit)
                     if fit is not None and fit < th:
                         th = float(max(fit, low_h))
-                if ceil is not None and np.isfinite(ceil[a:b + 1]).any():
-                    # (the vault under the underside of every deck, track and road the 3D solve holds over the tube,
-                    # never through it: the solve left the room, its headroom and the upper's structure, so the tube
-                    # is no taller than that room, its lowest height (low_h) or not. Sized from the ground roads
-                    # alone, Suedtiroler Platz's Guertel tube stood 0.7 m into a bridge's girders over it and a
-                    # 5 m box under the Rome-Pescara line's span at Popoli 1 m into the span (#269))
-                    up = ceil[a:b + 1] - floor[a:b + 1]
+                up = None if ceil is None else (ceil[a:b + 1] - floor[a:b + 1] - ARCH_SOIL_MIN)[kinds[a:b + 1] > 0]
+                if up is not None and np.isfinite(up).any():
+                    # (the vault and its soil under the underside of every deck and track the 3D solve holds over the
+                    # tube, never through it (under_ceiling left open where its lowest tube has no room): sized from
+                    # the ground roads alone, Suedtiroler Platz's Guertel tube stood 0.7 m into a bridge's girders over
+                    # it (#269))
                     fit_c = float(np.min(up[np.isfinite(up)]))
                     room = min(room, fit_c)
                     th = min(th, fit_c)

@@ -118,8 +118,7 @@ def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
     assert mode == "ceil" and len(xy) == len(cz)
     tunnel_z, _ = _at(outputs.profiles(net, sm, z), xy, "t", ("cut",))
     prof = outputs.profiles(net, sm, z)
-    for x, fid, mode, depth in ((-150.0, "d", "deck", gsh.deck_depth(200.0)), (0.0, "rail:w1", "track", gsh.RAIL_DECK_DEPTH_M),
-                                (150.0, "g", "set", gsh.COVER_M)):
+    for x, fid, mode, depth in ((-150.0, "d", "deck", gsh.deck_depth(200.0)), (0.0, "rail:w1", "track", gsh.RAIL_DECK_DEPTH_M)):
         at = int(np.argmin(np.abs(xy[:, 0] - x)))
         assert np.isfinite(cz[at]), x
         # (the upper's road less its own structure, and the room under it at least the headroom the solve held)
@@ -129,6 +128,46 @@ def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
     # (nothing over it away from the three: no ceiling, never one filled in between)
     far = (np.abs(xy[:, 0] + 75.0) < 20.0) | (np.abs(xy[:, 0] - 75.0) < 20.0)
     assert far.any() and not np.isfinite(cz[far]).any()
+    # (the road on the ground over it: a ceiling, COVER_M under its road, only where the solve makes it a deck over the
+    # tube (decks.spans: here it held the road at the clearance alone, no soil over the vault))
+    from grade3d import decks
+    on = any(f == "g" for (_p, f) in decks.spans(net, sm, pr, z))
+    at = int(np.argmin(np.abs(xy[:, 0] - 150.0)))
+    assert on and np.isfinite(cz[at])
+    zg, _ = _at(prof, np.array([[150.0, 0.0]]), "g", ("set",))
+    assert abs(cz[at] - (zg[0] - gsh.COVER_M)) < 0.3
+
+
+def test_a_road_on_the_ground_over_a_tube_with_its_soil_is_its_lid_not_its_roof():
+    # (the ground road held well over the tube: no deck, no ceiling: the tube is fitted under it as under the ground)
+    ms = [_m(("t", "ground", "0"), _line(-500, 0, -300, 0)), _m(("t", "tunnel", 0), _line(-300, 0, 300, 0, 61), "tunnel", -1.0),
+          _m(("t", "ground", "1"), _line(300, 0, 500, 0)), _m(("g", "ground", "0"), _line(0, -300, 0, 300))]
+    hill = lambda xy: 10.0 + 12.0 * np.exp(-(xy[:, 0] ** 2 + xy[:, 1] ** 2) / 200.0 ** 2)     # noqa: E731
+    net, sm, z, _prof = _solved(ms, hill)
+    pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
+    from grade3d import decks
+    assert not decks.spans(net, sm, pr, z)
+    assert outputs.ceilings(net, sm, pr, z) == {}
+
+
+def test_under_a_deck_the_tube_is_fitted_where_its_lowest_tube_has_room_and_open_where_not():
+    import roads
+    s = np.arange(0.0, 201.0, 2.0)
+    floor = np.full(len(s), 100.0)
+    kinds = np.full(len(s), 1)
+    ceil = np.full(len(s), np.nan)
+    low = (s >= 40) & (s <= 52)             # (a deck 4.5 m over the floor: no room for a 5 m box and its soil)
+    high = (s >= 140) & (s <= 152)          # (a track whose bed leaves 6 m)
+    ceil[low], ceil[high] = 104.5, 106.0
+    got = roads.under_ceiling(s, kinds, floor, ceil, 5.0)
+    assert (got[low] == 0).all(), "open under the deck, the deck its roof"
+    assert (got[high] > 0).all() and (got[~low] > 0).all(), "a tube elsewhere, under the track too"
+    # (a covered piece too short between two open stretches is open)
+    ceil2 = np.full(len(s), np.nan)
+    ceil2[(s >= 40) & (s <= 52)] = 104.5
+    ceil2[(s >= 56) & (s <= 70)] = 104.5
+    got2 = roads.under_ceiling(s, kinds, floor, ceil2, 5.0)
+    assert (got2[(s >= 40) & (s <= 70)] == 0).all()
 
 
 def test_a_track_over_what_passes_under_it_is_a_rail_decks_depth():

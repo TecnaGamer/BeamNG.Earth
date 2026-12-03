@@ -68,21 +68,34 @@ def profiles(network, samples, z):
 
 
 def ceilings(network, samples, problem, z):
-    """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member something passes over: per point of its
-    piece (pieces'), the underside of what the solve holds over it there, the lowest (an upper's road less its own
-    structure, gradeshapes.structure_depth: a deck's for its span, a track's rail deck's, a road's roof over an
-    underpass); NaN where nothing is. The clearances' own pairs ("ge" couplings of problem: each upper sample over its
-    lower one), so the tube's vault built under it (roads.TUNNEL_CEIL_HOOK) is where the solve made room for it: a tube
-    sized from the ground roads alone stood through the decks and tracks over it, Suedtiroler Platz's Guertel tube 0.7 m
-    up into a bridge's girders, a service tunnel's vault over a residential bridge's road (#269)."""
+    """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member a deck or a track passes over: per point
+    of its piece (pieces'), the underside of the deck or track the solve holds over it there, the lowest (its road or
+    bed less its own structure, gradeshapes.structure_depth: a deck's for its span, a track's rail deck's, a road's
+    COVER_M where the solve makes it a deck over the tube, decks.spans); NaN where none is. A road on the ground over a
+    tube is the tube's lid, not its roof: the tube is fitted under it as under the ground (roads.TunnelProfiles'
+    bore fits), and it gives none. The clearances' own pairs ("ge" couplings of problem: each upper sample over its
+    lower one), so what the builder lays under the deck or track (roads.TUNNEL_CEIL_HOOK: the tube's vault fitted under
+    it, or the stretch left open with it as the roof) is where the solve made room for it: a tube sized from the ground
+    roads alone stood through the decks and tracks over it, Suedtiroler Platz's Guertel tube 0.7 m up into a bridge's
+    girders, the A25's low boxes at Popoli into the girders of the street deck the solve made over them (#269, #266)."""
     import gradeshapes as _gsh
+    from . import decks as _decks
     net = network.net
+    on_deck = np.zeros(len(samples), bool)       # (the ground roads' samples on a deck the solve makes)
+    for (p, _fid), arcs in _decks.spans(network, samples, problem, z).items():
+        sl = samples.of(p)
+        s = samples.s[sl]
+        for a, b in arcs:
+            on_deck[np.flatnonzero((s >= a - 1e-6) & (s <= b + 1e-6)) + int(samples.off[p])] = True
     low = np.full(len(samples), np.inf)
     for (pu, iu, pl, il, kind, *_v), (what, _k) in zip(problem.couplings, problem.why):
         if kind != "ge" or what != "clear":
             continue
         u, l = int(samples.off[pu]) + iu, int(samples.off[pl]) + il
         if network.members[int(samples.member[l])].kind != "tunnel" or not np.isfinite(z[u]):
+            continue
+        mu = network.members[int(samples.member[u])]
+        if not (mu.kind in ("deck",) + _gsh.RAILS or (mu.kind == "ground" and on_deck[u])):
             continue
         low[l] = min(low[l], float(z[u]) - _gsh.structure_depth(net, int(samples.member[u])))
     if not np.isfinite(low).any():
