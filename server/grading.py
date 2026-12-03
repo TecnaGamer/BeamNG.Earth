@@ -563,8 +563,8 @@ ABUT_FILL_ON = os.environ.get("BNE_ABUT_FILL", "on") != "off"
 # A road split at a junction (the map's segments end at every one) is smoothed as one: each part's profile also samples
 # the ground along the straightest part that goes on from its end, so the parts meet at one height. Each was smoothed
 # alone, and on a slope each end took the average of its own side: on BR-381's 20 % grades the next part began 2 m
-# over where the last ended, a ramp at every junction (GitHub #266).
-CHAIN_ON = os.environ.get("BNE_GRADE_CHAIN", "on") != "off"
+# over where the last ended, a ramp at every junction (GitHub #266). (BNE_GRADE_CHAIN=off, each part alone, is gone: the 3D
+# solve decides the heights, and the switch changed none of them, #406)
 CHAIN_JOIN_M = 1.0          # m: two parts' ends this close are one node
 CHAIN_TURN_DEG = 35.0       # the part that goes on turns at most this at the node
 CHAIN_LOOK_M = 10.0         # m along each part its direction at the node is taken over
@@ -2745,7 +2745,7 @@ class _Planner:
                 _caught(e)
                 log.debug("grading: tunnel mouths of %s: %s: %s", key, type(e).__name__, e)
             ext = pins = ext_ids = None
-            if CHAIN_ON and parts:
+            if parts:
                 try:
                     self._chain_cands(key, feats, specs)        # (this cell's own: its specs are at hand)
                     if FAST_GAP:        # (and the extensions' own roads: a sample's provenance, gap_apply)
