@@ -8062,6 +8062,15 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Every caller passes the new signatures. 682 collided with pr1588-fix's airport kernels (and
     // 683-695 are taken on other branches), so this is 696 = fast.MIN_VERSION; the interface itself
     // is identified by name, FAR_LEASE_ABI (host/restore.rs), which fast.require_far_lease checks.
-    m.add("VERSION", 696)?;
+    // 685 (682 and 683 are claimed on other branches, 684 by tq230 speed5): roadsys prof.rs QP_FORMAT 8, a crossing's
+    // floor held over the crossed face (FACE_*), BNE_ROADSYS heights / surface only (HEIGHTS_KERNEL, SURFACE_KERNEL).
+    // 686: QP_FORMAT 9 (685's constant stayed 7): the face floors at matching points of the two roads (prof.rs
+    // face_pairs: the lower road's point under the deck's, not its crossing station; a skewed crossing over a graded road).
+    // (686 also put the crossed faces' edges in square.rs SqStroke.floors, chain_heights' holds: cut in tq259 r15,
+    // Codex r259m P2-2: holds not derived from the face constraints the solve admitted; the crossings' own stations only.)
+    // 697 (tq265 friday merge): winter-dev-races' 696 (far slot leases) + roads-general-rule's 694 (QP_FORMAT 11)
+    // [+ roads-worse-fix's 695 when merged]: one number above all three. TODO at the native rebuild (winter's merge
+    // recipe): renumber this to 698 and fast.MIN_VERSION to 698, roadsys guards stay 697 (KernelFloorTest).
+    m.add("VERSION", 697)?;  // (694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

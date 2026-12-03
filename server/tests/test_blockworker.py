@@ -789,10 +789,11 @@ class MainProcessPinsTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         # (a street under a motorway bridge, and a second street: every map cell holds them, as test_grading's FakeMD)
+        # (690, tq252 R1: a 400 m deck, its street 200 m from either end: dug; the 160 m one's street was at its landing)
         from test_grading import FakeMD
         self.md = FakeMD(features(
             [[(-500, 0), (500, 0)], [(0, -500), (0, 500)], [(-400, 250), (400, 250)]],
-            ["residential", "motorway", "secondary"], levels=[(1, 1.0, 0.42, 0.58)], flags=[(1, "is_bridge", 0.42, 0.58)]))
+            ["residential", "motorway", "secondary"], levels=[(1, 1.0, 0.3, 0.7)], flags=[(1, "is_bridge", 0.3, 0.7)]))
         xs = np.linspace(-180.0, 180.0, 37)
         X, Y = np.meshgrid(xs, xs)
         la, lo, _ = FRAME.enu_to_geodetic(X.ravel(), Y.ravel(), 0.0)
@@ -886,6 +887,33 @@ class MainProcessPinsTest(unittest.TestCase):
             with mock.patch.object(grading, "PROFILE_PINS", mock.Mock(side_effect=revisit.StaleMiss("block"))):
                 with self.assertRaises(revisit.StaleMiss):      # (a build's own control flow passes through)
                     g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
+
+
+class SquareDiskKeyTest(unittest.TestCase):
+    """(689, tq240 Codex r240c) The profile squares' disk key (kind "rssq") holds plan_elev's optional inputs: with
+    BNE_TUNNEL_LIDS=on only a grading server makes lids (state.lids) and lays them on the squares' ground, so a server
+    grading and one not shared a key over different ground; the embankments (embankfield.of) likewise. Neither: the
+    key as before."""
+
+    def test_lids_and_embankments_are_in_the_key(self):
+        import revisit
+        keys = []
+
+        def fake_key(kind, *parts):
+            keys.append((kind,) + parts)
+            return "k%d" % len(keys)
+        md = SimpleNamespace(versions=lambda: {"osm": 1})
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(revisit, "key", fake_key), \
+                mock.patch.object(revisit, "load", lambda *a: None), \
+                mock.patch.object(blockworker, "_main", None):
+            for lids, emb in ((None, None), (object(), None), (None, object())):
+                with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir="/nonexistent", md=md, lids=lids, widths=None)), \
+                        mock.patch.object(blockworker.embankfield, "of", lambda st, _e=emb: _e):
+                    load, _save = blockworker._square_disk()
+                    self.assertIsNone(load("sq"))
+        self.assertEqual(keys[0], ("rssq", "sq", {"osm": 1}))
+        self.assertEqual(keys[1], ("rssq", "sq", {"osm": 1}, "lids"))
+        self.assertEqual(keys[2], ("rssq", "sq", {"osm": 1}, "embank", ""))
 
 
 class TestStateAgain(unittest.TestCase):
