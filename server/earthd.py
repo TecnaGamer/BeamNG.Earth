@@ -4032,7 +4032,7 @@ class Server:
         a player's loading line not full. The saved areas' downloads (areas.py) wait meanwhile."""
         pools = [self.road_pool, self.far_bld_pool, getattr(self.far_pool, "local", self.far_pool)]
         pools += [bp for bp, _ in self.block_pools]
-        if any(getattr(p, "inflight", 0) for p in pools if p is not None):
+        if poolsmod.busy(pools):        # (every pool's count in one step: pools.py rule 1)
             return True
         for c in list(self.connections):
             counts = getattr(c, "progress_sent", None)

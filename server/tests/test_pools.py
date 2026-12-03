@@ -381,6 +381,40 @@ class LateShutdownTest(unittest.TestCase):
         self.assertEqual((p.submit(abs, -1).result(timeout=60), plain.submit(abs, -2).result(timeout=60)), (1, 2))
 
 
+class BusyTest(unittest.TestCase):
+    def test_every_count_read_in_one_lock_step(self):
+        """pools.busy (Server.live_busy, the saved areas' gate): every pool's inflight read inside ONE hold of _L, so no
+        job moving from one pool's count to another's (a burst started or stopped, rule 2) is missed between the
+        reads (Codex r248f P2 6: summed without _L); None skipped; nothing else called."""
+        seen = []
+
+        class Counting(pools._StateLock):
+            holds = 0
+
+            def acquire(self, *a, **k):
+                got = super().acquire(*a, **k)
+                Counting.holds += got
+                return got
+
+        class Counted:
+            def __init__(self, n):
+                self.n = n
+
+            @property
+            def inflight(self):
+                seen.append((lock.held(), Counting.holds))
+                return self.n
+        lock = Counting()
+        with unittest.mock.patch.object(pools, "_L", lock):
+            self.assertFalse(pools.busy([Counted(0), None, Counted(0), Counted(0)]))
+            self.assertEqual(seen, [(True, 1)] * 3, "one hold for every read")
+            seen.clear()
+            self.assertTrue(pools.busy([Counted(0), Counted(2)]))
+            self.assertEqual(seen, [(True, 2)] * 2)
+            self.assertFalse(pools.busy([]))
+        self.assertFalse(lock.locked())
+
+
 class HungWatchdogTest(unittest.TestCase):
     """GitHub #1058: every road process stopped finishing jobs; their waiters (the AI road graph, terrain patches) had
     no timeout, so nothing restarted the processes. A job running hung_s or more recycles the pool."""

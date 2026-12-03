@@ -373,7 +373,9 @@ class _StateLock:
 #   _draining (the stopped bursts).
 # The rules (the transition-table test in tests/test_pools.py checks each after every event in every state):
 #   1. A decision and the change it leads to are one step under _L: no value read before it, or without it, decides.
-#      (A reader that only reports, Server.live_busy and memwatch, reads one attribute, e.g. the int inflight.)
+#      Server.live_busy reads every pool's inflight in one _L step (busy). Advisory readers, lock-free and said so: a
+#      reader that only reports (memwatch's by_pool and status) or paces work by one int (_low_loop's inflight,
+#      earthd's late_idle): a stale read lets one low or late job in early or late, never strands or drops one.
 #   2. inflight is a counter: +1 with the job's admission, -1 when the future its caller holds is done. Never a sum
 #      over pools: an ElasticPool counts its own submits, so no start or stop of a burst moves a job out of its count.
 #   3. Nothing is called out under _L: no executor's submit or shutdown, no Future's cancel / set_result /
@@ -1751,6 +1753,14 @@ class SlotPool:
             finish()
         else:
             threading.Thread(target=finish, daemon=True, name=f"{self.name}-shutdown").start()
+
+
+def busy(pools):
+    """Whether any of pools (RespawningPool, ElasticPool, SlotPool; None skipped) has a job in flight: every count read
+    in one _L step (rule 1; Server.live_busy, the saved areas' downloads' gate), never one pool's before a job moved
+    on to the next one's. inflight is a plain attribute of each: nothing is called out under _L (rule 3)."""
+    with _L:
+        return any(getattr(p, "inflight", 0) for p in pools if p is not None)
 
 
 def members(pool):
