@@ -221,12 +221,12 @@ def lon_spans(w, e):
 def lon_overlaps(w, e, h0, h1):
     """Per range [w, e] (arrays, lon_spans' form), does it meet [h0, h1] as it is or shifted a turn either way (+-360):
     across +-180 a box east of 180 meets one just east of -180. Away from +-180 the shifted compares are false: the
-    raw compare's bits. A NaN bound is never outside (as the raw compares had it)."""
+    raw compare's bits (w <= h1 and e >= h0; a NaN bound meets nothing, as the raw compares had it)."""
     w, e = np.asarray(w, np.float64), np.asarray(e, np.float64)
     out = np.zeros(np.broadcast(w, e).shape, bool)
     with np.errstate(invalid="ignore"):
         for s in (0.0, 360.0, -360.0):
-            out |= ~((w + s > h1) | (e + s < h0))
+            out |= (w + s <= h1) & (e + s >= h0)
     return out
 
 

@@ -9660,7 +9660,7 @@ class BridgeProfiles:
         pts = np.concatenate([np.asarray(pool[k][1], np.float64)[:, :2] for k in comp])
         lo, hi = pts.min(0) - roadshape.NEAR_M, pts.max(0) + roadshape.NEAR_M
         la, lon, _ = self.frame.enu_to_geodetic(np.array([lo[0], hi[0]]), np.array([lo[1], hi[1]]), np.zeros(2))
-        keys = mapcells.cells_for_bbox(float(la.min()), float(lon.min()), float(la.max()), float(lon.max()))
+        keys = mapcells.cells_for_coords(la, lon)     # (tq259 r12: lon_span; off +-180 the raw min / max box)
         memo = self.__dict__.setdefault("_wlines", {})
         out = []
         for key in sorted(keys, key=str):

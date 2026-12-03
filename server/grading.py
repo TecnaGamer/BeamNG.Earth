@@ -7728,8 +7728,11 @@ class _Planner:
         if e is None:
             e, n, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
         pad = pin_pad()
+        # (tq259 r12, Codex r259e P2 3: the query's ONE longitude unwrap, before its box: across +-180 the box east of
+        # 180 (its few cells, a frame at the box's middle), never the raw 360-degree one; elsewhere the raw min / max)
+        lo0, lo1 = mapcells.lon_span(lon)
         try:
-            pins = PROFILE_PINS(self, float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max()), pad)
+            pins = PROFILE_PINS(self, float(lat.min()), lo0, float(lat.max()), lo1, pad)
         except Exception as ex:
             return _pin_fault(ex)
         t1 = time.perf_counter()

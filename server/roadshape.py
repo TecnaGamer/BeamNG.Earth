@@ -185,8 +185,8 @@ def _reach(half):
 def _cells(box, m):
     import mapcells
     pl, po = _pads(box, m)
-    return {str(c): c for c in mapcells.cells_for_bbox(float(box[1]) - pl, float(box[0]) - po, float(box[3]) + pl,
-                                                       float(box[2]) + po)}
+    w, e = mapcells.lon_span([float(box[0]), float(box[2])])    # (tq259 r12: a box across +-180: east past 180)
+    return {str(c): c for c in mapcells.cells_for_bbox(float(box[1]) - pl, w - po, float(box[3]) + pl, e + po)}
 
 
 def end_simple(cell_fn, key, end, ll):
@@ -205,6 +205,7 @@ def end_simple(cell_fn, key, end, ll):
     any start). The grouping runs in a frame at the deck's own end (its whole ring's, from the map): one key and end,
     one answer, bit for bit, whoever asks. A pure function of the map round the structure."""
     import geodesy
+    import mapcells
     import roads as roadsmod
     import structures
     cells = {}                  # str(cell) -> cell_decks
@@ -233,7 +234,9 @@ def end_simple(cell_fn, key, end, ll):
                 ks = sorted(decks, key=_skey)
                 idx[0] = (ks, np.array([decks[k][3] for k in ks], np.float64).reshape(-1, 4))
             ks, boxes = idx[0]
-            # the decks within reach of a member (by their boxes in degrees: the same set from any frame)
+            # the decks within reach of a member (by their boxes in degrees: the same set from any frame; longitudes
+            # by mapcells.lon_spans / lon_overlaps: a neighbour across +-180 is in reach, tq259 r12)
+            bw, be = mapcells.lon_spans(boxes[:, 0], boxes[:, 2])
             need = {}
             hit = np.zeros(len(ks), bool)
             for k in sorted(group, key=_skey):
@@ -242,7 +245,8 @@ def end_simple(cell_fn, key, end, ll):
                     continue
                 r = _reach(float(v[1].width) / 2)
                 pl, po = _pads(v[3], r)
-                hit |= ((boxes[:, 0] <= v[3][2] + po) & (boxes[:, 2] >= v[3][0] - po)
+                vw, ve = mapcells.lon_span([float(v[3][0]), float(v[3][2])])
+                hit |= (mapcells.lon_overlaps(bw, be, vw - po, ve + po)
                         & (boxes[:, 1] <= v[3][3] + pl) & (boxes[:, 3] >= v[3][1] - pl))
                 need.update(_cells(v[3], r))
             near = [ks[i] for i in np.flatnonzero(hit)]
@@ -302,6 +306,7 @@ def part_simple(cell_fn, key, ll0, ll1):
 def deck_end_at(cell_fn, frame, xy, touch):
     """((fid, part key), end) of the road deck end nearest frame point xy within touch m (every deck near it read whole:
     each cell of its ring, COPY_PAD_M round it), its ring's ends ((lon, lat) x 2), or None. Ties: the least key."""
+    import mapcells
     la, lo, _ = frame.enu_to_geodetic(float(xy[0]), float(xy[1]), 0.0)
     q = np.array([float(lo), float(la), float(lo), float(la)])
     pl, po = _pads(q, touch)
@@ -315,8 +320,12 @@ def deck_end_at(cell_fn, frame, xy, touch):
                 for k, v in cells[s].items():
                     if _better(v, decks.get(k)):
                         decks[k] = v
-        near = [k for k in sorted(decks, key=_skey) if decks[k][3][0] <= zone[2] and decks[k][3][2] >= zone[0]
-                and decks[k][3][1] <= zone[3] and decks[k][3][3] >= zone[1]]
+        # (tq259 r12: longitudes by lon_spans / lon_overlaps: a deck across +-180 from the point is near)
+        ks = sorted(decks, key=_skey)
+        bx = np.array([decks[k][3] for k in ks], np.float64).reshape(-1, 4)
+        bw, be = mapcells.lon_spans(bx[:, 0], bx[:, 2])
+        ok = mapcells.lon_overlaps(bw, be, zone[0], zone[2]) & (bx[:, 1] <= zone[3]) & (bx[:, 3] >= zone[1])
+        near = [ks[i] for i in np.flatnonzero(ok)]
         more = dict(need)
         for k in near:
             more.update(_cells(decks[k][3], COPY_PAD_M))

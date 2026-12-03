@@ -1368,6 +1368,15 @@ class _NavBand:
         return out
 
 
+def _nav_cells(frame, x, y, w):
+    """The cells under navgraph's window (frame point (x, y), w m each way): its two corners' box, by
+    mapcells.cells_for_coords (tq259 r12, Codex r259e P2 3: one longitude unwrap, lon_span; across +-180 its few cells,
+    never a box round the world; elsewhere the same cells_for_bbox call of the raw min / max)."""
+    import mapcells
+    la, lo, _ = frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
+    return mapcells.cells_for_coords(np.asarray(la, np.float64), np.asarray(lo, np.float64))
+
+
 def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules):
     """earthd.Server.build_navgraph here (a road-tile process): the AI road graph around (x, y) written to out_dir;
     returns (vfs path, nodes, edges), in a road process (in the server's interpreter it cost 13 s of its CPU in a
@@ -1377,9 +1386,7 @@ def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph
     import mapcells
     g, _ = _s.anchor(aid, lat, lon)
     frame = geodesy.EnuFrame(lat, lon)
-    w = navgraphmod.WINDOW_M + 200.0
-    la, lo, _ = frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
-    keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+    keys = _nav_cells(frame, x, y, navgraphmod.WINDOW_M + 200.0)
     feats = [cd.layers.get("roads") for cd in mapcells.load_cells(_s.md, keys, ("roads",))]
 
     def elev(la_, lo_):         # the physics ground, lifted under roads (as the road tiles'); past their reach
