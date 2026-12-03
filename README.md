@@ -557,6 +557,12 @@ and remembered; `default` goes back. Move the old cache folder there first to ke
 deleted in the background while you play (no long wait for the many small files). The in-game **Clear cache** button
 keeps the area around you.
 
+**Cars or the ground black from orbit (the 3D map):** the game may still be using an old compiled copy of its sky
+shader. Linux and Proton: close BeamNG.drive and start the app once with `--reset-shader-cache` (it moves the cache
+files in the game's `temp/shaders` folder aside; it does nothing while the game may be running). Windows: close the
+game and delete the `.db` files in `temp/shaders` of its user folder. The next start takes longer once while the
+game builds its shaders again.
+
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.
 Not found anywhere: the app asks where it is the first time (Enter opens your system's folder window, or type or paste

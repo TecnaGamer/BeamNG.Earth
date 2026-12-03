@@ -117,13 +117,15 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
-- **Black cars and ground above the atmosphere on DirectX 12 and DirectX 11 (Linux and Proton)**: objects should no
-  longer turn black above the atmosphere (the 3D map from orbit, a car lifted into space) when the game runs on Linux
-  or through Proton. The game kept an old compiled copy of the sky shader the launcher fixes; the launcher now sets the
-  old shader caches of every renderer aside once (only while the game is closed; one that cannot be moved is named at
-  start and tried again next time). The first start afterwards may take a minute longer while the game compiles its
-  shaders again. On Windows the launcher does not move the caches yet: if objects are black from orbit there, close
-  the game and delete the `.db` files in `temp/shaders` of its user folder.
+- **Black cars and ground above the atmosphere (the 3D map from orbit)**: the game can keep an old compiled copy of
+  the sky shader the launcher fixes, so objects may still turn black from orbit after the fix. The launcher no longer
+  moves the game's shader caches by itself (it used to move the Vulkan ones). Instead, on Linux and under Proton, it
+  says at start when the caches may be out of date. If objects are black from orbit, close BeamNG.drive and start the
+  launcher once with `--reset-shader-cache`. The launcher then moves the old cache files aside inside the game's
+  `temp/shaders` folder. It does nothing while the game may be running, or when one of those entries is a link or
+  not a plain file. The first start after that may take a minute longer while the game builds its shaders again.
+  On Windows the launcher does not move the caches: if objects are black from orbit there, close the game and delete
+  the `.db` files in `temp/shaders` of its user folder by hand.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
