@@ -41,7 +41,8 @@ local listener = vec3()
 local moveSpaces         -- (the tunnels' and bridges' sound spaces, below)
 M.nodes, M.builds, M.buildMs = 0, 0, 0
 -- The tiles' expiry scan in update (another anchor's tile, a ghost past GHOST_MAX_S) can only find something when the
--- tiles changed (tilesVer: every write to tiles bumps it), the anchor changed, or a ghost's time ran out (ghostDue: the
+-- tiles changed (tilesVer: every write to tiles bumps it, BEFORE the write: a rebase cut short by an error must still
+-- wake the scan for the ghosts it stamped), the anchor changed, or a ghost's time ran out (ghostDue: the
 -- earliest one seen by the last scan). Nothing of that: the scan is skipped (it was O(tiles) every frame).
 local tilesVer, scan = 0, { ver = -1, anchor = nil, ghostDue = math.huge }
 
@@ -61,29 +62,30 @@ function M.onTile(anchorId, key, data)
   if type(data.geo) == 'table' then
     -- a geotile (trees.lua placed its nodes into the anchor's world): no anchor's, moved at a rebase, never a ghost
     local cx, cy = tonumber(data.geo.cx) or 0, tonumber(data.geo.cy) or 0
+    dirty, tilesVer = true, tilesVer + 1
     tiles['g:' .. tostring(key)] = { geo = true, nodes = nodes, biome = data.biome, weight = w, cx = cx, cy = cy,
       gx = math.floor(cx / TILE), gy = math.floor(cy / TILE) }
-    dirty, tilesVer = true, tilesVer + 1
     return
   end
   local tx, ty = tostring(key):match('(%-?%d+)_(%-?%d+)$')
   tx, ty = tonumber(tx) or 0, tonumber(ty) or 0
+  dirty, tilesVer = true, tilesVer + 1
   tiles[anchorId .. ':' .. tostring(key)] = { anchor = anchorId, nodes = nodes, biome = data.biome, weight = w,
     cx = tx * TILE + TILE / 2, cy = ty * TILE + TILE / 2, gx = tx, gy = ty }
-  dirty, tilesVer = true, tilesVer + 1
 end
 
 function M.onDrop(anchorId, key)
   local k = (tostring(key):match('^g%d+_') and 'g' or anchorId) .. ':' .. tostring(key)
   if tiles[k] then
-    tiles[k] = nil
     dirty, tilesVer = true, tilesVer + 1
+    tiles[k] = nil
   end
 end
 
 -- Origin rebase (core.lua finishRebase): the tiles' nodes move with the world (p_new = R*p + t) and stay as ghosts
 -- until the new anchor's tiles cover them (as trees.lua's).
 function M.transform(xf)
+  dirty, tilesVer = true, tilesVer + 1      -- (first: an xf:apply below can throw after a ghost was stamped)
   for _, t in pairs(tiles) do
     local a = t.nodes
     for i = 1, #a, 6 do
@@ -96,7 +98,6 @@ function M.transform(xf)
       t.ghost = t.ghost or os.clockhp()
     end
   end
-  dirty, tilesVer = true, tilesVer + 1
   moveSpaces(xf)            -- (the road tiles' sound spaces: their tiles stay as ghosts the same way, roads.lua)
 end
 
@@ -1088,6 +1089,7 @@ end
 
 -- The server's tiles go (disconnect): the ambience with them.
 function M.clear()
+  tilesVer = tilesVer + 1   -- (first: tiles is replaced below, after deletes that can throw)
   ducks = {}
   M.restoreMusic()
   for key in pairs(spaces) do M.dropSpaces(key) end
@@ -1098,7 +1100,6 @@ function M.clear()
   wet, dryAt = 0, nil
   rainEm, rainVol, rainAt = nil, 0, nil
   tiles, dirty, builtAt, biome, current = {}, false, nil, nil, nil
-  tilesVer = tilesVer + 1
   setRoomtone(nil)
   local af = forest()
   if af then af.setEnabled(false) end

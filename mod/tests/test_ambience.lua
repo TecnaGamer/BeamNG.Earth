@@ -451,4 +451,22 @@ do
   T.check(amb.status().tiles == 1, 'expiry gate: the ghost goes once past GHOST_MAX_S with nothing else changed')
 end
 
+-- tq263 r263a: a rebase cut short by an error (a ghost stamped on one tile, the next tile's mapping throws) still bumps
+-- tilesVer first: the stamped ghost expires on time instead of never (ghostDue stayed math.huge with tilesVer equal).
+do
+  amb.clear()
+  clock = 2000
+  amb.onTile(7, '0_0', { biome = { 0, 0 }, audio = {} })
+  amb.onTile(7, '1_0', { biome = { 0, 0 }, audio = {} })
+  amb.update(7); amb.update(7)
+  local calls = 0
+  local bad = { apply = function(_, x, y, z) calls = calls + 1; if calls == 2 then error('injected mapping failure') end; return x, y, z end }
+  T.check(not pcall(amb.transform, bad), 'failing mapping: transform threw (test setup)')
+  amb.update(7)
+  T.check(amb.status().tiles == 2, 'partial rebase: both tiles kept before GHOST_MAX_S')
+  clock = 2000 + amb.GHOST_MAX_S + 0.001
+  amb.update(7)
+  T.check(amb.status().tiles == 1, 'partial rebase: the ghost stamped before the error still expires')
+end
+
 T.done('test_ambience')
