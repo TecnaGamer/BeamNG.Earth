@@ -732,7 +732,13 @@ class RespawningPool:
     def _to_pool(self, cell, fn, args, kwargs):
         """A job chosen for cell's executor under _L (cell.handing counted there) given to it: the executor's future.
         A broken executor is made again (_renew) and the job given to the one in use then, once. Rule 4 keeps the
-        executor open until the job is in it: a rotation or a shutdown meanwhile waits for this."""
+        executor open until the job is in it: a rotation or a shutdown meanwhile waits for this.
+        Every job ends here dispatched (a future from an executor whose manager thread runs) or failed (the exception,
+        its caller's or, from _give, its outer future's): a submit that raised before the executor's manager thread
+        started, or returned with it never started, is BrokenProcessPool (the job never ran; tried once on a new
+        executor); one that raised with the manager started is the caller's own error, the executor poisoned, and the
+        job may still run there unseen (CPython queued it first): never handed over twice by this pool, though a caller
+        that retries on that error runs it again (stated residual, tq259 cut-back)."""
         first = True
         while True:
             error = again = None
