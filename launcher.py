@@ -431,7 +431,10 @@ def run_server(argv):
     if IS_WIN:
         watch_parent(world_server=True)
     else:
-        armed = arm_parent_death()
+        try:
+            armed = arm_parent_death()
+        except Exception:               # (a surprise arming is not armed: the watch thread, never a server unguarded)
+            armed = False
         if not armed:
             watch_parent(world_server=True)
     ensure_ca_certs()

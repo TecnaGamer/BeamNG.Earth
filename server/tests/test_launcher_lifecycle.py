@@ -403,6 +403,27 @@ class RunServerWatchTest(unittest.TestCase):
         self.assertEqual(self.run_server(False, armed=False),
                          ["arm", ("watch", {"world_server": True}), "ca", "import earthd", "main"])
 
+    def test_linux_arm_raising_starts_the_watch(self):
+        def boom():
+            raise RuntimeError("surprise")
+        order = []
+        import builtins
+        real_import = builtins.__import__
+        fake = mock.Mock()
+
+        def imp(name, *a, **k):
+            if name == "earthd":
+                order.append("import earthd")
+                return fake
+            return real_import(name, *a, **k)
+        with mock.patch.object(launcher, "IS_WIN", False), mock.patch.object(launcher, "arm_parent_death", boom), \
+                mock.patch.object(launcher, "watch_parent", side_effect=lambda **k: order.append("watch")), \
+                mock.patch.object(launcher, "ensure_ca_certs"), \
+                mock.patch.object(sys, "argv", list(sys.argv)), mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch("builtins.__import__", side_effect=imp):
+            launcher.run_server([])
+        self.assertEqual(order, ["watch", "import earthd"])
+
     def test_linux_disarm_failure_is_said(self):
         self.assertEqual(self.run_server(False, disarmed=False),
                          ["arm", "ca", "import earthd", "main", ("watch", {"world_server": True}), "disarm", "print",
