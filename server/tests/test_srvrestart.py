@@ -686,6 +686,96 @@ class SettingsReadOnceTest(unittest.TestCase):
                          "the defaults' view")
 
 
+class OneViewPerStartTest(unittest.TestCase):
+    """tq259 round 5 (Codex r259d #3): the supervisor's one settings read is passed to the server it starts
+    (cpupin.SNAPSHOT_ENV), {} of a failed read included, and the server applies it with no read of its own: a file saved
+    between the two reads gave one start the 2 m ground of one view and the Performance cores of the next."""
+    A = {"version": 4, "groundGrid": "2", "serverCoreClass": "auto", "expAiTunnels": True}
+    B = {"version": 4, "groundGrid": "1", "serverCoreClass": "performance"}
+
+    def supervisor_env(self, kind, first):
+        """The env a supervisor (kind "launcher" / "start") builds when its read returns first (an exception raised)."""
+        def read(user_dir):
+            if isinstance(first, BaseException):
+                raise first
+            return dict(first)
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(experimental, "read_settings", side_effect=read):
+            if kind == "start":
+                import start
+                return start.server_env(folder, {"PATH": "x"})[0]
+            import launcher
+            with mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                    mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                    mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": ""}, clear=False):
+                for k in [k for k in os.environ if k.startswith("BNE_")] + [srvrestart.GROUND_ENV]:
+                    os.environ.pop(k, None)
+                launcher.start_server(folder, [], os.path.join(folder, "server.log"))
+            return popen.call_args.kwargs["env"]
+
+    def server_start(self, env):
+        """earthd.start_cores in a process of env, the file now B (saved after the supervisor read it)."""
+        import argparse
+        import cpupin
+        import earthd
+        args = argparse.Namespace(max_ram_gb=None, user_dir="/nowhere", nice=earthd.NICE, pin="off")
+        reads = []
+        with mock.patch.dict(os.environ, {cpupin.SNAPSHOT_ENV: env[cpupin.SNAPSHOT_ENV]} if cpupin.SNAPSHOT_ENV in env
+                             else {}, clear=False), \
+                mock.patch.object(cpupin, "settings_file", side_effect=lambda u: reads.append(u) or dict(self.B)), \
+                mock.patch.object(cpupin, "apply_player_settings", side_effect=lambda u, n, dn, d=None: (n, [])):
+            if cpupin.SNAPSHOT_ENV not in env:
+                os.environ.pop(cpupin.SNAPSHOT_ENV, None)
+            earthd.start_cores(args)
+            left = os.environ.get(cpupin.SNAPSHOT_ENV)
+        return args.settings_file, reads, left
+
+    def test_both_supervisors_pass_their_read(self):
+        import cpupin
+        for kind in ("launcher", "start"):
+            with self.subTest(kind=kind):
+                env = self.supervisor_env(kind, self.A)
+                self.assertEqual(json.loads(env[cpupin.SNAPSHOT_ENV]), self.A)
+                self.assertEqual(env.get(srvrestart.GROUND_ENV), "2")
+                got, reads, left = self.server_start(env)
+                self.assertEqual(got, self.A, "the server applies the supervisor's view, not the newer file")
+                self.assertEqual(reads, [], "no read of its own")
+                self.assertIsNone(left, "the snapshot is this start's alone (not inherited by its children)")
+
+    def test_a_failed_read_passes_the_defaults(self):
+        import cpupin
+        for kind in ("launcher", "start"):
+            with self.subTest(kind=kind):
+                env = self.supervisor_env(kind, RecursionError("deep"))
+                self.assertEqual(env[cpupin.SNAPSHOT_ENV], "{}")
+                got, reads, _ = self.server_start(env)
+                self.assertEqual((got, reads), ({}, []), "the supervisor's {} too, never a read of the newer file")
+
+    def test_a_file_too_large_is_the_defaults_on_both_sides(self):
+        import cpupin
+        big = dict(self.A, junk="x" * (cpupin.SNAPSHOT_MAX + 1))
+        for kind in ("launcher", "start"):
+            with self.subTest(kind=kind):
+                env = self.supervisor_env(kind, big)
+                self.assertEqual(env[cpupin.SNAPSHOT_ENV], "{}")
+                self.assertNotIn(srvrestart.GROUND_ENV, env, "the supervisor applied the same {}")
+                self.assertEqual(self.server_start(env)[:2], ({}, []))
+
+    def test_no_supervisor_reads_the_file(self):
+        got, reads, _ = self.server_start({})
+        self.assertEqual(got, self.B)
+        self.assertEqual(reads, ["/nowhere"])
+
+    def test_snapshot_parsing(self):
+        import cpupin
+        import launcher
+        self.assertEqual(launcher.SNAPSHOT_ENV, cpupin.SNAPSHOT_ENV)
+        for text, want in (("{}", {}), ('{"a":1}', {"a": 1}), ("[1]", {}), ("nope", {}), ("[" * 100000, {})):
+            self.assertEqual(cpupin.start_snapshot({cpupin.SNAPSHOT_ENV: text}), want, text[:10])
+        self.assertIsNone(cpupin.start_snapshot({}))
+        self.assertEqual(cpupin.snapshot_text(None), ("{}", False))
+
+
 class RestartExtraTest(unittest.TestCase):
     def test_cache_folder_read_again(self):
         import launcher

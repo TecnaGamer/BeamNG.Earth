@@ -13555,8 +13555,12 @@ def start_cores(args):
                                      ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
                                      ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE))
                      if on]
-        # (the file read once: the split and the restart page's start-time view, srvrestart.start_view, see one read)
-        args.settings_file = cpupin.settings_file(args.user_dir)
+        # (the file read once: the split and the restart page's start-time view, srvrestart.start_view, see one read;
+        # under a supervisor its read, passed in cpupin.SNAPSHOT_ENV ({} of a failed one too), and no read here: one
+        # start, one view, round 5 Codex r259d #3)
+        snap = cpupin.start_snapshot()
+        os.environ.pop(cpupin.SNAPSHOT_ENV, None)       # (this start's alone: never inherited by what it starts)
+        args.settings_file = cpupin.settings_file(args.user_dir) if snap is None else snap
         args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file)
     except Exception as e:          # (the defaults then)
         args.settings_error = e

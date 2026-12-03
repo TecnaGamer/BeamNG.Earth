@@ -556,6 +556,38 @@ def settings_file(user_dir):
     return {}
 
 
+SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # the supervisor's settings read, JSON, for the server it starts
+SNAPSHOT_MAX = 30000        # characters (a Windows variable holds at most 32767; the mod's file is a few KB)
+
+
+def snapshot_text(d):
+    """(SNAPSHOT_ENV's value, ok) for a supervisor's one read d of the settings file (tq259 round 5, Codex r259d #3: the
+    server read the file again, so one start applied two views, e.g. the 2 m ground grid of one and Performance cores
+    of the next). A read that failed is {} and that {} is passed, never nothing; a file too large for the variable is
+    {} too (ok False: the supervisor applies that {} as well, so the start still has one view)."""
+    try:
+        text = json.dumps(d if isinstance(d, dict) else {}, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return "{}", False
+    if len(text) > SNAPSHOT_MAX:
+        return "{}", False
+    return text, isinstance(d, dict)
+
+
+def start_snapshot(environ=None):
+    """The supervisor's settings read passed in SNAPSHOT_ENV as a dict ({} when it does not parse or is not an object:
+    a supervisor spoke, so the file is never read again), None when no supervisor passed one (a server started by
+    hand reads the file itself)."""
+    text = (os.environ if environ is None else environ).get(SNAPSHOT_ENV)
+    if text is None:
+        return None
+    try:
+        d = json.loads(text)
+    except (ValueError, RecursionError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
 def player_settings(user_dir, d=None):
     """{"cores": n, "priority": "normal", "models3dmr": False} of the player's choices on the settings page (absent:
     "auto" / "low" / on, or no settings file). d: the file as settings_file read it (earthd.start_cores: one read for

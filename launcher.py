@@ -467,20 +467,28 @@ def telemetry_on():
     return os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
 
 
+SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
+
+
 def start_settings(user_dir):
     """(settings, ok): the settings file read once for a server start (experimental.read_settings: {} when absent or
     unreadable), the one dict the ground grid, the Experimental switches, the Ground's source and the restart page's
     start view are all applied from (tq259: a file saved between two reads gave a server env and a START_ENV of
     different files). The dict is {} also when the reader cannot be loaded or raises (round 4, Codex r259c #3: None
     let each helper read for itself, a newer file); ok is False then, only for the log line (start_server): the
-    restart page's START_ENV is of the same {} (what the server got; the cliff workers read it, not the file)."""
+    restart page's START_ENV is of the same {} (what the server got; the cliff workers read it, not the file).
+    The server gets this same dict (cpupin.SNAPSHOT_ENV, start_server) and reads no file of its own (round 5, Codex
+    r259d #3); a dict too large for that variable is {} here too, so the start keeps one view."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
+        import cpupin
         d = experimental.read_settings(user_dir)
-        return (d, True) if isinstance(d, dict) else ({}, False)
+        if not isinstance(d, dict):
+            return {}, False
+        return (d, True) if cpupin.snapshot_text(d)[1] else ({}, False)
     except Exception:
         return {}, False
 
@@ -664,6 +672,11 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
     settings, settings_ok = start_settings(user_dir)    # (one read of the settings file for all below, tq259)
+    try:            # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well)
+        import cpupin
+        env[cpupin.SNAPSHOT_ENV] = cpupin.snapshot_text(settings)[0]
+    except Exception:
+        env[SNAPSHOT_ENV] = "{}"
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
         sq = ground_square_setting(user_dir, settings)
         if sq:

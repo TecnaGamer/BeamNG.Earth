@@ -200,6 +200,15 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         settings = {}
     if not isinstance(settings, dict):  # ({} is the snapshot of a failed read, never None: no helper reads a newer
         settings = {}                   # file, round 4 #3; START_ENV below is of the same {})
+    try:                                # (the server applies this same read, {} included: cpupin.start_snapshot,
+        import cpupin                   # round 5, Codex r259d #3; too large for the variable: {} here as well)
+        text, fits = cpupin.snapshot_text(settings)
+        if not fits:
+            settings = {}
+        env[cpupin.SNAPSHOT_ENV] = text
+    except Exception:
+        settings = {}
+        env["BNGEARTH_SETTINGS_SNAPSHOT"] = "{}"
     ids = experimental_env(user_dir, env, settings)
     try:
         if experimental is None:        # (the restart button's status, apart from the snapshot)
