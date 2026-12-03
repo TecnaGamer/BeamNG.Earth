@@ -349,8 +349,30 @@ class RampTieScenarios(unittest.TestCase):
         self.assertTrue(np.all(np.diff(rz[sep:]) <= 1e-9), "then down, no step")
         g = np.abs(np.diff(rz)) / np.hypot(*np.diff(ramp, axis=0).T)
         self.assertLessEqual(float(g.max()), 0.05 + roads.TIE_EASE_GRADE + 1e-6)
-        far = xs > xs[sep] + max(roads.TIE_EASE_MIN_M, (12.0 - ramp_z[sep]) / roads.TIE_EASE_GRADE) + 1
+        far = xs > xs[sep] + roads._tie_span(12.0 - ramp_z[sep], 0.05, rspec) + 1
         np.testing.assert_allclose(rz[far], ramp_z[far], err_msg="its own profile past the easing")
+
+    def test_eased_into_a_joint_by_its_laws(self):
+        # a part tied above its own profile beside its road up to near its joint with the next part (the Peripherique's
+        # trunk at Porte Maillot into its bridge part, #316): eased back by its road's laws, its vertical curve no
+        # tighter than its class allows, no corner at either end of the ease
+        import roadlaws
+        import types
+        xs = np.arange(0.0, 121.0, 4.0)
+        main = np.c_[xs[xs <= 80.0], np.zeros(int((xs <= 80.0).sum()))]     # (it goes on beside the part to x = 80)
+        part = np.c_[xs, np.full(len(xs), -5.0)]
+        nxt = np.c_[np.arange(120.0, 200.0, 4.0), np.full(20, -5.0)]
+        main_z = 32.0 + 0.0066 * main[:, 0]
+        part_z = 32.4 - 0.005 * xs
+        mspec = roads.Spec(width=10.0, kind="paved", urban=False, cls="trunk", oneway=True)
+        pspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="trunk", oneway=True)
+        _, pz, _ = roads._tie_beside([main, part, nxt], [main_z, part_z, 32.4 - 0.005 * nxt[:, 0]],
+                                     [mspec, pspec, pspec])
+        self.assertAlmostEqual(float(pz[-1]), float(part_z[-1]), places=6, msg="its joint at its own height")
+        self.assertAlmostEqual(float(pz[0]), float(main_z[0]), places=6, msg="tied to its road at the fork")
+        _grade, radius = roadlaws.laws(types.SimpleNamespace(cls="trunk", kmh=None))
+        bend = np.abs(np.diff(np.diff(pz) / 4.0)) / 4.0
+        self.assertLessEqual(float(bend.max()), 1.0 / radius * 1.05, "no tighter than the trunk's vertical curve")
 
     def test_abutment_beside_the_road_keeps_its_height(self):
         # a ramp running beside its road the whole way from the fork to its own abutment, climbing from the ground
