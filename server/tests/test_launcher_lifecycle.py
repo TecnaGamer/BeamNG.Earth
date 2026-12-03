@@ -587,7 +587,8 @@ class RunShaderFlagTest(unittest.TestCase):
         self._d.cleanup()
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
-                     alive=True, fail=False, sky="patched", options="%command% -noLoadShaderCache -console"):
+                     alive=True, fail=False, sky="patched", options="%command% -noLoadShaderCache -console",
+                     user_arg=True):
         popens, steam, rows, watchers = [], [], [], []
 
         def popen(argv, **kw):
@@ -597,7 +598,7 @@ class RunShaderFlagTest(unittest.TestCase):
             up = alive and len(popens) == 1
             return mock.Mock(spec=["poll", "returncode", "pid"], poll=lambda: None if up else 1, returncode=1, pid=7)
 
-        args = argparse.Namespace(user_dir=self.user, build="native", keep_mod=keep_mod, game_dir=None,
+        args = argparse.Namespace(user_dir=self.user if user_arg else None, build="native", keep_mod=keep_mod, game_dir=None,
                                   no_game=no_game, extra=[], cache_dir=None, clear_cache=False, no_gcpatch=True,
                                   gfx="", gpu="off", no_update_check=True, no_beammp=True)
         server = mock.Mock()
@@ -615,7 +616,9 @@ class RunShaderFlagTest(unittest.TestCase):
             p("update_at_start", return_value=update)
             p("under_wine", return_value=False)
             p("steam_compat_tool", return_value=None)
-            p("steam_launch_options", return_value=options)
+            p("linux_build", return_value=("native", self.user))
+            p("steam_launch_options", **({"side_effect": options} if callable(options) else
+                                         {"return_value": options}))
             p("gpu_plan", return_value=({}, None))
             p("game_still_running", return_value=running)
             p("resolve_launch", return_value=None)
@@ -726,7 +729,7 @@ class RunShaderFlagTest(unittest.TestCase):
         self.assertIn("Steam started the game", shader_rows[0])
 
     def test_unpatched_sky_no_hint(self):
-        for sky in ("skipped", "failed"):
+        for sky in ("skipped", None):
             with self.subTest(sky):
                 _, _, shader_rows, _ = self.run_launcher(running=True, sky=sky)
                 self.assertEqual(shader_rows, [])
@@ -734,12 +737,43 @@ class RunShaderFlagTest(unittest.TestCase):
                 self.assertEqual(len(game), 1, "the flag is passed whatever the patch did")
                 self.assertIn("passed", shader_rows[0])
 
+    def test_partial_patch_gets_the_hint(self):
+        # (own pass F: 'failed' can come after a game shader file was written (the camera volume patched, the sky's
+        # colour file not): the cache may be stale there too, so an unflagged start says so)
+        _, _, shader_rows, _ = self.run_launcher(running=True, sky="failed")
+        self.assertEqual(len(shader_rows), 1)
+        self.assertIn("freshness unknown", shader_rows[0])
+        game, _, shader_rows, _ = self.run_launcher(sky="failed")
+        self.assertEqual(len(game), 1)
+        self.assertIn("passed", shader_rows[0])
+
+    def test_launch_options_read_once(self):
+        # (own pass F, Codex d262 5 "the same parsed options for profile selection and argv construction": run read
+        # Steam's config twice (the profile's -userpath, then the argv's words), so a save by Steam between the two
+        # reads gave the profile one line and the game another)
+        other = os.path.join(self._d.name, "other")
+        os.makedirs(os.path.join(other, "current"))
+        lines = iter(["%command% -console", f"%command% -userpath {other} -console"])
+        calls = []
+
+        def options(*a):
+            calls.append(a)
+            return next(lines)
+        game, _, _, _ = self.run_launcher(options=options, user_arg=False)
+        self.assertEqual(len(calls), 1, "one read of Steam's launch options per start")
+        self.assertEqual(game[0][game[0].index(EXE262) + 1:], [F262, "-userpath", os.path.dirname(self.user),
+                                                               "-console"])
+
 
 class SpawnSitesTest(unittest.TestCase):
     """tq262 step D: every process spawn in the launcher's modules, by enclosing function, is one we know (a new one
     fails here until it is checked for being a game start); only start_game and direct_start build a native game's
-    argv (native_game_argv) and spawn it (_spawn_native_game), and nothing else calls those."""
-    FILES = ("launcher.py", "bmplaunch.py", "start.py", "install.py", "gameinstall.py")
+    argv (native_game_argv) and spawn it (_spawn_native_game), and nothing else calls those. Own pass F: every
+    REFERENCE to a spawn function counts, not only a direct call (`run = run or subprocess.run` then `run([...])`
+    hid three spawns), and every top-level module of the app plus the server modules the launcher imports."""
+    FILES = tuple(sorted(p.name for p in Path(launcher.__file__).parent.glob("*.py"))) + \
+        tuple(f"server/{m}.py" for m in ("selfupdate", "srvrestart", "updates", "experimental", "overturepick",
+                                          "netfetch", "npyguard"))
     SPAWN = ({("subprocess", n) for n in ("Popen", "run", "call", "check_call", "check_output", "getoutput",
                                           "getstatusoutput")} |
              {("os", n) for n in ("startfile", "system", "popen", "execv", "execve", "execvp", "execvpe", "execl",
@@ -774,30 +808,44 @@ class SpawnSitesTest(unittest.TestCase):
         ("start.py", "run_logged", "subprocess.call"): "the world server (source run)",
         ("start.py", "run_logged", "subprocess.Popen"): "the world server (source run)",
         ("install.py", "setup_venv", "subprocess.run"): "python -m venv / pip",
+        # (own pass F: spawns reached through an alias, and the other modules)
+        ("launcher.py", "update_popup", "subprocess.run"): "zenity / kdialog / message box (alias)",
+        ("bmplaunch.py", "build_linux", "subprocess.run"): "podman / docker building BeamMP's launcher (alias)",
+        ("bmplaunch.py", "system_too_old", "subprocess.run"): "BeamMP's launcher --help (alias; never the game)",
+        ("apppaths.py", "pick", "subprocess.run"): "a folder picker (zenity / kdialog / PowerShell; alias)",
+        ("server/npyguard.py", "_child", "subprocess.run"): "python -I -c (numpy check)",
+        ("server/npyguard.py", "has_avx512", "subprocess.run"): "sysctl (macOS)",
+        ("server/updates.py", "open_page", "os.startfile"): "the default browser (Windows)",
+        ("server/updates.py", "open_page", "subprocess.Popen"): "xdg-open / open (the default browser; alias)",
     }
 
     def sites(self):
         import ast
         out = {}
         for fn in self.FILES:
-            tree = ast.parse((Path(launcher.__file__).with_name(fn)).read_text(encoding="utf-8"))
+            tree = ast.parse((Path(launcher.__file__).parent / fn).read_text(encoding="utf-8"))
 
             def walk(node, stack):
                 for ch in ast.iter_child_nodes(node):
                     st = stack + [ch.name] if isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef,
                                                                ast.ClassDef)) else stack
-                    if isinstance(ch, ast.Call):
-                        f, name = ch.func, None
-                        if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and \
-                                (f.value.id, f.attr) in self.SPAWN:
-                            name = f"{f.value.id}.{f.attr}"
-                        elif isinstance(f, ast.Name) and f.id in ("Popen", "startfile", "_spawn_native_game",
-                                                                   "native_game_argv", "system", "execv", "spawnv"):
-                            name = f.id
-                        elif isinstance(f, ast.Attribute) and f.attr in ("_spawn_native_game", "native_game_argv"):
-                            name = f.attr
-                        if name:
-                            out.setdefault((fn, ".".join(stack) or "<module>", name), []).append(ch.lineno)
+                    name = None
+                    if isinstance(ch, ast.Attribute) and isinstance(ch.value, ast.Name) and \
+                            (ch.value.id, ch.attr) in self.SPAWN:
+                        name = f"{ch.value.id}.{ch.attr}"           # (called or not: an alias spawns too)
+                    elif isinstance(ch, ast.Name) and ch.id in ("Popen", "startfile", "_spawn_native_game",
+                                                                 "native_game_argv", "system", "execv", "spawnv"):
+                        name = ch.id
+                    elif isinstance(ch, ast.Attribute) and ch.attr in ("_spawn_native_game", "native_game_argv"):
+                        name = ch.attr
+                    elif isinstance(ch, ast.ImportFrom) and ch.module in ("subprocess", "os", "pty", "asyncio",
+                                                                          "multiprocessing"):
+                        name = f"from {ch.module} import"           # (a bare name would hide from the above)
+                    elif isinstance(ch, (ast.FunctionDef, ast.AsyncFunctionDef)) and \
+                            ch.name in ("_spawn_native_game", "native_game_argv"):
+                        name = None                                 # (their own definitions)
+                    if name:
+                        out.setdefault((fn, ".".join(stack) or "<module>", name), []).append(ch.lineno)
                     walk(ch, st)
             walk(tree, [])
         return out

@@ -31,8 +31,8 @@ MARK = "BeamNG.Earth skypatch.py"
 # the compute shader that includes it gets a marker line (black again on a clean start, 2026-11-07, without it). The
 # game test (tq260, native Vulkan, 0.40.6) showed the marker does NOT make the game rebuild it: the Vulkan cache
 # (temp/shaders/shaders.vk.db) kept the old SPIR-V after an edited include and after an edited top-level file alike
-# (keyed by path, stage and macros, not the text). Only -noLoadShaderCache made it compile the new text (launcher.py
-# SHADER_CACHE_FLAG). Other renderers' caches: untested. The marker stays (harmless, and restore removes it).
+# (it seemed keyed by path, stage and macros, not the text). Only -noLoadShaderCache made it compile the new text
+# (launcher.py SHADER_CACHE_FLAG). Other renderers' caches: untested. The marker stays (harmless, and restore removes it).
 MAIN = "shaders/common/sky/skyCameraVolume.hlsl"
 MAIN_MARK = "// BeamNG.Earth skypatch.py: its include RenderSkyRayMarching.h.hlsl is patched (no haze from above the air)\n"
 # copies an earlier version of this put in our mod (the game never read them): removed

@@ -1508,19 +1508,22 @@ def _vdf(text):
 def _vdf_apps_options(tree, appid):
     """LaunchOptions of appid in a parsed VDF tree: the value under the appid key's dict, wherever it nests
     (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps, localconfig.vdf's
-    UserLocalConfigStore/Software/Valve/Steam/apps); None when no appid dict has the key ("" is a set, empty line)."""
-    found = []
-
-    def walk(node):
-        if not isinstance(node, dict):
-            return
-        for k, v in node.items():
-            if k == appid and isinstance(v, dict) and "LaunchOptions" in v:
-                found.append(v["LaunchOptions"] if isinstance(v["LaunchOptions"], str) else "")
-            walk(v)
-
-    walk(tree)
-    return found[0] if found else None
+    UserLocalConfigStore/Software/Valve/Steam/apps); None when no appid dict has the key ("" is a set, empty line).
+    The first one in the file's order (depth first). Walked with a list, not recursion: a file nested deeper than
+    Python's recursion limit (well under VDF_MAX) is just walked (own pass F)."""
+    todo = [iter(tree.items())] if isinstance(tree, dict) else []
+    while todo:
+        item = next(todo[-1], None)
+        if item is None:
+            todo.pop()
+            continue
+        k, v = item
+        if not isinstance(v, dict):
+            continue
+        if k == appid and "LaunchOptions" in v:
+            return v["LaunchOptions"] if isinstance(v["LaunchOptions"], str) else ""
+        todo.append(iter(v.items()))            # (its children before the next sibling: the file's order)
+    return None
 
 
 STEAMID64_BASE = 76561197960265728      # a steamid64 minus this is the account id (userdata/<id>)
@@ -1669,14 +1672,14 @@ def split_launch_options(line, posix=None):
     return env, wrapper, launch_words(post, posix)
 
 
-# The game's compiled-shader cache (tq262, Codex d262). BeamNG keys temp/shaders/shaders.vk.db by shader path, stage and
-# macros, never by the shader's text (tq260 game test: native Vulkan, 0.40.6; an edited include and an edited top-level
-# file both kept the old SPIR-V), so after the sky patch it kept serving the old build. -noLoadShaderCache makes the
-# game skip loading that cache for one start: it compiles the shaders it uses from the text it opens (and writes its
-# cache again; about 3 s longer on one test PC). Every native Linux game argv this launcher builds for its own spawn
+# The game's compiled-shader cache (tq262, Codex d262). BeamNG seemed to key temp/shaders/shaders.vk.db by shader path,
+# stage and macros, not by the shader's text (tq260 game test: native Vulkan, 0.40.6; an edited include and an edited
+# top-level file both kept the old SPIR-V), so after the sky patch it kept serving the old build. -noLoadShaderCache
+# made the game skip loading that cache for one start: it compiled the shaders it used from the text it opened (and
+# wrote its cache again; about 3 s longer on one test PC). Every native Linux game argv this launcher builds for its own spawn
 # (start_game's and direct_start's, both through native_game_argv) carries it exactly once; the launcher itself never
 # opens, lists, writes, renames or deletes anything in temp/shaders. Steam, Proton, Flatpak/snap, Windows and a game
-# already running are not ours to carry it: the Sky row says the cache's freshness is unknown there.
+# already running are not ours to carry it: the 'Shader cache' row says the cache's freshness is unknown there.
 SHADER_CACHE_FLAG = "-noLoadShaderCache"
 # BeamNG's options that take the next word as their value (its launch arguments; ours: -bngetest, -bngeport): that word
 # is never taken for the flag (a -userpath folder named -noLoadShaderCache stays the folder). Matched in any case.
@@ -1952,7 +1955,11 @@ def watch_game_log(user_dir, since):
 # (from offset 0, complete lines only) must hold the start line first, the user path the launcher gave (realpath) and
 # the game's skip line. Anything else (an old log, a link, a FIFO, a line not yet written whole, another user folder,
 # a renamed or filtered line, the deadline) says only that it was not confirmed. Read through one non-blocking,
-# no-follow open of a regular file; nothing else in the user folder is opened.
+# no-follow open of a regular file; nothing else in the user folder is opened (an lstat of the log before each look:
+# unchanged since the last look, it is not read again). Conservative by design (own pass F): a game that truncates
+# the same file and has written past the old size before the first look is never confirmed; a log that is not in
+# the launcher's user folder (a second -userpath of the player's that the game honours, a folder without the
+# version naming) is never confirmed either.
 SHADER_LOG_START = "|logging| -- Log started"
 SHADER_LOG_USER = "|engine| Virtual Filesystem: user path: "
 SHADER_LOG_SKIP = "|shaderCache| -noLoadShaderCache: skipping shader cache load"   # (0.40.6, tq260 game test)
@@ -2035,13 +2042,25 @@ def watch_shader_flag(user_dir, baseline, deadline_s=SHADER_LOG_WATCH_S, poll_s=
     confirms the flag (shader_flag_confirmed) or deadline_s passes; one 'Shader cache' row either way. Returns the
     thread."""
     report = report or (lambda text: row("Shader cache", text))
+    path = os.path.join(user_dir, "beamng.log") if user_dir else None
+
+    def look():
+        """The log's lstat (device, inode, size, mtime) now, or None (none, no user folder)."""
+        try:
+            st = os.lstat(path)
+        except (OSError, TypeError):
+            return None
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
     def run():
-        t0 = time.monotonic()
+        t0, last = time.monotonic(), None
         while True:
-            if shader_flag_confirmed(user_dir, baseline):
+            now = look()
+            # (the same file, size and time as the last look: its head is the one already read; read nothing)
+            if (now is None or now != last) and shader_flag_confirmed(user_dir, baseline):
                 report("the game's log says it skipped loading its shader cache (this start)")
                 return
+            last = now
             if time.monotonic() - t0 >= deadline_s:
                 report("flag passed; the game's log did not confirm the cache bypass (cache freshness unknown)")
                 return
@@ -2054,8 +2073,10 @@ def watch_shader_flag(user_dir, baseline, deadline_s=SHADER_LOG_WATCH_S, poll_s=
 
 def shader_cache_hint(sky, who):
     """The static 'Shader cache' row of a start the launcher did not pass -noLoadShaderCache to (skypatch.cache_hint),
-    when the sky shader is patched (sky: skypatch.apply's result; None: not looked at, --keep-mod)."""
-    if sky in ("patched", "current"):
+    when a game shader file may be patched (sky: skypatch.apply's result; None: not looked at, --keep-mod). 'failed'
+    too: it can come after a game file was written (the camera volume patched, the sky's colour file not; own pass F);
+    'skipped' removed our flag and wrote nothing."""
+    if sky in ("patched", "current", "failed"):
         import skypatch
         row("Shader cache", skypatch.cache_hint(who))
 
@@ -3080,19 +3101,22 @@ def run(args):
     else:
         user_dir = user_folder()
     tool = steam_compat_tool() if not IS_WIN and not args.user_dir else None
-    if not args.user_dir and build != "proton":
+    # Steam's launch options line, read ONCE for this start: the profile's -userpath below and the direct start's
+    # words (steam_args) come from the same line (own pass F, Codex d262 5: two reads could straddle a save by Steam)
+    want_profile = not args.user_dir and build != "proton"
+    options_line = steam_launch_options() if want_profile or not IS_WIN else None
+    if want_profile:
         # the player's own -userpath in Steam's launch options: the game uses that folder whatever we pass, so the
         # mod and the world's files go there too (GitHub #770; Discord 2026-11-05: "the fix was removing the custom
         # launch option from steam")
-        own = steam_user_path(steam_launch_options())
+        own = steam_user_path(options_line)
         if own and not apppaths.same_dir(own, user_dir):
             row("Game folder", f"{own}  (your Steam launch options' -userpath)")
             user_dir = own
     steam_args = ({}, [], [])
     if not IS_WIN:
-        line = steam_launch_options()
-        if line:
-            steam_args = split_launch_options(line)
+        if options_line:
+            steam_args = split_launch_options(options_line)
             if any(steam_args):
                 row("Steam options", options_summary(steam_args))
         gpu_env, gpu_note = gpu_plan(args.gpu, environ=dict(os.environ, **steam_args[0]))
@@ -3240,8 +3264,8 @@ def run(args):
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
             if started_with_shader_flag(proc):
-                row("Shader cache", f"{SHADER_CACHE_FLAG} passed: the game compiles the shaders it uses from their "
-                                    "text (about 3 s longer to load on one test PC)")
+                row("Shader cache", f"{SHADER_CACHE_FLAG} passed: the game should compile the shaders it uses from "
+                                    "their text (about 3 s longer to load on one test PC); its log is checked next")
                 watch_shader_flag(user_dir, log_before)
             else:
                 shader_cache_hint(sky, "Steam started the game" if proc is None else

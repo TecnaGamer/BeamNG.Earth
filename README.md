@@ -559,9 +559,9 @@ keeps the area around you.
 
 **Sky shader cache (cars or the ground black from orbit, the 3D map):** the game may still be using an old compiled
 copy of the sky shader the app patches (in a test with Vulkan on Linux its cache kept the old copy after the shader's
-text changed). When the app starts the native Linux game itself, it passes `-noLoadShaderCache`: the game then skips
-loading its shader cache for that start, compiles the shaders it uses from the text it opens, and writes its cache
-again. Loading took about 3 s longer in one test (one PC, a stock map, Vulkan); other maps and the Steam Deck may
+text changed). When the app starts the native Linux game itself, it passes `-noLoadShaderCache`: in that test the
+game then skipped loading its shader cache for that start, compiled the shaders it used from the text it opened, and
+wrote its cache again. Loading took about 3 s longer in one test (one PC, a stock map, Vulkan); other maps and the Steam Deck may
 differ, and a later start through Steam may still use an old copy. The app's "Shader cache" line at start says whether
 the game's log confirmed it. Starts the app doesn't make itself (through Steam, the Windows build under Proton,
 Windows, a game already running, `--no-game`): the line says the cache's freshness is unknown. If objects are black

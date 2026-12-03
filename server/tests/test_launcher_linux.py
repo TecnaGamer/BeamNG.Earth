@@ -1043,6 +1043,16 @@ class LocalConfigTest(unittest.TestCase):
             os.mkdir(p)
             self.assertIsNone(launcher.steam_launch_options([d]), "a folder in its place")
 
+    def test_deep_nesting_never_raises(self):
+        # (own pass F: a localconfig nested deeper than Python's recursion limit, well under VDF_MAX, raised
+        # RecursionError out of the tree walk and stopped the start)
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "1")])
+            depth = 5000
+            self.local(d, self.ACCT, raw='"a" {' * depth + f'"{launcher.APP_ID}" {{ "LaunchOptions" "-console" }}' +
+                       "}" * depth)
+            self.assertEqual(launcher.steam_launch_options([d]), "-console")
+
     @unittest.skipIf(os.name == "nt", "FIFOs")
     def test_fifo_and_oversize_never_read(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1188,6 +1198,30 @@ class ShaderLogWatchTest(unittest.TestCase):
             self.assertFalse(launcher.shader_flag_confirmed(self.user, None, limit=64 << 10))
         self.assertLessEqual(sum(taken), 64 << 10)
         self.assertTrue(launcher.shader_flag_confirmed(self.user, None, limit=1 << 20))
+
+    def test_unchanged_log_read_once(self):
+        # (own pass F: the watcher read the same unconfirming head every second for 120 s; now a look whose lstat
+        # (device, inode, size, mtime) is the last look's reads nothing)
+        self.write(game_log(self.user, skip=False))
+        real, heads = launcher._log_head, []
+
+        def head(path, limit):
+            heads.append(path)
+            return real(path, limit)
+        got = []
+        with mock.patch.object(launcher, "_log_head", head):
+            launcher.watch_shader_flag(self.user, None, deadline_s=0.3, poll_s=0.01, report=got.append).join(5)
+        self.assertEqual(len(heads), 1, "the same file unchanged: read once")
+        self.assertEqual(got, ["flag passed; the game's log did not confirm the cache bypass (cache freshness unknown)"])
+        heads.clear()
+        got.clear()
+        with mock.patch.object(launcher, "_log_head", head):
+            t = launcher.watch_shader_flag(self.user, None, deadline_s=5, poll_s=0.01, report=got.append)
+            time.sleep(0.1)
+            self.write(game_log(self.user))      # (rewritten: another size, read again and confirmed)
+            t.join(5)
+        self.assertEqual(got, ["the game's log says it skipped loading its shader cache (this start)"])
+        self.assertGreaterEqual(len(heads), 2)
 
     def test_watcher_rows(self):
         got = []
