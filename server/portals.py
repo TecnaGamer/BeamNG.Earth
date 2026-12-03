@@ -349,5 +349,3 @@ def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, over=CO
                                       float(hw + COVER_SIDE), float(th), float(over), COVER_NEED, COVER_FOOT,
                                       bool(caps[0]), bool(caps[1]), float(uv_m), float(soil_uv_m),
                                       np.ascontiguousarray(np.zeros((0, 2)) if sec is None else sec, np.float64))
-
-
