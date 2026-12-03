@@ -240,6 +240,239 @@ class RailTunnelWindowsTest(unittest.TestCase):
         self.assertAlmostEqual(float(z[0]), 10.0, delta=0.05, msg="at the west portal's bed")
         self.assertAlmostEqual(float(z[-1]), 10.0, delta=0.05, msg="at the east portal's bed")
 
+    # (Codex r263b 1, tq264: the chain's portals were found outside the scope that kept the tunnel, under a key without
+    # them; a portal missed on a short read gave a bed without it, kept and handed to the complete builds after)
+    def short_map(self, fault):
+        """The tunnel's feature without its ground parts (their cells not read yet): the same chain, no portal."""
+        import revisit
+        short = features([[(0.0, 100.0), (6000.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                         flags=[(0, "is_tunnel", 0.0, 1.0)])
+
+        def load(key):
+            if fault:
+                revisit.fault()
+            return short
+        return load
+
+    def tunnel(self, load):
+        import revisit
+        rails = [r for r in railways.parts(FRAME, [self.f], (2000.0, 50.0, 2100.0, 150.0), clip=True)
+                 if r[2] == "tunnel"]
+        with revisit.scope() as b:
+            z = railprofile.tunnel_beds(FRAME, "t", load, valley, rails)[0]
+        return z, b.complete
+
+    def fresh(self):
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        return self.tunnel(lambda key: self.f)
+
+    def test_a_tunnel_laid_on_a_short_map_read_is_not_kept(self):
+        want, ok = self.fresh()
+        self.assertTrue(ok)
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        z, ok = self.tunnel(self.short_map(fault=True))
+        self.assertFalse(ok)
+        self.assertGreater(float(np.abs(z - want).max()), 1.0, "(the fixture: a portal-less bed differs)")
+        self.assertEqual(len(railprofile._TUNNELS), 0, "a bed laid on a short read is not kept")
+        got, ok = self.tunnel(lambda key: self.f)
+        self.assertTrue(ok)
+        np.testing.assert_array_equal(got, want, "the complete build after it lays the whole tunnel")
+
+    def test_other_portals_on_the_same_ends_are_one_entry(self):
+        """A chain read with other portals and no fault (the same ends and count) is the same entry: the key is the
+        ends and count alone (Codex r265b P1: portals in the key split one tunnel's entry between two map copies)."""
+        want, _ok = self.fresh()
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        self.tunnel(self.short_map(fault=False))
+        self.assertEqual(len(railprofile._TUNNELS), 1)
+        got, ok = self.tunnel(lambda key: self.f)
+        self.assertTrue(ok)
+        self.assertEqual(len(railprofile._TUNNELS), 1, "one entry per chain ends and count")
+
+
+class RailTunnelCopiesTest(unittest.TestCase):
+    """A tunnel split by the map into parts, one part crossing a map cell's edge with its two cells' copies 2 mm apart:
+    the walk from a part in the west cell reads the west copy, the walk from that part in the east cell the east one,
+    and the 2 mm put its end on either side of the 0.5 m join to the east portal (TUNNEL_JOIN_M). Every window must take
+    its points from one entry and one bed (Codex r265b P1: the portals in the key split them, 8.3 m apart). The real map
+    cell selector (railways.cells_near) picks the cells."""
+
+    def setUp(self):
+        import mapcells
+        from test_roads import LAT, LON, M_LON
+        railprofile._NODES.clear()
+        railprofile._TUNNELS.clear()
+        self._on = railways.TUNNELS_ON
+        railways.TUNNELS_ON = True
+        self.addCleanup(setattr, railways, "TUNNELS_ON", self._on)
+        self.west = mapcells.cell_of(LAT, LON)
+        self.east = mapcells.CellKey(self.west.z, self.west.x + 1, self.west.y)
+        n = 1 << self.west.z
+        self.edge = round((((self.west.x + 1) / n * 360.0 - 180.0) - LON) * M_LON)    # m east of the origin
+        x = np.array([self.edge + 1400.0, self.edge + 1401.0])
+        la, lo = np.full(2, LAT), LON + x / M_LON
+        ex, ey, _ = FRAME.geodetic_to_enu(la, lo, 0.0)
+        self.k = float(np.hypot(ex[1] - ex[0], ey[1] - ey[0]))     # (frame m per fixture m there)
+
+    def fixture(self, nparts, dx, gap):
+        """(load, x of each tunnel part's middle, the cell of each window): nparts tunnel parts west to east, the last
+        crossing the edge; its east copy dx (frame m) longer, the east portal gap (frame m) past that copy's end."""
+        dx, gap, y = dx / self.k, gap / self.k, 100.0
+        # (all of it but the last part's east end in the west cell, ~1.9 km wide here; the portal in the east one)
+        xs = [self.edge - 400.0 - 300.0 * (nparts - 1) + 300.0 * i for i in range(nparts)] + [self.edge + 1400.0012]
+        west0 = xs[0] - 300.0
+        lines = [[(west0 - 300.0, y), (west0, y)], [(west0, y), (xs[0], y)]]
+        lines += [[(xs[i], y), (xs[i + 1], y)] for i in range(nparts)]
+        # (the first tunnel part runs from west0 to xs[0]: nparts + 1 tunnel parts in all, the last over the edge)
+        ids = ["g1"] + [f"t{i}" for i in range(nparts + 1)]
+        w = features(lines, ["standard_gauge"] * len(lines), subtypes=["rail"] * len(lines), ids=ids,
+                     flags=[(i, "is_tunnel") for i in range(1, len(lines))])
+        end = xs[-1] + dx
+        e = features([[(xs[-2], y), (end, y)], [(end + gap, y), (end + 300.0, y)]], ["standard_gauge"] * 2,
+                     subtypes=["rail"] * 2, ids=[ids[-1], "g2"], flags=[(0, "is_tunnel")])
+        empty = features([], [], subtypes=[])
+
+        def load(key):
+            return w if key == self.west else e if key == self.east else empty
+        mids = [(west0 + xs[0]) / 2] + [(xs[i] + xs[i + 1]) / 2 for i in range(nparts - 1)] + [xs[-1] - 300.0]
+        cells = [self.west] * nparts + [self.east]
+        return load, mids, cells
+
+    def bed(self, load, x, cell):
+        import revisit
+        rails = [r for r in railways.parts(FRAME, [load(cell)], (x - 50.0, 50.0, x + 50.0, 150.0), reach=1.0,
+                                           clip=True) if r[2] == "tunnel"]
+        self.assertEqual(len(rails), 1, "(the fixture: one tunnel part in the window)")
+        with revisit.scope() as b:
+            z = railprofile.tunnel_beds(FRAME, "t", load, valley, rails)[0]
+        self.assertTrue(b.complete, "(the fixture: complete cells)")
+        return rails[0], z
+
+    def portals(self, load, x, cell):
+        """(the fixture) the east portal the walk from the window's part at x finds, or None."""
+        r = [q for q in railways.parts(FRAME, [load(cell)], (x - 50.0, 50.0, x + 50.0, 150.0), reach=1.0, clip=True)
+             if q[2] == "tunnel"][0]
+        start = [q for q in railprofile._parts_at(FRAME, load, r[3][len(r[3]) // 2]) if q[0] == r[0]][0]
+        _parts, end = railprofile._walk(FRAME, load, start, True)
+        return None if end is None else end[0][0]
+
+    def check(self, nparts, dx, gap):
+        load, mids, cells = self.fixture(nparts, dx, gap)
+        self.assertNotEqual(self.portals(load, mids[0], cells[0]), self.portals(load, mids[-1], cells[-1]),
+                            "(the fixture: the two copies fall either side of the join)")
+        for order in (range(len(mids)), reversed(range(len(mids)))):
+            railprofile._TUNNELS.clear()
+            railprofile._NODES.clear()
+            first = None
+            for i in order:
+                r, z = self.bed(load, mids[i], cells[i])
+                if first is None:
+                    first = railprofile._TUNNELS[next(iter(railprofile._TUNNELS))][1]
+                self.assertEqual(len(railprofile._TUNNELS), 1, f"one entry, whichever part asks (part {i})")
+            np.testing.assert_array_equal(railprofile._TUNNELS[next(iter(railprofile._TUNNELS))][1], first)
+
+    def test_two_parts_one_entry_and_one_bed_either_order(self):
+        self.check(1, 0.002, 0.499)
+
+    def test_n_parts_one_entry_and_one_bed_either_order(self):
+        self.check(3, 0.002, 0.499)
+
+    def test_sub_millimetre_offsets(self):
+        """Random copies' offsets (0.4-3 mm) and joins between them (ends kept to their centimetre)."""
+        rng = np.random.default_rng(265)
+        for _ in range(6):
+            dx = float(rng.uniform(0.0004, 0.003))
+            self.check(int(rng.integers(1, 4)), dx, 0.5 - float(rng.uniform(0.1, 0.9)) * dx)
+
+    def test_a_bed_kept_meanwhile_by_another_thread_is_the_one(self):
+        """Two threads lay one key at once (walks from two parts, two copies): each takes the first bed kept."""
+        load, mids, cells = self.fixture(1, 0.002, 0.499)
+        _r, alone = self.bed(load, mids[1], cells[1])
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        real = railprofile._tunnel_in
+        other = {}
+
+        def racing(*a):
+            got = real(*a)
+            if got is not None and got[2] and not other:   # (another thread keeps its bed under the key meanwhile)
+                other["bed"] = (got[1][0], got[1][1] + 1.0)
+                with railprofile._TUNNELS_LOCK:
+                    railprofile._TUNNELS[got[0]] = other["bed"]
+            return got
+        with unittest.mock.patch.object(railprofile, "_tunnel_in", racing):
+            _r, z = self.bed(load, mids[1], cells[1])
+        self.assertEqual(len(railprofile._TUNNELS), 1)
+        np.testing.assert_array_equal(z, alone + 1.0, "the bed the other thread kept, not its own")
+        self.assertIs(railprofile._TUNNELS[next(iter(railprofile._TUNNELS))], other["bed"])
+
+    @unittest.expectedFailure
+    def test_the_bed_is_the_same_whichever_part_is_laid_first(self):
+        """The whole invariant (one canonical copy per part): not met, as before 5b9f57727. The bed kept is the one
+        laid first, with or without the east portal (tq265-roadnext-r2-design.md, the residual)."""
+        load, mids, cells = self.fixture(1, 0.002, 0.499)
+        got = []
+        for i in (0, 1):
+            railprofile._TUNNELS.clear()
+            railprofile._NODES.clear()
+            self.bed(load, mids[i], cells[i])
+            got.append(railprofile._TUNNELS[next(iter(railprofile._TUNNELS))][1])
+        np.testing.assert_array_equal(got[0], got[1])
+
+
+class SharedNodesTest(unittest.TestCase):
+    """roadshape._profile_rail_heads and the rail mesh share the ("beds", lat0, lon0) nodes: both read the ground at the
+    centimetre centres, so a node is the same whichever made it first (tq264, Codex r263b 4: roadshape read exact
+    points, and the mesh's beds depended on which of the two built a node first)."""
+
+    def run_order(self, mesh_first):
+        """(the mesh's beds [(z, ground)] from railways._beds, roadshape's rail heads {j: z}) made in one order, the
+        nodes and the point memo cleared once before (warm within the run, as in a process)."""
+        from types import SimpleNamespace
+        import roadshape
+        f = features([[(-600.0, 100.0), (1500.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
+
+        def elev(la, lo):       # (a steep hillside: the two sampling rules differ in their last bits)
+            return hill(la, lo) + 0.37 * np.asarray(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[1])
+        rails = railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=True)
+        store = SimpleNamespace(profile_bed_elev=elev, frame=FRAME, cell_fn=lambda k: f)
+        # (the line as the map has it, so its samples are the nodes' points; a road crossing it at its 400th point)
+        lines = [np.asarray(railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=False)[0][3], np.float64)]
+        crossings = [(0, 0, tuple(lines[0][400].tolist()))]
+        railprofile._NODES.clear()
+        railways._GROUND_MEMO.clear()
+
+        def mesh():
+            return railways._beds(FRAME, rails, railways.point_ground(FRAME, elev), [], load=lambda k: f, elev=elev)
+
+        def heads():
+            return roadshape._profile_rail_heads(store, lines, crossings, [0], ["id000"])
+        with unittest.mock.patch.object(railprofile, "ENABLED", True):
+            if mesh_first:
+                m = mesh()
+                h = heads()
+            else:
+                h = heads()
+                self.assertGreater(len(railprofile._NODES), 0, "(the fixture: roadshape made the nodes)")
+                m = mesh()
+        self.assertTrue(h, "(the fixture: rail heads)")
+        return m, h
+
+    def test_the_mesh_beds_and_rail_heads_are_the_same_in_either_order(self):
+        cells = railways.cells_near
+        railways.cells_near = lambda frame, box, reach=0.0: [0]
+        self.addCleanup(setattr, railways, "cells_near", cells)
+        m1, h1 = self.run_order(True)
+        m2, h2 = self.run_order(False)
+        self.assertEqual(len(m1), len(m2))
+        for (z1, g1), (z2, g2) in zip(m1, m2):
+            np.testing.assert_array_equal(z1, z2, "the mesh's beds")
+            np.testing.assert_array_equal(g1, g2)
+        self.assertEqual(h1, h2, "roadshape's rail heads")
+
 
 if __name__ == "__main__":
     unittest.main()

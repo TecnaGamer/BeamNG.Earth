@@ -279,7 +279,34 @@ def _cm(xy):
 
 
 def _tunnel(frame, akey, load, ground, part):
-    """(cm keys (n, 2), z (n,)) of the whole tunnel holding part, laid once and kept; None if it cannot be."""
+    """(cm keys (n, 2), z (n,)) of the whole tunnel holding part, laid once and kept; None if it cannot be. The map reads
+    that find the chain and its portals are in the scope that decides the keeping: a portal missed on a short read (its
+    ground part's cell not there yet) laid the tunnel without it and kept that bed, and the same chain read whole later
+    took it from _TUNNELS, a complete build on a wrong bed (8 m off; Codex r263b 1). The key is the chain's ends and
+    count alone, not its portals: the walks from two parts of one tunnel can read another cell's copy of a part (copies
+    2 mm apart), one finding a portal 0.5 m off and the other not, and a key with the portals laid two beds 8.3 m apart
+    for one tunnel in one run (Codex r265b P1). Which copy is laid first still decides the bed (as before 5b9f57727):
+    one canonical copy per part is the full fix, not made here (tq265-roadnext-r2-design.md)."""
+    with revisit.scope() as b:
+        got = _tunnel_in(frame, akey, load, ground, part)
+    if got is None:
+        return None
+    key, got, made = got
+    if made and b.complete:     # (a short read: laid again by the build made again)
+        with _TUNNELS_LOCK:
+            # (another thread's bed laid meanwhile under this key is the one: two threads walking from two parts read
+            # two copies, and each kept its own, two beds in one run; the first kept wins, as for a later caller)
+            if key in _TUNNELS:
+                _TUNNELS.move_to_end(key)
+                return _TUNNELS[key]
+            _TUNNELS[key] = got
+            while len(_TUNNELS) > TUNNEL_MEMO:
+                _TUNNELS.popitem(last=False)
+    return got
+
+
+def _tunnel_in(frame, akey, load, ground, part):
+    """_tunnel's (key, (cm keys, z), made here?), or None, in the caller's scope."""
     # the part as the map round its middle has it (not the asking window's copy of it)
     mid = part[3][len(part[3]) // 2]
     here = [q for q in _parts_at(frame, load, mid) if q[0] == part[0] and q[2] == "tunnel"]
@@ -300,32 +327,25 @@ def _tunnel(frame, akey, load, ground, part):
     with _TUNNELS_LOCK:
         if key in _TUNNELS:
             _TUNNELS.move_to_end(key)
-            return _TUNNELS[key]
-    with revisit.scope() as b:
-        g = np.asarray(ground(xy), np.float64).reshape(len(xy))
+            return key, _TUNNELS[key], False
+    g = np.asarray(ground(xy), np.float64).reshape(len(xy))
 
-        def portal(end):
-            if end is None:
-                return None
-            q, pt = end
-            z = beds(frame, akey, load, ground, [(q[0], q[1], q[2], np.asarray(pt, np.float64)[None])])[0][0]
-            if not np.isfinite(z):
-                z = float(np.asarray(ground(np.asarray(pt, np.float64)[None]), np.float64).ravel()[0])
-            return float(z)
-        za, zb = portal(end_a), portal(end_b)
-        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-        cls = chain[0][0][1]
-        fast.require(662, "rail_tunnel_bed")
-        z = np.asarray(fast._ef.rail_tunnel_bed(np.ascontiguousarray(s), np.ascontiguousarray(g), za, zb,
-                                                float(railways.LINE_GRADE.get(cls, railways.GRADE)),
-                                                float(railways.TUNNEL_NEED_M)), np.float64)
-    got = (_cm(xy), z)
-    if b.complete:      # (a short read: laid again by the build made again)
-        with _TUNNELS_LOCK:
-            _TUNNELS[key] = got
-            while len(_TUNNELS) > TUNNEL_MEMO:
-                _TUNNELS.popitem(last=False)
-    return got
+    def portal(end):
+        if end is None:
+            return None
+        q, pt = end
+        z = beds(frame, akey, load, ground, [(q[0], q[1], q[2], np.asarray(pt, np.float64)[None])])[0][0]
+        if not np.isfinite(z):
+            z = float(np.asarray(ground(np.asarray(pt, np.float64)[None]), np.float64).ravel()[0])
+        return float(z)
+    za, zb = portal(end_a), portal(end_b)
+    s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+    cls = chain[0][0][1]
+    fast.require(662, "rail_tunnel_bed")
+    z = np.asarray(fast._ef.rail_tunnel_bed(np.ascontiguousarray(s), np.ascontiguousarray(g), za, zb,
+                                            float(railways.LINE_GRADE.get(cls, railways.GRADE)),
+                                            float(railways.TUNNEL_NEED_M)), np.float64)
+    return key, (_cm(xy), z), True
 
 
 def tunnel_beds(frame, akey, load, ground, rails):

@@ -1343,7 +1343,9 @@ def _profile_rail_heads(store, lines, crossings, indices, ids):
     rails = [(ids[i], "rail", "ground", np.array([a, b])) for i, (a, b, _) in zip(indices, samples)]
     frame = store.frame
     key = ("beds", round(float(frame.lat0), 7), round(float(frame.lon0), 7))
-    beds = railprofile.beds(frame, key, store.cell_fn, railways.point_ground(frame, elev), rails)
+    # (the nodes' ground at its centimetre centres, as the rail mesh's (railways._beds, _beds_fit) under the same key:
+    # with exact points here, the first of the two to make a node decided both one's heights; tq264, Codex r263b 4)
+    beds = railprofile.beds(frame, key, store.cell_fn, railways.point_ground(frame, elev, ("nodes",) + key[1:]), rails)
     return {j: float(z[0] + t * (z[1] - z[0]) + railways.RAIL_TOP_M)
             for j, ((_, _, t), z) in enumerate(zip(samples, beds)) if np.isfinite(z).all()}
 
