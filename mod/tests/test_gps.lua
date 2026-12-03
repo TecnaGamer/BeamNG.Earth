@@ -693,12 +693,13 @@ do
   G.CHECK_S = check
   beamngEarth_core, getPlayerVehicle, beamngEarth_api = savedCore, savedGet, savedApi
 end
--- tq266 (Codex r250c #7): a fresh load's revisions are above every one an earlier load gave, in the same second: a
--- codeswap (globals kept, no time between), a Ctrl+L (globals gone, the process clock 100 ms on), after a burst of edits
+-- tq266 (Codex r250c #7, v266a P1): a fresh load's revisions are above every one an earlier load gave: a codeswap
+-- (globals kept, no time between), a Ctrl+L (globals gone) after a burst whose lead over the clock is far larger than
+-- the time the reload takes, in the same wall second
 do
   local savedClock, savedTime = os.clock, os.time
-  os.time = function() return 1800000000 end
-  local clock = 100
+  local wall, clock = 1800000000, 100
+  os.time = function() return wall end
   os.clock = function() return clock end
   local function load()
     package.loaded['beamngEarth/gps'] = nil
@@ -709,19 +710,34 @@ do
   a.setDestination(1, 1, 'A')
   local seen = { [a.stopsRev()] = true }
   for k = 1, 3000 do a.setDestination(1, k / 1000, 'A') seen[a.stopsRev()] = true end
-  local b = load()                      -- (a codeswap: the global kept, the clock not moved)
+  local b = load()                      -- (a codeswap: the global kept, the clocks not moved)
   T.check(not seen[b.stopsRev()] and b.stopsRev() > a.stopsRev(), 'codeswap after a burst: the new revision is above')
+  seen[b.stopsRev()] = true
   b.setDestination(2, 2, 'B')
   T.check(not seen[b.stopsRev()], 'and its next one too')
+  seen[b.stopsRev()] = true
+  -- the session goes on (10 min, a minute of CPU), then a burst of 50000 edits in no time: the count runs 50000 ms
+  -- ahead of the clock, far more than the reload moves it (the old process-clock seed gave these again)
+  wall, clock = wall + 600, clock + 60
+  for k = 1, 50000 do b.setDestination(2, k / 100000, 'B') seen[b.stopsRev()] = true end
   local last = b.stopsRev()
   rawset(_G, 'beamngEarthGpsRev', nil)  -- (Ctrl+L: globals gone)
-  clock = clock + 0.1                   -- (a Lua reload takes 100 ms or more)
+  clock = clock + 0.01                  -- (even a 10 ms reload; the wall clock still in the same second)
   local c = load()
-  c.setDestination(2, 2, 'B')
-  T.check(c.stopsRev() > last, 'Ctrl+L, same second: above the old load even after its burst, a same-second set no match')
-  clock = 3e6                           -- (35 days of CPU time: the page gets the revision through tostring, %.14g)
+  local fresh = not seen[c.stopsRev()] and c.stopsRev() > last
+  for k = 1, 100 do c.setDestination(3, k / 1000, 'C') fresh = fresh and not seen[c.stopsRev()] end
+  T.check(fresh, 'Ctrl+L after the burst, same wall second: the new load gives none of the old revisions')
+  -- two Ctrl+L in one wall second, a few edits each: the process clock (a reload's CPU) keeps them apart
+  rawset(_G, 'beamngEarthGpsRev', nil)
+  clock = clock + 0.5
+  local c2 = load()
+  T.check(c2.stopsRev() > c.stopsRev(), 'a second Ctrl+L in the same wall second: above the first')
+  c = c2
+  wall, clock = 4102444800, 3e6         -- (the year 2100, 35 days of CPU: the page gets it through %.14g)
   c.setDestination(3, 3, 'C')
-  T.check(tostring(c.stopsRev()) == string.format('%d', c.stopsRev()), 'a long session: the revision prints exactly')
+  local r = c.stopsRev()
+  T.check(tostring(r) == string.format('%d', r) and string.format('%.14g', r) == string.format('%d', r)
+    and r < 2 ^ 53, 'a long session: the revision prints exactly')
   c.clear()
   c.setQueue({ { 1, 0, 'S' }, { 2, 0, 'H' } })
   require('beamngEarth/codeswap').keepGps()          -- (a codeswap's carry of the running GPS)

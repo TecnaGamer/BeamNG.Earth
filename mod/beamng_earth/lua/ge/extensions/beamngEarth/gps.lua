@@ -75,14 +75,17 @@ local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
 local chained = false   -- the waypoints are the maps' queue (M.setQueue): the route goes to vias[1] only
 -- The GPS state's revision (the maps' writes are made from one, settings.uiMapRoute): every change of the destination
--- or the stops moves it on, never back, to at least the process clock in us. os.clock() never goes back in the game's
--- process; the count runs ahead of the clock only in a burst of more than one change a us (or, on Windows, more than
--- a thousand in its 1 ms tick), a Lua reload takes 100 ms or more, and the last one is kept in a global (codeswap
--- reloads without a gap): a load's revisions are above every one an earlier load gave, even in the same second (Codex
--- r250c #7). Under 1e14 for 3 years of CPU time: the game's JSON (tostring, %.14g) carries it to the page exactly.
-local REV_G = 'beamngEarthGpsRev'
-local function clockRev() return math.floor(os.clock() * 1e6) end
-local stopsRev = math.max(clockRev(), (tonumber(rawget(_G, REV_G)) or 0) + 1)
+-- or the stops moves it on by at least one, never back. Its clock is the wall clock in ms plus the process clock in ms
+-- (os.time() ticks in whole seconds; os.clock() moves within one): neither goes back in the game's process, across a
+-- Ctrl+L too (which drops every global). A load starts REV_AHEAD (11.6 days) above that clock and past the global
+-- copy (a codeswap reloads without a gap and keeps globals). So a load's revisions are above every one an earlier
+-- load gave unless the loads since that clock was last read for a seed made more changes than it has moved since (ms;
+-- an add-on setting the GPS over a thousand times a second all along) or the wall clock was set back across the
+-- reload by more than that (Codex r250c #7, v266a P1). About 1.8e12: under 1e14, so the game's JSON (%.14g) carries it to
+-- the page exactly, and under 2^53.
+local REV_G, REV_AHEAD = 'beamngEarthGpsRev', 1e9
+local function clockRev() return os.time() * 1000 + math.floor(os.clock() * 1000) end
+local stopsRev = math.max(clockRev() + REV_AHEAD, (tonumber(rawget(_G, REV_G)) or 0) + 1)
 rawset(_G, REV_G, stopsRev)
 local function changed()
   stopsRev = math.max(stopsRev + 1, clockRev())
