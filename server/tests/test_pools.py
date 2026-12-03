@@ -580,6 +580,53 @@ class ExecutorThreadsTest(unittest.TestCase):
                 self.assertIsNot(p._pool, first)
                 self.assertFalse([q for q in procs if q.is_alive()], "a process of the executor left running")
 
+    def test_an_orphan_ends_without_a_new_executor_or_a_later_submit(self):
+        """Codex r259b-ram P2: a process started, the manager thread did not, the renewal was refused (RESPAWN_S, or no
+        spare could be made) and no job came after: the poisoned executor stayed in use and open, its idle process
+        never got its exit sentinel (no manager to send it), and multiprocessing's exit handler joins it. It is shut
+        down and its process killed at once, whether or not a new executor could be made."""
+        import time
+        p = pools.RespawningPool("tm", 1, mp_context=SPAWN)
+        first = p._pool
+        try:
+            p._last = time.monotonic()      # (renewal refused)
+            with self._manager_fails_once(), self.assertRaises(BrokenProcessPool):
+                p.submit(abs, -1)
+            self.assertIs(p._pool, first, "no new executor (refused)")
+            procs = list(p._cell.procs.values())
+            self.assertTrue(procs, "a process had started (spawn: in the submit, before the manager)")
+            deadline = time.monotonic() + 30
+            while any(q.is_alive() for q in procs) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse([q for q in procs if q.is_alive()], "the orphan's process left running")
+            self.assertTrue(p._cell.down and p._cell.orphan)
+        finally:
+            self._shut(p)
+
+    def test_a_failed_orphan_kill_is_tried_again(self):
+        """The one kill of an orphan's process that failed is made again at the pool's next look (_look, its watch
+        threads), not left until exit."""
+        with stand_in() as ex:
+            ex.procs, ex.mgr_fails = True, 1
+            p = pools.RespawningPool("orphan", 1)
+            p._last = __import__("time").monotonic()    # (renewal refused)
+            real, fails = _Proc.kill, [1]
+
+            def kill(q):
+                if fails:
+                    fails.pop()
+                    raise OSError("stand-in: kill failed")
+                real(q)
+            with unittest.mock.patch.object(_Proc, "kill", kill):
+                with self.assertRaises(BrokenProcessPool):
+                    p.submit(abs, -1)
+                q = p._pool.workers[0]
+                self.assertEqual((p._cell.down, p._cell.orphan, q._popen.returncode, fails), (True, True, None, []))
+                p._look()
+            self.assertIsNotNone(q._popen.returncode, "killed at the next look")
+            self.assertEqual(ex.faults, [])
+            p.shutdown(wait=False)
+
 
 class AmbiguousSubmitTest(unittest.TestCase):
     """Codex r259b-ram P1: CPython's submit queues the job, may start a process, then stores and starts the executor's
