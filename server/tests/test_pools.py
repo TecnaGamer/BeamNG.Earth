@@ -3,6 +3,7 @@ import concurrent.futures
 import contextlib
 import os
 import sys
+import threading
 import unittest
 import unittest.mock
 from concurrent.futures.process import BrokenProcessPool
@@ -18,32 +19,59 @@ import multiprocessing  # noqa: E402
 SPAWN = multiprocessing.get_context("spawn")
 
 
+class _Proc:
+    """A worker process stand-in (StandIn.procs): running until its executor is shut down with nothing left to run,
+    breaks, or it is killed."""
+    n = 50000
+
+    def __init__(self, ex):
+        _Proc.n += 1
+        self.pid, self.ex = _Proc.n, ex
+        self._popen = unittest.mock.Mock(returncode=None)
+
+    def kill(self):
+        if pools._L.held():
+            StandIn.faults.append("kill under _L")
+        if self._popen.returncode is None:
+            self.ex.die()
+
+
 class StandIn:
     """A ProcessPoolExecutor stand-in (stand_in: patched over pools.ProcessPoolExecutor): no process, a job running in
     one of its `_max_workers` places or queued behind them until the test ends it (finish, die). It notes (faults)
     every call made to it while the caller holds pools._L (pools.py's rule 3) and every submit after its shutdown
-    (rule 4)."""
-    made, faults, born_broken = [], [], False
+    (rule 4). procs: with stand-in processes (_Proc), started with its first job and, as the executor's, no longer
+    listed (_processes None) from its shutdown on. gap: called once inside the next submit, before the job is in
+    (the moment between a job's choice of its executor and its arrival)."""
+    made, faults, born_broken, procs, gap = [], [], False, False, None
+    lock = threading.RLock()
 
     def __init__(self, *args, **kwargs):
         self._max_workers = args[0] if args else 1
         self._processes, self._broken = {}, StandIn.born_broken
-        self.shut, self.jobs, self.tries = [], [], 0
+        self.shut, self.jobs, self.tries, self.workers = [], [], 0, []
         StandIn.made.append(self)
 
     def submit(self, call, fn, args, kwargs):
-        self.tries += 1
         if pools._L.held():
             StandIn.faults.append("submit under _L")
-        if self._broken:
-            raise BrokenProcessPool("stand-in: broken")
-        if self.shut:
-            StandIn.faults.append("submit after shutdown")
-            raise RuntimeError("cannot schedule new futures after shutdown")
-        f = concurrent.futures.Future()
-        self.jobs.append([f, fn, args, kwargs, False])
-        self._start()
-        return f
+        with StandIn.lock:
+            self.tries += 1
+            gap, StandIn.gap = StandIn.gap, None
+            if gap is not None:
+                gap()
+            if self._broken:
+                raise BrokenProcessPool("stand-in: broken")
+            if self.shut:
+                StandIn.faults.append("submit after shutdown")
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            if StandIn.procs and not self.workers:
+                self.workers = [_Proc(self) for _ in range(self._max_workers)]
+                self._processes = {q.pid: q for q in self.workers}
+            f = concurrent.futures.Future()
+            self.jobs.append([f, fn, args, kwargs, False])
+            self._start()
+            return f
 
     def _start(self):
         """The queued jobs moved to the free places (running: no longer cancelled, as the executor's)."""
@@ -56,41 +84,65 @@ class StandIn:
     def left(self):
         return [j for j in self.jobs if not j[0].done()]
 
+    def settle(self):
+        """Its processes exit once it is shut down with nothing left to run."""
+        with StandIn.lock:
+            if self.shut and not self.left():
+                for q in self.workers:
+                    if q._popen.returncode is None:
+                        q._popen.returncode = 0
+
     def finish(self, n=None):
         """Its first n jobs not done (all of them) run, each as its place frees. How many."""
         done = 0
-        while self.left() and (n is None or done < n):
+        with StandIn.lock:
+            while self.left() and (n is None or done < n):
+                self._start()
+                f, fn, args, kwargs, _running = self.left()[0]
+                try:
+                    f.set_result(fn(*args, **kwargs))
+                except Exception as e:
+                    f.set_exception(e)
+                done += 1
             self._start()
-            f, fn, args, kwargs, _running = self.left()[0]
-            try:
-                f.set_result(fn(*args, **kwargs))
-            except Exception as e:
-                f.set_exception(e)
-            done += 1
-        self._start()
+            self.settle()
         return done
 
     def die(self):
-        """Its process died: broken, its jobs failed (as the executor's own thread does)."""
-        self._broken = True
-        for j in self.left():
-            j[0].set_exception(BrokenProcessPool("stand-in: died"))
+        """Its process died: broken, its jobs failed and its other processes ended (as the executor's own thread
+        does)."""
+        with StandIn.lock:
+            self._broken = True
+            for q in self.workers:
+                if q._popen.returncode is None:
+                    q._popen.returncode = -9
+            for j in self.left():
+                j[0].set_exception(BrokenProcessPool("stand-in: died"))
 
     def shutdown(self, wait=True, *, cancel_futures=False):
         if pools._L.held():
             StandIn.faults.append("shutdown under _L")
-        self.shut.append((wait, cancel_futures))
-        if cancel_futures:
-            for j in self.left():
-                if not j[4]:
-                    j[0].cancel()
+        with StandIn.lock:
+            self.shut.append((wait, cancel_futures))
+            if StandIn.procs:
+                self._processes = None
+            if cancel_futures:
+                for j in self.left():
+                    if not j[4]:
+                        j[0].cancel()
+            self.settle()
+        if wait:                    # (another thread ends its jobs)
+            import time
+            deadline = time.monotonic() + 30
+            while self.left() and time.monotonic() < deadline:
+                time.sleep(0.001)
 
 
 @contextlib.contextmanager
 def stand_in():
     """pools with StandIn executors, no queue thread (RespawningPool._THREAD: the test runs _pump itself) and no
     memory watch thread; the stopped bursts listed meanwhile forgotten after."""
-    StandIn.made, StandIn.faults, StandIn.born_broken = [], [], False
+    StandIn.made, StandIn.faults, StandIn.born_broken, StandIn.procs, StandIn.gap = [], [], False, False, None
     with pools._L:
         before = list(pools._draining)
     try:
@@ -1234,3 +1286,622 @@ class TasksPerChildTest(unittest.TestCase):
             self.assertEqual(budget.tasks_per_child(), 0)
         with unittest.mock.patch.dict(os.environ, {"BNGE_TASKS_PER_CHILD": "7"}):
             self.assertEqual(budget.tasks_per_child(), 7)
+
+
+class World:
+    """pools.py's rules (the comment above pools._L) watched while a test plays events on pools made of StandIn
+    executors with stand-in processes: one thread, a clock of its own (pools.time), the pools' queue threads played by
+    pump() (only a pool whose thread would have been started, _wake, and woken: its condition notified, or its wait
+    one with a timeout). check() after every event:
+      rule 2  inflight == the futures handed out and not done, for every pool a caller submits to (never less);
+      rule 3  no executor submit / shutdown, process kill, done callback (a cancel's too) or log line under pools._L;
+      rule 4  no submit to an executor after its shutdown; no pool not SHUT whose executor in use is shut down;
+      rule 5  no executor made in a pool that is shut or a stopped burst's; no rotation (but idle's) and no burst
+              started while a stopped burst counts (looked at where the executor is made, under _L);
+      rule 6  (end) with every job run, no future pending, with and then without the pools shut down; every pool
+              SHUT, every executor shut down, every process ended, no stopped burst listed."""
+
+    def __init__(self, test):
+        self.test = test
+        self.clock = [5000.0]
+        self.tops, self.members, self.exs = [], [], {}
+        self.woken, self.bad, self.under, self.fixed = set(), [], [], {}
+        self.capped = self.waited = False
+        self.gaps = 0
+
+    def __enter__(self):
+        import budget
+        import logging
+        import time
+        import types
+        w = self
+        self.budget = budget
+        self.stack = st = contextlib.ExitStack()
+        st.enter_context(stand_in()).procs = True
+        saved = budget.OVER_LIMIT, budget.GATE_RELAXED, budget.OVER, budget.ROOM_MB
+
+        def restore():
+            budget.OVER_LIMIT, budget.GATE_RELAXED, budget.OVER, budget.ROOM_MB = saved
+        st.callback(restore)
+        budget.OVER_LIMIT = budget.GATE_RELAXED = budget.OVER = False
+        budget.ROOM_MB = None
+        st.enter_context(unittest.mock.patch.object(pools, "time", types.SimpleNamespace(
+            monotonic=lambda: w.clock[0], perf_counter=time.perf_counter, sleep=time.sleep)))
+        real_make, real_wake = pools.RespawningPool._make, pools.RespawningPool._wake
+
+        def make(pool):
+            now, new = w.clock[0], not hasattr(pool, "_cell")
+            if new:
+                w.members.append(pool)
+            else:
+                if not pools._L.held():
+                    w.bad.append("an executor replaced without _L")
+                if w.is_fixed(pool):
+                    w.bad.append(f"an executor made in a {pool._state} pool (a burst's: {pool._burst})")
+            f = sys._getframe(1)        # (who makes it: pools.py's own frames above this one)
+            while f is not None and os.path.basename(f.f_code.co_filename) == "pools.py":
+                who = f.f_locals.get("self")
+                if f.f_code.co_name == "rotate" and not f.f_locals.get("idle") and pools._drain_count(now):
+                    w.bad.append("rotated beside a stopped burst")
+                if new and f.f_code.co_name == "submit" and isinstance(who, pools.ElasticPool) \
+                        and pools._drain_count(now, who):
+                    w.bad.append("a burst started beside its stopped burst")
+                f = f.f_back
+            ex = real_make(pool)
+            w.exs.setdefault(id(pool), []).append(ex)
+            return ex
+
+        def wake(pool):
+            w.woken.add(id(pool))
+            return real_wake(pool)
+        st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_make", make))
+        st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_wake", wake))
+
+        class Cond(threading.Condition):
+            def notify_all(self):
+                self.rang = True
+                super().notify_all()
+        st.enter_context(unittest.mock.patch.object(threading, "Condition", Cond))
+
+        class Seen(logging.Handler):
+            def emit(self, record):
+                if pools._L.held():
+                    w.bad.append("logged under _L: " + record.getMessage())
+        seen, log, quiet = Seen(), pools.log, logging.getLogger("concurrent.futures")
+        was = log.level, log.propagate, quiet.disabled
+
+        def unlog():
+            log.removeHandler(seen)
+            log.setLevel(was[0])
+            log.propagate, quiet.disabled = was[1:]
+        st.callback(unlog)
+        log.addHandler(seen)
+        log.setLevel(logging.DEBUG)
+        log.propagate, quiet.disabled = False, True         # (quiet: a callback raising, on purpose)
+        return self
+
+    def __exit__(self, *exc):
+        self.stack.close()
+
+    def top(self, pool):
+        self.tops.append((pool, []))
+        return pool
+
+    def now(self):
+        return self.clock[0]
+
+    @staticmethod
+    def is_fixed(m):
+        """Rule 5's pools that get no executor any more, in this test's own words: shut, or a stopped burst's."""
+        return m._state == pools.SHUT or (m._burst and m._state != pools.RUNNING)
+
+    def running(self, top):
+        return getattr(top, "base", top)._state == pools.RUNNING
+
+    def _burst_due(self, top):
+        """Whether top's (an ElasticPool's) next submit starts a burst, from what its docstring says."""
+        if not top.extra_n or top._closed or top.extra is not None or self.budget.OVER or self.budget.OVER_LIMIT:
+            return False
+        if top.want is not None:
+            try:
+                if top.want() <= top.base_n:
+                    return False
+            except Exception:
+                pass
+        return top.base.inflight >= top.base_n and pools.burst_fits(top.name, top.extra_n) \
+            and not pools.bursts_draining(now=self.now(), pool=top)
+
+    def job(self, top, expect=True):
+        """A job submitted to top: its future, or the exception. A pool not running refuses it at once; a running one
+        only when its executor broke again within RESPAWN_S."""
+        t = self.test
+        futs = next(f for q, f in self.tops if q is top)
+        running, gaps = self.running(top), self.gaps
+        elastic = isinstance(top, pools.ElasticPool) and expect
+        due, starts = (self._burst_due(top), top.extra_starts) if elastic else (False, 0)
+        try:
+            fut = top.submit(abs, -len(futs))
+        except RuntimeError as e:
+            if running:
+                t.assertIsInstance(e, BrokenProcessPool, "a running pool refused a job")
+            else:
+                t.assertNotIsInstance(e, BrokenProcessPool)
+            return e
+        t.assertTrue(running, "a job accepted by a pool being shut down")
+        if elastic and gaps == self.gaps:
+            t.assertEqual(top.extra_starts - starts, int(due), "a burst started (or not) against its rule")
+        futs.append(fut)
+        fut.add_done_callback(lambda _f: self.under.append(pools._L.held()))
+        return fut
+
+    def jobs(self, top, n, expect=True):
+        return [self.job(top, expect) for _ in range(n)]
+
+    def pending(self):
+        return [f for _q, futs in self.tops for f in futs if not f.done()]
+
+    def run_one(self):
+        """The oldest job of the first executor that has one runs. False when none has."""
+        for e in list(StandIn.made):
+            if e.left():
+                e.finish(1)
+                return True
+        return False
+
+    def pump(self):
+        """The queue threads' turn."""
+        for m in list(self.members):
+            if id(m) in self.woken and (getattr(m._cv, "rang", False) or m._held or m.tasks_per_child):
+                m._cv.rang = False
+                m._pump()
+
+    def in_gap(self, top, event):
+        """event played inside the next executor submit: a job submitted to top, the queue threads' turns and the
+        running jobs' ends until one comes. True when it was played."""
+        def gap():
+            self.gaps += 1
+            event(self, top)
+        n = self.gaps
+        StandIn.gap = gap
+        self.job(top)
+        for _ in range(6):
+            if self.gaps == n:
+                self.pump()
+            if self.gaps == n:
+                self.run_one()
+        StandIn.gap = None
+        return self.gaps != n
+
+    def check(self, what):
+        t = self.test
+        for e in list(StandIn.made):
+            e.settle()
+        t.assertEqual(StandIn.faults, [], what)
+        t.assertEqual(self.bad, [], what)
+        t.assertNotIn(True, self.under, f"{what}: a future's callback ran under _L")
+        for top, futs in self.tops:
+            pending = sum(1 for f in futs if not f.done())
+            t.assertEqual(top.inflight, pending, f"{what}: inflight")
+            if isinstance(top, pools.ElasticPool):
+                mine = [top.base] + [m for m in self.members if m._burst]
+                t.assertEqual(sum(m.inflight for m in mine), pending, f"{what}: its pools' counts")
+                if top.extra is not None:
+                    t.assertEqual((top.extra._state, top.extra._burst), (pools.RUNNING, True), what)
+        for m in self.members:
+            t.assertEqual((m._busy, m._cell.handing), (False, 0), f"{what}: nothing on its way at rest")
+            if m._state == pools.SHUT:
+                t.assertEqual((len(m._held), len(m._gen), m._cell.shut), (0, 0, True), f"{what}: shut")
+            else:
+                t.assertEqual(m._cell.ex.shut, [], f"{what}: {m._state}, its executor in use shut down")
+            if self.is_fixed(m):    # (rule 5: the executor it had then is its last)
+                t.assertIs(self.fixed.setdefault(id(m), m._cell.ex), m._cell.ex, f"{what}: made in a fixed pool")
+            cap = m._cap()
+            if self.capped and cap is not None and m._state == pools.RUNNING:
+                t.assertLessEqual(sum(len(e.left()) for e in self.exs[id(m)]), cap, f"{what}: the gate's cap")
+        # (rule 5, from outside: a stopped burst is listed while its pool is not SHUT or one of its processes runs,
+        # and counted, every one of them, until DRAIN_BLOCK_S after its stop)
+        now, short = self.now(), []
+        with pools._L:
+            listed = {id(d.pool): d for d in pools._draining}
+            for m in self.members:
+                d = listed.get(id(m))
+                if d is not None and m._state == pools.RUNNING:
+                    short.append("a listed burst still running")
+                if not m._burst or m._state == pools.RUNNING:
+                    continue
+                alive = sum(1 for e in self.exs[id(m)] for q in e.workers if q._popen.returncode is None)
+                if not alive and m._state == pools.SHUT:
+                    continue
+                if d is None:
+                    short.append(f"a stopped burst ({m._state}, {alive} processes) not listed")
+                elif now - d.since < pools.DRAIN_BLOCK_S and pools._drain_live(d) < max(alive, 1):
+                    short.append(f"a stopped burst's {alive} processes counted {pools._drain_live(d)}")
+        t.assertEqual(short, [], what)
+
+    def run_all(self, what):
+        """Every job run (the queue threads between them, the clock going on while nothing can run: RESPAWN_S)."""
+        idle = 0
+        while idle < 3 * pools.RESPAWN_S:
+            self.pump()
+            if self.run_one():
+                idle = 0
+            elif not self.pending():
+                return
+            else:
+                idle += 1
+                self.clock[0] += 1.0
+        self.test.fail(f"{what}: {len(self.pending())} jobs never run (stranded)")
+
+    def end(self, what):
+        """Rule 6, then every pool shut down and everything gone."""
+        t = self.test
+        self.run_all(f"{what}: as left")
+        self.check(f"{what}: every job run")
+        for top, _futs in self.tops:
+            top.shutdown(wait=False)
+        self.check(f"{what}: shut down")
+        self.run_all(f"{what}: shut down")
+        for _ in range(int(3 * pools.RESPAWN_S)):       # (a queue thread's last looks: a cancelled job left in the
+            if all(m._state == pools.SHUT for m in self.members):   # queue of a broken pool, within RESPAWN_S)
+                break
+            self.clock[0] += 1.0
+            self.pump()
+        self.check(f"{what}: the end")
+        for m in self.members:
+            t.assertEqual((m._state, m.inflight), (pools.SHUT, 0), f"{what}: {m.name}")
+        for e in StandIn.made:
+            t.assertTrue(e.shut, f"{what}: an executor never shut down")
+            if not self.waited:
+                t.assertEqual(len(e.shut), 1, f"{what}: an executor shut down twice")
+            t.assertFalse([q for q in e.workers if q._popen.returncode is None], f"{what}: a process left")
+        t.assertEqual(pools.bursts_draining(now=self.now()), 0, what)
+        with pools._L:
+            t.assertEqual([d for d in pools._draining if d.pool in self.members], [], f"{what}: still listed")
+
+
+def _raise(*_a):
+    raise ValueError("on purpose")
+
+
+class TransitionTableTest(unittest.TestCase):
+    """tq257: every event played in every state of the pools' one state machine (RespawningPool RUNNING / DRAINING /
+    SHUT with its gate and its tasks_per_child queue; an ElasticPool with its burst running, stopped and gone), at
+    rest and inside an executor's submit (the moment between a job's choice of its executor and its arrival, where
+    the earlier races were: Codex r248a-d), World's rules checked after each; then seeded random orders."""
+
+    def setUp(self):
+        import time
+        deadline = time.monotonic() + 30           # (an earlier test's stopped burst: its processes still ending)
+        while pools.bursts_draining() and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    # ---- the states: (world) -> the pool its callers submit to
+
+    def s_plain_idle(self, w):
+        return w.top(pools.RespawningPool("t", 2))
+
+    def s_plain_busy(self, w):
+        p = self.s_plain_idle(w)
+        w.jobs(p, 3)
+        return p
+
+    def s_plain_shut(self, w):
+        p = self.s_plain_busy(w)
+        p.shutdown(wait=False)
+        self.assertEqual((p._state, p.inflight), (pools.SHUT, 3))
+        return p
+
+    def s_gated_over(self, w):
+        w.budget.OVER_LIMIT = w.capped = True
+        p = w.top(pools.RespawningPool("t", 2, over_limit_gate=True))
+        w.jobs(p, 3)
+        self.assertEqual(len(p._held), 2)
+        return p
+
+    def s_gated_relaxed(self, w):
+        w.budget.OVER_LIMIT = w.budget.GATE_RELAXED = w.capped = True
+        p = w.top(pools.RespawningPool("t", 4, over_limit_gate=True))
+        w.jobs(p, 5)
+        w.pump()
+        self.assertEqual((len(p._held), len(p._handed)), (3, 2))
+        return p
+
+    def s_tpc_queue(self, w):
+        p = w.top(pools.RespawningPool("t", 1, tasks_per_child=2))
+        w.jobs(p, 3)
+        w.pump()
+        self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs), (2, 1, 1))
+        return p
+
+    def s_tpc_full(self, w):
+        p = self.s_tpc_queue(w)
+        w.run_one()
+        w.pump()
+        self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs), (1, 1, 2))
+        return p
+
+    def s_tpc_full_idle(self, w):
+        p = w.top(pools.RespawningPool("t", 1, tasks_per_child=2))
+        w.jobs(p, 2)
+        for _ in range(2):
+            w.pump()
+            w.run_one()
+        self.assertEqual((len(p._gen), p._gen_active, p._gen_jobs, p.rotations), (0, 0, 2, 0))
+        return p
+
+    def s_tpc_broken(self, w):
+        p = self.s_tpc_queue(w)
+        p._pool.die()
+        w.pump()
+        p._pool.die()               # (again within RESPAWN_S: the last job waits in the queue)
+        w.pump()
+        self.assertEqual((len(p._gen), p._gen_active, p.respawns, p.inflight), (1, 0, 1, 1))
+        return p
+
+    def s_tpc_draining(self, w):
+        p = self.s_tpc_queue(w)
+        p.shutdown(wait=False)
+        self.assertEqual((p._state, len(p._gen)), (pools.DRAINING, 2))
+        return p
+
+    def s_gate_tpc_over(self, w):
+        w.budget.OVER_LIMIT = w.capped = True
+        p = w.top(pools.RespawningPool("t", 2, over_limit_gate=True, tasks_per_child=1))
+        w.jobs(p, 4)
+        w.pump()
+        self.assertEqual((len(p._held), len(p._gen), p._gen_active), (3, 0, 1))
+        return p
+
+    def s_elastic_idle(self, w):        # (as earthd's far-tile pool: gated, no tasks_per_child)
+        return w.top(pools.ElasticPool("t", 1, 2, idle_s=0, over_limit_gate=True))
+
+    def s_elastic_base_busy(self, w):
+        p = self.s_elastic_idle(w)
+        w.jobs(p, 1)
+        self.assertIsNone(p.extra)
+        return p
+
+    def s_elastic_burst_busy(self, w):
+        p = self.s_elastic_idle(w)
+        w.jobs(p, 4)
+        self.assertEqual((p.base.inflight, p.extra.inflight), (1, 3))
+        return p
+
+    def s_elastic_burst_idle(self, w):
+        p = self.s_elastic_burst_busy(w)
+        p.extra._pool.finish()
+        self.assertEqual((p.inflight, p.extra.inflight), (1, 0))
+        return p
+
+    def s_elastic_burst_held(self, w):
+        p = self.s_elastic_burst_busy(w)
+
+        def late():                     # (the server over its limit between submit's look and the job's admission)
+            w.budget.OVER_LIMIT = True
+            return 99
+        p.want = late
+        w.jobs(p, 2, expect=False)
+        p.want = None
+        self.assertEqual((len(p.extra._held), len(p.base._held), p.inflight), (1, 1, 6))
+        return p
+
+    def s_elastic_stopped_alive(self, w):
+        p = self.s_elastic_burst_busy(w)
+        self.assertTrue(p.stop_burst("test"))
+        self.assertEqual((p.draining(), p.inflight), (2, 4))
+        return p
+
+    def s_elastic_stopped_expired(self, w):
+        p = self.s_elastic_stopped_alive(w)
+        w.clock[0] += pools.DRAIN_BLOCK_S + 1
+        self.assertEqual((p.draining(), len(p.draining_pids()), p.inflight), (0, 2, 4))
+        return p
+
+    def s_elastic_stopped_gone(self, w):
+        p = self.s_elastic_burst_idle(w)
+        self.assertTrue(p.stop_burst("test"))
+        self.assertEqual((p.draining(), p.draining_pids(), p.inflight), (0, [], 1))
+        return p
+
+    def s_elastic_closed(self, w):
+        p = self.s_elastic_burst_busy(w)
+        p.shutdown(wait=False)
+        self.assertEqual((p.inflight, p.extra), (4, None))
+        return p
+
+    # ---- the events: (world, the pool); what each must answer is asserted where it is known from the state before
+
+    def e_submit(self, w, p):
+        w.job(p)
+
+    def e_burst(self, w, p):
+        w.jobs(p, 3)
+
+    def e_burst_no_room(self, w, p):
+        w.budget.ROOM_MB = 0.0
+        w.jobs(p, 3)
+
+    def e_burst_want_raises(self, w, p):
+        p.want = _raise
+        w.jobs(p, 3)
+
+    def e_stop(self, w, p):
+        if isinstance(p, pools.ElasticPool):
+            had = p.extra
+            self.assertEqual(p.stop_burst("test"), had is not None)
+            self.assertIsNone(p.extra)
+            self.assertTrue(had is None or had._state != pools.RUNNING)
+
+    def e_reap(self, w, p):
+        if isinstance(p, pools.ElasticPool):
+            p.idle_s = 1.0              # (made with 0: no reaper thread)
+            idle = p.extra is not None and p.extra.inflight == 0
+            got = p.reap_step(w.now())
+            w.clock[0] += 2.0
+            self.assertEqual(got or p.reap_step(w.now()), idle)
+
+    def e_rotate(self, w, p, idle=False):
+        for m in list(w.members):
+            due = m._state == pools.RUNNING and not m._pool._broken \
+                and (idle or not pools.bursts_draining(now=w.now()))
+            old = m._pool
+            self.assertEqual(m.rotate("test", idle=idle), due, f"rotate {m._state} idle={idle}")
+            self.assertEqual(m._pool is not old, due)
+
+    def e_rotate_idle(self, w, p):
+        self.e_rotate(w, p, idle=True)
+
+    def e_recycle(self, w, p):
+        for m in list(w.members):
+            fixed, old = w.is_fixed(m), m._pool
+            self.assertTrue(m.recycle("test", force=True))
+            self.assertEqual(m._pool is old, fixed, "made again unless shut or a stopped burst's")
+            self.assertFalse([q for q in old.workers if q._popen.returncode is None], "its processes killed")
+
+    def e_watchdog(self, w, p):
+        for m in list(w.members):
+            due = w.now() - m._last >= pools.RESPAWN_S
+            self.assertEqual(m.recycle("test"), due)
+
+    def e_death(self, w, p):
+        for m in list(w.members):
+            m._pool.die()
+
+    def e_death_then_submit(self, w, p):
+        self.e_death(w, p)
+        w.job(p)
+
+    def e_shutdown(self, w, p):
+        p.shutdown(wait=False)
+        self.assertFalse(w.running(p))
+        if not w.gaps:                  # (at rest: its held jobs are in its executor by now, the gate open)
+            self.assertEqual([len(m._held) for m in (getattr(p, "base", p), getattr(p, "extra", None)) if m], [0])
+
+    def e_shutdown_cancel(self, w, p):
+        p.shutdown(wait=False, cancel_futures=True)
+
+    def e_shutdown_wait(self, w, p):
+        import time
+        w.waited = True
+        mine = [m for m in (getattr(p, "base", p), getattr(p, "extra", None)) if m is not None]
+        t = threading.Thread(target=p.shutdown, daemon=True)
+        t.start()
+        deadline = time.monotonic() + 30
+        while t.is_alive() and time.monotonic() < deadline:
+            if not w.run_one():
+                w.clock[0] += 1.0
+            w.pump()
+            t.join(0.002)
+        self.assertFalse(t.is_alive(), "shutdown(wait=True) never came back")
+        # (not for a burst stopped before: its jobs finish in its own processes, as after stop_burst)
+        self.assertEqual([m.inflight for m in mine], [0] * len(mine), "it waited for the jobs")
+
+    def e_done(self, w, p):
+        w.run_one()
+
+    def e_cancel(self, w, p):
+        for f in w.pending():
+            f.cancel()
+
+    def _on_done(self, w, call):
+        """call added as a done callback to the oldest pending job, which is then run (and those before it)."""
+        left = w.pending()
+        if left:
+            left[0].add_done_callback(call)
+            for _ in range(12):
+                if left[0].done():
+                    break
+                w.run_one()
+                w.pump()
+
+    def e_callback_raises(self, w, p):
+        for f in w.pending():
+            f.add_done_callback(_raise)
+        w.run_one()
+        w.run_one()
+
+    def e_callback_submits(self, w, p):
+        self._on_done(w, lambda _f: w.job(p))
+
+    def e_callback_shuts_down(self, w, p):
+        self._on_done(w, lambda _f: p.shutdown(wait=False))
+
+    def e_clock(self, w, p):
+        w.clock[0] += pools.DRAIN_BLOCK_S + 1
+        w.capped = False
+
+    def e_over_limit(self, w, p):
+        w.budget.OVER_LIMIT = True
+
+    def e_under_limit(self, w, p):
+        w.budget.OVER_LIMIT = w.capped = False
+
+    def _names(self, prefix):
+        return sorted(n[len(prefix):] for n in dir(self) if n.startswith(prefix))
+
+    def test_every_event_in_every_state(self):
+        states, events = self._names("s_"), self._names("e_")
+        self.assertEqual((len(states), len(events)), (20, 23))
+        played = 0
+        for state in states:
+            for event in events:
+                # gap: the event at rest; inside a submit; inside a submit, after the pool was stopped there (its
+                # burst, when it has one, else the whole pool: DRAINING with that job on its way, then the event)
+                for gap in (False, True, "stopped"):
+                    if gap and event == "shutdown_wait":
+                        continue        # (it would wait, in the submit's own thread, for that submit)
+                    with self.subTest(state=state, event=event, gap=gap), World(self) as w:
+                        p = getattr(self, "s_" + state)(w)
+                        w.check("the state")
+                        play = getattr(self, "e_" + event)
+
+                        def stopped(w, p, play=play):
+                            if getattr(p, "extra", None) is not None:
+                                self.assertTrue(p.stop_burst("test"))
+                            else:
+                                p.shutdown(wait=False)
+                            play(w, p)
+                        if gap:
+                            played += w.in_gap(p, stopped if gap == "stopped" else play)
+                        else:
+                            play(w, p)
+                        w.check("after the event")
+                        w.pump()
+                        w.check("after the queue threads' turn")
+                        w.end(f"{state} / {event}")
+        self.assertGreater(played, 600, "events played inside a submit")
+
+    def test_random_orders(self):
+        import random
+        often = ["submit", "submit", "burst", "done", "done", "done", "stop", "reap", "rotate", "rotate_idle",
+                 "recycle", "watchdog", "death", "death_then_submit", "cancel", "callback_raises", "callback_submits",
+                 "over_limit", "under_limit", "clock", "burst_no_room"]
+        rare = ["shutdown", "shutdown_cancel", "callback_shuts_down"]
+        for seed in range(60):
+            rng = random.Random(seed)
+            with self.subTest(seed=seed), World(self) as w:
+                tops = [w.top(pools.ElasticPool("far", 1, 2, idle_s=0, over_limit_gate=True)),
+                        w.top(pools.RespawningPool("road", 1, tasks_per_child=2)),
+                        w.top(pools.RespawningPool("gated", 2, over_limit_gate=True)),
+                        w.top(pools.RespawningPool("both", 2, over_limit_gate=True, tasks_per_child=1))]
+                log = []
+                for step in range(50):
+                    def pick():
+                        name = rng.choice(rare if rng.random() < 0.04 else often)
+                        return name, rng.randrange(len(tops))
+                    if rng.random() < 0.3:
+                        inner, (name, i) = [pick() for _ in range(rng.randint(1, 3))], ("submit", rng.randrange(4))
+                        log.append((name, i, inner))
+                        w.in_gap(tops[i], lambda _w, _p, inner=inner: [
+                            getattr(self, "e_" + n)(w, tops[j]) for n, j in inner])
+                    else:
+                        name, i = pick()
+                        log.append((name, i))
+                        if name == "under_limit":
+                            w.budget.ROOM_MB = None
+                        getattr(self, "e_" + name)(w, tops[i])
+                    w.check(f"seed {seed} step {step}: {log[-6:]}")
+                    if rng.random() < 0.6:
+                        w.pump()
+                        w.check(f"seed {seed} step {step} (queue threads): {log[-6:]}")
+                w.end(f"seed {seed}")
