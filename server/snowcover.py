@@ -576,19 +576,20 @@ def water_classes(frame, x0, y0, size, px, md):
 
 def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None):
     """(road_classes, water_classes) of a photo square: the snow's per-texel map knowledge (each None when unknown)."""
+    import revisit
     road = water = None
     try:
         road = road_classes(frame, x0, y0, size, px, surface, widths)
-    except Exception as e:
+    except Exception as e:      # (the snow unplowed there: not kept, rule K)
         import logging
         logging.getLogger("earthd.snowcover").debug("snow road mask: %s: %s", type(e).__name__, e)
+        revisit.fault(here=True)
     try:
         water = water_classes(frame, x0, y0, size, px, md)
-    except Exception as e:
+    except Exception as e:      # (snow on the water: not kept, rule K)
         import logging
-        import revisit
         logging.getLogger("earthd.snowcover").debug("snow water mask: %s: %s", type(e).__name__, e)
-        revisit.fault()
+        revisit.fault(here=True)
     return road, water
 
 

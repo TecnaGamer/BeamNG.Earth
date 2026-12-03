@@ -262,6 +262,7 @@ LINTED = {
                   "Server._retexture", "Server.coarse_texture", "Server._tile_geometry"),
     "genground.py": ("render", "render_far", "_far_square", "inputs", "_layer", "tree_floor", "cell_sun", "_cell_sun",
                      "_render_square", "_occluders"),
+    "snowcover.py": ("masks",),
 }
 ALLOWED = {     # (file, function, exception type, n-th such handler of the function): why
     ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 0): "returns None: the server renders the photo",
