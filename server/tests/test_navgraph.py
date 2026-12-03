@@ -795,17 +795,18 @@ class LaneChangeTaperTest(unittest.TestCase):
         return sorted((g["nodes"][nm][0], navgraph.end_radius(e, nm)) for e in g["edges"] for nm in e[:2])
 
     def test_half_width_follows_the_drawn_taper(self):
-        """The road with fewer lanes: its half width its driving lanes' taper (#259); the road with more: its painted
-        lanes' (GitHub fork #282, test_lane_moves), its lanes at the joint the other's going on (the added one of no
-        width there); both change over metres, never at a node, and are their own past the tapers."""
+        """The road with fewer lanes: its half width its driving lanes' taper (#259; none where it keeps its own: the
+        joint by sides, GitHub fork #331); the road with more: its painted lanes' (GitHub fork #282, test_lane_moves),
+        its lanes at the joint the other's going on (the added one of no width there); both change over metres, never
+        at a node, and are their own past the tapers."""
         from test_lane_moves import ai_lanes
         for lanes, oneway in (((2, 3), 0), ((3, 2), 0), ((2, 3), 1), ((2, 3), -1)):
             with self.subTest(lanes=lanes, oneway=oneway):
                 f, g = self._graph(lanes, oneway)
                 specs = roads.road_specs(f)
                 self.assertNotEqual(specs[0].width, specs[1].width)
-                self.assertTrue(all(roads.road_tapers(f)), "the road tiles taper the drawn width there")
                 fewer = 0 if lanes[0] < lanes[1] else 1
+                self.assertTrue(roads.road_tapers(f)[1 - fewer], "the road tiles taper the drawn width there")
                 self.assertFalse(roads.lane_moves(f)[fewer])
                 self.assertTrue(roads.lane_moves(f)[1 - fewer])
                 drive = [navgraph.driving_width(sp) for sp in specs]
