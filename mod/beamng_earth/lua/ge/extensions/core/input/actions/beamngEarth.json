@@ -1,4 +1,12 @@
 {
+"beamngEarth_trafficStylesWindow": {
+"cat": "gameplay",
+"order": 92,
+"ctx": "tlua",
+"onDown": "if beamngEarth_trafficstyles then beamngEarth_trafficstyles.toggleWindow() end",
+"title": "BeamNG.Earth: traffic driver styles window",
+"desc": "Shares of calm, normal and reckless traffic drivers, lanes, cameras, labels over the cars (O)."
+},
 "beamngEarth_devToggle": {
 "cat": "debug",
 "order": 90,
