@@ -3283,11 +3283,13 @@ class Server:
         except poolsmod.Abandoned:
             return None                         # (a teleport left its anchor: not built)
         except concurrent.futures.TimeoutError as e:
-            fut.cancel()
             why = str(e) or f"no answer in {ROAD_TILE_TIMEOUT_S:.0f} s"     # (busy processes waited for on: pools)
             log.warning("road geotile %d_%d: no answer from its worker (%s): built again", gx, gy, why)
+            # (recycled on this job, before it is cancelled: a cancelled future is done, and recycle(fut=) refuses a
+            # done one (the processes would be its successors'); a job that cannot be cancelled is the hung one)
             if hasattr(pool, "recycle"):
-                pool.recycle(f"road geotile {gx}_{gy} hung: {why}")
+                pool.recycle(f"road geotile {gx}_{gy} hung: {why}", fut=fut)
+            fut.cancel()
             raise
         if res is None and st and (content or skin):
             anchor.stale_missing.add((gx, gy))      # (built behind, shown at the swap)
@@ -3454,7 +3456,7 @@ class Server:
         except concurrent.futures.TimeoutError:
             log.warning("late work: %s: no answer in %.0f s", latework._name(item), self.LATE_TIMEOUT_S)
             if hasattr(self.late_pool, "recycle"):
-                self.late_pool.recycle(f"late {latework._name(item)} hung")
+                self.late_pool.recycle(f"late {latework._name(item)} hung", fut=fut)
             return None
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
@@ -3505,12 +3507,13 @@ class Server:
                 res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, pool=self.road_pool,
                                               what=f"road tile {tx}_{ty}")
             except concurrent.futures.TimeoutError as e:
-                fut.cancel()
                 why = str(e) or f"no answer in {ROAD_TILE_TIMEOUT_S:.0f} s"     # (busy processes waited for on: pools)
                 log.warning("road tile %d_%d of anchor %d: no answer from its worker (%s): built again",
                             tx, ty, aid, why)
+                # (recycled on this job before it is cancelled: recycle(fut=) refuses a done future, tq259)
                 if hasattr(self.road_pool, "recycle"):
-                    self.road_pool.recycle(f"road tile {tx}_{ty} hung: {why}")
+                    self.road_pool.recycle(f"road tile {tx}_{ty} hung: {why}", fut=fut)
+                fut.cancel()
                 raise
             log.debug("road tile %d_%d: %.2f s (queue + build)", tx, ty, time.perf_counter() - t0)
             self.keep_fuel_pads(res[2])

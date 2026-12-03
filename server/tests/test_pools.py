@@ -659,6 +659,34 @@ class HungDumpTest(unittest.TestCase):
         self.assertIn("None", r.stdout)                 # (and the job ran to its end: not stopped)
 
 
+class RecycleFutTest(unittest.TestCase):
+    def test_recycle_on_a_job_is_refused_once_it_is_done(self):
+        """recycle(fut=) (the watchdog's, earthd's hung-tile callers): the processes are killed only while the job the
+        decision was made on is not done (else they are its successors', healthy: Codex r259-ram P2 6). A cancelled
+        future is done: earthd recycles on the hung job BEFORE it cancels it (tq259)."""
+        import concurrent.futures as cf
+        with stand_in() as ex:
+            p = pools.RespawningPool("test", 1)
+            a = p.submit(abs, -1)
+            self.assertTrue(a.running())
+            done, cancelled = cf.Future(), cf.Future()
+            done.set_result(1)
+            self.assertTrue(cancelled.cancel())
+            for f in (done, cancelled):
+                p._last = -float("inf")
+                self.assertFalse(p.recycle("test", fut=f))
+            self.assertEqual((p.respawns, len(ex.made)), (0, 1), "nothing killed, no executor made")
+            p._last = -float("inf")
+            with self.assertLogs("earthd.pools", "WARNING"):
+                self.assertTrue(p.recycle("test", fut=a), "the job still running: recycled")
+            self.assertFalse(a.cancel(), "a running job cannot be cancelled: the order earthd keeps")
+            self.assertEqual(p.respawns, 1)
+            for e in ex.made:
+                e.finish()
+            p.shutdown(wait=False)
+            self.assertEqual(ex.faults, [])
+
+
 class GateLifecycleTest(unittest.TestCase):
     """Codex r248b P2: the executor replaced (rotate) between a submit's look at it and the submit; a failed handoff's
     callback re-entering shutdown under a lock its thread held; the gate's thread left waiting for good once closed.
