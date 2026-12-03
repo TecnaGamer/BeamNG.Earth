@@ -589,6 +589,37 @@ function M.addRest(rp, rest)
   rp.distance = (rp.distance or 0) + rest
 end
 
+-- The route's height at (x, y), the next point of a line along it (line: {z, rise, x, y}, the last point's height,
+-- the rise of the last step and where it was; updated in place): the surface nearest the height expected there (the
+-- last height plus the last step's rise, clamped to ROUTE_RISE_MAX of a grade), of two downward rays: one from
+-- ROUTE_RAY_UP_M over the expected height, which starts under a tunnel's roof or a bridge crossing over and finds the
+-- road under it, and one from ROUTE_RAY_TOP_M over the last height, which finds a road climbing faster than expected
+-- or a deck the route goes up onto. A ray from 60 m alone took the first hit: the arrows ran along a snow shed's roof
+-- on Mount Fuji's Subaru Line and on the decks over the route (the user, GitHub fork #255). No hit: the last height.
+M.ROUTE_RAY_UP_M = 3.0      -- under a tunnel's or a bridge's clearance, over a car's roof
+M.ROUTE_RAY_TOP_M = 60
+M.ROUTE_RAY_LEN_M = 200
+M.ROUTE_RISE_MAX = 0.25     -- the rise expected of the next step is at most this grade's
+function M.routeHeight(ray, line, x, y)
+  local want = line.z + (line.rise or 0)
+  local best
+  local ok, d = pcall(ray, vec3(x, y, want + M.ROUTE_RAY_UP_M), vec3(0, 0, -1), M.ROUTE_RAY_LEN_M)
+  if ok and d and d >= 0 and d < M.ROUTE_RAY_LEN_M then best = want + M.ROUTE_RAY_UP_M - d end
+  ok, d = pcall(ray, vec3(x, y, line.z + M.ROUTE_RAY_TOP_M), vec3(0, 0, -1), M.ROUTE_RAY_LEN_M)
+  if ok and d and d >= 0 and d < M.ROUTE_RAY_LEN_M then
+    local top = line.z + M.ROUTE_RAY_TOP_M - d
+    if not best or math.abs(top - want) < math.abs(best - want) then best = top end
+  end
+  local rise = 0
+  if best and line.x then
+    local dx, dy = x - line.x, y - line.y
+    local lim = M.ROUTE_RISE_MAX * math.sqrt(dx * dx + dy * dy)
+    rise = math.max(-lim, math.min(lim, best - line.z))
+  end
+  line.z, line.rise, line.x, line.y = best or line.z, rise, x, y
+  return line.z
+end
+
 -- The planner's path (core_groundMarkers.routePlanner.path, {pos, distToTarget, wp, fixed}) goes on along the
 -- route from s0: no node of it fixed (a fixed node behind the car would make the planner re-plan back to it).
 local function appendTail(gm, e, s0, z0)
@@ -597,13 +628,11 @@ local function appendTail(gm, e, s0, z0)
   local ray = rawget(_G, 'castRayStatic')
   local z = z0
   local pts = M.routeSlice(e, s0, s0 + M.TAIL_M, M.TAIL_STEP_M)
+  local line = { z = z0, x = pts[1] and pts[1][1], y = pts[1] and pts[1][2] }
   for _, wp in ipairs(rp.path) do wp.fixed = nil end
   for j = 2, #pts do
     local x, y = pts[j][1], pts[j][2]
-    if ray then
-      local ok, d = pcall(ray, vec3(x, y, z + 60), vec3(0, 0, -1), 200)
-      if ok and d and d < 200 then z = z + 60 - d end
-    end
+    if ray then z = M.routeHeight(ray, line, x, y) end
     rp.path[#rp.path + 1] = { pos = vec3(x, y, z) }
   end
   rp:calcDistance()
@@ -1052,9 +1081,9 @@ end
 -- the graph is clipped to the terrain block and lags behind a fast car, so the planner found no road ahead (the
 -- arrows pointed at the destination across the land) or re-planned on a stale graph, and they stopped following
 -- for a while (the user, 2026-11-09: "if your going fast enough the gps routing can go crazy or stop updating"). The
--- path is a dense line along the route (heights from the ground below), set again every LINE_REBUILD_M; the planner
--- only trims it as the car passes. Also used whenever none of the route ahead is on the local graph. Not with
--- autodrive (the AI drives the graph's path).
+-- path is a dense line along the route (heights from the road under it, routeHeight), set again every
+-- LINE_REBUILD_M; the planner only trims it as the car passes. Also used whenever none of the route ahead is on the
+-- local graph. Not with autodrive (the AI drives the graph's path).
 -- The line's heights come from rays onto the collision loaded when it was set: a bridge deck or road tile that arrives
 -- later (or a new terrain block) left the arrows on the old ground (in the river under a late deck, flat past the
 -- block's edge) until the car had driven another LINE_REBUILD_M (the user at 130 mph, 2026-11-21: "the gps route also
@@ -1075,12 +1104,10 @@ local function setLineArrows(e, s0, z0)
   if #pts < 2 then return false end
   local ray = rawget(_G, 'castRayStatic')
   local z, path = z0 or 0, {}
+  local line = { z = z }
   for j = 1, #pts do
     local x, y = pts[j][1], pts[j][2]
-    if ray then
-      local ok, d = pcall(ray, vec3(x, y, z + 60), vec3(0, 0, -1), 200)
-      if ok and d and d < 200 then z = z + 60 - d end
-    end
+    if ray then z = M.routeHeight(ray, line, x, y) end
     path[j] = vec3(x, y, z)
   end
   if not gm.endWP or not lineKey then         -- (the markers' state set up once, to a near point: cheap to plan)

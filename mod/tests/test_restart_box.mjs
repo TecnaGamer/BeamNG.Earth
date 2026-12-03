@@ -5,7 +5,7 @@
 import assert from "node:assert/strict"
 import { restartView } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/earthRestart.js"
 
-const names = { expAiTunnels: "Traffic through tunnels", groundGrid: "Ground grid", maxRamGb: "Max RAM for BeamNG.Earth" }
+const names = { expRailCollide: "Solid railway rails", groundGrid: "Ground grid", maxRamGb: "Max RAM for BeamNG.Earth" }
 const nameOf = id => names[id]
 
 let v = restartView(undefined, nameOf)
@@ -13,9 +13,9 @@ assert.equal(v.show, false, "no state (an older mod's Lua): hidden")
 v = restartView({ pending: {}, restartable: true }, nameOf)
 assert.equal(v.show, false, "nothing waits (Lua's empty table): hidden")
 
-v = restartView({ pending: ["expAiTunnels", "groundGrid"], restartable: true }, nameOf)
+v = restartView({ pending: ["expRailCollide", "groundGrid"], restartable: true }, nameOf)
 assert.ok(v.show && v.button && !v.busy, "a setting waits: the button")
-assert.match(v.text, /Traffic through tunnels, Ground grid/, "named as on the page")
+assert.match(v.text, /Solid railway rails, Ground grid/, "named as on the page")
 assert.match(v.note, /game stays open/)
 assert.match(v.note, /car is held still/)
 assert.doesNotMatch(v.note, /multiplayer/, "no BeamMP note in single player")
@@ -23,18 +23,18 @@ assert.doesNotMatch(v.note, /multiplayer/, "no BeamMP note in single player")
 v = restartView({ pending: ["maxRamGb"], restartable: true, mp: true }, nameOf)
 assert.ok(v.button && /Max RAM/.test(v.text) && /multiplayer only your own world reloads/.test(v.note), "BeamMP: said")
 
-v = restartView({ pending: ["expAiTunnels"], restartable: false }, nameOf)
-assert.ok(v.show && !v.button && /Restart BeamNG.Earth to apply: Traffic through tunnels/.test(v.text),
+v = restartView({ pending: ["expRailCollide"], restartable: false }, nameOf)
+assert.ok(v.show && !v.button && /Restart BeamNG.Earth to apply: Solid railway rails/.test(v.text),
   "a server without a supervisor: no button, what to do instead")
 
-v = restartView({ pending: ["expAiTunnels"], restartable: false, busy: true, phase: "starting",
+v = restartView({ pending: ["expRailCollide"], restartable: false, busy: true, phase: "starting",
   text: "Restarting the world server: starting it again" }, nameOf)
 assert.ok(v.show && v.busy && !v.button && v.text.startsWith("Restarting"), "under way: its line, no button")
 
 v = restartView({ pending: [], restartable: true, phase: "done", text: "World server restarted" }, nameOf)
 assert.ok(v.show && !v.button && v.level === "ok", "done: said")
 
-v = restartView({ pending: ["expAiTunnels"], restartable: true, phase: "failed", text: "World server restart: no answer" }, nameOf)
+v = restartView({ pending: ["expRailCollide"], restartable: true, phase: "failed", text: "World server restart: no answer" }, nameOf)
 assert.ok(v.show && v.button && v.level === "warn" && v.text === "World server restart: no answer", "failed: why, and try again")
 v = restartView({ pending: [], restartable: true, phase: "failed", text: "World server restart: refused" }, nameOf)
 assert.ok(v.show && !v.button && v.level === "warn", "failed with nothing waiting: why, no button")
