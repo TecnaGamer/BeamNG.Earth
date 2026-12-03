@@ -551,10 +551,14 @@ def main(argv=None):
     if len(a.labels) != 2 or not all(a.labels):
         sys.exit("--labels: two names, before,after")
     os.makedirs(a.out, exist_ok=True)
+    turn = (lambda: None)
     if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
         sys.path.append(os.path.join(REPO, "server", "tests"))
         import heavylock
         heavylock.take("earth_eval " + a.out)
+        # (between its junctions a build lets a run queued behind it go first, and goes on after it, #419: a
+        # drivability run waited hours behind a whole set's build)
+        turn = (lambda: heavylock.turn("earth_eval " + a.out, sys.stdout))
 
     if hasattr(sys.stdout, "reconfigure"):      # (the report's arrows on a redirected Windows console: cp1252 could not)
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -577,11 +581,18 @@ def main(argv=None):
         junctions = fail_first(junctions, history)
     if a.jobs > 1 and not a.fail_fast:     # (each side is its own earth_view process: junctions side by side)
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(a.jobs) as ex:
-            results = list(ex.map(lambda j: run_junction(j, a, lambda m, n=j["name"]: log(f"[{n}] {m.strip()}")), junctions))
+        results = []
+        for b in range(0, len(junctions), a.jobs):  # (a.jobs at a time, the lock's turn given between them)
+            if b:
+                turn()
+            with ThreadPoolExecutor(a.jobs) as ex:
+                results += list(ex.map(lambda j: run_junction(j, a, lambda m, n=j["name"]: log(f"[{n}] {m.strip()}")),
+                                       junctions[b:b + a.jobs]))
     else:
         results = []
         for i, j in enumerate(junctions):
+            if i:
+                turn()
             t = time.time()
             results.append(run_junction(j, a, log))
             why = red(results[-1]) if a.sides != ["before"] else results[-1].get("error")
