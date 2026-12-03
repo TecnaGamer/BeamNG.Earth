@@ -1621,6 +1621,10 @@ class Server:
         if mapdata is not None and getattr(mapdata, "dem", 0) is None:
             mapdata.dem = self.dem  # (gradesep's ground)
         self.grading = bool(grading) and mapdata is not None   # ground graded under roads (grading.py)
+        self.store_lock = threading.RLock()
+        if self.grading:
+            # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
+            mapdata.plan_store_fn = self.store
         # the lids a bare-earth DEM leaves out over a tunnel under a ground road (tunnellids.py, GitHub #1083)
         import tunnellids
         self.lids = (tunnellids.Lids(mapdata, lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
@@ -4292,19 +4296,27 @@ class Server:
             z = self.sea.carve(la, lo, z)
         return z
 
+    def store(self):
+        """The process's grading.PlanStore (--grading on), made on first use: every anchor's view of one store, the
+        plans being the planning regions', whatever the anchor; the build's roads layer reads the 3D solve through it
+        (MapData.plan_store_fn)."""
+        with self.store_lock:
+            got = self.__dict__.get("plan_store")
+            if got is None:
+                got = self.plan_store = gradingmod.PlanStore(
+                    self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
+                    else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
+                if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
+                    got.delegate = self.plan_elsewhere
+            return got
+
     def grader_for(self, anchor):
         """The anchor's grading.Grader (--grading on), else None."""
         if not self.grading:
             return None
         with self.grader_lock:
             if anchor.grader is None:
-                # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
-                if getattr(self, "plan_store", None) is None:
-                    self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths)
-                    if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
-                        self.plan_store.delegate = self.plan_elsewhere
+                self.store()
                 # (plan_elsewhere: an anchor for the worker's store settings)
                 self._plan_anchor = tuple(getattr(anchor, n, None) for n in ("id", "lat", "lon"))
                 grader = gradingmod.Grader(anchor.frame, self.mapdata, self.plan_store.elev, self.road_widths,

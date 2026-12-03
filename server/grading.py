@@ -3553,8 +3553,9 @@ class _Planner:
         Boston's Bowker's region (each read rebuilding its ~400 members: 29 s, a third of the region), and a member is
         read-only (its line interpolated, never written), so one cell's are every net's."""
         memo = self.__dict__.setdefault("_shape_members_memo", {})
+        mk = (str(k), roadsmod._mode(), roadsmod.in_map_only())    # (the solve's, of the map's own roads: map_only)
         with self.lock:
-            got = memo.get(str(k))
+            got = memo.get(mk)
         if got is not None:
             return got
         c = self._cell_enu(k)
@@ -3611,14 +3612,15 @@ class _Planner:
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
-            memo[str(k)] = out
+            memo[mk] = out
         return out
 
     def _shape_tunnels(self, k):
         """Cell k's road tunnel parts as gradeshapes members (an underpass is a short one), made once per cell."""
         memo = self.__dict__.setdefault("_shape_tun_memo", {})
+        mk = (str(k), roadsmod._mode(), roadsmod.in_map_only())    # (the roads as this thread reads them: map_only)
         with self.lock:
-            got = memo.get(str(k))
+            got = memo.get(mk)
         if got is not None:
             return got
         out = []
@@ -3653,7 +3655,7 @@ class _Planner:
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
-            memo[str(k)] = out
+            memo[mk] = out
         return out
 
     def _shape_region(self, home):
@@ -3856,8 +3858,9 @@ class _Planner:
         k's roads, {} without the map's connectors; made once per cell. A piece of the road takes its own
         (_piece_nodes)."""
         memo = self.__dict__.setdefault("_cell_nodes_memo", {})
+        mk = (str(k), roadsmod.in_map_only())       # (the roads' lines as this thread reads them: map_only)
         with self.lock:
-            got = memo.get(str(k))
+            got = memo.get(mk)
         if got is not None:
             return got
         out = {}
@@ -3881,7 +3884,7 @@ class _Planner:
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
-            memo[str(k)] = out
+            memo[mk] = out
         return out
 
 
@@ -7161,6 +7164,100 @@ def _cross_point(a, b):
 
 
 roadsmod.SOLVED_DECKS_HOOK = _solved_decks_hook
+
+
+# The roads layer as the build reads it (#319): the 3D solve pushes a road on the ground aside in plan where the wall
+# between it and a road in a cutting beside it has no room (grade3d.plan), and every reader of the layer (the road
+# meshes and paint, the AI graph, grading's plans, walls and fills, the buildings' clearance, the lane sections) reads
+# the road there: MapData hands the build this layer (MapData.plan_store_fn: the process's PlanStore), the solve the
+# map's own (roads.map_only). One line, the one the solve put the road on; no reader moves it again.
+PLAN_DENSE_M = 2.0          # m between the points of a moved road's line (network.DENSE_M: the solve's lines are read so)
+PLAN_MOVED_M = 1e-4         # m: a road moved less than this is where the map has it
+PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built", "_lanes_built", "_drive_built",
+                  "_lidar_rule")    # (what the decode set on a layer, kept on its moved copy: not memos made from it)
+
+
+def planned_roads(store, md, key, feats):
+    """feats (cell key's roads layer, as the decode made it) as the build reads it: each road the 3D solve moves in
+    plan (the blocks over the layer: grade3d.region.blended's moves of its "set" pieces) moved there, its line read
+    every PLAN_DENSE_M where it moves; feats itself where none moves. Kept on feats (one copy per layer object)."""
+    memo = feats.__dict__.get("_bnge_planned")
+    if memo is not None and memo[0] is store:
+        return memo[1]
+    got = _planned_roads(store, md, key, feats)
+    feats.__dict__["_bnge_planned"] = (store, got)
+    return got
+
+
+def _planned_roads(store, md, key, feats):
+    import geodesy
+    import hashlib
+    import mapgeom
+    import neighbours
+    from grade3d import region as _region
+    if feats is None or not len(feats) or not len(feats.lonlat):
+        return feats
+    key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
+    pl = store.planner_of_cell(key)
+    xy = feats.xy_in(pl.frame)
+    got = {k: _region.block(pl, *k) for k in _region.blocks_over(xy.min(0), xy.max(0))}
+    fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
+    if not fids:
+        return feats
+    co = np.asarray(feats.coord_off, np.int64)
+    ro = np.asarray(feats.ring_off, np.int64)
+    po = np.asarray(feats.part_off, np.int64)
+    rings = [feats.lonlat[co[r]:co[r + 1]] for r in range(len(co) - 1)]
+    changed = False
+    for i, fid in enumerate(feats.ids.tolist()):
+        if str(fid) not in fids:
+            continue
+        for r in range(ro[po[i]], ro[po[i + 1]]):
+            pts = xy[co[r]:co[r + 1]]
+            if len(pts) < 2:
+                continue
+            dense, keep = _dense_line(pts, PLAN_DENSE_M)
+            _z, v = _region.blended(got.values(), str(fid), "set", dense)
+            moved = np.hypot(v[:, 0], v[:, 1]) >= PLAN_MOVED_M
+            if not moved.any():
+                continue
+            near = moved | np.r_[moved[1:], False] | np.r_[False, moved[:-1]]
+            pick = keep | near
+            q = dense[pick] + v[pick]
+            la, lo, _ = pl.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+            rings[r] = np.stack([np.asarray(lo, np.float64), np.asarray(la, np.float64)], axis=1)
+            changed = True
+    if not changed:
+        return feats
+    out = mapgeom.Features(feats.layer, feats.ids, feats.kind, feats.part_off, feats.ring_off,
+                           np.r_[0, np.cumsum([len(r) for r in rings])].astype(np.int64),
+                           np.concatenate(rings).astype(np.float64), None, feats.own, feats.clipped,
+                           dict(feats.attrs), dict(feats.rules))
+    lat_c, lon_c = key.center()
+    out.localize(geodesy.EnuFrame(lat_c, lon_c, 0.0))
+    for k in PLAN_KEPT_KEYS:
+        if k in feats.__dict__:
+            out.__dict__[k] = feats.__dict__[k]
+    cell = feats.__dict__.get("_bnge_cell")
+    if cell is not None:
+        # (what is kept of a layer is keyed by its cell and its map data's versions: the moved layer's by its lines too)
+        # (no baked pack or shared archive holds it: theirs are the map's layers, their versions JSON this is not)
+        dig = hashlib.sha1(np.ascontiguousarray(out.lonlat).tobytes()).hexdigest()[:16]
+        out.__dict__["_bnge_cell"] = (cell[0], cell[1], "%s plan:%s" % (cell[2], dig))
+    out.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, key)
+    return out
+
+
+def _dense_line(pts, step):
+    """(points (m, 2), keep (m,) bool): the line pts (k, 2) read every step at most, its own vertices kept."""
+    pts = np.asarray(pts, np.float64)
+    d = dnp.hypot(*np.diff(pts, axis=0).T)
+    k = np.maximum(1, np.ceil(d / step).astype(np.int64))
+    seg = np.repeat(np.arange(len(k)), k)
+    u = (np.arange(len(seg)) - np.repeat(np.r_[0, np.cumsum(k)[:-1]], k)) / np.repeat(k, k)
+    out = np.concatenate([pts[seg] + (pts[seg + 1] - pts[seg]) * u[:, None], pts[-1:]])
+    keep = np.r_[u == 0.0, True]
+    return out, keep
 
 
 def _track_z_hook(frame, rails):

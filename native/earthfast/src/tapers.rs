@@ -31,6 +31,13 @@ pub(crate) fn speed_taper_m(w: f64, v_kmh: f64) -> f64 {
     l_std.max(l_acc).clamp(20.0, 400.0)
 }
 
+/// speed_taper_m for Python: the length (m) a lateral change of w m eases over at v km/h, the quintic smootherstep's
+/// (grade3d.plan: a road on the ground the 3D solve pushes aside eases out to its move and back as a lane's taper does).
+#[pyfunction]
+pub fn speed_taper(w: f64, v_kmh: f64) -> f64 {
+    speed_taper_m(w, v_kmh)
+}
+
 /// lonlat (P, 2) of the roads' lines, off (n + 1) into it; attrs (n, 9): width (NaN: no ground spec), class code
 /// (< 0: none), deck at start (0/1), deck at end (0/1), deck width (NaN: no bridge), its speed limit (km/h, NaN none),
 /// class rank, urban (0/1), link (0/1) (design_speed_kmh); own (R, 2): (road, fraction along it) of its own deck's ends

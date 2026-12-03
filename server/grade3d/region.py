@@ -25,7 +25,7 @@ import numpy as np
 
 import gradeshapes as _gsh
 import linenet as _linenet
-from . import decks, ground, laws, layers, network, outputs, problem, samples, shoulders, solve
+from . import decks, ground, laws, layers, network, outputs, plan, problem, samples, shoulders, solve
 
 log = logging.getLogger("earthd.grading")
 
@@ -45,12 +45,14 @@ BUILD_SLOW_S = 20.0         # s: a block's network build this long is logged as 
 class Block:
     """A solved block: core (lo, hi); prof {(fid, mode): (a (m, 2), b (m, 2), za (m,), zb (m,))} the segments of its
     pieces where it solved them; seconds; diagnostics (the solve's); decks [(fid, xy_a, xy_b)] the roads on the ground
-    it makes decks over the tubes under them (decks.find), of the crossings in its core."""
+    it makes decks over the tubes under them (decks.find), of the crossings in its core; moves {(fid, mode): (a, b,
+    va (m, 2), vb (m, 2))} the segments of the pieces it pushes aside in plan, each end's move (plan.moves, #319)."""
     core: tuple
     prof: dict
     seconds: float
     diagnostics: dict
     decks: list = ()
+    moves: dict = field(default_factory=dict)
     index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
 
 
@@ -74,17 +76,33 @@ def members_in(planner, lo, hi):
 
 
 def _segments(pcs_prof):
-    """{(fid, mode): (a, b, za, zb)} of {fid: [(xy, z, mode)]}, the segments of the finite points only."""
+    """{(fid, mode): (a, b, za, zb)} of {fid: [(xy, z, mode)]}, the segments of the finite points only (z (k,), or
+    (k, n): a value of n per point, a move's)."""
     acc = {}
     for fid, lst in pcs_prof.items():
         for xy, z, mode in lst:
-            ok = np.isfinite(z)
+            ok = np.isfinite(z) if z.ndim == 1 else np.isfinite(z).all(1)
             seg = ok[:-1] & ok[1:]
             if not seg.any():
                 continue
             k = np.flatnonzero(seg)
             acc.setdefault((fid, mode), []).append((xy[k], xy[k + 1], z[k], z[k + 1]))
     return {key: tuple(np.concatenate(c) for c in zip(*v)) for key, v in acc.items()}
+
+
+def _moves(net, sm, pr, z, dk, where_):
+    """Block.moves of a solved block: plan.moves of its pieces at their heights (its decks over tubes lids), the
+    pieces with a move kept whole."""
+    pcs = outputs.pieces_on_paths(net, sm, z)
+    lids = [_on_decks(xy, [(a, b) for f, a, b in dk if f == outputs.fid_of(net.members[i])])
+            if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in pcs]
+    mv = plan.moves(net, sm, pr, pcs, lids, where_)
+    got = {}
+    for (i, xy, _z, _p, _s), v in zip(pcs, mv):
+        if np.abs(v).max(initial=0.0) > 0.0:
+            m = net.members[i]
+            got.setdefault(outputs.fid_of(m), []).append((xy, v, outputs.MODE[m.kind]))
+    return _segments(got)
 
 
 def solve_block(planner, bx, by):
@@ -165,8 +183,9 @@ def _solve_block(planner, bx, by):
         z[b.idx] = zb
     prof = outputs.profiles(net, sm, z)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
+    mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if b is not None else {}
     diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
-    return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk)
+    return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
 
 
 def block(planner, bx, by):
@@ -261,20 +280,29 @@ class _Segments:
         self.r = NEAR_M + 0.5 * float(np.sqrt(self.L2).max())
 
 
-def _segments_of(blk, key):
-    got = blk.index.get(key)
+def _segments_of(blk, key, store="prof"):
+    got = blk.index.get((store,) + key)
     if got is None:
-        got = blk.index.setdefault(key, _Segments(*blk.prof[key]))
+        got = blk.index.setdefault((store,) + key, _Segments(*getattr(blk, store)[key]))
     return got
 
 
 def z_at(blk, fid, mode, pts, tan):
     """The height of block blk's piece of (fid, mode) at the points pts (n, 2) whose line runs along tan (n, 2): its
     segment nearest each within NEAR_M running the same way (of those as near, the first); NaN where none is."""
-    out = np.full(len(pts), np.nan)
-    if (fid, mode) not in blk.prof or not len(pts):
+    return _value_at(blk, "prof", fid, mode, pts, tan, np.full(len(pts), np.nan))
+
+
+def move_at(blk, fid, mode, pts, tan):
+    """(n, 2): block blk's move in plan (Block.moves) of its piece of (fid, mode) at the points pts (n, 2) whose line
+    runs along tan (n, 2), as z_at reads a height; 0 where it moves none."""
+    return _value_at(blk, "moves", fid, mode, pts, tan, np.zeros((len(pts), 2)))
+
+
+def _value_at(blk, store, fid, mode, pts, tan, out):
+    if (fid, mode) not in getattr(blk, store) or not len(pts):
         return out
-    sg = _segments_of(blk, (fid, mode))
+    sg = _segments_of(blk, (fid, mode), store)
     near = sg.tree.query_ball_point(pts, sg.r)
     cnt = np.fromiter(map(len, near), np.int64, len(near))
     if not cnt.any():
@@ -291,7 +319,8 @@ def z_at(blk, fid, mode, pts, tan):
     order = np.lexsort((j, d, qi))
     first = order[np.r_[True, qi[order][1:] != qi[order][:-1]]]
     jj = j[first]
-    out[qi[first]] = sg.za[jj] + (sg.zb[jj] - sg.za[jj]) * t[first]
+    tt = t[first] if sg.za.ndim == 1 else t[first][:, None]
+    out[qi[first]] = sg.za[jj] + (sg.zb[jj] - sg.za[jj]) * tt
     return out
 
 
@@ -316,6 +345,36 @@ def decks_at(planner, fid, pts):
             if f == fid and not any(np.allclose(a, a2) and np.allclose(b, b2) for a2, b2 in out):
                 out.append((a, b))
     return out
+
+
+def blended(blks, fid, mode, xy):
+    """(z (k,), move (k, 2)) of a road's points xy (k, 2) of feature fid and mode: each point's the blend of the blocks
+    blks whose core it is within RAMP_M of (solve.blend_weight), each block's read off its piece of the same feature and
+    mode running the same way within NEAR_M (z_at, move_at). z NaN where no block gives one; a block that solved the
+    point (its height there) and moves it none moves it 0. One blend for the heights and the moves: cell_profiles'
+    pieces and the build's roads layer (grading's plan hook) put a road's every point in one place."""
+    xy = np.asarray(xy, np.float64)
+    tan = _tangents(xy)
+    num, den = np.zeros(len(xy)), np.zeros(len(xy))
+    vnum = np.zeros((len(xy), 2))
+    if not len(xy):
+        return num, vnum
+    lo, hi = xy.min(0), xy.max(0)
+    for blk in blks:
+        if (hi <= np.asarray(blk.core[0]) - RAMP_M).any() or (lo >= np.asarray(blk.core[1]) + RAMP_M).any():
+            continue            # (its weight is 0 at every point: blend_weight)
+        w = solve.blend_weight(xy, blk.core, RAMP_M)
+        if not (w > 0).any():
+            continue
+        zb = z_at(blk, fid, mode, xy, tan)
+        ok = (w > 0) & np.isfinite(zb)
+        num[ok] += w[ok] * zb[ok]
+        den[ok] += w[ok]
+        if blk.moves:
+            vnum[ok] += w[ok, None] * move_at(blk, fid, mode, xy[ok], tan[ok])
+    z = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
+    v = vnum / np.where(den > 0, den, 1.0)[:, None]
+    return z, v
 
 
 def blocks_over(lo, hi):
@@ -389,34 +448,23 @@ def cell_profiles(planner, home):
             got = dict(zip(need, ex.map(lambda k: block(planner, *k), need)))
     else:
         got = {k: block(planner, *k) for k in need}
-    solved = []
+    solved, moved = [], []
     for i, xy, _z, p, ss in pcs:
         m = net.members[i]
-        fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
-        tan = _tangents(xy)
-        num, den = np.zeros(len(xy)), np.zeros(len(xy))
-        lo, hi = xy.min(0), xy.max(0)
-        for blk in got.values():
-            if (hi <= np.asarray(blk.core[0]) - RAMP_M).any() or (lo >= np.asarray(blk.core[1]) + RAMP_M).any():
-                continue            # (its weight is 0 at every point: blend_weight)
-            w = solve.blend_weight(xy, blk.core, RAMP_M)
-            if not (w > 0).any():
-                continue
-            zb = z_at(blk, fid, mode, xy, tan)
-            ok = (w > 0) & np.isfinite(zb)
-            num[ok] += w[ok] * zb[ok]
-            den[ok] += w[ok]
-        z = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
+        z, v = blended(got.values(), outputs.fid_of(m), outputs.MODE[m.kind], xy)
         ok = np.isfinite(z)
         if ok.any() and not ok.all():   # (a point no block gave a height: its piece's neighbours', along it)
             s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
             z = np.interp(s, s[ok], z[ok])
         solved.append((i, xy, z, p, ss))
+        moved.append((i, xy + v, z, p, ss))
     # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161; a road's points
-    # the blocks make a deck of over a tube, step 8, are that deck there)
+    # the blocks make a deck of over a tube, step 8, are that deck there. Each road where the blocks put it in plan,
+    # step 11: the band and the wall between two roads pushed apart fit outside both, #319)
     spans = [(f, a, b) for blk in got.values() for f, a, b in blk.decks]
     lids = [_on_decks(xy, [(a, b) for f, a, b in spans if f == outputs.fid_of(net.members[i])])
             if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in solved]
+    solved = moved
     fitted = shoulders.narrowing(net, solved, lids)
     # (such a road is built twice at its deck's ends: the deck, and the road on the ground that leads onto it, its
     # abutment's. Each reads its own there, never the two blended along the line: the deck its deck's all along it,
