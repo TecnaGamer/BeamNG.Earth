@@ -534,6 +534,10 @@ def _build_roads(s, g, omit_v3=False):
                     if tp is None:
                         tp = roadsmod.joint_desc(copies.get(fid, [(feats, i)]), taper_of)
                     ws = roadsmod.taper_widths(sp.width, tp, ring[:, 0], ring[:, 1])
+                    if ws is not None:          # (its edges along its taper's curve, as its lines: roads.line_points)
+                        lp, (ws,) = roadsmod.line_points(np.c_[e, n, np.zeros(len(e))], frame, (
+                            lambda lo_, la_: roadsmod.taper_widths(sp.width, tp, lo_, la_),))
+                        e, n = lp[:, 0], lp[:, 1]
                     hw = None if ws is None else np.asarray(ws / 2 + sf.PHOTO_ROAD_EDGE_M, np.float64)
                     cut = cut_of(fid, sp, np.c_[e, n], (g[0] - sf.CUT_REACH_M, g[1] - sf.CUT_REACH_M,
                                                         g[2] + sf.CUT_REACH_M, g[3] + sf.CUT_REACH_M))

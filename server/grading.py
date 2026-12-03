@@ -7351,10 +7351,13 @@ class Grader:
         keys = self._keys(lat, lon)
         got = {}
         for key in keys:
-            for fid_part, p in self._cell_plans(key):
+            # (keyed by where each plan starts in its region's frame, as _plan_set keys them: by its start in this
+            # frame two plans of one road part level in x there were ordered by the anchor's rotation)
+            region = self.store.planner_of_cell(key)._cell_plans(key)
+            for (fid_part, r), (_fid, p) in zip(region, self._cell_plans(key)):
                 if roads_only and TUNNEL_TAG in fid_part:
                     continue
-                got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+                got.setdefault((fid_part, float(r.xy[0, 0]), float(r.xy[0, 1])), p)
         return [got[k] for k in sorted(got)]
 
     def prepare(self, lat, lon):
@@ -7607,7 +7610,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(684, "plan_merge")     # (684: a trimmed side road keeps its own heights, #321; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(685, "plan_merge")     # (685: a trimmed side road keeps its own heights, #321; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -7789,11 +7792,13 @@ def lane_surface(px, py, pack, lift=0.0, decks=None):
     streets on its cover keep their ground (held as any road, it was their ground metres down, a 7 to 14 m step on the
     Porte Maillot's primaries, DC's Capitol Crossing and Vienna's Mooslacken). It holds beside its line only, not round
     past its ends, where the portal, the deck or the road it goes on into hold the ground.
-    Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
-    its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
-    the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
-    core's edge). A road at another level gives way there: one terrain cannot hold two levels, and the solve has not
-    held them apart across the overlap yet (#155). Pure."""
+    Where the cores of several roads overlap, the point is the road's whose carriageway it is on, else the road's whose
+    core it lies deepest in, with the roads at its level (within LANE_UNDER_M): those the solve has not made one surface
+    yet (#155), the surface going from one to the other across the overlap (each weighted by how deep in its core the
+    point lies, so it is continuous at every core's edge). On a carriageway only the roads whose carriageway it is on
+    weigh: each road keeps its own solved line across its own carriageway, and the difference from a neighbour's is
+    taken between the carriageways (#317). A road at another level gives way there: one terrain cannot hold two levels,
+    and the solve has not held them apart across the overlap yet (#155). Pure."""
     px = np.asarray(px, np.float64).ravel()
     py = np.asarray(py, np.float64).ravel()
     segs = _lane_segments(pack, px, py)
@@ -7907,9 +7912,12 @@ def _lane_pick(px, py, segs, lift, decks=None):
     first &= beside | ~trench[S]
     P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
                                    held[first])
-    # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
-    # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
-    rank = deep + np.where(held, LANE_HELD, 0.0)
+    # (on a road's carriageway: its own, whatever another core's depth there, #317)
+    carr = hs - deep <= rs
+    # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
+    # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
+    # line holds them for, #173)
+    rank = deep + LANE_HELD * (2.0 * held + carr)
     # (a trench's floor gives way to the other roads there at another level, whatever its depth: its floor is metres
     # under the streets on its cover beside and over it, which keep their ground (one terrain holds one level; the tube
     # and its walls are built round the floor). At its own level it is one of them, as any road: where a ramp forks
@@ -7922,21 +7930,36 @@ def _lane_pick(px, py, segs, lift, decks=None):
         ow = ~tr & (rank >= other[P])
         olevel[P[ow]] = z[ow]
         stay = ~tr | ~np.isfinite(olevel[P]) | (np.abs(z - olevel[P]) <= LANE_UNDER_M)
-        P, z, S, deep, hs, rs, rank = P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay]
+        P, z, S, deep, hs, rs, rank, carr = (P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay],
+                                             carr[stay])
     best = np.full(len(px), -np.inf)
     np.maximum.at(best, P, rank)
     win = rank >= best[P]
     level = np.full(len(px), np.nan)
     level[P[win]] = z[win]
     keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
-    P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
-    # (each road's own line keeps its solved height: a road's weight is its depth in its core over its distance from
-    # its line, so on a road's line the others weigh nothing, and at a core's edge that road does; between two lines
-    # the ground leans straight from the one to the other (by the square of the distance it was level across each
-    # line and 2.6 times as steep half way). By depth alone a road's line lay between its height and its neighbour's:
-    # a slip road forking 4.8 m from a trench at Bologna had its centre line 0.23 m under its solved height, back on
-    # it where the trench's core ended, #230)
-    w = np.maximum(deep, 1e-6) / (np.maximum(hs - deep, 0.0) + LANE_LINE_M)
+    P, z, S, deep, hs, rs, carr = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep], carr[keep]
+    # (a point on a carriageway is the roads' whose carriageway it is on, at its level, alone: a neighbour's core
+    # reaching over it weighs nothing there, the difference taken between the carriageways (the grading round them: a
+    # slope, or a wall). By depth, the Peripherique's ground carriageway at Porte Maillot took a trunk's 1.66 m higher
+    # beside it, the point 4.3 m deep in that one's 11.6 m core and 1.7 m in its own: its right wheel track 1.1 m over
+    # its centre line for 13 m, #317)
+    held_c = np.zeros(len(px), bool)
+    held_c[P[carr]] = True
+    keep = carr | ~held_c[P]
+    P, z, deep, hs, rs, carr = P[keep], z[keep], deep[keep], hs[keep], rs[keep], carr[keep]
+    # (each road's own line keeps its solved height: a road's weight is its depth over its distance from its line, so
+    # on a road's line the others weigh nothing; between two lines the ground leans straight from the one to the other
+    # (by the square of the distance it was level across each line and 2.6 times as steep half way). By depth alone a
+    # road's line lay between its height and its neighbour's: a slip road forking 4.8 m from a trench at Bologna had
+    # its centre line 0.23 m under its solved height, back on it where the trench's core ended, #230. On carriageways
+    # its depth in its carriageway, so a road weighs nothing at its carriageway's edge, where the carriageway beside it
+    # is the other's alone; off them its depth in its core over its distance from its carriageway's edge (more than 0
+    # there), so the ground goes on from each carriageway's own surface at its edge with no step, and leans from one
+    # edge to the other, #317)
+    dd = hs - deep
+    w = np.where(carr, np.maximum(rs - dd, 1e-6) / (dd + LANE_LINE_M),
+                 np.maximum(deep, 1e-6) / np.maximum(dd - rs, 1e-12))
     num = np.bincount(P, weights=w * z, minlength=len(px))
     den = np.bincount(P, weights=w, minlength=len(px))
     share = np.zeros(len(px))

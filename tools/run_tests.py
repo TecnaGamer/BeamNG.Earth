@@ -7,12 +7,16 @@
   --par N        modules at a time (default 6)
   --timeout S    a module still running after S seconds is killed with its child processes (default 1500);
                  shortly before, faulthandler prints every thread's stack (where it hangs)
-  --logs DIR     one live log per module (unittest -v): tail -f DIR/<module>.log (default build/test-logs)
+  --logs DIR     one live log per module (pytest -v): tail -f DIR/<module>.log (default build/test-logs)
+
+Every module runs under pytest, unittest TestCases and plain test functions alike, with server/tests/conftest.py's
+guards (BNGE_GPU=0, no browser, the per-test time limits of bnge_timeouts.py). (The modules written for pytest alone,
+plain functions, fixtures, parametrize, were reported as 0 tests or import errors while this ran unittest, 2026-12-03.)
 
 Prints a line for every test that fails, errors, is skipped or takes over 5 s, a status line every 30 s (modules
 done, the ETA, what is running and its current test) and a summary per module. The ETA comes from the earlier runs'
 times (build/test_times.json); the longest modules start first. Exit status 1 when a module did not pass.
-BNGE_SKIP_DRIVE=1 skips the drive test, as with unittest discover.
+BNGE_SKIP_DRIVE=1 skips the drive test.
 """
 import argparse
 import concurrent.futures as cf
@@ -34,9 +38,8 @@ HISTORY = os.path.join(BUILD, "test_times.json")
 DEFAULT_S = 30.0        # a module never timed before
 SLOW_S = 5.0            # a passing test this slow gets its own line
 STATUS_S = 30.0
-# unittest -v: "test_x (module.Class.test_x) ... ok"; the verdict may come lines later (the test's own output)
-START = re.compile(r"^(test\w*) \(([\w.]+)\)")
-VERDICT = re.compile(r"\b(ok|FAIL|ERROR|skipped.*|expected failure|unexpected success)$")
+# the worker's own lines (_Report), each on a line of its own whatever the test printed before it
+MARK = re.compile(r"^BNGE-TEST (start|ok|FAIL|ERROR|skipped|xfail|xpass) (.*)$")
 
 
 class Runner:
@@ -102,25 +105,27 @@ class Runner:
         return m, res, dt
 
     def parse(self, m, st, line):
-        summary = re.fullmatch(r"GATE unittest (\d+) (\d+)", line)
+        summary = re.fullmatch(r"GATE pytest (\d+) (\d+)", line)
         if summary:
             st["result"] = True
             if int(summary[2]):
                 self.say(f"{m}: {summary[2]} skipped, {summary[1]} tests reported")
         if line.startswith("Timeout ("):                        # faulthandler's dump before the timeout
             self.say(f"{m:29} slow    near its timeout: stacks in {os.path.join(self.logs, m + '.log')}")
-        s = START.match(line)
-        if s:
-            st["current"] = s.group(2).split(".", 1)[-1]        # its clock runs since the previous verdict
-        v = VERDICT.search(line)
-        if v and st["current"]:
-            verdict, dt = v.group(1), time.time() - st["t_test"]
-            st["n"] += 1
-            if verdict in ("FAIL", "ERROR"):
-                st["bad"].append(st["current"])
-            if verdict != "ok" or dt > SLOW_S:
-                self.say(f"{m:29} {verdict[:7]:7} {dt:6.1f}s  {st['current']}")
-            st["current"], st["t_test"] = None, time.time()
+        k = MARK.match(line)
+        if not k:
+            return
+        verdict, name = k.group(1), k.group(2).split("::", 1)[-1].replace("::", ".")      # Class.test_x[case]
+        if verdict == "start":
+            st["current"], st["t_test"] = name, time.time()
+            return
+        dt = time.time() - st["t_test"]
+        st["n"] += 1
+        if verdict in ("FAIL", "ERROR"):
+            st["bad"].append(name)
+        if verdict != "ok" or dt > SLOW_S:
+            self.say(f"{m:29} {verdict[:7]:7} {dt:6.1f}s  {name}")
+        st["current"], st["t_test"] = None, time.time()
 
     def eta(self):
         """Seconds left: the running modules' expected rest and the queued ones' times, over --par slots."""
@@ -198,27 +203,68 @@ class Runner:
         return 1 if bad else 0
 
 
+class _Report:
+    """pytest plugin of the worker: a line per test for the parent ("BNGE-TEST start <id>" when it starts, then its
+    verdict: ok, FAIL (its call), ERROR (its setup or teardown), skipped, xfail or xpass), and the gate's tallies."""
+
+    def __init__(self):
+        self.tests = 0
+        self.skipped = []           # (node id, reason)
+        self.xfailed = []
+        self.verdict = {}
+
+    @staticmethod
+    def line(text):
+        print(f"\nBNGE-TEST {text}", flush=True)       # (on a line of its own after whatever the test printed)
+
+    def pytest_runtest_logstart(self, nodeid, location):
+        self.line(f"start {nodeid}")
+
+    def pytest_runtest_logreport(self, report):
+        v = self.verdict.get(report.nodeid)
+        if report.failed:
+            v = "FAIL" if report.when == "call" else v if v == "FAIL" else "ERROR"
+        elif report.skipped and v is None:
+            if hasattr(report, "wasxfail"):
+                v = "xfail"
+                self.xfailed.append(report.nodeid)
+            else:
+                v = "skipped"
+                reason = report.longrepr[2] if isinstance(report.longrepr, tuple) else str(report.longrepr)
+                self.skipped.append((report.nodeid, reason))
+        elif report.when == "call" and v is None:
+            v = "xpass" if hasattr(report, "wasxfail") else "ok"
+        self.verdict[report.nodeid] = v
+        if report.when == "teardown":
+            self.tests += 1
+            self.line(f"{v or 'ok'} {report.nodeid}")
+
+
 def worker(module, timeout):
+    """One module under pytest, in this process (the parent starts it in server/tests: conftest.py's guards apply).
+    module: test_x, or test_x.Class[.test] for part of it."""
     import faulthandler
-    import unittest
-    sys.path.insert(0, os.getcwd())  # parent starts each worker in the tests directory
+    import pytest
     faulthandler.dump_traceback_later(max(1, timeout - 10))
-    argv = ["unittest", "-v", module]
-    if sys.version_info >= (3, 12):
-        argv.append("--durations=5")
-    result = unittest.main(module=None, argv=argv, exit=False).result
-    print(f"GATE unittest {result.testsRun} {len(result.skipped)}")
+    sys.path.insert(0, os.path.join(REPO_ROOT, "server"))     # (the server's modules, as `python -m pytest` from server/)
+    parts = module.split(".")
+    target = "::".join([parts[0] + ".py"] + parts[1:])
+    rep = _Report()
+    # (-s: a test's output in the log as it prints it; no cache folder in server/tests; one module, one process)
+    code = pytest.main([target, "-v", "-s", "-rfEsxX", "--durations=5", "-p", "no:cacheprovider", "-p", "no:xdist"],
+                       plugins=[rep])
+    print(f"GATE pytest {rep.tests} {len(rep.skipped)}")
     if os.environ.get("BNGE_QUALITY_GATE") == "1":
         required = {"test_bake_formats", "test_determinism", "test_drivability", "test_fast",
                     "test_ground_rules", "test_plan_neutral", "test_seamprobe"}
-        if module.split(".")[0] in required:
-            for test, reason in result.skipped:
-                if test.id() != "test_plan_neutral.CorpusTest.test_plans_and_facts_identical" or os.environ.get("PLAN_NEUTRAL_CORPUS") == "1":
-                    print(f"FAIL required coverage skipped: {test} ({reason})")
+        if parts[0] in required:
+            for nodeid, reason in rep.skipped:
+                if nodeid != "test_plan_neutral.py::CorpusTest::test_plans_and_facts_identical" or os.environ.get("PLAN_NEUTRAL_CORPUS") == "1":
+                    print(f"FAIL required coverage skipped: {nodeid} ({reason})")
                     return 1
-            if result.expectedFailures or result.testsRun == 0:
+            if rep.xfailed or rep.tests == 0:
                 return 1
-    return int(not (result.wasSuccessful() and (result.testsRun or result.skipped)))
+    return int(code != 0 or rep.tests == 0)
 
 
 def main():

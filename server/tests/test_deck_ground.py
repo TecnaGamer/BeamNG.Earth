@@ -122,15 +122,29 @@ class DeckGroundTest(unittest.TestCase):
 
     def test_abutment_on_its_fill_kept(self):
         """A short overpass's ends stand on the approach's fill, which the elevation holds along the deck right up to
-        the street: no lowering at an end no other deck goes on from (DECK_GROUND_ABUT_M); I-405's decks read their
-        ends 5 m low (a 21 % climb on the deck, a ledge off the fill)."""
-        la, lo, _e, _n = grid([-19.0, -17.0, 17.0, 19.0], [0.0])
+        the street: no lowering at an end no other deck goes on from; I-405's decks read their ends 5 m low (a 21 %
+        climb on the deck, a ledge off the fill). The ends' height is the solve's (grade3d, #116 /
+        #121: the earth follows the road; the deck, costing no earthwork, sits nearest its ground and its approaches
+        bend to it), not the fill's top; past an end the road's last height goes on under the deck's first metres, at
+        its top, as far as the road's core reaches round (#235: no dip before the joint), the abutment's slope down
+        from there."""
         with mock.patch.object(grading, "DECK_GROUND_ON", True):
             g = grading.Grader(FRAME, FakeMD(overpass_road()), fill)
-        z = g.apply(la, lo, fill(la, lo))
-        # (under the deck, past its ends at +-20: the abutment's slope down from the fill, 1 in SLOPE_RUN, no ledge)
-        past = np.array([1.0, 3.0, 3.0, 1.0])
-        np.testing.assert_allclose(z, MARSH + 8.0 - past / grading.SLOPE_RUN, atol=0.1)
+        la, lo, _e, _n = grid([-19.0, 19.0], [0.0])
+        g.apply(la, lo, fill(la, lo))
+        ends = [(float(p.xy[i, 0]), float(p.z[i]), p.half) for p in g.plans(la, lo)
+                for i, abut in ((0, p.abut[0]), (-1, p.abut[1])) if abut]
+        self.assertEqual(sorted(round(x) for x, _z, _h in ends), [-20, 20])
+        for x, end, half in ends:
+            # (the end on the approach's fill, not metres low)
+            self.assertGreater(end, MARSH + 8.0 - 1.0)
+            past = np.array([0.0, 1.0, 3.0, half])
+            la, lo, _e, _n = grid(x - np.sign(x) * past, [0.0])
+            z = g.apply(la, lo, fill(la, lo))
+            # (no ledge at the end; under the deck within the road's round end, its last height)
+            np.testing.assert_allclose(z[:3], end, atol=0.1)
+            # (past it, the abutment's slope down from the end, 1 in SLOPE_RUN)
+            self.assertAlmostEqual(float(z[3]), end - half / grading.SLOPE_RUN, delta=0.1)
         # (the street under the deck's middle is the marsh)
         la, lo, _e, _n = grid([0.0], [0.0])
         self.assertLess(float(g.apply(la, lo, fill(la, lo))[0]), MARSH + 0.5)
