@@ -6,7 +6,7 @@ import pytest
 import gradeshapes as gsh
 import linenet
 from gradeshapes import Member, TRAIN_HALF_M
-from grade3d import ground, laws, layers, network, problem, samples, solve
+from grade3d import ground, laws, layers, network, problem, region, samples, solve
 
 
 def _line(x0, y0, x1, y1, n=11):
@@ -22,17 +22,17 @@ def setup_function(_f):
     linenet.reset()
 
 
-def _pose(ms, elev=lambda xy: np.full(len(xy), 10.0)):
+def _pose(ms, elev=lambda xy: np.full(len(xy), 10.0), planner=None):
     net = network.build(ms)
     lay = layers.order(net)
     sm = samples.sample(net, lay)
     g = ground.smooth(sm, ground.read(elev, sm))
-    lw = laws.lay(net, sm, g)
+    lw = laws.lay(net, sm, g, None if planner is None else region.shore(planner, net, sm, g))
     return net, sm, lw, problem.pose(net, sm, lw)
 
 
-def _run(ms, elev=lambda xy: np.full(len(xy), 10.0)):
-    net, sm, lw, pr = _pose(ms, elev)
+def _run(ms, elev=lambda xy: np.full(len(xy), 10.0), planner=None):
+    net, sm, lw, pr = _pose(ms, elev, planner)
     sol = solve.solve(pr)
     return net, sm, lw, pr, sol, solve.measure(pr, sol.z)
 
@@ -492,12 +492,40 @@ def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
 
 
-def _sea_crossing(ground):
+def _water_east_of(x0, level=0.0):
+    """A planner whose water (seacarve.SeaCarver.water: depth, level) lies east of x0 m in its frame, at level (the
+    sea's surface: seacarve.SEA_E)."""
+    import geodesy
+    from types import SimpleNamespace
+    frame = geodesy.EnuFrame(45.0, 10.0)
+
+    def water(la, lo):
+        e, _n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+        wet = np.asarray(e) > x0
+        return np.where(wet, 5.0, 0.0), np.where(wet, level, np.nan)
+    return SimpleNamespace(frame=frame, water=water)
+
+
+def _sea_crossing(ground, planner=None):
     # (a motorway's deck over a residential street, both on flat ground at the given height: the street costs a
-    # sixteenth of the motorway a metre, so it is the street that dips under the deck where it can)
+    # sixteenth of the motorway a metre, so it is the street that dips under the deck where it can; the sea 20 m east
+    # of the street unless planner says where the water is)
     ms = [_m("w", _line(-400, 0, -100, 0), cls="motorway"), _m("deck", _line(-100, 0, 100, 0), "deck", "motorway", 1.0),
           _m("e", _line(100, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential")]
-    return ms, _run(ms, lambda xy: np.full(len(xy), ground))
+    return ms, _run(ms, lambda xy: np.full(len(xy), ground), _water_east_of(20.0) if planner is None else planner)
+
+
+def test_a_road_away_from_the_sea_has_no_floor():
+    # (seatiles splits the tiles away from a road dug under the sea that has no sea within LOW_ROAD_SHORE_M: no water
+    # over it, so no floor; nor by a basin over the sea: Boston's Charles behind its dam, the Storrow Drive links)
+    import grading
+    import seatiles
+    floor = seatiles.SEA_E + grading.UNDER_SEA_M
+    for planner in (_water_east_of(300.0), _water_east_of(20.0, level=2.0)):
+        _ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(1.5, planner)
+        _held(got)
+        assert np.all(np.isneginf(lw.lo[sm.of(net.at[3][0])])), "no floor under the street"
+        assert _z(net, sm, sol, "street", y=0.0) < floor - 1.0, "the street dips under the deck as anywhere inland"
 
 
 def test_a_road_on_dry_ground_by_the_sea_is_never_dug_under_its_surface():

@@ -112,8 +112,26 @@ def _posed(planner, bx, by):
                     bx, by, planner.region, len(ms), time.perf_counter() - t1)
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(ground.planner_elev(planner), sm))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
     return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
+
+
+def shore(planner, net, sm, g):
+    """(N,) bool: the samples of lines on the ground that lie by the sea (seatiles.near_sea, the sea read as the sea
+    tiles read it: the planner's water, seacarve.SeaCarver.water), of those whose ground is under the sea's surface
+    plus seatiles.LOW_ROAD_RAW_M (the points seatiles looks at); None where the planner reads no water."""
+    water = getattr(planner, "water", None)
+    if water is None or not len(sm):
+        return None
+    import seacarve
+    import seatiles
+    kind = np.array([m.kind for m in net.members], dtype=object)[sm.member]
+    look = np.flatnonzero(np.isin(kind, laws.EARTH_KINDS)
+                          & (np.asarray(g, np.float64) < seatiles.SEA_E + seatiles.LOW_ROAD_RAW_M))
+    out = np.zeros(len(sm), bool)
+    if len(look):
+        out[look] = seatiles.near_sea(planner.frame, sm.xy[look], lambda la, lo: seacarve.sea_of(*water(la, lo)))
+    return out
 
 
 def where(planner, bx, by):

@@ -16,11 +16,14 @@ cost nothing: they span or bore. Nor does a sample where two lines are stacked (
 each either side): the heightmap has one height there and does not say whose, the square over a tunnel's trough or the
 trough under the square.
 
-Per sample, its floor: a road or a track on the ground is never under the sea (the sea's WaterBlock tiles flood their
-whole square, seatiles.py: Perth's Mitchell and Kwinana Freeways by the Swan River dug under its surface, GitHub #515,
-#518). Where its terrain stands at grading.UNDER_POLDER_M or higher, it stays at the sea's surface plus
-grading.UNDER_SEA_M or its terrain, the lower (a road on a bank under that is not lowered); a polder's, behind its
-dikes, has none. Its stacked samples too: the dip under a deck is where it went under.
+Per sample, its floor: a road or a track on the ground by the sea is never under it. The sea's WaterBlock tiles flood
+their whole square, and the tiles keep a square whole where it is mostly sea: seatiles splits the tiles away from a road
+dug under the sea elsewhere (low_points), but not within seatiles.LOW_ROAD_SHORE_M of the sea (seatiles.near_sea, the
+shore: the samples lay's shore marks). There, where its terrain stands at grading.UNDER_POLDER_M or higher, it stays at
+the sea's surface plus grading.UNDER_SEA_M or its terrain, the lower (a road on a bank under that is not lowered); a
+polder's, behind its dikes, has none. Its stacked samples too: the dip under a deck is where it went under. Away from
+the sea there is no floor: a cutting, a basin behind a dam (Boston's Charles: its Storrow Drive links 1.3 to 2.6 m over
+the sea), a polder's road.
 
 - Tracks: OSM has no speed for a track. In a city (URBAN_ROADS_M of road within URBAN_R_M) a train runs at RAIL_CITY_KMH,
   its line bending as one that slow may (the curve's radius by that speed, RAIL_CITY_GRADE). Outside a city it runs at
@@ -195,8 +198,9 @@ def stacked(network, samples):
     return out
 
 
-def lay(network, samples, ground):
-    """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4)."""
+def lay(network, samples, ground, shore=None):
+    """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
+    bool: the samples by the sea (region.shore; None: none)."""
     N = len(samples)
     urban = np.zeros(N, bool)
     grade, R, kmh = np.zeros(N), np.zeros(N), np.zeros(N)
@@ -228,9 +232,10 @@ def lay(network, samples, ground):
         own = np.abs(g[i1] - g[i0]) / np.maximum(s[i1] - s[i0], 1e-3)
         seg = np.maximum(grade[sl][:-1], grade[sl][1:])
         glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
-    # (the sea's floor: every sample of a line on the ground, stacked or not, whose terrain is no polder's)
+    # (the sea's floor: every sample by the sea of a line on the ground, stacked or not, whose terrain is no polder's)
     lo = np.full(N, -np.inf)
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
+    dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
     return Laws(grade, R, kmh, urban, t, w, glim, lo)
 
