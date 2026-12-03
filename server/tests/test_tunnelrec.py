@@ -459,6 +459,310 @@ class RecordHasNoJoints(unittest.TestCase):
         self.assertGreater(built, 100, "the record builds these (a fallback is no answer here)")
 
 
+class LoneBore(unittest.TestCase):
+    """(tq259 round 13, Codex r259f-roadfix F1-F4: THE FURTHER CUT) The record builds only a LONE BORE: one part that
+    on the MAP ITSELF (the tunnel parts of every cell round its line, read by tunnelrec._alone from the cells, not
+    from the resolver's comp / pool) has no other tunnel part within twin reach of its line and does not come back
+    onto itself; covered from end to end (no gap portal inside a part); and whose mesh chunks take a portal only at
+    the section's own end, by provenance. The whole invariant per finding:
+      F1 a part with a continuation at a seam is never alone, whatever the resolver kept, in any ask order;
+      F2 a part 0.8 m beside it, a spur's end on an interior vertex, a line folding back: never alone; _alone agrees
+         with a brute-force distance on random maps, a copy of the part itself never counts;
+      F3 no pair of twin_tunnels has a record member, no part loses its tube next to a record part;
+      F4 over every tile of a cut plane a record section has exactly one portal per mouthed end, on a chunk end
+         that IS that end."""
+
+    SP = Spec(7.0, "primary")
+
+    class Map:
+        """A store whose cells give every tunnel part touching them, whole (as the map's cells do: roads unclipped)."""
+
+        def __init__(self, parts):
+            from types import SimpleNamespace
+            self.parts, self.asked = parts, []
+            self.frame = SimpleNamespace(enu_to_geodetic=lambda x, y, z: (np.asarray(y, np.float64) / 111000.0,
+                                                                         np.asarray(x, np.float64) / 111000.0, z))
+
+        def cells(self, line):
+            import mapcells
+            line = np.asarray(line, np.float64)[:, :2]
+            if len(line) < 2:
+                pts = line
+            else:
+                s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+                t = np.unique(np.r_[np.arange(0.0, s[-1], 1.0), s[-1]])
+                pts = np.column_stack((np.interp(t, s, line[:, 0]), np.interp(t, s, line[:, 1])))
+            la, lo, _ = self.frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+            return {str(c) for c in mapcells.cells_of(la, lo)}
+
+        def _cell_entries(self, ck):
+            self.asked.append(str(ck))
+            return ([(k, (v[0], v[1], 0.0, 0, len(v[1]))) for k, v in sorted(self.parts.items(), key=str)
+                     if str(ck) in self.cells(v[1])], [])
+
+    def setUp(self):
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+
+    def alone(self, parts, key, pool_keys=None):
+        st = self.Map(parts)
+        pool = {k: parts[k] for k in (pool_keys if pool_keys is not None else [key])}
+        return tunnelrec._alone(st, key, pool), st
+
+    def test_f1_a_seam_part_is_never_alone_whatever_the_resolver_kept(self):
+        L = lambda *p: np.array(p, np.float64)
+        A, B = ("a", 0), ("b", 0)
+        for a, b in ((L([0, 0], [100, 0]), L([100, 0], [200, 0])),
+                     (L([0, 0], [6000, 0]), L([6000, 0], [6100, 0])),          # (the seam cells away from A's start)
+                     (L([0, 0], [6000, 0]), L([6000.4, 0.3], [9000, 500]))):
+            parts = {A: (self.SP, a), B: (self.SP, b)}
+            # the resolver's cap kept A alone, or gave both; B asked first or A: the map decides, the same each time
+            got = [self.alone(parts, k, pk)[0] for k, pk in ((A, [A]), (B, [B]), (A, [A, B]), (B, [A, B]), (B, [B]), (A, [A]))]
+            self.assertEqual(got, [False] * 6)
+            self.assertTrue(self.alone({A: (self.SP, a)}, A)[0], "the map without B: alone")
+        # a part beside the middle of a 6 km segment (no vertex of A near it, cells away from A's ends)
+        a = L([0, 0], [6000, 0])
+        x = L([3000, 8], [3100, 8])
+        ok, st = self.alone({A: (self.SP, a), B: (self.SP, x)}, A)
+        self.assertFalse(ok)
+        self.assertTrue(st.cells(x) <= set(st.asked), "every cell round the line is read")
+        self.assertTrue(self.alone({A: (self.SP, a), B: (self.SP, x + [0.0, 40.0])}, A)[0])
+
+    def test_f2_a_joint_the_pool_missed(self):
+        L = lambda *p: np.array(p, np.float64)
+        A, B = ("a", 0), ("b", 0)
+        a = L([0, 0], [50, 0], [100, 0])
+        for name, x in (("0.8 m beside its end", L([100.8, 0], [200, 0])),
+                        ("an approach 0.8 m to the side", L([100, 0.8], [200, 30])),
+                        ("a spur's end on an interior vertex", L([50, 0], [50, 60])),
+                        ("a spur's end on a segment's middle", L([25, 0], [25, -60])),
+                        ("crossing, no vertex near", L([70, -500], [70, 500])),
+                        ("a twin 9.5 m beside", L([0, 9.5], [100, 9.5])),
+                        ("one point of a part", L([60, 1.0]))):
+            self.assertFalse(self.alone({A: (self.SP, a), B: (self.SP, x)}, A)[0], name)
+        self.assertFalse(self.alone({A: (self.SP, a), B: (None, L([0, 5], [100, 5]))}, A)[0], "a width unknown")
+        self.assertFalse(self.alone({A: (None, a)}, A)[0], "its own width unknown")
+        # itself: a leg returning within 0.5 m of the start 40 m along the line (Codex r259f F4's folded part), a
+        # hairpin whose legs' tubes overlap, a crossing of itself; a bend, a wide hairpin and short segments are fine
+        for name, ln, want in (("folded onto its start", L([0, 0], [20, 0], [20, 0.4], [0.3, 0.4], [-30, 0.4]), False),
+                               ("hairpin, legs 6 m apart", L([0, 0], [80, 0], [83, 3], [80, 6], [0, 6]), False),
+                               ("crossing itself", L([0, 0], [100, 0], [100, 50], [50, 50], [50, -50]), False),
+                               ("a right angle", L([0, 0], [100, 0], [100, 100]), True),
+                               ("hairpin, legs 60 m apart", L([0, 0], [200, 0], [230, 30], [200, 60], [0, 60]), True),
+                               ("1 m segments on an arc", np.column_stack((60 * np.sin(np.arange(0, 120) / 60.0),
+                                                                           60 - 60 * np.cos(np.arange(0, 120) / 60.0))), True),
+                               ("a doubled vertex", L([0, 0], [50, 0], [50, 0], [100, 0]), True)):
+            self.assertEqual(self.alone({A: (self.SP, ln)}, A)[0], want, name)
+        # a copy of the part itself under another key (cells' copies differ by up to 0.33 m) never counts; a shorter
+        # copy (clipped) or another feature on the same line does
+        cp = a + np.array([[0.2, -0.3], [-0.1, 0.25], [0.3, 0.1]])
+        self.assertTrue(self.alone({A: (self.SP, a), ("a", 7): (self.SP, cp)}, A)[0])
+        self.assertFalse(self.alone({A: (self.SP, a), ("a", 7): (self.SP, cp[:2])}, A)[0])
+        self.assertFalse(self.alone({A: (self.SP, a), ("z", 0): (self.SP, cp)}, A)[0])
+
+    def test_f2_alone_is_the_brute_force_distance(self):
+        import roadmesh
+        rng = np.random.default_rng(25913)
+        seen = {True: 0, False: 0}
+
+        def dense(ln):
+            s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(ln, axis=0).T))]
+            t = np.unique(np.r_[np.arange(0.0, s[-1], 0.1), s[-1]])
+            return np.column_stack((np.interp(t, s, ln[:, 0]), np.interp(t, s, ln[:, 1])))
+
+        def line(p, h, n):
+            pts = [p]
+            for _ in range(n):
+                h += float(rng.uniform(-0.6, 0.6))
+                pts.append(pts[-1] + float(rng.uniform(20.0, 400.0)) * np.array([np.cos(h), np.sin(h)]))
+            return np.array(pts)
+        for trial in range(300):
+            a = line(rng.uniform(-3000, 3000, 2), float(rng.uniform(0, 6.28)), int(rng.integers(1, 5)))
+            wa = float(rng.choice([4.0, 7.0, 14.0]))
+            parts = {("a", 0): (Spec(wa, "primary"), a)}
+            da, want = dense(a), True
+            for n in range(int(rng.integers(0, 4))):
+                at = da[int(rng.integers(len(da)))]
+                off = float(rng.choice([0.0, 0.8, 3.0, 8.0, 11.0, 15.0, 22.0, 39.0, 60.0, 900.0, 5000.0]))
+                ang = float(rng.uniform(0, 6.28))
+                x = line(at + off * np.array([np.cos(ang), np.sin(ang)]), ang + float(rng.uniform(-1.5, 1.5)), int(rng.integers(1, 4)))
+                wx = float(rng.choice([4.0, 7.0, 14.0]))
+                dx = dense(x)
+                d = min(float(np.hypot(*(dx - p).T).min()) for p in da[::5]) if len(da) < 40000 else None
+                d = float(min(np.hypot(*(dx[:, None, :] - da[None, ::3, :]).reshape(-1, 2).T).min(), 1e9)) if d is None else d
+                r = (wa + wx) / 2 + 2 * roadmesh.TUNNEL_SHOULDER + 1.0 + tunnelrec.ALONE_MARGIN_M
+                if abs(d - r) < 0.6:
+                    want = None if want is not False else False        # (inside the samples' band: either)
+                elif d < r:
+                    want = False
+                parts[("x", n)] = (Spec(wx, "primary"), x)
+            got = self.alone(parts, ("a", 0))[0]
+            if want is not None:
+                self.assertEqual(got, want, (trial, {k: v[1].tolist() for k, v in parts.items()}))
+                seen[want] += 1
+        self.assertGreater(min(seen.values()), 40, seen)
+
+    def parts3(self):
+        # Codex r259f F3: a 12 m part 9 m beside a 100 m bore that goes on into a third part
+        z = lambda n: np.full(n, 10.0)
+        s = ("s.0#0", self.SP, np.array([[2.0, 6.0], [14.0, 6.0]]), z(2), 0.0)
+        b = ("l.0#0", self.SP, np.array([[0.0, 0.0], [100.0, 0.0]]), z(2), 0.0)
+        c = ("m.0#0", self.SP, np.array([[100.0, 0.0], [160.0, 20.0]]), z(2), 0.0)
+        return [s, b, c]
+
+    def test_f3_a_record_part_has_no_twin(self):
+        from unittest import mock
+        import roads
+        import roadsys
+        parts = self.parts3()
+        m = {("s", 0): (self.SP, parts[0][2]), ("l", 0): (self.SP, parts[1][2]), ("m", 0): (self.SP, parts[2][2])}
+        self.assertFalse(self.alone(m, ("s", 0))[0], "the 12 m part is not alone: not the record's")
+
+        class T:
+            holes = {"s.0#0": (5.0, 5.0)}
+
+            def parts(self, cells, exact):
+                return parts
+        with mock.patch.object(roadsys, "TUNNELS", True):
+            # (belt: even were it the record's, the mesher never pairs a record part, so no part loses its tube)
+            self.assertEqual(roads.twin_tunnels(parts, set(T.holes)), [])
+            ch = roads._tunnel_chunks(T(), [], (-50.0, -50.0, 300.0, 300.0))
+            self.assertFalse([c["fid"] for c in ch if c.get("no_tube")], "a floor without its tube")
+            rng = np.random.default_rng(2593)
+            for trial in range(200):
+                ps = []
+                for n in range(int(rng.integers(2, 6))):
+                    x0, y0, ln = float(rng.uniform(0, 60)), float(rng.choice([0.0, 6.0, 9.5, 12.0, 30.0])), float(rng.choice([8.0, 12.0, 60.0, 220.0]))
+                    ps.append((f"w{n}.0#0", Spec(float(rng.choice([7.0, 9.0])), "primary"), np.array([[x0, y0], [x0 + ln, y0]]),
+                               np.full(2, 10.0), 0.0))
+                rec = {p[0] for p in ps if rng.random() < 0.5}
+                for i, j, _mid, _w in roads.twin_tunnels(ps, rec):
+                    self.assertFalse({ps[i][0], ps[j][0]} & rec, (trial, "a record part in a pair"))
+        # off (the default) and legacy pairs: as before
+        self.assertEqual(len(roads.twin_tunnels(parts[:2])), 1)
+
+    def tiles(self, sec, mouth, box_of):
+        """The record section's floor chunks of every tile (box_of: the tiles' boxes), through the real
+        roads._tunnel_chunks (portals.fit and the paint are the consumers: passed through)."""
+        from unittest import mock
+        import portals
+        import roadmarkings
+        import roads
+        import roadsys
+
+        class T:
+            holes = {"r.0#0": (20.0, 20.0)}
+
+            def parts(self, cells, exact):
+                return [("r.0#0", LoneBore.SP, sec, np.full(len(sec), 10.0), 0.0)]
+
+            def mouth(self, fid):
+                return mouth
+
+            def portal_ups(self, fid):
+                return (1.25, 2.5)
+
+            def cap_m(self, fid):
+                return (3.0, 4.0)
+
+            def height(self, fid):
+                return 5.0
+        out = []
+        with mock.patch.object(roadsys, "TUNNELS", True), mock.patch.object(portals, "fit", lambda mod, tn, cells, ch, parts: ch), \
+                mock.patch.object(roadmarkings, "paint", lambda ch: ch):
+            for box in box_of:
+                out += [c for c in roads._tunnel_chunks(T(), [], box) if c.get("tunnel") and c.get("deck")]
+        return out
+
+    def check_portals(self, sec, mouth, chunks, note):
+        ends = (sec[0], sec[-1])
+        got = [[], []]
+        for c in chunks:
+            n = np.asarray(c["n"], np.float64)
+            for at, on in zip((0, -1), c["portal"]):
+                if on:
+                    e = [k for k in (0, 1) if np.array_equal(n[at, :2], ends[k])]
+                    self.assertTrue(e, (note, "a portal on a chunk end that is no section end", n[at, :2].tolist()))
+                    # (a chunk's start is the section's start, its end the section's end: never the far end's flag)
+                    k = 0 if at == 0 else 1
+                    self.assertTrue(np.array_equal(n[at, :2], ends[k]), (note, "the other end's portal"))
+                    got[k].append(c)
+                    self.assertEqual(c["portal_up"][0 if at == 0 else 1], (1.25, 2.5)[k], note)
+                    self.assertEqual(c["cap_m"][0 if at == 0 else 1], (3.0, 4.0)[k], note)
+        self.assertEqual([len(g) for g in got], [int(bool(mouth[0])), int(bool(mouth[1]))], (note, "one portal per mouthed end"))
+
+    def test_f4_a_record_portal_is_the_sections_own_end(self):
+        L = lambda *p: np.array(p, np.float64)
+        big = 1e4
+        # Codex r259f F4: a tile cut 0.2 m before the section's sole portal (three ends were fitted)
+        sec = L([0, 0], [60, 0])
+        for cut in (59.8, 59.6, 0.2, 0.45, 30.0):
+            ch = self.tiles(sec, (False, True), [(-big, -big, cut, big), (cut, -big, big, big)])
+            self.check_portals(sec, (False, True), ch, ("cut", cut))
+            ch = self.tiles(sec, (True, True), [(-big, -big, cut, big), (cut, -big, big, big)])
+            self.check_portals(sec, (True, True), ch, ("cut2", cut))
+        # a folded part: the returning leg passes 0.3 m from the start 40 m farther along, in one tile and cut there
+        fold = L([0, 0], [20, 0], [20, 0.3], [-20, 0.3])
+        for boxes in ([(-big, -big, big, big)], [(-big, -big, 0.1, big), (0.1, -big, big, big)],
+                      [(-big, -big, -0.2, big), (-0.2, -big, big, big)]):
+            self.check_portals(fold, (True, False), self.tiles(fold, (True, False), boxes), ("fold", boxes))
+            self.check_portals(fold, (True, True), self.tiles(fold, (True, True), boxes), ("fold2", boxes))
+        # a section shorter than 0.5 m: each end its own flag
+        tiny = L([0, 0], [0.3, 0])
+        for m in ((True, False), (False, True), (True, True)):
+            self.check_portals(tiny, m, self.tiles(tiny, m, [(-big, -big, big, big)]), ("tiny", m))
+        # random sections on random tile grids
+        rng = np.random.default_rng(25914)
+        for trial in range(120):
+            n = int(rng.integers(2, 6))
+            h, pts = float(rng.uniform(0, 6.28)), [rng.uniform(-50, 50, 2)]
+            for _ in range(n - 1):
+                h += float(rng.choice([0.0, 0.3, -0.3, 3.0, 1.5]))
+                pts.append(pts[-1] + float(rng.choice([0.3, 0.45, 5.0, 40.0, 90.0])) * np.array([np.cos(h), np.sin(h)]))
+            sec = np.array(pts)
+            size = float(rng.choice([16.0, 64.0, 256.0]))
+            ox, oy = (float(v) for v in rng.uniform(0, size, 2))
+            if rng.random() < 0.5:          # (a tile edge 0.2 m inside an end)
+                ox = float(sec[int(rng.choice([0, -1]))][0]) + 0.2
+            lo, hi = sec.min(0) - 1.0, sec.max(0) + 1.0
+            i0, i1 = int(np.floor((lo[0] - ox) / size)), int(np.floor((hi[0] - ox) / size))
+            j0, j1 = int(np.floor((lo[1] - oy) / size)), int(np.floor((hi[1] - oy) / size))
+            boxes = [(ox + i * size, oy + j * size, ox + (i + 1) * size, oy + (j + 1) * size)
+                     for i in range(i0, i1 + 1) for j in range(j0, j1 + 1)]
+            mouth = (bool(rng.integers(2)), bool(rng.integers(2)))
+            self.check_portals(sec, mouth, self.tiles(sec, mouth, boxes), (trial, sec.tolist(), size, ox, oy))
+
+    def test_no_gap_portal_inside_a_part(self):
+        """(M2) a part with a daylight vertex and a covered one is the legacy solve (cut_gap): a frame is an owned
+        outer end, nothing else; _gap_reach is gone."""
+        A = np.array([[0.0, 0.0], [50.0, 0.0], [95.0, 0.0], [99.0, 0.0], [104.0, 0.0]])
+        out0 = (0.0, 0.0, -1.0, 0.0, 20.0, "a", "a", 0.0, 0.0, False)
+        out1 = (104.0, 0.0, 1.0, 0.0, 20.0, "a", "a", 104.0, 0.0, False)
+        gap = (95.0, 0.0, 1.0, 0.0, 12.0, "a", "a", 0.0, 0.0, True)
+        D = lambda k, ms: tunnelrec._decide([A], ["a"], [np.array(k)], ms, False)[2]
+        self.assertEqual(D([2, 2, 2, 2, 2], [out0, out1]), [])
+        self.assertEqual(D([2, 1, 1, 2, 2], [out0, out1]), [], "a lid going on as a tube is no gap")
+        self.assertEqual(D([0, 0, 0, 0, 0], []), [], "a stub, daylight end to end")
+        self.assertTrue(D([2, 2, 2, 0, 0], [out0, gap]), "covered to a gap mouth, then daylight")
+        self.assertTrue(D([2, 2, 0, 2, 2], [out0, out1, gap]), "a gap between two covered runs")
+        self.assertTrue(D([0, 0, 2, 2, 2], [out1, gap]))
+        before = tunnelrec.STATS.get("cut_gap", 0)
+        tunnelrec._decide([A], ["a"], [np.array([2, 2, 0, 2, 2])], [out0, out1, gap], True)
+        self.assertEqual(tunnelrec.STATS.get("cut_gap", 0), before + 1)
+        self.assertFalse(hasattr(tunnelrec, "_gap_reach"))
+        import inspect
+        self.assertIn("_alone(", inspect.getsource(tunnelrec._prep))
+
+    def test_the_switch_is_in_no_player_setting(self):
+        """BNE_ROADSYS_TUNNELS is EXPERIMENTAL: on only by the environment, never by a player setting."""
+        import experimental
+        import inspect
+        src = inspect.getsource(experimental)
+        code = "\n".join(ln.split("#", 1)[0] for ln in src.splitlines())
+        self.assertNotIn("BNE_ROADSYS_TUNNELS", code)
+
+
 class FreeEnds(unittest.TestCase):
     """(695, tq259, Codex r259-roadfix #1) A covered part end that owns no record portal and meets no other end of the
     network (no verified continuation) sends the network to the legacy solve, builds() and solve() alike (_prep: one
