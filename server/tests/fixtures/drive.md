@@ -6,6 +6,8 @@ default `--cells-m 1200`, the GitHub issues' places with `--cells-m 400` (the me
 Südtiroler Platz 400 m and 1200 m measured the same, at a third of the size). Same format as
 [interchanges.md](interchanges.md); `server/tests/drivability.py` measures them (with the interchange
 replays) and `test_drivability.py` holds them to `drivability_baseline.json`.
+On 2026-12-03 every capture was given its cells' water layer (`--add-water`, #366), its roads and
+elevation byte for byte as they were.
 
 | file | reported | point (lat, lon) |
 |---|---|---|

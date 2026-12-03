@@ -27,7 +27,6 @@ def plan_hashes(name, order="fwd", threads=1):
     (key order), "rev", or an index (that cell alone); threads: cells planned at once."""
     sys.path.insert(0, os.path.dirname(HERE))
     sys.path.insert(0, HERE)
-    from types import SimpleNamespace
     from unittest import mock
 
     import numpy as np
@@ -41,8 +40,7 @@ def plan_hashes(name, order="fwd", threads=1):
     with mock.patch.object(revisit, "ON", False), mock.patch.object(grading, "PLAN_THREADS", threads), \
             mock.patch.object(roadsurf, "ON", False):
         site = interchanges.load(name, dv.SITES[name][0], keep_m=dv.KEEP_M_SITE.get(name, dv.KEEP_M))
-        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": site.cells.get(str(key))}),
-                             dem=SimpleNamespace(sample=site.sample))
+        md = site.md
         dv._hook_cells(site, md, name)
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
