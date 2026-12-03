@@ -3283,11 +3283,13 @@ class Server:
         except poolsmod.Abandoned:
             return None                         # (a teleport left its anchor: not built)
         except concurrent.futures.TimeoutError as e:
-            fut.cancel()
             why = str(e) or f"no answer in {ROAD_TILE_TIMEOUT_S:.0f} s"     # (busy processes waited for on: pools)
             log.warning("road geotile %d_%d: no answer from its worker (%s): built again", gx, gy, why)
+            # (recycled on this job, before it is cancelled: a cancelled future is done, and recycle(fut=) refuses a
+            # done one (the processes would be its successors'); a job that cannot be cancelled is the hung one)
             if hasattr(pool, "recycle"):
-                pool.recycle(f"road geotile {gx}_{gy} hung: {why}")
+                pool.recycle(f"road geotile {gx}_{gy} hung: {why}", fut=fut)
+            fut.cancel()
             raise
         if res is None and st and (content or skin):
             anchor.stale_missing.add((gx, gy))      # (built behind, shown at the swap)
@@ -3454,7 +3456,7 @@ class Server:
         except concurrent.futures.TimeoutError:
             log.warning("late work: %s: no answer in %.0f s", latework._name(item), self.LATE_TIMEOUT_S)
             if hasattr(self.late_pool, "recycle"):
-                self.late_pool.recycle(f"late {latework._name(item)} hung")
+                self.late_pool.recycle(f"late {latework._name(item)} hung", fut=fut)
             return None
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
@@ -3505,12 +3507,13 @@ class Server:
                 res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, pool=self.road_pool,
                                               what=f"road tile {tx}_{ty}")
             except concurrent.futures.TimeoutError as e:
-                fut.cancel()
                 why = str(e) or f"no answer in {ROAD_TILE_TIMEOUT_S:.0f} s"     # (busy processes waited for on: pools)
                 log.warning("road tile %d_%d of anchor %d: no answer from its worker (%s): built again",
                             tx, ty, aid, why)
+                # (recycled on this job before it is cancelled: recycle(fut=) refuses a done future, tq259)
                 if hasattr(self.road_pool, "recycle"):
-                    self.road_pool.recycle(f"road tile {tx}_{ty} hung: {why}")
+                    self.road_pool.recycle(f"road tile {tx}_{ty} hung: {why}", fut=fut)
+                fut.cancel()
                 raise
             log.debug("road tile %d_%d: %.2f s (queue + build)", tx, ty, time.perf_counter() - t0)
             self.keep_fuel_pads(res[2])
@@ -4032,7 +4035,7 @@ class Server:
         a player's loading line not full. The saved areas' downloads (areas.py) wait meanwhile."""
         pools = [self.road_pool, self.far_bld_pool, getattr(self.far_pool, "local", self.far_pool)]
         pools += [bp for bp, _ in self.block_pools]
-        if any(getattr(p, "inflight", 0) for p in pools if p is not None):
+        if poolsmod.busy(pools):        # (every pool's count in one step: pools.py rule 1)
             return True
         for c in list(self.connections):
             counts = getattr(c, "progress_sent", None)
@@ -12884,7 +12887,11 @@ async def main_async(args, restart=None):
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on"))
         far_n = max(args.workers, getattr(args, "far_max", args.workers))
         far_base = min(args.workers, FAR_DRIVE)
-        far_kw = dict(mp_context=ctx, initializer=blockworker.init,
+        # (over_limit_gate, here and for the far buildings: the background pools take one job at a time while the
+        # server is over its memory limit, pools.RespawningPool._admit. Never the block lanes, the road tiles, the
+        # photos or the late pool: the player's own blocks and the roads under the car wait for those (the late pool:
+        # a short-seat block's rebuild a request can join, a live road geotile's retry; Codex r248b P1-3))
+        far_kw = dict(mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
@@ -12923,7 +12930,7 @@ async def main_async(args, restart=None):
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
         far_bld_pool = poolsmod.RespawningPool(   # far building tiles (blockworker.far_buildings_tile)
-            "far building", 1, mp_context=ctx, initializer=blockworker.init,
+            "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
@@ -13503,15 +13510,30 @@ def machine_profile(args, small):
         # (by the threads, and at most what the RAM limit holds: budget.desktop_sizes, ~1.2 GB a road process)
         sizes = budget.desktop_sizes()
         args.road_processes = min(budget.road_processes(), sizes[4]) if sizes else budget.road_processes()
-        log.info("road-tile processes: %d (%d threads, %.0f GB, the server's limit %.1f GB)", args.road_processes,
-                 os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
+        log.info("road-tile processes: %d (%d threads, %.0f GB of RAM, the server's limit %.1f GB)",
+                 args.road_processes, os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
     # more far-tile processes on a big machine, used while the 3D map is open (Server.far_limit), at most what the RAM
-    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process)
+    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process) and, where the player chose the server's cores
+    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a server set to a few cores still had the far-tile
+    # processes of all the machine's CPUs (2026-12-02)
     args.far_max = args.workers
     if not small and (budget.total_gb() or 0) >= 24:
         sizes = budget.desktop_sizes()
-        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99))
+        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99,
+                                             FAR_PER_CORE * _chosen_cores() or 99))
         log.info("far-tile processes: %d (%d at once while driving)", args.far_max, min(args.workers, FAR_DRIVE))
+
+FAR_PER_CORE = 2            # far-tile processes per server core the player chose (machine_profile's far_max)
+
+
+def _chosen_cores():
+    """The server's cores the player chose (BNGE_SERVER_CORES: the settings page, cpupin.apply_player_settings), 0 for
+    Auto or unreadable."""
+    try:
+        return max(0, int(os.environ.get("BNGE_SERVER_CORES", "") or 0))
+    except ValueError:
+        return 0
+
 
 FAST_POOL_KEEP = 2          # the saved areas' fast mode: its road processes, one per CPU thread but these ...
 FAST_POOL_GB = 2.0          # ... and at most one per this much memory (a road process holds ~1-1.5 GB at work) ...
