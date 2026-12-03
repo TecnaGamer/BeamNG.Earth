@@ -700,18 +700,74 @@ do
   T.check(G.status() == nil and #sent == n and G.stopsRev() > revC, 'Clear: no destination, no stops, no request, a new revision')
 
   -- Codex v266c P2: the active stop edited (removed, moved) while Autodrive runs: it stops with the brakes, as at a
-  -- stop reached, not left driving the old path while the new leg plans
+  -- stop reached, not left driving the old path while the new leg plans. Codex v266d P2: only then (and at a stop
+  -- reached): any other new destination keeps Autodrive on and it picks up the new leg, as on dev
   do
     local cmds = {}
     getPlayerVehicle = function() return { queueLuaCommand = function(_, c) cmds[#cmds + 1] = c end } end
+    local function braked(n) return #cmds == n + 1 and cmds[#cmds]:find('arrive()', 1, true) ~= nil end
+    local function kept(n, what)
+      T.check(G.autodrive() and #cmds == n and G.route() == nil, what .. ': autodrive kept on, no brakes, a new leg')
+      G.update(anchor, at(0))
+      return sent[#sent]
+    end
     G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
     G.setAutodrive(true)
     T.check(G.autodrive(), 'autodrive on toward S1')
+    local n = #cmds
     G.setQueue({ { lat = 2, lon = 0, name = 'Home' } })        -- (S1 removed on the map)
-    T.check(not G.autodrive() and cmds[#cmds] and cmds[#cmds]:find('arrive()', 1, true),
-      'the active stop removed: autodrive stopped with the brakes')
-    getPlayerVehicle = function() return nil end
+    T.check(not G.autodrive() and braked(n), 'the active stop removed: autodrive stopped with the brakes')
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true); n = #cmds
+    G.setQueue({ { lat = 1.5, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })   -- (S1 moved in place)
+    T.check(not G.autodrive() and braked(n), 'the active stop moved: autodrive stopped with the brakes')
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 3, lon = 0, name = 'S2' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true); n = #cmds
+    G.setQueue({ { lat = 3, lon = 0, name = 'S2' }, { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    T.check(not G.autodrive() and braked(n), 'the active stop moved down the list: autodrive stopped with the brakes')
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 3, lon = 0, name = 'S2' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true); n = #cmds
+    G.setQueue({ { lat = 1 + 1e-12, lon = 0, name = 'S1' }, { lat = 4, lon = 0, name = 'S2' }, { lat = 2, lon = 0, name = 'Home' } })
+    local r = kept(n, 'a later stop moved')   -- (S1 as the page sent it back: through %.14g JSON, the last bits apart)
+    T.check(math.abs(r.la1 - 1) < 1e-9, 'still planned to S1')
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 5, lon = 0, name = 'S3' }, { lat = 4, lon = 0, name = 'S2' },
+      { lat = 2, lon = 0, name = 'Home' } })
+    kept(n, 'a stop added after the active one')
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' } })          -- (the stops after S1 removed: S1 the destination now)
+    r = kept(n, 'the later stops removed')
+    T.check(r.la1 == 1, 'planned to S1, the destination')
+
     G.clear()
+    G.setAutodrive(true); n = #cmds                                -- (enabled just before a destination is set)
+    G.setDestination(6, 0, 'Plain')
+    r = kept(n, 'a plain destination (gpsSet, the station finder)')
+    T.check(r.la1 == 6, 'planned to the new destination')
+    G.setDestination(7, 0, 'Retarget')
+    r = kept(n, 'a plain destination retargeted')
+    T.check(r.la1 == 7, 'planned to the retargeted destination')
+    G.setRoute({ { lat = 8, lon = 0, name = 'W' }, { lat = 9, lon = 0, name = 'Far' } })
+    r = kept(n, 'a through route (gpsSetRoute)')
+    T.check(r.la1 == 9 and r.via and #r.via == 1, 'planned through W to Far')
+    G.setQueue({ { lat = 10, lon = 0, name = 'Click' } })      -- (a map click with no stops)
+    r = kept(n, 'a map click with no stops')
+    T.check(r.la1 == 10, 'planned to the clicked place')
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setRoute({ { lat = 8, lon = 0, name = 'W' }, { lat = 9, lon = 0, name = 'Far' } })
+    kept(n, "a through route over the maps' stops")
+
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    n = #cmds
+    G.clear()                                                    -- (the map's Clear over the stops)
+    T.check(not G.autodrive() and braked(n), 'the stops cleared: autodrive stopped with the brakes')
+    G.setDestination(6, 0, 'Plain')
+    G.setAutodrive(true); n = #cmds
+    G.clear()
+    T.check(not G.autodrive() and #cmds == n + 1 and not cmds[#cmds]:find('arrive()', 1, true),
+      'a plain destination cleared: autodrive off, control handed back (dev)')
+    getPlayerVehicle = function() return nil end
   end
 
   -- the API's route through waypoints keeps its contract: one request through them, passed within ARRIVE_M

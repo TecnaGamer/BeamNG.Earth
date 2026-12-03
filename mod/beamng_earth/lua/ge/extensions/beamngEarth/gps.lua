@@ -335,10 +335,9 @@ local function placeOk(lat, lon)
 end
 
 -- A new leg: the planned route, its request and the car's place on it start again (planned at the next update).
--- Autodrive stops there with the brakes (a stop reached, or the active one edited on the map: the car's old path
--- would drive on toward it while the new leg plans).
+-- Autodrive stays on and takes the new leg (as on dev); it stops with the brakes only at a stop reached and when a map
+-- edit changes the active stop (setStops).
 local function newLeg()
-  if auto then M.setAutodrive(false, true) end
   autoFinished = nil
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails = nil, 0
@@ -375,9 +374,18 @@ end
 local function setStops(points, queue)
   local stops, why = M.routeStops(points)
   if not stops then return false, why end
+  local was = chained and vias[1]       -- the maps' queue's active stop (this leg's end), if one
   local last = table.remove(stops)
   if not M.setDestination(last.lat, last.lon, last.name) then return false, 'bad coordinates' end
   vias, chained = stops, queue and #stops > 0
+  -- A map edit that moved or removed the active stop: Autodrive stops there with the brakes, as at a stop reached (the
+  -- car's old path would drive on toward it while the new leg plans). Any other new destination (an API one, the
+  -- finder, a map click with no stops, an edit of a later stop) keeps it on and it takes the new leg, as on dev.
+  -- (moved: by over 1e-9 degrees, 0.1 mm; the page's copy came through the game's %.14g JSON and may differ below)
+  local now = chained and vias[1] or dest
+  if auto and queue and was and (math.abs(now.lat - was.lat) > 1e-9 or math.abs(now.lon - was.lon) > 1e-9) then
+    M.setAutodrive(false, true)
+  end
   return true
 end
 -- The GPS through waypoints (the API, one route): points as M.routeStops takes them, the last the destination. True,
@@ -398,7 +406,7 @@ end
 
 function M.clear()
   surfaceGap=false
-  if auto then M.setAutodrive(false) end
+  if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
   vias, chained = {}, false
   changed()
   dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
@@ -1461,8 +1469,9 @@ local function step(anchor, player)
       chained = #vias > 0
       defer('message', 'Stop: ' .. (stop.name or 'reached'))
       defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
+      if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
       clearArrows()       -- (its arrows go with it: the next leg may get no plan and no graph node to set new ones)
-      newLeg()            -- (autodrive stopped there with the brakes, as at the destination)
+      newLeg()
       changed()
       return
     end
