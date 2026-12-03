@@ -16,7 +16,8 @@ plain functions, fixtures, parametrize, were reported as 0 tests or import error
 Prints a line for every test that fails, errors, is skipped or takes over 5 s, a status line every 30 s (modules
 done, the ETA, what is running and its current test) and a summary per module. The ETA comes from the earlier runs'
 times (build/test_times.json); the longest modules start first. Exit status 1 when a module did not pass.
-BNGE_SKIP_DRIVE=1 skips the drive test.
+BNGE_SKIP_DRIVE=1 skips the drive test. The whole suite holds the machine's heavy-run lock (server/tests/heavylock.py,
+#326): it waits for a drivability run or an eval build already running, and they for it.
 """
 import argparse
 import concurrent.futures as cf
@@ -286,6 +287,10 @@ def main():
     if not mods:
         ap.error("no Python test modules found")
     mods.sort(key=lambda m: -hist.get(m, {}).get("secs", DEFAULT_S))     # longest first: none ends the run alone
+    if not a.modules:           # (the whole suite: a heavy run, one at a time on the machine, #326)
+        sys.path.append(TESTS)
+        import heavylock
+        heavylock.take("tools/run_tests.py, the whole suite")
     return Runner(mods, max(1, a.par), a.timeout, os.path.abspath(a.logs), hist).all()
 
 

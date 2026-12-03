@@ -551,6 +551,10 @@ def main(argv=None):
     if len(a.labels) != 2 or not all(a.labels):
         sys.exit("--labels: two names, before,after")
     os.makedirs(a.out, exist_ok=True)
+    if not a.reuse:             # (a build: one heavy run at a time on the machine, drivability and the suite too, #326)
+        sys.path.append(os.path.join(REPO, "server", "tests"))
+        import heavylock
+        heavylock.take("earth_eval " + a.out)
 
     if hasattr(sys.stdout, "reconfigure"):      # (the report's arrows on a redirected Windows console: cp1252 could not)
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
