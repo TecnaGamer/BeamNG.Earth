@@ -504,6 +504,83 @@ class WatchParentStopTest(unittest.TestCase):
         self.assertEqual(self.stop_with(lambda *a, **k: None, kill=refused), ["exit"])
 
 
+class Round7StopOrderTest(unittest.TestCase):
+    """tq259 round 7 (Codex r259f #4, design review r259g: helper guard cut): the watcher's stop sends the group's
+    signal (Linux) or the bounded taskkill (Windows) before any thread start or print of its own; _exit always."""
+
+    def run_stop(self, win, taskkill=None):
+        import threading
+        order = []
+        real_start = threading.Thread.start
+
+        def start(t):
+            order.append("thread:" + t.name)
+            if t.name == "watch-parent":
+                real_start(t)
+        with mock.patch.object(launcher, "IS_WIN", win), \
+                mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
+                mock.patch.object(launcher.os, "getppid", return_value=1), \
+                mock.patch.object(launcher.os, "getpgid", return_value=77, create=True), \
+                mock.patch.object(launcher.os, "killpg", create=True, side_effect=lambda *a: order.append("killpg")), \
+                mock.patch.object(launcher.subprocess, "run",
+                                  side_effect=taskkill or (lambda *a, **k: order.append(("taskkill", k.get("timeout"))))), \
+                mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: order.append("exit")), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(threading.Thread, "start", start), \
+                mock.patch.object(launcher, "print", create=True):
+            if win:     # (the Windows gone(): the launcher's pid no longer opens)
+                gone_k32 = mock.MagicMock()
+                gone_k32.OpenProcess.return_value = 0
+                with mock.patch("ctypes.WinDLL", create=True, return_value=gone_k32), \
+                        mock.patch("ctypes.get_last_error", create=True, return_value=87):
+                    self._go(order)
+            else:
+                self._go(order)
+        return order
+
+    def _go(self, order):
+        import time as _t
+        launcher.watch_parent()
+        end = _t.monotonic() + 3
+        while "exit" not in order and _t.monotonic() < end:
+            _t.sleep(0.01)
+        for t in threading_threads("watch-parent"):
+            t.join(3)
+
+    def test_linux_kill_before_any_thread_or_line(self):
+        order = self.run_stop(False)
+        self.assertEqual(order[0], "thread:watch-parent")
+        self.assertEqual(order[1], "killpg", order)
+        self.assertEqual(order[-1], "exit")
+        self.assertIn("thread:watch-parent-log", order[2:], "the line said aside, after the kill")
+
+    def test_windows_taskkill_bounded_and_first(self):
+        order = self.run_stop(True)
+        self.assertEqual(order[1], ("taskkill", 10), order)
+        self.assertEqual(order[-1], "exit")
+
+    def test_windows_taskkill_timeout_still_exits(self):
+        import subprocess as sp
+
+        def hung(*a, **k):
+            raise sp.TimeoutExpired("taskkill", k.get("timeout"))
+        self.assertEqual(self.run_stop(True, taskkill=hung)[-1], "exit")
+
+    def test_no_sweep_after_reap(self):
+        """design review r259g F4: _clear_leftovers sends no killpg (the reaped server's pid may name another group)."""
+        rs = launcher.RestartingServer.__new__(launcher.RestartingServer)
+        rs.proc = mock.Mock(pid=4321)
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher.os, "killpg", create=True) as kp:
+            rs._clear_leftovers()
+        kp.assert_not_called()
+
+
+def threading_threads(name):
+    import threading
+    return [t for t in threading.enumerate() if t.name == name]
+
+
 class ParentDeathTest(unittest.TestCase):
     """tq259 round 4 (Codex r259c #2): Linux, arm_parent_death covers the server from its first line to START_GUARD
     with the kernel's parent-death signal. The kernel sends it when the launcher's THREAD that started the server ends

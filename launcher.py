@@ -319,11 +319,13 @@ def watch_parent(world_server=False):
         return True
 
     def run():
-        if gone():      # (said aside: a blocked or failed log write never holds back the stop below)
-            _say_aside("[BeamNG.Earth] the launcher is gone: the world server stops")
+        # (the stop first, its line after it: no thread is started and nothing is printed before the group's signal
+        # (Linux) or the bounded taskkill (Windows), tq259 round 7, Codex r259f #4 / design review r259g: a
+        # Thread.start waits for the new thread, a console can block; the line is said aside once the kill is sent)
+        line = "[BeamNG.Earth] the launcher is gone: the world server stops" if gone() else None
         try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
             if IS_WIN:
-                try:            # (a drain that cannot start never skips the tree's taskkill)
+                try:            # (dev's drain: a thread that cannot start never skips the tree's taskkill)
                     if world_server:
                         cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
                                                    name="server-stop", daemon=True)
@@ -331,9 +333,18 @@ def watch_parent(world_server=False):
                         cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
                 except Exception:
                     pass
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True)
+                try:            # (bounded: a taskkill that never returns cannot keep _exit away)
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True,
+                                   timeout=10)
+                except Exception:
+                    pass
             else:
-                os.killpg(os.getpgid(0), signal.SIGTERM)
+                try:
+                    os.killpg(os.getpgid(0), signal.SIGTERM)
+                except Exception:
+                    pass
+            if line:
+                _say_aside(line)
             time.sleep(10)
         finally:
             os._exit(1)
@@ -382,7 +393,15 @@ def arm_parent_death():
     server left behind for that long, holding the port (the next start's port check says so and asks to close it).
     A strict guarantee would need a helper process blocked on a launcher-owned pipe (EOF when the launcher dies), in
     the server's process group, passed through every start and restart, with its own TERM-then-KILL (earthd's TERM
-    handler is deferred by the same native call): more than this round could build and prove, so not done."""
+    handler is deferred by the same native call): more than this round could build and prove, so not done. Round 7
+    (tq259 round 13) designed it and Codex's design review r259g cut it: the group would be disarmed at the leader's
+    reap while workers may live, a reserved group id does not prove the helper can act, the restart has more than one
+    owner of self.proc, and a host /bin/sh under the AppImage/Steam runtime is a new dependency. Kept: this guard and
+    the watcher, whose stop sends the group's signal before any thread start or print (Windows: taskkill bounded at
+    10 s, _exit in finally). Residuals (player cost: a server or worker left behind holding the port, the next start's
+    port check asks to close it): the bootloader window before this runs; a native call holding the GIL delays the
+    Python watcher indefinitely, also after START_GUARD with the port open; workers that outlive the server; Windows
+    taskkill's process creation is outside its timeout, and _exit after a timeout can leave descendants."""
     parent = _launcher_pid()
     if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
         return False
@@ -696,12 +715,12 @@ class RestartingServer:
         """Linux: anything left of the old server's process group (its workers end with it, srvrestart.finish; this is
         only for one that did not) killed before the new server takes the port. Windows: the old server stopped its
         workers itself (a process id there may already be another program's)."""
-        if IS_WIN:
-            return
-        try:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-        except (OSError, AttributeError, TypeError):
-            pass
+        # Linux: no sweep (tq259 round 7, design review r259g F4): this runs after the old server was reaped, when its
+        # pid no longer names its group for sure (a group whose members all ended frees the number, and a new session
+        # leader can take it), so a killpg could reach another program's group. The old server's workers end with it
+        # (srvrestart.finish, their PDEATHSIG/parent watch); a worker that did not is the documented residual: the
+        # restart waits PORT_FREE_S for the port, as before.
+        return
 
     def _follow(self, proc):
         if wait_server_ready(proc, self.log_path, self.port):

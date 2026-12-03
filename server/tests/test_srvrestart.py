@@ -463,7 +463,7 @@ class LauncherTest(unittest.TestCase):
         self.assertIs(rs.proc, made[1])
         self.assertEqual(rs.pid, made[1].pid)
         if not self.launcher.IS_WIN:
-            self.killpg.assert_called_once()        # (anything left of the old process group)
+            self.killpg.assert_not_called()     # (no sweep after the reap: tq259 round 7, design review r259g F4)
         rs, made = self.server([1])
         rs.poll()
         self.assertEqual(rs.poll(), 1, "a crash is the end, as before")
