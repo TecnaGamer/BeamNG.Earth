@@ -231,6 +231,158 @@ class SeamMouths(unittest.TestCase):
         self.assertEqual(subs, {0: (0, None, None, None, None)})
 
 
+class JointInvariant(unittest.TestCase):
+    """(695, tq259, Codex r259c-roadfix #1 / #2: the whole invariant, not the two fixtures) A straight tunnel from an
+    outer portal at 0 to a record gap mouth at M, cut by the pool at a feature seam S near M (M - S from -24 to 24 m,
+    0 and 0.5 m among them), the two parts' ends coincident or a hair apart, either list order, either direction,
+    the mouth named for either feature, the vertex at M's station read covered or daylight; a measured floor on
+    neither, one or both parts. Through roads.TunnelProfiles._solve (the record caller: what is committed). When the
+    record builds the network:
+      one position: the mouth has ONE frame, on a vertex within one pool segment (+ OWN_M) of M, with one hole there,
+          and no lift target anywhere but the outer portal (the hand-over is where the frame is, or nowhere);
+      no covered section of zero length, no covered part end without a frame or a covered continuation;
+      one floor: part ends within OWN_M commit one height, the record's unless every end there is measured."""
+
+    def run_case(self, rng, off, gap, order, rev, mf, at_m, meas, ends_z):
+        from types import SimpleNamespace
+        from unittest import mock
+        import threading
+        import fast
+        import roads
+        import roadsys
+        import roadz
+        S = 95.5
+        M = S + off
+
+        def verts(x0, x1):
+            xs = [x0]
+            while x1 - xs[-1] > 6.0:
+                xs.append(xs[-1] + float(rng.choice([0.5, 1.0, 4.0, 6.0])))
+            if x1 - xs[-1] < 0.5 and len(xs) > 1:
+                xs.pop()
+            return np.array(xs + [x1])
+        xa, xb = verts(0.0, S), verts(S + gap, S + gap + 60.0)
+
+        def kind(x):
+            return np.where(x < M, 2, np.where(x > M, 0, at_m)).astype(np.int64)
+        parts = [("a", xa), ("b", xb)]
+        if rev[0]:
+            parts[0] = ("a", xa[::-1].copy())
+        if rev[1]:
+            parts[1] = ("b", xb[::-1].copy())
+        if order:
+            parts = parts[::-1]
+        keys = [(f, 0) for f, _x in parts]
+        lines = [np.column_stack((x, np.zeros(len(x)))) for _f, x in parts]
+        per = [(f, None, np.zeros(len(x)), kind(x), np.full(len(x), 20.0)) for f, x in parts]
+        lls = [(ln[:, 0].copy(), ln[:, 1].copy()) for ln in lines]
+        pool = {k: (Spec(7.0, "primary"), ln) for k, ln in zip(keys, lines)}
+        mouths = [(0.0, 0.0, -1.0, 0.0, 20.0, "a", "a", 0.0, 0.0, False),
+                  (M, 0.0, 1.0, 0.0, 12.0, mf, "a", 0.0, 0.0, True)]
+        dec = tunnelrec._decide(lines, [f for f, _x in parts], [p[3] for p in per], mouths, False)
+        if dec[2]:
+            return None                     # (the legacy solve: nothing of the record's is published)
+        got = (keys, lls, lines, [None], per, mouths) + tuple(dec[:2]) + tuple(dec[3:])
+        frame = SimpleNamespace(enu_to_geodetic=lambda x, y, z: (np.asarray(x, np.float64), np.asarray(y, np.float64), z),
+                                geodetic_to_enu=lambda la, lo, z: (la, lo, np.asarray(z, np.float64) + 0.0 * np.asarray(la)))
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame, tp.raw, tp.ends, tp._drowned, tp._tls = frame, None, None, {}, threading.local()
+        tp._ground = lambda xy: np.where(np.asarray(xy)[:, 0] < M, 30.0, 0.5)
+        tp._ends_ground = lambda q: np.full(len(q), ends_z)
+        tp._mark_drowned = lambda comp, pool: None
+
+        def observed(_frame, xy, _hw, _level, _nm):
+            f = "a" if abs(min(float(xy[0, 0]), float(xy[-1, 0]))) < 1e-9 else "b"
+            return None if meas[f] is None else np.full(len(xy), meas[f])
+        targets = []
+        real = fast._ef.roadsys_end_lifts
+
+        def lifts(plist, ends_g, *a):
+            targets.extend(ends_g)
+            return real(plist, ends_g, *a)
+        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: got), mock.patch.object(roadsys, "TUNNELS", True), \
+                mock.patch.object(roadz, "PROVIDER", SimpleNamespace(enabled=True, observed=observed)), \
+                mock.patch.object(fast._ef, "roadsys_end_lifts", lifts):
+            floors = tp._solve(list(keys), pool, {})
+        staged = tp._tls.staged
+        frames, holes, bare = [], [], []
+        for i, k in enumerate(keys):
+            secs, subs, _uw, hol = staged[k]
+            x = lines[i][:, 0]
+            for n, (a, b, kd) in enumerate(secs):
+                if not kd:
+                    continue
+                self.assertGreater(b, a, "a covered section of zero length")
+                for e, at in ((0, a), (1, b)):
+                    if subs[n][3][e]:
+                        frames.append(float(x[at]))
+                    elif at in (0, len(x) - 1):
+                        bare.append((i, at, float(x[at])))
+                    if hol[n][e] > 0:
+                        holes.append(float(x[at]))
+                    self.assertEqual(hol[n][e] > 0, bool(subs[n][3][e]), "a hole exactly where a frame is")
+        allx = np.unique(np.concatenate([ln[:, 0] for ln in lines]))
+        lo, hi = float(allx[allx < M].max()), float(allx[allx >= M].min())
+        at_mouth = [f for f in frames if f > 1e-9]
+        self.assertEqual(sorted(frames)[:1], [0.0], "the outer portal's frame")
+        self.assertEqual(len(at_mouth), 1, f"one frame for the mouth: {frames}")
+        self.assertTrue(lo - tunnelrec.OWN_M <= at_mouth[0] <= hi + tunnelrec.OWN_M, (at_mouth, lo, M, hi))
+        self.assertEqual(sorted(holes), sorted(frames))
+        # no hand-over but the outer portal's: a lift target only at the end at 0
+        for i, tg in enumerate(targets):
+            for e in (0, 1):
+                self.assertEqual(bool(np.isfinite(tg[e])), abs(float(lines[i][-1 if e else 0][0])) < 1e-9, (i, e, tg))
+        # a covered part end without a frame goes on in another part's covered end there
+        for i, at, x in bare:
+            self.assertTrue(any(j != i and abs(xj - x) < tunnelrec.OWN_M for j, _at, xj in bare), (i, at, x, bare))
+        # one floor per joint
+        ends = [(i, e, float(lines[i][-1 if e else 0][0]), float(floors[i][-1 if e else 0])) for i in range(2) for e in (0, 1)]
+        for i, e, x, z in ends:
+            for j, f, xj, zj in ends:
+                if (i, e) < (j, f) and abs(x - xj) < tunnelrec.OWN_M:
+                    self.assertEqual(z, zj, f"two floors at one joint: {z} / {zj}")
+                    if meas["a"] is None or meas["b"] is None:
+                        self.assertGreaterEqual(z, min(ends_z, 0.0) - 1e-9, "the record's height where not all measure")
+        return frames
+
+    def test_whole_invariant(self):
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        rng = np.random.default_rng(25953)
+        offs = [0.0, 0.5, -0.5, 0.99, -0.99, 1.01, -1.01, 4.0, -4.0, 24.0, -24.0]
+        built = fails = 0
+        errs = []
+        for trial in range(600):
+            off = offs[trial] if trial < len(offs) else float(rng.choice(offs + [float(rng.uniform(-24.0, 24.0))] * 6))
+            case = dict(off=off, gap=float(rng.choice([0.0, 0.0, 0.3, 0.9])), order=bool(rng.integers(2)),
+                        rev=(bool(rng.integers(2)), bool(rng.integers(2))), mf=str(rng.choice(["a", "b"])),
+                        at_m=int(rng.choice([0, 2])),
+                        meas={"a": rng.choice([None, -3.0]), "b": rng.choice([None, -3.0, -5.0])},
+                        ends_z=float(rng.choice([0.0, -1.0])))
+            try:
+                built += self.run_case(rng, **case) is not None
+            except AssertionError as ex:
+                fails += 1
+                if len(errs) < 5:
+                    errs.append(f"{case}: {ex}")
+        self.assertEqual(fails, 0, f"{fails} of 600 cases; first: " + " || ".join(errs))
+        self.assertGreater(built, 540, "the record builds these (a fallback is no answer here)")
+
+    def test_codex_r259c_fixtures(self):
+        """Codex's two probes: the mouth at 95 with the seam at 95.5 (the frame and the hole on one vertex, no lift
+        target at the seam); coincident covered ends, only A measured at -3 m (one floor, the record's 0)."""
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        rng = np.random.default_rng(1)
+        for order in (False, True):
+            self.assertIsNotNone(self.run_case(rng, off=-0.5, gap=0.0, order=order, rev=(False, False), mf="a", at_m=2,
+                                               meas={"a": None, "b": None}, ends_z=0.0))
+            self.assertIsNotNone(self.run_case(rng, off=20.0, gap=0.0, order=order, rev=(False, False), mf="a", at_m=2,
+                                               meas={"a": -3.0, "b": None}, ends_z=0.0))
+
+
 class FreeEnds(unittest.TestCase):
     """(695, tq259, Codex r259-roadfix #1) A covered part end that owns no record portal and meets no other end of the
     network (no verified continuation) sends the network to the legacy solve, builds() and solve() alike (_prep: one
