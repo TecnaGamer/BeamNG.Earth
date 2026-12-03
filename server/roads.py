@@ -12212,27 +12212,36 @@ def block_cut_edges(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts=No
     if mask is None or not mask.any():
         return u
     heights = getattr(tunnels, "heights", None) or {}
-    tubes = []
+    mouths = getattr(tunnels, "mouths", None) or {}
+    tubes, arches = [], []
     for fid, spec, xy, z, _lon in _hole_parts(cut_by_ground)[0]:
         th = heights.get(fid, roadmesh.TUNNEL_H)
-        if th >= roadmesh.TUNNEL_H - 0.05:          # (a low arch's holes are cut by where they lie, not by its ground)
+        if th >= roadmesh.TUNNEL_H - 0.05:
             tubes.append((xy, z, spec.width / 2 + roadmesh.TUNNEL_SHOULDER, th))
+        else:                                       # (a low arch's mouths: cut by where they lie, tunnel_hole_mask)
+            arches.append((xy, z, spec.width / 2 + roadmesh.TUNNEL_SHOULDER + TUNNEL_HOLE_MARGIN, th,
+                           *mouths.get(fid, (True, True))))
     tubes += [(xy, z, railways.TUNNEL_HALF_M + 0.4, railways.TUNNEL_WALL_H + railways.TUNNEL_RISE_M
                + railways.TUNNEL_FLOOR_M) for _fid, xy, z in rail]
-    return tunnel_cut_edges(u, cx, cy, square, mask, tubes, _other_carriageways(parts, cells, frame) if parts else None)
+    return tunnel_cut_edges(u, cx, cy, square, mask, tubes, _other_carriageways(parts, cells, frame) if parts else None,
+                            arches)
 
 
 CUT_EDGE_OVER_M = 0.01      # m a cut's edge stands over the height that keeps its squares (tunnel_cut_edges)
 
 
-def tunnel_cut_edges(u, cx, cy, square, mask, tubes, others=None):
+def tunnel_cut_edges(u, cx, cy, square, mask, tubes, others=None, arches=()):
     """u (heights [iy, ix] as tunnel_hole_mask's) with the edges of the tubes' holes (mask) brought down onto them:
     every sample that is a corner of a cut square and of a kept one, over a full tube (tubes: [(xy, z, hw, th)], the
     parts tunnel_hole_mask cuts by their ground: the floor's line, half width to the walls and height), no higher than
     the height at which tunnel_hole_mask keeps the squares round it: the vault's top and TUNNEL_HOLE_MARGIN, just over
-    the cover's top (portals.COVER_OVER, the tube's outside where its ground does not cover it). Each kept square's
-    ground stays over the vault and the margin and each cut one's lowest corner in the tube, so the holes cut after are
-    the same; the samples on another road's carriageway (others: _other_carriageways) stay as they are.
+    the cover's top (portals.COVER_OVER, the tube's outside where its ground does not cover it); at a low arch's mouth
+    (arches: [(xy, z, hw, th, m0, m1)], its holes' half width as tunnel_hole_mask's, whether each end is a mouth) no
+    higher than the soil arch_raise keeps over its vault, ARCH_SOIL_MIN, the top of the cap over its mouth
+    (roadmesh._arch_cap): the cut stood up to 1.4 m over the cap behind the A25's west portals at Popoli, stairs over
+    the box roof (GitHub fork #245). Each kept square's ground stays over the vault and the margin and each cut one's
+    lowest corner in the tube (a low arch's mouths are cut by where they lie), so the holes cut after are the same;
+    the samples on another road's carriageway (others: _other_carriageways) stay as they are.
     Where the ground over a tube rises steeply (a mouth in a cliff) the squares whose lowest corner reaches into the
     tube are cut, and the kept ones beside them stood up to tens of metres over its cover with the sky seen between
     them: teeth of terrain over Galleria Casagranda's north tube (GitHub fork #244). The earth is cut down to the
@@ -12277,6 +12286,33 @@ def tunnel_cut_edges(u, cx, cy, square, mask, tubes, others=None):
         return out
     edge = at_corner(cut, np.logical_or, False) & at_corner(~cut, np.logical_or, False)
     top = at_corner(thr, np.maximum, -np.inf) + CUT_EDGE_OVER_M
+    diag = math.sqrt(2.0) * square              # (a cut square's corner: within a diagonal of where it is cut)
+    for xy, z, hw, th, m0, m1 in arches:
+        xy, z = np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)
+        if len(xy) < 2 or not np.isfinite(z).all() or not (m0 or m1):
+            continue
+        lo, hi = xy.min(axis=0) - hw - diag, xy.max(axis=0) + hw + diag
+        iy, ix = np.nonzero(edge)
+        px, py = x0 + ix * square, y0 + iy * square
+        near = (px >= lo[0]) & (px <= hi[0]) & (py >= lo[1]) & (py <= hi[1])
+        iy, ix, px, py = iy[near], ix[near], px[near], py[near]
+        if not len(iy):
+            continue
+        sj = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        best = np.full(len(iy), np.inf)
+        s_at = np.zeros(len(iy))
+        for j in range(len(xy) - 1):            # (the nearest segment, as earthfast tunnel_holes' low arch class)
+            ab = xy[j + 1] - xy[j]
+            l2 = max(float(ab[0] * ab[0] + ab[1] * ab[1]), 1e-12)
+            t = np.clip(((px - xy[j, 0]) * ab[0] + (py - xy[j, 1]) * ab[1]) / l2, 0.0, 1.0)
+            dd = dnp.hypot(px - (xy[j, 0] + t * ab[0]), py - (xy[j, 1] + t * ab[1]))
+            closer = dd < best
+            best = np.where(closer, dd, best)
+            s_at = np.where(closer, sj[j] + t * (sj[j + 1] - sj[j]), s_at)
+        zone = (best <= hw + diag) & (((s_at <= LOW_HOLE_M + diag) & m0) | ((s_at >= sj[-1] - LOW_HOLE_M - diag) & m1))
+        soil = dnp.interp(s_at, sj, z) + th + ARCH_SOIL_MIN
+        top[iy[zone], ix[zone]] = np.where(np.isfinite(top[iy[zone], ix[zone]]),
+                                           np.maximum(top[iy[zone], ix[zone]], soil[zone]), soil[zone])
     low = edge & np.isfinite(top) & (u > top)
     if others is not None:
         for iy, ix in zip(*np.nonzero(low)):
