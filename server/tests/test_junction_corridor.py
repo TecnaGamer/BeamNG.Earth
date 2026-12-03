@@ -124,6 +124,27 @@ class TrimmedBankTest(unittest.TestCase):
             np.testing.assert_allclose(pack.ba[far], 0.5)
             np.testing.assert_allclose(pack.bb[far], 0.5)
 
+    def test_the_trimmed_line_keeps_its_own_heights(self):
+        """#321: the trim cuts the side road's plan at the main road's edge and keeps its own (solved) heights on the
+        line left: Vienna's secondary_link under Suedtiroler Platz's rail decks, solved at 0.11 g, was eased from the
+        main road's height at its edge over 20 m, 0.25 m under its solved line, 0.47 g at 80 km/h."""
+        for reverse in (False, True):
+            y = np.array([0.0, 3.0, 5.0, 8.0, 20.0, 40.0])
+            z = 10.0 + 0.05 * y                                     # (its own line: rising away from the main road)
+            side = side_road(y)
+            side.z = z.copy()
+            if reverse:
+                side = grading.Plan(side.xy[::-1].copy(), side.z[::-1].copy(), 2, abut=(False, False), road_half=1.75)
+            main = main_road()
+            main.rank, side.rank = grading.grade_rank(TRUNK), grading.grade_rank(TRACK)
+            main.rid, side.rid = 1, 2
+            n0 = len(side.xy)
+            ps = [main, side]
+            grading.merge_plan_set(ps)
+            side = ps[1]
+            self.assertLess(len(side.xy), n0, "the side road's mouth trimmed")
+            np.testing.assert_allclose(side.z, 10.0 + 0.05 * side.xy[:, 1], atol=1e-9, err_msg=f"reverse={reverse}")
+
 
 if __name__ == "__main__":
     unittest.main()

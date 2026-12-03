@@ -7607,7 +7607,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(583, "plan_merge")     # (the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(684, "plan_merge")     # (684: a trimmed side road keeps its own heights, #321; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -7621,7 +7621,7 @@ def merge_plan_set(plans):
         *_per_plan([_cut8(getattr(p, "cut", None)) for p in plans], CUT_COLS),
         np.array([float(np.max(w)) if w is not None and len(w) else 0.0 for w in wds], f64), False,
         bool(TRIM_SIDE_MOUTHS_ON), float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
-        float(JUNCTION_REACH_M), float(TRIM_RAMP_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
+        float(JUNCTION_REACH_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
         float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)), float(ABUT_NEAR_M), float(T_MAX),
         int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M), float(roadsmod.MOUNTAIN_TURN_DEG))
     if got["weld_err"] is not None:
@@ -9285,8 +9285,13 @@ def abutment_walls(plans, specs, ground):
     return n_changed
 
 
+# A side road's end on a higher road's carriageway (trim_side_mouths, earthfast planset trim_core): its plan cut at that
+# carriageway's edge, the main road's carriageway the main road's. The cut line keeps the side road's own heights, as its
+# bank and widen (the 3D solve put it there, within its junction ground's lean of the main road: grade3d.problem.shared).
+# Was: the main road's height at its edge, eased back to the side road's own profile over 20 m with no grade at the
+# edge, the junction snap of before the solve: a 23 m secondary_link under Vienna's Suedtiroler Platz rail decks, solved
+# at 0.11 g, was built 0.25 m under its solved line mid-way, 0.47 g at 80 km/h (#321).
 TRIM_SIDE_MOUTHS_ON = os.environ.get("BNE_TRIM_SIDE_MOUTHS", "on") != "off"
-TRIM_RAMP_M = 20.0          # m from the main's painted edge a trimmed side road eases to its own profile
 
 
 def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, fill_z=None):

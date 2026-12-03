@@ -48,6 +48,37 @@ def _z(net, sm, sol, key, x=None, y=None):
 def _held(got):
     assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
     assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6, got
+    assert got["drive_excess_max"] < 1e-6, got
+
+
+def _measured_lift(net, sm, sol, key, cls):
+    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre)."""
+    import drivability as dv
+    i = [str(m.key) for m in net.members].index(key)
+    p = net.at[i][0]
+    s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
+    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+
+
+def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
+    # (#321: Vienna's Suedtiroler Platz primary, a city's 50 km/h street whose own curve is gentler than its drive
+    # radius: its change of grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the
+    # line between them; over the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it)
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))      # (a 6 % crest, 3.6 m high)
+    net, sm, lw, pr, sol, got = _run(ms, crest)
+    _held(got)
+    lift = _measured_lift(net, sm, sol, "road", "primary")
+    assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
+    # (the crest cut as tight as the law lets it: its chords at their bound)
+    cols, coef, bound = solve.chords(pr.chains[0])
+    assert np.max(np.abs((coef * sol.z[cols]).sum(1)) / bound) > 1.0 - 1e-6
+    # (the law read at the samples alone, a curve of the drive radius: the measure reads it past the limit)
+    for c in pr.chains:
+        c["R"] = np.maximum(c["R"], c["drive"])
+        c["drive"] = np.zeros(len(c["t"]))
+    old = solve.solve(pr)
+    assert _measured_lift(net, sm, old, "road", "primary").max() > laws.DRIVE_LIFT_G * 1.1
 
 
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():

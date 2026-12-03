@@ -8104,6 +8104,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // dev's 677 rewrite of it
     // 683: road_tapers' one rule (GitHub fork #274): every taper as long as the road's design speed asks (the 12:1
     // length and its params gone: params (share, least change, most turn, deck mode), attrs (n, 9) always)
-    m.add("VERSION", 683)?;
+    // 684: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
+    // the main road's height at its edge (fork #321); its ramp_m parameter gone
+    m.add("VERSION", 684)?;
     Ok(())
 }
