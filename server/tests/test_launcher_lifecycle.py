@@ -970,6 +970,7 @@ class StartOrderTest(unittest.TestCase):
                 else:
                     p(name)
             p("telemetry_on", return_value=telemetry)
+            p("overture_pick", return_value=None)   # (no Pick threads: they fetch and write cdn/ in the cache folder)
             p("update_at_start", return_value=False)
             p("under_wine", return_value=False)
             p("steam_compat_tool", return_value=None)
