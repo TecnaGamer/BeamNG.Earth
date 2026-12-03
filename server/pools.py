@@ -399,11 +399,12 @@ class _StateLock:
 #      chosen for it) -> down (its one shutdown call made, by the one thread that set `calling`, never waiting) ->
 #      settled (down and none of its processes running: dropped from _old). An executor whose submit raised other than
 #      BrokenProcessPool, or whose manager thread was stored but never started (CPython starts it in the first submit,
-#      after the job is queued), is poisoned: no job is chosen for it, it is made again as a broken one is (the job
-#      whose submit met it goes to the new one only when its manager thread never started: else it may run in the old
-#      one, and the error is the caller's), and once down without a manager its processes are killed and reaped here
-#      (orphan: no other thread would). Every submitted job is thus handed to a process or failed (rule 6). Its
-#      processes are read live from the executor's own dict (a worker a late job starts in a replaced executor is in
+#      after the job is queued), is poisoned: no job is handed to it, it is shut down once none is on its way (whether
+#      or not a new one can be made) and made again as a broken one is. The job whose submit met it goes to the new
+#      one only when no thread can ever start the old one's manager (_replayable: never started, no other job on its
+#      way); else it may run there and is BrokenProcessPool to its caller. Once down without a manager its processes
+#      are killed (again at every look while one runs) and reaped here (orphan: no other thread would). Every
+#      submitted job is thus handed to a process or failed (rule 6), by one executor. Its processes are read live from the executor's own dict (a worker a late job starts in a replaced executor is in
 #      it), never from a snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell.
 #      Nothing called from an executor's own thread (a done callback) calls that executor (_on_manager_thread: its
 #      shutdown offloaded, no wait; shutdown(wait=True) joins only managers that started).
@@ -665,11 +666,15 @@ class RespawningPool:
             return
 
     def _retry(self, after):
-        """(under _L) Settled cells dropped; a closing cell whose call could not be made (no thread) asked again."""
+        """(under _L) Settled cells dropped; a closing cell whose call could not be made (no thread) asked again (a
+        poisoned one is closing from its poisoning on, in use or not: _to_pool); an orphan's processes still running
+        killed again (a kill that failed, Codex r259b-ram P2)."""
         self._old = [c for c in self._old if not c.settled()]
         for c in self._old + [self._cell]:
             if c.closing is not None:
                 self._close(c, c.closing, after)
+            if c.orphan:
+                after.extend(p.kill for p in c.running())
 
     def _install(self, cancel, after):
         """(under _L) The spare executor in use from now on; the old one retired and shut down once no job is on its
@@ -731,56 +736,61 @@ class RespawningPool:
 
     def _to_pool(self, cell, fn, args, kwargs):
         """A job chosen for cell's executor under _L (cell.handing counted there) given to it: the executor's future.
-        A broken executor is made again (_renew) and the job given to the one in use then, once. Rule 4 keeps the
-        executor open until the job is in it: a rotation or a shutdown meanwhile waits for this.
+        Rule 4 keeps the executor open until the job is in it: a rotation or a shutdown meanwhile waits for this.
         Every job ends here dispatched (a future from an executor whose manager thread runs) or failed (the exception,
-        its caller's or, from _give, its outer future's): a submit that raised before the executor's manager thread
-        started, or returned with it never started, is BrokenProcessPool (the job never ran; tried once on a new
-        executor); one that raised with the manager started is the caller's own error, the executor poisoned, and the
-        job may still run there unseen (CPython queued it first): never handed over twice by this pool, though a caller
-        that retries on that error runs it again (stated residual, tq259 cut-back)."""
+        its caller's or, from _give, its outer future's), and is handed to ONE executor's submit unless the first
+        provably cannot run it (_replayable). A submit that raised (not BrokenProcessPool), or returned while the
+        executor's manager thread never started, poisons the executor (CPython queued the job first: _replayable);
+        a poisoned or broken one is made again (_renew) for this job when it is replayable, else for the jobs after
+        it, and shut down once no job is on its way to it (whether or not a new one could be made: Codex r259b-ram
+        P2). An ambiguous job is BrokenProcessPool to its caller (callers retry that: it may then run twice, the
+        stated residual (a), tq259)."""
         first = True
         while True:
             error = again = None
-            poison = sent = False
+            called = poison = False
             try:
                 if cell.unusable():
                     # (its submit would raise this; asked anyway from the executor's own thread breaking it, a done
                     # callback there, it would wait for good for the lock that thread holds: rule 8)
                     raise BrokenProcessPool(f"{self.name} executor broken")
+                called = True
                 fut = runtimeprofiler.collector.submit(_shedding(cell.ex.submit), self.name, fn, args, kwargs)
             except BrokenProcessPool as e:
-                fut, error = None, e
+                fut, error = None, e        # (CPython's first check, before the job is queued: never in it)
             except BaseException as e:
-                # (CPython's submit queues the job, may start a process, then starts its manager thread: an error
-                # after the first step leaves the executor in a state no later submit can trust, Codex r259-ram P1.
-                # With its manager thread started the job may be queued in it and run there: not given to another
-                # executor too (it would run twice), the error is the caller's)
+                # (CPython's submit queues the job, may start a process, then stores and starts its manager thread:
+                # an error after the first step leaves the job queued in an executor no later submit can trust,
+                # Codex r259-ram P1)
                 fut, error, poison = None, e, True
-                sent = _started(getattr(cell.ex, "_executor_manager_thread", None))
-                if not sent and isinstance(e, Exception):
-                    # (never dispatched: to its caller the executor broke, the job never ran; BrokenProcessPool is
-                    # what callers retry, and what this job gets when no new executor may be made now)
-                    error = BrokenProcessPool(f"{self.name}: submit failed before dispatch ({type(e).__name__}: {e})")
-                    error.__cause__ = e
             if error is None and not _dispatching(cell.ex):
-                # (its manager thread stored but never started, by this submit or one before it: nobody would hand
-                # this job to a process; the job goes to a new executor, as from a broken one)
+                # (its manager thread stored but never started, by this submit or one before it)
                 fut, poison = None, True
                 error = BrokenProcessPool(f"{self.name}: its executor's manager thread did not start")
             after = []
             with _L:
+                self._release(cell, after)
+                replay = not called or isinstance(error, BrokenProcessPool) and not poison
                 if poison:
                     cell.poisoned = True
-                self._release(cell, after)
+                    self._close(cell, False, after)     # (once no job is on its way: rule 4; P2 above)
+                    replay = self._replayable(cell)
                 stopping = self._state != RUNNING
             _after(after)
+            if not isinstance(error, Exception):
+                replay = False      # (an interrupt: the caller's as raised, never handed on)
+            elif poison and not isinstance(error, BrokenProcessPool):
+                cause = error
+                error = BrokenProcessPool(f"{self.name}: submit failed ({type(cause).__name__}: {cause})"
+                                          + ("" if replay else "; the job may still run in that executor"))
+                error.__cause__ = cause
             if first and isinstance(error, BrokenProcessPool):
                 try:
-                    again = self._renewed(cell)
+                    again = self._renewed(cell, take=replay)
                 except BrokenProcessPool as e:
-                    error = e
-            if again is not None:
+                    if replay:              # (no new executor now: the job's own error kept as the cause)
+                        e.__cause__, error = error, e
+            if replay and again is not None:
                 cell, first = again, False
                 continue
             if stopping:
@@ -788,6 +798,19 @@ class RespawningPool:
             if error is not None:
                 raise error
             return fut
+
+    @staticmethod
+    def _replayable(cell):
+        """(under _L, cell poisoned in this step, the job's own handing released) Whether a job whose submit to cell's
+        executor raised or returned undispatched provably never runs there, so may go to another executor: its manager
+        thread never started AND no other job is on its way to it. CPython starts that thread only in a submit, under
+        the executor's lock with the whole submit; every submit here is a counted job (handing) that looks at
+        `poisoned` first. With none counted now, none is inside or about to enter its submit, and none chosen from now
+        on calls it: no thread will ever start that manager, nothing hands the job to a process. Otherwise (Codex
+        r259b-ram P1: A's spawn failed before the manager was stored, B already past its look entered the submit and
+        started it, and the old executor ran A beside A's replay) the job is the caller's error. Whether a process
+        started does not matter: only the manager thread fills the processes' call queue."""
+        return cell.handing == 0 and not _started(getattr(cell.ex, "_executor_manager_thread", None))
 
     def _cap(self):
         """The most jobs handed over at once now: None (no cap) unless this pool is gated and the server is over its
@@ -1125,15 +1148,15 @@ class RespawningPool:
         self._install(bool(getattr(cell.ex, "_broken", False)), after)
         return self._cell
 
-    def _renewed(self, cell):
+    def _renewed(self, cell, take=True):
         """(outside _L) _renew for a job whose submit found cell's executor broken or poisoned (_to_pool): the cell in
-        use then, the job counted on its way to it (handing). BrokenProcessPool when none may be made or none could
-        be."""
+        use then, the job counted on its way to it (handing) when take (else made again for the jobs after it).
+        BrokenProcessPool when none may be made or none could be."""
         for _ in range(3):
             after = []
             with _L:
                 got = self._renew(cell, time.monotonic(), after)
-                if got is not None:
+                if got is not None and take:
                     got.handing += 1
             _after(after)
             if got is not None:

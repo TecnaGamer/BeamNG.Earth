@@ -1,6 +1,8 @@
 """pools.py: a process pool whose worker died is made again (GitHub #76, #91)."""
+import collections
 import concurrent.futures
 import contextlib
+import itertools
 import os
 import sys
 import threading
@@ -579,6 +581,127 @@ class ExecutorThreadsTest(unittest.TestCase):
                 self.assertFalse([q for q in procs if q.is_alive()], "a process of the executor left running")
 
 
+class AmbiguousSubmitTest(unittest.TestCase):
+    """Codex r259b-ram P1: CPython's submit queues the job, may start a process, then stores and starts the executor's
+    manager thread. A submit that raises after the first step (or returns with the manager never started) leaves the
+    job queued in that executor: it runs there if any submit ever starts that manager. The job goes to a new executor
+    only when none can (_replayable: the manager never started and no other job on its way); else it is
+    BrokenProcessPool to its caller. Never run twice by the pool."""
+
+    def test_every_case_runs_a_job_once_at_most(self):
+        """The whole matrix: where A's submit failed (a process that could not start, before the manager is stored;
+        the manager's start), whether an earlier job had started the manager, whether a process had started, whether
+        another job B was already past its look at the executor (counted on its way, then submitting after A's
+        failure). Each case: A ran at most once; A got a future (run once, on the new executor) exactly when its
+        executor's manager never started and no B; B ran once; the poisoned executor shut down; no fault."""
+        real_unusable = pools._Cell.unusable
+        cases = [(w, s, k, o) for w in ("spawn", "manager") for s in (False, True) for k in (False, True)
+                 for o in (False, True) if not (w == "manager" and s)]
+        self.assertEqual(len(cases), 12)
+        for where, started, worker, other in cases:
+            with self.subTest(where=where, started=started, worker=worker, other=other), stand_in() as ex:
+                ex.procs = worker
+                ran, past = collections.Counter(), []
+
+                def unusable(c):        # (B already past its look when A poisoned the executor)
+                    if past and c is past[0]:
+                        past.pop()
+                        return False
+                    return real_unusable(c)
+                with unittest.mock.patch.object(pools._Cell, "unusable", unusable):
+                    p = pools.RespawningPool("amb", 2)
+                    if started:
+                        p.submit(_ran, ran, "j0", 0)
+                    old, b, got = p._pool, [], {}
+                    if other:
+                        def admit():
+                            with pools._L:
+                                b.append(p._admit(_ran, (ran, "B", 2), {}))
+                        ex.gap = admit
+                    if where == "spawn":
+                        ex.submit_fails = 1
+                    else:
+                        ex.mgr_fails = 1
+                    try:
+                        got["A"] = p.submit(_ran, ran, "A", 1)
+                    except BrokenProcessPool as e:
+                        got["A"] = e
+                    self.assertEqual(len(b), int(other))
+                    if b:
+                        past.append(b[0][0])
+                        got["B"] = p._handover(b[0])
+                    while any(e.finish() for e in list(ex.made)):
+                        pass
+                replay = not started and not other
+                self.assertEqual(isinstance(got["A"], concurrent.futures.Future), replay, got["A"])
+                self.assertLessEqual(ran["A"], 1, "A ran twice")
+                if replay:
+                    self.assertEqual((got["A"].result(timeout=0), ran["A"]), (1, 1))
+                if other:
+                    self.assertEqual(ran["B"], 1, "B ran once")
+                    self.assertEqual(got["B"].result(timeout=0), 2)
+                self.assertTrue(old.shut, "the poisoned executor shut down")
+                self.assertFalse([q for q in old.workers if q._popen.returncode is None], "its process left")
+                self.assertEqual(ex.faults, [])
+                p.shutdown(wait=False)
+
+    def test_a_racing_submit_starting_the_manager_runs_the_job_once(self):
+        """Real CPython (spawn): A's first process cannot start (its job queued, no manager stored); B, already past
+        its look, submits after A and starts the manager, which runs A's queued job. A replayed on a new executor ran
+        twice (two processes; Codex reproduced it with two pids). Now A is BrokenProcessPool, run once (the old
+        executor's)."""
+        import concurrent.futures.process as cfp
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix="amb-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = pools.RespawningPool("amb", 1, mp_context=SPAWN)
+        old, got = p._pool, {}
+        real_submit, real_spawn, real_renewed = old.submit, cfp.ProcessPoolExecutor._spawn_process, p._renewed
+        b_in, b_go, fails = threading.Event(), threading.Event(), [1]
+
+        def spawn(ex):
+            if fails:
+                fails.pop()
+                raise OSError("no process")
+            return real_spawn(ex)
+
+        def racing(*a, **k):
+            if not b_in.is_set() and "b" not in got:
+                got["b"] = None
+                threading.Thread(target=lambda: got.update(b=p.submit(abs, -2)), daemon=True).start()
+                self.assertTrue(b_in.wait(30), "B never reached the executor")
+                return real_submit(*a, **k)
+            b_in.set()
+            b_go.wait(30)               # (after A's decision: the old code's replay already made)
+            return real_submit(*a, **k)
+
+        def renewed(cell, **kw):
+            b_go.set()
+            return real_renewed(cell, **kw)
+        old.submit, p._renewed = racing, renewed
+        try:
+            with unittest.mock.patch.object(cfp.ProcessPoolExecutor, "_spawn_process", spawn):
+                try:
+                    a = p.submit(tempfile.mkstemp, dir=d)
+                except BrokenProcessPool:
+                    a = None
+                b_go.set()
+                deadline = __import__("time").monotonic() + 60
+                while not isinstance(got.get("b"), concurrent.futures.Future) and \
+                        __import__("time").monotonic() < deadline:
+                    __import__("time").sleep(0.01)
+                self.assertEqual(got["b"].result(timeout=60), 2)
+                if a is not None:
+                    a.result(timeout=60)
+            self.assertEqual(len(os.listdir(d)), 1, "A ran in two executors")
+            self.assertIsNone(a, "an ambiguous job is its caller's error")
+        finally:
+            t = threading.Thread(target=p.shutdown, daemon=True)
+            t.start()
+            t.join(60)
+
+
 class BusyTest(unittest.TestCase):
     def test_every_count_read_in_one_lock_step(self):
         """pools.busy (Server.live_busy, the saved areas' gate): every pool's inflight read inside ONE hold of _L, so no
@@ -756,16 +879,20 @@ class GateLifecycleTest(unittest.TestCase):
             self.assertIsInstance(got.exception.__cause__, OSError)
             self.assertEqual((len(ex.made), q.respawns, q.inflight), (4, 1, 0), "tried on one new executor")
             self.assertEqual(ex.made[2].shut, [(False, False)], "the poisoned one shut down (its job never ran)")
-            # (with its manager thread started the job may be queued and run there: the error is the caller's at
-            # once, the job not given to another executor too (it would run twice); the next job gets a new one)
+            # (with its manager thread started the job may be queued and run there: BrokenProcessPool to its caller
+            # at once (Codex r259b-ram P1: what callers retry), the job not given to another executor too (it would
+            # run twice); the executor shut down although no new one may be made yet (P2); the next job gets one)
             r = pools.RespawningPool("test", 1)
             first = r.submit(abs, -1)
             exr = r._pool
             ex.submit_fails = 1
-            with self.assertRaises(OSError):
+            r._last = __import__("time").monotonic()     # (renewal refused: RESPAWN_S)
+            with self.assertRaises(BrokenProcessPool) as got:
                 r.submit(abs, -2)
+            self.assertIsInstance(got.exception.__cause__, OSError)
             self.assertEqual((r.respawns, r.inflight, r._cell.poisoned), (0, 1, True), "not tried again")
             self.assertEqual(len(exr.jobs), 2, "the job is in the poisoned executor (it runs there, once)")
+            self.assertEqual(exr.shut, [(False, False)], "shut down, its jobs still run (RESPAWN_S: none made)")
             r._last = -float("inf")
             with self.assertLogs("earthd.pools", "WARNING"):
                 third = r.submit(abs, -3)
@@ -773,6 +900,13 @@ class GateLifecycleTest(unittest.TestCase):
             exr.finish()
             r._pool.finish()
             self.assertEqual((first.result(timeout=0), third.result(timeout=0), r.inflight), (1, 3, 0))
+            # (renewal allowed: made again at once for the jobs after it, the ambiguous job still not handed on)
+            q = pools.RespawningPool("test", 1)
+            q.submit(abs, -1)
+            exq, ex.submit_fails = q._pool, 1
+            with self.assertLogs("earthd.pools", "WARNING"), self.assertRaises(BrokenProcessPool):
+                q.submit(abs, -2)
+            self.assertEqual((q.respawns, len(exq.jobs), q._pool.jobs, q._cell.poisoned), (1, 2, [], False))
             self.assertEqual(ex.faults, [])
 
     def test_a_failed_handoffs_callback_may_shut_the_pool_down(self):
@@ -1657,6 +1791,15 @@ class TasksPerChildTest(unittest.TestCase):
             self.assertEqual(budget.tasks_per_child(), 7)
 
 
+_TOKENS = itertools.count()
+
+
+def _ran(ran, token, x):
+    """A table job: its run counted (World.ran), abs(x) its result."""
+    ran[token] += 1
+    return abs(x)
+
+
 class World:
     """pools.py's rules (the comment above pools._L) watched while a test plays events on pools made of StandIn
     executors with stand-in processes: one thread, a clock of its own (pools.time), the pools' queue threads played by
@@ -1668,7 +1811,8 @@ class World:
       rule 5  no executor made in a pool that is shut or a stopped burst's; no rotation (but idle's) and no burst
               started while a stopped burst counts (looked at where the executor is made, under _L);
       rule 6  (end) with every job run, no future pending, with and then without the pools shut down; every pool
-              SHUT, every executor shut down, every process ended, no stopped burst listed."""
+              SHUT, every executor shut down, every process ended, no stopped burst listed;
+      rule 8  no submitted job runs twice (in two executors: Codex r259b-ram P1), counted at every check."""
 
     def __init__(self, test):
         self.test = test
@@ -1677,6 +1821,7 @@ class World:
         self.woken, self.bad, self.under, self.fixed = set(), [], [], {}
         self.capped = self.waited = False
         self.gaps = 0
+        self.ran = collections.Counter()        # (a job's token -> its runs, _ran)
 
     def __enter__(self):
         import budget
@@ -1808,7 +1953,7 @@ class World:
         elastic = isinstance(top, pools.ElasticPool) and expect
         due, starts = (self._burst_due(top), top.extra_starts) if elastic else (False, 0)
         try:
-            fut = top.submit(abs, -len(futs))
+            fut = top.submit(_ran, self.ran, next(_TOKENS), -len(futs))
         except RuntimeError as e:
             if running:
                 t.assertIsInstance(e, BrokenProcessPool, "a running pool refused a job")
@@ -1869,6 +2014,7 @@ class World:
         t.assertEqual(StandIn.faults, [], what)
         t.assertEqual(self.bad, [], what)
         t.assertNotIn(True, self.under, f"{what}: a future's callback ran under _L")
+        t.assertEqual([k for k, n in self.ran.items() if n > 1], [], f"{what}: a job ran twice (rule 8)")
         for top, futs in self.tops:
             pending = sum(1 for f in futs if not f.done())
             t.assertEqual(top.inflight, pending, f"{what}: inflight")
@@ -1888,6 +2034,10 @@ class World:
                 t.assertEqual((len(m._held), len(m._gen), m._spare), (0, 0, None), f"{what}: shut")
                 if not self.offloaded:
                     t.assertTrue(m._cell.down, f"{what}: shut, its executor not shut down")
+            elif m._cell.poisoned:  # (Codex r259b-ram P2: shut down in use, whether or not a new one could be made)
+                t.assertIsNotNone(m._cell.closing, f"{what}: a poisoned executor not closing")
+                if not self.offloaded:
+                    t.assertTrue(m._cell.down, f"{what}: a poisoned executor at rest not shut down")
             else:
                 t.assertEqual(m._cell.ex.shut, [], f"{what}: {m._state}, its executor in use shut down")
             if self.is_fixed(m):    # (rule 5: the executor it had then is its last)
