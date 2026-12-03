@@ -330,6 +330,39 @@ local function tempText(c)
   return string.format('%d\194\176C', math.floor(c + 0.5))
 end
 
+-- The condition's words in the player's language (winter.road.*: the readout's head; winter.deck.*: after
+-- "bridges:", lower case: string.lower does not lower Cyrillic)
+local ROAD_TEXT = {
+  dry = function() return require('beamngEarth/i18n').tr('winter.road.dry', 'Dry road') end,
+  damp = function() return require('beamngEarth/i18n').tr('winter.road.damp', 'Damp road') end,
+  wet = function() return require('beamngEarth/i18n').tr('winter.road.wet', 'Wet road') end,
+  salt_wet = function() return require('beamngEarth/i18n').tr('winter.road.saltWet', 'Wet, salted') end,
+  frost = function() return require('beamngEarth/i18n').tr('winter.road.frost', 'Frost') end,
+  black_ice = function() return require('beamngEarth/i18n').tr('winter.road.blackIce', 'Black ice') end,
+  ice = function() return require('beamngEarth/i18n').tr('winter.road.ice', 'Ice') end,
+  wet_ice = function() return require('beamngEarth/i18n').tr('winter.road.wetIce', 'Wet ice') end,
+  slush = function() return require('beamngEarth/i18n').tr('winter.road.slush', 'Slush') end,
+  dusting = function() return require('beamngEarth/i18n').tr('winter.road.dusting', 'Dusting of snow') end,
+  loose = function() return require('beamngEarth/i18n').tr('winter.road.loose', 'Loose snow') end,
+  packed = function() return require('beamngEarth/i18n').tr('winter.road.packed', 'Packed snow') end,
+  packed_icy = function() return require('beamngEarth/i18n').tr('winter.road.packedIcy', 'Icy packed snow') end,
+}
+local DECK_TEXT = {
+  dry = function() return require('beamngEarth/i18n').tr('winter.deck.dry', 'dry road') end,
+  damp = function() return require('beamngEarth/i18n').tr('winter.deck.damp', 'damp road') end,
+  wet = function() return require('beamngEarth/i18n').tr('winter.deck.wet', 'wet road') end,
+  salt_wet = function() return require('beamngEarth/i18n').tr('winter.deck.saltWet', 'wet, salted') end,
+  frost = function() return require('beamngEarth/i18n').tr('winter.deck.frost', 'frost') end,
+  black_ice = function() return require('beamngEarth/i18n').tr('winter.deck.blackIce', 'black ice') end,
+  ice = function() return require('beamngEarth/i18n').tr('winter.deck.ice', 'ice') end,
+  wet_ice = function() return require('beamngEarth/i18n').tr('winter.deck.wetIce', 'wet ice') end,
+  slush = function() return require('beamngEarth/i18n').tr('winter.deck.slush', 'slush') end,
+  dusting = function() return require('beamngEarth/i18n').tr('winter.deck.dusting', 'dusting of snow') end,
+  loose = function() return require('beamngEarth/i18n').tr('winter.deck.loose', 'loose snow') end,
+  packed = function() return require('beamngEarth/i18n').tr('winter.deck.packed', 'packed snow') end,
+  packed_icy = function() return require('beamngEarth/i18n').tr('winter.deck.packedIcy', 'icy packed snow') end,
+}
+
 -- Pure-ish: the readout for the status bar ("Packed snow, -6 degC  bridges: ice"), '' on a dry road with no snow.
 function M.composeReadout(road, deck, ground)
   if type(road) ~= 'table' then return '' end
@@ -338,8 +371,12 @@ function M.composeReadout(road, deck, ground)
   local deckBad = type(deck) == 'table' and deck[1] ~= cond and (M.SPEED[deck[1]] or 1) < (M.SPEED[cond] or 1)
   if cond == 'dry' and not snowy and not deckBad then return '' end
   local tc = tonumber(road[3])
-  local s = (M.LABEL[cond] or cond) .. (tc and ', ' .. tempText(tc) or '')
-  if deckBad then s = s .. ', bridges: ' .. string.lower(M.LABEL[deck[1]] or deck[1]) end
+  local s = (ROAD_TEXT[cond] and ROAD_TEXT[cond]() or M.LABEL[cond] or cond) .. (tc and ', ' .. tempText(tc) or '')
+  if deckBad then
+    local d = deck[1]
+    s = s .. ', ' .. require('beamngEarth/i18n').tr('winter.bridges', 'bridges: {cond}',
+      { cond = DECK_TEXT[d] and DECK_TEXT[d]() or string.lower(M.LABEL[d] or d) })
+  end
   return s
 end
 

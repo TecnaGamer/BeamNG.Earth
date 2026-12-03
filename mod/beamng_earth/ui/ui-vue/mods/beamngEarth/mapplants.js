@@ -21,9 +21,15 @@ export function visible(items, z) {
   return (items || []).filter(i => typeof i.lat === "number" && typeof i.lon === "number" && ICON[i.fuel])
 }
 
+// English texts for callers without a translator; EarthMap.vue passes i18n.js t (keys map.plant.*)
+const EN = { "map.plant.unnamed": "Power plant", "map.plant.fuel.N": "nuclear", "map.plant.fuel.C": "coal",
+  "map.plant.fuel.G": "gas", "map.plant.fuel.O": "oil", "map.plant.fuel.B": "biomass", "map.plant.fuel.T": "geothermal",
+  "map.plant.fuel.other": "power plant", "map.plant.closedIn": "closed in {year}", "map.plant.closed": "closed" }
+const english = (key, params) => EN[key].replace(/\{(\w+)\}/g, (_, n) => params?.[n] ?? "")
+
 // A plant's hover text: "Name: nuclear, 2,200 MW (closed in 2019)".
-export function title(p) {
+export function title(p, tr = english) {
   const size = typeof p.mw === "number" && p.mw > 0 ? ", " + Math.round(p.mw).toLocaleString("en-US") + " MW" : ""
-  const closed = p.closed ? (p.closedYear > 0 ? " (closed in " + p.closedYear + ")" : " (closed)") : ""
-  return (p.name || "Power plant") + ": " + (FUEL[p.fuel] || "power plant") + size + closed
+  const closed = p.closed ? " (" + (p.closedYear > 0 ? tr("map.plant.closedIn", { year: p.closedYear }) : tr("map.plant.closed")) + ")" : ""
+  return (p.name || tr("map.plant.unnamed")) + ": " + tr(FUEL[p.fuel] ? "map.plant.fuel." + p.fuel : "map.plant.fuel.other") + size + closed
 }

@@ -51,9 +51,10 @@ end
 function M.loadingLine(status)
   if type(status) ~= 'string' then return nil end
   local done, total = status:match('loading:%s*(%d+)/(%d+)')
-  if done then return string.format('Loading %s/%s', done, total) end
+  local i18n = require('beamngEarth/i18n')
+  if done then return i18n.tr('hud.status.loading', 'Loading {done}/{total}', { done = done, total = total }) end
   if status:find('Preparing terrain') or status:find('Building terrain') or status:find('Elevation tiles') then
-    return 'Building terrain'
+    return i18n.tr('hud.status.buildingTerrain', 'Building terrain')
   end
   return nil
 end
