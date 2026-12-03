@@ -58,9 +58,13 @@ local urgentTypes = nil                       -- types decoded at once (setUrgen
 local events = {}
 -- (update: no garbage a frame when nothing came. The previous events table, when empty, is kept as the next one, and
 -- the caller gets NONE: one shared empty result, never written to, so a caller keeping it sees no later messages. A
--- caller that writes it anyway (rawset) gets it replaced at the next empty update.)
+-- caller that writes it anyway (rawset) gets it replaced at the next empty update. Its guard is net's own: a
+-- protected metatable (__metatable: getmetatable gives false, setmetatable is refused) kept here, and each
+-- replacement made from this one, never from what the old result carries, tq263 r263d.)
 local spare = nil
-local NONE = setmetatable({}, { __newindex = function() error('net.update: the empty result is read-only', 2) end })
+local NONE_MT = { __newindex = function() error('net.update: the empty result is read-only', 2) end,
+  __metatable = false }
+local NONE = setmetatable({}, NONE_MT)
 local profiling = false
 local profile = { receivedBytes = 0, sentBytes = 0, errors = 0, connectionAttempts = 0 }
 local attempts = 0           -- connection attempts since the last successful connection
@@ -271,7 +275,7 @@ function M.update(dt, unlimited)
     spare = out
     -- (a caller that filled NONE anyway, rawset passing __newindex: a fresh one, so the write never reaches a later
     -- frame's result; one next() a frame, no table)
-    if next(NONE) ~= nil then NONE = setmetatable({}, getmetatable(NONE)) end
+    if next(NONE) ~= nil then NONE = setmetatable({}, NONE_MT) end
     return NONE
   end
   return out
