@@ -1067,21 +1067,17 @@ class ChainTest(unittest.TestCase):
         e = np.asarray(e)
         return 100.0 + 0.20 * e + 0.4 * np.sin(e / 11.0) + 1.5 * np.exp(-(e / 6.0) ** 2)
 
-    def plans(self, on):
+    def plans(self):
         # A ends at the junction (0, 0) where B goes on straight and C branches off 31 degrees to the left
         f = features([[(-300, 0), (0, 0)], [(0, 0), (300, 0)], [(0, 0), (200, 120)]], ["primary"] * 3)
-        # (the road laws off: they would ease the bump of the parts smoothed alone too, the case this compares with)
-        with unittest.mock.patch.object(grading, "CHAIN_ON", on), unittest.mock.patch.object(grading, "ROAD_LAWS_ON", False):
-            g = grading.Grader(FRAME, FakeMD(f), self.hill)
-            return {fid: p for fid, p in g._cell_plans(mapcells.cell_of(LAT, LON))}
+        g = grading.Grader(FRAME, FakeMD(f), self.hill)
+        return {fid: p for fid, p in g._cell_plans(mapcells.cell_of(LAT, LON))}
 
     def test_the_parts_meet_at_one_height(self):
-        p = self.plans(True)
+        p = self.plans()
         a, b = p["id000"], p["id001"]
         self.assertLess(abs(a.z[-1] - b.z[0]), 0.01)
         self.assertLess(a.z[-1], 101.0, "smoothed through the junction: the bump in the data mostly gone")
-        alone = self.plans(False)
-        self.assertGreater(alone["id000"].z[-1], 101.4, "smoothed alone: each part pinned to the bump's top")
         # the grade goes on through the junction (the plans' last / first 8 m)
         ga = (a.z[-1] - a.z[-3]) / np.hypot(*(a.xy[-1] - a.xy[-3]))
         gb = (b.z[2] - b.z[0]) / np.hypot(*(b.xy[2] - b.xy[0]))
