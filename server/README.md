@@ -774,6 +774,12 @@ Midtown Manhattan 14/4824/6157): 4.8 s cold, 90 MB / 64 requests, 2.5 MB of cell
 381 MB (DuckDB, 4 layers at once), ~40 MB in memory per loaded cell (16 MB of it the
 infrastructure `tags` JSON column).
 
+Mapped turning circles (`BNE_ROAD_ENDS=on`) need a drive-tag build containing their nodes. The shared Rust
+`drive_pads` kernel uses a mapped diameter when present, including on through roads. Residential kerbs beside
+separately mapped sidewalks use `sidewalk:left`, `sidewalk:right` and `sidewalk:both` from rebuilt lane-tag shards
+(`tools/build_lane_tags.py`), or the existing cross-section feed. Older lane-tag shards do not contain these
+per-side keys; testing them needs a rebuilt dataset. The general `sidewalk=separate` tag continues to work.
+
 ### Gas stations (`server/gasstations.py`; the user, 2026-10-23: "the refueling is the main part")
 
 A road tile (`roads_tile`'s JSON) carries `"fuel": [station, ...]` for the stations whose position lies in it; each

@@ -965,6 +965,7 @@ class MapData:
         if lanesections.ON:                     # (likewise the merged highways' lane sections, PR #880)
             v["lanesections"] = lanesections.VERSION
         import roads
+        v["sidewalk_sides"] = roads.SIDEWALK_SIDES_VERSION
         if not roads.WIDTH_MODEL_ON or not roads.WINDING_ON:    # (the measured default widths' switches: off keyed)
             v["widths"] = (roads.WIDTH_MODEL_ON, roads.WINDING_ON)
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)

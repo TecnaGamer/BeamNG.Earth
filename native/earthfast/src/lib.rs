@@ -8057,6 +8057,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
     // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
-    m.add("VERSION", 681)?;
+    // 682: mapped turning circles and radius rules in drive_pads.
+    m.add_function(wrap_pyfunction!(drivefeat::drive_pads, m)?)?;
+    m.add("VERSION", 682)?;
     Ok(())
 }

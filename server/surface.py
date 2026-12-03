@@ -774,8 +774,7 @@ def corner_pads(frame, x0, y0, size, feats_list, urban_fn=None, widths=None):
     if not feats_list:
         return []
     bounds = (x0 - 4.0, y0 - 4.0, x0 + size + 4.0, y0 + size + 4.0)
-    return (roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M)
-            + roadcorners.curb_pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M))
+    return roadcorners.pads(feats_list, urban_fn, widths, frame, bounds=bounds, grow=PHOTO_ROAD_EDGE_M, curbs=True)
 
 
 PHOTO_ROADS_PENDING = ("surface_roads",)
