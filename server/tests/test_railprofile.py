@@ -406,36 +406,50 @@ class SharedNodesTest(unittest.TestCase):
     centimetre centres, so a node is the same whichever made it first (tq264, Codex r263b 4: roadshape read exact
     points, and the mesh's beds depended on which of the two built a node first)."""
 
-    def test_the_mesh_beds_are_the_same_whoever_made_the_node(self):
+    def run_order(self, mesh_first):
+        """(the mesh's beds [(z, ground)] from railways._beds, roadshape's rail heads {j: z}) made in one order, the
+        nodes and the point memo cleared once before (warm within the run, as in a process)."""
         from types import SimpleNamespace
         import roadshape
         f = features([[(-600.0, 100.0), (1500.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
-        cells = railways.cells_near
-        railways.cells_near = lambda frame, box, reach=0.0: [0]
-        self.addCleanup(setattr, railways, "cells_near", cells)
-        key = ("beds", round(float(FRAME.lat0), 7), round(float(FRAME.lon0), 7))
 
         def elev(la, lo):       # (a steep hillside: the two sampling rules differ in their last bits)
             return hill(la, lo) + 0.37 * np.asarray(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[1])
         rails = railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=True)
-
-        def mesh():
-            railways._GROUND_MEMO.clear()
-            return railprofile.beds(FRAME, key, lambda k: f, railways.point_ground(FRAME, elev, ("nodes",) + key[1:]),
-                                    rails)
-        railprofile._NODES.clear()
-        alone = mesh()
+        store = SimpleNamespace(profile_bed_elev=elev, frame=FRAME, cell_fn=lambda k: f)
+        # (the line as the map has it, so its samples are the nodes' points; a road crossing it at its 400th point)
+        lines = [np.asarray(railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=False)[0][3], np.float64)]
+        crossings = [(0, 0, tuple(lines[0][400].tolist()))]
         railprofile._NODES.clear()
         railways._GROUND_MEMO.clear()
-        store = SimpleNamespace(profile_bed_elev=elev, frame=FRAME, cell_fn=lambda k: f)
-        lines = [np.array([[-100.0, 100.0], [300.0, 100.0]])]
-        crossings = [(0, 0, (100.0, 100.0))]     # (a road crossing the line at x = 100)
+
+        def mesh():
+            return railways._beds(FRAME, rails, railways.point_ground(FRAME, elev), [], load=lambda k: f, elev=elev)
+
+        def heads():
+            return roadshape._profile_rail_heads(store, lines, crossings, [0], ["id000"])
         with unittest.mock.patch.object(railprofile, "ENABLED", True):
-            roadshape._profile_rail_heads(store, lines, crossings, [0], ["id000"])
-        self.assertGreater(len(railprofile._NODES), 0, "(the fixture: roadshape made the nodes)")
-        after = mesh()
-        for a, b in zip(alone, after):
-            np.testing.assert_array_equal(a, b)
+            if mesh_first:
+                m = mesh()
+                h = heads()
+            else:
+                h = heads()
+                self.assertGreater(len(railprofile._NODES), 0, "(the fixture: roadshape made the nodes)")
+                m = mesh()
+        self.assertTrue(h, "(the fixture: rail heads)")
+        return m, h
+
+    def test_the_mesh_beds_and_rail_heads_are_the_same_in_either_order(self):
+        cells = railways.cells_near
+        railways.cells_near = lambda frame, box, reach=0.0: [0]
+        self.addCleanup(setattr, railways, "cells_near", cells)
+        m1, h1 = self.run_order(True)
+        m2, h2 = self.run_order(False)
+        self.assertEqual(len(m1), len(m2))
+        for (z1, g1), (z2, g2) in zip(m1, m2):
+            np.testing.assert_array_equal(z1, z2, "the mesh's beds")
+            np.testing.assert_array_equal(g1, g2)
+        self.assertEqual(h1, h2, "roadshape's rail heads")
 
 
 if __name__ == "__main__":
