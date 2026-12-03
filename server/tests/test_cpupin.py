@@ -474,7 +474,7 @@ class CoreClassDetectionTest(unittest.TestCase):
 
     def test_cpu_list(self):
         self.assertEqual(cpupin.cpu_list("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11])
-        self.assertEqual(cpupin.cpu_list(""), [], "the empty list")
+        self.assertEqual(cpupin.cpu_list("\n"), [], "the empty list (the kernel's \"\\n\"; \"\" is short: round 16)")
         for bad in (None, "a-b", "5-2", "0-99999"):
             self.assertIsNone(cpupin.cpu_list(bad), "malformed (round 7: None, distinct from the empty list)")
 
@@ -2443,12 +2443,13 @@ class Round7FormatTest(unittest.TestCase):
         return cpupin.decide(cpupin.Snap(False, self.CPUS, 1, topo, None, None, det))
 
     def test_cpu_list_grammar(self):
-        for good, want in (("0-3,5\n", [0, 1, 2, 3, 5]), ("0,1,2", [0, 1, 2]), ("7", [7]), ("\n", []), ("", []),
+        for good, want in (("0-3,5\n", [0, 1, 2, 3, 5]), ("0,1,2\n", [0, 1, 2]), ("7\n", [7]), ("\n", []),
                            ("0-1,3-4\n", [0, 1, 3, 4])):
             with self.subTest(good=good):
                 self.assertEqual(cpupin.cpu_list(good), want)
         for bad in ("0-5,2-3", "5-3", "3-3", "0,0", "2,1", "007", "01-3", "0-03", " 0-3", "0-3 ", "0-3\n\n",
-                    "0-3\r\n", "\n0-3", "6e2", "0-3\t", "-1", "0-", "99999", None):
+                    "0-3\r\n", "\n0-3", "6e2", "0-3\t", "-1", "0-", "99999", None,
+                    "0,1,2", "7", ""):     # (round 16, Codex r259t P3-4: without the kernel's final LF)
             with self.subTest(bad=bad):
                 self.assertIsNone(cpupin.cpu_list(bad))
 
@@ -2473,8 +2474,8 @@ class Round7FormatTest(unittest.TestCase):
                 for pmu in ({}, pmu_files(self.CORES, set(range(12)))):
                     files = dict(self.FILES, **pmu, **{path.format(0): bad})
                     self.assertEqual(self.decide(files).action, "dev")
-        self.assertEqual(self.decide(dict(self.FILES, **{path.format(5): "1024"})).action, "classes",
-                         "no trailing newline: still the number")
+        self.assertEqual(self.decide(dict(self.FILES, **{path.format(5): "1024"})).action, "dev",
+                         "no trailing newline: a short record (round 16, Codex r259t P3-4)")
 
     def test_bad_file_on_cpu0_and_denied_on_cpu13(self):
         path = "/sys/devices/system/cpu/cpu{}/cpu_capacity"
@@ -2511,10 +2512,10 @@ class Round7FormatTest(unittest.TestCase):
                     raise FileNotFoundError(path)
                 return io.StringIO(files[path])
             return opener
-        for text, want in (("0\n", (0, 0)), ("0", (0, 0)), ("-1\n", (0, -1))):
+        for text, want in (("0\n", (0, 0)), ("-1\n", (0, -1))):
             with self.subTest(good=text), mock.patch.object(cpupin, "open", fake_open(topo_files(text)), create=True):
                 self.assertEqual(cpupin._core_of(0), want)
-        for bad in ("0_1\n", "+0\n", " 0\n", "00\n", "0 \n", "0\n\n", "-0\n", "-2\n", "1e0\n", ""):
+        for bad in ("0_1\n", "+0\n", " 0\n", "00\n", "0 \n", "0\n\n", "-0\n", "-2\n", "1e0\n", "", "0"):
             with self.subTest(bad=bad), mock.patch.object(cpupin, "open", fake_open(topo_files(bad)), create=True):
                 self.assertIsNone(cpupin._core_of(0))
                 topo = cpupin._topology(sorted(self.CPUS))
@@ -2580,7 +2581,7 @@ class Round8ClassEvidenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             path = os.path.join(t, "id")
             for text, want in (("2147483647\n", 2147483647), ("2147483648\n", None), ("9999999999\n", None),
-                               ("1\r\n", None), ("-1\n", -1), ("3", 3)):
+                               ("1\r\n", None), ("-1\n", -1), ("3", None)):   # ("3": short, round 16)
                 with self.subTest(text=text):
                     with open(path, "w", newline="") as f:
                         f.write(text)
@@ -2708,3 +2709,81 @@ class Round9DevFallbackTest(unittest.TestCase):
 
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
     unittest.main()
+
+
+class Round16LineFeedTest(unittest.TestCase):
+    """tq259 round 16 (Codex r259t P3-4): every strict /sys reader (topology id, cpu_capacity, PMU cpu list) takes the
+    kernel's text only WITH its final line feed (its writers emit "%d\\n", "%lu\\n", "<list>\\n"; an empty list "\\n"):
+    a short record without it never authorizes a class plan. dev's int() key of a topology file stays as dev read it
+    (the one-class split's grouping)."""
+
+    CORES, FILES = Round7FormatTest.CORES, Round7FormatTest.FILES
+    CPUS = Round7FormatTest.CPUS
+
+    def decide(self, files, topo=None):
+        return Round7FormatTest.decide(self, files, topo=topo)
+
+    def topo_files(self, cpu, name, text=None):
+        files = {}
+        for key, cs in self.CORES:
+            for c in cs:
+                base = f"/sys/devices/system/cpu/cpu{c}/topology/"
+                files[base + "core_id"] = f"{key[1]}\n"
+                files[base + "physical_package_id"] = "0\n"
+        path = f"/sys/devices/system/cpu/cpu{cpu}/topology/{name}"
+        files[path] = files[path][:-1] if text is None else text
+        return files
+
+    def topology(self, files):
+        def opener(path, *a, **k):
+            if path not in files:
+                raise FileNotFoundError(path)
+            return io.StringIO(files[path])
+        with mock.patch.object(cpupin, "open", opener, create=True):
+            return cpupin._topology(sorted(self.CPUS))
+
+    def test_whole_records_make_the_class_plan(self):
+        topo = self.topology(self.topo_files(3, "core_id", text=None) | {
+            "/sys/devices/system/cpu/cpu3/topology/core_id": f"{dict((c, k) for k, cs in self.CORES for c in cs)[3][1]}\n"})
+        self.assertEqual(self.decide(self.FILES, topo=topo).action, "classes")
+
+    def test_topology_id_without_line_feed(self):
+        for name in ("core_id", "physical_package_id"):
+            with self.subTest(name=name):
+                files = self.topo_files(3, name)
+                topo = self.topology(files)
+                self.assertIsNone(topo[3], "the strict key")
+                self.assertIsNotNone(topo.legacy[3], "dev's int() key, as dev read it")
+                d = self.decide(self.FILES, topo=topo)
+                self.assertEqual(d.action, "dev", d)
+        # (Codex's case: core_id bare "2" on CPU 3, the id of CPUs 2's core, grouped them: never a class plan now)
+        files = self.topo_files(3, "core_id", text="2")
+        topo = self.topology(files)
+        self.assertEqual(self.decide(self.FILES, topo=topo).action, "dev")
+        for text, want in (("3\n", (3, 3)), ("3", (None, 3)), ("-1", (None, -1)), ("0", (None, 0))):
+            with self.subTest(text=text):
+                with mock.patch.object(cpupin, "open", lambda *a, **k: io.StringIO(text), create=True):
+                    self.assertEqual(cpupin._read_id("x"), want)
+
+    def test_capacity_without_line_feed(self):
+        caps = {c: (1024 if c < 12 else 400) for c in range(20)}
+        good = capacity_files(caps)
+        self.assertIsNotNone(cpupin._numbers(range(20), sys_reader(good), "/sys/devices/system/cpu/cpu{}/cpu_capacity"))
+        short = dict(good, **{"/sys/devices/system/cpu/cpu19/cpu_capacity": "400"})
+        with self.assertRaises(cpupin.Unreadable):
+            cpupin._numbers(range(20), sys_reader(short), "/sys/devices/system/cpu/cpu{}/cpu_capacity")
+        self.assertNotEqual(self.decide(short).action, "classes")
+
+    def test_pmu_list_without_line_feed(self):
+        for text in ("0-11", "0,1,2", "7", ""):
+            with self.subTest(text=text):
+                self.assertIsNone(cpupin.cpu_list(text))
+        self.assertEqual(cpupin.cpu_list("0-11\n"), list(range(12)))
+        self.assertEqual(cpupin.cpu_list("\n"), [], "the kernel's empty list")
+        pmu = dict(self.FILES, **pmu_files(self.CORES, set(range(12))))
+        self.assertEqual(self.decide(pmu).action, "classes", "the whole lists")
+        for name in ("cpu_core", "cpu_atom"):
+            with self.subTest(name=name):
+                path = f"/sys/devices/{name}/cpus"
+                short = dict(pmu, **{path: pmu[path][:-1]})
+                self.assertNotEqual(self.decide(short).action, "classes")

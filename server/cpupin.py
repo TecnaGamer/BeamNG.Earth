@@ -31,7 +31,8 @@ WIN_EXE = EXE.lower() + ".exe"
 SERVER_SHARE = 0.25         # of the physical cores, at least one, never more than half
 
 
-TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n?")   # a topology id file: the kernel's "%d\n" (-1: unknown)
+TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n")    # a topology id file: the kernel's "%d\n" (-1: unknown), its
+                                                            # final LF too (round 16, Codex r259t P3-4: "2" is short)
 
 
 def _read_id(path):
@@ -352,14 +353,15 @@ CPU_LIST = re.compile(rf"{CPU_NUM}(?:-{CPU_NUM})?(?:,{CPU_NUM}(?:-{CPU_NUM})?)*"
 
 
 def cpu_list(text):
-    """The CPU ids of a Linux cpu list ("0-15,20\n"), [] for the empty list ("" or "\n"), None when it is not the
+    """The CPU ids of a Linux cpu list ("0-15,20\n"), [] for the empty list ("\n"), None when it is not the
     kernel's own format, whole: decimal ids without leading zeros, each range "lo-hi" with lo < hi, every item above
-    the one before (ascending, disjoint), at most one trailing newline and no other blank (tq259 round 6, Codex r259e
+    the one before (ascending, disjoint), exactly one trailing newline (round 16: "0-11" without it is a short
+    record) and no other blank (tq259 round 6, Codex r259e
     #6: "0-11," or " 3,,5" or "1--2"; round 7, design review r259g F6: "0-5,2-3", "5-3", "007", " 0-3"; their parts
     used to count, and a PMU list read short made a class plan)."""
-    if text is None:
-        return None
-    body = text[:-1] if text.endswith("\n") else text
+    if text is None or not text.endswith("\n"):     # (the kernel's final LF: a record without it is short, round 16,
+        return None                                 # Codex r259t P3-4; the empty list is "\n")
+    body = text[:-1]
     if not body:
         return []
     if not CPU_LIST.fullmatch(body):
@@ -375,7 +377,7 @@ def cpu_list(text):
     return out
 
 
-CAPACITY = re.compile(r"[1-9][0-9]{0,3}\n?")       # a cpu_capacity file: the kernel's "%lu\n", 1 .. 1024
+CAPACITY = re.compile(r"[1-9][0-9]{0,3}\n")        # a cpu_capacity file: the kernel's "%lu\n", 1 .. 1024 (its LF too)
 
 
 def _numbers(cpus, read, fmt):
