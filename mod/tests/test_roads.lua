@@ -1208,6 +1208,7 @@ do
   roads.COLLIDE_CHECK_S, roads.BEHIND_JUMP_M = check, jump
   getPlayerVehicle = nil
 end
+
 roads.clear()
 roads.setEnabled(true)
 require('beamngEarth/clifftalus').enabled = true
@@ -1333,4 +1334,65 @@ do
   getPlayerVehicle = gpv0
 end
 
+-- heavy slot (RELOAD_HEAVY_WAIT_FRAMES): a due, non-urgent rebuild is asked for the governor's heavy slot
+-- before any unit runs the frame; granted, the rebuild runs alone in it (no units, logged 'heavy'); a request
+-- pending the cap gives up and a light frame runs the rebuild inline; an urgent rebuild never asks for the
+-- slot (it runs inline at once, as before)
+do
+  local every, gap, wait, del, roll = roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.RELOAD_WAIT_FRAMES,
+    roads.RELOAD_DELETES_S, roads.ROLL_DEFER_S
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.RELOAD_WAIT_FRAMES, roads.RELOAD_DELETES_S, roads.ROLL_DEFER_S =
+    1e9, 1e9, 1e9, 1e9, 0     -- (ROLL_DEFER_S: an earlier block's car left lastSpeed high, the roll-defer would hold)
+  roads.clear()
+  S.calls.reloadCollision = 0
+  local s0 = #statics()
+  local function upd(g, a) elapsedMs = elapsedMs + 16; roads.update(g, a) end   -- (the reloaded module: unwrapped)
+  local hgov = { tries = 0, heavyCalls = 0, grant = false, blocked = false, room = false }
+  function hgov:try() if self.blocked then return false end self.tries = self.tries + 1; return true end
+  function hgov:charge() end
+  function hgov:chargeMotion() end
+  function hgov:roomFor() return self.room end
+  function hgov:requestHeavy() self.heavyCalls = self.heavyCalls + 1
+    if self.grant then self.blocked = true; return true end return false end
+  files['/t/hv.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_0_0.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '0_0', path = '/t/hv.json', n = 1 }, 9)
+  upd(gov, 9)                               -- makes the collider, marks dirty, no rebuild (timer)
+  T.check(S.calls.reloadCollision == 0 and #statics() == s0 + 1, 'made, rebuild pending')
+  -- granted: the rebuild runs in the heavy frame alone
+  roads.RELOAD_EVERY_S = 0
+  hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls = true, false, 0, 0
+  upd(hgov, 9)
+  T.check(hgov.heavyCalls == 1 and S.calls.reloadCollision == 1, 'granted: the rebuild ran')
+  T.check(hgov.tries == 0 and hgov.blocked, 'no unit ran in the granted heavy frame')
+  T.check(roads.reloadLog()[#roads.reloadLog()].why == 'heavy', 'logged as heavy')
+  -- not granted: asks each frame while pending, the busy frame's room-for gate holds the inline run; at the
+  -- cap the request gives up, and a light frame then runs the rebuild inline
+  roads.RELOAD_EVERY_S = 1e9
+  files['/t/hv2.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_1_0.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '1_0', path = '/t/hv2.json', n = 1 }, 9)
+  upd(gov, 9)
+  T.check(S.calls.reloadCollision == 1 and #statics() == s0 + 2, 'second collider made, still pending')
+  roads.RELOAD_EVERY_S = 0
+  hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls, hgov.room = false, false, 0, 0, false
+  for i = 1, roads.RELOAD_HEAVY_WAIT_FRAMES do upd(hgov, 9) end
+  T.check(hgov.heavyCalls == roads.RELOAD_HEAVY_WAIT_FRAMES and S.calls.reloadCollision == 1,
+    'pending: asked every frame up to the cap, no inline run in a busy frame')
+  hgov.room = true
+  upd(hgov, 9)
+  T.check(S.calls.reloadCollision == 2, 'a light frame then runs it inline')
+  -- urgent (a collider within reach / the hold): never asks for the slot, runs inline at once
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 1e9, 1e9
+  files['/t/hv3.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_2_0.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '2_0', path = '/t/hv3.json', n = 1 }, 9)
+  upd(gov, 9)
+  T.check(S.calls.reloadCollision == 2, 'third collider made, pending')
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 0, 0
+  hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls, hgov.room = true, false, 0, 0, true
+  upd(hgov, 9)
+  T.check(hgov.heavyCalls == 0 and S.calls.reloadCollision == 3, 'urgent: no heavy ask, inline at once')
+  T.check(roads.reloadLog()[#roads.reloadLog()].why == 'urgent', 'logged as urgent')
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.RELOAD_WAIT_FRAMES, roads.RELOAD_DELETES_S, roads.ROLL_DEFER_S =
+    every, gap, wait, del, roll
+  roads.clear()
+end
 T.done('test_roads')
