@@ -1010,6 +1010,24 @@ class Round6ProfileTest(unittest.TestCase):
         import inspect
         src = inspect.getsource(start.main)
         self.assertIn("cmd, user_dir, extra, skipped = server_command(", src, "main serves and reads the one profile")
+        self.assertIn("mod_dir=mod_dir", src, "main prepares the cliffs in the game's folder")
+
+    def test_cliff_preparation_stays_in_the_launchers_folder(self):
+        """own pass: the server serves the forwarded folder, but the cliff preparation writes the game's files (the
+        mod install_mod put in the launcher's folder, the game's temp folder): it stays in the launcher's folder, with
+        the choice of the served folder's one read."""
+        import start
+        with tempfile.TemporaryDirectory() as root:
+            a, b = self.folders(root)
+            with mock.patch("cliffstock.prepare_enabled") as prep:
+                cmd, env, reads = self.spawn(a, ["--user-dir", b])
+            self.assertEqual(reads, [b])
+            self.assertEqual(prep.call_args.args[1], a)
+            with mock.patch("cliffstock.prepare_enabled") as prep, mock.patch.object(start.install, "say"), \
+                    mock.patch.object(start, "server_log_path", return_value=None), \
+                    mock.patch.object(experimental, "read_settings", side_effect=lambda u: dict(self.B)):
+                start.run_restarting(cmd, b, {"PATH": "x"}, run=lambda c, p, e: 0, mod_dir=a)
+            self.assertEqual(prep.call_args.args[1], a)
 
 
 class RestartExtraTest(unittest.TestCase):

@@ -79,6 +79,7 @@ def main():
         install.setup_venv(dry_run=False)
 
     help_text = server_flags(py)
+    mod_dir = user_dir      # (the game's folder, where install_mod put the mod: the cliff preparation's, own pass)
     cmd, user_dir, extra, skipped = server_command(py, user_dir, args.extra, help_text)
     # anonymous usage reports (server/telemetry.py), as the app's launcher: BNE_TELEMETRY=off turns them off
     telemetry = os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no") \
@@ -105,7 +106,7 @@ def main():
         install.say(f"  Server log: {log_path}")
     install.say("")
     try:
-        sys.exit(run_restarting(cmd, user_dir, base_env, pick=pick))
+        sys.exit(run_restarting(cmd, user_dir, base_env, pick=pick, mod_dir=mod_dir))
     except KeyboardInterrupt:
         sys.exit(0)
 
@@ -128,12 +129,13 @@ def server_command(py, user_dir, args_extra, help_text):
     return cmd + extra, profile, extra, skipped
 
 
-def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None):
+def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, mod_dir=None):
     """Run the server (run_logged), and again with the same options when it exits asking for it (srvrestart.EXIT_CODE:
     the settings page's "Restart world server"), each time in an environment made anew from base_env with the settings
     read again (server_env: the Experimental switches, the ground grid), at most srvrestart.MAX_RESTARTS in WINDOW_S
     (the server is told its restarts so far and refuses one past it). Any other exit code is returned. pick: the map
-    data's release (overturepick.Pick), the same for every start of this run (server_env)."""
+    data's release (overturepick.Pick), the same for every start of this run (server_env). user_dir: the folder the
+    server serves (its settings); mod_dir: the game's, where the mod is (the cliff preparation; default user_dir)."""
     import time
     import cliffstock
     from launcher import game_install_dir
@@ -149,7 +151,7 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None):
         # Complete conversion before the child starts, also on --keep-mod/restart.
         if pick is not None and env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
             env["BNGE_CACHE_DIR"] = pick.cache_dir
-        cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=install.say)
+        cliffstock.prepare_enabled(game_install_dir, mod_dir or user_dir, env=env, diagnostic=install.say)
         if not first and ids:
             install.say("  Experimental features on (the settings page): " + ", ".join(ids))
         first = False

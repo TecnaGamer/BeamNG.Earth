@@ -76,3 +76,25 @@ class CliffSettingsTests(unittest.TestCase):
             self.assertTrue(CliffSettings.from_env({"BNE_CLIFFS": value}).natural)
         for value in ("", "0", "off", "false", "typo"):
             self.assertFalse(CliffSettings.from_env({"BNE_CLIFFS": value}).natural)
+
+
+class PlanReadsOnceTest(unittest.TestCase):
+    """tq259 round 6 own pass: modtextures.plan (install.py's step, before any start) asked the cliff choice twice
+    (its own check and clifftextures.source_overrides), each a read of the settings file when nothing was published:
+    a save between them could keep the cliff textures of one choice and the pack choice of another. One read now."""
+
+    def test_one_read(self):
+        import types
+        from unittest import mock
+        import experimental
+        import modtextures
+        reads = []
+        entries = {"art/cliff/a.dds": {"source": "cliff/a.png", "format": "BC7", "role": "color"}}
+        fake = types.SimpleNamespace(TEXDDS_ID="t")
+        with mock.patch.object(modtextures, "native", return_value=fake), \
+                mock.patch.object(modtextures, "_sha256_file", return_value="h"), \
+                mock.patch.object(experimental, "read_settings",
+                                  side_effect=lambda u: reads.append(u) or {"naturalCliffs": True}):
+            todo = modtextures.plan(entries=entries, env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"})
+        self.assertEqual(reads, ["/u"])
+        self.assertEqual(set(todo), {"art/cliff/a.dds"})

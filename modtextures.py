@@ -84,7 +84,8 @@ def plan(sources=SOURCES, entries=None, *, env=None):
     overrides = {}
     if any("/cliff/" in rel for rel in entries):
         import clifftextures
-        from cliffsettings import CliffSettings
+        from cliffsettings import CliffSettings, frozen_env
+        env = frozen_env(env)       # (one choice for both reads below: the file read at most once, tq259 own pass)
         if not CliffSettings.from_env(env).enabled:
             entries = {rel: e for rel, e in entries.items() if "/cliff/" not in rel}
         overrides = clifftextures.source_overrides(entries, env)

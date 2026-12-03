@@ -321,17 +321,22 @@ def watch_parent(world_server=False):
     def run():
         if gone():      # (said aside: a blocked or failed log write never holds back the stop below)
             _say_aside("[BeamNG.Earth] the launcher is gone: the world server stops")
-        if IS_WIN:
-            if world_server:
-                cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
-                                           name="server-stop", daemon=True)
-                cleanup.start()
-                cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True)
-        else:
-            os.killpg(os.getpgid(0), signal.SIGTERM)
-        time.sleep(10)
-        os._exit(1)
+        try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
+            if IS_WIN:
+                try:            # (a drain that cannot start never skips the tree's taskkill)
+                    if world_server:
+                        cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
+                                                   name="server-stop", daemon=True)
+                        cleanup.start()
+                        cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
+                except Exception:
+                    pass
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True)
+            else:
+                os.killpg(os.getpgid(0), signal.SIGTERM)
+            time.sleep(10)
+        finally:
+            os._exit(1)
 
     threading.Thread(target=run, name="watch-parent", daemon=True).start()
 
@@ -707,7 +712,9 @@ def restart_extra(own, first):
 
 
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None):
-    # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6)
+    # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
+    # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
+    mod_dir = user_dir
     user_dir, extra = server_profile(user_dir, extra)
     cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
     cmd += ["--server", "--user-dir", user_dir] + RECOMMENDED + extra
@@ -759,7 +766,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     import cliffstock
     if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
         env["BNGE_CACHE_DIR"] = pick_cache_dir(None, extra)
-    cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
+    cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
         env["BNGE_OVERTURE_RELEASE"] = overture_release
     kw = {"cwd": ROOT, "env": env}

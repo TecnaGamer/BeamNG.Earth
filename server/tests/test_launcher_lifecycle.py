@@ -456,7 +456,7 @@ class WatchParentStopTest(unittest.TestCase):
     """tq259 round 6 (Codex r259e #1): the parent watcher's line is said aside; a print that blocks or raises never
     holds back (or ends) the stop: killpg and _exit are reached whatever the console does."""
 
-    def stop_with(self, say, release=lambda: None):
+    def stop_with(self, say, release=lambda: None, kill=None):
         """watch_parent with the launcher gone and the stop faked; every thread it started is let go (release) and
         joined while the fakes are still in place, so no real killpg can run after the test (a watcher held in its
         print reaches the stop only once released)."""
@@ -467,7 +467,7 @@ class WatchParentStopTest(unittest.TestCase):
         with mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
                 mock.patch.object(launcher.os, "getppid", return_value=1), \
-                mock.patch.object(launcher.os, "killpg", side_effect=lambda *a: calls.append("killpg")), \
+                mock.patch.object(launcher.os, "killpg", side_effect=kill or (lambda *a: calls.append("killpg"))), \
                 mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: calls.append("exit")), \
                 mock.patch.object(launcher.time, "sleep"), \
                 mock.patch.object(launcher, "print", side_effect=say, create=True):
@@ -496,6 +496,12 @@ class WatchParentStopTest(unittest.TestCase):
         def broken(*a, **k):
             raise OSError("stdout gone")
         self.assertEqual(self.stop_with(broken), ["killpg", "exit"])
+
+    def test_failing_kill_still_exits(self):
+        """own pass: a stop of the tree that raises (killpg, taskkill) ended the watch thread before its _exit."""
+        def refused(*a):
+            raise PermissionError("no")
+        self.assertEqual(self.stop_with(lambda *a, **k: None, kill=refused), ["exit"])
 
 
 class ParentDeathTest(unittest.TestCase):
