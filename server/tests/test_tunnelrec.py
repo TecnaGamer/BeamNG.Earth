@@ -692,6 +692,162 @@ class JointNetworks(unittest.TestCase):
         self.assertGreater(built, 600, "the record builds these (a fallback is no answer here)")
 
 
+class RecordHasNoJoints(unittest.TestCase):
+    """(695, tq259 round 12, Codex r259d-roadfix F1-F4: THE CUT) The record path has no joints: tunnelrec builds a
+    network only when it is exactly ONE pool part whose ends are over JOIN_M apart and whose every covered end owns
+    the record's outer portal; every other network is the legacy solve, whole. So nothing after _decide (the joint
+    floors, the lift's nodes, roads._tie_beside in _chain_solve, the staged frames and holes, the mesh's clip) can
+    move or split a joint: there is none. The whole invariant, on JointNetworks' networks (seams 0..24 m from a gap
+    mouth, gaps, lids, a perpendicular part, a loop, 255s, ends 0 / 0.3 / 0.9 m apart, directions, list orders,
+    measured floors):
+      multi: a network of two parts or more is never built, in any list order (builds() and solve() read _decide);
+      solo:  each part alone, when built, through roads.TunnelProfiles._solve and then the real roads._tie_beside
+             (what _chain_solve publishes): the published floor is the solved one bit for bit; the lift is given the
+             part's own points, a target exactly at each owned end; a covered section has a length; a hole exactly
+             where a frame is; a frame exactly at an owned end and next to a daylight section; a covered part end
+             always has its frame and its own portal's reach as its hole."""
+
+    L = 190.0
+
+    def network(self, rng):
+        return JointNetworks.network(self, rng)
+
+    @staticmethod
+    def decide(parts, mouths):
+        return tunnelrec._decide([ln for _f, ln, _k, _m in parts], [f for f, _ln, _k, _m in parts],
+                                 [k for _f, _ln, k, _m in parts], mouths, False)
+
+    def test_multi_part_networks_are_the_legacy_solve(self):
+        rng = np.random.default_rng(25957)
+        built = []
+        for trial in range(1500):
+            net = self.network(rng)
+            n = len(net["parts"])
+            if n < 2:
+                continue
+            for order in (list(range(n)), list(range(n))[::-1]):
+                if not self.decide([net["parts"][o] for o in order], net["mouths"])[2]:
+                    built.append(trial)
+        self.assertEqual(len(built), 0, f"{len(built)} multi-part networks built by the record; first trials {built[:5]}")
+
+    def test_codex_r259d_probes_are_the_legacy_solve(self):
+        cov = lambda n: np.full(n, 2)
+        m = lambda x, y, reach, f, inner=False, o=None: (x, y, 1.0, 0.0, reach, f, f, *(o or (x, y)), inner)
+        A = np.array([[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]])
+        D = tunnelrec._decide
+        # F1: two parts meeting at an exactly equal joint; two parts 0.4 m apart side by side (roads._tie_beside)
+        B = np.array([[100.0, 0.0], [150.0, 0.0], [200.0, 0.0]])
+        self.assertTrue(D([A, B], ["a", "b"], [cov(3), cov(3)], [m(0.0, 0.0, 20.0, "a"), m(200.0, 0.0, 20.0, "b")])[2])
+        S = A + [0.0, 0.4]
+        self.assertTrue(D([A, S], ["a", "b"], [cov(3), cov(3)], [m(0.0, 0.0, 20.0, "a"), m(100.0, 0.0, 20.0, "a"),
+                                                                  m(0.0, 0.4, 20.0, "b"), m(100.0, 0.4, 20.0, "b")])[2])
+        # F2: an owned portal whose end another part's end meets 0 / 0.70 m off (the lift's node, the snapped rep)
+        for off in (0.0, 0.70, 0.99, 1.4, 1.9):
+            C = np.array([[100.0 + off, 0.0], [100.0 + off, 60.0]])
+            self.assertTrue(D([A, C], ["a", "c"], [cov(3), cov(2)], [m(0.0, 0.0, 20.0, "a"), m(100.0, 0.0, 20.0, "a")])[2], off)
+        # F3: a joint's gap portal (one covered arm, daylight arms) with two arms' gap mouths 2 m and 12 m
+        E = np.array([[100.0, 0.0], [103.0, 0.0], [160.0, 0.0]])
+        F = np.array([[100.0, 0.0], [100.0, 4.0], [100.0, 60.0]])
+        self.assertTrue(D([A, E, F], ["a", "e", "f"], [cov(3), np.zeros(3, np.int64), np.zeros(3, np.int64)],
+                          [m(0.0, 0.0, 20.0, "a"), m(100.0, 0.0, 2.0, "e", True), m(100.0, 4.0, 12.0, "f", True)])[2])
+        # a loop: one part whose ends are one place under any of the readers' radii (0.75 / 1 / 1.5 / 2 m)
+        for d in (0.0, 0.3, 0.9, 1.4, 1.9):
+            loop = np.array([[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [d, 0.0]])
+            self.assertTrue(D([loop], ["a"], [cov(4)], [m(0.0, 0.0, 20.0, "a"), m(d, 0.0, 20.0, "a")])[2], d)
+        # a covered end owning no portal is free whether or not anything meets it; a daylight end needs none
+        self.assertEqual(D([A], ["a"], [cov(3)], [m(0.0, 0.0, 20.0, "a"), m(100.0, 0.0, 20.0, "a")])[2], [])
+        self.assertEqual(D([A], ["a"], [cov(3)], [m(0.0, 0.0, 20.0, "a")])[2], [(0, 1)])
+        self.assertEqual(D([A], ["a"], [np.array([2, 2, 0])], [m(0.0, 0.0, 20.0, "a")])[2], [])
+
+    def solo(self, net, idx):
+        """None (the legacy solve) or True: part idx of net as a network of its own, every check of the docstring."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import threading
+        import fast
+        import roads
+        import roadsys
+        import roadz
+        f, ln, k, meas = net["parts"][idx]
+        dec = self.decide([net["parts"][idx]], net["mouths"])
+        own, fill, free = dec[0], dec[1], dec[2]
+        if free:
+            return None
+        key = (f, idx)
+        per = [(f, None, np.zeros(len(ln)), k, np.full(len(ln), 20.0))]
+        pool = {key: (Spec(7.0, "primary"), ln)}
+        got = ([key], [(ln[:, 0].copy(), ln[:, 1].copy())], [ln], [None], per, net["mouths"], own, fill)
+        frame = SimpleNamespace(enu_to_geodetic=lambda x, y, z: (np.asarray(x, np.float64), np.asarray(y, np.float64), z),
+                                geodetic_to_enu=lambda la, lo, z: (la, lo, np.asarray(z, np.float64) + 0.0 * np.asarray(la)))
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame, tp.raw, tp.ends, tp._drowned, tp._tls = frame, None, None, {}, threading.local()
+        tp._ground = lambda xy: np.full(len(xy), 10.0)
+        tp._ends_ground = lambda q: np.full(len(q), net["ends_z"])
+        tp._mark_drowned = lambda comp, pool: None
+        tp._hw = {"g": 3.5}
+        ground = {"g": [net["road"]]} if net["road"] is not None else {}
+        seen = []
+        real = fast._ef.roadsys_end_lifts
+
+        def lifts(plist, ends_g, *a):
+            seen.append(([np.array(p[0]) for p in plist], list(ends_g)))
+            return real(plist, ends_g, *a)
+        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: got), mock.patch.object(roadsys, "TUNNELS", True), \
+                mock.patch.object(roadz, "PROVIDER", SimpleNamespace(
+                    enabled=True, observed=lambda _fr, xy, _hw, _lv, _nm: None if meas is None else np.full(len(xy), meas))), \
+                mock.patch.object(fast._ef, "roadsys_end_lifts", lifts):
+            floors = tp._solve([key], pool, ground)
+        self.assertEqual(len(floors), 1)
+        floor = np.asarray(floors[0], np.float64)
+        self.assertTrue(np.isfinite(floor).all())
+        # past _solve: _chain_solve's _tie_beside publishes the solved floor, bit for bit
+        tied = roads._tie_beside([ln], [floor], [pool[key][0]], [meas is not None])
+        self.assertEqual(np.asarray(tied[0], np.float64).tobytes(), floor.tobytes(), "published is not solved")
+        # the lift: one part, its own points, a target exactly at each owned end
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(seen[0][0]), 1)
+        self.assertEqual(seen[0][0][0].tobytes(), np.ascontiguousarray(ln[:, :2], np.float64).tobytes(), "the lift's points")
+        for e in (0, 1):
+            self.assertEqual(bool(np.isfinite(seen[0][1][0][e])), own[0][e] is not None)
+        secs, subs, _uw, hol = tp._tls.staged[key]
+        last = len(ln) - 1
+        for n, (a, b, kd) in enumerate(secs):
+            if not kd:
+                continue
+            self.assertGreater(b, a, "a covered section of zero length")
+            for e, at in ((0, a), (1, b)):
+                self.assertEqual(hol[n][e] > 0, bool(subs[n][3][e]), "a hole exactly where a frame is")
+                if at in (0, last) and (n == 0 if e == 0 else n == len(secs) - 1):
+                    pe = 1 if at else 0
+                    self.assertTrue(subs[n][3][e], "a covered part end without a frame")
+                    self.assertIsNotNone(own[0][pe])
+                    self.assertEqual(hol[n][e], own[0][pe], "a part end's hole is its own portal's reach")
+                else:
+                    day = (n > 0 and secs[n - 1][2] == 0) if e == 0 else (n + 1 < len(secs) and secs[n + 1][2] == 0)
+                    self.assertEqual(bool(subs[n][3][e]), day, "inside a part: a frame exactly next to daylight")
+        return True
+
+    def test_solo_parts_publish_what_they_solve(self):
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        rng = np.random.default_rng(25957)
+        built = fails = 0
+        errs = []
+        for trial in range(600):
+            net = self.network(rng)
+            for idx in range(len(net["parts"])):
+                try:
+                    built += self.solo(net, idx) is not None
+                except AssertionError as ex:
+                    fails += 1
+                    if len(errs) < 4:
+                        f, ln, k, m = net["parts"][idx]
+                        errs.append(f"trial {trial} part {idx} {(f, ln[[0, -1]].tolist(), k.tolist(), m)}: {ex}")
+        self.assertEqual(fails, 0, f"{fails} solo parts; first: " + " || ".join(errs))
+        self.assertGreater(built, 100, "the record builds these (a fallback is no answer here)")
+
+
 class FreeEnds(unittest.TestCase):
     """(695, tq259, Codex r259-roadfix #1) A covered part end that owns no record portal and meets no other end of the
     network (no verified continuation) sends the network to the legacy solve, builds() and solve() alike (_prep: one
