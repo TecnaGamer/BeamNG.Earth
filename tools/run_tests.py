@@ -103,8 +103,8 @@ def affected(changed):
     test); a changed test module itself; and, for a changed file that is not Python (a fixture, a golden), each test
     module whose code or helpers name the file. Not followed through the server's own modules: they import one another
     round (grading, roads, ...), so every module would reach every file; what one server module does through another is
-    drivability's to measure. A change to the native sources is one to fast.py; to the runner or conftest.py, one to
-    every module."""
+    drivability's to measure. A change to the native sources is one to fast.py; to the runner, conftest.py or a helper
+    of conftest.py's (bnge_timeouts: its hooks run under every module), one to every module."""
     files = _module_files()
 
     def norm(q):
@@ -120,8 +120,6 @@ def affected(changed):
         else:
             names.add(os.path.basename(c))
     mods = sorted(glob.glob(os.path.join(TESTS, "test_*.py")))
-    if want & {norm(__file__), norm(os.path.join(TESTS, "conftest.py"))}:
-        return [os.path.basename(m)[:-3] for m in mods]
     deps, texts = {}, {}
 
     def reach(f):
@@ -146,6 +144,9 @@ def affected(changed):
             except (OSError, ValueError):
                 texts[g] = ""
         return any(n in texts[g] for n in names)
+    every = {g for g in reach(norm(os.path.join(TESTS, "conftest.py"))) if g.startswith(helpers)} | {norm(__file__)}
+    if want & every:
+        return [os.path.basename(m)[:-3] for m in mods]
     out = []
     for m in mods:
         got = reach(norm(m))

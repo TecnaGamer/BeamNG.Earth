@@ -40,6 +40,7 @@ class AffectedTest(unittest.TestCase):
         n = len([f for f in os.listdir(HERE) if f.startswith("test_") and f.endswith(".py")])
         self.assertEqual(len(run_tests.affected(["server/tests/conftest.py"])), n)
         self.assertEqual(len(run_tests.affected(["tools/run_tests.py"])), n)
+        self.assertEqual(len(run_tests.affected(["server/tests/bnge_timeouts.py"])), n, "conftest's hooks are its")
 
     def test_nothing_for_a_file_no_test_reaches(self):
         self.assertEqual(run_tests.affected(["docs/" + "no_such_" + "page.md"]), [])       # (named nowhere, here too)
