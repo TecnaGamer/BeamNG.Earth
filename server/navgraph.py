@@ -531,7 +531,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     open_node = {}          # mapped tunnels rendered as open roads: their floor is drivable without tube/portal opt-in
     tube_edges = set()      # id() of the edges through a tunnel (portal_taper)
     mainline = _mainline_connectors(feats_list)     # (CROSSOVER_M)
-    density_lines = []      # [(centreline xy, spec)] of the drivable roads near, for the traffic profile (_traffic_profile)
+    density_lines = []      # [(fid, centreline xy, spec)] of the drivable roads near, for the traffic profile (_traffic_profile)
     import traffic
     density_r = traffic.SAMPLE_RADIUS_M
     for feats in feats_list:
@@ -617,7 +617,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             if spec.cls not in DENSITY_SKIP and pmax[0] >= cx - density_r and pmin[0] <= cx + density_r and \
                     pmax[1] >= cy - density_r and pmin[1] <= cy + density_r:
-                density_lines.append((p, spec))      # (adaptive traffic: _traffic_profile)
+                density_lines.append((fid, p, spec))      # (adaptive traffic: _traffic_profile)
             tunnel_ranges = [(a_, b_) for a_, b_, k_ in roads.level_ranges(feats, i) if k_ == "tunnel"]
             # the nodes along it: connectors at their arc length, shape points that bend it, long gaps split
             marks = {}
@@ -891,8 +891,8 @@ _profile_warned = []
 
 
 def _traffic_profile(frame, lines, cx, cy):
-    """traffic.calculate's profile at the graph's centre (cx, cy) from lines [(xy (k, 2), spec)]: one vectorised pass
-    over all their segments (the length inside the sample circle, the nearest segment); never raises."""
+    """traffic.calculate's profile at the graph's centre (cx, cy) from lines [(fid, xy (k, 2), spec)]: one vectorised pass
+    over all their segments in sorted id order (length inside the sample circle, aggregated nearby road capacity); never raises."""
     import logging
     import settlements
     import traffic
@@ -908,44 +908,65 @@ def _traffic_profile(frame, lines, cx, cy):
                 logging.getLogger("earthd.navgraph").warning("adaptive traffic: no settlement lookup (%s: %s)",
                                                              type(e).__name__, e)
         total = urban = major = local = 0.0
-        near = (math.inf, None)
+        nearest_dist = math.inf
+        nearby_roads = []
         if lines:
-            # every line's points end to end; the segments between two lines (owner changes) left out
-            pts = np.concatenate([np.asarray(xy, np.float64)[:, :2] for xy, _ in lines])
-            owner = np.repeat(np.arange(len(lines)), [len(xy) for xy, _ in lines])
+            norm = [(str(item[0]), item[1], item[2]) if len(item) == 3 else (f"_{idx}", item[0], item[1])
+                    for idx, item in enumerate(lines)]
+            norm.sort(key=lambda item: item[0])
+            # every line's points end to end in sorted id order; the segments between two lines (owner changes) left out
+            pts = np.concatenate([np.asarray(xy, np.float64)[:, :2] for _, xy, _ in norm])
+            owner = np.repeat(np.arange(len(norm)), [len(xy) for _, xy, _ in norm])
             same = owner[1:] == owner[:-1]
             a, d, owner = pts[:-1][same] - (cx, cy), np.diff(pts, axis=0)[same], owner[:-1][same]
             aa = dnp.vecdot(d, d)
             ok = aa > 1e-12
             aa_ = np.where(ok, aa, 1.0)
-            # the length of each segment inside the circle (the chord's parameter range [lo, hi] clipped to [0, 1])
             bb = 2.0 * dnp.vecdot(a, d)
-            cc = dnp.vecdot(a, a) - radius * radius
-            disc = bb * bb - 4.0 * aa_ * cc
-            root = np.sqrt(np.maximum(disc, 0.0))
-            lo_ = np.maximum(0.0, (-bb - root) / (2.0 * aa_))
-            hi_ = np.minimum(1.0, (-bb + root) / (2.0 * aa_))
-            inside = np.where(ok & (disc >= 0.0), np.sqrt(aa_) * np.maximum(0.0, hi_ - lo_), 0.0)
-            per = np.bincount(owner, inside, minlength=len(lines))
+            a2 = dnp.vecdot(a, a)
+
+            def _in_circle(rad):
+                cc = a2 - rad * rad
+                disc = bb * bb - 4.0 * aa_ * cc
+                root = np.sqrt(np.maximum(disc, 0.0))
+                lo_ = np.maximum(0.0, (-bb - root) / (2.0 * aa_))
+                hi_ = np.minimum(1.0, (-bb + root) / (2.0 * aa_))
+                inside = np.where(ok & (disc >= 0.0), np.sqrt(aa_) * np.maximum(0.0, hi_ - lo_), 0.0)
+                return np.bincount(owner, inside, minlength=len(norm))
+
+            per = _in_circle(radius)
+            per_near = _in_circle(NEAR_ROAD_M)
             flags = np.array([(bool(getattr(sp, "urban", False)), sp.cls in traffic.MAJOR_CLASSES,
-                               sp.cls in traffic.LOCAL_CLASSES) for _, sp in lines], np.float64).reshape(-1, 3)
-            total = float(per.sum())
+                               sp.cls in traffic.LOCAL_CLASSES) for _, _, sp in norm], np.float64).reshape(-1, 3)
+            total = float(math.fsum(per.tolist()))
             urban, major, local = (float(v) for v in dnp.matmul(per, flags))
-            # the segment nearest the centre (its closest point)
+            # minimum distance from graph centre to each candidate road (XY)
             t = np.clip(-dnp.vecdot(a, d) / aa_, 0.0, 1.0)
             q = a + t[:, None] * d
-            dist = dnp.hypot(q[:, 0], q[:, 1])
-            if len(dist):
-                j = int(np.argmin(dist))
-                near = (float(dist[j]), lines[int(owner[j])][1])
-        dist, sp = near
-        cls = sp.cls if sp is not None and dist <= NEAR_ROAD_M else "unknown"
-        lanes = getattr(sp, "lanes", None) if sp is not None and dist <= NEAR_ROAD_M else None
-        divided = sp is not None and dist <= NEAR_ROAD_M and traffic.is_divided_road(
-            sp.cls, getattr(sp, "median", 0.0), getattr(sp, "link", False), getattr(sp, "oneway", False))
-        prof = traffic.calculate(total, urban, major, local, settlement=place, road_class=cls, divided=divided,
-                                 sample_radius_m=radius, max_traffic=traffic.SERVER_TARGET_MAX, lanes=lanes)
-        prof["roadDistanceM"] = round(dist, 1) if dist < math.inf else None
+            seg_dist = dnp.hypot(q[:, 0], q[:, 1])
+            line_dist = np.full(len(norm), math.inf, np.float64)
+            if len(seg_dist):
+                np.minimum.at(line_dist, owner, seg_dist)
+                nearest_dist = float(line_dist.min())
+            for k, (fid, _xy, sp) in enumerate(norm):
+                d_k = float(line_dist[k])
+                if d_k > NEAR_ROAD_M:
+                    continue
+                is_link = bool(getattr(sp, "link", False))
+                divided_k = traffic.is_divided_road(
+                    sp.cls, getattr(sp, "median", 0.0), is_link, getattr(sp, "oneway", False))
+                nearby_roads.append({
+                    "id": fid,
+                    "distanceM": d_k,
+                    "lengthM": float(per_near[k]),
+                    "roadClass": sp.cls,
+                    "lanes": getattr(sp, "lanes", None),
+                    "divided": divided_k,
+                    "link": is_link,
+                })
+        prof = traffic.calculate(total, urban, major, local, settlement=place, sample_radius_m=radius,
+                                 max_traffic=traffic.SERVER_TARGET_MAX, nearby_roads=nearby_roads)
+        prof["roadDistanceM"] = round(nearest_dist, 1) if nearest_dist < math.inf else None
         return prof
     except Exception as e:          # (a graph without a profile rather than none: the mod keeps the player's amount)
         logging.getLogger("earthd.navgraph").warning("adaptive traffic profile: %s: %s", type(e).__name__, e)

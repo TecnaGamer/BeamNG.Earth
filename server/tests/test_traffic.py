@@ -165,6 +165,29 @@ class SettlementDistanceTest(unittest.TestCase):
         p_none = traffic.calculate(total, 0, 0, 0, settlement=None, lanes=None)
         self.assertIsNone(p_none["roadLanes"])
 
+    def test_links_stay_at_unit_multiplier_without_mainline_boost(self):
+        total = metres_for_density(4.5)
+        for lanes in (None, 1, 2, 4):
+            p = traffic.calculate(total, 0, total, 0, settlement=None, road_class="motorway",
+                                  lanes=lanes, divided=True, link=True)
+            self.assertEqual(p["roadMultiplier"], 1.0)
+            self.assertTrue(p["roadLink"])
+            self.assertFalse(p["divided"])
+        self.assertEqual(traffic.road_multiplier("motorway_link", lanes=2), 1.0)
+        self.assertEqual(traffic.road_multiplier("trunk", lanes=3, divided=True, link=True), 1.0)
+
+    def test_nearby_road_aggregation_is_order_independent_and_capacity_weighted(self):
+        total = metres_for_density(4.5)
+        motorway = {"id": "b_mw", "distanceM": 5.0, "lengthM": 200.0, "roadClass": "motorway",
+                    "lanes": 2, "divided": True, "link": False}
+        service = {"id": "a_svc", "distanceM": 0.0, "lengthM": 200.0, "roadClass": "service",
+                   "lanes": None, "divided": False, "link": False}
+        p1 = traffic.calculate(total, 0, total, 0, settlement=None, nearby_roads=[service, motorway])
+        p2 = traffic.calculate(total, 0, total, 0, settlement=None, nearby_roads=[motorway, service])
+        self.assertEqual(p1, p2)
+        self.assertEqual(p1["roadClass"], "motorway")
+        self.assertGreater(p1["roadMultiplier"], 1.8)
+
 
 if __name__ == "__main__":
     unittest.main()

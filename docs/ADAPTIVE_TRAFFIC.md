@@ -13,8 +13,12 @@ and mapped lane count contribute to the target:
 - **Road functional class multipliers**: `motorway` ($2.0\times$), `trunk` ($1.6\times$), `primary` ($1.3\times$), `secondary` ($1.0\times$),
   `tertiary` ($0.75\times$), `residential`/`unclassified` ($0.40\times$), `living_street` ($0.15\times$), `service` ($0.10\times$),
   and `track` ($0.02\times$).
-- **Lane scaling**: Scaled sublinearly with resolved lane count ($\sqrt{\text{lanes} / 2.0}$ on standard roads, $\sqrt{\text{lanes} / 4.0}$ on motorways).
-- **Divided carriageways / motorways**: Retain a minimum $1.8\times\text{--}2.0\times$ capacity multiplier.
+- **Links / ramps**: Ramps and slip roads (`link=True` / `*_link`) are kept at $1.0\times$ without mainline or divided boosts.
+- **Lane scaling**: Scaled sublinearly with resolved lane count ($\sqrt{\text{lanes} / 2.0}$ per carriageway).
+- **Divided carriageways**: Trunk/primary/secondary divided carriageways retain a minimum $1.5\times\text{--}1.8\times$ capacity multiplier.
+- **Deterministic nearby aggregation**: `_traffic_profile` sorts eligible nearby roads (within `NEAR_ROAD_M = 100 m`) by feature ID and
+  aggregates capacity using deterministic proximity-, length-, and capacity-weighted summation so an overpass over a service road or
+  tie ordering never skews the profile.
 Tracks and busways do not count as traffic roads. When the settlement catalogue or player coordinates are unavailable,
 the model falls back to the mapped road network.
 

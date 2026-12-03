@@ -120,6 +120,76 @@ class GraphTest(unittest.TestCase):
         self.assertIn("target", p)
         self.assertTrue(all(len(e) == 8 for e in g["edges"]), "the edges as before")
 
+    def test_traffic_profile_motorway_over_service_road_and_order_independence(self):
+        # Service road directly under an elevated motorway bridge (both crossing at (0, 0) AND with service road
+        # closer in XY at y=0 while motorway runs at y=5): the profile aggregates deterministically without the
+        # service road pulling the motorway down to 0.10x, regardless of feature/layer candidate order.
+        for mw_y in (0.0, 5.0):
+            mw_line = [(-300, mw_y), (300, mw_y)]
+            svc_line = [(0, -300), (0, 300)]
+
+            def build_order(swap, multi_layer):
+                if multi_layer:
+                    f_mw = features([mw_line], ["motorway"], levels=[(0, 1.0)], ids=["mw"])
+                    f_mw.rules["connectors"] = rules([(0, "M0", 0.0, 0.0), (0, "M1", 1.0, 1.0)])
+                    f_mw.rules["oneway"] = rules([(0, 1.0)], "float")
+                    f_svc = features([svc_line], ["service"], ids=["svc"])
+                    f_svc.rules["connectors"] = rules([(0, "S0", 0.0, 0.0), (0, "S1", 1.0, 1.0)])
+                    layers = [f_svc, f_mw] if swap else [f_mw, f_svc]
+                    return navgraph.build(FRAME, layers, flat, (0.0, 0.0))
+                lines = [svc_line, mw_line] if swap else [mw_line, svc_line]
+                classes = ["service", "motorway"] if swap else ["motorway", "service"]
+                ids = ["svc", "mw"] if swap else ["mw", "svc"]
+                mw_idx = 1 if swap else 0
+                svc_idx = 0 if swap else 1
+                f = features(lines, classes, levels=[(mw_idx, 1.0)], ids=ids)
+                f.rules["connectors"] = rules([(mw_idx, "M0", 0.0, 0.0), (mw_idx, "M1", 1.0, 1.0),
+                                               (svc_idx, "S0", 0.0, 0.0), (svc_idx, "S1", 1.0, 1.0)])
+                f.rules["oneway"] = rules([(mw_idx, 1.0)], "float")
+                return navgraph.build(FRAME, [f], flat, (0.0, 0.0))
+
+            with self.subTest(mw_y=mw_y):
+                p_ref = build_order(False, False)["trafficProfile"]
+                for swap, multi in ((True, False), (False, True), (True, True)):
+                    self.assertEqual(build_order(swap, multi)["trafficProfile"], p_ref,
+                                     "candidate ordering must not affect trafficProfile")
+                self.assertEqual(p_ref["roadClass"], "motorway")
+                self.assertGreater(p_ref["roadMultiplier"], 1.8)
+                self.assertTrue(p_ref["divided"])
+
+    def test_traffic_profile_keeps_tagged_and_untagged_links_at_unit_multiplier(self):
+        # Untagged motorway link (no osm_lanes, no oneway), oneway untagged link, tagged 2-lane link (rules and attrs),
+        # vs a motorway mainline.
+        untagged_two_way = features([[(-200, 0), (200, 0)]], ["motorway"], subclasses=[(0, "link")])
+        untagged_oneway = features([[(-200, 0), (200, 0)]], ["motorway"], subclasses=[(0, "link")])
+        untagged_oneway.rules["oneway"] = rules([(0, 1.0)], "float")
+
+        tagged_lanes_rules = features([[(-200, 0), (200, 0)]], ["motorway"], subclasses=[(0, "link")])
+        tagged_lanes_rules.rules["oneway"] = rules([(0, 1.0)], "float")
+        tagged_lanes_rules.attrs["osm_lanes"] = np.array([2.0], np.float64)
+
+        tagged_lanes_attrs = features([[(-200, 0), (200, 0)]], ["motorway"])
+        tagged_lanes_attrs.attrs["subclass"] = np.array(["link"], dtype=object)
+        tagged_lanes_attrs.attrs["osm_lanes"] = np.array([2.0], np.float64)
+
+        mainline = features([[(-200, 0), (200, 0)]], ["motorway"])
+        mainline.rules["oneway"] = rules([(0, 1.0)], "float")
+
+        for name, f in (("untagged_two_way", untagged_two_way),
+                        ("untagged_oneway", untagged_oneway),
+                        ("tagged_lanes_rules", tagged_lanes_rules),
+                        ("tagged_lanes_attrs", tagged_lanes_attrs)):
+            with self.subTest(case=name):
+                p = navgraph.build(FRAME, [f], flat, (0.0, 0.0))["trafficProfile"]
+                self.assertEqual(p["roadMultiplier"], 1.0, p)
+                self.assertTrue(p["roadLink"], p)
+                self.assertFalse(p["divided"], p)
+
+        p_main = navgraph.build(FRAME, [mainline], flat, (0.0, 0.0))["trafficProfile"]
+        self.assertEqual(p_main["roadMultiplier"], 2.0)
+        self.assertFalse(p_main["roadLink"])
+        self.assertTrue(p_main["divided"])
+
     def test_rough_osm_smoothness_marks_road_without_changing_speed_targets(self):
         """Roughness is metadata for the traffic driver profile, not a fabricated speed limit."""
         f = features([[(0, 0), (500, 0)]], ["primary"])
