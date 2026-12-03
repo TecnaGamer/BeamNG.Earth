@@ -1145,4 +1145,92 @@ do
   inst(keys[1]).preview = nil
 end
 
+-- tq263 r263e P2 (and its siblings in previewGroup / previewPending): invariant 'a tile's recorded hidden / off is what
+-- its object was last given: each is written right after the engine call that made it true, before the next call'.
+-- The shutdown hid a tile, then writePos threw: the tile was hidden but recorded shown, so a reopened preview skipped it
+-- (still flagged) and a group start (refresh: recorded shown) never showed it again. The preview passes recorded the
+-- lift only after setHidden(false): a failing setHidden left the lift unrecorded, so an instant group start showed the
+-- tile up there. Every check below is the whole invariant over every tile, after every call and frame.
+do
+  farfield.switchAnchor(81, false, false)
+  local function inst(k) return farfield._pending(k) or farfield._tile(k) end
+  local function o(k) local a = inst(k); return a and a.id and S.objects[a.id] end
+  local all = {}
+  local function agree(label)
+    for _, k in ipairs(all) do
+      local a, b = inst(k), o(k)
+      if a and b and a.loaded then
+        T.check(b.hidden == a.hidden and math.abs(b.pos.z - (a.z + a.off)) < 1e-6,
+          label .. ': ' .. k .. ' recorded as its object is (hidden ' .. tostring(a.hidden) .. '/' .. tostring(b.hidden)
+          .. ', z ' .. (a.z + a.off) .. '/' .. b.pos.z .. ')')
+      end
+    end
+  end
+  local function failOnce(b, method)
+    local real = b[method]
+    b[method] = function(self) self[method] = real; error('injected ' .. method .. ' failure') end
+  end
+  local function load(i, opts)
+    local k = key(0, i, 40)
+    all[#all + 1] = k
+    farfield.onTile(tile(81, 0, i, 40, opts))
+    return k
+  end
+  local hold = key(0, 99, 40)   -- (an add never sent: its group waits)
+  -- 1. the shutdown: hide succeeds, writePos throws; then a reopened preview takes the tile again
+  local a1, a2 = load(0), load(1)
+  step(); step()
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  T.check(inst(a1).preview and not o(a1).hidden and inst(a2).preview, 'r263e: tiles previewed (test setup)')
+  agree('previewed')
+  failOnce(o(a1), 'setPosition')
+  T.check(not pcall(farfield.setPreview, false), 'r263e: the shutdown threw at writePos (test setup)')
+  agree('after a failed writePos in the shutdown')
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  agree('reopened over the owed cleanup')
+  T.check(inst(a1).preview and not o(a1).hidden, 'r263e: a reopened preview shows the half-shut tile again')
+  -- 2. the same failure, the map stays closed, the tile's group starts before any retry: the group shows it
+  failOnce(o(a1), 'setPosition')
+  T.check(not pcall(farfield.setPreview, false), 'r263e: the shutdown threw again (test setup)')
+  agree('after a second failed writePos')
+  farfield.onSwap(swap(81, 8101, { a1 }))
+  for _ = 1, 120 do step(free, camNorth); agree('group start over the half-shut tile') end
+  T.check(farfield._tile(a1) and not o(a1).hidden and inst(a1).off == 0 and o(a1).pos.z == inst(a1).z,
+    'r263e: the group shows the half-shut tile at its place')
+  -- 3. the retry finishes the cleanup of what is still pending
+  farfield.setPreview(false)
+  T.check(not inst(a2).preview and o(a2).hidden and inst(a2).off == 0, 'r263e: the retry hid the other tile')
+  agree('after the retry')
+  -- 4. previewPending: writePos works, setHidden(false) throws; the map closes; an instant group start puts the
+  --    tile at its own height (the lift was recorded, so refresh moves it back)
+  local b1 = load(2)
+  step(); step()
+  failOnce(o(b1), 'setHidden')
+  farfield.setPreview(true, 1000)
+  T.check(not pcall(step, free, camNorth), 'r263e: previewPending threw at setHidden (test setup)')
+  agree('after a failed setHidden in previewPending')
+  farfield.setPreview(false)
+  agree('previewPending: map closed')
+  farfield.onSwap(swap(81, 8102, { b1 }))
+  for _ = 1, 120 do step(free, camNorth); agree('previewPending: group start') end
+  T.check(farfield._tile(b1) and not o(b1).hidden and o(b1).pos.z == inst(b1).z,
+    'r263e: previewPending failure: the group shows the tile at its own height, not lifted')
+  -- 5. previewGroup (a prefetch tile in a waiting group: previewPending skips prefetch tiles): the same failure
+  local c1 = key(0, 3, 40); all[#all + 1] = c1
+  farfield.onSwap(swap(81, 8103, { c1, hold }))
+  farfield.onTile(tile(81, 0, 3, 40, { state = 'prefetch' }))
+  step(); step(); step()
+  T.check(inst(c1).loaded and inst(c1).prefetch, 'r263e: prefetch tile of a waiting group loaded (test setup)')
+  failOnce(o(c1), 'setHidden')
+  farfield.setPreview(true, 1000)
+  T.check(not pcall(step, free, camNorth), 'r263e: previewGroup threw at setHidden (test setup)')
+  agree('after a failed setHidden in previewGroup')
+  step(free, camNorth)
+  T.check(inst(c1).preview and not o(c1).hidden, 'r263e: previewGroup retried the tile the next frame')
+  agree('previewGroup retried')
+  farfield.setPreview(false)
+  agree('previewGroup: map closed')
+  T.check(o(c1).hidden and o(c1).pos.z == inst(c1).z, 'r263e: previewGroup tile hidden at its own height')
+end
+
 T.done('test_farfield')

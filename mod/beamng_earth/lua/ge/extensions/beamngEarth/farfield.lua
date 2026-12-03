@@ -744,13 +744,17 @@ function M.setPreview(on, eye)
   if on then preview.on, preview.owed = true, false return end   -- (tiles still previewed are wanted again)
   if not preview.on and not preview.owed then return end         -- (the closed map: nothing owed, no tile walk)
   preview.on, preview.owed = false, true
-  -- (back to the swap's own rule: previewed tiles hidden until their group starts; a tile's flag cleared after its
-  -- object was hidden and put back, so a retry redoes exactly the tiles a failure left)
+  -- (back to the swap's own rule: previewed tiles hidden until their group starts. Each field is recorded right
+  -- after the engine call that made it true and before the next one (tq263 r263e): a failing writePos leaves the tile
+  -- known hidden (a group start shows it again, refresh) and still flagged, so a retry redoes it and a reopened
+  -- preview takes it again (previewGroup / previewPending reconsider a flagged tile that is hidden))
   for _, inst in pairs(pending) do
     if inst.preview then
       local o = getObj(inst)
-      if o then setHidden(o, true); writePos(o, inst, 0) end
-      inst.hidden, inst.off, inst.preview = true, 0, nil
+      if o then setHidden(o, true) end
+      inst.hidden = true
+      if o then writePos(o, inst, 0) end
+      inst.off, inst.preview = 0, nil
     end
   end
   preview.owed = false
@@ -769,12 +773,11 @@ local function previewGroup(g)
   end
   for _, key in ipairs(g.add) do
     local a = pending[key]
-    if a and a.loaded and not a.failed and not a.preview and visibleCover(coverOf(a)) then
+    if a and a.loaded and not a.failed and (not a.preview or a.hidden) and visibleCover(coverOf(a)) then
       local o = getObj(a)
-      if o then
-        writePos(o, a, lift)
-        setHidden(o, false)
-        a.off, a.hidden, a.preview = lift, false, true
+      if o then          -- (each field recorded after its own call: a failing setHidden leaves the lift known)
+        writePos(o, a, lift); a.off = lift
+        setHidden(o, false); a.hidden, a.preview = false, true
       end
     end
   end
@@ -785,12 +788,11 @@ end
 local function previewPending()
   local lift = max(M.PREVIEW_LIFT_MIN_M, min(200, preview.eye * M.PREVIEW_LIFT_EYE_SHARE * 0.5))
   for _, a in pairs(pending) do
-    if a.loaded and not a.failed and not a.preview and not a.prefetch and visibleCover(coverOf(a)) then
+    if a.loaded and not a.failed and (not a.preview or a.hidden) and not a.prefetch and visibleCover(coverOf(a)) then
       local o = getObj(a)
       if o then
-        writePos(o, a, lift)
-        setHidden(o, false)
-        a.off, a.hidden, a.preview = lift, false, true
+        writePos(o, a, lift); a.off = lift
+        setHidden(o, false); a.hidden, a.preview = false, true
       end
     end
   end
