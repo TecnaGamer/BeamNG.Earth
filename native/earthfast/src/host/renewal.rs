@@ -99,19 +99,25 @@ fn start_renewal<'py>(
     anchor: &Obj<'py>,
     tile: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
+    // One lease table owns the slot (server/farowner.py): a slot not free is joined (or
+    // waited for, under a restore or a delete) as Server.tile does, never a second writer.
     let aio = s.py().import("asyncio")?;
-    let inflight = s.getattr("tile_inflight")?;
-    let existing = inflight.call_method1("get", (ck,))?;
-    if !existing.is_none() {
-        return aio.call_method1("shield", (existing,));
+    let lease = s.call_method1("_far_admit", (ck, "renew"))?;
+    if lease.is_none() {
+        return s.call_method1("_far_join", (ck, anchor, tile));
     }
     let loop_ = aio.call_method0("get_running_loop")?;
-    let task = loop_.call_method1(
-        "create_task",
-        (s.call_method1("_renew_slot", (&loop_, ck, info, anchor, tile))?,),
-    )?;
-    s.getattr("renewing")?.call_method1("add", (ck,))?;
-    inflight.set_item(ck, &task)?;
+    let task = s
+        .call_method1("_renew_slot", (&loop_, &lease, info, anchor, tile))
+        .and_then(|coro| loop_.call_method1("create_task", (coro,)));
+    let task = match task {
+        Ok(task) => task,
+        Err(e) => {
+            s.call_method1("_far_release", (&lease,))?;
+            return Err(e);
+        }
+    };
+    s.call_method1("_far_bind", (&lease, &task))?;
     aio.call_method1("shield", (task,))
 }
 

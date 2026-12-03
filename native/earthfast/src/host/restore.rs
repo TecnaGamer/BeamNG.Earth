@@ -1,5 +1,7 @@
 //! Chunked restore on the server's restore executor. One find can overlap one write.
-//! All tile-cache publication and streamer wakes run on the loop.
+//! All tile-cache publication and streamer wakes run on the loop. Each restored slot is
+//! under a restore lease of its own (server/farowner.py): a chunk publishes a slot only
+//! while its lease still holds it, and the batch's end releases its own leases only.
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 type Obj<'py> = Bound<'py, PyAny>;
@@ -11,10 +13,12 @@ fn wake(s: &Obj<'_>) -> PyResult<()> {
     Ok(())
 }
 
+/// The batch's end (its future done): the leases no chunk published released (their
+/// slots go to the usual build; a lease that went already changes nothing).
 #[pyfunction]
 pub(super) fn restore_finished(
     s: &Obj<'_>,
-    cks: &Obj<'_>,
+    leases: &Bound<'_, PyDict>,
     future: &Obj<'_>,
     log: &Obj<'_>,
 ) -> PyResult<()> {
@@ -24,34 +28,40 @@ pub(super) fn restore_finished(
             log.call_method1("warning", ("far restore failed: %r", error))?;
         }
     }
-    let pending = s.getattr("restoring")?;
-    for ck in cks.try_iter()? {
-        if pending.contains(ck?)? {
-            pending.call_method1("difference_update", (cks,))?;
-            return wake(s);
-        }
+    let mut released = false;
+    for lease in leases.values() {
+        released |= s.call_method1("_far_release", (lease,))?.is_truthy()?;
+    }
+    if released {
+        wake(s)?;
     }
     Ok(())
 }
 
+/// A chunk on the loop: each slot's restored record published (as a build's: _tile_done,
+/// which releases the lease first and publishes only if it still held the slot); a miss
+/// releases its lease (the usual build then).
 #[pyfunction]
 pub(super) fn restore_publish(
     s: &Obj<'_>,
     cks: &Obj<'_>,
     infos: &Bound<'_, PyDict>,
+    leases: &Bound<'_, PyDict>,
 ) -> PyResult<()> {
     let loop_ = s.py().import("asyncio")?.call_method0("get_running_loop")?;
-    let pending = s.getattr("restoring")?;
-    let tiles = s.getattr("tiles")?;
-    let inflight = s.getattr("tile_inflight")?;
     for ck in cks.try_iter()? {
         let ck = ck?;
-        pending.call_method1("discard", (&ck,))?;
-        if let Some(info) = infos.get_item(&ck)? {
-            if !info.is_none() && !tiles.contains(&ck)? && !inflight.contains(&ck)? {
+        let Some(lease) = leases.get_item(&ck)? else {
+            continue;
+        };
+        match infos.get_item(&ck)? {
+            Some(info) if !info.is_none() => {
                 let f = loop_.call_method0("create_future")?;
                 f.call_method1("set_result", (info,))?;
-                s.call_method1("_tile_done", (ck, f))?;
+                s.call_method1("_tile_done", (ck, f, lease))?;
+            }
+            _ => {
+                s.call_method1("_far_release", (lease,))?;
             }
         }
     }
@@ -68,6 +78,7 @@ pub(super) fn restore_batches<'py>(
     globals: &Bound<'py, PyDict>,
     first: usize,
     chunk: usize,
+    publish: &Obj<'py>,
 ) -> PyResult<()> {
     let py = s.py();
     let n = s.call_method0("fin_name_len")?;
@@ -186,14 +197,14 @@ pub(super) fn restore_batches<'py>(
         )?;
         loop_.call_method1(
             "call_soon_threadsafe",
-            (s.getattr("_restored")?, keys(&batch)?, infos),
+            (publish, keys(&batch)?, infos),
         )?;
         let Some(next) = next else {
             if at < tiles.len() {
                 loop_.call_method1(
                     "call_soon_threadsafe",
                     (
-                        s.getattr("_restored")?,
+                        publish,
                         keys(&tiles.get_slice(at, tiles.len()))?,
                         PyDict::new(py),
                     ),

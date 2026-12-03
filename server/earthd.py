@@ -133,6 +133,7 @@ import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
 import latework  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
+import farowner  # noqa: E402
 import signstream  # noqa: E402
 import roadsigns as roadsignsmod  # noqa: E402
 import designs as designsmod  # noqa: E402
@@ -528,6 +529,8 @@ HM_KEEP_SENT = 2            # terrains handed to the mod but maybe not committed
 # Generated far-tile files kept per server, by layout: a 64-cell tile is ~3.7x the bytes (348 KB)
 # and a pose needs ~300 tiles instead of ~811 (docs/V1_4_SPEC.md §3.1).
 TILE_CACHE = {32: 6000, 64: 2500}
+FAR_LEASE_NATIVE = 682         # earthfast with the far slot leases (farowner.py): restore_batches' publish callable,
+                                # restore_publish / restore_finished by lease, start_renewal through _far_admit
 TILE_EVICT_SLACK = 0.05         # a full far-tile cache is evicted this far under its cap at once (Server._tile_done)
 HM_THREADS = 4
 HM_REQUEST_THREADS = 2          # Server.hm_req_pool: the request lane's (they wait on its block process)
@@ -1388,7 +1391,7 @@ class Server:
         self.retex_todo = set()
         self.snow_gen = 0               # snow state changes so far (snow_changed) and their (fields, uniform) ...
         self.snow_hist = {}
-        self.tile_gen = {}              # ... far tile renders in flight -> the snow generation they were submitted at
+        # (... a far tile render in flight reads the snow generation of its lease's admission: farowner.Lease.snow_gen)
         self.retex_busy = 0
         self._retex_next = 0.0
         self._retex_timer = None
@@ -1581,8 +1584,10 @@ class Server:
         self.hm_sent = _SentLog(maxlen=HM_KEEP_SENT)
         # Far tiles: (anchorId, key) -> TileInfo, LRU order; files are far_<anchorId>_<key>.<fmt>.
         self.tiles = OrderedDict()
+        # Who writes a far tile slot: ONE lease table (farowner.py); tile_inflight / restoring / renewing are its views.
         self.renewing = set()
         self.tile_inflight = {}
+        farowner.init(self)
         # A node across the global tiles' region edge is a piece per global tile it overlaps (farfield.Piece), each
         # its node's geometry and texture cut: (anchorId, node key) -> {"built", "tex": (DDS bytes, bytes, sources,
         # pending regions)} of the last few, so the node's other pieces build neither again
@@ -2214,9 +2219,7 @@ class Server:
         (2026-11-09, os.remove under a busy disk), every game message waiting."""
         path, ck = self.delete_queue.popleft()
 
-        # an evicted tile built again since (same file name) keeps its new file; ck callable: kept while it says so
-        # (asked again in the worker right before the file goes: a delete held up by a slow disk must not take the file
-        # of a tile built again meanwhile under the same name; the checks are membership reads)
+        # ck callable (a geotile's files): kept while it says so (asked again in the worker right before the file goes)
         if callable(ck):
             if ck():
                 return None
@@ -2225,25 +2228,43 @@ class Server:
                 if not ck():
                     self._remove(path)
             return work
-        if ck is None or (ck not in self.tiles and ck not in self.tile_inflight):
+        if ck is not None:
+            # a far tile slot's file (an evicted tile's; built again since under the same name: it stays): only while
+            # nothing caches or writes the slot, and the slot admits no writer until this unlink is done (farowner O4:
+            # Server.tile waits for it; the worker's own re-check it replaces raced a writer admitted between that
+            # check and the unlink)
+            if ck in self.tiles or ck in self.far_owner:
+                return None
+            farowner.deleting(self, ck)
+
             def work():
-                if ck is not None and (ck in self.tiles or ck in self.tile_inflight):
-                    return
-                if os.path.isdir(path):     # a released session's folder, queued after its files
-                    shutil.rmtree(path, ignore_errors=True)
-                    if loop is not None and os.path.isdir(path):
-                        if os.path.dirname(path) == self.root:
-                            # If this process exits before the retry, _scan_sessions must still find it.
-                            try:
-                                open(os.path.join(path, SESSION_MARKER), "ab").close()
-                            except OSError:
-                                pass
-                        loop.call_soon_threadsafe(loop.call_later, BLOCK_DELETE_RETRY_S,
-                                                  self._retry_session_folder, path)
-                else:
+                try:
                     self._remove(path)
+                finally:
+                    if loop is None:            # (_delete_one: no loop, on its caller's thread)
+                        farowner.deleted(self, ck)
+                    else:
+                        try:
+                            loop.call_soon_threadsafe(farowner.deleted, self, ck)
+                        except RuntimeError:    # (the loop closed: nothing waits on it any more)
+                            farowner.deleted(self, ck)
             return work
-        return None
+
+        def work():
+            if os.path.isdir(path):     # a released session's folder, queued after its files
+                shutil.rmtree(path, ignore_errors=True)
+                if loop is not None and os.path.isdir(path):
+                    if os.path.dirname(path) == self.root:
+                        # If this process exits before the retry, _scan_sessions must still find it.
+                        try:
+                            open(os.path.join(path, SESSION_MARKER), "ab").close()
+                        except OSError:
+                            pass
+                    loop.call_soon_threadsafe(loop.call_later, BLOCK_DELETE_RETRY_S,
+                                              self._retry_session_folder, path)
+            else:
+                self._remove(path)
+        return work
 
     def flush_pack_deletes(self, budget_s=5.0):
         """A clean exit: the queued deletes of packed photo copies in the game's terrain texture cache done now (the
@@ -5360,13 +5381,6 @@ class Server:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
 
-    def _note_snow_gen(self, ck):
-        """A far tile render of ck submitted now: the snow generation it reads (or a later one), for _tile_done."""
-        gens = getattr(self, "tile_gen", None)
-        if gens is None:
-            gens = self.tile_gen = {}
-        gens[ck] = getattr(self, "snow_gen", 0)
-
     def _snow_since(self, gen0, ck, info):
         """Did far tile ck's snow look change after snow generation gen0 (its render's, submitted then: it read that
         state or a later one)? A generation no longer kept counts as a change."""
@@ -7540,28 +7554,44 @@ class Server:
         """Event loop (Connection._stream): the connection's queued far tiles that the revisit cache may hold finished
         put back in bulk (restore_far) when there are MIN_BATCH or more not tried yet; once per queue. Not with the
         3D map open (its textures follow the screen) nor for a coarse cover's or a piece's tiles."""
-        fast.require(557, "bulk far restore")
+        fast.require(FAR_LEASE_NATIVE, "bulk far restore")
         reservation = conn.far.reserve_restore(conn, self, anchor, farrestoremod.MIN_BATCH)
         if reservation is None:
             return
-        tiles, keys = reservation
+        # each slot under a restore lease of its own, all admitted in this loop turn (farowner O1); a slot owned or
+        # being deleted since the reservation's checks is left to the usual build, to be tried again later
+        leases, kept = {}, []
+        for t, ck in zip(*reservation):
+            lease = farowner.admit(self, ck, "restore")
+            if lease is None:
+                if getattr(self.far_owner.get(ck), "kind", None) != "restore":
+                    self.restoring.discard(ck)
+                self.restore_tried.discard(ck)
+                continue
+            leases[ck] = lease
+            kept.append(t)
+        if not leases:
+            return
         loop = asyncio.get_running_loop()
         try:
-            fut = loop.run_in_executor(self.restore_pool, self.restore_far, anchor, tiles, loop)
+            fut = loop.run_in_executor(self.restore_pool, self.restore_far, anchor, kept, loop, leases)
         except BaseException:
-            self.restoring.difference_update(keys)
-            self.restore_tried.difference_update(keys)
+            for lease in leases.values():
+                farowner.release(self, lease)
+            self.restore_tried.difference_update(leases)
             raise
-        fut.add_done_callback(lambda f: fast._ef.restore_finished(self, keys, f, log))
+        fut.add_done_callback(lambda f: fast._ef.restore_finished(self, leases, f, log))
 
-    def restore_far(self, anchor, tiles, loop):
-        fast.require(557, "restore_batches")
-        fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK)
+    def restore_far(self, anchor, tiles, loop, leases):
+        """Restore executor: the batch's tiles found and written, each chunk published on the loop by _restored."""
+        fast.require(FAR_LEASE_NATIVE, "restore_batches")
+        fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK,
+                                 functools.partial(self._restored, leases))
 
-    def _restored(self, cks, infos):
-        """Event loop: a restore chunk's tiles: the ones put back into the tile cache (as a build's: _tile_done), the
-        rest left to the usual build; the streamers woken."""
-        fast._ef.restore_publish(self, cks, infos)
+    def _restored(self, leases, cks, infos):
+        """Event loop: a restore chunk's tiles: the ones put back into the tile cache (as a build's: _tile_done) while
+        their restore lease still holds the slot, the rest left to the usual build; the streamers woken."""
+        fast._ef.restore_publish(self, cks, infos, leases)
 
     @staticmethod
     def write_file(path, data):
@@ -7878,8 +7908,9 @@ class Server:
         Connection.prebuild_coarse)."""
         ck = self.far_ck(anchor.id, tile.key)
         loop = self.loop = asyncio.get_running_loop()
-        if ck in self.renewing:
-            fut = self.tile_inflight[ck]
+        holder = self.far_owner.get(ck)
+        if holder is not None and holder.kind == "renew":
+            fut = holder.fut
             return asyncio.shield(fut) if shield else fut
         prev = None
         if ck in self.tiles:
@@ -7889,11 +7920,17 @@ class Server:
                 f.set_result(self.tiles[ck])
                 return f
             prev = self.tiles[ck]           # --colormatch: its texture is rendered again
-        fut = self.tile_inflight.get(ck)
-        if fut is None:
-            Server._note_snow_gen(self, ck)         # (the snow state it reads: _tile_done checks it)
-            fut = self.tile_inflight[ck] = loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev)
-            fut.add_done_callback(lambda f: self._tile_done(ck, f))
+        if holder is not None and holder.kind != "restore":
+            fut = holder.fut                # (its one writer: joined)
+        elif holder is not None or ck in self.far_deleting:
+            # a restore writes the slot, or a delete of its old files runs: asked again once that is done (the
+            # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
+            fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
+        else:
+            lease = farowner.start(self, ck, "build",
+                                   lambda: loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev))
+            fut = lease.fut
+            fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
         if not shield:
             return fut
         # A connection may stop waiting at a rebase or disconnect. Cancelling the
@@ -7907,7 +7944,7 @@ class Server:
         prune_delay ago: after a far_swap / far_remove the mod still shows the tile until the
         swap has run (its adds load within the governor budget, then a 0.5 s crossover) and
         deletes it time-sliced, and a shape file must not vanish under a live TSStatic."""
-        out = self.matslots.held_owners() | self.renewing
+        out = self.matslots.held_owners() | set(self.far_owner)     # (a slot's writer: never evicted under it)
         now = time.monotonic()
         for c in self.connections:
             # (shown, sent, retired, in flight and desired: built for the active anchor but not sent yet, evicting
@@ -7967,10 +8004,14 @@ class Server:
             for old in list(itertools.islice(d, len(d) - LOD_ERRS_MAX * 3 // 4)):
                 del d[old]
 
-    def _tile_done(self, ck, fut):
-        self.tile_inflight.pop(ck, None)
-        gens = getattr(self, "tile_gen", None)
-        gen0 = gens.pop(ck, None) if gens is not None else None
+    def _tile_done(self, ck, fut, lease):
+        """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
+        still holds the slot publishes (farowner O2): a finished writer whose lease went changes nothing."""
+        if not farowner.release(self, lease):
+            if not fut.cancelled():
+                fut.exception()             # (retrieved: no "never retrieved" warning)
+            return
+        gen0 = lease.snow_gen
         moved = gen0 is not None and gen0 != getattr(self, "snow_gen", 0)
         if fut.cancelled() or fut.exception() is not None:
             prev = self.tiles.get(ck)
@@ -8042,27 +8083,57 @@ class Server:
         return matslotsmod.write_renewal(self, ck, info, cdae.PACKED)
 
     def reslot(self, ck, info):
+        """A cached tile's shape restamped with a new name now (on the loop); a slot with a writer is left to it."""
+        if ck in self.far_owner or ck in self.far_deleting:
+            return info
         return matslotsmod.reslot_sync(self, ck, info)
 
     def renew_slot(self, ck, info, anchor, tile):
         """One producer holds the slot through I/O and publication, even across a disconnect."""
+        fast.require(FAR_LEASE_NATIVE, "far tile renewal")
         return matslotsmod.start_renewal(self, ck, info, anchor, tile)
 
-    async def _renew_slot(self, loop, ck, info, anchor, tile):
+    def _far_admit(self, ck, kind):
+        """(native start_renewal) farowner.admit."""
+        return farowner.admit(self, ck, kind)
+
+    def _far_bind(self, lease, fut):
+        farowner.bind(self, lease, fut)
+
+    def _far_release(self, lease):
+        """(native restore_publish / restore_finished) farowner.release: True when lease held its slot."""
+        return farowner.release(self, lease)
+
+    def _far_join(self, ck, anchor, tile):
+        """(native start_renewal, slot not free) the holder's future, or Server.tile's answer (a restore or a delete
+        under way: it waits for it)."""
+        fut = farowner.join(self, ck)
+        return asyncio.shield(fut) if fut is not None else self.tile(anchor, tile)
+
+    async def _renew_slot(self, loop, lease, info, anchor, tile):
+        """The renewal under lease (start_renewal admitted it): restamp, or rebuild as a new attempt of the same lease.
+        It publishes only while it holds the slot and releases only its own lease (a re-render its rebuild's record
+        queued keeps its own: farowner O2); a running write keeps the lease until it is done, even if this task is
+        cancelled."""
+        ck = lease.ck
+        work = loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
         try:
             try:
-                renewed = await loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
+                renewed = await asyncio.shield(work)
             except (OSError, ValueError) as exc:
                 log.warning("tile %s of anchor %d: material name not renewed (%s)", ck[1], ck[0], exc)
-                Server._note_snow_gen(self, ck)
-                built = matslotsmod.rebuild_renewal(self, ck, anchor, tile, loop)
-                await built
-                self._tile_done(ck, built)
-                return built.result()
+                attempt = farowner.regen(self, lease)
+                work = matslotsmod.rebuild_renewal(self, ck, anchor, tile, loop)
+                work.add_done_callback(lambda f: self._tile_done(ck, f, lease) if lease.attempt == attempt else None)
+                return await asyncio.shield(work)
+            if not farowner.holds(self, lease):
+                return self.tiles.get(ck, renewed)
             return matslotsmod.finish_renewal(self, ck, info, renewed)
         finally:
-            self.renewing.discard(ck)
-            self.tile_inflight.pop(ck, None)
+            if work.done():
+                farowner.release(self, lease)
+            else:
+                work.add_done_callback(lambda f: (f.cancelled() or f.exception(), farowner.release(self, lease)))
 
     def _evict_tile(self, ck):
         info = self.tiles.pop(ck)
@@ -8197,10 +8268,10 @@ class Server:
         for ck in list(self.retex_todo):
             info = self.tiles.get(ck)
             viewers = self._retex_viewers(ck) if info is not None and info.stale else []
-            if not viewers or ck in self.tile_inflight or (ck[0] not in self.anchors and ck[0] != GLOBAL_AID) \
+            if not viewers or farowner.busy(self, ck) or (ck[0] not in self.anchors and ck[0] != GLOBAL_AID) \
                     or (ck not in self.degraded and info.retex_repeat >= RETEX_REPEAT):
                 self.retex_todo.discard(ck)
-                if info is not None and info.stale and ck not in self.tile_inflight:
+                if info is not None and info.stale and not farowner.busy(self, ck):
                     self.retex_stats["dropped"] += 1
                 continue
             if ck in self.degraded and self.imagery_down():
@@ -8240,9 +8311,13 @@ class Server:
             anchor = self.anchors.get(ck[0]) or self.anchors.get(viewers[0].active if viewers else None)
             if anchor is None:
                 continue
-            Server._note_snow_gen(self, ck)         # (the snow state it reads: _tile_done checks it)
-            fut = self.tile_inflight[ck] = self.loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev)
-            fut.add_done_callback(lambda f, ck=ck: self._tile_done(ck, f))
+            loop = self.loop
+            lease = farowner.start(self, ck, "retex",
+                                   lambda: loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev))
+            if lease is None:               # (_retex_pick passed over busy slots: not reached)
+                continue
+            fut = lease.fut
+            fut.add_done_callback(lambda f, ck=ck, lease=lease: self._tile_done(ck, f, lease))
             fut.add_done_callback(self._retex_done)
             self.retex_busy += 1
             self.retex_stats["started"] += 1
@@ -8306,7 +8381,7 @@ class Server:
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        busy = {k[0] for k in self.tile_inflight} | {k[0] for k in self.restoring}
+        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting}
         busy.update(k[0] for k in self.hm_inflight)
         busy.update(k[0] for k in self.prov_info)
         busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)

@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
+import farowner  # noqa: E402
 import genground  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
@@ -242,7 +243,7 @@ class SchedulerTest(unittest.TestCase):
         async def body():
             fut = asyncio.get_running_loop().create_future()
             fut.set_result(info)
-            s._tile_done(ck, fut)
+            s._tile_done(ck, fut, farowner.admit(s, ck, "retex"))
         self.run_loop(body)
         self.assertEqual([m["key"] for m in self.conn.msgs], ["0_1_0"])
 
@@ -257,7 +258,7 @@ class SchedulerTest(unittest.TestCase):
         async def body():
             fut = asyncio.get_running_loop().create_future()
             fut.set_result(info)
-            s._tile_done(ck, fut)
+            s._tile_done(ck, fut, farowner.admit(s, ck, "retex"))
         self.run_loop(body)
         self.assertEqual(self.conn.msgs, [{"type": "far_retex", "anchorId": 1, "key": "0_1_0",
                                            "texture": f"{s.vfs_dir}/far_1_0_1_0_r1.dds"}])
@@ -320,7 +321,7 @@ class SchedulerTest(unittest.TestCase):
         fut.set_result(replace(before, texture=s.texture_name(1, "0_1_0", 1), rev=1, stale=True))
 
         async def body():
-            s._tile_done(ck, fut)
+            s._tile_done(ck, fut, farowner.admit(s, ck, "retex"))
         self.run_loop(body, settle=0.2)
         self.assertNotIn(ck, s.degraded)
         self.assertEqual(s.tiles[ck].retex_repeat, 1)

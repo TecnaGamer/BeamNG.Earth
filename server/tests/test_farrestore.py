@@ -216,7 +216,7 @@ class FarRestoreTest(unittest.TestCase):
         srv.far_pool = types.SimpleNamespace(submit=submit)
         loop = types.SimpleNamespace(call_soon_threadsafe=lambda cb, keys, infos: published.append((keys, infos)))
         with mock.patch.object(farrestore, "FIRST_CHUNK", 2), mock.patch.object(farrestore, "CHUNK", 3):
-            srv.restore_far(anchor, tiles, loop)
+            srv.restore_far(anchor, tiles, loop, {})
             self.assertEqual(calls, [[t.key for t in tiles[:2]]])
             self.assertEqual([keys for keys, _ in published], [[(7, t.key) for t in batch]
                                                               for batch in (tiles[:2], tiles[2:])])
@@ -224,7 +224,7 @@ class FarRestoreTest(unittest.TestCase):
             calls.clear()
             published.clear()
             hits.update(t.key for t in tiles[::2])
-            srv.restore_far(anchor, tiles, loop)
+            srv.restore_far(anchor, tiles, loop, {})
         self.assertEqual(calls, [[t.key for t in batch] for batch in (tiles[:2], tiles[2:5], tiles[5:])])
         records = {ck: info for _, infos in published for ck, info in infos.items()}
         self.assertEqual(set(records), {(7, k) for k in hits})
