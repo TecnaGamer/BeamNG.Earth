@@ -51,7 +51,9 @@ class SpeedTaperLengthTest(unittest.TestCase):
         for i in (0, 1):
             t = roads.road_tapers(f)[i]
             self.assertEqual(len(t), 1)
-            self.assertEqual(len(t[0]), 5, "its stretch of the road's line: tapered along the road")
+            # (its stretch of the road's line: tapered along the road; then the joint's centre by sides, fork #331)
+            self.assertIn(len(t[0]), (5, 6))
+            self.assertEqual(len(t[0][4]), 2, "its stretch of the road's line: tapered along the road")
         fresh(f)
 
     def test_a_street_tapers_shorter_than_a_trunk_road(self):

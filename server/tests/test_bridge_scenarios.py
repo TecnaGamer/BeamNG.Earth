@@ -119,7 +119,9 @@ class LaneTaperScenarios(unittest.TestCase):
     "the bridge geometry as lanes merge and split is rough")."""
 
     def test_two_ground_roads_meet_half_way(self):
+        """As many lanes on each side (the map's count): both run to half way."""
         f = chain([10.0, 16.0])
+        f.attrs["osm_lanes"] = np.array([2.0, 2.0])
         self.assertAlmostEqual(width_at(f, 0, 0.0), 13.0, delta=0.05, msg="the narrow one widens to half way")
         self.assertAlmostEqual(width_at(f, 1, 0.0), 13.0, delta=0.05, msg="the wide one narrows to half way")
         span = roads.road_tapers(f)[0][0][3]        # (its speed's length: test_speed_tapers)
@@ -129,6 +131,20 @@ class LaneTaperScenarios(unittest.TestCase):
         self.assertTrue(np.all(np.diff(ws) >= -1e-9), "widening steadily")
         self.assertLess(float(np.abs(np.diff(ws)).max()), 6.0 / 2 / 29 * 1.9,
                         "no step (the quintic: at most 1.875x the mean rate)")
+
+    def test_the_road_with_more_lanes_tapers_alone(self):
+        """More lanes on each side (the width rule's count): the road with fewer keeps its width, the other narrows
+        to it (GitHub fork #331: the lanes kept stand, the added ones open at its edges)."""
+        f = chain([10.0, 16.0])
+        counts = [roads.lane_counts(roads.lane_lines(sp, roads.lane_tags(f, i)), sp)[0]
+                  for i, sp in enumerate(roads.road_specs(f))]
+        self.assertLess(counts[0], counts[1])
+        self.assertEqual(roads.road_tapers(f)[0], (), "the narrow one keeps its own")
+        self.assertAlmostEqual(width_at(f, 1, 0.0), 10.0, delta=0.05, msg="the wide one narrows to it")
+        span = roads.road_tapers(f)[1][0][3]
+        self.assertAlmostEqual(width_at(f, 1, span + 1), 16.0, delta=0.01)
+        ws = [width_at(f, 1, x) for x in np.linspace(0.0, span, 30)]
+        self.assertTrue(np.all(np.diff(ws) >= -1e-9), "widening steadily")
 
     def test_ground_road_meets_a_wider_deck_at_its_width(self):
         """The deck keeps its width (its parapets and collision): the road onto it takes all of the change."""
@@ -373,6 +389,23 @@ class RampTieScenarios(unittest.TestCase):
         _grade, radius = roadlaws.laws(types.SimpleNamespace(cls="trunk", kmh=None))
         bend = np.abs(np.diff(np.diff(pz) / 4.0)) / 4.0
         self.assertLessEqual(float(bend.max()), 1.0 / radius * 1.05, "no tighter than the trunk's vertical curve")
+
+    def test_end_where_its_own_road_goes_on_keeps_its_height(self):
+        # (#347) a narrower tube beside a wider one, both from their portals: its own road goes on on the ground from
+        # its portal, so the tie leaves that end at the solve's height (Porte Maillot: tied there to the wider tube,
+        # 12 cm over its own road, an 8.5 cm step in the ground before the portal)
+        xs = np.arange(0.0, 121.0, 4.0)
+        wide = np.c_[xs[xs <= 40.0], np.zeros(int((xs <= 40.0).sum()))]    # (beside it for its first 40 m)
+        part = np.c_[xs, np.full(len(xs), -7.5)]           # (its slab joined to the wide one's, its end on it)
+        wz = np.full(len(wide), 32.57)
+        pz = 32.44 - 0.004 * xs
+        wspec = roads.Spec(width=14.2, kind="paved", urban=False, cls="trunk", oneway=True)
+        pspec = roads.Spec(width=8.3, kind="paved", urban=False, cls="trunk", oneway=True)
+        _, tied = roads._tie_beside([wide, part], [wz, pz], [wspec, pspec])
+        self.assertAlmostEqual(float(tied[0]), 32.57, places=6, msg="without its own road there: tied at the fork")
+        own = np.array([[-40.0, -7.5], [0.0, -7.5]])          # (its road on the ground, ending at the portal)
+        _, kept = roads._tie_beside([wide, part], [wz, pz], [wspec, pspec], own_ends=[None, own])
+        np.testing.assert_allclose(kept, pz, err_msg="its portal is its own road's: the solve's heights stand")
 
     def test_abutment_beside_the_road_keeps_its_height(self):
         # a ramp running beside its road the whole way from the fork to its own abutment, climbing from the ground

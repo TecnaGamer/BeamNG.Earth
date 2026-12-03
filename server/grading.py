@@ -3929,27 +3929,44 @@ class _Planner:
         """[(line (k, 3): x, y and its top's height in the frame, half width of its slab)] of the decks of cell key's
         roads as the 3D solve laid them (its "deck" pieces, _shape_region): what the ground stays under (under_decks,
         #195), kept with the cell's plans (_plan_cell, plancache). The slab is the deck builder's (the road's width
-        and roadmesh.PARAPET_W each side)."""
+        and roadmesh.PARAPET_W each side). A deck the solve makes of a road on the ground over a tube (grade3d.decks:
+        its "set" piece's points on the deck, cell_profiles' on) is one of them: left out, the ground stood over it,
+        the slope of the road beside the Peripherique's trunk at Porte Maillot 0.6 m over the deck the solve made of it
+        over the tube under it (#339)."""
         from grade3d import outputs as _g3o
-        half = {}       # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
+        half, ghalf = {}, {}    # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
         for m in self._shape_members(key):
-            if m.kind == "deck":
+            if m.kind in ("deck", "ground"):
                 road = _g3o.fid_of(m).partition("~lanes")[0]
-                half[road] = max(half.get(road, 0.0), float(m.half))
-        if not half:
+                into = half if m.kind == "deck" else ghalf
+                into[road] = max(into.get(road, 0.0), float(m.half))
+        if not half and not ghalf:
             return []
         reg = self._shape_region(key)
         out = []
+
+        def add(xy, z, h):
+            if len(xy) >= 2 and np.isfinite(z).all() and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
+                out.append((np.ascontiguousarray(np.c_[xy, z]), h + roadsmod.roadmesh.PARAPET_W))
+
         for fid in sorted(reg):
             road = fid.partition("~lanes")[0]
-            if road not in half:
-                continue
             for it in reg[fid]:
                 xy, z = np.asarray(it[0], np.float64)[:, :2], np.asarray(it[1], np.float64)
-                if it[2] != "deck" or len(xy) < 2 or not np.isfinite(z).all():
-                    continue
-                if float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
-                    out.append((np.ascontiguousarray(np.c_[xy, z]), half[road] + roadsmod.roadmesh.PARAPET_W))
+                if it[2] == "deck" and road in half:
+                    add(xy, z, half[road])
+                elif it[2] == "set" and len(it) > 5 and road in ghalf:
+                    on = np.asarray(it[5], bool)
+                    i = 0
+                    while i < len(on):      # (each run of the piece's points on a deck, as its own deck)
+                        if not on[i]:
+                            i += 1
+                            continue
+                        j = i
+                        while j + 1 < len(on) and on[j + 1]:
+                            j += 1
+                        add(xy[i:j + 1], z[i:j + 1], ghalf[road])
+                        i = j + 1
         return out
 
     def _cell_unders(self, key):
@@ -7615,7 +7632,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(685, "plan_merge")     # (685: a trimmed side road keeps its own heights, #321; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(686, "plan_merge")     # (686: a trimmed side road keeps its own heights, #321; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]

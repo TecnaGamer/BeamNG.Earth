@@ -8107,8 +8107,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 684: road_tapers' lanes (GitHub fork #282): attrs (n, 12) with each road's lanes, lanes on the left and lane
     // width; a road with lanes the one it meets has not tapers even at one width, as long as its added lanes ask; rows
     // (T, 7) with the road met and its end
-    // 685: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
+    // 685: road_tapers by sides (GitHub fork #331): attrs (n, 16) with each road's offset at its ends, a one-way
+    // road's added side and whether it is laid by lanes; rows (T, 8) with the joint's centre; inside_road_cuts' dseg
+    // (each segment's drawn half width)
+    // 686: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
     // the main road's height at its edge (fork #321); its ramp_m parameter gone
-    m.add("VERSION", 685)?;
+    m.add("VERSION", 686)?;
     Ok(())
 }

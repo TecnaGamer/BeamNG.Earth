@@ -99,8 +99,11 @@ class Mesh(unittest.TestCase):
         pts = np.c_[line(0, 40), np.full(11, 5.0)]
         ch = roads._chunk({**roads.TUNNEL, "deck": True, "tunnel": True}, 7.0, pts)
         ch.update(fixed=True, deck=True, tunnel=True, portal=[True, False])
-        P, T, UV, mats, M = roadmesh.tunnel([ch], (0.0, 0.0, 0.0))
-        self.assertEqual(mats, [roadmesh.TUNNEL_SIDE, roadmesh.TUNNEL_LIGHT, roadmesh.TUNNEL_INNER])   # (the inside darker)
+        whole = roadmesh.tunnel([ch], (0.0, 0.0, 0.0))
+        self.assertEqual(whole[3], [roadmesh.TUNNEL_SIDE, roadmesh.TUNNEL_LIGHT, roadmesh.TUNNEL_INNER])   # (the inside darker)
+        # (its floor's slab in the tunnel mesh too, under the floor: the tube's, #269)
+        self.assertTrue(np.isclose(whole[0][:, 2], 5.0 - roadmesh.DECK_DEPTH).any())
+        P, T, UV, mats, M = roadmesh._tubes([ch], (0.0, 0.0, 0.0))       # (the tube itself)
         lamp = T[M == 1]
         self.assertGreater(len(lamp), 0)                          # the lamps: on both walls, faced into the tube
         self.assertTrue((P[lamp][:, :, 2] < 5.0 + roadmesh.TUNNEL_WALL_H).all())
@@ -146,6 +149,27 @@ class OpenUnderpass(unittest.TestCase):
         self.assertFalse(any(c.get("tunnel") for c in ch), "no tube or portals")
         self.assertTrue(any(c["m"] == roads.LOOK["paved"]["m"] for c in ch), "the road on the ground")
 
+    def test_a_road_crossing_over_it_is_its_cover(self):
+        # Porte Maillot (#292): the bare-earth elevation at the trench's floor all along the Peripherique's tube, the
+        # Avenue de Neuilly crossing over it graded 7 m higher (its lid left out of the elevation). Read on the
+        # elevation alone the tube was an open road and the grading dug the avenue down to its floor; the road over it
+        # covers it under its carriageway and TUNNEL_ROAD_CLEAR_M past it, the rest stays open
+        from test_roads import features, FRAME, LON, M_LON
+        f = features([[(-100, 0), (100, 0)], [(0, -60), (0, 60)]], ["trunk", "primary"], flags=[(0, "is_tunnel")])
+
+        def graded(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            return 10.0 + np.where(np.abs(e) < 6.0, 7.0, 0.0)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, graded)
+        tp.raw = lambda la, lo: np.full(np.shape(la), 10.0)
+        tube = [np.asarray(c["n"])[:, 0] for c in roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0))
+                if c.get("tunnel")]
+        self.assertTrue(tube, "a tube under the road")
+        lo, hi = min(x.min() for x in tube), max(x.max() for x in tube)
+        self.assertLess(lo, -6.0 - roads.TUNNEL_ROAD_CLEAR_M + 1e-6)
+        self.assertGreater(hi, 6.0 + roads.TUNNEL_ROAD_CLEAR_M - 1e-6)
+        self.assertLess(hi - lo, 60.0, "open away from the road")
+
     def test_under_a_hill_keeps_its_tube(self):
         from test_roads import LON, M_LON
 
@@ -178,7 +202,7 @@ class LowArch(unittest.TestCase):
             c["portal"] = [True, True]
         P, T, UV, mats, M = roadmesh.tunnel(tube, (0.0, 0.0, 0.0))
         self.assertIn(roadmesh.TUNNEL_STONE, mats)
-        self.assertNotIn(1, set(M.tolist()), "no lamps under an arch")
+        self.assertNotIn(roadmesh.TUNNEL_LIGHT, [mats[i] for i in set(M.tolist())], "no lamps under an arch")
         # its face to just over the ground over the portal (15 m here; the entrance's headwall a parapet over it,
         # portals.LOOKS), its top stone under that
         import portals
@@ -693,7 +717,7 @@ class KeepEdgesTest(unittest.TestCase):
         self.assertTrue(all(c.get("keep_edges") for c in floors))
 
         def uncovered(chunks):
-            m = roadmesh.deck(chunks, (0.0, 0.0, 0.0))
+            m = roadmesh.deck(chunks, (0.0, 0.0, 0.0), tunnel_floors=True)
             tris = np.asarray(m[0], np.float64)[np.asarray(m[1], np.int64)]
             pts, zs = [], []
             for s in np.arange(-7.5, 0.0, 1.0):                 # (the low piece: across its lanes)
@@ -1481,7 +1505,7 @@ class TubeJunction(unittest.TestCase):
         self.assertIn(("main.0#0", "tunnel"), self.hits(parts, before), "without the rule: a wall across the main lanes")
         ch = roads._tunnel_chunks(self.tunnels(parts), [], box)
         self.assertEqual(self.hits(parts, ch), [], "a truck passes on each road")
-        P, T = roadmesh.tunnel(ch, (0.0, 0.0, 0.0))[:2]
+        P, T = roadmesh._tubes(ch, (0.0, 0.0, 0.0))[:2]        # (the tubes: their floors' slabs aside)
         tri = P[T]
         lo, hi = tri.min(axis=1), tri.max(axis=1)
 

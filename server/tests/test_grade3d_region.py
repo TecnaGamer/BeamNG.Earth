@@ -261,6 +261,26 @@ def test_z_at_reads_what_every_segment_would_give():
     assert np.isnan(region.z_at(blk, "q", "set", pts, tan)).all()
 
 
+def test_z_at_reads_a_road_whichever_copy_of_it_its_block_solved():
+    # (Popoli's A25 west of its viaduct: its block solved the road under its own id, the cell asked for its lane
+    # section "<road>~lanes<a>-<b>" there, and no height was found: SolveMissing, the cell's plans not made)
+    x = np.linspace(0.0, 100.0, 11)
+    line = np.c_[x, np.zeros_like(x)]
+    seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
+    blk = region.Block((np.zeros(2), np.full(2, 1500.0)),
+                       {("r", "set"): seg(line, np.full(11, 5.0)),
+                        ("r~lanes010-020", "set"): seg(line + [0.0, 1.0], np.full(11, 7.0)),
+                        ("rx", "set"): seg(line, np.full(11, 9.0))}, 0.0, {})
+    tan = np.tile([1.0, 0.0], (3, 1))
+    pts = np.array([[50.0, 0.0], [50.0, 0.9], [50.0, 0.5]])
+    # (the nearest of the road's copies; as near, its own id's)
+    assert np.allclose(region.z_at(blk, "r", "set", pts, tan), [5.0, 7.0, 5.0])
+    assert np.allclose(region.z_at(blk, "r~lanes010-020", "set", pts, tan), [5.0, 7.0, 7.0])
+    assert np.allclose(region.z_at(blk, "r~lanes000-010", "set", pts, tan), [5.0, 7.0, 5.0])
+    assert np.isnan(region.z_at(blk, "r", "deck", pts, tan)).all()      # (another mode: another piece)
+    assert np.allclose(region.z_at(blk, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
+
+
 def test_a_block_with_no_answer_names_where_and_the_test_side_what():
     # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
     # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
