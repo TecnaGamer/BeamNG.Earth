@@ -8517,7 +8517,7 @@ class Server:
         """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
         (_prune_pass)."""
         if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
-                not any(a < keep_from for a in self.anchors):
+                not any(a < keep_from for a in self._known_anchor_ids()):
             return
         self._prune_scheduled.add(keep_from)
 
@@ -8526,6 +8526,15 @@ class Server:
             self._prune_ready.add(keep_from)
             self._prune_pass()
         asyncio.get_running_loop().call_later(self.prune_delay, due)
+
+    def _known_anchor_ids(self):
+        """The anchors retirement must know of: s.anchors and every connection's prepare pins (a ground prepare pins its
+        anchor at new_anchor and inserts it only after its terrain: a far_done of a newer anchor meanwhile saw nothing
+        older and never came back for it, Codex r259h S5)."""
+        ids = set(self.anchors)
+        for c in list(self.connections):
+            ids.update(getattr(c, "anchor_pins", ()))
+        return ids
 
     def _prune_again(self, keep_from):
         """prune(keep_from) kept a busy anchor: asked again at the next recheck (one timer for every keep_from)."""
@@ -8549,11 +8558,12 @@ class Server:
             self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
         # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
         # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
-        points = sorted(set(self.anchors) | held)
+        known = self._known_anchor_ids()
+        points = sorted(known | held)
         keep = []
         for k in sorted(self._prune_ready):
-            if not any(a < k for a in self.anchors):
-                continue                    # (nothing older left to forget)
+            if not any(a < k for a in known):
+                continue                    # (nothing older left to forget, nor being prepared)
             if keep and not any(keep[-1] <= a < k for a in points):
                 keep.pop()
             keep.append(k)
@@ -8578,7 +8588,9 @@ class Server:
             if a is not None:
                 busy.add(a)
             busy.update(getattr(c, "anchor_pins", ()))
-        retry = False
+        # (an older anchor still being prepared, pinned but not in s.anchors yet: this keep_from comes back for it once
+        # it can go, Codex r259h S5)
+        retry = any(a < keep_from for a in self._known_anchor_ids() - set(self.anchors))
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
         # (and indexed once by "<kind>_<anchor id>_": a scan of every name for each anchor and kind was ~10 x anchors x
@@ -11186,6 +11198,11 @@ class Connection:
         if not getattr(self, "closing", False):
             self.__dict__.setdefault("anchor_pins", {})[aid] = progress.get("seq")
 
+    def _commit_unpin(self, aid):
+        """A commit's handoff done (aid active from here on, or unknown): its pin and the finished older ones go."""
+        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._unpin_stale()
+
     def _unpin_stale(self):
         pins, running = self.__dict__.setdefault("anchor_pins", {}), self.__dict__.get("_prep_running", ())
         for aid in [aid for aid, seq in pins.items() if seq not in running and seq != getattr(self, "_prep_seq", 0)]:
@@ -11228,9 +11245,11 @@ class Connection:
                 self.s.horizon_grid(anchor, self.eye if self.eye is not None else 0.0)
             log.info("anchor %d (%.5f, %.5f) for the map's view in %.2f s (no block)", anchor.id, lat, lon,
                      time.perf_counter() - t0)
-            progress["done"] = True
-            self.send({"type": "anchor_ready", "requestId": req, "anchorId": anchor.id, "lat": lat, "lon": lon,
-                       "groundZ": None, "floorZ": None, "terrain": None, "provisional": False, "view": True})
+            # (done, the pin handed to the commit, only once the transport took the reply: conn_send is False when it
+            # did not, and a raise leaves done False; Codex r259h nit)
+            progress["done"] = self.send({"type": "anchor_ready", "requestId": req, "anchorId": anchor.id, "lat": lat,
+                                          "lon": lon, "groundZ": None, "floorZ": None, "terrain": None,
+                                          "provisional": False, "view": True}) is not False
             return
         # (a session's first place, or a jump: the provisional first block; the mod says so since 1.6.3, a teleport
         # under TELEPORT_PAUSE_M away waited 26 s for a graded first block in Manhattan, 2026-10-25)
@@ -11366,8 +11385,7 @@ class Connection:
                 log.warning("leaf calendar at the anchor: %s", e)
         if self.s.gas_stations:         # the shapes of the region's gas stations, preloaded (only that region's)
             ready["fuelShapes"] = gasstationsmod.style_shapes(gasstationsmod.style_of(lat, lon))
-        progress["done"] = True
-        self.send(ready)
+        progress["done"] = self.send(ready) is not False     # (see the view reply: only a reply the transport took)
         self.status(f"Terrain ready ({time.perf_counter() - t0:.1f} s)")
         if gz is not None and declared:     # (a player's teleport: not a rebase while driving, nor the level start)
             self.spawn(self.tunnel_floor_late(anchor, place or (0.0, 0.0), gz))
@@ -11552,8 +11570,6 @@ class Connection:
     def commit_anchor(self, aid):
         if aid == self.active:
             return
-        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)     # (active from here on, or unknown)
-        self._unpin_stale()
         if self.teleport_pending:
             self.teleport_pending = False
             self.wake.set()
@@ -11563,6 +11579,7 @@ class Connection:
         anchor = self.s.anchors.get(aid)
         if anchor is None:
             log.warning("commit of unknown anchor %r ignored", aid)
+            self._commit_unpin(aid)
             return
         old = self.s.anchors.get(self.active)
         if old is not None:
@@ -11602,6 +11619,7 @@ class Connection:
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
         self.active = aid
+        self._commit_unpin(aid)             # (after `active`: a raise before it left the anchor neither pinned nor active)
         self.desired = {}
         old_grid = self.s.horizon_grids.get(old.id) if old is not None else None
         self.prev_horizon = (old.frame, old_grid) if old_grid is not None and old_grid.merc is not None else None
