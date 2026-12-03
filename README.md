@@ -415,10 +415,32 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - Offline play from the download cache (with a size cap and "clear cache").
 - Overlapping physics blocks reuse raw land-cover classifications in a bounded native cache. Updated source
   data invalidates them; terrain slopes, underwater materials and road surfaces are still computed afresh.
-- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores, at most half) and its
+- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores; at most half of them, or of the CPU threads on a CPU
+  with two kinds of cores), the
+  **World server CPU core type** for CPUs with performance and efficiency cores (Intel 12th gen and newer;
+  `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; set once when the world server starts) and its
   priority (Low: the game always comes first; Normal: the map loads faster on a busy CPU), from the next world server
-  restart; and
-  **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
+  restart. The core type's choices:
+  - Auto: the world server is meant to take every efficiency core, up to half of the CPU threads, and at least one
+    performance core where the CPU has more than four; more performance cores only while the efficiency cores (each
+    counted as part of a core) fall short of its share, so with few efficiency cores or the bigger share of a machine
+    with little memory it can get several (10 performance + 2 efficiency cores: 2 of each). The game keeps at least
+    four performance cores (all of them on a CPU with four or fewer). This can leave the game fewer threads than
+    before: on a 6 performance + 8 efficiency core CPU (20 threads) the game gets 10 threads (5 performance cores)
+    where the old split gave it 13 (all 6 performance cores and one efficiency core). On some CPUs it is the old split
+    for some settings only: on 8 performance + 4 efficiency cores, with the usual share and no core count or a count of
+    6 or 8; not with a smaller count or the bigger share.
+  - Performance cores: the world server starts on performance cores only, while the game can spare them (the
+    loading boosts can still lend it other cores).
+  - Efficiency cores first: efficiency cores from the last, then performance cores. Close to the old split but not
+    the same: it can take every efficiency core where the old split stopped one short.
+  - A core count you pick counts cores of either kind (in Auto: one performance core, then efficiency cores, then
+    more performance cores if the count needs them) and can leave the game as few as one performance core.
+  CPUs whose cores are all alike, or whose core types cannot be told apart for sure, split as before. On Windows a
+  world server that a CPU Sets rule (Process Lasso, for example) already places is left where it is. This was
+  checked with simulated core layouts only.
+
+  The page's **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
   and the game keeps two until it has loaded.
 - **Restart world server** (at the top of the settings pages): the settings the world server reads only when it starts
   (the Experimental page, Ground grid, Ground, the server's CPU cores and priority, 3D models from 3dmr.eu, Max RAM's cache

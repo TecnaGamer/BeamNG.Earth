@@ -133,6 +133,20 @@ What changed in each release of BeamNG.Earth, newest first.
   made the game compile its shaders for that start; loading took about 3 s longer there. Not tested: other maps, the
   Steam Deck, starts through Steam, the Windows build under Proton, Windows. When it adds the option, the launcher's
   "Shader cache" line says so; it does not check what the game did with it.
+- On CPUs with performance and efficiency cores (Intel 12th gen and newer), the world server should no longer sit on
+  the efficiency cores alone: by default (Auto) it is meant to take every efficiency core that fits in half of the CPU
+  threads and at least one performance core (more only while its share is short, e.g. with few efficiency cores),
+  while the game keeps at least four performance cores. That can leave the game fewer threads than before (on a 6
+  performance + 8 efficiency core CPU: 10 of 20 instead of 13), and on some CPUs and settings Auto is the old split
+  exactly. A new Performance setting, **World server CPU core type** (Auto, Performance cores, Efficiency cores
+  first), chooses; Performance cores is meant to start the world server on performance cores only, where the game
+  can spare them; otherwise (for example four or fewer performance cores and no core count picked) it falls back to
+  Auto. A core count you pick is the most the world server takes, within the same limits. It is set once when the
+  world server starts. Where the core types cannot be told apart for sure, the old split is used. On
+  Windows, a world server that a CPU Sets rule (from Process Lasso, for example) places is left alone at its start,
+  and under the new split the game is moved to its cores only when it has no CPU Sets of its own; the loading boosts
+  still move the world server's processes as before. CPUs whose cores are all alike should split as before. We have
+  no such CPU to test on: this was checked with simulated core layouts only, so it may not help on every machine.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until

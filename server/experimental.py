@@ -102,15 +102,25 @@ SINCE_VERSION = {"roadSigns": 3}
 
 
 def read_settings(user_dir):
-    """The mod's settings file in the game's user folder as a dict ({} when there is none or it is unreadable)."""
+    """The mod's settings file in the game's user folder as a dict ({} when there is none or it is unreadable: any
+    failure of the read, e.g. RecursionError on a deeply nested file, never an exception out of here, tq259 round 4).
+    The other casing only LOCATES the file (the game writes it in lower case on Linux): the first name that exists is
+    the file, and a failed read of it is {} (tq259 round 6, Codex r259e #2: a retry after a failed read could open the
+    same file again on a case-insensitive volume, a newer save). The one reader (cpupin.settings_file is this)."""
     if not user_dir:
         return {}
     for name in (SETTINGS_FILE[1], SETTINGS_FILE[1].lower()):
         try:
-            with open(os.path.join(user_dir, SETTINGS_FILE[0], name), encoding="utf-8") as f:
+            f = open(os.path.join(user_dir, SETTINGS_FILE[0], name), encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            continue                    # (not under this name)
+        except Exception:
+            return {}                   # (there but not openable: denied, a folder)
+        try:
+            with f:
                 d = json.load(f)
-        except (OSError, ValueError):
-            continue
+        except Exception:
+            return {}
         return d if isinstance(d, dict) else {}
     return {}
 
@@ -137,10 +147,12 @@ def env_for(settings):
     return out
 
 
-def apply(environ, user_dir):
+def apply(environ, user_dir, d=None):
     """The player's Experimental switches (the settings file in user_dir) put into environ (a server's environment,
-    before it starts), a variable already set there kept. Returns the ids turned on, for the log."""
-    d = read_settings(user_dir)
+    before it starts), a variable already set there kept. Returns the ids turned on, for the log. d: the file as
+    read_settings read it (a supervisor's one read of a start, shared with its other settings), else read now."""
+    if d is None:
+        d = read_settings(user_dir)
     ids = chosen(d)
     for k, v in env_for(d).items():
         environ.setdefault(k, v)
