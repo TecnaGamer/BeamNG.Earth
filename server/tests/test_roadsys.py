@@ -3852,12 +3852,13 @@ def _brute_cells(lat, lon, z=14):
     lon = np.asarray(lon, np.float64).ravel()
     best = None
     for w in lon.tolist():
-        ext = max(((v - w) % 360.0) for v in lon.tolist())
-        if best is None or ext < best[1]:
-            best = (w, ext)
+        e = max((v if v >= w else v + 360.0) for v in lon.tolist())   # (the east end exactly: -180.0 + 360.0 is 180.0)
+        if best is None or e - w < best[2] - best[1]:
+            best = (None, w, e)
+    W, E = best[1], best[2]
+    best = (W, E - W)
     if best[1] > 180.0:
         return None
-    W, E = best[0], best[0] + best[1]
     S, N = float(lat.min()), float(lat.max())
     n = 1 << z
     c = np.arange(n)

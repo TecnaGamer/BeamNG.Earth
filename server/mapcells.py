@@ -234,9 +234,34 @@ def cells_for_coords(lat, lon, max_cells=4096, pad_lat=0.0, pad_lon=0.0):
     """Cells under a local footprint (its box: lon_span's west and east, so a footprint across +-180 is its few cells,
     never the world's), pad_lat / pad_lon (degrees) grow it. Away from +-180 the cells_for_bbox call of the raw min /
     max (tq259 r12: lon_span replaces r259d's unwrap round a frame origin)."""
+    lat = np.asarray(lat, np.float64).ravel()
+    lon = np.asarray(lon, np.float64).ravel()
     west, east = lon_span(lon)
-    return cells_for_bbox(float(np.min(lat)) - pad_lat, west - pad_lon, float(np.max(lat)) + pad_lat, east + pad_lon,
-                          max_cells=max_cells)
+    return _with_owners(cells_for_bbox(float(np.min(lat)) - pad_lat, west - pad_lon, float(np.max(lat)) + pad_lat,
+                                       east + pad_lon, max_cells=max_cells), lat, lon, ZOOM, max_cells)
+
+
+def _with_owners(cells, lat, lon, z, max_cells):
+    """(tq259 r13, Codex r259f P2 I3: THE completion of a points' box) cells (cells_for_bbox of the points' box, row-major
+    from its west column) and every point's own cell (cells_xy: cell_of's exact edge rules), in the box's row-major
+    order. cells_for_bbox is half-open (a box's east and south bounds exclude the cell beyond: cells_for_bbox of a cell's
+    own bounds is that one cell), so a point ON the east bound (-180.0 after 179.99999: x = 2**z, column 0) or on a row's
+    south edge lost its own cell (f05af7158: [179.99999, -180.0] gave column 16383 alone). Off an exact edge every owner
+    is in the box already: the same list, the same bits. More than max_cells: CellBudgetExceeded, as the box's."""
+    m = np.isfinite(lat) & np.isfinite(lon) & (np.abs(lat) <= MAX_LAT)
+    if not m.any():
+        return cells
+    xs, ys = cells_xy(lat[m], lon[m], z)
+    have = {(k.x, k.y) for k in cells}
+    miss = {(int(x), int(y)) for x, y in zip(xs.tolist(), ys.tolist())} - have
+    if not miss:
+        return cells
+    n = 1 << z
+    x0 = cells[0].x if cells else min(miss)[0]
+    out = sorted([(k.x, k.y) for k in cells] + sorted(miss), key=lambda c: (c[1], (c[0] - x0) % n))
+    if len(out) > max_cells:
+        raise CellBudgetExceeded(f"{len(out)} cells in the box (max {max_cells})")
+    return [CellKey(z, x, y) for x, y in out]
 
 
 def cells_for_frame_box(frame, box, pad=0., max_cells=4096):
@@ -282,8 +307,8 @@ def cells_for_points(lat, lon, pad_lat=0.0, pad_lon=0.0, z=ZOOM, max_cells=4096)
         # (tq259 r12: the box by lon_span: across +-180 its few cells, never cells_near_points' fallback from a box
         # round the world; elsewhere the same call)
         west, east = lon_span(lon)
-        return cells_for_bbox(float(lat.min()) - pad_lat, west - pad_lon, float(lat.max()) + pad_lat, east + pad_lon, z,
-                              max_cells)
+        return _with_owners(cells_for_bbox(float(lat.min()) - pad_lat, west - pad_lon, float(lat.max()) + pad_lat,
+                                           east + pad_lon, z, max_cells), lat, lon, z, max_cells)
     except ValueError:
         m = np.abs(lat) <= MAX_LAT + pad_lat
         return cells_near_points(lat[m], lon[m], pad_lat, pad_lon, z)

@@ -5856,7 +5856,11 @@ class _Planner:
         # (the box's corners in lat/lon, widened a little: the frame's lines are not parallels and meridians)
         g = 2.0 * r / 111320.0
         gl = g / max(0.05, dmath.cos(math.radians(min(89.0, float(np.abs(bla).max()) + g))))
-        box = np.array([bla.min() - g, blo.min() - gl, bla.max() + g, blo.max() + gl])
+        # (tq259 r13, Codex r259f P2 I3: the longitudes by mapcells.lon_span, the one unwrap: across +-180 the box's
+        # east passes 180 (_apply_pack meets it by lon_overlaps); elsewhere the raw min / max, the same bits)
+        import mapcells
+        bw, be = mapcells.lon_span(blo)
+        box = np.array([bla.min() - g, bw - gl, bla.max() + g, be + gl])
         return (box, off, xy, half, soff, rows)
 
     def _cell_deck_patches(self, key):
@@ -5964,7 +5968,9 @@ class _Planner:
         if pack is None:
             return z
         box = pack[0]
-        inside = (lat >= box[0]) & (lat <= box[2]) & (lon >= box[1]) & (lon <= box[3])
+        import mapcells
+        lon = np.asarray(lon, np.float64)
+        inside = (lat >= box[0]) & (lat <= box[2]) & mapcells.lon_overlaps(lon, lon, box[1], box[3])
         if which is not None:
             inside &= which
         if not inside.any():

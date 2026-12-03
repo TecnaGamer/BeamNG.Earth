@@ -2675,7 +2675,10 @@ class Server:
         t0 = time.perf_counter()
         w = navgraphmod.WINDOW_M + 200.0
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
-        keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+        # (tq259 r13, Codex r259f P2 I3: the window's corners by mapcells.cells_for_coords, as the road process's
+        # blockworker._nav_cells: across +-180 its few cells, where the raw min / max asked 32768 and raised; elsewhere
+        # the same cells_for_bbox call)
+        keys = mapcells.cells_for_coords(np.asarray(la, np.float64), np.asarray(lo, np.float64))
         feats = [cd.layers.get("roads") for cd in mapcells.load_cells(self.mapdata, keys, ("roads",))]
         zoom = anchor.zooms[0]
         urban = self.surface.urban if self.surface is not None else None
