@@ -2595,5 +2595,116 @@ class Round8ClassEvidenceTest(unittest.TestCase):
             self.assertIsNone(cpupin.cpu_list(_REAL_READ_SYS(path)))
 
 
+def dev_siblings(usable, opener):
+    """dev 6de4fa08e's Linux _siblings, verbatim but for open given (the promised one-class fallback grouping)."""
+    groups = {}
+    for cpu in usable:
+        base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
+        try:
+            core = int(opener(base + "core_id").read())
+            pkg = int(opener(base + "physical_package_id").read())
+        except (OSError, ValueError):
+            core, pkg = cpu, 0
+        groups.setdefault((pkg, core), []).append(cpu)
+    return sorted(groups.items())
+
+
+class Round9DevFallbackTest(unittest.TestCase):
+    """tq259 round 9, Codex r259n P3 #7: the split of one class groups the CPUs exactly as dev did (int() of each
+    topology file) whatever the file's text, while the class plan stays on the strict read; both from one read per
+    file. And native_threads' cap is from the plan's own cores: never a second topology read."""
+    CPUS = list(range(8))        # 4 cores with SMT: core c is CPUs c and c + 4
+
+    def files(self, text4):
+        files = {}
+        for c in self.CPUS:
+            base = f"/sys/devices/system/cpu/cpu{c}/topology/"
+            files[base + "core_id"] = f"{c % 4}\n"
+            files[base + "physical_package_id"] = "0\n"
+        files["/sys/devices/system/cpu/cpu4/topology/core_id"] = text4
+        return files
+
+    @staticmethod
+    def opener(files, seen=None):
+        def op(path, *a, **k):
+            if seen is not None:
+                seen.append(path)
+            if path not in files:
+                raise FileNotFoundError(path)
+            return io.StringIO(files[path])
+        return op
+
+    def start(self, files, seen=None):
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        ps = [mock.patch.object(cpupin, "WIN", False),
+              mock.patch.object(cpupin, "open", self.opener(files, seen), create=True),
+              mock.patch.object(cpupin, "_read_sys", side_effect=sys_reader({})),
+              mock.patch.object(cpupin, "_tasks", return_value=1),
+              mock.patch.object(cpupin.os, "sched_getaffinity", return_value=set(self.CPUS), create=True),
+              mock.patch.object(cpupin.os, "sched_setaffinity", create=True)]
+        for p in ps:
+            p.start()
+        try:
+            s = cpupin.start_split()
+            n = len(seen) if seen is not None else 0
+            return s, cpupin._siblings(), n
+        finally:
+            for p in reversed(ps):
+                p.stop()
+            for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                d.clear()
+
+    def test_one_class_grouping_is_devs_for_every_text(self):
+        texts = ("0\n", "00\n", "0_0\n", "+0\n", " 0\n", "0 \n", "0\n\n", "-0\n", "0\r\n", "", "x\n", "-1\n",
+                 "2147483648\n", "٠\n", "4\n", "3\n")
+        for text in texts:
+            with self.subTest(text=text):
+                files = self.files(text)
+                seen = []
+                s, sib, n = self.start(files, seen)
+                dev = dev_siblings(self.CPUS, self.opener(files))
+                self.assertEqual(sib, dev, "_siblings: dev's grouping")
+                self.assertEqual((s.server, s.game), old_split(dev), "the start's split: dev's of dev's grouping")
+                self.assertEqual(len(seen[:n]), len(set(seen[:n])), "each topology file read once by the start")
+        s, _, _ = self.start(self.files("00\n"))
+        self.assertEqual(s.server, {3, 7}, "Codex's case: CPU 4 with CPU 0, the server on the last core")
+        with mock.patch.object(cpupin, "open", self.opener(self.files("00\n")), create=True):
+            topo = cpupin._topology(self.CPUS)
+            self.assertIsNone(cpupin._core_of(4))
+        self.assertIsNone(topo[4], "the class plan's check still sees CPU 4 unreadable (strict)")
+        self.assertEqual(cpupin.decide(cpupin.Snap(False, frozenset(self.CPUS), 1, topo, None, None, None)).why,
+                         "core topology unreadable: one class")
+
+    def test_native_threads_from_the_plans_cores(self):
+        deck = [((0, c), [c, c + 4]) for c in range(4)]
+        wide = [((0, c), [c, c + 8]) for c in range(8)]
+        reads = [deck, wide, wide]
+        calls = []
+
+        def sib(usable=None):
+            calls.append(usable)
+            return reads[min(len(calls) - 1, len(reads) - 1)]
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        ps = [mock.patch.object(cpupin, "WIN", False), mock.patch.object(cpupin, "SERVER_SHARE", 0.5),
+              mock.patch.object(cpupin, "_affinity", return_value=None),
+              mock.patch.object(cpupin, "_siblings", side_effect=sib),
+              mock.patch.object(cpupin, "_read_sys", side_effect=sys_reader({})),
+              mock.patch.object(cpupin, "pin_self")]
+        for p in ps:
+            p.start()
+        try:
+            s = cpupin.start_split(0.5)
+        finally:
+            for p in reversed(ps):
+                p.stop()
+            for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                d.clear()
+        self.assertEqual(s.server, {2, 3, 6, 7}, "planned on the one read (the CPU set unreadable: plan reads it)")
+        self.assertEqual(s.cap, 2, "the Deck's rule over the plan's cores: one per physical core of the server's")
+        self.assertEqual(len(calls), 1, "one topology read per start")
+
+
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
     unittest.main()

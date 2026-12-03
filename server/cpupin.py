@@ -34,41 +34,70 @@ SERVER_SHARE = 0.25         # of the physical cores, at least one, never more th
 TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n?")   # a topology id file: the kernel's "%d\n" (-1: unknown)
 
 
+def _read_id(path):
+    """(strict, dev) ids of ONE read of a topology file (tq259 round 9, Codex r259n P3 #7). dev: int() of the text as
+    dev read it (default encoding; int() takes "00", " 0", "+0", "0_0", "0\\r\\n"), None when int() refuses it: the
+    one-class split's grouping, dev's. strict: that id only where the text is the kernel's own "%d\\n" form within its
+    int (design review r259g F6, Codex r259j #9), else None: the class plan's check (never a class plan over such a
+    read). newline="": no translation, "1\\r\\n" is not the kernel's."""
+    with open(path, newline="") as f:
+        text = f.read()
+    try:
+        n = int(text)
+    except ValueError:
+        return None, None
+    return (n if TOPOLOGY_ID.fullmatch(text) and n <= 2147483647 else None), n
+
+
 def _topology_id(path):
     """The id in a topology file, None when it cannot be read or is not the kernel's own decimal form (tq259 round 7,
     design review r259g F6: int() took "0_1", "+1", " 1" and "01"; never a class plan over such a read)."""
-    with open(path, encoding="ascii", newline="") as f:     # (no newline translation: "1\r\n" is not the kernel's)
-        text = f.read()
-    if not TOPOLOGY_ID.fullmatch(text):
-        return None
-    n = int(text)       # (the kernel's int: past 2147483647 is not its own form, round 8, Codex r259j #9)
-    return n if n <= 2147483647 else None
+    return _read_id(path)[0]
+
+
+def _core_keys(cpu):
+    """((package, core) strict or None, (package, core) dev's or None) of a Linux CPU, each file read once."""
+    base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
+    try:
+        core = _read_id(base + "core_id")
+        pkg = _read_id(base + "physical_package_id")
+    except (OSError, ValueError):
+        return None, None
+    strict = None if core[0] is None or pkg[0] is None else (pkg[0], core[0])
+    return strict, (None if core[1] is None or pkg[1] is None else (pkg[1], core[1]))
 
 
 def _core_of(cpu):
     """(physical_package_id, core_id) of a Linux CPU, None when either cannot be read or is malformed (decide: "core
     topology unreadable", the split of one class); -1 is the kernel's unknown, kept (decide's _sentinel)."""
-    base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
-    try:
-        core = _topology_id(base + "core_id")
-        pkg = _topology_id(base + "physical_package_id")
-    except (OSError, ValueError):
-        return None
-    return None if core is None or pkg is None else (pkg, core)
+    return _core_keys(cpu)[0]
+
+
+class _Topo(dict):
+    """{cpu: strict (package, core) or None}: decide's checks; .legacy {cpu: dev's key or None} of the same read:
+    _group's (round 9, Codex r259n P3 #7: the split of one class is dev's grouping, whatever strictness says)."""
+    legacy = None
 
 
 def _topology(cpus):
-    """{cpu: (package, core) or None (unreadable)} of the CPUs (Linux): each CPU's files read once (tq259 round 3:
-    the check and the grouping are of this one read, never of two)."""
-    return {cpu: _core_of(cpu) for cpu in cpus}
+    """_Topo of the CPUs (Linux): each CPU's files read once (tq259 round 3: the check and the grouping are of this
+    one read, never of two; round 9: the strict and dev's keys both of it)."""
+    topo = _Topo()
+    topo.legacy = {}
+    for cpu in cpus:
+        topo[cpu], topo.legacy[cpu] = _core_keys(cpu)
+    return topo
 
 
 def _group(topo):
-    """[(core key, [cpu ids])] in core order from a _topology read; an unreadable CPU a core of its own keyed (0, cpu)
-    (dev's guess, kept for the split of one class: start_split never plans classes over a guess). Pure."""
+    """[(core key, [cpu ids])] in core order from a _topology read, grouped by dev's keys (its .legacy; a plain dict:
+    its own values); a CPU dev could not read a core of its own keyed (0, cpu) (dev's guess, kept for the split of one
+    class: start_split never plans classes over a guess, decide checks the strict keys). Pure."""
+    keys = getattr(topo, "legacy", None)
+    keys = topo if keys is None else keys
     groups = {}
-    for cpu in sorted(topo):
-        groups.setdefault(topo[cpu] or (0, cpu), []).append(cpu)
+    for cpu in sorted(keys):
+        groups.setdefault(keys[cpu] if keys[cpu] is not None else (0, cpu), []).append(cpu)
     return sorted(groups.items())
 
 
@@ -857,7 +886,8 @@ def start_split(share=SERVER_SHARE, read=None):
     set, writes the server's set to the whole process (W1) and publishes FAST only once it read back; a write that
     does not read back puts the snapshot back (W2; error set when that does not read back either) and is no split;
     "dev" (and a "classes" plan of one class) is dev's split of one class with dev's pin_self (W3: an OSError there is
-    returned as error with the plan, as earthd always logged it). native_threads' cap is from the snapshot's cores."""
+    returned as error with the plan, as earthd always logged it). native_threads' cap is from the plan's cores (the snapshot's, or plan's one read where the CPU set was
+    unreadable: Codex r259n P3 #7)."""
     if "split" in _START:
         return _START["split"]
     snap = _snapshot(read)
@@ -875,7 +905,7 @@ def start_split(share=SERVER_SHARE, read=None):
         p = plan(share, read, classes=action == "classes", why=why, cores=cores, detected=caps)
         if p.fast and p.server and not (p.game and not p.server & p.game and p.server | p.game == snap.cpus):
             p = plan(share, read, classes=False, why="the plan does not partition the CPU set: one class", cores=cores)
-        cap = native_threads(p.server if p.game else None, cores)
+        cap = native_threads(p.server if p.game else None, p.cores)    # (plan's cores: no second read)
     except OSError as e:
         _START["split"] = Split(None, None, None, e)
         return _START["split"]
