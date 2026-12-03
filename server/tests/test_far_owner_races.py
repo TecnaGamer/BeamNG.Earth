@@ -1005,12 +1005,48 @@ class LeaseInterface(unittest.TestCase):
     ENTRIES = ("restore_batches", "restore_publish", "restore_finished", "start_renewal", "reclaim_server")
 
     def test_numbers_and_names_agree(self):
-        self.assertEqual(fast.MIN_VERSION, 696)
+        # (at least 696, not exactly: a later branch renumbers on top at merge, roadgen to 697; adversarial pass)
+        self.assertGreaterEqual(fast.MIN_VERSION, 696)
         self.assertGreaterEqual(fast._ef.VERSION, fast.MIN_VERSION)
         self.assertEqual((fast.FAR_LEASE_ABI, farowner.FAR_LEASE_ABI, earthd.Server.FAR_LEASE_ABI,
                           fast._ef.FAR_LEASE_ABI), (1, 1, 1, 1))
+        import re
         with open(os.path.join(os.path.dirname(fast.__file__), "..", "native", "earthfast", "src", "lib.rs")) as f:
-            self.assertIn('m.add("VERSION", 696)', f.read())
+            found = re.findall(r'm\.add\("VERSION", (\d+)\)', f.read())
+        self.assertEqual(len(found), 1)
+        self.assertGreaterEqual(int(found[0]), fast.MIN_VERSION)
+
+    def test_old_python_with_this_binary_fails_at_its_first_lease_entry(self):
+        """LIMIT, pinned (adversarial pass): dev's Python (no Server.FAR_LEASE_ABI, the old call shapes) with this
+        module fails at its first lease entry without calling a lease callback, but the three restore entries fail on
+        argument conversion (TypeError: the new 'publish' / 'leases' parameters) before lease_abi can name the
+        interface; start_renewal and reclaim_server name it. A native fix (optional parameters checked after
+        lease_abi) needs a rebuild: OPEN in p259."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        srv = earthd.Server(tmp.name, tmp.name)
+        self.addCleanup(lambda: [p.shutdown(wait=True) for p in (srv.tile_pool, srv.hm_pool, srv.restore_pool)])
+        calls = []
+        old = SimpleNamespace(connections=[], tiles={}, restoring=set(), tile_inflight={}, names_in_use=lambda: set())
+        for name in ("_far_release", "_far_admit", "_far_join", "_tile_done", "_renew_slot", "fin_name_len",
+                     "_restored"):
+            setattr(old, name, lambda *a, _n=name: calls.append(_n) or 0)
+        done = concurrent.futures.Future()
+        done.set_result(None)
+        ef = fast._ef
+        ck = (1, "k")
+        for name, call, err in (
+                ("restore_batches", lambda: ef.restore_batches(old, None, [], None, {}, 1, 1), TypeError),
+                ("restore_publish", lambda: ef.restore_publish(old, [ck], {}), TypeError),
+                ("restore_finished", lambda: ef.restore_finished(old, [ck], done, earthd.log), TypeError),
+                ("start_renewal", lambda: ef.start_renewal(old, ck, None, None, None), RuntimeError),
+                ("reclaim_server", lambda: srv.matslots.reclaim_server(old), RuntimeError)):
+            with self.subTest(entry=name):
+                with self.assertRaises(err) as got:
+                    call()
+                if err is RuntimeError:
+                    self.assertIn("far slot lease interface", str(got.exception))
+                self.assertEqual(calls, [])
 
     def test_require_far_lease_wants_the_named_interface(self):
         def ef(**kw):
