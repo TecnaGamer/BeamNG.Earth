@@ -578,6 +578,21 @@
    }
   }
  },
+ "marseille_vieux_port": {
+  "steps": 8,
+  "parts": {
+   "ground:5ba0959c-fcb4-4fec-a276-1f1874538edf": {
+    "step_m": 0.1938,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:6c329e37-9257-4554-8503-8a3ce45ba48a": {
+    "step_m": 0.1881,
+    "grade": 0.0,
+    "lift_g": 0.0
+   }
+  }
+ },
  "paris_maillot_1083": {
   "steps": 99,
   "parts": {
