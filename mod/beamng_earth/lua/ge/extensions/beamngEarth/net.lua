@@ -56,6 +56,10 @@ local receivedOn = setmetatable({}, { __mode = 'k' }) -- metadata follows queued
 local rawQ, rawH, rawT, rawBytes = {}, 1, 0, 0  -- payloads received, not decoded yet (FIFO)
 local urgentTypes = nil                       -- types decoded at once (setUrgent)
 local events = {}
+-- (update: no garbage a frame when nothing came. The previous events table, when empty, is kept as the next one, and
+-- the caller gets NONE: one shared empty result, never written to, so a caller keeping it sees no later messages.)
+local spare = nil
+local NONE = setmetatable({}, { __newindex = function() error('net.update: the empty result is read-only', 2) end })
 local profiling = false
 local profile = { receivedBytes = 0, sentBytes = 0, errors = 0, connectionAttempts = 0 }
 local attempts = 0           -- connection attempts since the last successful connection
@@ -247,7 +251,7 @@ function M.update(dt, unlimited)
   -- connect/disconnect events come before this frame's messages, a disconnect raised
   -- while receiving comes after them
   local out = events
-  events = {}
+  events, spare = spare or {}, nil
   local limit = M.DECODE_BYTES_PER_FRAME
   if not limit or limit <= 0 or unlimited == true then limit = math.huge
   elseif type(unlimited) == 'number' then limit = limit * unlimited end    -- (core: the loading cover's larger share)
@@ -258,8 +262,11 @@ function M.update(dt, unlimited)
     flush()
     if sock then receive(out, limit, spent) end
   end
-  for _, e in ipairs(events) do out[#out + 1] = e end
-  events = {}
+  if #events > 0 then
+    for _, e in ipairs(events) do out[#out + 1] = e end
+    events = {}
+  end
+  if #out == 0 then spare = out; return NONE end
   return out
 end
 

@@ -27,4 +27,15 @@ N.update(0.01)
 T.check(tries == 1, 'our level loaded: a try at once')
 run(10, 0.1)
 T.check(tries >= 5 and tries <= 6, '... then every 2 s again: ' .. tries)
+-- tq263: nothing received, no garbage a frame: the same shared empty result each update, which no caller may fill
+local e1, e2 = N.update(0.01), N.update(0.01)
+T.check(#e1 == 0 and e1 == e2, 'idle updates return the one shared empty result')
+local okW = pcall(function() e1[1] = 'x' end)
+T.check(not okW and #e1 == 0, 'the shared empty result is read-only')
+collectgarbage('stop')
+local kb0 = collectgarbage('count')
+for _ = 1, 1000 do N.update(0.001) end
+local dkb = collectgarbage('count') - kb0
+collectgarbage('restart')
+T.check(dkb < 8, '1000 idle updates make (almost) no garbage: ' .. string.format('%.1f KB', dkb))
 T.done('net_idle')

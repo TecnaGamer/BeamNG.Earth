@@ -61,4 +61,26 @@ do
   T.check(joined == long:gsub('%s+', ' '), 'nothing lost, nothing broken inside a part')
   T.check(#sb.wrap('averyveryverylongpartwithoutseparators', 50, measure) == 1, 'a part wider than the screen: its own line')
 end
+-- tq263: M.text keeps compose's text while nothing it reads changed, and follows every change
+do
+  sb.reset()
+  sb.onResult({ street = 'Main St', place = 'Town', region = 'State', country = 'Land' })
+  local a = sb.text()
+  T.check(a == sb.compose(sb.location(), nil, nil) and sb.text() == a, 'text memo: same text as compose, kept')
+  sb.onResult({ street = 'Second St' })
+  T.check(sb.text() == 'Second St  |  Town, State, Land', 'text memo: a new street shows at once')
+  sb.onResult({ place = 'City', region = 'State', country = 'Land' })
+  T.check(sb.text() == 'Second St  |  City, State, Land', 'text memo: a new place shows at once')
+  local sep = sb.SEP; sb.SEP = ' / '
+  T.check(sb.text() == 'Second St / City, State, Land', 'text memo: a new separator shows at once')
+  sb.SEP = sep
+  sb.reset()
+  T.check(sb.text() == '', 'text memo: reset empties it')
+  sb.onResult({ street = 'Third St' })
+  local show = sb.SHOW_FPS; sb.SHOW_FPS = true; sb.frame(20)
+  T.check(sb.text() == 'Third St  |  50 fps', 'text memo: the fps (not memoised) shows')
+  sb.SHOW_FPS = show
+  T.check(sb.text() == 'Third St', 'text memo: and goes again')
+  sb.reset()
+end
 T.done('test_statusbar')

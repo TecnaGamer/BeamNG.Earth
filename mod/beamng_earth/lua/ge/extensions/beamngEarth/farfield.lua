@@ -1631,7 +1631,8 @@ function M.update(gov, dt, cam, player, urgentImports)
 
   -- 2. start swap groups whose adds are all loaded, in order; groups sharing a key wait for the
   --    earlier one to finish
-  local busy = {}
+  -- (no swap group, the usual steady state: no busy / kept tables made a frame, tq263)
+  local busy = #groups > 0 and {} or nil
   for _, g in ipairs(groups) do
     if g.state == 'run' then
       for _, k in ipairs(g.add) do busy[k] = true end
@@ -1640,6 +1641,7 @@ function M.update(gov, dt, cam, player, urgentImports)
   end
   local stop = false
   if preview.on then previewPending() end
+  if #groups > 0 then busy = busy or {} end
   for _, g in ipairs(groups) do
     if g.state == 'wait' and preview.on then previewGroup(g) end
     if g.state == 'wait' then
@@ -1669,9 +1671,11 @@ function M.update(gov, dt, cam, player, urgentImports)
       end
     end
   end
-  local kept = {}
-  for _, g in ipairs(groups) do if g.state ~= 'done' then kept[#kept + 1] = g end end
-  groups = kept
+  if #groups > 0 then
+    local kept = {}
+    for _, g in ipairs(groups) do if g.state ~= 'done' then kept[#kept + 1] = g end end
+    groups = kept
+  end
 
   -- 3. far_removes whose earlier adds are all shown
   if rH <= rT then

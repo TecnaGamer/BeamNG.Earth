@@ -3232,6 +3232,30 @@ function M.checkMapView()
   applyHorizon()
 end
 
+-- One server message handled, timed and its garbage counted (onUpdate's net queue). A field made once, not a closure
+-- a frame (tq263; a field: the 200-local limit). M._netq is only ever the table made above.
+function M._netHandle(msg)
+  local nq = M._netq
+  local m0, kb0 = hitchClock(), collectgarbage('count')
+  require('beamngEarth/texdbg').log('msg', msg.type, msg.key or msg.ter or msg.base or msg.texture)
+  local ok, err = pcall(onMessage, msg)
+  if not ok then log('E', 'beamngEarth', 'message ' .. tostring(msg.type) .. ' failed: ' .. tostring(err)) end
+  local dkb = collectgarbage('count') - kb0
+  if dkb > 0 then
+    local k, types = tostring(msg.type), M._alloc.cur.types
+    types[k] = (types[k] or 0) + dkb
+  end
+  local ms = hitchClock() - m0
+  local c = nq.cost[tostring(msg.type)]
+  if not c then c = { n = 0, ms = 0, max = 0 }; nq.cost[tostring(msg.type)] = c end
+  c.n, c.ms, c.max = c.n + 1, c.ms + ms, math.max(c.max, ms)
+  if ms >= 20 then          -- (a hitch's context: perfContext names the message that made a "net" frame)
+    local s = nq.lastSlow or {}
+    s.type, s.ms, s.at = tostring(msg.type), ms, os.clock()
+    nq.lastSlow = s
+  end
+end
+
 local function onUpdate(dtReal, dtSim)
   -- The previous frame has finished using its messages and applying the TerrainBlock.
   M._terrainReleaseIn = (M._terrainReleaseIn or 0) - (dtReal or 0)
@@ -3345,26 +3369,7 @@ local function onUpdate(dtReal, dtSim)
   -- 2026-11-03. The rest waits for the next frames. Each type's cost is kept (M.netCosts).
   do
     local nq = M._netq
-    local function handle(msg)
-      local m0, kb0 = hitchClock(), collectgarbage('count')
-      require('beamngEarth/texdbg').log('msg', msg.type, msg.key or msg.ter or msg.base or msg.texture)
-      local ok, err = pcall(onMessage, msg)
-      if not ok then log('E', 'beamngEarth', 'message ' .. tostring(msg.type) .. ' failed: ' .. tostring(err)) end
-      local dkb = collectgarbage('count') - kb0
-      if dkb > 0 then
-        local k, types = tostring(msg.type), M._alloc.cur.types
-        types[k] = (types[k] or 0) + dkb
-      end
-      local ms = hitchClock() - m0
-      local c = nq.cost[tostring(msg.type)]
-      if not c then c = { n = 0, ms = 0, max = 0 }; nq.cost[tostring(msg.type)] = c end
-      c.n, c.ms, c.max = c.n + 1, c.ms + ms, math.max(c.max, ms)
-      if ms >= 20 then          -- (a hitch's context: perfContext names the message that made a "net" frame)
-        local s = nq.lastSlow or {}
-        s.type, s.ms, s.at = tostring(msg.type), ms, os.clock()
-        nq.lastSlow = s
-      end
-    end
+    local handle = M._netHandle
     M._alloc.roll(st.clock)
     M._alloc.frame()
     local kbD = collectgarbage('count')
@@ -3390,7 +3395,7 @@ local function onUpdate(dtReal, dtSim)
       if done >= minN and hitchClock() - n0 >= budget then break end
     end
     if nq.head > #nq.q then
-      nq.q, nq.head = {}, 1
+      if nq.head > 1 then nq.q, nq.head = {}, 1 end     -- (head 1 over an empty queue: already that, no new table)
     elseif nq.head > 256 then     -- (a lasting backlog: the handled ones dropped, the rest moved to the front)
       local rest = {}
       for k = nq.head, #nq.q do rest[#rest + 1] = nq.q[k] end
@@ -3499,7 +3504,11 @@ local function onUpdate(dtReal, dtSim)
       pb[1], pb[2], pb[3], pb[4] = lattice.groundBox(st.block.cx, st.block.cy)
     end
     if not fociBroken then
-      local ok, err = pcall(collisionfoci.update, dtReal, { roads.setFoci, trees.setFoci }, extraFoci)
+      local sinks = M._fociSinks        -- (made again only if a module's function changed: no table a frame)
+      if not sinks or sinks[1] ~= roads.setFoci or sinks[2] ~= trees.setFoci then
+        sinks = { roads.setFoci, trees.setFoci }; M._fociSinks = sinks
+      end
+      local ok, err = pcall(collisionfoci.update, dtReal, sinks, extraFoci)
       if not ok then fociBroken = true; log('E', 'beamngEarth', 'collision foci: ' .. tostring(err)) end
       t = mark('foci', t)
       ok, err = pcall(terrainpatch.update, dtReal, st.anchorId, collisionfoci.last, st.player, pb, net.send)

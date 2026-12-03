@@ -328,7 +328,8 @@ local function updateClouds(dt)
       CloudLayer.setWeatherOffsetKm(Point3F(M.shiftedOffsetKm(off, lastPos.x, lastPos.y, p.x, p.y)))
     end)
   end
-  lastPos = { x = p.x, y = p.y }
+  lastPos = lastPos or {}                -- (one table kept, not a new one a frame: tq263)
+  lastPos.x, lastPos.y = p.x, p.y
   cloudTimer = cloudTimer + (dt or 0)
   if cloudTimer < M.CLOUD_CHECK_S then return end
   cloudTimer = 0
