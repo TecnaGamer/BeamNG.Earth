@@ -4102,7 +4102,96 @@ def _end_ons(lines, halves, levels, ground_lines):
 TIE_JOIN_M = 6.0                # m of edge gap the slabs are joined within (roadmesh.MEDIAN_JOIN_M)
 TIE_EASE_GRADE = 0.025          # rise over run of the easing from the tied height into its own profile (with its own grade
                                 # on top: 7.5 % at most past a 5 % solve) ...
-TIE_EASE_MIN_M = 20.0           # ... over this at the least
+TIE_EASE_MIN_M = 20.0           # ... over this at the least, and as long as the road's vertical curve needs (_tie_span)
+
+
+def _tie_radius(spec):
+    """m: the vertical curve radius a tied part eases back into its own profile with, its road's laws' (roadlaws.laws
+    at its class's speed, as bore_smooth)."""
+    import roadlaws
+    return float(roadlaws.laws(types.SimpleNamespace(cls=getattr(spec, "cls", None), kmh=None))[1])
+
+
+def _tie_plan(delta, slope, span, radius):
+    """The ease of a tie delta m off a part's own profile, its offset changing at slope (m/m, away from its fork) where
+    the hold ends, back to the profile over span m: (v, a1, a2), the offset's grade turned at the curve radius m allows
+    from slope to v over a1 m, held at v, then turned to 0 over its last a2 m; the least |v| that fits, or None: none
+    fits the span."""
+    d, r, L, c = float(delta), float(slope), float(span), 1.0 / max(float(radius), 1e-9)
+    if L <= 0.0:
+        return None
+    vs = np.linspace(-1.0, 1.0, 4001)
+
+    def resid(v):
+        a1, a2 = np.abs(v - r) / c, np.abs(v) / c
+        l = L - a1 - a2
+        return (r + v) / 2.0 * a1 + v * l + v / 2.0 * a2 + d, l
+
+    f, l = resid(vs)
+    ok = l >= 0.0
+    best = None
+    for q in np.flatnonzero(ok[:-1] & ok[1:] & (np.sign(f[:-1]) != np.sign(f[1:]))):
+        lo, hi = float(vs[q]), float(vs[q + 1])
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if np.sign(resid(np.float64(mid))[0]) == np.sign(f[q]):
+                lo = mid
+            else:
+                hi = mid
+        v = 0.5 * (lo + hi)
+        if best is None or abs(v) < abs(best):
+            best = v
+    for q in np.flatnonzero(ok & (f == 0.0)):
+        if best is None or abs(vs[q]) < abs(best):
+            best = float(vs[q])
+    if best is None:
+        return None
+    return best, abs(best - r) / c, abs(best) / c
+
+
+def _tie_span(delta, slope, spec):
+    """m a part tied at delta m off its own profile, its offset changing at slope where the hold ends, takes to ease
+    back into it (_tie_ease): over TIE_EASE_MIN_M, the shortest ease its road's laws allow, its grade no more than
+    TIE_EASE_GRADE over its own and its vertical curve no tighter than _tie_radius (_tie_plan). A straight ease ended in
+    corners: the Peripherique's trunk at Porte Maillot, tied 0.5 m over its own profile beside the ramp next to it,
+    bent from +0.7 % to -2.6 % in one sample into its bridge part, a lift of 0.79 for 0.20 (#316)."""
+    radius = _tie_radius(spec)
+
+    def fits(L):
+        p = _tie_plan(delta, slope, L, radius)
+        return p is not None and abs(p[0]) <= TIE_EASE_GRADE + 1e-12
+
+    hi = TIE_EASE_MIN_M
+    while not fits(hi) and hi < 1.0e5:
+        hi *= 2.0
+    if hi <= TIE_EASE_MIN_M:
+        return TIE_EASE_MIN_M
+    lo = hi / 2.0
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        if fits(mid):
+            hi = mid
+        else:
+            lo = mid
+    return hi
+
+
+def _tie_ease(x, delta, slope, span, radius):
+    """The tie's offset left at x m along its ease (_tie_plan over span m): delta at 0 going on at slope, 0 at span and
+    level there. A span too short for the radius (a joint nearer than the laws' ease): a cubic with those ends."""
+    d, r, L = float(delta), float(slope), float(span)
+    x = min(max(float(x), 0.0), L)
+    p = _tie_plan(d, r, L, radius)
+    if p is None:
+        t = x / L
+        return d * (2 * t ** 3 - 3 * t * t + 1) + r * L * (t ** 3 - 2 * t * t + t)
+    v, a1, a2 = p
+    if x <= a1:
+        return d + r * x + (v - r) / (2.0 * a1) * x * x
+    if x <= L - a2:
+        return d + (r + v) / 2.0 * a1 + v * (x - a1)
+    y = L - x
+    return -v * y * y / (2.0 * a2)
 
 
 TIE_MEASURED_M = 0.5        # m: a part whose heights a source measured (roadz: the lidar) is held at its road's
@@ -4196,7 +4285,7 @@ def _tie_beside(lines, zs, specs, measured=None, levels=None):
             far = fixed(i, -1 - e, j)
             order = range(len(pts[i])) if e == 0 else range(len(pts[i]) - 1, -1, -1)
             s0 = arcs[i][0 if e == 0 else -1]
-            sep, delta = None, 0.0
+            sep, delta, slope, ss = None, 0.0, 0.0, None
             s_far = arcs[i][-1 if e == 0 else 0]
             for k in order:
                 d, zj = project(j, pts[i][k][None])
@@ -4207,24 +4296,27 @@ def _tie_beside(lines, zs, specs, measured=None, levels=None):
                                          else 2.0 + abs(arcs[i][k] - s0) * 0.1):
                     sep = k                             # (another level: stacked, not side by side)
                     break
-                if far and abs(s_far - arcs[i][k]) < max(TIE_EASE_MIN_M, abs(zj - own[i][k]) / TIE_EASE_GRADE):
+                # (the offset's slope away from the fork as held: the ease goes on from it, no corner where it starts)
+                off = zj - zs[i][k]
+                sl = (off - delta) / max(abs(arcs[i][k] - ss), 1e-9) if ss is not None else 0.0
+                if far and abs(s_far - arcs[i][k]) < _tie_span(off, sl, specs[i]):
                     sep = k
                     break
-                delta = zj - zs[i][k]
+                delta, slope, ss = off, sl, arcs[i][k]
                 zs[i][k] = zj
-            if sep is None or abs(delta) < 1e-3:
+            if sep is None or ss is None or abs(delta) < 1e-3:
                 continue
-            ss = arcs[i][sep]
-            span = max(TIE_EASE_MIN_M, abs(delta) / TIE_EASE_GRADE)
+            span = _tie_span(delta, slope, specs[i])
             if far:
                 span = min(span, max(abs(s_far - ss), 1e-3))
+            radius = _tie_radius(specs[i])
             for k in order:
                 along = abs(arcs[i][k] - ss)
                 if (e == 0 and k < sep) or (e == -1 and k > sep):
                     continue
                 if along >= span:
                     break
-                zs[i][k] += delta * (1.0 - along / span)
+                zs[i][k] += _tie_ease(along, delta, slope, span, radius)
     return zs
 
 
@@ -5723,14 +5815,16 @@ def bore_dips(arc, zr, s, floor, low_h, ends=None, grade=None):
 
 
 def bore_smooth(s, floor, floor0, kinds, dips, grade, radius):
-    """floor (the lower hull of the ground at arcs s, with the dips of bore_dips in it) with each covered run that has a
-    dip in it held to the road's laws: its grade (gradelaw) and its vertical curve (radius m: roadlaws.laws, the
-    tightest its speed allows), as near the hull as they let it, no higher than a dip's height, the run's first and last
-    two samples where they were (floor0 at a tunnel's own ends: the hull without the dips, so the end keeps the grade it
-    met its road with, floor inside). A hull is straight between its points, so a dip left corners: the A23's 493 m
-    tunnel under its ramp had 1.3 % of change of grade at the dip and at its portal, a lift of 0.24 and 0.27 for 0.20
-    (a corner of 1 % in one sample is 14 times the curve the speed allows over 10 m). The carriageways' solve, as the
-    road laws ask it of a road. A run it finds no solution for keeps the hull as it was. Pure."""
+    """floor (the lower hull of the ground at arcs s, with the dips of bore_dips in it, if any) with each covered run held
+    to the road's laws: its grade (gradelaw) and its vertical curve (radius m: roadlaws.laws, the tightest its speed
+    allows), as near the hull as they let it, no higher than a dip's height, the run's first and last two samples where
+    they were (floor0 at a tunnel's own ends: the hull without the dips, so the end keeps the grade it met its road
+    with, floor inside). A hull is straight between its points, so a dip left corners: the A23's 493 m tunnel under its
+    ramp had 1.3 % of change of grade at the dip and at its portal, a lift of 0.24 and 0.27 for 0.20 (a corner of 1 %
+    in one sample is 14 times the curve the speed allows over 10 m). Every covered run, not only one with a dip: the
+    hull's own corners are the floor's too, and one by a joint bent the Peripherique's trunk at Porte Maillot from
+    +0.7 % to -2.6 % in one sample into its bridge part, a lift of 0.79 (#316). The carriageways' solve, as the road
+    laws ask it of a road. A run it finds no solution for keeps the hull as it was. Pure."""
     import carriageways
     s, floor, floor0 = (np.asarray(a, np.float64) for a in (s, floor, floor0))
     kinds = np.asarray(kinds)
@@ -5751,7 +5845,7 @@ def bore_smooth(s, floor, floor0, kinds, dips, grade, radius):
             j = n - 1
         m = j - i + 1
         at = [q for q in held if i <= q <= j]
-        if m >= 6 and at:
+        if m >= 6:
             ref = floor.copy()
             if i == 0:
                 ref[:2] = floor0[:2]
@@ -10711,10 +10805,9 @@ class TunnelProfiles(BridgeProfiles):
                     floor, kinds = tunnel_sections(s, g, cover_g=gc, sides=sides, flags=fl,
                                                    portals=(not pinned[0], not pinned[1]),
                                                    net_buried=self._part_id(k) in self.__dict__.get("_net_buried", ()))
-                    if dipped:
-                        floor = bore_smooth(s, floor, floor0, kinds, dips, grade, radius)
-                    else:
-                        floor0 = floor
+                    if not dipped:
+                        floor0, dips = floor, ()
+                    floor = bore_smooth(s, floor, floor0, kinds, dips, grade, radius)
                     if not fl.get("buried"):
                         kinds = portal_cover(kinds, (g if gc is None else gc) - floor, pool[k][0], s)
                     kinds = self._cover_roads(xy, s, kinds, ground, (g if gc is None else gc) - floor)
