@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dnp  # noqa: E402
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import mapdata  # noqa: E402
 import mapgeom  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -165,11 +166,12 @@ def load(name, prefix="interchange", keep_m=None):
     # the solve itself reads the map's own))
     import mapdata
     import neighbours
+    # (a cell asked for as MapData.cell takes it: a CellKey, a (z, x, y) tuple (seacarve's) or 'z/x/y', mapdata._key)
     md = SimpleNamespace(dem=SimpleNamespace(sample=sample), plan_store_fn=None)
 
     def built(key):
-        return mapdata.MapData._planned(md, key, "roads", cells.get(str(key)))
-    md.cell = lambda key, **kw: SimpleNamespace(layers={"roads": built(key), "water": water.get(str(key))})
+        return mapdata.MapData._planned(md, key, "roads", cells.get(str(mapdata._key(key))))
+    md.cell = lambda key, **kw: SimpleNamespace(layers={"roads": built(key), "water": water.get(str(mapdata._key(key)))})
     for name_, f in cells.items():
         k = mapcells.CellKey(*(int(v) for v in name_.split("/")))
         f.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, k)

@@ -368,6 +368,12 @@ def _lonlat(mx, my, z=PX_ZOOM):
     return lat, lon
 
 
+def sea_of(depth, level):
+    """Which points of SeaCarver.water's (depth, level) are sea: water whose surface is the sea's (SEA_E), not a lake's
+    or a river's."""
+    return (np.asarray(depth) > 0) & (np.abs(np.asarray(level, np.float64) - SEA_E) < 0.01)
+
+
 def _cells_of(cx, cy):
     """The distinct (cx, cy) of the points, sorted by cx then cy (np.unique's order). A terrain block's ~260k
     points lie in a few cells: their range is walked (np.unique(axis=0) sorted every point: ~0.8 s a 9-tile
@@ -1437,7 +1443,7 @@ class SeaCarver:
             if wait and not known.all():
                 d, lv = self.water(lat, lon)
                 known[:] = True
-            sea = (d > 0) & (np.abs(lv - SEA_E) < 0.01)
+            sea = sea_of(d, lv)
             if known.all():
                 return sea
         else:

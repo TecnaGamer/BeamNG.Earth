@@ -183,9 +183,9 @@ def test_roads_no_move_can_part_are_held_at_one_level_where_they_are_short():
 def test_the_height_solve_keeps_a_room_law():
     from grade3d import solve
     ch = [dict(t=np.array([0.0, 0.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
-               xy=np.array([[0.0, 0.0], [10.0, 0.0]])),
+               xy=np.array([[0.0, 0.0], [10.0, 0.0]]), lo=np.full(2, -np.inf)),
           dict(t=np.array([5.0, 5.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
-               xy=np.array([[0.0, 5.0], [10.0, 5.0]]))]
+               xy=np.array([[0.0, 5.0], [10.0, 5.0]]), lo=np.full(2, -np.inf))]
     cp = [(0, 0, 1, 0, "within", 2.0), (0, 1, 1, 1, "within", 2.0)]
     c, A, b, A_eq, b_eq, bounds, _g, n = solve.program(ch, cp, [("room", (0, 1))] * 2)
     res = solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)

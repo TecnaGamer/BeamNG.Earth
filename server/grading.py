@@ -625,6 +625,8 @@ LIMIT_NEAR_M = 4.0          # m: a limit's range holds where the road crosses un
 # already under that is not lowered. A polder's (under UNDER_POLDER_M) dips as before: the tiles split away from it.
 UNDER_SEA_ON = os.environ.get("BNE_UNDER_SEA", "on") != "off"
 UNDER_SEA_M = 0.5           # m over the sea surface (seatiles.SEA_E) a dip's floor stays (the tiles' curve: <= 0.17 m)
+UNDER_POLDER_M = -1.0       # m: a road this far under the sea is behind dikes (the Netherlands' polders: 2-6 m under)
+# (the 3D solve holds the same rule, a bound on every ground sample: grade3d.laws.lay's lo)
 # Where the elevation is lidar, a deck (its ends' ground, as raised) standing less than this over the road crossing
 # under it is not at deck height in the data: the lidar has the road's own ground there, and the road keeps it (the deck
 # rises instead). Sassafras Way runs on level ground under Pittsburgh's 28th Street Bridge (Street View), the bridge's

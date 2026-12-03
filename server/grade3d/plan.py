@@ -57,7 +57,7 @@ SLACK_COST = 1.0e6          # (no answer's diagnosis: a metre left short costs t
 
 def taper_limits(kmh):
     """(slope, bend (1/m)) a road at kmh moves aside with at most (earthfast tapers::taper_limits)."""
-    fast.require(685, "taper_limits")
+    fast.require(686, "taper_limits")
     return fast._ef.taper_limits(float(kmh))
 
 

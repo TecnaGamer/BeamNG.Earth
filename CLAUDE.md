@@ -1,3 +1,7 @@
+# Invariants
+
+- Read `AGENTS.md` before changing the 3D solve, the grading or the builders. It holds the user's standing decisions on how the world is built.
+
 # Testing
 
 - **Long runs.** Start any long run (tests, drivability, an eval build) as a background command and wait for its exit notification. Then read the end of its output.
