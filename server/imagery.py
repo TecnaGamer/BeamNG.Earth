@@ -1298,8 +1298,7 @@ class Imagery:
                             futs.setdefault(anc[0], self._future(anc[0], kind))
                     else:
                         out[k] = None               # not fetched (warm() does, ahead): the next source now
-                        if k[0].lazy:               # (not kept under the chain's key, rule K; a quick render's
-                            revisit.fault(here=True)    # others come back by its fetch_later token)
+                        revisit.fault(here=True)    # (not kept under the chain's key, rule K)
                 else:
                     futs[k] = self._future(k, kind)
         err = None
