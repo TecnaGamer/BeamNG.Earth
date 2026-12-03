@@ -711,6 +711,7 @@ class Imagery:
         self._far_warm = {}                 # far_warm(): tag -> (priority, frame, x0, y0, size, px, done callback)
         self._far_keys = {}                 # ... tag -> (its item, its lazy keys, [any fetched]) (the warm thread's)
         self._inflight = {}
+        self._cov_unknown = set()           # (source, z, x, y) whose pack's coverage was not known yet (_download_pack)
         self._lock = threading.RLock()     # RLock: a done future's callback runs at once
         self._sharp = {}                    # sharp_zoom: (lat, lon) ~5 km square -> zoom
         self._local = threading.local()     # per fetch thread: the kind of the request being loaded
@@ -851,6 +852,8 @@ class Imagery:
                 return data
             if src.coverage:                    # (not listed: nothing to ask; its cell asked to be built)
                 st = self.aerial().state(pz, px, py, wait=aerialpacksmod.COV_WAIT_S)
+                with self._lock:            # (unknown: not remembered as no tile, its taker faults: _finish, _result)
+                    (self._cov_unknown.add if st is None else self._cov_unknown.discard)((src, z, x, y))
                 if st is None or st[0] != 1:
                     if st is not None and st[0] == 0:
                         self.aerial().ask_build(pz, px, py)
@@ -1255,7 +1258,10 @@ class Imagery:
         shared by every caller that met the same dropped one)."""
         while True:                         # (a demand fetch is never dropped: this ends)
             try:
-                return fut.result()
+                r = fut.result()
+                if r is None and key in getattr(self, "_cov_unknown", ()):
+                    revisit.fault(here=True)    # (its coverage not known yet: the next source fills it, rule K)
+                return r
             except ImageryError as e:
                 if not e.deferred or kind not in ("demand", "urgent"):
                     raise
@@ -1292,6 +1298,7 @@ class Imagery:
                             futs.setdefault(anc[0], self._future(anc[0], kind))
                     else:
                         out[k] = None               # not fetched (warm() does, ahead): the next source now
+                        revisit.fault(here=True)    # (not kept under the chain's key, rule K)
                 else:
                     futs[k] = self._future(k, kind)
         err = None
@@ -1916,7 +1923,8 @@ class Imagery:
         with self._lock:
             if self._inflight.get(key) is fut:
                 del self._inflight[key]
-            if not fut.cancelled() and fut.exception() is None:
+            if not fut.cancelled() and fut.exception() is None \
+                    and not (fut.result() is None and key in getattr(self, "_cov_unknown", ())):
                 self._lru[key] = fut.result()
                 while len(self._lru) > self.mem_tiles:
                     self._lru.popitem(last=False)
