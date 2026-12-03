@@ -139,11 +139,11 @@ def measure(name, threads=1, approach=None, plans_format=None):
     (east, north) m of a place graded first, as a session arriving from there would; plans_format: the number the plans'
     format (plancache.PLANS_FORMAT) is taken to be (test_drivability: none of them may change the result)."""
     import grading
-    import mapdata
     import plancache
     import revisit
     import roads
     import roadsurf
+    import seacarve
     prefix = SITES[name][0]
     # One planning thread by default. On main (1.9.1-beta) cells planned at once gave Silistra's bridge a 1.9 m step in
     # some runs only; dev gave the same result with 1 and 4 threads, but a race coming back must not make the ratchet
@@ -156,17 +156,16 @@ def measure(name, threads=1, approach=None, plans_format=None):
             mock.patch.object(roadsurf, "ON", False), \
             mock.patch.object(plancache, "PLANS_FORMAT", plancache.PLANS_FORMAT if plans_format is None else plans_format):
         site = interchanges.load(name, prefix, keep_m=KEEP_M_SITE.get(name, KEEP_M))
-        # (each cell as MapData hands it: the build's roads where the 3D solve put them in plan, the map's own to the
-        # solve, MapData._planned, #319)
-        md = SimpleNamespace(dem=SimpleNamespace(sample=site.sample), plan_store_fn=lambda: store)
-        md.cell = lambda key, **kw: SimpleNamespace(layers={"roads": built(key)})
-
-        def built(key):
-            return mapdata.MapData._planned(md, key, "roads", site.cells.get(str(key)))
+        md = site.md
+        md.plan_store_fn = lambda: store    # (the build's roads where the 3D solve put them in plan: site.built, #319)
         _hook_cells(site, md, name)
+        # (the sea as the game reads it, from the capture's water cells: earthd's and the block workers' SeaCarver,
+        # with no lakes (they need the DEM's tiles); the Grader, the decks and the tunnels read it as the game's do)
+        sea = seacarve.SeaCarver(md)
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
         grader = grading.Grader(site.frame, md, site.sample, store=store)
+        grader.wet, grader.water = sea.depth, sea.water
         if approach is not None:
             _grade_around(grader, site.frame, approach)
 
@@ -176,10 +175,14 @@ def measure(name, threads=1, approach=None, plans_format=None):
         def ground(xy):
             la, lo, _ = site.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             return np.asarray(elev(la, lo), np.float64)
-        cells = [built(k) for k in site.cells]
+        cells = [site.built(k) for k in site.cells]
         box = (-RADIUS_M, -RADIUS_M, RADIUS_M, RADIUS_M)
-        tunnels = roads.TunnelProfiles(site.frame, built, elev)
+        tunnels = roads.TunnelProfiles(site.frame, site.built, elev)
         tunnels.raw = site.sample
+        tunnels.wet, tunnels.water = sea.depth, sea.water
+        bridges = roads.BridgeProfiles(site.frame, site.built, elev)
+        bridges.wet = sea.depth
+        bridges.water_fn = lambda key: md.cell(key, layers=("water",)).layers.get("water")
         # (as the game's: the ground read as the road's own level at a portal arrives as `base`, earthd / blockworker)
         tunnels.ends = lambda la, lo, base=None: grader.apply(la, lo, site.sample(la, lo) if base is None else base,
                                                                grading.ROAD_LIFT, roads_only=True)
@@ -187,7 +190,7 @@ def measure(name, threads=1, approach=None, plans_format=None):
         with _conflict_named(store):
             _measure_ground(report, cells, site.frame, ground, roads)
             structures = [s for surface, profiles in
-                          (("bridge", roads.BridgeProfiles(site.frame, built, elev)), ("tunnel", tunnels))
+                          (("bridge", bridges), ("tunnel", tunnels))
                           for fid, spec, xy, z, _lon in profiles.parts(cells, box)
                           for s in [_structure(surface, fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
                           if s is not None]
