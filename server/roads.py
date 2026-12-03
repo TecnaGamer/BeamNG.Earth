@@ -7777,7 +7777,8 @@ def outer_lanes(tags, lanes):
     """(side of its travel: +1 left, -1 right; how many) of a one-way road's group of exit or merge lanes at an edge,
     by its turn:lanes (merge_to_left / slight_right / right at the right, their mirror at the left: the rest through or
     none; lanesplit's outer_lanes); (0, 0) none."""
-    vals = [set(v.split(";")) for v in str((tags or {}).get("turn:lanes") or "").split("|")]         if (tags or {}).get("turn:lanes") else []
+    vals = [set(v.split(";")) for v in str((tags or {}).get("turn:lanes") or "").split("|")] \
+        if (tags or {}).get("turn:lanes") else []
     if len(vals) == lanes:
         for side, choices in ((-1, _TURN_RIGHT), (1, _TURN_LEFT)):
             seq = vals[::-1] if side < 0 else vals
