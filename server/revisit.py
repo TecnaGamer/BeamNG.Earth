@@ -674,6 +674,7 @@ def keyed_env(k):
 # BNE_ROADSYS 16 (tq259 Codex r238c / d259, earthfast 695; roads-general-rule renumbers above, 17): a portal at the
 # mapped tunnel end (rule P's move shelved), each part end a portal only where it owns the record's portal, the stub
 # rule in the record, one legacy question per tunnel range, nodes over 16 arms keep nothing, floors in the square key.
+# (tq259 rounds 13-17 keep this 16, no new number: round 17's joint floors ride the merged 17; caches at 16: reset)
 # BNE_ROADSYS 15 (tq257 Codex r238b, earthfast 694; roads-general-rule renumbers above, 16): one pairing rule at a
 # node (the active mouths by the legacy flags first, then a maximum matching of deck arms to mouth arms), one legacy
 # question per tunnel end (feature just inside it, its mapped point), the ramp hand-over only with traffic passing.
