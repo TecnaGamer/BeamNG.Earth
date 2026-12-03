@@ -1393,7 +1393,8 @@ def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph
     import mapcells
     g, _ = _s.anchor(aid, lat, lon)
     frame = geodesy.EnuFrame(lat, lon)
-    keys = _nav_cells(frame, x, y, navgraphmod.WINDOW_M + 200.0)
+    w = navgraphmod.WINDOW_M + 200.0
+    keys = _nav_cells(frame, x, y, w)
     feats = [cd.layers.get("roads") for cd in mapcells.load_cells(_s.md, keys, ("roads",))]
 
     def elev(la_, lo_):         # the physics ground, lifted under roads (as the road tiles'); past their reach
