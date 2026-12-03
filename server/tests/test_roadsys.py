@@ -1745,29 +1745,31 @@ class LegacyKeepTest(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(low), np.maximum(lw(db), lw(dm)), err_msg=f"trial {trial}")
 
     def _two_lines(self):
-        """Two pin lines either side of a short tunnel (20 m, ends ta / tb: each END's own feature and point), each
-        with the range's two questions, its facing end within reach, the other end's record mouth within the hand
-        (so both ends are needed by both lines) and a keep case at its facing end: the same questions, asked by both."""
+        """Two pin lines either side of a short tunnel (20 m; 695, tq259: ONE question per tunnel range, the feature just
+        inside its lower end, ta, and that end's point, held for both ends: q0 == q1), each with its facing end within
+        reach, the other end's record mouth within the hand and a keep case at its facing end (both cases read the
+        range's one question): the same question, asked by both."""
         import roadsys
         lat0, lon0 = 40.0, -75.0
         fid, frame = roadsys.region(lat0, lon0)
         e, n, _ = frame.geodetic_to_enu(np.array([lat0] * 4), np.array([lon0, lon0 + 0.0002, lon0 + 0.00044, lon0 + 0.00064]), 0.0)
         xy = np.column_stack((np.asarray(e), np.asarray(n)))
-        qs = [("ta", tuple(xy[1])), ("tb", tuple(xy[2]))]
-        cases = [(0.0, (False, [qs[0]], []), 0, []), (0.0, (False, [qs[1]], []), 0, [])]
+        qs = [("ta", tuple(xy[1]))]
+        cases = [(0.0, (False, [qs[0]], []), 0, []), (0.0, (False, [qs[0]], []), 0, [])]
         blob = _keep_blob(qs, cases)
-        west = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 0, 0, 1, np.array([17.0, 0.0]), np.array([17.0, 0.0]), np.array([37.0, 20.0]),
+        west = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 0, 0, 0, np.array([17.0, 0.0]), np.array([17.0, 0.0]), np.array([37.0, 20.0]),
                                                       np.full(2, np.inf), np.full(2, np.inf))],
-                [((0,), np.array([0.0, 0.8])), ((1,), np.zeros(2))], blob)
-        east = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 1, 0, 1, np.array([0.0, 17.0]), np.array([20.0, 37.0]), np.array([0.0, 17.0]),
+                [((0,), np.array([0.0, 0.8])), ((0,), np.zeros(2))], blob)
+        east = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 1, 0, 0, np.array([0.0, 17.0]), np.array([20.0, 37.0]), np.array([0.0, 17.0]),
                                                       np.full(2, np.inf), np.full(2, np.inf))],
-                [((0,), np.zeros(2)), ((1,), np.array([0.8, 0.0]))], blob)
+                [((0,), np.zeros(2)), ((0,), np.array([0.8, 0.0]))], blob)
         return frame, xy, west, east
 
-    def test_one_question_per_tunnel_end_asked_once_per_line_and_alike_from_both_sides(self):
-        """(Codex r238b #3) Both lines ask about ta and tb, each once, with the same (feature, lat, lon) bit for bit (693
-        asked the range at the end nearest each line with the middle's feature, and its keep group at the end nearest
-        the mouth: one line could drop a mouth's dig and keep its ground)."""
+    def test_one_question_per_tunnel_range_asked_once_per_line_and_alike_from_both_sides(self):
+        """(Codex r238b #3; 695, tq259 THE CUT: one question per range) Both lines ask about the range once, with the same
+        (feature, lat, lon) bit for bit, whichever end faces them (693 asked the range at the end nearest each line with
+        the middle's feature, and its keep group at the end nearest the mouth: one line could drop a mouth's dig and
+        keep its ground; 694 asked per end, so one range could be half legacy)."""
         import roadsys
         frame, xy, west, east = self._two_lines()
         lw_, le_ = roadsys._legacy_line(frame, west), roadsys._legacy_line(frame, east)
@@ -1775,8 +1777,8 @@ class LegacyKeepTest(unittest.TestCase):
         for a, b in zip(lw_[3], le_[3]):
             self.assertEqual((a[1].hex(), a[2].hex()), (b[1].hex(), b[2].hex()))
         xw, xe = roadsys._legacy_run(lw_, np.arange(2)), roadsys._legacy_run(le_, np.arange(2))
-        self.assertEqual(xw[0][7], (0, 1))
-        self.assertEqual(xe[0][7], (0, 1))
+        self.assertEqual(xw[0][7], (0,))
+        self.assertEqual(xe[0][7], (0,))
         la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         la, lo = np.round(np.asarray(la), 9), np.round(np.asarray(lo), 9)
         one = np.ones(2)
@@ -1799,10 +1801,9 @@ class LegacyKeepTest(unittest.TestCase):
                     mock.patch.object(__import__("roadshape"), "pins_near", lambda blocks, *a: []):
                 roadsys.pins_near(40.0 - 0.0001, -75.0 - 0.0001, 40.0 + 0.0001, -75.0 + 0.0008, 10.0, None,
                                   lambda a, b: np.full(np.shape(a), 5.0), legacy=legacy)
-            self.assertEqual(len(asked), 4)
-            self.assertEqual(asked[:2], asked[2:])          # (each line once each, the same questions)
-            self.assertEqual(len(set(asked[:2])), 2)
-            self.assertEqual(sorted({q[0] for q in asked}), ["ta", "tb"])
+            self.assertEqual(len(asked), 2)
+            self.assertEqual(asked[:1], asked[1:])          # (each line once, the same question)
+            self.assertEqual(sorted({q[0] for q in asked}), ["ta"])
 
     def test_pins_near_asks_legacy_for_a_keep_cases_tunnel(self):
         """The line's own stroke has no tunnel (a deck at a joint, its tunnel on another stroke): pins_near still asks
