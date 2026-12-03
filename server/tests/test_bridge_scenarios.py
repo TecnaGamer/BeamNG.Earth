@@ -374,6 +374,23 @@ class RampTieScenarios(unittest.TestCase):
         bend = np.abs(np.diff(np.diff(pz) / 4.0)) / 4.0
         self.assertLessEqual(float(bend.max()), 1.0 / radius * 1.05, "no tighter than the trunk's vertical curve")
 
+    def test_end_where_its_own_road_goes_on_keeps_its_height(self):
+        # (#347) a narrower tube beside a wider one, both from their portals: its own road goes on on the ground from
+        # its portal, so the tie leaves that end at the solve's height (Porte Maillot: tied there to the wider tube,
+        # 12 cm over its own road, an 8.5 cm step in the ground before the portal)
+        xs = np.arange(0.0, 121.0, 4.0)
+        wide = np.c_[xs[xs <= 40.0], np.zeros(int((xs <= 40.0).sum()))]    # (beside it for its first 40 m)
+        part = np.c_[xs, np.full(len(xs), -7.5)]           # (its slab joined to the wide one's, its end on it)
+        wz = np.full(len(wide), 32.57)
+        pz = 32.44 - 0.004 * xs
+        wspec = roads.Spec(width=14.2, kind="paved", urban=False, cls="trunk", oneway=True)
+        pspec = roads.Spec(width=8.3, kind="paved", urban=False, cls="trunk", oneway=True)
+        _, tied = roads._tie_beside([wide, part], [wz, pz], [wspec, pspec])
+        self.assertAlmostEqual(float(tied[0]), 32.57, places=6, msg="without its own road there: tied at the fork")
+        own = np.array([[-40.0, -7.5], [0.0, -7.5]])          # (its road on the ground, ending at the portal)
+        _, kept = roads._tie_beside([wide, part], [wz, pz], [wspec, pspec], own_ends=[None, own])
+        np.testing.assert_allclose(kept, pz, err_msg="its portal is its own road's: the solve's heights stand")
+
     def test_abutment_beside_the_road_keeps_its_height(self):
         # a ramp running beside its road the whole way from the fork to its own abutment, climbing from the ground
         # there (MLK Boulevard by I-395, Baltimore: held at the road's height to its start, 4.9 m over the ground road)
