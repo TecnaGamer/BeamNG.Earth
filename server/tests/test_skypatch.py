@@ -819,6 +819,33 @@ class GameCopyTest(CacheFixture, unittest.TestCase):
             self.manifest(libs[0])                                              # (the native build's manifest)
             self.assertIsNone(launcher.sky_game_dir(None, "proton"))
 
+    def test_proton_manifest_unreadable_or_cut_short_is_not_guessed(self):
+        """Codex r259-skypatch #6: only a missing manifest is 'not in this library'; one that cannot be read, or that
+        fills the read's bound (cut short), makes the copy unknown, not the other library's."""
+        import install
+        import launcher
+        libs, native = self.proton_libs()
+        win = os.path.join(libs[1], "steamapps", "common", "BeamNG.drive")
+        self.manifest(libs[1])
+        real = skypatch._read_regular
+        third = os.path.join(libs[2], "steamapps", "appmanifest_%s.acf" % launcher.APP_ID)
+
+        def read(path, *a, **k):
+            if path == third:
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, *a, **k)
+
+        with mock.patch.object(launcher.os, "name", "posix"), \
+                mock.patch.object(install, "_steam_roots", return_value=libs):
+            self.assertEqual(launcher.proton_game_dir(), win)
+            with mock.patch.object(skypatch, "_read_regular", read):
+                self.assertIsNone(launcher.proton_game_dir())                   # (unreadable: not 'absent')
+            os.makedirs(os.path.join(libs[2], "steamapps", "appmanifest_%s.acf" % launcher.APP_ID))
+            self.assertIsNone(launcher.proton_game_dir())                       # (a folder in the way)
+            os.rmdir(third)
+            self.manifest(libs[1], '"AppState"\n{\n\t"installdir"\t\t"BeamNG.drive"\n}\n' + " " * (1 << 16))
+            self.assertIsNone(launcher.proton_game_dir())                       # (cut short at the bound)
+
 
 
 class SkyColourTest(unittest.TestCase):

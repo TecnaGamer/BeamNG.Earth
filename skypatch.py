@@ -28,9 +28,9 @@ FUNC = "float4 RenderCameraVolumePS(GeometryOutput Input)"
 OLD = "return float4(0.0, 0.0, 0.0, 1.0);"
 NEW = "return float4(0.0, 0.0, 0.0, 0.0); // BeamNG.Earth skypatch.py: no air on the way, no haze (alpha = fog)"
 MARK = "BeamNG.Earth skypatch.py"
-# the compute shader that includes it gets a marker line: the game's compiled-shader cache (temp/shaders/shaders.vk.db)
-# is keyed by that file's own text, and with it unchanged the old build of the include was used (black again on a
-# clean start, 2026-11-07)
+# the compute shader that includes it gets a marker line: with that file's text unchanged the old build of the include
+# was used (black again on a clean start, 2026-11-07), so the game's compiled-shader cache (temp/shaders/shaders.vk.db)
+# seemed keyed by that file's own text; whether any renderer's cache is, is not known (tq259: the game test, unrun)
 MAIN = "shaders/common/sky/skyCameraVolume.hlsl"
 MAIN_MARK = "// BeamNG.Earth skypatch.py: its include RenderSkyRayMarching.h.hlsl is patched (no haze from above the air)\n"
 # copies an earlier version of this put in our mod (the game never read them): removed
