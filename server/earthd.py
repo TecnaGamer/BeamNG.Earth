@@ -12795,8 +12795,7 @@ async def main_async(args, restart=None):
              f"{budget.TREE_MB} MB" if budget.TREE_MB else "off")
     # (telemetry: every process's per-host download counts, summed by telemetry.Reporter; set before the workers start
     # so they inherit it)
-    telemetry_on = args.telemetry == "on" and not args.offline and not os.environ.get("CI") \
-        and os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
+    telemetry_on = earthargs.reports_allowed(args.telemetry, args.offline, os.environ)  # (start_cores published it)
     if telemetry_on:
         import telemetry
         # (this run's own folder: a restart's telemetry never counts the files an older run left again)
@@ -13552,6 +13551,10 @@ def start_cores(args):
     # (settings_file {} before the read: a read that raises leaves the defaults' snapshot, never None, which let the
     # restart page's start_view read a newer file than the split saw, tq259 round 4 #3)
     args.hand, args.chosen, args.settings_error, args.settings_file = [], [], None, {}
+    # (whether this start sends anything at all, for every process: aerialpacks.consent in the block workers asks no
+    # build of a server started --offline or without --telemetry on, as no usage report goes: tq259 round 8, r259j #8)
+    os.environ[earthargs.UPLOADS_ENV] = "on" if earthargs.reports_allowed(
+        getattr(args, "telemetry", None), getattr(args, "offline", False), os.environ) else "off"
     try:                            # the settings page's Performance choices (GitHub #529): before the priority and
         # (aerialpacks.consent in every process: the player's statistics choice) the folder this server serves,
         # always: an inherited BNGE_USER_DIR of another profile gave the workers that profile's consent (tq259 round 7,

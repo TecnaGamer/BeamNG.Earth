@@ -611,12 +611,17 @@ def server_profile(user_dir, options, root=None):
     return ServerArgs((own, served, args, None, None))
 
 
-def reports_on(parsed):
-    """Whether a server started with these parsed options (ServerArgs.args) sends usage reports at all: earthd's own
-    rule (--telemetry on and not --offline); the welcome page's choice still gates every report (telemetry.choices).
-    The startup lines say this, not BNE_TELEMETRY alone (tq259 round 7 own pass: a player's "--telemetry off" was
-    shown as on)."""
-    return parsed is not None and getattr(parsed, "telemetry", None) == "on" and not getattr(parsed, "offline", False)
+def reports_on(parsed, env=None):
+    """Whether a server started with these parsed options (ServerArgs.args) in env (default server_base_env(): the
+    child's base) sends usage reports at all: earthd's own rule, earthargs.reports_allowed (--telemetry on, not
+    --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8: CI and BNE_TELEMETRY were left out); the
+    welcome page's choice still gates every report (telemetry.choices). The startup lines say this (tq259 round 7 own
+    pass: a player's "--telemetry off" was shown as on)."""
+    if parsed is None:
+        return False
+    import earthargs        # (server/ is on the path: parsed came from server_profile)
+    return earthargs.reports_allowed(getattr(parsed, "telemetry", None), getattr(parsed, "offline", False),
+                                     server_base_env() if env is None else env)
 
 
 def server_options(user_dir, extra, telemetry=None):

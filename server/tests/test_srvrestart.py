@@ -1295,9 +1295,12 @@ class Round7WorkerProfileTest(unittest.TestCase):
             write_settings(real, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": True})
             write_settings(t, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": False})
             given = os.path.join(t, "link", "..")
-            args = argparse.Namespace(max_ram_gb=None, user_dir=given, nice=earthd.NICE, pin="off")
+            args = argparse.Namespace(max_ram_gb=None, user_dir=given, nice=earthd.NICE, pin="off", telemetry="on",
+                                      offline=False)
             with mock.patch.dict(os.environ, {"BNGE_USER_DIR": t}, clear=False), \
                     mock.patch.object(telemetry, "ON", True):
+                os.environ.pop("CI", None)
+                os.environ.pop("BNE_TELEMETRY", None)
                 earthd.start_cores(args)
                 self.assertEqual(os.environ["BNGE_USER_DIR"], given)
                 self.assertTrue(aerialpacks.consent(), "the served folder's choice (real), not the lexical parent's")
@@ -1623,6 +1626,64 @@ class Round8EnvTest(unittest.TestCase):
         self.assertEqual(preps[1]["BNGE_CACHE_DIR"], "/saved-now", "the folder saved now, not the session's")
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", preps[1])
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", runs[0], "the preparation's alone")
+
+
+
+class Round8UploadsTest(unittest.TestCase):
+    """tq259 round 8, Codex r259j #8: earthd's rule for sending anything (earthargs.reports_allowed: --telemetry on,
+    not --offline, no CI, BNE_TELEMETRY not off) is published to its workers (UPLOADS_ENV, start_cores) and gates the
+    aerial build requests; the supervisors' Telemetry line uses the same rule over the child's env."""
+
+    def consent_after_start(self, telemetry, offline, env=()):
+        import argparse
+        import aerialpacks
+        import earthd
+        import telemetry as tel
+        with tempfile.TemporaryDirectory() as t:
+            write_settings(t, {"telemetryChoice": tel.CONSENT_VERSION, "telemetry": True})
+            args = argparse.Namespace(max_ram_gb=None, user_dir=t, nice=earthd.NICE, pin="off", telemetry=telemetry,
+                                      offline=offline)
+            with mock.patch.dict(os.environ, {}, clear=False), mock.patch.object(tel, "ON", True):
+                for k in ("CI", "BNE_TELEMETRY"):
+                    os.environ.pop(k, None)
+                os.environ.update(dict(env))
+                earthd.start_cores(args)
+                return aerialpacks.consent()
+
+    def test_aerial_requests_follow_earthds_rule(self):
+        self.assertTrue(self.consent_after_start("on", False))
+        self.assertFalse(self.consent_after_start("on", True), "--offline")
+        self.assertFalse(self.consent_after_start("off", False), "--telemetry off")
+        self.assertFalse(self.consent_after_start(None, False), "no --telemetry on: a hand start")
+        self.assertFalse(self.consent_after_start("on", False, {"CI": "1"}))
+        self.assertFalse(self.consent_after_start("on", False, {"BNE_TELEMETRY": "off"}))
+
+    def test_consent_without_earthd_is_no(self):
+        import aerialpacks
+        import telemetry as tel
+        with tempfile.TemporaryDirectory() as t, mock.patch.dict(os.environ, {"BNGE_USER_DIR": t}), \
+                mock.patch.object(tel, "ON", True):
+            write_settings(t, {"telemetryChoice": tel.CONSENT_VERSION, "telemetry": True})
+            os.environ.pop("BNGEARTH_UPLOADS", None)
+            self.assertFalse(aerialpacks.consent(), "not published: fail closed")
+
+    def test_banner_rule_includes_ci_and_bne_telemetry(self):
+        import launcher
+        parsed = launcher.server_profile("A", ["--telemetry", "on"]).args
+        self.assertTrue(launcher.reports_on(parsed, env={}))
+        self.assertFalse(launcher.reports_on(parsed, env={"CI": "true"}))
+        self.assertFalse(launcher.reports_on(parsed, env={"BNE_TELEMETRY": "Off"}))
+        with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNE_TELEMETRY=off"}):
+            os.environ.pop("CI", None)
+            os.environ.pop("BNE_TELEMETRY", None)
+            self.assertFalse(launcher.reports_on(parsed), "the child's base: BNGE_SERVER_ENV too")
+
+    def test_earthd_uses_the_one_rule(self):
+        import inspect
+        import earthd
+        self.assertIn("earthargs.reports_allowed(", inspect.getsource(earthd.start_cores))
+        src = inspect.getsource(earthd)
+        self.assertNotIn('os.environ.get("BNE_TELEMETRY", "on").lower()', src, "one copy: earthargs")
 
 
 if __name__ == "__main__":

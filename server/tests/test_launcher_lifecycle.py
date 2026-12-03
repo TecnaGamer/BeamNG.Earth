@@ -1146,7 +1146,10 @@ class StartOrderTest(unittest.TestCase):
                                        (["--tel", "off"], True, "off"), (["--offline"], True, "off"),
                                        ([], False, "off"), (["--telemetry", "on"], False, "anonymous")):
             rows = []
-            self.run_launcher(extra=extra, rows=rows, telemetry=telemetry)
+            with mock.patch.dict(os.environ, {}):   # (earthd's rule: no CI, BNE_TELEMETRY not off; round 8 #8)
+                for k in ("CI", "BNE_TELEMETRY", "BNGE_SERVER_ENV"):
+                    os.environ.pop(k, None)
+                self.run_launcher(extra=extra, rows=rows, telemetry=telemetry)
             line = [r[1] for r in rows if r and r[0] == "Telemetry"]
             self.assertEqual(len(line), 1, rows)
             self.assertTrue(line[0].startswith(want), (extra, telemetry, line))

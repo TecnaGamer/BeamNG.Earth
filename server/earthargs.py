@@ -79,6 +79,18 @@ LIGHT = SimpleNamespace(
 # uses either default, and argparse converts only string defaults)
 
 
+UPLOADS_ENV = "BNGEARTH_UPLOADS"     # "on"/"off": earthd's reports_allowed for this start, published before any worker
+
+
+def reports_allowed(telemetry, offline, env):
+    """earthd's rule for whether a server sends anything to the project's servers at all (usage reports, on-demand
+    aerial build requests): --telemetry on, not --offline, no CI, BNE_TELEMETRY not off in env (its environment). The
+    welcome page's choice still gates every report. One copy for earthd (telemetry_on, UPLOADS_ENV), its workers
+    (aerialpacks.consent reads UPLOADS_ENV) and the supervisors' Telemetry line (tq259 round 8, Codex r259j #8)."""
+    return telemetry == "on" and not offline and not env.get("CI") \
+        and env.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
+
+
 def layout_problem(args, spec):
     """earthd's refusal text for options the terrain layout cannot take (--cells 64, a --block other than its frozen
     one, --horizon without --near-visual mesh/detail), else None. Pure, on earthd's parsed options raw (None = not

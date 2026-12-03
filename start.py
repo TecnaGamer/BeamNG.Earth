@@ -101,9 +101,9 @@ def main():
     if experimental:
         install.say("  Experimental features on (the settings page): " + ", ".join(experimental))
     from launcher import reports_on, server_profile
-    install.say("  Telemetry: " + ("on: anonymous player count and data-source load, no location "
-                                    "(BNE_TELEMETRY=off turns it off)" if reports_on(server_profile("", cmd[2:]).args)
-                                    else "off"))     # (earthd's parse of the final argv: round 7 own pass)
+    on = reports_on(server_profile("", cmd[2:]).args, env=base_env)    # (earthd's rule on the final argv and the
+    install.say("  Telemetry: " + ("on: anonymous player count and data-source load, no location "    # child's env)
+                                    "(BNE_TELEMETRY=off turns it off)" if on else "off"))
     if skipped:
         install.say(f"  (this server version has no {', '.join(skipped)}; left out)")
     install.say("  Leave this window open while you play; close it (or press Ctrl+C) to stop the server.")

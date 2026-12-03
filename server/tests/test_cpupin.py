@@ -1,6 +1,7 @@
 """cpupin: the core split and the loading boost's CPU sets."""
 import io
 import os
+import tempfile
 import sys
 import unittest
 from unittest import mock
@@ -2554,6 +2555,44 @@ class Round7FormatTest(unittest.TestCase):
         self.assertEqual(tiers({**two, 2: 801})[1], "cpu_capacity unclear", "just short of the gap")
         self.assertEqual(tiers({0: 1024, 1: 931, 2: 400})[1], "cpu_capacity", "931 x 1.1 >= 1024: fast tier")
         self.assertEqual(tiers({0: 1024, 1: 930, 2: 400})[1], "cpu_capacity unclear", "930 in neither tier")
+
+
+class Round8ClassEvidenceTest(unittest.TestCase):
+    """tq259 round 8, Codex r259j #9: siblings of one core must share their PMU class (a cpu_atom and a cpu_lowpower
+    sibling of equal worth are no one class); topology ids are the kernel's int; /sys texts are read as written (a CRLF
+    is not the kernel's format)."""
+
+    def test_atom_and_lowpower_siblings_of_equal_worth(self):
+        files = dict(capacity_files({0: 1024, 1: 1024, 2: 1024, 3: 1024, 4: 400, 5: 400}),
+                     **{"/sys/devices/cpu_core/cpus": "0-3\n", "/sys/devices/cpu_atom/cpus": "4\n",
+                        "/sys/devices/cpu_lowpower/cpus": "5\n"})
+        det = cpupin.detect_classes(list(range(6)), sys_reader(files), win=False)
+        self.assertEqual(det.per_cpu[4], det.per_cpu[5], "equal worths: the numbers alone cannot tell them apart")
+        caps, why = cpupin.caps_for([(0, [0, 1]), (1, [2, 3]), (2, [4, 5])], det)
+        self.assertIsNone(caps)
+        self.assertIn("siblings differ", why)
+        caps, _ = cpupin.caps_for([(0, [0, 1]), (1, [2, 3]), (2, [4]), (3, [5])], det)
+        self.assertIsNotNone(caps, "one class per core: still a plan")
+        self.assertEqual(cpupin.detect_classes(list(range(6)), sys_reader(capacity_files({0: 1024, 1: 400})),
+                                               win=False).labels, None, "no PMU lists: no labels")
+
+    def test_topology_id_range_and_crlf(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = os.path.join(t, "id")
+            for text, want in (("2147483647\n", 2147483647), ("2147483648\n", None), ("9999999999\n", None),
+                               ("1\r\n", None), ("-1\n", -1), ("3", 3)):
+                with self.subTest(text=text):
+                    with open(path, "w", newline="") as f:
+                        f.write(text)
+                    self.assertEqual(cpupin._topology_id(path), want)
+
+    def test_read_sys_keeps_crlf(self):
+        with tempfile.TemporaryDirectory() as t:
+            path = os.path.join(t, "cpus")
+            with open(path, "w", newline="") as f:
+                f.write("0-3\r\n")
+            self.assertEqual(_REAL_READ_SYS(path), "0-3\r\n")     # (setUpModule fakes cpupin._read_sys)
+            self.assertIsNone(cpupin.cpu_list(_REAL_READ_SYS(path)))
 
 
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)

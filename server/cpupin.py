@@ -37,9 +37,12 @@ TOPOLOGY_ID = re.compile(r"(-1|0|[1-9][0-9]{0,9})\n?")   # a topology id file: t
 def _topology_id(path):
     """The id in a topology file, None when it cannot be read or is not the kernel's own decimal form (tq259 round 7,
     design review r259g F6: int() took "0_1", "+1", " 1" and "01"; never a class plan over such a read)."""
-    with open(path, encoding="ascii") as f:
+    with open(path, encoding="ascii", newline="") as f:     # (no newline translation: "1\r\n" is not the kernel's)
         text = f.read()
-    return int(text) if TOPOLOGY_ID.fullmatch(text) else None
+    if not TOPOLOGY_ID.fullmatch(text):
+        return None
+    n = int(text)       # (the kernel's int: past 2147483647 is not its own form, round 8, Codex r259j #9)
+    return n if n <= 2147483647 else None
 
 
 def _core_of(cpu):
@@ -305,8 +308,8 @@ class Unreadable(Exception):
 def _read_sys(path):
     """A /sys file's text; None when it is absent (no such PMU or attribute on this kernel: FileNotFoundError,
     NotADirectoryError); Unreadable raised on any other failure (denied, an I/O error, not ASCII)."""
-    try:
-        with open(path, encoding="ascii") as f:
+    try:        # (newline="": the text as the kernel wrote it; a CRLF fails the strict formats, round 8, r259j #9)
+        with open(path, encoding="ascii", newline="") as f:
             return f.read()
     except (FileNotFoundError, NotADirectoryError):
         return None
@@ -379,12 +382,13 @@ TIER_SPREAD = 1.10          # cpu_capacity: the values of one class lie within t
 TIER_GAP = 1.25             # cpu_capacity: every fast value at least this times every slow one (an E-core ~0.6-0.75)
 
 
-def _pmu_classes(cpus, read):
+def _pmu_classes(cpus, read, labels=None):
     """(None, "") when no hybrid PMU list exists; else the lists decide: ({cpu: worth}, source) when they are disjoint,
     hold every CPU of cpus and name the fast class (cpu_core) and a slow one, ({}, "... unclear") otherwise (no
     fallback to the numbers: tq259). The fast worth is exactly 1.0; a slow CPU's is its cpu_capacity share of the
     fastest where those numbers put every slow CPU below every fast one (capped under SLOW_RATIO: the lists say slow),
-    else SLOW_WORTH (cpu_atom) and LOWPOWER_WORTH (cpu_lowpower)."""
+    else SLOW_WORTH (cpu_atom) and LOWPOWER_WORTH (cpu_lowpower). labels (a dict): filled with each CPU's PMU name when
+    the lists decide, so caps_for can tell a cpu_atom from a cpu_lowpower sibling of equal worth (round 8, r259j #9)."""
     texts = {name: read(f"/sys/devices/{name}/cpus") for name, _ in PMU_CLASSES}
     if all(t is None for t in texts.values()):
         return None, ""
@@ -411,6 +415,8 @@ def _pmu_classes(cpus, read):
     if nums and max(nums[c] for c in want if worth[c] < 1.0) < min(nums[c] for c in lists["cpu_core"]):
         top = max(nums.values())
         worth = {c: (1.0 if w >= 1.0 else min(nums[c] / top, round(SLOW_RATIO * 0.99, 3))) for c, w in worth.items()}
+    if labels is not None:
+        labels.update({c: name for name, got in lists.items() for c in got})
     return worth, "/".join(name for name, _ in PMU_CLASSES if name in lists)
 
 
@@ -441,16 +447,17 @@ def capacity_tiers(vals):
     return {c: (1.0 if c in fast else v / hi) for c, v in vals.items()}, "cpu_capacity"
 
 
-def linux_cpu_capacities(cpus, read=None):
+def linux_cpu_capacities(cpus, read=None, labels=None):
     """({cpu: worth, 1.0 for a fast CPU}, source), ({}, source) for one class or an unclear detection (the split of
     one class then). The hybrid PMUs' lists decide wherever any exists (hardware classes, r256a: capacities 1024 / 880 /
     450 put an 880 E-core among the fast ones by ratio); without them cpu_capacity's two tiers (capacity_tiers). The
-    maximum frequencies are no source (tq259: a binning or a firmware cap can look like a class)."""
+    maximum frequencies are no source (tq259: a binning or a firmware cap can look like a class). labels: _pmu_classes'
+    out dict of each CPU's PMU name (filled only when the lists decide)."""
     read = read or _read_sys
     cpus = sorted(set(cpus))
     if not cpus:
         return {}, "one class"
-    worth, name = _pmu_classes(cpus, read)
+    worth, name = _pmu_classes(cpus, read, labels)
     if worth is not None:
         return worth, name
     vals = _numbers(cpus, read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
@@ -535,9 +542,10 @@ def _win_core_classes():
     return parse_core_classes(buf.raw[:size], ctypes.sizeof(ctypes.c_void_p)) or None
 
 
-Detected = namedtuple("Detected", "per_cpu source ok cores", defaults=(None,))
+Detected = namedtuple("Detected", "per_cpu source ok cores labels", defaults=(None, None))
 # (ok False: an input could not be read, never a plan; cores: Windows, the Ex query's per-core masks, which caps_for
-# wants grouped as the legacy query's cores: round 6, Codex r259e #5)
+# wants grouped as the legacy query's cores: round 6, Codex r259e #5; labels: Linux, each CPU's hybrid PMU name when
+# the PMU lists decided, None otherwise: siblings of one core must share it, round 8, Codex r259j #9)
 
 
 def detect_classes(cpus, read=None, win=None, win_records=None):
@@ -552,8 +560,9 @@ def detect_classes(cpus, read=None, win=None, win_records=None):
                 return Detected({}, "EfficiencyClass unreadable", False)
             per_cpu, source = win_cpu_capacities(recs)
             return Detected(per_cpu or {}, source, True, [mask for _group, mask, _e in recs])
-        per_cpu, source = linux_cpu_capacities(cpus, read)
-        return Detected(per_cpu or {}, source, True)
+        labels = {}
+        per_cpu, source = linux_cpu_capacities(cpus, read, labels)
+        return Detected(per_cpu or {}, source, True, None, labels or None)
     except Unreadable as e:
         return Detected({}, f"core classes unreadable ({e})", False)
     except Exception as e:      # (a /sys or kernel32 surprise)
@@ -575,8 +584,9 @@ def caps_for(cores, det):
     for _, cpus in cores:
         if any(c not in det.per_cpu for c in cpus):
             return None, det.source + " incomplete"
-        if len({det.per_cpu[c] for c in cpus}) != 1:
-            return None, det.source + ": hyperthread siblings differ"     # (unclear: the split of one class)
+        if len({det.per_cpu[c] for c in cpus}) != 1 or (det.labels and len({det.labels.get(c) for c in cpus}) != 1):
+            return None, det.source + ": hyperthread siblings differ"     # (unclear: the split of one class; equal
+            # worths of a cpu_atom and a cpu_lowpower sibling differ too: round 8, Codex r259j #9)
         caps.append(det.per_cpu[cpus[0]])
     if caps and not any(c >= 1.0 for c in caps):    # (a CPU set of slow cores only, E + LP-E: the E-cores are no
         return None, det.source + ": no fast core in the CPU set"   # fast class; dev's split, round 5 P3)
