@@ -513,42 +513,91 @@ def telemetry_on():
 
 
 SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
-USER_DIR_OPT = "--user-dir"
-USER_DIR_MIN = len("--us")      # (earthd's argparse takes any unambiguous prefix; "--u" is also --update-check's)
+class _Refused(Exception):
+    """earthd's parser refusing a command, or answering its --help: (text, exit status) as earthd would print them."""
 
 
-def server_profile(user_dir, extra):
-    """(profile, extra): the user folder the server will serve, as an absolute path, and the server options without
-    any --user-dir of their own. The supervisor puts its folder first and the player's options after it, and earthd's
-    argparse takes the last one, in any of its forms ("--user-dir B", "--user-dir=B", an unambiguous prefix such as
-    "--user B"; none after a bare "--"): the snapshot of that start was of the supervisor's folder while the server
-    served the forwarded one (tq259 round 6, Codex r259e #3). A relative folder is the supervisor's cwd's (what the
-    player typed it against; the server runs in ROOT). Both supervisors call this once per start and use the result
-    for the settings read, the cliff preparation, the restart page's view and the one --user-dir of the command.
-    A trailing option with no value is left in place (the server's argparse refuses it, as before)."""
-    profile, out, i = user_dir, [], 0
-    items = list(extra)
-    while i < len(items):
-        a = items[i]
-        if a == "--":
-            out += items[i:]
-            break
-        name, eq, value = a.partition("=")
-        if len(name) >= USER_DIR_MIN and USER_DIR_OPT.startswith(name):
-            if eq:
-                profile, i = value, i + 1
-                continue
-            if i + 1 < len(items):
-                profile, i = items[i + 1], i + 2
-                continue
-        out.append(a)
-        i += 1
-    return (os.path.abspath(profile) if profile else profile), out
+def _probe_class():
+    """earthargs.build_parser's parser class for a supervisor: what earthd would print and exit with is raised."""
+    class Probe(argparse.ArgumentParser):
+        def error(self, message):
+            raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
+
+        def exit(self, status=0, message=None):
+            raise _Refused(message or "", status)
+
+        def print_help(self, file=None):
+            raise _Refused(self.format_help(), 0)
+    return Probe
+
+
+class ServerArgs(tuple):
+    """server_profile's result: user_dir (the supervisor's own --user-dir token: its folder joined to its cwd, the
+    components kept), profile (the folder the server serves, absolute, components kept; None when refused), args
+    (earthd's parsed options, cache_dir and telemetry None when not given; None when refused), refused (the text earthd
+    would print instead of serving: its error, its --help, or a Windows folder no start can name; else None) and
+    status (the exit status that goes with it)."""
+    __slots__ = ()
+    user_dir = property(lambda s: s[0])
+    profile = property(lambda s: s[1])
+    args = property(lambda s: s[2])
+    refused = property(lambda s: s[3])
+    status = property(lambda s: s[4])
+
+
+def server_profile(user_dir, options, root=None):
+    """ServerArgs of the command ["--user-dir", <user_dir>] + options (RECOMMENDED, the player's forwarded options and
+    the appended ones: the final argv after the supervisor's folder), parsed with earthd's own option table
+    (earthargs.build_parser; tq259 round 7, design review r259g F5): the player's options are never rewritten, the
+    folder served is the one earthd's argparse takes (the last --user-dir in any form it accepts, none after a "--"),
+    and a command earthd refuses or answers with --help is refused here, so no supervisor reads or prepares a folder
+    for a server that never serves it. A relative folder among the player's options is the child's (it runs in ROOT;
+    before round 7 it was the supervisor's cwd's, rewritten); the supervisor's own folder is joined to its cwd. No
+    abspath/normpath: "/bin/.." is the folder the kernel opens through the link (/usr), not "/". On Windows a folder
+    relative to a drive's own current folder ("D:profile") is refused (the supervisor and the server could resolve it
+    differently); UNC and "\\\\?\\" paths are kept as given."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthargs
+    import functools
+    own = os.path.join(os.getcwd(), user_dir) if user_dir else user_dir
+    ap = earthargs.build_parser(earthargs.LIGHT, parser_class=functools.partial(_probe_class(), prog="earthd"))
+    ap.set_defaults(cache_dir=None, telemetry=None)     # (given or not: the supervisors' decisions on them)
+    try:
+        args = ap.parse_args(["--user-dir", own] + [str(x) for x in options])
+    except _Refused as e:
+        return ServerArgs((own, None, None, e.args[0], e.args[1]))
+    except Exception as e:      # (a converter failing otherwise: earthd's start would end in the same exception)
+        return ServerArgs((own, None, None, f"earthd: error: {type(e).__name__}: {e}\n", 1))
+    served = args.user_dir
+    if served:
+        served = os.path.join(ROOT if root is None else root, served)
+        if IS_WIN:
+            import ntpath
+            if not ntpath.isabs(served):
+                return ServerArgs((own, None, None, f"earthd: error: --user-dir {args.user_dir}: a folder relative to "
+                                   "a drive's current folder; give the full path\n", 2))
+    return ServerArgs((own, served, args, None, None))
+
+
+def server_options(user_dir, extra, telemetry=None):
+    """(ServerArgs, options): the server's options after its --user-dir for this start (RECOMMENDED, then the
+    player's extra, then "--telemetry on" when telemetry (default telemetry_on()) and the parsed options neither
+    say --offline nor give --telemetry), and the ServerArgs of that final argv."""
+    options = RECOMMENDED + list(extra)
+    first = server_profile(user_dir, options)
+    if first.refused is not None:
+        return first, options
+    if (telemetry_on() if telemetry is None else telemetry) and not first.args.offline and first.args.telemetry is None:
+        options = options + ["--telemetry", "on"]
+        return server_profile(user_dir, options), options
+    return first, options
 
 
 def served_folder(user_dir, extra):
-    """The folder a server started with these options serves (server_profile's)."""
-    return server_profile(user_dir, list(extra))[0]
+    """The folder a server started with these options serves (server_options' profile; None when earthd refuses)."""
+    return server_options(user_dir, extra)[0].profile
 
 
 def start_settings(user_dir):
@@ -750,11 +799,12 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
     # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
     mod_dir = user_dir
-    user_dir, extra = server_profile(user_dir, extra)
+    parsed, options = server_options(user_dir, extra)
+    if parsed.refused is not None:      # (main refused it before anything started: a restart's options are the same)
+        raise RuntimeError("the world server's options are refused: " + parsed.refused.strip())
+    user_dir = parsed.profile
     cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
-    cmd += ["--server", "--user-dir", user_dir] + RECOMMENDED + extra
-    if telemetry_on() and "--offline" not in extra:
-        cmd += ["--telemetry", "on"]
+    cmd += ["--server", "--user-dir", parsed.user_dir] + options
     import childenv     # (canonical from the first lookup: one key per case-folded name on Windows, tq259 round 7)
     env = childenv.canonical(os.environ)
     if sys.platform.startswith("linux"):    # (gamescope's WSI layer aborted the server's GPU kernels: earthd.main)
@@ -803,7 +853,8 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock
     if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-        childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, extra))
+        given = parsed.args.cache_dir       # (earthd's parse of the final argv: "--cache-d X" too, round 7 F5)
+        childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, [] if given is None else ["--cache-dir", given]))
     cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
         childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
@@ -3057,6 +3108,13 @@ def run(args):
             row("GPU", gpu_note)
     row("Game folder", user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
         + (f"  (Steam compatibility tool: {tool})" if tool else ""))       # (which was read: GitHub #56)
+    # the world server's options through earthd's own parser, before anything starts (tq259 round 7, design review
+    # r259g F5): a command earthd refuses, or its --help, is printed here as earthd would, and nothing is read,
+    # installed or prepared for a server that would never serve
+    served = server_options(user_dir, args.extra[1:] if args.extra[:1] == ["--"] else args.extra)[0]
+    if served.refused is not None:
+        print(served.refused, end="" if served.refused.endswith("\n") else "\n")
+        sys.exit(served.status)
     running = game_still_running()
     if getattr(args, "game_dir", None):
         if args.game_dir.strip().strip('"').lower() == "default":
@@ -3075,7 +3133,7 @@ def run(args):
     if not args.keep_mod:
         # (the first start's settings read, now: the mod's texture plan and that start share one cliff choice, the
         # served folder's, tq259 round 7, design review r259g F2)
-        first_read = start_settings(served_folder(user_dir, args.extra[1:] if args.extra[:1] == ["--"] else args.extra))
+        first_read = start_settings(served.profile)
         status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running,
                                      env=install.freeze_cliff_choice(user_dir, first_read[0]))
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
@@ -3093,11 +3151,9 @@ def run(args):
         except Exception as e:      # (never in the way of a start)
             row("Sky", f"not patched ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-    port_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    port_parser.add_argument("--port", type=int, default=SERVER_PORT)
-    port = port_parser.parse_known_args(extra)[0].port
+    port = served.args.port     # (earthd's parse: "--po 1" is its --port too, round 7 F5)
     own_extra = list(extra)             # (the player's own server options; the cache folder below, again at a restart)
-    if "--cache-dir" not in extra:
+    if served.args.cache_dir is None:      # (the player gave none, in any form earthd takes)
         try:
             cache = cache_dir_arg(args.cache_dir)
         except OSError as e:

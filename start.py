@@ -77,12 +77,13 @@ def main():
 
     help_text = server_flags(py)
     mod_dir = user_dir      # (the game's folder, where install_mod put the mod: the cliff preparation's, own pass)
-    cmd, user_dir, extra, skipped = server_command(py, user_dir, args.extra, help_text)
     # anonymous usage reports (server/telemetry.py), as the app's launcher: BNE_TELEMETRY=off turns them off
     telemetry = os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no") \
         and not os.environ.get("CI")        # (never the CI's or a test's servers: they are not players)
-    if telemetry and has_flag(help_text, "--telemetry") and "--offline" not in extra and "--telemetry" not in extra:
-        cmd += ["--telemetry", "on"]
+    cmd, user_dir, extra, skipped, refused = server_command(py, user_dir, args.extra, help_text, telemetry)
+    if refused is not None:     # (earthd's error or --help, printed as earthd would; nothing read or prepared: F5)
+        print(refused[0], end="" if refused[0].endswith("\n") else "\n")
+        sys.exit(refused[1])
 
     base_env = dict(os.environ)
     pick = overture_pick(extra)     # (the map data's release: decided once, while the start goes on)
@@ -115,22 +116,29 @@ def main():
         sys.exit(0)
 
 
-def server_command(py, user_dir, args_extra, help_text):
-    """(cmd, profile, extra, skipped): the server's command for this start, the user folder it serves (absolute, the
-    player's forwarded --user-dir included: launcher.server_profile, tq259 round 6, Codex r259e #3; the start's
-    settings read, the lines below and every restart use it), the player's options without their --user-dir, and the
-    recommended flags this server version does not have."""
+def server_command(py, user_dir, args_extra, help_text, telemetry=False):
+    """(cmd, profile, extra, skipped, refused): the server's command for this start, the user folder it serves and the
+    player's options as given (launcher.server_profile: the final argv, "--telemetry on" appended when telemetry, this
+    server has the flag and the parsed options neither say --offline nor give --telemetry, parsed with earthd's own
+    option table, nothing of the player's rewritten: tq259 round 7, design review r259g F5; the start's settings read,
+    the lines below and every restart use the profile), the recommended flags this server version does not have, and
+    (text, status) when earthd would refuse the command or answer its --help instead of serving (profile None then)."""
     from launcher import server_profile
-    extra = args_extra[1:] if args_extra[:1] == ["--"] else args_extra
-    profile, extra = server_profile(user_dir, extra)
-    cmd = [py, EARTHD, "--user-dir", profile]
-    skipped = []
+    extra = list(args_extra[1:] if args_extra[:1] == ["--"] else args_extra)
+    options, skipped = [], []
     for flag, value in RECOMMENDED:
         if has_flag(help_text, flag):
-            cmd += [flag, value]
+            options += [flag, value]
         else:
             skipped.append(flag)
-    return cmd + extra, profile, extra, skipped
+    options += extra
+    parsed = server_profile(user_dir, options, root=ROOT)
+    if parsed.refused is None and telemetry and has_flag(help_text, "--telemetry") and not parsed.args.offline \
+            and parsed.args.telemetry is None:
+        options += ["--telemetry", "on"]
+        parsed = server_profile(user_dir, options, root=ROOT)
+    refused = None if parsed.refused is None else (parsed.refused, parsed.status)
+    return [py, EARTHD, "--user-dir", parsed.user_dir] + options, parsed.profile, extra, skipped, refused
 
 
 def install_env(server_env_):

@@ -930,28 +930,33 @@ class Round6ProfileTest(unittest.TestCase):
         return a, b
 
     def assert_one_profile(self, cmd, env, reads, want):
+        """earthd's own parser over the command (round 7 F5: the player's options kept as given) serves want, the
+        folder of the start's one read and snapshot."""
         import cpupin
-        flags = [i for i, x in enumerate(cmd) if x.startswith("--us") or x == "--user-dir"]
-        self.assertEqual(len(flags), 1, f"one --user-dir in {cmd}")
-        self.assertEqual(cmd[flags[0] + 1], want)
-        self.assertTrue(os.path.isabs(cmd[flags[0] + 1]))
+        import earthargs
+        import launcher
+        served = earthargs.build_parser(earthargs.LIGHT).parse_args(cmd[cmd.index("--server") + 1:]).user_dir
+        self.assertEqual(os.path.join(launcher.ROOT, served), want)
         self.assertEqual(reads, [want], "the start's one read is of the folder the server serves")
         self.assertEqual(json.loads(env[cpupin.SNAPSHOT_ENV]).get("serverCores"), self.B["serverCores"])
 
     def test_profile_forms(self):
+        """round 7 F5 (r259g): the forms earthd's argparse takes, the player's options never rewritten."""
         import launcher
         sp = launcher.server_profile
-        a, b = os.path.abspath("A"), os.path.abspath("B")
-        self.assertEqual(sp("A", ["--verbose"]), (a, ["--verbose"]))
+        a = os.path.join(os.getcwd(), "A")
+        b = os.path.join(launcher.ROOT, "B")
+        got = sp("A", ["--verbose"])
+        self.assertEqual((got.user_dir, got.profile, got.refused), (a, a, None))
         for extra in (["--user-dir", "B"], ["--user-dir=B"], ["--user", "B"], ["--us=B"], ["--user-d", "B"],
                       ["--user-dir", "C", "--user-dir=B"]):
             with self.subTest(extra=extra):
-                self.assertEqual(sp("A", ["--port", "1"] + extra + ["--verbose"]), (b, ["--port", "1", "--verbose"]))
-        self.assertEqual(sp("A", ["--u", "B"]), (a, ["--u", "B"]), "ambiguous with --update-check: not ours")
-        self.assertEqual(sp("A", ["--update-check", "off"]), (a, ["--update-check", "off"]))
-        self.assertEqual(sp("A", ["--", "--user-dir", "B"]), (a, ["--", "--user-dir", "B"]), "after --: positional")
-        self.assertEqual(sp("A", ["--user-dir"]), (a, ["--user-dir"]), "no value: left for argparse to refuse")
-        self.assertEqual(sp("A", ["--user-dir=C:\\x"])[0], os.path.abspath("C:\\x"))
+                got = sp("A", ["--port", "1"] + extra + ["--verbose"])
+                self.assertEqual((got.user_dir, got.profile, got.args.port, got.args.verbose), (a, b, 1, True))
+        self.assertIsNotNone(sp("A", ["--u", "B"]).refused, "ambiguous (--update-check): earthd refuses it")
+        self.assertEqual(sp("A", ["--update-check", "off"]).profile, a)
+        self.assertEqual(sp("A", ["--", "--user-dir", "B"]).status, 2, "after --: earthd has no positionals")
+        self.assertEqual(sp("A", ["--user-dir"]).status, 2, "no value: refused, as earthd does")
 
     def test_launcher_forwarded_profile(self):
         with tempfile.TemporaryDirectory() as root:
@@ -968,16 +973,17 @@ class Round6ProfileTest(unittest.TestCase):
                 extra = launcher.restart_extra(["--user-dir", b], ["--user-dir", b])
             self.assert_one_profile(*self.spawn(a, extra), b)
 
-    def test_relative_profile_is_the_supervisors_cwd(self):
+    def test_relative_profile_is_the_childs_root(self):
+        """round 7 F5: a relative forwarded folder is left as given and is the child's (it runs in ROOT)."""
+        import cpupin
+        import launcher
         with tempfile.TemporaryDirectory() as root:
             a, b = self.folders(root)
-            here = os.getcwd()
-            os.chdir(root)
-            try:
+            with mock.patch.object(launcher, "ROOT", root):
                 cmd, env, reads = self.spawn(a, ["--user-dir", "B"])
-            finally:
-                os.chdir(here)
-            self.assert_one_profile(cmd, env, reads, os.path.join(os.path.realpath(root), "B"))
+            self.assertEqual(cmd[-2:], ["--user-dir", "B"], "the player's option kept")
+            self.assertEqual(reads, [b])
+            self.assertEqual(json.loads(env[cpupin.SNAPSHOT_ENV]).get("serverCores"), "4")
 
     def test_overlay_cannot_replace_launcher_variables(self):
         import cpupin
@@ -994,11 +1000,10 @@ class Round6ProfileTest(unittest.TestCase):
             a, b = self.folders(root)
             for args_extra in (["--", "--user-dir=" + b], ["--user", b], [f"--user-dir={b}", "--verbose"]):
                 with self.subTest(extra=args_extra):
-                    cmd, profile, extra, _skipped = start.server_command("py", a, args_extra, "")
-                    self.assertEqual(profile, b)
-                    self.assertEqual([x for x in cmd if x.startswith("--us")], ["--user-dir"])
-                    self.assertEqual(cmd[cmd.index("--user-dir") + 1], b)
-                    self.assertNotIn(b, extra)
+                    cmd, profile, extra, _skipped, refused = start.server_command("py", a, args_extra, "")
+                    self.assertEqual((profile, refused), (b, None))
+                    self.assertEqual(cmd[:4], ["py", start.EARTHD, "--user-dir", a])
+                    self.assertEqual(cmd[4:], extra, "the player's options as given (round 7 F5)")
                     reads = []
                     with mock.patch.object(start.install, "say"), \
                             mock.patch.object(start, "server_log_path", return_value=None), \
@@ -1009,7 +1014,7 @@ class Round6ProfileTest(unittest.TestCase):
                     self.assertEqual(set(reads), {b})
         import inspect
         src = inspect.getsource(start.main)
-        self.assertIn("cmd, user_dir, extra, skipped = server_command(", src, "main serves and reads the one profile")
+        self.assertIn("cmd, user_dir, extra, skipped, refused = server_command(", src, "main serves and reads the one profile")
         self.assertIn("mod_dir=mod_dir", src, "main prepares the cliffs in the game's folder")
 
     def test_cliff_preparation_stays_in_the_launchers_folder(self):
@@ -1319,8 +1324,7 @@ class Round7FirstReadTest(unittest.TestCase):
                                   read=({"version": 4, "expAiTunnels": True}, True))
         env = popen.call_args.kwargs["env"]
         self.assertTrue(json.loads(env[srvrestart.START_ENV])["values"]["expAiTunnels"])
-        self.assertEqual(launcher.served_folder("/a", ["--user-dir", "/b"]), launcher.server_profile("/a",
-                                                                                                    ["--user-dir", "/b"])[0])
+        self.assertEqual(launcher.served_folder("/a", ["--user-dir", "/b"]), "/b")
 
     def test_start_py_first_env_used_once(self):
         import start
@@ -1341,6 +1345,84 @@ class Round7FirstReadTest(unittest.TestCase):
         env = start.install_env({"BNGEARTH_CLIFF_CHOICES": "{}", "BNE_AI_TUNNELS": "on"})
         self.assertEqual(env.get("BNGEARTH_CLIFF_CHOICES"), "{}")
         self.assertEqual(env.get("BNE_AI_TUNNELS"), os.environ.get("BNE_AI_TUNNELS"))
+
+
+class Round7ArgvTest(unittest.TestCase):
+    """tq259 round 7, design review r259g F5: the final argv parsed with earthd's own option table (earthargs), never
+    the player's options rewritten; help and refused commands start nothing; no abspath/normpath of a folder."""
+
+    def sp(self, extra, user_dir="A"):
+        import launcher
+        return launcher.server_profile(user_dir, extra)
+
+    def test_option_after_user_dir_is_not_its_value(self):
+        for extra in (["--user-dir", "--offline"], ["--user-dir", "-v"], ["--port", "bad", "--user-dir", "B"],
+                      ["--user-dir", "B", "--port", "bad"], ["--imagery", "nope", "--user-dir", "B"], ["--bogus"]):
+            with self.subTest(extra=extra):
+                got = self.sp(extra)
+                self.assertEqual((got.profile, got.args, got.status), (None, None, 2))
+                self.assertIn("error", got.refused)
+
+    def test_values_earthd_takes(self):
+        import launcher
+        root = launcher.ROOT
+        self.assertEqual(self.sp(["--user-dir=-v"]).profile, os.path.join(root, "-v"))
+        self.assertEqual(self.sp(["--user-dir", "-1"]).profile, os.path.join(root, "-1"))
+        self.assertEqual(self.sp(["--user-dir", "/bin/.."]).profile, "/bin/..", "no abspath: /bin/.. is /usr")
+        self.assertEqual(self.sp(["--user-dir", "/a/./b//c/../d"]).profile, "/a/./b//c/../d")
+        got = self.sp(["--user-dir="])
+        self.assertEqual((got.profile, got.refused), ("", None), "an explicit empty folder stays empty")
+        self.assertEqual(self.sp([], user_dir="").profile, "")
+
+    def test_help_starts_nothing(self):
+        for extra in (["-h"], ["--help"], ["--he"], ["--port", "1", "-h"]):
+            with self.subTest(extra=extra):
+                got = self.sp(extra)
+                self.assertEqual((got.profile, got.status), (None, 0))
+                self.assertIn("--user-dir", got.refused)
+
+    def test_parsed_port_cache_and_telemetry(self):
+        import launcher
+        self.assertEqual(self.sp(["--po", "5"]).args.port, 5)
+        self.assertEqual(self.sp([]).args.port, launcher.SERVER_PORT)
+        self.assertIsNone(self.sp([]).args.cache_dir)
+        self.assertEqual(self.sp(["--cache-d", "/c"]).args.cache_dir, "/c")
+        for extra, want in (([], True), (["--off"], False), (["--offline"], False), (["--telemetry", "off"], False),
+                            (["--tele=on"], False)):
+            with self.subTest(extra=extra):
+                parsed, options = launcher.server_options("/A", extra, telemetry=True)
+                self.assertEqual(options[-2:] == ["--telemetry", "on"] and options[-2:] != extra[-2:], want)
+                self.assertEqual(options[:len(launcher.RECOMMENDED)], launcher.RECOMMENDED)
+                self.assertIsNone(parsed.refused)
+        self.assertEqual(launcher.server_options("/A", ["--x"], telemetry=True)[0].status, 2)
+
+    def test_windows_drive_relative_folder_refused(self):
+        import ntpath
+        import launcher
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "ROOT", "C:\\root"), \
+                mock.patch.object(launcher.os.path, "join", ntpath.join):
+            self.assertEqual(self.sp(["--user-dir", "D:profile"], "C:\\a").status, 2)
+            self.assertEqual(self.sp(["--user-dir", "\\\\?\\C:\\x\\..\\y"], "C:\\a").profile,
+                             "\\\\?\\C:\\x\\..\\y", "kept verbatim")
+            self.assertEqual(self.sp(["--user-dir", "rel"], "C:\\a").profile, "C:\\root\\rel")
+
+    def test_supervisors_refuse_before_anything_starts(self):
+        import inspect
+        import launcher
+        import start
+        with self.assertRaises(RuntimeError):
+            launcher.start_server("/A", ["--user-dir"], "/nonexistent/server.log")
+        src = inspect.getsource(launcher.run)
+        self.assertLess(src.index("served = server_options("), src.index("install.install_mod("))
+        self.assertNotIn("port_parser", src, "the port is earthd's parse")
+        cmd, profile, extra, skipped, refused = start.server_command("py", "/A", ["--user-dir"], "")
+        self.assertEqual((profile, refused[1]), (None, 2))
+        src = inspect.getsource(start.main)
+        self.assertLess(src.index("if refused is not None"), src.index("install.install_mod("))
+        cmd, profile, extra, skipped, refused = start.server_command("py", "/A", ["--off", "--user", "B"], "",
+                                                                     telemetry=True)
+        self.assertEqual(cmd[4:], ["--off", "--user", "B"], "the player's options as given, no telemetry offline")
+        self.assertEqual(profile, os.path.join(start.ROOT, "B"))
 
 
 if __name__ == "__main__":
