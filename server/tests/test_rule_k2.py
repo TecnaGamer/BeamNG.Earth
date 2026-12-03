@@ -433,7 +433,10 @@ LINTED = {
                   "Server._retexture", "Server.coarse_texture", "Server._tile_geometry", "Server.tile_pads"),
     "genground.py": ("render", "render_far", "_far_square", "inputs", "_layer", "tree_floor", "cell_sun", "_cell_sun",
                      "_render_square", "_occluders"),
-    "snowcover.py": ("masks",),
+    "snowcover.py": ("masks", "_pack_grids", "look"),
+    "farcliffs.py": ("terrain_colors",),            # (round 3: the natural-cliff farfin keep)
+    "surface.py": ("Surface.fuel_pads", "_square_pads"),
+    "seacarve.py": ("SeaCarver._water", "SeaCarver._waters"),
 }
 ALLOWED = {     # (file, function, exception type, n-th such handler of the function): why
     ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 0): "returns None: the server renders the photo",
@@ -453,6 +456,8 @@ ALLOWED = {     # (file, function, exception type, n-th such handler of the func
     ("genground.py", "_layer", "Exception", 0): "_absent records the fault (revisit.fault) and asks for the layer",
     ("genground.py", "tree_floor", "Exception", 0): "waiting: revisit.fault() after the loop, no floor drawn",
     ("genground.py", "_cell_sun", "Exception", 0): "no photo: its no-fit path records the fault (revisit.fault)",
+    ("snowcover.py", "_pack_grids", "Exception", 0): "Spec.short: look() records the fault in the render's scope",
+    ("snowcover.py", "_pack_grids", "Exception", 1): "Spec.short: look() records the fault in the render's scope",
 }
 
 
