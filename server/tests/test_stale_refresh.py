@@ -187,6 +187,33 @@ class BindingsTest(Case):
             a.bindings()
             self.assertIn(b'"new"', Path(path).read_bytes(), "an answer replaces the copy")
 
+    def test_unusable_binding_answer_keeps_the_older_copy(self):
+        """Codex r205l P2-2: an answer whose every entry is unusable (an ETag with a line break or a control character,
+        a size of 1e999) is a failed refresh in a worker: the older copy kept and not replaced, nothing raised."""
+        import mtarchive
+        name, md5 = "6-34-22.pmtiles", "a" * 32
+        good = {"format": 1, "archives": {name: {"md5": md5, "size": 7, "mirrors": {mtarchive.HOSTS[0]: '"e"'}}}}
+        tmpl = json.dumps({"format": 1, "archives": {name: {"md5": md5, "size": "SIZE", "mirrors": {
+            mtarchive.HOSTS[0]: "ETAG"}}}})
+        bad = [tmpl.replace('"SIZE"', "7").replace("ETAG", '\\"e\\"\\r\\nX-Evil: 1'),
+               tmpl.replace('"SIZE"', "7").replace("ETAG", '\\"e\\u0007\\"'),
+               tmpl.replace('"SIZE"', "1e999").replace("ETAG", '\\"e\\"'),
+               # (Codex r205m P2-1: a weak tag, "*", a bare token: no strong ETag)
+               tmpl.replace('"SIZE"', "7").replace("ETAG", 'W/\\"e\\"'),
+               tmpl.replace('"SIZE"', "7").replace("ETAG", "*"),
+               tmpl.replace('"SIZE"', "7").replace("ETAG", "e")]
+        for body in bad:
+            a = mtarchive.Archives(self.dir, Site(body.encode()), {})
+            os.makedirs(a.root, exist_ok=True)
+            path = os.path.join(a.root, "bindings.json")
+            Path(path).write_text(json.dumps(good))
+            aged(path, mtarchive.BIND_MAX_AGE_S + 60)
+            with mock.patch.object(mtarchive, "BINDINGS_URL", "https://cdn.invalid/archives.json"):
+                got = self.no_fault(a.bindings)
+            self.assertEqual(len(a.fetcher.calls), 1, body)
+            self.assertEqual(got, mtarchive.bindings_of(json.dumps(good)), body)
+            self.assertEqual(json.loads(Path(path).read_text()), good, "not replaced")
+
 
 class MirrorsTest(Case):
     def test_no_mirror_answering_keeps_the_order(self):

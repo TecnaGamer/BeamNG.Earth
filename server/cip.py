@@ -551,8 +551,13 @@ def layer_arrays(r, key, layer, kind="demand"):
 
 def roadz_files(r, src, key):
     """(Lines file bytes (an .npz), gaps JSON bytes or None) of cell key's lidar answer of source src (roadz's file
-    name), or None (not in the build)."""
+    name), or None (not in the build). None in an endpoint session: a build's datum fits are made on the pinned
+    heights, its inputs' "dem" (code_inputs) blind to the live endpoint's, so the endpoint's own fits are measured
+    here (round 2 #15; the endpoint's lidar root, dem.provenance_id, takes nothing pinned either)."""
     if r is None:
+        return None
+    import revisit
+    if revisit.endpoint_session():
         return None
     arrs = r.one(key, f"z:{src}")
     if arrs is None:
