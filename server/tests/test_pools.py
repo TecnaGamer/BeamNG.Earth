@@ -52,8 +52,19 @@ class _Mgr:
         if StandIn.mgr_fails:
             StandIn.mgr_fails -= 1
             raise RuntimeError("stand-in: can't start new thread")
+        if StandIn.mgr_interrupt:       # (Codex r259c-ram P1: the OS thread launched, start()'s wait for it interrupted)
+            StandIn.mgr_interrupt -= 1
+            self.launched = True
+            raise KeyboardInterrupt
         _Mgr.n += 1
         self.ident = _Mgr.n
+
+    def bootstrap(self):
+        """A launched thread whose start() was interrupted runs after all (CPython: it sets its ident then)."""
+        if getattr(self, "launched", False) and self.ident is None:
+            self.launched = False
+            _Mgr.n += 1
+            self.ident = _Mgr.n
 
     def is_alive(self):
         return self.ident is not None and not self.ended
@@ -78,6 +89,7 @@ class StandIn:
     of its executor and its arrival)."""
     made, faults, born_broken, procs, gap, cb = [], [], False, False, None, []
     mgr_fails = submit_fails = 0     # (the next manager start()s / submits that raise, the job registered first)
+    mgr_interrupt, fail_as = 0, OSError     # (start()s interrupted after the launch; what a failing submit raises)
     lock = threading.RLock()
 
     @staticmethod
@@ -122,9 +134,9 @@ class StandIn:
                 q = _Proc(self)             # (as the spawn context's executor: one more process in this submit while
                 self.workers.append(q)      # none is idle, in its own dict, which its manager thread keeps)
                 self._processes[q.pid] = q
-            if StandIn.submit_fails:        # (CPython: a process that cannot start, after the job is registered)
-                StandIn.submit_fails -= 1
-                raise OSError("stand-in: no process")
+            if StandIn.submit_fails:        # (CPython: a process that cannot start, after the job is registered; or
+                StandIn.submit_fails -= 1   # BrokenProcessPool from a custom reducer after it, Codex r259c-ram P1)
+                raise StandIn.fail_as("stand-in: no process")
             if self.mgr is None:            # (CPython: stored, then started, in the first submit)
                 self.mgr = self._executor_manager_thread = _Mgr(self)
                 self.mgr.start()
@@ -218,13 +230,15 @@ def stand_in():
     """pools with StandIn executors, no queue thread (RespawningPool._THREAD: the test runs _pump itself) and no
     memory watch thread; the stopped bursts listed meanwhile forgotten after."""
     StandIn.made, StandIn.faults, StandIn.born_broken, StandIn.procs, StandIn.gap = [], [], False, False, None
-    StandIn.mgr_fails = StandIn.submit_fails = 0
+    StandIn.mgr_fails = StandIn.submit_fails = StandIn.mgr_interrupt = 0
+    StandIn.fail_as = OSError
     with pools._L:
         before = list(pools._draining)
     try:
         with unittest.mock.patch.object(pools, "ProcessPoolExecutor", StandIn), \
                 unittest.mock.patch.object(pools.RespawningPool, "_THREAD", False), \
-                unittest.mock.patch.object(pools.RespawningPool, "_mem_watch", lambda self: None):
+                unittest.mock.patch.object(pools.RespawningPool, "_mem_watch", lambda self: None), \
+                unittest.mock.patch.object(pools, "_kill", lambda q: q.kill(), create=True):
             yield StandIn
     finally:
         with pools._L:
@@ -558,8 +572,9 @@ class ExecutorThreadsTest(unittest.TestCase):
     def test_a_manager_that_cannot_start_strands_no_job(self):
         """CPython's first submit queues the job (and may start a process) before it stores and starts its manager
         thread; a start() that raises leaves that thread stored, never started, and the executor not broken: every
-        later submit returned a future nobody would ever hand to a process. The job is given to a new executor, the
-        later ones too, and the processes the first one started end."""
+        later submit returned a future nobody would ever hand to a process. The job whose submit met it is
+        BrokenProcessPool (its submit was called: never handed to a second executor, Codex r259c-ram P1), the later
+        ones go to a new executor, and the processes the first one started end."""
         for kw in ({}, {"tasks_per_child": 5}):
             with self.subTest(**kw):
                 p = pools.RespawningPool("tm", 1, mp_context=SPAWN, **kw)
@@ -568,13 +583,15 @@ class ExecutorThreadsTest(unittest.TestCase):
                     with self._manager_fails_once():
                         try:
                             a = p.submit(abs, -1)
-                        except RuntimeError:
-                            pass
+                        except BrokenProcessPool as e:
+                            a = e
                         procs = list((first._processes or {}).values())
                         b = p.submit(abs, -2)
                         self.assertEqual(b.result(timeout=30), 2, "a job behind a manager that never started")
-                    self.assertIsNotNone(a, "the job whose submit met it failed")
-                    self.assertEqual(a.result(timeout=30), 1)
+                    if isinstance(a, concurrent.futures.Future):        # (tasks_per_child: queued, failed there)
+                        self.assertRaises(BrokenProcessPool, a.result, timeout=30)
+                    else:
+                        self.assertIsInstance(a, BrokenProcessPool)
                 finally:
                     self._shut(p)
                 self.assertIsNot(p._pool, first)
@@ -629,22 +646,27 @@ class ExecutorThreadsTest(unittest.TestCase):
 
 
 class AmbiguousSubmitTest(unittest.TestCase):
-    """Codex r259b-ram P1: CPython's submit queues the job, may start a process, then stores and starts the executor's
-    manager thread. A submit that raises after the first step (or returns with the manager never started) leaves the
-    job queued in that executor: it runs there if any submit ever starts that manager. The job goes to a new executor
-    only when none can (_replayable: the manager never started and no other job on its way); else it is
-    BrokenProcessPool to its caller. Never run twice by the pool."""
+    """Codex r259b-ram / r259c-ram P1: CPython's submit queues the job, may start a process, then stores and starts the
+    executor's manager thread. A submit that raises after the first step (any exception, BrokenProcessPool included:
+    a custom reducer raises it after the job is queued), or returns with the manager not running, leaves the job
+    queued in that executor: it runs there if that manager ever runs (a start() interrupted after the thread was
+    launched runs later). Only a job the wrapper rejected before calling the executor's submit (its look: broken or
+    poisoned) goes to a new executor; any other is BrokenProcessPool to its caller (an interrupt as raised). Never run
+    twice by the pool."""
 
     def test_every_case_runs_a_job_once_at_most(self):
-        """The whole matrix: where A's submit failed (a process that could not start, before the manager is stored;
-        the manager's start), whether an earlier job had started the manager, whether a process had started, whether
-        another job B was already past its look at the executor (counted on its way, then submitting after A's
-        failure). Each case: A ran at most once; A got a future (run once, on the new executor) exactly when its
-        executor's manager never started and no B; B ran once; the poisoned executor shut down; no fault."""
+        """The whole matrix: where A's job met its executor (broken before its look; a process that could not start,
+        before the manager is stored, raising OSError or BrokenProcessPool; the manager's start), whether an earlier
+        job had started the manager, whether a process had started, whether another job B was already past its look
+        at the executor (counted on its way, then submitting after A's failure). Each case, for A and B: ran at most
+        once; got a future exactly when rejected before the executor's submit (A, broken: run once on the new
+        executor) or dispatched by it; else BrokenProcessPool (cause kept), run once exactly when the old executor's
+        manager runs; the old executor shut down, its processes ended; no fault."""
         real_unusable = pools._Cell.unusable
-        cases = [(w, s, k, o) for w in ("spawn", "manager") for s in (False, True) for k in (False, True)
-                 for o in (False, True) if not (w == "manager" and s)]
-        self.assertEqual(len(cases), 12)
+        cases = [(w, s, k, o) for w in ("broken", "spawn", "spawn-bpp", "manager") for s in (False, True)
+                 for k in (False, True) for o in (False, True)
+                 if not (w == "manager" and s) and not (w == "broken" and o)]
+        self.assertEqual(len(cases), 24)
         for where, started, worker, other in cases:
             with self.subTest(where=where, started=started, worker=worker, other=other), stand_in() as ex:
                 ex.procs = worker
@@ -665,10 +687,16 @@ class AmbiguousSubmitTest(unittest.TestCase):
                             with pools._L:
                                 b.append(p._admit(_ran, (ran, "B", 2), {}))
                         ex.gap = admit
-                    if where == "spawn":
-                        ex.submit_fails = 1
-                    else:
+                    if where == "broken":
+                        if started:
+                            old.die()
+                        else:
+                            old._broken = True
+                    elif where == "manager":
                         ex.mgr_fails = 1
+                    else:
+                        ex.submit_fails = 1
+                        ex.fail_as = BrokenProcessPool if where == "spawn-bpp" else OSError
                     try:
                         got["A"] = p.submit(_ran, ran, "A", 1)
                     except BrokenProcessPool as e:
@@ -676,21 +704,120 @@ class AmbiguousSubmitTest(unittest.TestCase):
                     self.assertEqual(len(b), int(other))
                     if b:
                         past.append(b[0][0])
-                        got["B"] = p._handover(b[0])
+                        try:
+                            got["B"] = p._handover(b[0])
+                        except BrokenProcessPool as e:
+                            got["B"] = e
                     while any(e.finish() for e in list(ex.made)):
                         pass
-                replay = not started and not other
-                self.assertEqual(isinstance(got["A"], concurrent.futures.Future), replay, got["A"])
-                self.assertLessEqual(ran["A"], 1, "A ran twice")
-                if replay:
-                    self.assertEqual((got["A"].result(timeout=0), ran["A"]), (1, 1))
-                if other:
-                    self.assertEqual(ran["B"], 1, "B ran once")
-                    self.assertEqual(got["B"].result(timeout=0), 2)
-                self.assertTrue(old.shut, "the poisoned executor shut down")
+                self.assertEqual(isinstance(got["A"], concurrent.futures.Future), where == "broken", got["A"])
+                for x, v in (("A", 1), ("B", 2)) if other else (("A", 1),):
+                    self.assertLessEqual(ran[x], 1, f"{x} ran twice")
+                    if isinstance(got[x], concurrent.futures.Future):
+                        self.assertEqual((got[x].result(timeout=0), ran[x]), (v, 1))
+                    else:
+                        self.assertIsNotNone(got[x].__cause__, "the submit's own error kept")
+                        self.assertEqual(ran[x], int(old.dispatching()), f"{x}: runs where it was queued, or not")
+                self.assertTrue(old.shut, "the old executor shut down")
                 self.assertFalse([q for q in old.workers if q._popen.returncode is None], "its process left")
                 self.assertEqual(ex.faults, [])
                 p.shutdown(wait=False)
+
+    def test_an_interrupted_manager_start_that_runs_later_runs_the_job_once(self):
+        """Codex r259c-ram P1: A's process could not start (A queued, no manager stored); B, past its look, enters the
+        same executor and launches the manager thread, but a KeyboardInterrupt unwinds its start() before the thread
+        runs. B's interrupt is its caller's as raised; A, whose submit was called, is BrokenProcessPool and not given
+        to a new executor: the launched thread runs later and runs A and B there, once each (before: A replayed on a
+        new executor ran twice)."""
+        with stand_in() as ex:
+            ran, got = collections.Counter(), {}
+            p = pools.RespawningPool("amb", 2)
+            old = p._pool
+            real = old.submit
+
+            def submit(*a, **k):
+                try:
+                    return real(*a, **k)
+                except OSError:
+                    ex.mgr_interrupt = 1
+                    try:
+                        got["B"] = p.submit(_ran, ran, "B", 2)
+                    except KeyboardInterrupt as e:
+                        got["B"] = e
+                    raise
+            old.submit, ex.submit_fails = submit, 1
+            try:
+                got["A"] = p.submit(_ran, ran, "A", 1)
+            except BrokenProcessPool as e:
+                got["A"] = e
+            old.mgr.bootstrap()         # (after A's decision)
+            while any(e.finish() for e in list(ex.made)):
+                pass
+            self.assertIsInstance(got["B"], KeyboardInterrupt)
+            self.assertEqual((ran["A"], ran["B"]), (1, 1), "each job once")
+            self.assertIsInstance(got["A"], BrokenProcessPool)
+            self.assertTrue(old.shut and p._cell.ex is not old)
+            self.assertEqual(ex.faults, [])
+            p.shutdown(wait=False)
+
+    def test_an_interrupted_manager_start_runs_the_job_once_real(self):
+        """The same with real CPython (spawn): the manager thread whose start() B's interrupt unwound is started
+        after A's decision (as the launched OS thread bootstraps late). A's runs are counted as files: one."""
+        import concurrent.futures.process as cfp
+        import shutil
+        import tempfile
+        d = tempfile.mkdtemp(prefix="amb-")
+        self.addCleanup(shutil.rmtree, d, True)
+        p = pools.RespawningPool("amb", 1, mp_context=SPAWN)
+        old, got, held, fails = p._pool, {}, [], [1]
+        real_spawn, real_start = cfp.ProcessPoolExecutor._spawn_process, cfp._ExecutorManagerThread.start
+        real_submit, real_shut = old.submit, p._shut_cell
+
+        def spawn(ex):
+            if fails:
+                fails.pop()
+                raise OSError("no process")
+            return real_spawn(ex)
+
+        def start(t):
+            if not held:
+                held.append(t)
+                raise KeyboardInterrupt
+            return real_start(t)
+
+        def submit(*a, **k):
+            try:
+                return real_submit(*a, **k)
+            except OSError:
+                try:
+                    got["b"] = p.submit(abs, -2)
+                except KeyboardInterrupt as e:
+                    got["b"] = e
+                raise
+
+        def shut(cell):
+            if held and not pools._started(held[0]):
+                real_start(held[0])     # (after A's decision: the launched thread runs)
+            return real_shut(cell)
+        old.submit, p._shut_cell = submit, shut
+        try:
+            with unittest.mock.patch.object(cfp.ProcessPoolExecutor, "_spawn_process", spawn), \
+                    unittest.mock.patch.object(cfp._ExecutorManagerThread, "start", start):
+                try:
+                    a = p.submit(tempfile.mkstemp, dir=d)
+                except BrokenProcessPool:
+                    a = None
+                if a is not None:
+                    a.result(timeout=60)
+        finally:
+            t = threading.Thread(target=p.shutdown, daemon=True)
+            t.start()
+            t.join(60)
+        self.assertFalse(t.is_alive(), "shutdown(wait=True) never came back")
+        self.assertIsInstance(got["b"], KeyboardInterrupt)
+        self.assertTrue(held and pools._started(held[0]), "the interrupted manager ran later")
+        self.assertEqual(len(os.listdir(d)), 1, "A ran in two executors")
+        self.assertIsNone(a, "an ambiguous job is its caller's error")
 
     def test_a_racing_submit_starting_the_manager_runs_the_job_once(self):
         """Real CPython (spawn): A's first process cannot start (its job queued, no manager stored); B, already past
@@ -747,6 +874,107 @@ class AmbiguousSubmitTest(unittest.TestCase):
             t = threading.Thread(target=p.shutdown, daemon=True)
             t.start()
             t.join(60)
+
+
+class KillTest(unittest.TestCase):
+    """Codex r259c-ram P2: a kill made by the pool reaches only a worker process of its own, never another process that
+    got the worker's pid after another thread (memwatch's active_children, the executor's manager, an orphan's reap)
+    collected the worker's exit: _kill, every kill site."""
+
+    def _stranger(self):
+        """A process that is not the pool's (the one that got the pid)."""
+        import subprocess
+        s = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        self.addCleanup(lambda: (s.kill(), s.wait()))
+        return s
+
+    @staticmethod
+    def _worker(pid, ended=True):
+        """A multiprocessing worker whose Popen says pid: ended (its sentinel ready: its end of the pipe closed) and
+        reaped by another thread that has not stored its exit code yet (returncode None, the pid free for another
+        process); or not ended."""
+        from multiprocessing import popen_fork
+        r, w = os.pipe()
+        if ended:
+            os.close(w)
+        popen = object.__new__(popen_fork.Popen)
+        popen.pid, popen.returncode, popen.sentinel, popen.finalizer = pid, None, r, None
+        popen.poll = lambda flag=os.WNOHANG: None
+        proc = multiprocessing.Process()
+        proc._popen = popen
+        return proc, (r,) if ended else (r, w)
+
+    def _close(self, fds):
+        for fd in fds:
+            os.close(fd)
+
+    def test_an_orphans_retry_never_signals_a_reused_pid(self):
+        """An orphan's process ended and was reaped elsewhere, its pid now another process's: the next look's kill
+        (_retry) signals nothing (before: os.kill by pid, the other process killed)."""
+        import time
+        import types
+        s = self._stranger()
+        proc, fds = self._worker(s.pid)
+        self.addCleanup(self._close, fds)
+        p = pools.RespawningPool("kill", 1)
+        c = pools._Cell(types.SimpleNamespace(_processes={s.pid: proc}))
+        c.down = c.orphan = True
+        c.closing, c.sent = False, False
+        try:
+            with pools._L:
+                p._old.append(c)
+            p._look()
+            time.sleep(0.2)
+            self.assertIsNone(s.poll(), "another process got the kill")
+        finally:
+            with pools._L:
+                p._old.remove(c)
+            p.shutdown(wait=False)
+
+    def test_kill_reaches_a_live_worker(self):
+        p = SPAWN.Process(target=__import__("time").sleep, args=(120,))
+        p.start()
+        self.addCleanup(lambda: (p.kill(), p.join()))
+        self.assertTrue(pools._kill(p))
+        p.join(30)
+        self.assertEqual(p.exitcode, -9)
+        self.assertFalse(pools._kill(p), "its exit collected: nothing to signal")
+
+    @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd")
+    def test_an_exit_collected_while_the_handle_is_taken_signals_nothing(self):
+        """The worker's exit collected by another thread between the first look and the pidfd (the pid already
+        another process's): the look after the pidfd sees it, nothing is signalled."""
+        s = self._stranger()
+        proc, fds = self._worker(s.pid, ended=False)
+        self.addCleanup(self._close, fds)
+        real = os.pidfd_open
+
+        def pidfd_open(pid, *a):
+            proc._popen.returncode = -9         # (the other reaper's store, made now)
+            return real(pid, *a)
+        with unittest.mock.patch.object(os, "pidfd_open", pidfd_open):
+            self.assertFalse(pools._kill(proc))
+        __import__("time").sleep(0.2)
+        self.assertIsNone(s.poll(), "another process got the kill")
+
+    def test_without_pidfd_an_ended_worker_is_not_signalled(self):
+        s = self._stranger()
+        proc, fds = self._worker(s.pid)
+        self.addCleanup(self._close, fds)
+        with unittest.mock.patch.object(os, "pidfd_open", None, create=True):
+            self.assertFalse(pools._kill(proc))
+        __import__("time").sleep(0.2)
+        self.assertIsNone(s.poll(), "another process got the kill")
+
+    def test_every_kill_site_uses_it(self):
+        """No pool code signals a worker by its pid itself: every kill is _kill's."""
+        import inspect
+        src = inspect.getsource(pools)
+        body = src[src.index("def _kill("):]
+        body = body[body.index("\n\n\n"):]
+        self.assertNotIn(".kill(", body.replace("_kill(", ""))
+        self.assertNotIn("p.kill", body)
+        self.assertNotIn("os.kill", src)
 
 
 class BusyTest(unittest.TestCase):
@@ -916,16 +1144,16 @@ class GateLifecycleTest(unittest.TestCase):
             self.assertEqual(([e.tries for e in ex.made], p.respawns, p.inflight), ([0, 0], 1, 0))
             self.assertEqual(ex.made[0].shut, [(False, True)], "the broken one shut down")
             ex.born_broken = False
-            # (tq259, Codex r259-ram P1: any other error before the executor's manager thread started leaves the job
-            # where nobody hands it to a process: poisoned, made again as a broken one is, once; the second error is
-            # the caller's, as BrokenProcessPool: the job never ran, callers retry that)
+            # (Codex r259-ram / r259c-ram P1: any other error once the executor's submit was called leaves the job
+            # queued in it: poisoned, made again as a broken one is for the jobs after it; the job is the caller's at
+            # once, as BrokenProcessPool with its cause (callers retry that), never handed to a second executor)
             q = pools.RespawningPool("test", 1)
-            ex.submit_fails = 2
+            ex.submit_fails = 1
             with self.assertLogs("earthd.pools", "WARNING"), self.assertRaises(BrokenProcessPool) as got:
                 q.submit(abs, -1)
             self.assertIsInstance(got.exception.__cause__, OSError)
-            self.assertEqual((len(ex.made), q.respawns, q.inflight), (4, 1, 0), "tried on one new executor")
-            self.assertEqual(ex.made[2].shut, [(False, False)], "the poisoned one shut down (its job never ran)")
+            self.assertEqual((len(ex.made), q.respawns, q.inflight), (4, 1, 0), "made again, not tried there")
+            self.assertEqual((ex.made[2].shut, ex.made[3].jobs), ([(False, False)], []), "the poisoned one shut down")
             # (with its manager thread started the job may be queued and run there: BrokenProcessPool to its caller
             # at once (Codex r259b-ram P1: what callers retry), the job not given to another executor too (it would
             # run twice); the executor shut down although no new one may be made yet (P2); the next job gets one)
@@ -2372,9 +2600,9 @@ class TransitionTableTest(unittest.TestCase):
     def e_manager_fails(self, w, p):
         """The next manager thread cannot start (CPython: in an executor's first submit, the job queued, the thread
         kept stored, never started, the executor not broken: Codex r259-ram P1): every pool rotated to fresh
-        executors, jobs submitted, the queue threads' turn. The job goes to a new executor (or the caller gets
-        BrokenProcessPool); none is left where nobody hands it to a process, and the poisoned executor's processes
-        end (end: every job run, no process left)."""
+        executors, jobs submitted, the queue threads' turn. The job whose submit met it is its caller's BrokenProcessPool
+        (its submit was called: never handed to a second executor, Codex r259c-ram P1); none is left where nobody
+        hands it to a process, and the poisoned executor's processes end (end: every job run, no process left)."""
         StandIn.mgr_fails = 1
         try:
             for m in list(w.members):
