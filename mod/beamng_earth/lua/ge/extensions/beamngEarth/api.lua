@@ -266,15 +266,18 @@ local function copyLegs(legs)
   return out
 end
 
--- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs }, or
--- nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
--- dur s }... } from the start through each waypoint, with waypoints only).
+-- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs, queue },
+-- or nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
+-- dur s }... } from the start through each waypoint, with waypoints only). queue: true when the stops are the maps'
+-- (driven to one after another, tq266): then remaining, eta, off and gpsRoute() are to waypoints[1], the next stop,
+-- not to lat, lon (the last one); with a route through waypoints (gpsSetRoute) it is false.
 function M.gps()
   local gps = mod('gps')
   local s = gps and gps.status and gps.status()
   if type(s) ~= 'table' then return nil end
   return { lat = s.lat, lon = s.lon, name = s.name, remaining = s.remaining, eta = s.eta, planning = s.planning == true,
-           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion }
+           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion,
+           queue = s.queue == true }
 end
 
 local function copyRouteValue(value)
