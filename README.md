@@ -557,6 +557,14 @@ and remembered; `default` goes back. Move the old cache folder there first to ke
 deleted in the background while you play (no long wait for the many small files). The in-game **Clear cache** button
 keeps the area around you.
 
+**Cars or the ground black from orbit (the 3D map), Linux:** the game may keep an old compiled copy of the sky shader
+the app patches. When the app starts the native Linux game itself, it adds `-noLoadShaderCache` (the start's
+"Shader cache" line then says so; it does not check what the game did with it). In one test (one PC, Vulkan) the game
+then compiled its shaders for that start and loaded about 3 s slower. This should help in some cases; it is not
+confirmed to fix it. Starts through Steam (including the app's fallback to Steam), a Flatpak / snap Steam, the
+Windows build under Proton and Windows don't get it. If you already put `-noLoadShaderCache` in the game's Steam launch options, the native game the app
+starts gets it twice (the app passes your launch options on); whether the game minds is untested.
+
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.
 Not found anywhere: the app asks where it is the first time (Enter opens your system's folder window, or type or paste
