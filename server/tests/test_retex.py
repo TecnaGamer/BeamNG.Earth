@@ -626,6 +626,7 @@ class SchedulerTest(unittest.TestCase):
         keep = (2, "0_1_0")
         s.cm_waiting.setdefault(R2, set()).add(keep)
         s.retex_todo.add(b)
+        self.conn.active = 2        # (the game rebased first: a connection's active anchor is never pruned, r259b #5)
         s.prune(2)
         self.assertNotIn(a, s.tiles)
         self.assertEqual(s.cm_waiting, {R2: {keep}})

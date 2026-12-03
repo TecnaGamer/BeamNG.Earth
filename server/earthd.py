@@ -8463,6 +8463,11 @@ class Server:
         busy.update(k[0] for k in self.hm_inflight)
         busy.update(k[0] for k in self.prov_info)
         busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
+        # every connection's active anchor and the one it prepares (Codex r259b #5): keep_from is one connection's far
+        # field done, and the mod's held report leaves out its own current anchor, so B's done pruned A's active anchor
+        # (A's stream then stopped serving its queue and its pose code met a missing anchor)
+        for c in list(self.connections):
+            busy.update(a for a in (getattr(c, "active", None), getattr(c, "preparing_aid", None)) if a is not None)
         retry = False
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)

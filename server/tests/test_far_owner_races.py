@@ -547,6 +547,8 @@ class WholeInvariant(unittest.TestCase):
         if "pruned" in out:
             return
         held = sorted(str(ck) for ck in itertools.chain(s.far_owner, s.far_deleting, s.far_waiters) if ck[0] == 1)
+        if h.conn is not None:
+            h.conn.active = 2       # (the rebase moved the game on first: a connection's active anchor is kept, r259b #5)
         s.prune(2)
         out["pruned"] = 1 not in s.anchors
         if out["pruned"]:
@@ -1393,6 +1395,96 @@ class TerminalCleanup(unittest.TestCase):
             far, errors = self.collect(1, {ck: fut}, desired=desired, sent=sent)
             self.assertEqual((far.failed, errors), (set(), []), (desired, sent))
             self.assertFalse(far.is_inflight(ck))
+
+
+class PruneAnchors(unittest.TestCase):
+    """Codex r259b #5: Server.prune(keep_from) runs on ONE connection's far_done (keep_from its own active anchor), and
+    the mod's held report leaves out that game's current anchor, so with two games on one server (BeamMP, a second
+    client) B's done pruned A's active anchor: A's stream stopped serving its queue and its pose code met a missing
+    anchor. Whole invariant: an anchor that any connection is on (active) or preparing is never pruned, every other
+    anchor older than keep_from is, and prune schedules itself again iff it kept an older one."""
+
+    def setUp(self):
+        self.h = Harness(self)
+        self.s = self.h.s
+        self.s.repaint_retry = {}
+
+    def tearDown(self):
+        self.h.close()
+
+    def conns(self, *states):
+        self.s.connections = set()
+        out = []
+        for active, preparing in states:
+            c = Conn()
+            c.__dict__.update(active=active, preparing_aid=preparing)
+            self.s.connections.add(c)
+            out.append(c)
+        return out
+
+    def test_every_connection_state_and_keep_from(self):
+        """Two connections x (active, preparing) in {None, 1..4}^2 x keep_from 2..5, anchors 1..4 fresh each case."""
+        s = self.s
+        states = list(itertools.product((None, 1, 2, 3, 4), repeat=2))
+        n = 0
+
+        async def run():
+            nonlocal n
+            for sa, sb, keep_from in itertools.product(states, states, range(2, 6)):
+                s.anchors.clear()
+                for aid in range(1, 5):
+                    s.anchors[aid] = SimpleNamespace(id=aid, lat=0.0, lon=0.0)
+                self.conns(sa, sb)
+                refs = {a for a in (*sa, *sb) if a is not None}
+                with mock.patch.object(s, "schedule_prune") as again:
+                    s.prune(keep_from)
+                want = {a for a in range(1, 5) if a >= keep_from or a in refs}
+                self.assertEqual(set(s.anchors), want, (sa, sb, keep_from))
+                if any(a < keep_from for a in refs):
+                    again.assert_called_once_with(keep_from)
+                else:
+                    again.assert_not_called()
+                n += 1
+        asyncio.run(run())
+        self.assertEqual(n, 25 * 25 * 4)
+
+    def test_two_games_advancing_in_every_order(self):
+        """A on anchor 1, B on anchor 2; each prepares a new anchor and commits it (the Connection's order: new_anchor
+        then preparing_aid, at the commit preparing_aid cleared and active moved). Every interleaving of the four
+        steps, with both connections' far_done prune (keep_from its own active anchor, in both orders) after every
+        step: no connection's active or preparing anchor is ever gone; at the end only the two committed ones stay."""
+        s = self.s
+        steps = {"A": ("prep", "commit"), "B": ("prep", "commit")}
+        orders = {o for o in itertools.permutations(["A", "A", "B", "B"])}
+        self.assertEqual(len(orders), 6)
+
+        async def run():
+            for order, prune_order in itertools.product(sorted(orders), (("A", "B"), ("B", "A"))):
+                s.anchors.clear()
+                s.anchors[1] = SimpleNamespace(id=1, lat=0.0, lon=0.0)
+                s.anchors[2] = SimpleNamespace(id=2, lat=0.0, lon=0.0)
+                ids = itertools.count(3)
+                ca, cb = self.conns((1, None), (2, None))
+                c = {"A": ca, "B": cb}
+                done = {"A": 0, "B": 0}
+                for who in order:
+                    conn = c[who]
+                    if steps[who][done[who]] == "prep":
+                        aid = next(ids)
+                        s.anchors[aid] = SimpleNamespace(id=aid, lat=0.0, lon=0.0)
+                        conn.preparing_aid = aid
+                    else:
+                        conn.active, conn.preparing_aid = conn.preparing_aid, None
+                    done[who] += 1
+                    for p in prune_order:
+                        with mock.patch.object(s, "schedule_prune"):
+                            s.prune(c[p].active)
+                        for name, other in c.items():
+                            for a in (other.active, other.preparing_aid):
+                                if a is not None:
+                                    self.assertIn(a, s.anchors, (order, prune_order, who, name, a))
+                self.assertEqual(set(s.anchors), {ca.active, cb.active}, (order, prune_order))
+        asyncio.run(run())
 
 
 class RaisingPool(concurrent.futures.Executor):
