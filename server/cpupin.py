@@ -21,6 +21,7 @@ one class as it always was. The plan is made once, from the CPU set the process 
 import json
 import math
 import os
+import re
 import sys
 from collections import namedtuple
 
@@ -168,7 +169,7 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
     else:
         mode = "auto"
         order = fast[-1:] + slow[::-1] + fast[-2::-1]
-    take, used, worth, nfast = [], 0, 0.0, 0
+    take, used, worths, nfast = [], 0, [], 0
     for i in order:
         is_fast = caps[i] >= 1.0
         if explicit:
@@ -178,13 +179,13 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
             break
         elif mode == "performance" and len(take) >= k:
             break
-        elif mode == "auto" and is_fast and nfast and worth >= k:
+        elif mode == "auto" and is_fast and nfast and math.fsum(worths) + WORTH_EPS >= k:
             continue                            # (fast cores past the first only while the worth is short of k)
         if used + width[i] > half or (is_fast and nfast >= spare):
             continue
         take.append(i)
         used += width[i]
-        worth += min(1.0, caps[i])
+        worths.append(min(1.0, caps[i]))
         nfast += is_fast
     if not take:
         return None, None, f"{how}: no core fits"
@@ -276,6 +277,7 @@ CORE_CLASS_ENV = "BNGE_SERVER_CORE_CLASS"
 CORE_CLASSES = ("auto", "performance", "efficiency")   # (the settings page's serverCoreClass, the default first)
 SLOW_RATIO = 0.8            # a PMU-listed slow core's worth from cpu_capacity stays under this (an E-core ~0.6-0.75;
                             # preferred / favoured cores, ~4 %, and AMD's prefcore ranking, 166-196, are not a class)
+WORTH_EPS = 1e-9            # plan_split's auto: a worth sum (math.fsum, exact) this close under k counts as k (0.4 * 5)
 SLOW_WORTH = 0.6            # a slow core's worth in fast cores where the source gives no ratio (the PMU lists, Windows)
 GAME_MIN_FAST = 4           # fast cores the game keeps whatever the server's class choice
 
@@ -302,13 +304,21 @@ def _read_sys(path):
         raise Unreadable(f"{path}: {type(e).__name__}") from e
 
 
+CPU_LIST = re.compile(r"\d+(-\d+)?(,\d+(-\d+)?)*")
+
+
 def cpu_list(text):
-    """The CPU ids of a Linux cpu list ("0-15,20"), [] when it does not parse."""
+    """The CPU ids of a Linux cpu list ("0-15,20"), [] when it does not parse: the kernel's own format only, whole
+    (tq259 round 6, Codex r259e #6: "0-11," or " 3,,5" or "1--2" is not a list the kernel writes; their parts used to
+    count, and a PMU list read short made a class plan); an empty or blank text is no CPUs."""
+    text = (text or "").strip()
+    if not text:
+        return []
+    if not CPU_LIST.fullmatch(text):
+        return []
     out = []
     try:
-        for part in (text or "").strip().split(","):
-            if not part:
-                continue
+        for part in text.split(","):
             a, _, b = part.partition("-")
             lo, hi = int(a), int(b or a)
             if hi < lo or hi - lo > 4096:
@@ -387,14 +397,22 @@ def _pmu_classes(cpus, read):
     return worth, "/".join(name for name, _ in PMU_CLASSES if name in lists)
 
 
+CAPACITY_SCALE = 1024       # the kernel's SCHED_CAPACITY_SCALE: cpu_capacity of the system's biggest CPU
+
+
 def capacity_tiers(vals):
     """({cpu: 1.0 for the fast tier, its share of the fastest for a slow one}, source) from cpu_capacity values: one
     class ({}, "one class") when they all lie within TIER_SPREAD; two classes only when every value lies within
     TIER_SPREAD of the fastest (fast) or of the slowest (slow), not both, and every fast value is at least TIER_GAP
-    times every slow one; ({}, "cpu_capacity unclear") otherwise (1024 / 880 / 450: the 880 in neither). Pure."""
+    times every slow one; ({}, "cpu_capacity unclear") otherwise (1024 / 880 / 450: the 880 in neither). Two classes
+    also need the fast tier to hold the machine's top capacity, CAPACITY_SCALE (the kernel scales the biggest CPU of
+    the system to it): a set of E and LP-E cores only (no PMU lists) made its E-cores the fast class (tq259 round 6,
+    Codex r259e #6); ({}, "cpu_capacity: no top-tier CPU in the set") then, the positional split. Pure."""
     hi, lo = max(vals.values()), min(vals.values())
     if hi <= lo * TIER_SPREAD:
         return {}, "one class"
+    if hi != CAPACITY_SCALE:
+        return {}, "cpu_capacity: no top-tier CPU in the set"
     fast = {c for c, v in vals.items() if v * TIER_SPREAD >= hi}
     slow = {c for c, v in vals.items() if v <= lo * TIER_SPREAD}
     if fast & slow or fast | slow != set(vals) or min(vals[c] for c in fast) < TIER_GAP * max(vals[c] for c in slow):
@@ -434,8 +452,8 @@ def parse_core_classes(buf, ptr=8):
                 return []
             eff = buf[off + 9]
             count = struct.unpack_from("<H", buf, off + 30)[0]
-            if count == 0:              # (a core of no group: malformed, round 5 Codex r259d P3)
-                return []
+            if count != 1:              # (a core record holds one group: 0 (round 5 Codex r259d P3) or 2 and more
+                return []               # are malformed, round 6 Codex r259e #5)
             for i in range(count):
                 at = off + 32 + i * gsz
                 if at + gsz > off + size:
@@ -494,7 +512,9 @@ def _win_core_classes():
     return parse_core_classes(buf.raw[:size], ctypes.sizeof(ctypes.c_void_p)) or None
 
 
-Detected = namedtuple("Detected", "per_cpu source ok")    # ok False: an input could not be read (never a plan)
+Detected = namedtuple("Detected", "per_cpu source ok cores", defaults=(None,))
+# (ok False: an input could not be read, never a plan; cores: Windows, the Ex query's per-core masks, which caps_for
+# wants grouped as the legacy query's cores: round 6, Codex r259e #5)
 
 
 def detect_classes(cpus, read=None, win=None, win_records=None):
@@ -508,8 +528,8 @@ def detect_classes(cpus, read=None, win=None, win_records=None):
             if recs is None:
                 return Detected({}, "EfficiencyClass unreadable", False)
             per_cpu, source = win_cpu_capacities(recs)
-        else:
-            per_cpu, source = linux_cpu_capacities(cpus, read)
+            return Detected(per_cpu or {}, source, True, [mask for _group, mask, _e in recs])
+        per_cpu, source = linux_cpu_capacities(cpus, read)
         return Detected(per_cpu or {}, source, True)
     except Unreadable as e:
         return Detected({}, f"core classes unreadable ({e})", False)
@@ -523,6 +543,11 @@ def caps_for(cores, det):
     missing from it or a core's CPUs differ (hyperthread siblings of one worth). Pure."""
     if not det.ok or not det.per_cpu:
         return None, det.source
+    if det.cores is not None:       # (Windows: the classes' query must group the CPUs as the cores do, clipped to them;
+        here = {c for _, cpus in cores for c in cpus}       # CPUs 10 and 11 one core there and two here gave the
+        ex = {frozenset(c for c in _bits(m) if c in here) for m in det.cores} - {frozenset()}   # game one of them)
+        if ex != {frozenset(cpus) for _, cpus in cores}:
+            return None, det.source + ": core groupings of the two Windows queries differ"
     caps = []
     for _, cpus in cores:
         if any(c not in det.per_cpu for c in cpus):
@@ -686,7 +711,7 @@ NO_SPLIT = Split(None, None, None, None)
 # _topology of cpus; masks: Windows cores' processor masks (None: the call failed); cpu_sets: Windows
 # _win_cpu_sets_clear(None) (True clear, False a CPU Set seen, None unknown); classes: detect_classes of cpus (a
 # Detected; None: not read, the CPU set unread)
-Snap = namedtuple("Snap", "win cpus tasks topo masks cpu_sets classes", defaults=(None,))
+Snap = namedtuple("Snap", "win cpus tasks topo masks cpu_sets classes masks_ok", defaults=(None, True))
 Decision = namedtuple("Decision", "action why cores caps")   # caps: the class plan's (caps, source), "classes" only
 
 
@@ -716,10 +741,12 @@ def _snapshot(read=None):
     cpus = _affinity()
     if WIN:
         try:
-            masks = _win_core_masks()
+            verdict = {}
+            masks = _win_core_masks(verdict=verdict)
         except Exception:
-            masks = None
-        return Snap(True, cpus, None, None, masks, _win_cpu_sets_clear(None), detect_classes(sorted(cpus or ()), read))
+            masks, verdict = None, {"ok": False}
+        return Snap(True, cpus, None, None, masks, _win_cpu_sets_clear(None), detect_classes(sorted(cpus or ()), read),
+                    verdict.get("ok", True))
     tasks = _tasks()
     topo = _topology(sorted(cpus)) if cpus else None
     return Snap(False, cpus, tasks, topo, None, None, detect_classes(sorted(cpus), read) if cpus else None)
@@ -755,6 +782,7 @@ def decide(snap):
     if snap.win:
         cores = cores_from_masks(snap.masks or [], snap.cpus)
         why = ("CPU Sets unreadable: one class" if snap.cpu_sets is not True else
+               "core topology query malformed: one class" if not snap.masks_ok else
                "" if _partitions(cores, snap.cpus) else "core topology does not cover the CPU set: one class")
     else:
         cores = _group(snap.topo or {})
@@ -1083,21 +1111,30 @@ def cores_from_masks(masks, usable):
     return [((0, i), c) for i, c in enumerate(out)]
 
 
-def _win_core_masks():
-    """The physical cores' processor masks (GetLogicalProcessorInformation, RelationProcessorCore)."""
+def _win_core_masks(verdict=None):
+    """The physical cores' processor masks (GetLogicalProcessorInformation, RelationProcessorCore), read as dev read
+    them ([] when the query fails). verdict (a dict; the start's snapshot, round 6 Codex r259e #5): its "ok" is set
+    False unless the sizing call failed with ERROR_INSUFFICIENT_BUFFER and the fill succeeded with exactly that many
+    bytes, a whole number of records; such a read is no ground for a class plan (decide), while the masks returned
+    stay the positional split's, as dev's."""
     import ctypes
 
     class SLPI(ctypes.Structure):
         _fields_ = [("ProcessorMask", ctypes.c_size_t), ("Relationship", ctypes.c_int),
                     ("Reserved", ctypes.c_ulonglong * 2)]
+    v = verdict if verdict is not None else {}
+    v["ok"] = False
     k = _k32()
     n = ctypes.c_ulong(0)
-    k.GetLogicalProcessorInformation(None, ctypes.byref(n))
+    sized = k.GetLogicalProcessorInformation(None, ctypes.byref(n))
+    strict = not sized and ctypes.get_last_error() == 122 and n.value and not n.value % ctypes.sizeof(SLPI)
     if not n.value:
         return []
+    want = n.value
     buf = (SLPI * (n.value // ctypes.sizeof(SLPI) + 1))()
     if not k.GetLogicalProcessorInformation(buf, ctypes.byref(n)):
         return []
+    v["ok"] = bool(strict and n.value == want)
     return [buf[i].ProcessorMask for i in range(n.value // ctypes.sizeof(SLPI)) if buf[i].Relationship == 0]
 
 

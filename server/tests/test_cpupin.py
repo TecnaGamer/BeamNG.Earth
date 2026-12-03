@@ -943,7 +943,7 @@ class FakeProcess:
         key = {c: k for k, cs in self.cores for c in cs}
         return {c: (key[c] if self.topology else None) for c in cpus}
 
-    def masks(self):
+    def masks(self, verdict=None):
         return [sum(1 << c for c in cs) for _, cs in self.cores]
 
     def patches(self, read, win=False, cpu_sets=True, win_records=None):
@@ -1279,7 +1279,7 @@ class StartInvariantTest(unittest.TestCase):
             seen["topo"].append(frozenset(cpus))
             return real_topo(cpus)
 
-        def masks():
+        def masks(verdict=None):
             seen["masks"] += 1
             return real_masks()
         proc.topo, proc.masks = topo, masks
@@ -1956,6 +1956,115 @@ class Round5WindowsExTest(unittest.TestCase):
         self.assertIn("no fast core", src)
 
 
+class Round6ClassEvidenceTest(unittest.TestCase):
+    """tq259 round 6 (Codex r259e #5, #6, #7): class data that is malformed or ambiguous is no class plan (Linux: a
+    cpu list the kernel would not write, a numeric-only fast tier without the machine's top capacity; Windows: the two
+    queries grouping the CPUs differently, a core record of two groups, a legacy query of an undocumented status), and
+    auto's worth reaches its share exactly (math.fsum)."""
+
+    def test_malformed_pmu_list_is_no_class_plan(self):
+        cores, files = hybrid(6, 8)
+        pmu = dict(files, **pmu_files(cores, set(range(12))))
+        self.assertIsNotNone(cpupin.core_capacities(cores, sys_reader(pmu))[0], "the well-formed lists: two classes")
+        for bad in ("0-11,", "0-11,,", ",0-11", "0-11 ", "0--11", "0-11,x", "0-11, 12"):
+            with self.subTest(bad=bad):
+                files2 = dict(pmu, **{"/sys/devices/cpu_core/cpus": bad + "\n"})
+                if bad.strip() == "0-11":
+                    continue        # (surrounding blanks are the file's newline: still the kernel's list)
+                self.assertEqual(cpupin.cpu_list(bad), [])
+                self.assertIsNone(cpupin.core_capacities(cores, sys_reader(files2))[0])
+        self.assertEqual(cpupin.cpu_list("0-3,8\n"), [0, 1, 2, 3, 8])
+        self.assertEqual(cpupin.cpu_list("\n"), [])
+
+    def test_numeric_tiers_need_the_top_capacity(self):
+        self.assertEqual(cpupin.capacity_tiers({0: 640, 1: 640, 2: 400, 3: 400})[0], {},
+                         "E + LP-E only: no CPU of the machine's top tier, so no fast class")
+        cores = [((0, i), [i]) for i in range(8)]
+        files = capacity_files({c: (640 if c < 4 else 400) for c in range(8)})
+        caps, src = cpupin.core_capacities(cores, sys_reader(files))
+        self.assertIsNone(caps)
+        self.assertIn("no top-tier", src)
+        got, src = cpupin.capacity_tiers({0: 1024, 1: 1024, 2: 400})
+        self.assertEqual((got[0], got[2], src), (1.0, 400 / 1024, "cpu_capacity"), "with 1024: two classes")
+
+    def test_windows_groupings_must_agree(self):
+        # legacy: CPUs 10 and 11 two cores; Ex: one core of two threads (the same class)
+        recs = [(0, 0b11 << (2 * i), 1) for i in range(5)] + [(0, 0b11 << 10, 0)] + [(0, 1 << c, 0) for c in (12, 13)]
+        legacy = [0b11 << (2 * i) for i in range(5)] + [1 << 10, 1 << 11, 1 << 12, 1 << 13]
+        cpus = frozenset(range(14))
+        det = cpupin.detect_classes(sorted(cpus), win=True, win_records=recs)
+        d = cpupin.decide(cpupin.Snap(True, cpus, None, None, legacy, True, det))
+        self.assertEqual(d.action, "dev")
+        self.assertIn("differ", d.why)
+        same = [0b11 << (2 * i) for i in range(5)] + [0b11 << 10, 1 << 12, 1 << 13]
+        self.assertEqual(cpupin.decide(cpupin.Snap(True, cpus, None, None, same, True, det)).action, "classes",
+                         "the same grouping: a class plan")
+        clipped = frozenset(range(12))          # (a start mask without 12, 13: both clipped to it alike)
+        det2 = cpupin.detect_classes(sorted(clipped), win=True, win_records=recs)
+        d2 = cpupin.decide(cpupin.Snap(True, clipped, None, None, same, True, det2))
+        self.assertNotIn("differ", d2.why)
+        d3 = cpupin.decide(cpupin.Snap(True, cpus, None, None, same, True, det, False))
+        self.assertEqual((d3.action, d3.why), ("dev", "core topology query malformed: one class"))
+        self.assertTrue(d3.cores, "the legacy masks kept for dev's positional split")
+
+    def test_core_record_of_two_groups_is_malformed(self):
+        import struct
+        ptr = 8
+        aff = lambda m, g: m.to_bytes(ptr, "little") + struct.pack("<H6x", g)
+        rec = struct.pack("<BB20sH", 0, 1, b"\0" * 20, 2) + aff(0b11, 0) + aff(0b11, 1)
+        buf = struct.pack("<II", 0, 8 + len(rec)) + rec
+        self.assertEqual(cpupin.parse_core_classes(buf), [])
+
+    def legacy(self, size_ret=0, err=122, fill=None, ok=1, size=None):
+        import ctypes
+        recs = [(0b11, 0), (0b1100, 0), (0, 2)]           # two cores and a cache record
+
+        class SLPI(ctypes.Structure):
+            _fields_ = [("ProcessorMask", ctypes.c_size_t), ("Relationship", ctypes.c_int),
+                        ("Reserved", ctypes.c_ulonglong * 2)]
+        rs = ctypes.sizeof(SLPI)
+        full = rs * len(recs)
+
+        def fn(out, n):
+            if out is None:
+                n._obj.value = full if size is None else size
+                return size_ret
+            for i, (m, r) in enumerate(recs):
+                out[i].ProcessorMask, out[i].Relationship = m, r
+            n._obj.value = full if fill is None else fill
+            return ok
+        k = mock.Mock()
+        k.GetLogicalProcessorInformation = fn
+        verdict = {}
+        with mock.patch.object(cpupin, "_k32", return_value=k), \
+                mock.patch.object(ctypes, "get_last_error", create=True, return_value=err):
+            masks = cpupin._win_core_masks(verdict=verdict)
+        return masks, verdict["ok"], rs
+
+    def test_legacy_query_status(self):
+        masks, ok, rs = self.legacy()
+        self.assertEqual((masks, ok), ([0b11, 0b1100], True))
+        for kw, why in ((dict(err=5), "a sizing error other than ERROR_INSUFFICIENT_BUFFER"),
+                        (dict(size_ret=1), "the sizing call succeeded"),
+                        (dict(fill=2 * rs), "a fill shorter than sized"),
+                        (dict(size=3 * rs + 1), "a size that is no whole number of records")):
+            with self.subTest(why):
+                masks, ok, _ = self.legacy(**kw)
+                self.assertFalse(ok, why)
+                self.assertTrue(masks, "the masks still read, for dev's positional split")
+        self.assertEqual(self.legacy(ok=0)[:2], ([], False), "the fill failed: as dev, no masks")
+
+    def test_auto_worth_reaches_its_share_exactly(self):
+        cores, _files = hybrid(7, 0, lp=5)
+        caps = [1.0] * 7 + [cpupin.LOWPOWER_WORTH] * 5
+        self.assertEqual(cpupin._k(cores, cpupin.SERVER_SHARE, 0), 3)
+        with mock.patch.object(cpupin, "GAME_MIN_FAST", 4):
+            server, game, how = cpupin.plan_split(cores, caps, cpupin.SERVER_SHARE, 0, "auto")
+        fast_taken = sum(1 for _, cs in cores[:7] if set(cs) <= server)
+        self.assertEqual(fast_taken, 1, f"one P-core and the five LP-E cores reach k=3 ({how})")
+        self.assertTrue(set(range(14, 19)) <= server)
+
+
 class Round5BoostGroupsTest(unittest.TestCase):
     """tq259 round 5 (Codex r259d P3): boosted() and full_split() lend whole cores of the grouping the start's split
     was planned over (_START["cores"]), never a regroup of the topology read again (read otherwise later, five
@@ -2138,7 +2247,7 @@ class StartMatrixTest(unittest.TestCase):
                                 got = {"ok": whole, "partial": part, "empty": []}.get(masks)
                                 counts = {"masks": 0, "sets": 0, "recs": 0}
 
-                                def read_masks(got=got):
+                                def read_masks(got=got, verdict=None):
                                     counts["masks"] += 1
                                     if got is None:
                                         raise OSError("GetLogicalProcessorInformation")
