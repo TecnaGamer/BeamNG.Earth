@@ -1593,52 +1593,16 @@ def steam_launch_options(roots=None):
     return "" if seen else None
 
 
-def launch_words(text, posix=None):
-    """The words of a launch options text (Steam's line, BNGE_GAME_ARGS). Linux (posix): as a POSIX shell splits
-    them, quotes and backslashes taken off (shlex; ASSUMPTION: Steam on Linux runs the line through a shell, so
-    `-userpath "/a b"` is one folder with a space); a quote that is never closed: split at whitespace as before.
-    Windows: split at whitespace (a shell's backslash rules would eat a path's backslashes)."""
-    if posix is None:
-        posix = not IS_WIN
-    if posix:
-        import shlex
-        try:
-            return shlex.split(text or "")
-        except ValueError:      # (an unclosed quote)
-            pass
-    return (text or "").split()
-
-
-def option_value(options, name):
-    """The value of the first `name` option (exact spelling) in a game's options list, or None; a word that is
-    another VALUE_OPTIONS option's value is never taken for it (as native_game_argv reads the list)."""
-    value = False
-    for i, t in enumerate(options):
-        if value:
-            value = False
-            continue
-        if t == name:
-            return options[i + 1] if i + 1 < len(options) else None
-        value = t.lower() in VALUE_OPTIONS
-    return None
-
-
-def steam_user_path(line, posix=None):
-    """The version folder of a -userpath in Steam's launch options line, or None: -userpath names the folder the game
-    puts its version folder in ("current"; a folder without one as it is). Linux: the game's own options after
-    %command% as split_launch_options splits them (the same words the direct start passes: a quoted folder with a
-    space is one word; a -userpath before %command% is the wrapper's, not the game's). Windows: the line's first
-    -userpath, quoted or not, as before."""
-    if posix is None:
-        posix = not IS_WIN
-    if posix:
-        p = option_value(split_launch_options(line or "", posix=True)[2], "-userpath")
-    else:
-        m = re.search(r'(?:^|\s)-userpath\s+(?:"([^"]+)"|(\S+))', line or "")
-        p = (m.group(1) or m.group(2)) if m else None
-    if not p:
+def steam_user_path(line):
+    """The version folder of a -userpath in Steam's launch options line (quoted or not), or None: -userpath names the
+    folder the game puts its version folder in ("current"; a folder without one as it is). (Unchanged by tq262: the
+    first word -userpath anywhere in the line, as Steam's own start reads a quoted folder; no other option's value
+    is told apart.)"""
+    import re
+    m = re.search(r'(?:^|\s)-userpath\s+(?:"([^"]+)"|(\S+))', line or "")
+    if not m:
         return None
-    p = apppaths.clean(p)
+    p = apppaths.clean(m.group(1) or m.group(2))
     if not p or not os.path.isdir(p):
         return None
     cur = os.path.join(p, "current")
@@ -1654,54 +1618,44 @@ def options_summary(steam_args):
     return (", ".join(parts) or "none") + "  (the line itself is not shown)"
 
 
-def split_launch_options(line, posix=None):
-    """(env, wrapper, options) of Steam's launch options line: NAME=VALUE words before %command% are variables for
-    the game's environment, other words before it are a command that wraps it (gamemoderun, mangohud), the words
+def split_launch_options(line):
+    """(env, wrapper, options) of Steam's launch options line: NAME=VALUE tokens before %command% are variables for
+    the game's environment, other tokens before it are a command that wraps it (gamemoderun, mangohud), the tokens
     after it are the game's own options. Without %command% the whole line is the game's options (Steam needs
-    %command% to export variables too, so none was meant). Each side split by launch_words (Linux: shell quoting)."""
-    pre, have_cmd, post = (line or "").partition("%command%")
+    %command% to export variables too, so none was meant). Words are split at whitespace only: no quoting is
+    supported (a quoted folder with a space reaches the game as two words, as before tq262)."""
+    import re
+    pre, have_cmd, post = line.partition("%command%")
     if not have_cmd:
-        return {}, [], launch_words(pre, posix)
+        return {}, [], pre.split()
     env, wrapper = {}, []
-    for t in launch_words(pre, posix):
+    for t in pre.split():
         name, eq, value = t.partition("=")
-        if eq and not wrapper and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             env[name] = value
         else:
             wrapper.append(t)
-    return env, wrapper, launch_words(post, posix)
+    return env, wrapper, post.split()
 
 
 # The game's compiled-shader cache (tq262, Codex d262). BeamNG seemed to key temp/shaders/shaders.vk.db by shader path,
-# stage and macros, not by the shader's text (tq260 game test: native Vulkan, 0.40.6; an edited include and an edited
-# top-level file both kept the old SPIR-V), so after the sky patch it kept serving the old build. -noLoadShaderCache
-# made the game skip loading that cache for one start: it compiled the shaders it used from the text it opened (and
-# wrote its cache again; about 3 s longer on one test PC). Every native Linux game argv this launcher builds for its own spawn
-# (start_game's and direct_start's, both through native_game_argv) carries it exactly once; the launcher itself never
-# opens, lists, writes, renames or deletes anything in temp/shaders. Steam, Proton, Flatpak/snap, Windows and a game
-# already running are not ours to carry it: the 'Shader cache' row says the cache's freshness is unknown there.
+# stage and macros, not by the shader's text (tq260 game test: native Vulkan, 0.40.6, one PC; an edited include and an
+# edited top-level file both kept the old SPIR-V), so after the sky patch it kept serving the old build. In that test
+# -noLoadShaderCache made the game skip loading that cache for one start (it compiled the shaders it used and wrote its
+# cache again; about 3 s longer). Every native Linux game argv this launcher builds for its own spawn (start_game's and
+# direct_start's, both through native_game_argv) has it right after the game's program. The launcher never opens,
+# lists, writes, renames or deletes anything in temp/shaders, and says nothing about the cache: only that it passed the
+# flag. Steam, Proton, Flatpak/snap, Windows and a game already running get nothing from the launcher.
 SHADER_CACHE_FLAG = "-noLoadShaderCache"
-# BeamNG's options that take the next word as their value (its launch arguments; ours: -bngetest, -bngeport): that word
-# is never taken for the flag (a -userpath folder named -noLoadShaderCache stays the folder). Matched in any case.
-VALUE_OPTIONS = frozenset(o.lower() for o in ("-userpath", "-gfx", "-shaderCacheDir", "-level", "-lua", "-tcom-listen-ip",
-                                              "-tcom-port", "-bngetest", "-bngeport"))
 
 
 def native_game_argv(prefix, exe, options):
-    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime: never looked
-    at), the game's program, -noLoadShaderCache, then options (already merged: ours, BNGE_GAME_ARGS, Steam's launch
-    options) in their order without any standalone copy of it. Standalone: the exact, case-sensitive word, not the
-    value of a VALUE_OPTIONS option before it. First after the program, so no option before it can take it as a
-    value."""
-    opts, value = [], False
-    for t in options:
-        if value:
-            opts.append(t)
-            value = False
-        elif t != SHADER_CACHE_FLAG:
-            opts.append(t)
-            value = t.lower() in VALUE_OPTIONS
-    return [*prefix, exe, SHADER_CACHE_FLAG, *opts]
+    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
+    program, -noLoadShaderCache, then options (already merged: ours, BNGE_GAME_ARGS, Steam's launch options) exactly
+    as given. Nothing is looked at, removed or reordered: a player's own copy of the flag stays where it was (the game
+    then sees it twice; it is a bare switch in the game's program beside -nosteam, so a second copy should be the same
+    switch: not tested in game). First after the program, so no option before it can take it as a value."""
+    return [*prefix, exe, SHADER_CACHE_FLAG, *options]
 
 
 def _spawn_native_game(argv, **kw):
@@ -1737,7 +1691,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
     # (dev: BNGE_GAME_WRAPPER="perf record ... --" profiles the game alone, Linux direct start)
     wrapper = os.environ.get("BNGE_GAME_WRAPPER", "").split() + list(wrapper or [])
     win_args = ["-gfx", GFX_ARG.get(gfx, gfx)] if gfx else []
-    extra = launch_words(os.environ.get("BNGE_GAME_ARGS", ""))     # (tests: e.g. "-bngetest car,damage")
+    extra = os.environ.get("BNGE_GAME_ARGS", "").split()     # (tests: e.g. "-bngetest car,damage")
     win_args += extra
     if launch is not None and launch.mode == "direct":
         return direct_start(launch, use_gcpatch, win_args if IS_WIN else extra, user_dir, steam_args, wrapper,

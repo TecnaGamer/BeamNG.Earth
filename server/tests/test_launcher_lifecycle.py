@@ -671,7 +671,9 @@ class RunShaderFlagTest(unittest.TestCase):
         for argv in game:
             i = argv.index(EXE262)
             self.assertEqual(argv[i + 1], F262, argv)
-            self.assertEqual(argv.count(F262), 1, argv)
+            # (r262 cut: no dedupe; the player's own copies pass as given, ours is the one after the program)
+            line = options if isinstance(options, str) else ""
+            self.assertEqual(argv[i + 2:].count(F262), line.split().count(F262), argv)
         for a in steam:
             self.assertNotIn(F262, a, "Steam gets no flag from the launcher")
         return game, steam, [v for k, v in rows if k == "Shader cache"], watchers

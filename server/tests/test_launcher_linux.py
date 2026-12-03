@@ -668,67 +668,36 @@ WIN_ROOT = "C:/BeamNG"
 
 
 def flags(argv, start=0):
-    """Indexes of standalone flags in argv[start:] read as the game reads its options (a value option takes the next
-    word)."""
-    out, i = [], start
-    while i < len(argv):
-        if argv[i] == F:
-            out.append(i)
-        i += 2 if argv[i].lower() in launcher.VALUE_OPTIONS else 1
-    return out
+    """Indexes of the exact word -noLoadShaderCache in argv[start:]."""
+    return [i for i in range(start, len(argv)) if argv[i] == F]
 
 
 class NativeGameArgvTest(unittest.TestCase):
-    """tq262 (Codex d262): the one rule for the flag in a native Linux game argv: exactly one standalone,
-    case-sensitive -noLoadShaderCache right after the game's program; the prefix (wrapper, runtime), the program and
-    option values untouched, every other option kept in its order."""
+    """tq262 r262 cut: the one rule for the flag in a native Linux game argv: prefix, the game's program,
+    -noLoadShaderCache, then the merged options exactly as given (no dedupe, nothing looked at: a player's own copy
+    and every option's value stay). Oracle: plain list concatenation, independent of the code."""
 
     def test_cases(self):
         g = launcher.native_game_argv
         self.assertEqual(g([], EXE, []), [EXE, F])
-        self.assertEqual(g([], EXE, ["-userpath", "/u", F, "-console", F]), [EXE, F, "-userpath", "/u", "-console"])
-        # an option's value is never the flag: a folder named -noLoadShaderCache stays the folder
-        self.assertEqual(g([], EXE, ["-userpath", F]), [EXE, F, "-userpath", F])
-        self.assertEqual(g([], EXE, ["-USERPATH", F, F]), [EXE, F, "-USERPATH", F])
-        self.assertEqual(g([], EXE, ["-gfx", "vk", "-shaderCacheDir", F, "-bngetest", F, F]),
-                         [EXE, F, "-gfx", "vk", "-shaderCacheDir", F, "-bngetest", F])
-        # the value of a value option is taken once: a second -userpath is the first one's value
-        self.assertEqual(g([], EXE, ["-userpath", "-userpath", F]), [EXE, F, "-userpath", "-userpath"])
-        # exact and standalone only: other spellings are the player's and stay
-        for t in ("-noloadshadercache", "-NoLoadShaderCache", F + "=1", "x" + F, F + " ", '"' + F + '"', "--" + F[1:]):
-            self.assertEqual(g([], EXE, [t]), [EXE, F, t], t)
-        # -noShaderCache (no cache reads or writes) is the player's own and kept where it was
-        self.assertEqual(g([], EXE, ["-a", "-noShaderCache", F, "-b"]), [EXE, F, "-a", "-noShaderCache", "-b"])
-        # the wrapper's and runtime's own words are never looked at
+        # values are never touched, whatever option takes them (r262: -vehicleConfig, -luafile, -levelOffset x y z
+        # lost or shifted a value under the old dedupe)
+        for opts in (["-vehicleConfig", F], ["-luafile", F, "-userpath", "/u"], ["-levelOffset", "1", F, "3"],
+                     ["-userpath", F], ["-USERPATH", F, F], [F, "-console", F], ["-noShaderCache", F]):
+            self.assertEqual(g([], EXE, opts), [EXE, F] + opts, opts)
         self.assertEqual(g(["gamemoderun", F, "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--"], EXE, [F]),
-                         ["gamemoderun", F, "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--", EXE, F])
-        # a dangling value option at the end cannot take the flag (ours comes first)
-        self.assertEqual(g([], EXE, ["-userpath"]), [EXE, F, "-userpath"])
+                         ["gamemoderun", F, "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--", EXE, F, F])
 
-    def test_property_exactly_one_standalone(self):
+    def test_property_concatenation(self):
         import random
         rnd = random.Random(262)
-        words = [F, "-userpath", "-gfx", "-x", "/p", "-noShaderCache", "-NOLOADSHADERCACHE", "-level", "v"]
+        words = [F, "-userpath", "-gfx", "-x", "/p", "-noShaderCache", "-NOLOADSHADERCACHE", "-vehicleConfig",
+                 "-levelOffset", "1", "-luafile", ""]
         for _ in range(2000):
+            pre = [rnd.choice(words) for _ in range(rnd.randrange(0, 3))]
             opts = [rnd.choice(words) for _ in range(rnd.randrange(0, 8))]
-            got = launcher.native_game_argv(["w"], EXE, opts)
-            self.assertEqual(got[:3], ["w", EXE, F])
-            rest, i, kept = got[3:], 0, []
-            # walking the result as the game would (a value option takes the next word): no standalone flag left
-            while i < len(rest):
-                self.assertNotEqual(rest[i], F, (opts, got))
-                i += 2 if rest[i].lower() in launcher.VALUE_OPTIONS else 1
-            # and nothing but standalone flags removed, the rest in order
-            j, exp = 0, []
-            while j < len(opts):
-                if opts[j].lower() in launcher.VALUE_OPTIONS:
-                    exp += opts[j:j + 2]
-                    j += 2
-                    continue
-                if opts[j] != F:
-                    exp.append(opts[j])
-                j += 1
-            self.assertEqual(rest, exp, opts)
+            got = launcher.native_game_argv(list(pre), EXE, list(opts))
+            self.assertEqual(got, pre + [EXE, F] + opts)
 
 
 class StartSpy:
@@ -782,7 +751,7 @@ class ShaderFlagRoutesTest(unittest.TestCase):
 
     def assert_flagged(self, argv, exe=EXE):
         i = argv.index(exe)         # (the wrapper's and runtime's words before it are not the game's)
-        self.assertEqual(flags(argv, i + 1), [i + 1], argv)
+        self.assertEqual(argv[i + 1], F, argv)
 
     def test_native_routes_flag_once(self):
         cases = {
@@ -792,6 +761,7 @@ class ShaderFlagRoutesTest(unittest.TestCase):
             "runtime and wrapper": {"runtime": "/rt/_v2-entry-point", "wrapper": ["gamemoderun", F]},
             "copies everywhere": {"steam_opts": [F, "-console", F], "game_args": f"{F} -bngetest car {F}"},
             "folder named like the flag": {"steam_opts": ["-userpath", F]},
+            "a value that is the flag": {"steam_opts": ["-vehicleConfig", F]},
         }
         for name, kw in cases.items():
             with self.subTest(name):
@@ -799,6 +769,10 @@ class ShaderFlagRoutesTest(unittest.TestCase):
                 proc = self.start(spy, **kw)
                 self.assertEqual(len(spy.popens), 1)
                 self.assert_flagged(spy.popens[0])
+                # the player's words after ours exactly as given (BNGE_GAME_ARGS, then Steam's options)
+                i = spy.popens[0].index(EXE)
+                self.assertEqual(spy.popens[0][i + 2:], ["-userpath", "/u/BeamNG.drive"] +
+                                 kw.get("game_args", "").split() + list(kw.get("steam_opts", ())))
                 self.assertEqual(spy.steam, [])
                 self.assertTrue(launcher.started_with_shader_flag(proc))
         spy = StartSpy()
@@ -843,7 +817,7 @@ class ShaderFlagRoutesTest(unittest.TestCase):
         proc = self.start(spy, launch=self.launch(), runtime="/rt/_v2-entry-point", wrapper=["mangohud"],
                           steam_opts=[F, "-console"], game_args=F)
         self.assertEqual(spy.popens, [["mangohud", "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--", EXE, F,
-                                       "-nosteam", "-userpath", "/u/BeamNG.drive", "-console"]])
+                                       "-nosteam", "-userpath", "/u/BeamNG.drive", F, F, "-console"]])
         self.assertTrue(launcher.started_with_shader_flag(proc))
         spy = StartSpy(alive=False)
         with self.assertRaises(SystemExit):
@@ -894,62 +868,26 @@ class WindowsRoutesUnflaggedTest(unittest.TestCase):
                 self.assertFalse(launcher.started_with_shader_flag(proc))
 
 
-class LaunchQuotingTest(unittest.TestCase):
-    """tq262 step B (Codex d262 1): one tokenizer for Steam's line and BNGE_GAME_ARGS on Linux (shell quoting:
-    ASSUMPTION Steam runs the line through a shell), the same words for the profile (steam_user_path) and the argv;
-    Windows keeps whitespace splitting (backslashes)."""
+class LaunchWordsTest(unittest.TestCase):
+    """tq262 r262 cut: Steam's line and BNGE_GAME_ARGS are split at whitespace only (the documented subset: no
+    quoting, as before tq262); the profile's -userpath keeps its own rule (steam_user_path, unchanged: a quoted
+    folder for Steam's own start); the line is never printed."""
 
-    def test_quoted_words(self):
-        self.assertEqual(launcher.split_launch_options('%command% -userpath "/a b/c" -gfx vk', posix=True),
-                         ({}, [], ["-userpath", "/a b/c", "-gfx", "vk"]))
-        self.assertEqual(launcher.split_launch_options('FOO="x y" gamemoderun %command%', posix=True),
-                         ({"FOO": "x y"}, ["gamemoderun"], []))
-        # a NAME=VALUE after the wrapper's first word is the wrapper's argument, not the game's variable (a shell)
-        self.assertEqual(launcher.split_launch_options("mangohud BAR=1 %command%", posix=True),
-                         ({}, ["mangohud", "BAR=1"], []))
-
-    def test_quoted_duplicate_flag_is_one_flag(self):
-        opts = launcher.split_launch_options(f'%command% "{F}" \'{F}\'', posix=True)[2]
-        self.assertEqual(opts, [F, F])
-        argv = launcher.native_game_argv([], EXE, opts)
-        self.assertEqual(argv, [EXE, F])
-
-    def test_unclosed_quote_splits_at_whitespace(self):
-        self.assertEqual(launcher.split_launch_options('%command% -userpath "/a b', posix=True),
-                         ({}, [], ["-userpath", '"/a', "b"]))
-        self.assertEqual(launcher.launch_words("-x 'y", posix=True), ["-x", "'y"])
-
-    def test_windows_keeps_backslashes(self):
-        self.assertEqual(launcher.split_launch_options(r"%command% -userpath C:\Games\BeamNG", posix=False),
-                         ({}, [], ["-userpath", r"C:\Games\BeamNG"]))
-        self.assertEqual(launcher.launch_words(r"-userpath C:\a\b", posix=False), ["-userpath", r"C:\a\b"])
-
-    @unittest.skipIf(os.name == "nt", "POSIX paths")
-    def test_user_path_same_words_as_the_argv(self):
-        with tempfile.TemporaryDirectory() as d:
-            base = os.path.join(d, "My Games", "BeamNG.drive")
-            os.makedirs(os.path.join(base, "current"))
-            want = os.path.join(base, "current")
-            self.assertEqual(launcher.steam_user_path(f'%command% -userpath "{base}"', posix=True), want)
-            self.assertEqual(launcher.steam_user_path(f'-gfx vk -userpath "{base}"', posix=True), want)
-            # before %command%: the wrapper's word, not the game's option
-            self.assertIsNone(launcher.steam_user_path(f'-userpath "{base}" %command% -gfx vk', posix=True))
-            # another option's value is never a -userpath
-            self.assertIsNone(launcher.steam_user_path(f'%command% -lua -userpath "{base}"', posix=True))
-            # unclosed quote: whitespace words, a folder that is not there
-            self.assertIsNone(launcher.steam_user_path(f'%command% -userpath "{base}', posix=True))
-            # Windows: the old rule (anywhere in the line, quoted or not)
-            self.assertEqual(launcher.steam_user_path(f'-userpath "{base}" -gfx dx11', posix=False), want)
+    def test_whitespace_only(self):
+        self.assertEqual(launcher.split_launch_options('%command% -userpath "/a b" -gfx vk'),
+                         ({}, [], ["-userpath", '"/a', 'b"', "-gfx", "vk"]))
+        self.assertEqual(launcher.split_launch_options("mangohud BAR=1 %command%"),
+                         ({"BAR": "1"}, ["mangohud"], []))
 
     @unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")
-    def test_game_args_quoted_on_linux(self):
+    def test_game_args_split_at_whitespace(self):
         spy = StartSpy()
-        ShaderFlagRoutesTest().start(spy, game_args=f'-bngetest "car, damage" "{F}"')
-        self.assertEqual(spy.popens[0], [EXE, F, "-userpath", "/u/BeamNG.drive", "-bngetest", "car, damage"])
+        ShaderFlagRoutesTest().start(spy, game_args=f'-bngetest "car, damage" {F}')
+        self.assertEqual(spy.popens[0], [EXE, F, "-userpath", "/u/BeamNG.drive", "-bngetest", '"car,', 'damage"', F])
 
     def test_summary_never_says_the_line(self):
         line = 'SECRET=hunter2 mangohud %command% -userpath "/home/x/private"'
-        text = launcher.options_summary(launcher.split_launch_options(line, posix=True))
+        text = launcher.options_summary(launcher.split_launch_options(line))
         for word in ("hunter2", "SECRET", "mangohud", "private", "-userpath"):
             self.assertNotIn(word, text)
         self.assertIn("1 variable", text)
