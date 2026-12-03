@@ -65,13 +65,29 @@ def test_a_link_going_on_into_its_motorway_keeps_its_own_laws():
 
 
 def test_a_track_in_a_city_bends_more_and_is_slower():
-    streets = [_m("s%d" % k, _line(-250, y, 250, y), cls="residential") for k, y in enumerate(range(-200, 201, 50))]
+    # (the city round the whole track: its city is read where it runs)
+    streets = [_m("s%d" % k, _line(-450, y, 450, y, 19), cls="residential") for k, y in enumerate(range(-200, 201, 50))]
     net, sm, lw = _lay([_m("city", _line(-200, 25, 200, 25), "rail")] + streets
                        + [_m("open", _line(5000, 0, 5400, 0), "rail")])
     c, o = _p(net, "city"), _p(net, "open")
-    assert lw.urban[c] and not lw.urban[o]
+    assert lw.urban[sm.of(c)].all() and not lw.urban[sm.of(o)].any()
     assert lw.R[sm.of(c)].max() < lw.R[sm.of(o)].min() and lw.grade[sm.of(c)].min() > lw.grade[sm.of(o)].max()
     assert lw.kmh[sm.of(c)].max() < lw.kmh[sm.of(o)].min()
+
+
+def test_a_track_is_in_a_city_where_it_runs_not_where_its_path_is_in_the_middle():
+    # (#267, Shanghai South: a track 3.6 km long, its middle in an empty yard, held to the open country's 2.5 % under the
+    # station's streets, where the track beside it was held to 3.5 %)
+    streets = [_m("s%d" % k, _line(-400, y, 400, y), cls="residential") for k, y in enumerate(range(-225, 226, 25))]
+    net, sm, lw = _lay([_m("track", _line(-300, 10, 3000, 10, 34), "rail")] + streets)
+    p = _p(net, "track")
+    x = sm.xy[sm.of(p), 0]
+    city, out = x < 100.0, x > 800.0
+    assert np.median(x) > 1000.0 and city.any() and out.any()
+    assert lw.urban[sm.of(p)][city].all() and not lw.urban[sm.of(p)][out].any()
+    assert np.allclose(lw.grade[sm.of(p)][city], laws.RAIL_CITY_GRADE)
+    assert np.allclose(lw.grade[sm.of(p)][out], laws.RAIL_GRADE)
+    assert lw.kmh[sm.of(p)][city].max() < lw.kmh[sm.of(p)][out].min()
 
 
 def test_a_deck_and_a_tunnel_cost_nothing_to_move():
