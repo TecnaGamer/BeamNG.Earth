@@ -1462,6 +1462,27 @@ class KillTest(unittest.TestCase):
                 q.kill()
             p.shutdown()
 
+    def test_every_exit_look_is_the_tri_state_one(self):
+        """Codex r259e-ram P2 (sibling sweep): no pool code reads a worker's sentinel or waits on it but _look_exit's
+        helpers (one place decides "ended" from it, three-valued); the two-valued _exited is gone; every "running"
+        reader reads the collected exit code alone (_running)."""
+        import inspect
+        src = inspect.getsource(pools)
+        self.assertFalse(hasattr(pools, "_exited"))
+        self.assertEqual(src.count('"sentinel"'), 1)
+        self.assertIn('getattr(popen, "sentinel", None)', inspect.getsource(pools._look_exit))
+        self.assertNotIn(".sentinel", src)
+        self.assertEqual(src.count("connection.wait("), 1)
+        self.assertIn("connection.wait(", inspect.getsource(pools._look_handle))
+        for call in ("select.select(", ".poll(0)", "register("):
+            self.assertEqual(src.count(call), 1, call)
+            self.assertIn(call, inspect.getsource(pools._look_fd))
+        for name in ("_kill", "_kill_bound"):
+            body = inspect.getsource(getattr(pools, name))
+            self.assertNotIn("returncode", body.split('"""')[2], name)    # (ended only through _look_exit / ESRCH)
+        self.assertIn("returncode", inspect.getsource(pools._running))
+        self.assertIn("_running(p)", inspect.getsource(pools._Cell.running))
+
     def test_every_kill_site_uses_it(self):
         """No pool code signals a worker by its pid itself: every kill is _kill's."""
         import inspect

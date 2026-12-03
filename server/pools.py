@@ -419,7 +419,8 @@ class _StateLock:
 #      shutdown offloaded, no wait; shutdown(wait=True) joins only managers that started). Stated residual: a callback
 #      on its queue feeder thread, or on two SlotPool loops at once, that calls shutdown(wait=True) waits for good
 #      (no caller does).
-# Other locks (_low_cv, _live_lock, SlotPool's _queue_cv and _free_cv, CpuWatch's) are leaves of their own features;
+# Other locks (_low_cv, _live_lock, SlotPool's _queue_cv and _free_cv, CpuWatch's, _unkilled_lock) are leaves of their
+# own features (_unkilled_lock: taken by _kill outside _L, nothing called under it but the warned set's own methods);
 # _L is never held while one of them is taken (SlotPool takes _L under _queue_cv, for its count alone; _low_loop under
 # _low_cv, for the pool's state alone).
 _L = _StateLock()
