@@ -1288,7 +1288,9 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     seen = set()
     for key in sorted(keys, key=str):
         for k, feats, i, first, bb in _cell_bridge_parts(key):
-            if k in seen or bb[2] < la0 - dla or bb[0] > la1 + dla or bb[3] < lo0 - dlo or bb[1] > lo1 + dlo:
+            # (tq259 r259c, Codex P2 3: longitude by roadsys.lon_overlap: a part across +-180 from the box is near it)
+            if k in seen or bb[2] < la0 - dla or bb[0] > la1 + dla or not roadsys.lon_overlap(bb[1], bb[3], lo0 - dlo,
+                                                                                               lo1 + dlo):
                 continue
             seen.add(k)
             st = cs.store_at(first[0], first[1])

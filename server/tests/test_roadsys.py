@@ -2780,6 +2780,102 @@ class PinIdentityTest(unittest.TestCase):
         self.assertEqual(len(set(ids)), 2)
 
 
+class PinAntimeridianTest(unittest.TestCase):
+    """(tq259 r259c, Codex P2 3, pre-existing) Longitude is compared as it is or a turn either way (roadsys.lon_in /
+    lon_overlap) at pins_near's station clip, _box_out and blockworker._profile_pins' part filter: a square line just
+    west of +180 pins a point just east of -180 (round 4: no pin in a one-point query, -5 m once the query held a point
+    on the line), the same as the point asked at its longitude + 360; away from +-180 the raw compares' bits."""
+
+    def test_a_line_across_the_antimeridian_pins_the_point(self):
+        import grading
+        import roadsys
+        from types import SimpleNamespace
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        fid, frame = roadsys.region(10.0, 179.9999)
+        e1, n1, _ = frame.geodetic_to_enu(np.array([10.0]), np.array([179.99999]), 0.0)
+        e1, n1 = float(e1[0]), float(n1[0])
+        nk = 161
+        n = n1 - 200.0 + 2.5 * np.arange(nk)
+        e = np.full(nk, e1)
+        la, lo, _ = frame.enu_to_geodetic(e, n, 0.0)
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        self.assertTrue((lo > 179.9999).all() and (lo < 180.0).all())
+        line = (np.stack([e, n], axis=1), la, lo, np.full(nk, 2.0), 4.0, np.ones(nk), np.ones(nk), np.zeros(nk),
+                np.ones(nk))
+        sq = (int(e1 // roadsys.SQUARE_M), int(n[80] // roadsys.SQUARE_M))
+        today = lambda a, b: np.full(len(a), 7.0)
+        for p in (mock.patch.object(roadsys, "_square_pins",
+                                    lambda f, fr, q, c, g: [line] if (f, tuple(q)) == (fid, sq) else []),
+                  mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(roadsys, "KEEP_ON", False),
+                  mock.patch.object(grading, "PROFILE_PINS",
+                                    lambda pl, a, b, c, d, pad: roadsys.pins_near(a, b, c, d, pad, None, today))):
+            p.start()
+            self.addCleanup(p.stop)
+        pe, pn = np.array([e1 + 3.42]), np.array([float(n[80])])
+        qla, qlo, _ = frame.enu_to_geodetic(pe, pn, 0.0)
+        qla, qlo = np.asarray(qla, np.float64), np.asarray(qlo, np.float64)
+        self.assertLess(float(qlo[0]), -179.9999)                     # (the point east of -180)
+
+        def field(lon):
+            got = grading._Planner._pin_field(SimpleNamespace(frame=frame), qla, lon, pe, pn, np.full(1, 7.0))
+            return np.asarray(got if got is not None else np.zeros(1), np.float64)
+        west = field(qlo)
+        turned = field(qlo + 360.0)
+        self.assertEqual(west.tobytes(), turned.tobytes(), (west, turned))
+        self.assertAlmostEqual(float(west[0]), -5.0, places=3)
+        self.assertEqual(len(roadsys.pins_near(float(qla[0]), float(qlo[0]), float(qla[0]), float(qlo[0]), 28.0, None,
+                                               today)), 1)
+
+    def test_blockworker_keeps_a_part_across_the_antimeridian(self):
+        """blockworker._profile_pins' part filter (P3b chains): a part just west of +180 is near a box just east of
+        -180 (its chain asked), one 1 degree off is not."""
+        import threading
+        import blockworker
+        import mapcells
+        import roadshape
+        import roadsys
+        asked = []
+
+        class St:
+            region = 1
+            lock = threading.Lock()
+
+            def parts_todo(self, todo):
+                asked.extend(k for k, _f, _i in todo)
+        st = St()
+        parts = [("near", None, 0, (10.0, 179.9999), (9.999, 179.9998, 10.001, 179.99999)),
+                 ("far", None, 1, (10.0, 178.9), (9.999, 178.8, 10.001, 178.9))]
+        with mock.patch.object(roadsys, "HEIGHTS", False), \
+                mock.patch.object(blockworker, "_chain_store", lambda *a: types.SimpleNamespace(store_at=lambda la, lo: st)), \
+                mock.patch.object(blockworker, "_cell_bridge_parts", lambda key: list(parts)), \
+                mock.patch.object(mapcells, "cells_for_bbox", lambda *a, **k: ["k"]), \
+                mock.patch.object(roadshape, "pins_near", lambda recs, *a: []):
+            blockworker._profile_pins(None, 10.0, -179.99998, 10.0, -179.99998, 28.0)
+        self.assertEqual(asked, ["near"])
+
+    def test_away_from_the_antimeridian_the_raw_compare(self):
+        import roadsys
+        rng = np.random.default_rng(259)
+        lo = np.concatenate([rng.uniform(-180.0, 180.0, 20000), [np.nan, np.inf, -np.inf, -180.0, 180.0, 0.0]])
+        for _ in range(300):
+            h0, h1 = np.sort(rng.uniform(-179.9, 179.9, 2))
+            if rng.random() < 0.3:
+                h1 = min(179.9, h0 + rng.uniform(0.0, 1e-3))
+            raw = (lo >= h0) & (lo <= h1)
+            self.assertEqual(roadsys.lon_in(lo, h0, h1).tobytes(), raw.tobytes())
+            for a, b in zip(lo[:-6:200], lo[1:-6:200]):
+                a, b = min(a, b), max(a, b)
+                self.assertEqual(roadsys.lon_overlap(a, b, h0, h1), not (b < h0 or a > h1), (a, b, h0, h1))
+        for a, b in ((np.nan, 1.0), (1.0, np.nan), (np.nan, np.nan)):
+            self.assertTrue(roadsys.lon_overlap(a, b, 0.0, 2.0))     # (never outside, as the raw compares)
+        # (across: a range just west of +180 meets a box just east of -180, and a box grown past -180)
+        self.assertTrue(roadsys.lon_overlap(179.99, 179.999, -180.001, -179.99))
+        self.assertTrue(roadsys.lon_in(np.array([179.99999]), -180.0001, -179.9999)[0])
+        self.assertFalse(roadsys._box_out(np.array([10.0, 10.001]), np.array([179.9999, 179.99999]), 9.99, 10.01,
+                                          -180.0001, -179.999))
+
+
 class NativePinMissingTest(unittest.TestCase):
     """(tq259) earthfast.profile_pin_field: a knot with a non-finite x, y, dz, height today, fade, share or own taper is
     MISSING: its two segments are out of its member, nothing else changes (_ref_pin_field with the knot dropped, bit

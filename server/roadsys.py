@@ -770,6 +770,24 @@ def knots(ok, *cols):
     return ok, [np.where(ok, v, MISSING_MARK) for v in got]
 
 
+def lon_in(lo, h0, h1):
+    """(tq259 r259c, Codex P2 3) Per value, longitude lo (degrees) within [h0, h1] as it is or shifted a turn either way
+    (+-360): a query box grown past +-180 (h0 < -180 or h1 > 180) meets the knots across the antimeridian, which the
+    region lookup and the cells already wrap (round 4 compared raw longitude: a square line 3.42 m across +-180 from a
+    point was clipped out, the point unpinned, until the query asked a point on the line too: -5 m). Away from +-180
+    (every operand within it, the box not touching it) the shifted compares are false: the raw compare's bits."""
+    lo = np.asarray(lo, np.float64)
+    with np.errstate(invalid="ignore"):
+        return (((lo >= h0) & (lo <= h1)) | ((lo + 360.0 >= h0) & (lo + 360.0 <= h1))
+                | ((lo - 360.0 >= h0) & (lo - 360.0 <= h1)))
+
+
+def lon_overlap(a, b, h0, h1):
+    """(tq259 r259c) The longitude range [a, b] meets [h0, h1] as it is or shifted a turn either way (lon_in's rule):
+    not outside at every shift (a NaN bound is never outside, as the raw compares had it)."""
+    return not all(a + s > h1 or b + s < h0 for s in (0.0, 360.0, -360.0))
+
+
 def finite_box(la, lo):
     """(tq259) (min lat, max lat, min lon, max lon) over a pin line's knots with finite coordinates (a missing knot's
     lat/lon may be MISSING_MARK: np.max would be NaN and every comparison false), None when none is finite."""
@@ -1596,7 +1614,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     # that places no segment (half_ok) is no line)
                     if not (half_ok(half) and could_dig(hand, low, w).any()):
                         continue
-                    inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
+                    inn = (pla >= g0) & (pla <= g1) & lon_in(plo, h0, h1)
                     if not inn.any():
                         continue
                     keep = inn.copy()
@@ -1661,9 +1679,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
 
 
 def _box_out(la, lo, g0, g1, h0, h1):
-    """(tq259) A pin line wholly outside the box (degrees) by its finite knots (finite_box); one without any: outside."""
+    """(tq259) A pin line wholly outside the box (degrees) by its finite knots (finite_box); one without any: outside.
+    Longitude by lon_overlap (r259c: across +-180 too)."""
     b = finite_box(la, lo)
-    return b is None or b[1] < g0 or b[0] > g1 or b[3] < h0 or b[2] > h1
+    return b is None or b[1] < g0 or b[0] > g1 or not lon_overlap(b[2], b[3], h0, h1)
 
 
 _kept_memo = {}
