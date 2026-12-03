@@ -71,69 +71,93 @@ class TwinFloors(unittest.TestCase):
         self.assertLess(b, 2.6)
 
 
-class RecordJoints(unittest.TestCase):
-    """(694, tq257, Codex r238b #5) tunnelrec._joints: the one answer solve's stub rule, hand-over and portals read."""
+class RecordEnds(unittest.TestCase):
+    """(695, tq259, Codex r238c #1 / d259 A) tunnelrec._ends: a part end is a portal iff it owns a record portal (owner
+    feature, owner point at the end, not a gap mouth); every other end is a joint. No distance or facing inference."""
 
     A = np.array([[0.0, 0.0], [100.0, 0.0]])            # ends at (100, 0) going east
-    B_STRAIGHT = np.array([[100.0, 0.0], [200.0, 0.0]])
     B_PERP = np.array([[100.0, 0.0], [100.0, 100.0]])   # starts at A's end going north
 
+    @staticmethod
+    def m(x, y, reach, f, of=None, ox=None, oy=None, inner=False):
+        return (x, y, 1.0, 0.0, reach, f, f if of is None else of, x if ox is None else ox, y if oy is None else oy, inner)
+
     def test_cases(self):
-        J = tunnelrec._joints
-        east = (100.0, 0.0, 1.0, 0.0, 30.0, "a")
-        # straight on, no portal: a joint at the shared end only
-        self.assertEqual(J([self.A, self.B_STRAIGHT], ["a", "a"], []), [(False, True), (True, False)])
-        # perpendicular part sharing the end, the record's portal facing out of A: A's end is a portal, B's a joint
-        # (the portal does not face out of B: its way out there is south)
-        self.assertEqual(J([self.A, self.B_PERP], ["a", "b"], [east]), [(False, False), (True, False)])
-        self.assertEqual(J([self.A, self.B_PERP], ["a", "a"], [east]), [(False, False), (True, False)])
-        # a portal of another feature, or facing into A, or past MOUTH_NEAR_M: not A's
-        for m in [(100.0, 0.0, 1.0, 0.0, 30.0, "b"), (100.0, 0.0, -1.0, 0.0, 30.0, "a"),
-                  (100.0 - tunnelrec.MOUTH_NEAR_M - 0.01, 0.0, 1.0, 0.0, 30.0, "a")]:
-            self.assertEqual(J([self.A, self.B_PERP], ["a", "b"], [m])[0], (False, True), m)
-        near = (100.0 - tunnelrec.MOUTH_NEAR_M + 0.01, 0.0, 1.0, 0.0, 30.0, "a")
-        self.assertEqual(J([self.A, self.B_PERP], ["a", "b"], [near])[0], (False, False))
-        # a lone part: both ends portals with or without the record's portals
-        self.assertEqual(J([self.A], ["a"], [east]), [(False, False)])
-        self.assertEqual(J([self.A], ["a"], []), [(False, False)])
+        E = tunnelrec._ends
+        own = self.m(100.0, 0.0, 30.0, "a")
+        # a lone part: an end owning no record portal is a joint, the one owning one its portal with its reach
+        self.assertEqual(E([self.A], ["a"], []), [(None, None)])
+        self.assertEqual(E([self.A], ["a"], [own]), [(None, 30.0)])
+        # a perpendicular part of another feature sharing the end: the portal stays A's, B's start is a joint
+        self.assertEqual(E([self.A, self.B_PERP], ["a", "b"], [own]), [(None, 30.0), (None, None)])
+        # not A's: a gap mouth, another feature's owner, an owner point past OWN_M (even with the mouth itself at the
+        # end: the owner names the end), a mouth of A's feature owned by another feature
+        for m in [self.m(100.0, 0.0, 30.0, "a", inner=True), self.m(100.0, 0.0, 30.0, "b"),
+                  self.m(100.0, 0.0, 30.0, "a", ox=100.0 - tunnelrec.OWN_M - 0.01),
+                  self.m(100.0, 0.0, 30.0, "a", of="b")]:
+            self.assertEqual(E([self.A], ["a"], [m]), [(None, None)], m)
+        self.assertEqual(E([self.A], ["a"], [self.m(100.0, 0.0, 30.0, "b", of="a")]), [(None, 30.0)],
+                         "the owner feature decides, not the feature at the mouth")
+        self.assertEqual(E([self.A], ["a"], [self.m(100.0, 0.0, 30.0, "a", ox=100.0 - tunnelrec.OWN_M + 0.01)]), [(None, 30.0)])
+        # nearest owner wins, ties the first
+        near, far = self.m(100.0, 0.0, 12.0, "a", ox=100.2), self.m(100.0, 0.0, 30.0, "a", ox=100.5)
+        self.assertEqual(E([self.A], ["a"], [far, near]), [(None, 12.0)])
+        t1, t2 = self.m(100.0, 0.0, 12.0, "a", oy=0.3), self.m(100.0, 0.0, 30.0, "a", oy=-0.3)
+        self.assertEqual(E([self.A], ["a"], [t1, t2]), [(None, 12.0)])
+        self.assertEqual(E([self.A], ["a"], [t2, t1]), [(None, 30.0)])
+
+    def test_gap_reach_reads_only_gap_mouths_of_the_feature(self):
+        G = tunnelrec._gap_reach
+        q = np.array([50.0, 0.0])
+        self.assertIsNone(G([self.m(50.0, 0.0, 9.0, "a")], "a", q), "a range end's portal is no gap mouth")
+        self.assertIsNone(G([self.m(50.0, 0.0, 9.0, "b", inner=True)], "a", q))
+        self.assertIsNone(G([self.m(50.0 + tunnelrec.MOUTH_NEAR_M + 0.01, 0.0, 9.0, "a", inner=True)], "a", q))
+        # (an inner mouth is matched on its own feature, not the owner's: the range's end may be another way)
+        self.assertEqual(G([self.m(53.0, 0.0, 9.0, "a", of="z", inner=True), self.m(51.0, 0.0, 4.0, "a", of="z", inner=True)],
+                           "a", q), 4.0)
 
     def test_whole_invariant_over_random_networks(self):
-        """For random networks and portals: an end is joined iff another part's end is within JOIN_M and no portal of
-        its feature within MOUTH_NEAR_M faces out of it (brute force); the answer does not depend on the portals'
-        order; portals only ever turn joints into portals."""
-        rng = np.random.default_rng(2575)
-        J = tunnelrec._joints
-        for trial in range(300):
+        """For random networks and portals (brute force): an end's answer is the reach of the nearest mouth (ties the
+        first) that is not inner, whose owner feature is the part's and whose owner point is within OWN_M, else None;
+        other parts never change a part's answer (no joint inferred from a nearby end); adding gap mouths or mouths
+        owned by other features changes nothing; reordering mouths changes nothing when no two tie."""
+        rng = np.random.default_rng(2595)
+        E = tunnelrec._ends
+        for trial in range(400):
             n = int(rng.integers(1, 5))
-            pts = rng.choice([0.0, 1.0, 50.0], (n, 2, 2)) + rng.choice([0.0, 0.5, 3.0], (n, 2, 2))
+            pts = rng.choice([0.0, 1.0, 50.0], (n, 2, 2)) + rng.choice([0.0, 0.3, 3.0], (n, 2, 2))
             lines = [np.array(p) for p in pts]
             feats = [str(rng.choice(["a", "b"])) for _ in range(n)]
             ms = []
-            for _ in range(int(rng.integers(0, 4))):
-                ang = float(rng.uniform(0.0, 2.0 * np.pi))
-                c = lines[int(rng.integers(0, n))][int(rng.integers(0, 2))] + rng.choice([0.0, 2.0, 7.0], 2)
-                ms.append((float(c[0]), float(c[1]), float(np.cos(ang)), float(np.sin(ang)), 10.0, str(rng.choice(["a", "b"]))))
-            got = J(lines, feats, ms)
-            self.assertEqual(J(lines, feats, ms[::-1]), got)
-            bare = J(lines, feats, [])
+            for k in range(int(rng.integers(0, 5))):
+                c = lines[int(rng.integers(0, n))][int(rng.integers(0, 2))] + rng.choice([0.0, 0.25, 0.7, 2.0], 2)
+                ms.append((float(c[0]) + 9.0, float(c[1]), 1.0, 0.0, float(10 + k), str(rng.choice(["a", "b"])),
+                           str(rng.choice(["a", "b"])), float(c[0]), float(c[1]), bool(rng.random() < 0.25)))
+            got = E(lines, feats, ms)
             for i, ln in enumerate(lines):
                 for e in (0, 1):
                     p = ln[-1] if e else ln[0]
-                    met = any(j != i and min(np.hypot(*(lines[j][0] - p)), np.hypot(*(lines[j][-1] - p))) < tunnelrec.JOIN_M
-                              for j in range(n))
-                    w = tunnelrec._out_way(ln, bool(e))
-                    faced = w is not None and any(f == feats[i] and np.hypot(mx - p[0], my - p[1]) < tunnelrec.MOUTH_NEAR_M
-                                                  and dx * w[0] + dy * w[1] > tunnelrec.PORTAL_FACE_COS
-                                                  for mx, my, dx, dy, _r, f in ms)
-                    self.assertEqual(got[i][e], met and not faced, (trial, i, e))
-                    self.assertTrue(bare[i][e] or not got[i][e])
+                    best = None
+                    for m in ms:
+                        dd = float(np.hypot(m[7] - p[0], m[8] - p[1]))
+                        if not m[9] and m[6] == feats[i] and dd < tunnelrec.OWN_M and (best is None or dd < best[0]):
+                            best = (dd, m[4])
+                    self.assertEqual(got[i][e], None if best is None else best[1], (trial, i, e))
+                self.assertEqual(E([ln], [feats[i]], ms)[0], got[i], "another part never changes a part's ends")
+            noise = [(m[0], m[1], m[2], m[3], 99.0, m[5], "c", m[7], m[8], m[9]) for m in ms] + \
+                    [m[:9] + (True,) for m in ms]
+            self.assertEqual(E(lines, feats, ms + noise), got)
+            self.assertEqual(E(lines, feats, noise + ms), got)
 
-    def test_solve_reads_only_joints(self):
-        """Every joint test of solve (stub, hand-over, portals) goes through _joints: no distance-only joint left."""
+    def test_solve_reads_only_owned_ends(self):
+        """solve's portal test (hand-over, portals, holes, the joints it returns) goes through _ends: no distance-only
+        joint, no stub rule, no nearest-portal-of-the-feature lookup for a part end."""
         import inspect
         src = inspect.getsource(tunnelrec.solve)
-        self.assertIn("_joints(", src)
-        self.assertNotIn("JOIN_M", src)
+        self.assertIn("_ends(", src)
+        for gone in ("JOIN_M", "_joints", "STUB_M", "PORTAL_FACE_COS"):
+            self.assertNotIn(gone, src)
+        self.assertFalse(hasattr(tunnelrec, "_joints"))
 
 
 class LegacyPins(unittest.TestCase):

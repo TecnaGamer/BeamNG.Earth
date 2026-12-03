@@ -10471,10 +10471,11 @@ class TunnelProfiles(BridgeProfiles):
                         if got is None:
                             out.append(np.full(len(pool[k][1]), np.nan))
                             continue
-                        floor, secs, subs, holes = got
+                        floor, secs, subs, holes, joints = got
                         xy = np.asarray(pool[k][1], np.float64)
                         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy[:, :2], axis=0).T))]
-                        floor = self._observed_floor(k, pool, xy, s, floor, secs, (False, False))
+                        # (695, tq259: the record's boundary state, the ends owning no portal, as solve reads it)
+                        floor = self._observed_floor(k, pool, xy, s, floor, secs, joints)
                         self._tls.staged[k] = (secs, subs, False, holes)
                         out.append(floor)
                     return out
