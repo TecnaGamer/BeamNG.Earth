@@ -130,6 +130,27 @@ def test_a_cells_decks_are_the_solves_deck_pieces_of_its_roads_with_their_slab()
     assert _Planner([_member("d", "ground", 3.0)], region)._deck_unders("cell") == []
 
 
+def test_a_deck_the_solve_makes_of_a_road_over_a_tube_is_one_of_them():
+    # (#339: the Peripherique's trunk at Porte Maillot, a road on the ground the solve makes a deck of over the tube
+    # under it, its "set" piece's points on that deck (cell_profiles' sixth value): the ground stood 0.6 m over it)
+    xy = np.c_[np.linspace(0.0, 60.0, 31), np.zeros(31)]
+    z = np.linspace(32.2, 32.0, 31)
+    on = (xy[:, 0] >= 20.0) & (xy[:, 0] <= 40.0)
+    deck = np.zeros((31, 2))
+    region = {"t": [(xy, z, "set", np.zeros((31, 2)), deck, on)],
+              "u": [(xy + [0.0, 30.0], z, "set", np.zeros((31, 2)))]}        # (on the ground all along: no deck)
+    members = [_member("t", "ground", 4.15), _member("u", "ground", 4.15)]
+    got = _Planner(members, region)._deck_unders("cell")
+    assert len(got) == 1
+    line, half = got[0]
+    assert np.array_equal(line, np.c_[xy[on], z[on]]) and np.isclose(half, 4.15 + roadmesh.PARAPET_W)
+    # (the ground is under it there, the road on the ground either side of it as it was)
+    pts = np.c_[[10.0, 30.0, 50.0], [0.0, 0.0, 0.0]]
+    g = grading.under_decks(pts[:, 0], pts[:, 1], np.full(3, 32.8), grading.DeckPack(got))
+    assert g[0] == 32.8 and g[2] == 32.8
+    assert g[1] <= float(np.interp(30.0, xy[:, 0], z)) + 1e-9
+
+
 def test_a_cells_decks_are_kept_with_its_plans():
     d = tempfile.mkdtemp()
     try:
