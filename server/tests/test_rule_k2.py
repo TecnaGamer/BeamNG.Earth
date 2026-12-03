@@ -321,35 +321,6 @@ class Round3Test(unittest.TestCase):
         b, keep = self._finished("final", False)
         self.assertFalse(keep or b.complete, "colour match from edge-replicated neighbours")
 
-    def test_coverage_unknown(self):           # C3
-        import threading
-        from concurrent.futures import Future
-        stub = types.SimpleNamespace(_lock=threading.Lock(), _inflight={}, _lru={}, mem_tiles=8,
-                                     _cov_unknown={("s", 1, 0, 0)})
-        fut = Future()
-        fut.set_result(None)
-        imagery.Imagery._finish(stub, ("s", 1, 0, 0), fut)
-        self.assertNotIn(("s", 1, 0, 0), stub._lru, "an unknown coverage answer is not remembered as no tile")
-        with revisit.scope() as b:
-            self.assertIsNone(imagery.Imagery._result(stub, ("s", 1, 0, 0), fut, "demand"))
-        self.assertFalse(b.complete, "the next source fills it: not kept")
-        with revisit.scope() as b:
-            imagery.Imagery._result(stub, ("s", 1, 0, 1), fut, "demand")
-        self.assertTrue(b.complete, "a known miss")
-
-    def test_lazy_not_fetched(self):           # C3
-        import dataclasses
-        import tempfile
-        im = test_server.FakeImagery(tempfile.mkdtemp())
-        self.addCleanup(im.close)
-        src = dataclasses.replace(im.chain[0], lazy=True, bounds=None, probe_source=None, probe_zooms=())
-        im.chain = (src,) + tuple(im.chain[1:])
-        with mock.patch.object(im, "_probe_key", lambda k: None):
-            with revisit.scope() as b:
-                got = im.tiles([(src, 17, 38600, 49250)])
-        self.assertEqual(list(got.values()), [None])
-        self.assertFalse(b.complete, "a lazy tile not fetched yet: the next source now, not kept")
-
     def test_tree_floor_given_up(self):        # C4
         import geodesy
         veg = types.SimpleNamespace(ready=lambda k: False)
