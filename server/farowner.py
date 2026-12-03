@@ -28,7 +28,10 @@ Invariants (the whole mechanism; test_far_owner_races enumerates them):
      after the writer read it is never lost because the writer installs a fresh record.
 tile_inflight (ck -> the holder's future: builds, re-renders, renewals), restoring and renewing are kept as views of
 the table for their readers (native farstate next_tile / reserve_restore, farselect's coarse prebuild, matslots
-reclaim); only this module changes them.
+reclaim). This module alone changes tile_inflight and renewing. restoring has two more writers, both in the one loop
+turn of Server.maybe_restore (nothing else runs between them): native FarState.reserve_restore adds the candidates it
+reserves, and maybe_restore drops those admit() refused (unless a restore lease holds them); an admitted restore lease
+owns its entry from then on (admit adds it, release discards it). Not a single writer (Codex r259 nit, r259b).
 """
 import asyncio
 import concurrent.futures
