@@ -150,24 +150,23 @@ def test_a_road_on_the_ground_over_a_tube_with_its_soil_is_its_lid_not_its_roof(
     assert outputs.ceilings(net, sm, pr, z) == {}
 
 
-def test_under_a_deck_the_tube_is_fitted_where_its_lowest_tube_has_room_and_open_where_not():
+def test_under_a_deck_the_tube_goes_on_its_vault_under_the_deck_and_its_soil_where_there_is_room():
     import roads
-    s = np.arange(0.0, 201.0, 2.0)
+    s = np.arange(0.0, 401.0, 2.0)
     floor = np.full(len(s), 100.0)
-    kinds = np.full(len(s), 1)
+    kinds = np.full(len(s), 2)
     ceil = np.full(len(s), np.nan)
-    low = (s >= 40) & (s <= 52)             # (a deck 4.5 m over the floor: no room for a 5 m box and its soil)
-    high = (s >= 140) & (s <= 152)          # (a track whose bed leaves 6 m)
+    low = (s >= 140) & (s <= 152)           # (a deck 4.5 m over the floor: no room for a 5 m box and its soil)
+    high = (s >= 300) & (s <= 312)          # (a track whose bed leaves 6 m)
     ceil[low], ceil[high] = 104.5, 106.0
-    got = roads.under_ceiling(s, kinds, floor, ceil, 5.0)
-    assert (got[low] == 0).all(), "open under the deck, the deck its roof"
-    assert (got[high] > 0).all() and (got[~low] > 0).all(), "a tube elsewhere, under the track too"
-    # (a covered piece too short between two open stretches is open)
-    ceil2 = np.full(len(s), np.nan)
-    ceil2[(s >= 40) & (s <= 52)] = 104.5
-    ceil2[(s >= 56) & (s <= 70)] = 104.5
-    got2 = roads.under_ceiling(s, kinds, floor, ceil2, 5.0)
-    assert (got2[(s >= 40) & (s <= 70)] == 0).all()
+    got = roads.under_ceiling(s, kinds, floor, ceil)
+    assert (got > 0).all(), "never opened under them: no cutting in the hill beside the deck"
+    assert (got[low] == 1).all() and (got[high] == 1).all(), "the piece under each a section of its own"
+    assert (got[(s < 120) | (s > 330)] == 2).all() and (got[(s > 170) & (s < 280)] == 2).all()
+    cap = roads.vault_cap(np.array([4.5, 6.0, np.nan]), 5.0)
+    assert cap[0] == 4.5, "the deck the box's lid, the solve's headroom under it"
+    assert abs(cap[1] - (6.0 - roads.ARCH_SOIL_MIN)) < 1e-9, "its soil under the track where there is room"
+    assert np.isnan(cap[2])
 
 
 def test_a_track_over_what_passes_under_it_is_a_rail_decks_depth():
