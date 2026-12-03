@@ -163,7 +163,8 @@ class _Side:
     """The clashes found on one side of every point (contacts): k (n,) the point, a / b (n,) the other's segment
     (its points' indices), t (n,) where along it the ray meets its lanes, mb (n,) its member, gap (n,) travel edge to
     travel edge along the ray (m, < 0 where their lanes overlap), dz (n,) the other's height less the point's there,
-    band_b (n,) the other's band there, walled (n,) both on the ground at other levels (a wall between them)."""
+    band_b (n,) the other's band there, ground (n,) both on the ground, walled (n,) both on the ground at other levels
+    (a wall between them)."""
 
     def __init__(self, **kw):
         self.__dict__.update(kw)
@@ -262,7 +263,7 @@ def contacts(network, pieces, lids=None):
                 continue
             dz = (zb - Z[kk])[clash]
             found[col].append(dict(k=kk[clash], a=aa[clash], b=bb[clash], t=t[clash], mb=mm[clash], gap=gg[clash],
-                                   dz=dz, band_b=nb_[clash],
+                                   dz=dz, band_b=nb_[clash], ground=ground_p[kk[clash]] & gb[clash],
                                    walled=ground_p[kk[clash]] & gb[clash] & (np.abs(dz) > wall_cut)))
     out.sides = [_side(found[0]), _side(found[1])]
     return out
@@ -273,7 +274,7 @@ def _side(parts):
     if not parts:
         return _Side(**{n: np.zeros(0, np.int64) for n in names}, **{n: np.zeros(0) for n in ("t", "gap", "dz",
                                                                                              "band_b")},
-                     walled=np.zeros(0, bool))
+                     ground=np.zeros(0, bool), walled=np.zeros(0, bool))
     return _Side(**{n: np.concatenate([p[n] for p in parts]) for n in parts[0]})
 
 

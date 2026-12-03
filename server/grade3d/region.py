@@ -131,6 +131,7 @@ def _posed(planner, bx, by):
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(ground.planner_elev(planner), sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    plan.laws(net, sm, pr)                  # (the room's laws: one level where no move gives a wall room, #319)
     return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
 
 

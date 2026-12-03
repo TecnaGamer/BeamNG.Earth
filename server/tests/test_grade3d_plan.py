@@ -148,3 +148,46 @@ def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_ma
         assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) is layer
     assert mapdata.MapData._planned(md, "16/1/2", "buildings", layer) is layer
     assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
+
+
+def _laws(ms):
+    linenet.reset()
+    net = network.build(ms)
+    sm = samples.sample(net)
+    pr = problem.Problem([], names=[problem.name(net, p) for p in net.paths])
+    plan.laws(net, sm, pr)
+    return net, pr
+
+
+def test_roads_the_moves_can_part_get_no_room_law_but_where_they_are_held():
+    # (the two run beside each other 600 m, their ends meeting nothing: held there, one level is the law there; along
+    # the rest the moves can part them, so the heights are free where the cutting is)
+    net, pr = _laws(_popoli())
+    sm = samples.sample(net)
+    xs = [sm.xy[sm.of(c[0])][c[1]][0] for c in pr.couplings]
+    assert xs and min(np.abs(xs)) > 250.0
+
+
+def test_roads_no_move_can_part_are_held_at_one_level_where_they_are_short():
+    # (the two short roads of the no-answer case: whatever their heights, the height solve holds them within
+    # WALL_CUT_M of each other beside each other, so no wall stands in their lanes)
+    import grading
+    ms = [_m("primary", _line(-12, 0, 12, 0, n=13), 3.3, 7.3, "primary", kmh=90.0),
+          _m("residential", _line(-12, 5.5, 12, 5.5, n=13), 1.75, 3.75, "residential", kmh=90.0)]
+    net, pr = _laws(ms)
+    assert pr.couplings and all(c[4] == "within" and c[5] == grading.WALL_CUT_M for c in pr.couplings)
+    assert {w[0] for w in pr.why} == {"room"}
+    assert all(c[0] != c[2] for c in pr.couplings)
+
+
+def test_the_height_solve_keeps_a_room_law():
+    from grade3d import solve
+    ch = [dict(t=np.array([0.0, 0.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
+               xy=np.array([[0.0, 0.0], [10.0, 0.0]])),
+          dict(t=np.array([5.0, 5.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
+               xy=np.array([[0.0, 5.0], [10.0, 5.0]]))]
+    cp = [(0, 0, 1, 0, "within", 2.0), (0, 1, 1, 1, "within", 2.0)]
+    c, A, b, A_eq, b_eq, bounds, _g, n = solve.program(ch, cp, [("room", (0, 1))] * 2)
+    res = solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
+    z = res.x[:n]
+    assert res.status == 0 and np.all(np.abs(z[:2] - z[2:]) <= 2.0 + 1e-6)
