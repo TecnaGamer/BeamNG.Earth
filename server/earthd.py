@@ -83,7 +83,7 @@ from collections import OrderedDict, deque  # noqa: E402
 import concurrent.futures  # noqa: E402
 import multiprocessing  # noqa: E402
 from runtimeprofiler import ThreadPoolExecutor  # noqa: E402
-from dataclasses import dataclass, field, replace  # noqa: E402
+from dataclasses import dataclass, field, fields, replace  # noqa: E402
 
 import numpy as np  # noqa: E402
 import dmath
@@ -134,6 +134,7 @@ import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
 import latework  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
+import farowner  # noqa: E402
 import signstream  # noqa: E402
 import roadsigns as roadsignsmod  # noqa: E402
 import designs as designsmod  # noqa: E402
@@ -529,6 +530,7 @@ HM_KEEP_SENT = 2            # terrains handed to the mod but maybe not committed
 # Generated far-tile files kept per server, by layout: a 64-cell tile is ~3.7x the bytes (348 KB)
 # and a pose needs ~300 tiles instead of ~811 (docs/V1_4_SPEC.md §3.1).
 TILE_CACHE = {32: 6000, 64: 2500}
+# (the far slot leases' native interface is identified by name, not by this counter: fast.require_far_lease)
 TILE_EVICT_SLACK = 0.05         # a full far-tile cache is evicted this far under its cap at once (Server._tile_done)
 HM_THREADS = 4
 HM_REQUEST_THREADS = 2          # Server.hm_req_pool: the request lane's (they wait on its block process)
@@ -971,6 +973,12 @@ RETEX_RATE = 8.0
 MAP_RETEX_BOOST = 4         # the 3D map open: RETEX_INFLIGHT and RETEX_RATE times this (retexture: in workers)
 RETEX_INFLIGHT = 2         # (2: the 3D map's quick textures sharpen as their photos come, 2026-11-07)
 RETEX_REPEAT = 3
+# A refused dispatch (a shut tile pool, no thread to start; Codex r259c S1, S2): asked again after a bounded wait.
+RENEW_REFUSED_S = 1.0       # s; a refused restamp waits this, doubling, before collect renews again
+RENEW_REFUSED_MAX = 3       # refusals of one slot's restamp in a row: its record dropped, the tile failed (one ERROR)
+CM_READY_KEEP = 64          # region ready reports kept before the first prune (Server._cm_ready)
+RETEX_REFUSED_S = 1.0       # s; a refused live re-render: the pump woken after this, doubling
+RETEX_REFUSED_MAX_S = 30.0
 SNOW_HIST_MAX = 64          # snow generations whose fields are kept (Server._snow_since; older: made again)
 # Shown in the mod's UI (V1_3_SPEC §C), after the imagery credits.
 ELEVATION_CREDIT = "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen"
@@ -1251,6 +1259,7 @@ class _SentLog(deque):
 
 
 class Server:
+    FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
 
     def __init__(self, user_dir, cache_dir, tile_workers=3, kfun=None,
@@ -1381,6 +1390,8 @@ class Server:
             self.colormatch.add_listener(self._cm_listener)
         self.loop = None                    # the event loop (set by tile()), for the colormatch listener
         self.cm_waiting = {}                # region -> {(anchorId, key)} rendered without its correction
+        self.cm_seq = 0                     # region ready reports so far (_cm_ready); farowner Lease.cm_seq reads it
+        self.cm_ready_seq = {}              # region -> the number of its latest ready report (one int per region)
         self.tex_rev = {}                   # (anchorId, key) -> texture revision of its next build
         # live retexture (far_retex): stale tiles to re-render while shown, the renders running, the
         # earliest start of the next one, its timer, and the counts for the log / tests
@@ -1389,10 +1400,15 @@ class Server:
         self.retex_todo = set()
         self.snow_gen = 0               # snow state changes so far (snow_changed) and their (fields, uniform) ...
         self.snow_hist = {}
-        self.tile_gen = {}              # ... far tile renders in flight -> the snow generation they were submitted at
+        # (... a far tile render in flight reads the snow generation of its lease's admission: farowner.Lease.snow_gen)
         self.retex_busy = 0
         self._retex_next = 0.0
         self._retex_timer = None
+        self._retex_refused_n = 0      # refused live re-renders in a row (the wake after one: RETEX_REFUSED_S doubling)
+        self.renew_refused = {}        # ck -> refused restamps in a row (_renew_refused)
+        self.renew_waits = {}          # ck -> the slot's ONE pending backoff after a refused restamp (_renew_refused)
+        self.retex_want = {}           # ck -> the largest texture px its viewers need, for its running re-render
+        self.tile_refused = 0          # refused far builds (the first few warned)
         self.retex_stats = {"started": 0, "sent": 0, "dropped": 0}
         self.tone = tone
         self.imagery = (imagerymod.Imagery(os.path.join(cache_dir, "imagery"), imagery, tone=tone,
@@ -1582,8 +1598,11 @@ class Server:
         self.hm_sent = _SentLog(maxlen=HM_KEEP_SENT)
         # Far tiles: (anchorId, key) -> TileInfo, LRU order; files are far_<anchorId>_<key>.<fmt>.
         self.tiles = OrderedDict()
+        # Who writes a far tile slot: ONE lease table (farowner.py); tile_inflight / restoring / renewing are its views
+        # (restoring also written by the restore reservation: farowner's docstring).
         self.renewing = set()
         self.tile_inflight = {}
+        farowner.init(self)
         # A node across the global tiles' region edge is a piece per global tile it overlaps (farfield.Piece), each
         # its node's geometry and texture cut: (anchorId, node key) -> {"built", "tex": (DDS bytes, bytes, sources,
         # pending regions)} of the last few, so the node's other pieces build neither again
@@ -1597,7 +1616,11 @@ class Server:
         self.delete_max_rate = DELETE_MAX_RATE if near_visual in MESH_LAYOUT else 1.0 / DELETE_INTERVAL
         self.delete_queue = deque()     # (path, tile key or None) waiting for a rate-limited delete
         self._deleting = False
-        self._prune_scheduled = set()
+        self._prune_scheduled = set()   # keep_from values waiting out prune_delay (schedule_prune)
+        # keep_from values past prune_delay, waiting for a held or busy anchor: ONE recheck timer for all (_prune_pass;
+        # Codex r259c S5: a timer chain per keep_from behind one pinned anchor grew with every far_done)
+        self._prune_ready = set()
+        self._prune_timer = None
         # Real weather at the player (weather.py): a weathermod.Service, or None (--weather off)
         self.weather = weather
         # Live air traffic (airtraffic.py): asked by the mod only while the player turned it on; the answers shared by
@@ -2215,9 +2238,7 @@ class Server:
         (2026-11-09, os.remove under a busy disk), every game message waiting."""
         path, ck = self.delete_queue.popleft()
 
-        # an evicted tile built again since (same file name) keeps its new file; ck callable: kept while it says so
-        # (asked again in the worker right before the file goes: a delete held up by a slow disk must not take the file
-        # of a tile built again meanwhile under the same name; the checks are membership reads)
+        # ck callable (a geotile's files): kept while it says so (asked again in the worker right before the file goes)
         if callable(ck):
             if ck():
                 return None
@@ -2226,25 +2247,43 @@ class Server:
                 if not ck():
                     self._remove(path)
             return work
-        if ck is None or (ck not in self.tiles and ck not in self.tile_inflight):
+        if ck is not None:
+            # a far tile slot's file (an evicted tile's; built again since under the same name: it stays): only while
+            # nothing caches or writes the slot, and the slot admits no writer until this unlink is done (farowner O4:
+            # Server.tile waits for it; the worker's own re-check it replaces raced a writer admitted between that
+            # check and the unlink)
+            if ck in self.tiles or ck in self.far_owner:
+                return None
+            farowner.deleting(self, ck)
+
             def work():
-                if ck is not None and (ck in self.tiles or ck in self.tile_inflight):
-                    return
-                if os.path.isdir(path):     # a released session's folder, queued after its files
-                    shutil.rmtree(path, ignore_errors=True)
-                    if loop is not None and os.path.isdir(path):
-                        if os.path.dirname(path) == self.root:
-                            # If this process exits before the retry, _scan_sessions must still find it.
-                            try:
-                                open(os.path.join(path, SESSION_MARKER), "ab").close()
-                            except OSError:
-                                pass
-                        loop.call_soon_threadsafe(loop.call_later, BLOCK_DELETE_RETRY_S,
-                                                  self._retry_session_folder, path)
-                else:
+                try:
                     self._remove(path)
+                finally:
+                    if loop is None:            # (_delete_one: no loop, on its caller's thread)
+                        farowner.deleted(self, ck)
+                    else:
+                        try:
+                            loop.call_soon_threadsafe(farowner.deleted, self, ck)
+                        except RuntimeError:    # (the loop closed: nothing waits on it any more)
+                            farowner.deleted(self, ck)
             return work
-        return None
+
+        def work():
+            if os.path.isdir(path):     # a released session's folder, queued after its files
+                shutil.rmtree(path, ignore_errors=True)
+                if loop is not None and os.path.isdir(path):
+                    if os.path.dirname(path) == self.root:
+                        # If this process exits before the retry, _scan_sessions must still find it.
+                        try:
+                            open(os.path.join(path, SESSION_MARKER), "ab").close()
+                        except OSError:
+                            pass
+                    loop.call_soon_threadsafe(loop.call_later, BLOCK_DELETE_RETRY_S,
+                                              self._retry_session_folder, path)
+            else:
+                self._remove(path)
+        return work
 
     def flush_pack_deletes(self, budget_s=5.0):
         """A clean exit: the queued deletes of packed photo copies in the game's terrain texture cache done now (the
@@ -2381,8 +2420,8 @@ class Server:
                 after()
                 return
             try:
-                fut = loop.run_in_executor(self._delete_pool, work)
-            except RuntimeError:            # (the pool shut down: at exit)
+                fut = farowner.dispatch(loop, self._delete_pool, work)
+            except Exception:               # (refused, so never run by the pool: at exit; the one run is this one)
                 work()
                 after()
                 return
@@ -5308,7 +5347,7 @@ class Server:
                     pass
             if not Server._snow_tile_changed(self, fields, uni, ck, getattr(info, "tile", None), info):
                 continue
-            info.stale = True
+            info.stale, info.retex_repeat = True, 0     # (a new input: the RETEX_REPEAT count starts over, Codex r259b #3)
             n += 1
             if callable(viewers) and not viewers(ck):
                 continue                # (nobody shows it: re-rendered when sent again)
@@ -5363,13 +5402,6 @@ class Server:
         except Exception as e:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
-
-    def _note_snow_gen(self, ck):
-        """A far tile render of ck submitted now: the snow generation it reads (or a later one), for _tile_done."""
-        gens = getattr(self, "tile_gen", None)
-        if gens is None:
-            gens = self.tile_gen = {}
-        gens[ck] = getattr(self, "snow_gen", 0)
 
     def _snow_since(self, gen0, ck, info):
         """Did far tile ck's snow look change after snow generation gen0 (its render's, submitted then: it read that
@@ -7544,28 +7576,45 @@ class Server:
         """Event loop (Connection._stream): the connection's queued far tiles that the revisit cache may hold finished
         put back in bulk (restore_far) when there are MIN_BATCH or more not tried yet; once per queue. Not with the
         3D map open (its textures follow the screen) nor for a coarse cover's or a piece's tiles."""
-        fast.require(557, "bulk far restore")
+        fast.require_far_lease("bulk far restore")
         reservation = conn.far.reserve_restore(conn, self, anchor, farrestoremod.MIN_BATCH)
         if reservation is None:
             return
-        tiles, keys = reservation
+        # each slot under a restore lease of its own, all admitted in this loop turn (farowner O1); a slot owned or
+        # being deleted since the reservation's checks is left to the usual build, to be tried again later
+        leases, kept = {}, []
+        for t, ck in zip(*reservation):
+            lease = farowner.admit(self, ck, "restore")
+            if lease is None:
+                if getattr(self.far_owner.get(ck), "kind", None) != "restore":
+                    self.restoring.discard(ck)
+                self.restore_tried.discard(ck)
+                continue
+            leases[ck] = lease
+            kept.append(t)
+        if not leases:
+            return
         loop = asyncio.get_running_loop()
         try:
-            fut = loop.run_in_executor(self.restore_pool, self.restore_far, anchor, tiles, loop)
-        except BaseException:
-            self.restoring.difference_update(keys)
-            self.restore_tried.difference_update(keys)
-            raise
-        fut.add_done_callback(lambda f: fast._ef.restore_finished(self, keys, f, log))
+            fut = farowner.dispatch(loop, self.restore_pool, self.restore_far, anchor, kept, loop, leases)
+        except Exception as e:          # (refused, never runs: the slots go to the usual builds, the stream goes on)
+            for lease in leases.values():
+                farowner.release(self, lease)
+            self.restore_tried.difference_update(leases)
+            log.warning("far restore not started: %r", e)
+            return
+        fut.add_done_callback(lambda f: fast._ef.restore_finished(self, leases, f, log))
 
-    def restore_far(self, anchor, tiles, loop):
-        fast.require(557, "restore_batches")
-        fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK)
+    def restore_far(self, anchor, tiles, loop, leases):
+        """Restore executor: the batch's tiles found and written, each chunk published on the loop by _restored."""
+        fast.require_far_lease("restore_batches")
+        fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK,
+                                 functools.partial(self._restored, leases))
 
-    def _restored(self, cks, infos):
-        """Event loop: a restore chunk's tiles: the ones put back into the tile cache (as a build's: _tile_done), the
-        rest left to the usual build; the streamers woken."""
-        fast._ef.restore_publish(self, cks, infos)
+    def _restored(self, leases, cks, infos):
+        """Event loop: a restore chunk's tiles: the ones put back into the tile cache (as a build's: _tile_done) while
+        their restore lease still holds the slot, the rest left to the usual build; the streamers woken."""
+        fast._ef.restore_publish(self, cks, infos, leases)
 
     @staticmethod
     def write_file(path, data):
@@ -7755,7 +7804,10 @@ class Server:
         under the next revision's file name; the shape and its material name stay. Network trouble:
         the previous TileInfo, still stale."""
         t0 = time.perf_counter()
-        px = self.tile_tex_px(anchor, tile)
+        # (at the largest size its viewers need: a global tile two games show from different anchors rendered at the
+        # first viewer's size was short for the other, whose size check asked again after every render, Codex r259h S4)
+        px = max(self.tile_tex_px(anchor, tile), self.__dict__.get("retex_want", {}).get(
+            self.far_ck(anchor.id, tile.key), 0))
         pending = set()
         snow = self.far_snow(anchor, tile)     # (one spec: the texture and its key)
         # (a global tile sharpened from a small texture, the coarse cover's or a hidden one's (farpvs.py): in a far-tile
@@ -7882,8 +7934,14 @@ class Server:
         Connection.prebuild_coarse)."""
         ck = self.far_ck(anchor.id, tile.key)
         loop = self.loop = asyncio.get_running_loop()
-        if ck in self.renewing:
-            fut = self.tile_inflight[ck]
+        if not self.far_live(ck):
+            # its anchor was pruned (farowner O5: no writer for it; prune has queued its files' deletes untagged)
+            f = loop.create_future()
+            f.set_exception(farowner.AnchorGone(f"far tile {tile.key} of anchor {anchor.id}: the anchor is gone"))
+            return f
+        holder = self.far_owner.get(ck)
+        if holder is not None and holder.kind == "renew":
+            fut = holder.fut
             return asyncio.shield(fut) if shield else fut
         prev = None
         if ck in self.tiles:
@@ -7893,11 +7951,30 @@ class Server:
                 f.set_result(self.tiles[ck])
                 return f
             prev = self.tiles[ck]           # --colormatch: its texture is rendered again
-        fut = self.tile_inflight.get(ck)
-        if fut is None:
-            Server._note_snow_gen(self, ck)         # (the snow state it reads: _tile_done checks it)
-            fut = self.tile_inflight[ck] = loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev)
-            fut.add_done_callback(lambda f: self._tile_done(ck, f))
+        if holder is not None and holder.kind != "restore":
+            fut = holder.fut                # (its one writer: joined)
+        elif holder is not None or ck in self.far_deleting:
+            # a restore writes the slot, or a delete of its old files runs: asked again once that is done (the
+            # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
+            fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
+        else:
+            try:
+                lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
+            except Exception as e:
+                # refused (a shut tile pool, no thread to start): fn never runs, ck stays free. A failed future, not a
+                # raise: native FarState.pump calls this with `?`, so the raise ended the game's far stream
+                # (Connection.stream); a failed tile is marked failed (asked again after a regroup or rebase)
+                # (retrieved at once: the native coarse prebuild drops the futures it builds ahead, and each logged
+                # "Future exception was never retrieved"; collect and awaiters still read the error; Codex r259c nit)
+                f = loop.create_future()
+                f.set_exception(e)
+                f.exception()
+                self.tile_refused = getattr(self, "tile_refused", 0) + 1
+                if self.tile_refused <= 3:
+                    log.warning("far tile build not started: %r", e)
+                return f
+            fut = lease.fut
+            fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
         if not shield:
             return fut
         # A connection may stop waiting at a rebase or disconnect. Cancelling the
@@ -7911,7 +7988,7 @@ class Server:
         prune_delay ago: after a far_swap / far_remove the mod still shows the tile until the
         swap has run (its adds load within the governor budget, then a 0.5 s crossover) and
         deletes it time-sliced, and a shape file must not vanish under a live TSStatic."""
-        out = self.matslots.held_owners() | self.renewing
+        out = self.matslots.held_owners() | set(self.far_owner)     # (a slot's writer: never evicted under it)
         now = time.monotonic()
         for c in self.connections:
             # (shown, sent, retired, in flight and desired: built for the active anchor but not sent yet, evicting
@@ -7971,18 +8048,38 @@ class Server:
             for old in list(itertools.islice(d, len(d) - LOD_ERRS_MAX * 3 // 4)):
                 del d[old]
 
-    def _tile_done(self, ck, fut):
-        self.tile_inflight.pop(ck, None)
-        gens = getattr(self, "tile_gen", None)
-        gen0 = gens.pop(ck, None) if gens is not None else None
+    def _tile_done(self, ck, fut, lease):
+        """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
+        still holds the slot publishes (farowner O2): a finished writer whose lease went changes nothing."""
+        held = farowner.release(self, lease)
+        cur = self.far_owner.get(ck)
+        if lease.kind == "retex" and (cur is None or cur.kind != "retex"):
+            # (its size need, read by that render only (_retex_pump); a newer re-render's own need is kept for it, any
+            # other holder's slot drops it: a later Server.tile retexture must not render at a stale viewer's size)
+            self.__dict__.get("retex_want", {}).pop(ck, None)
+        if not held:
+            if not fut.cancelled():
+                fut.exception()             # (retrieved: no "never retrieved" warning)
+            return
+        gen0 = lease.snow_gen
         moved = gen0 is not None and gen0 != getattr(self, "snow_gen", 0)
         if fut.cancelled() or fut.exception() is not None:
             prev = self.tiles.get(ck)
+            if lease.kind == "retex" and prev is not None:
+                # (a re-render that raised or was cancelled is an attempt: the RETEX_REPEAT cap counts it, or a periodic
+                # size check marking the lease asked again forever, Codex r259h S4; an event still starts it over)
+                prev.retex_repeat += 1
             if moved and prev is not None and prev.stale:   # (its last texture, marked stale meanwhile: queued now)
                 self.retex_request(ck)
+            self._far_redo(lease)
             return
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
+        if before is not None and before is not info:
+            # (the replaced record's waits: the new one's regions are subscribed below as they stand now; a record
+            # replaced by a re-render stayed in cm_waiting for a region whose report may never come, Codex r259p S3)
+            self._cm_unwait(ck, before.cm_pending)
+        self.__dict__.get("renew_refused", {}).pop(ck, None)   # (a published write ends a run of refused restamps)
         self.note_lod_err(ck, info)
         recovered = False                   # (a degraded tile's new texture: its stale re-render count starts over)
         if before is not None and info.texture != before.texture:
@@ -7997,20 +8094,41 @@ class Server:
             self.degraded_fails[ck] = fails
             backoff = min(300.0, 15.0 * (2 ** min(fails - 1, 5)))
             self.degraded_retry[ck] = time.monotonic() + backoff
-        for rk in sorted(info.cm_pending, key=str):     # regions it was rendered without
+        # Regions it was rendered without, before the repeat count (which reads info.stale). Only a region's ready
+        # REPORT is a new input (_cm_ready): one numbered above this attempt's admission came while it rendered, an
+        # event, settled after the count so its reset is final (counted after the settle, the new record went back to
+        # the cap and never rendered, Codex r259h S3). A ready status with no such report is no input: a status that
+        # cannot be trusted (a render that keeps reporting the region pending looped forever when each settle restarted
+        # the count) or its report still queued behind this callback: the record is stale under the cap and the slot
+        # keeps waiting for the report (cm_waiting), which then settles it as the event.
+        events, seen, since = [], self.__dict__.get("cm_ready_seq", {}), getattr(lease, "cm_seq", 0)
+        marked = False
+        for rk in sorted(info.cm_pending, key=str):
             st = self._region_status(rk)
-            if st is None:
+            if st is not None and seen.get(rk, 0) > since:
+                events.append((rk, st))     # reported ready while it rendered
+                continue
+            if st:
+                info.stale = marked = True
+            if st is None or st:
                 self.cm_waiting.setdefault(rk, set()).add(ck)
-            else:                           # ready meanwhile (while the texture was being rendered)
-                self._cm_settle(ck, rk, st, pump=False)
+            else:                           # (ready, changes nothing: nothing to wait for)
+                info.cm_pending = info.cm_pending - {rk}
         if before is not None and info is not before:     # a re-render: stale at once again, or not
             info.retex_repeat = (0 if recovered else before.retex_repeat) + 1 if info.stale else 0
+        if marked and ck not in self.degraded:
+            # (asked under the cap: _retex_pick drops it at RETEX_REPEAT; a degraded slot has no cap, its retries go by
+            # retex_degraded's backoff: a failed render's copy still lists the region, asked here it looped)
+            self.retex_request(ck, pump=False)
+        for rk, st in events:
+            self._cm_settle(ck, rk, st, pump=False)
         if moved and info.material is not None and info.texture is not None and not info.stale and \
                 Server._snow_since(self, gen0, ck, info):
             # (submitted before a snow change that changes its look, a first build too: it may have read the old
             # state; stale before the far stream sends it, which then asks for its re-render: farstate.rs)
             info.stale, info.retex_repeat = True, 0
             self.retex_request(ck, pump=False)
+        self._far_redo(lease, pump=False)
         if info.stale:
             self._retex_pump()
         if self.matslots.short():
@@ -8046,43 +8164,196 @@ class Server:
         return matslotsmod.write_renewal(self, ck, info, cdae.PACKED)
 
     def reslot(self, ck, info):
+        """A cached tile's shape restamped with a new name now (on the loop); a slot with a writer is left to it."""
+        if ck in self.far_owner or ck in self.far_deleting:
+            return info
         return matslotsmod.reslot_sync(self, ck, info)
 
     def renew_slot(self, ck, info, anchor, tile):
         """One producer holds the slot through I/O and publication, even across a disconnect."""
+        fast.require_far_lease("far tile renewal")
+        wait = self.__dict__.get("renew_waits", {}).get(ck)
+        if wait is not None and not wait.done():
+            # (the slot's restamp was refused and its ONE backoff is running: every streamer waits for it, none admits
+            # a new renewal that would be refused and counted on its own, Codex r259h S1)
+            return asyncio.shield(wait)
         return matslotsmod.start_renewal(self, ck, info, anchor, tile)
 
-    async def _renew_slot(self, loop, ck, info, anchor, tile):
+    def far_live(self, ck):
+        """May slot ck get a writer (farowner O5)? A local slot while its anchor is kept; a global one always (it is
+        shared by every anchor and prune never deletes its files)."""
+        return ck[0] == GLOBAL_AID or ck[0] in self.anchors
+
+    def _far_redo(self, lease, pump=True):
+        """After lease's release (farowner O6): a re-render asked while it held the slot (it may have read the input
+        that changed before the change) asked again for the slot's record now."""
+        if not lease.dirty:
+            return
+        event, lease.dirty, lease.event = lease.event, False, False
+        info = self.tiles.get(lease.ck)
+        if info is None or info.material is None:
+            return              # (nothing published: the next writer reads the changed input)
+        info.stale = True
+        if event:
+            # (a new input, not a loop: the RETEX_REPEAT count starts over; a repeated observation (the periodic size
+            # check) is no input, or its count restarted at every release and the cap never held: Codex r259c S3)
+            info.retex_repeat = 0
+        self.retex_request(lease.ck, pump)
+
+    def _far_dispatch(self, loop, fn, *args):
+        """(native rebuild_renewal) fn(*args) on the tile pool through farowner.dispatch: run exactly once, or refused
+        (a raise) and never run."""
+        return farowner.dispatch(loop, self.tile_pool, fn, *args)
+
+    def _far_admit(self, ck, kind):
+        """(native start_renewal) farowner.admit."""
+        return farowner.admit(self, ck, kind)
+
+    def _far_bind(self, lease, fut):
+        farowner.bind(self, lease, fut)
+
+    def _far_release(self, lease):
+        """(native restore_publish / restore_finished) farowner.release: True when lease held its slot."""
+        return farowner.release(self, lease)
+
+    def _far_join(self, ck, anchor, tile):
+        """(native start_renewal, slot not free) the holder's future, or Server.tile's answer (a restore or a delete
+        under way: it waits for it)."""
+        fut = farowner.join(self, ck)
+        return asyncio.shield(fut) if fut is not None else self.tile(anchor, tile)
+
+    @staticmethod
+    def _restamped(live, snap, renewed):
+        """The renewal's record to publish: live (the slot's record as it is now) with the fields the restamp wrote
+        (renewed's that are not snap's, the copy it was given: material and shape). A restamped record carries every
+        field the old record has at publication (Codex r259u S3: the worker's older copy republished a region wait the
+        loop had settled meanwhile, its waiter gone)."""
+        wrote = {f.name: getattr(renewed, f.name) for f in fields(renewed)
+                 if getattr(renewed, f.name) is not getattr(snap, f.name)}
+        return replace(live, **wrote)
+
+    async def _renew_slot(self, loop, lease, info, anchor, tile):
+        """The renewal under lease (start_renewal admitted it): restamp, or rebuild as a new attempt of the same lease.
+        It publishes only while it holds the slot and releases only its own lease (a re-render its rebuild's record
+        queued keeps its own: farowner O2); a running write keeps the lease until it is done, even if this task is
+        cancelled."""
+        ck = lease.ck
+        # The worker restamps a frozen copy (snap), never the live record: the loop changes info meanwhile (a region's
+        # report settles cm_pending and drops its waiter, a stale mark, the repeat count), and the restamp's result
+        # is merged onto info as it is at publication (_restamped; Codex r259u S3).
+        snap = replace(info)
+        try:
+            work = farowner.dispatch(loop, self.tile_pool, self._write_reslot, ck, snap)
+        except Exception as exc:        # (refused: it never runs, the lease goes)
+            farowner.release(self, lease)
+            return await self._renew_refused(ck, exc)
+        except BaseException:
+            farowner.release(self, lease)
+            raise
+        self.__dict__.get("renew_refused", {}).pop(ck, None)
         try:
             try:
-                renewed = await loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
+                renewed = await asyncio.shield(work)
             except (OSError, ValueError) as exc:
                 log.warning("tile %s of anchor %d: material name not renewed (%s)", ck[1], ck[0], exc)
-                Server._note_snow_gen(self, ck)
-                built = matslotsmod.rebuild_renewal(self, ck, anchor, tile, loop)
-                await built
-                self._tile_done(ck, built)
-                return built.result()
-            return matslotsmod.finish_renewal(self, ck, info, renewed)
+                attempt = farowner.regen(self, lease)
+                work = matslotsmod.rebuild_renewal(self, ck, anchor, tile, loop)
+                work.add_done_callback(lambda f: self._tile_done(ck, f, lease) if lease.attempt == attempt else None)
+                return await asyncio.shield(work)
+            if not farowner.holds(self, lease):
+                return self.tiles.get(ck, self._restamped(info, snap, renewed))     # (unpublished: the same merge)
+            # (marked stale during the restamp (a region's correction, best photos, snow) after the worker's copy:
+            # kept, as every other field the loop changed meanwhile)
+            out = matslotsmod.finish_renewal(self, ck, info, self._restamped(info, snap, renewed))
+            if out.stale:
+                # a stale record's re-render request made before or while the renewal held the slot was passed over
+                # (_retex_pick: busy): asked again once the lease is released (farowner O6, _far_redo below)
+                lease.dirty = True
+            return out
         finally:
-            self.renewing.discard(ck)
-            self.tile_inflight.pop(ck, None)
+            if work.done():
+                if farowner.release(self, lease):
+                    self._far_redo(lease)
+            else:
+                work.add_done_callback(lambda f: (f.cancelled() or f.exception(),
+                                                  farowner.release(self, lease) and self._far_redo(lease)))
+
+    async def _renew_refused(self, ck, exc):
+        """A restamp refused (Codex r259c S1): the renewal's future failed with the record cached, so collect logged
+        "the cached record sent" and renewed again at once, forever. Now it waits RENEW_REFUSED_S doubling and resolves
+        (collect sees the name still not owned and renews again); the RENEW_REFUSED_MAX-th refusal in a row drops the
+        record (as native rebuild_renewal does) and fails: collect's ONE error, the key failed (asked again after a
+        regroup or rebase)."""
+        counts = self.__dict__.setdefault("renew_refused", {})
+        n = counts.get(ck, 0) + 1
+        if n < RENEW_REFUSED_MAX:
+            counts[ck] = n
+            wait = RENEW_REFUSED_S * 2 ** (n - 1)
+            if n == 1:
+                log.warning("far tile %s of anchor %d: material name renewal not started (%r), again in %.1f s",
+                            ck[1], ck[0], exc, wait)
+            # ONE backoff per slot (Codex r259h S1): renew_slot hands every streamer this future while it is pending
+            # (a sleep per task let each streamer's renewal admit a new task and count its own refusal), resolved by
+            # one timer to the record cached then (collect renews again if its name is still not owned)
+            loop = asyncio.get_running_loop()
+            waits = self.__dict__.setdefault("renew_waits", {})
+            w = waits[ck] = loop.create_future()
+
+            def resolve():
+                if waits.get(ck) is w:
+                    del waits[ck]
+                if not w.done():
+                    w.set_result(self.tiles.get(ck))
+            loop.call_later(wait, resolve)
+            return await asyncio.shield(w)
+        counts.pop(ck, None)
+        rec = self.tiles.get(ck)
+        if rec is not None and not farowner.busy(self, ck) and \
+                (rec.material is None or not self.matslots.owns(ck, rec.material)):
+            self._drop_record(ck)
+        raise RuntimeError(f"far tile renewal refused {n} times ({exc!r}): its record dropped, built again when asked")
+
+    def _drop_record(self, ck):
+        """A slot's record dropped as an eviction does (its texture revision counted, files queued for the paced delete,
+        degraded bookkeeping cleared); with no record cached only its pooled name goes. (the renewal's terminal refusal
+        and native rebuild_renewal: a bare tiles.pop let a later build reuse a texture name the game cached, Codex r259h
+        S2)"""
+        if ck in self.tiles:
+            self._evict_tile(ck)
+        else:
+            self.matslots.release(ck)
 
     def _evict_tile(self, ck):
         info = self.tiles.pop(ck)
+        self.__dict__.get("renew_refused", {}).pop(ck, None)   # (its refusal run: of a record that is gone)
         self.degraded.discard(ck)
         self.degraded_fails.pop(ck, None)
         self.degraded_retry.pop(ck, None)
         self.matslots.release(ck)
-        # --colormatch: a later build must not reuse its texture's name (re-rendered, or rendered raw
-        # for a region that may finish before the tile is built again: the listener misses it then)
-        if info.stale or info.rev or info.cm_pending:
-            self.tex_rev[ck] = info.rev + 1
+        self._cm_unwait(ck, info.cm_pending)    # (gone: nothing waits for its regions; Codex r259p S3)
+        # A later build never reuses its texture's name, whatever the record: the game may have cached that path, and
+        # the next build can write other bytes there (a re-render, a region finished meanwhile, restore choosing
+        # another size from the cache, a renewal rebuild at another size: Codex r259p S2, the revision-zero case).
+        # (anchor-scoped names: prune drops the anchor's tex_rev entries with it)
+        # Never backwards (Codex r259u S2): a palette-only record (material None) keeps rev 0, so rev + 1 alone moved
+        # a slot whose textured r1 was evicted (next 2) back to 1, and its next textured build reused r1's path. (the
+        # ONLY writer of tex_rev; readers: _make_tile's names, prune deletes the anchor's entries whole)
+        self.tex_rev[ck] = max(self.tex_rev.get(ck, 0), info.rev + 1)
         # through the rate-limited queue: the mod loaded most of these files once (P9)
         files = self.tile_files(self.tile_name(*ck), info.texture if info.rev else None, info.rev)
         if info.shape is not None and not info.shape.startswith("slot_"):   # pooled files stay (re-used)
             files.append(os.path.join(self.out_dir, info.shape))
         self.queue_delete((p for p in files if os.path.exists(p)), ck)
+
+    def _cm_unwait(self, ck, pending):
+        """Slot ck no longer waits for the regions `pending` (its record replaced or evicted): cm_waiting[rk] holds ck
+        only while the slot's cached record lists rk pending (Codex r259p S3)."""
+        for rk in pending:
+            waiting = self.cm_waiting.get(rk)
+            if waiting is not None:
+                waiting.discard(ck)
+                if not waiting:
+                    del self.cm_waiting[rk]
 
     def _cm_listener(self, rk, changed):
         """ColorMatch worker thread: a region's correction is ready."""
@@ -8138,7 +8409,7 @@ class Server:
                 info.stale = True
                 if reset_backoff:
                     info.retex_repeat = 0
-                self.retex_request(ck, pump=False)
+                self.retex_request(ck, pump=False, event=reset_backoff)
         self._retex_pump()
 
     def _region_status(self, rk):
@@ -8154,7 +8425,21 @@ class Server:
         """The far tiles whose textures were rendered without the region's correction (colour match or
         de-shadow): if it changes them they are stale. tile() renders the texture again (only the
         texture, under the next revision's name) whenever the tile is sent again, and a tile some mod
-        shows (or holds, sent) is re-rendered live and swapped with far_retex (_retex_pump)."""
+        shows (or holds, sent) is re-rendered live and swapped with far_retex (_retex_pump).
+        The report is numbered (cm_ready_seq): a render admitted before it settles the region as an event too
+        (_tile_done), a ready status without a report does not restart the RETEX_REPEAT count."""
+        seqs = self.__dict__.setdefault("cm_ready_seq", {})
+        if len(seqs) >= self.__dict__.get("_cm_ready_cap", CM_READY_KEEP):
+            # A report is kept only while a lease admitted before it can still finish (_tile_done reads it as
+            # seen[rk] > lease.cm_seq, the lease still held; leases go inside _tile_done, synchronously): amortised,
+            # the cap doubles over what stays (every fetch_later batch is a region of its own, Codex r259p S3).
+            floor = min((getattr(lease, "cm_seq", 0) for lease in getattr(self, "far_owner", {}).values()),
+                        default=getattr(self, "cm_seq", 0))
+            for k in [k for k, n in seqs.items() if n <= floor]:
+                del seqs[k]
+            self._cm_ready_cap = max(CM_READY_KEEP, 2 * len(seqs) + 1)
+        self.cm_seq = getattr(self, "cm_seq", 0) + 1
+        seqs[rk] = self.cm_seq
         for ck in sorted(self.cm_waiting.pop(rk, ())):
             self._cm_settle(ck, rk, changed, pump=False)
         self._retex_pump()                  # once all are queued: the nearest goes first
@@ -8166,7 +8451,7 @@ class Server:
         info.cm_pending = info.cm_pending - {rk}
         if changed:
             info.stale = True
-            self.retex_request(ck, pump)
+            self.retex_request(ck, pump, event=True)
 
     # --- live retexture (far_retex) ---------------------------------------------------------
     def _retex_viewers(self, ck):
@@ -8177,16 +8462,56 @@ class Server:
                 and (c.far.is_shown(ck) or c.far.is_sent(key))]
 
     def far_lazy_done(self, ck):
-        """(event loop) A far tile's best photos are in (Connection.far_lazy_tick): rendered again with them."""
-        info = self.tiles.get(ck)
-        if info is None or info.material is None or info.stale:
-            return
-        info.stale = True
-        self.far_lazy_stats = getattr(self, "far_lazy_stats", 0) + 1
-        self.retex_request(ck)
+        """(event loop) A far tile's best photos are in (Connection.far_lazy_tick): rendered again with them. A new input
+        (event): recorded with no cached record too (on the writer's lease) and asked again for a record stale already
+        (Codex r259b #3: the early return without a record and the stale dedupe dropped it)."""
+        if self.far_stale(ck, None, event=True):
+            self.far_lazy_stats = getattr(self, "far_lazy_stats", 0) + 1
 
-    def retex_request(self, ck, pump=True):
-        """A stale tile to re-render live if some mod shows it (event loop)."""
+    def far_stale(self, ck, info=None, pump=True, event=False):
+        """(event loop) An input of far slot ck's look changed; True when its cached record was fresh (now stale).
+        A writer holding ck has its lease marked (farowner O6) even when no record is cached (a renewal's rebuild popped
+        it, a first build has none yet): its release marks the record it publishes and asks again (_far_redo).
+        A cached record (info: it, or None to look it up) is marked stale and its re-render asked; one stale already is
+        asked again when a writer holds the slot (it may have read the old input), and for an event (a new input that
+        happens once: best photos in) always, its RETEX_REPEAT count started over (that cap stops re-renders that come
+        back stale at once, not new inputs; retex_todo is a set: asking twice is one re-render). The periodic checks (the
+        view-size upgrade, the PVS reveal) are not events: they re-ask a stale record only while a writer holds it, or
+        each check would restart the count and defeat the cap."""
+        lease = self.far_owner.get(ck)
+        if lease is not None:
+            lease.dirty = True
+            if event:
+                lease.event = True
+        if info is None:
+            info = self.tiles.get(ck)
+        if info is None or info.material is None:
+            return False
+        fresh = not info.stale
+        if fresh or event:
+            info.stale = True
+            if event:
+                info.retex_repeat = 0
+            self.retex_request(ck, pump)
+        elif lease is not None:
+            self.retex_request(ck, pump)
+        return fresh
+
+    def retex_request(self, ck, pump=True, event=False):
+        """A stale tile to re-render live if some mod shows it (event loop). Asked while a writer holds the slot: that
+        lease is marked (farowner O6), the record it publishes is asked again after it; for an event (a new input) its
+        RETEX_REPEAT count starts over then too (_far_redo)."""
+        lease = self.far_owner.get(ck)
+        if lease is not None:
+            lease.dirty = True
+            if event:
+                lease.event = True
+        if event:
+            # (the cached record's count too, idle or leased: an idle record at the cap whose region turned ready and
+            # changed was dropped by _retex_pick, the reset only reached a lease, Codex r259h S3)
+            info = self.tiles.get(ck)
+            if info is not None:
+                info.retex_repeat = 0
         if self.retex_rate <= 0 or self.imagery is None:
             return
         self.retex_todo.add(ck)
@@ -8201,10 +8526,13 @@ class Server:
         for ck in list(self.retex_todo):
             info = self.tiles.get(ck)
             viewers = self._retex_viewers(ck) if info is not None and info.stale else []
-            if not viewers or ck in self.tile_inflight or (ck[0] not in self.anchors and ck[0] != GLOBAL_AID) \
+            if not viewers or farowner.busy(self, ck) or (ck[0] not in self.anchors and ck[0] != GLOBAL_AID) \
                     or (ck not in self.degraded and info.retex_repeat >= RETEX_REPEAT):
+                lease = self.far_owner.get(ck)
+                if viewers and lease is not None and lease.kind in ("renew", "restore"):
+                    lease.dirty = True      # (it writes no new texture: asked again after it, farowner O6)
                 self.retex_todo.discard(ck)
-                if info is not None and info.stale and ck not in self.tile_inflight:
+                if info is not None and info.stale and not farowner.busy(self, ck):
                     self.retex_stats["dropped"] += 1
                 continue
             if ck in self.degraded and self.imagery_down():
@@ -8244,9 +8572,37 @@ class Server:
             anchor = self.anchors.get(ck[0]) or self.anchors.get(viewers[0].active if viewers else None)
             if anchor is None:
                 continue
-            Server._note_snow_gen(self, ck)         # (the snow state it reads: _tile_done checks it)
-            fut = self.tile_inflight[ck] = self.loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev)
-            fut.add_done_callback(lambda f, ck=ck: self._tile_done(ck, f))
+            loop = self.loop
+            # (rendered at the largest size any viewer's active anchor needs, not the first viewer's: _retexture reads
+            # it, this lease's _tile_done pops it; Codex r259h S4)
+            wants = self.__dict__.setdefault("retex_want", {})
+            try:
+                wants[ck] = max((self.tile_tex_px(self.anchors[c.active], tile) for c in viewers
+                                 if c.active in self.anchors), default=0)
+            except Exception as e:          # (a size bug must not end the pump's caller, a game's far stream)
+                log.debug("tile %s: viewer texture sizes not read (%r)", ck[1], e)
+                wants[ck] = 0
+            try:
+                lease = farowner.start(self, ck, "retex", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
+            except Exception as e:          # refused (a shut pool, no thread to start): fn never runs, ck stays free
+                wants.pop(ck, None)
+                # (the raise went to retex_request, the done callbacks and Connection._stream's pump: it ended that
+                # game's far stream); asked again at the next pump, rate-bounded by _retex_next above
+                # (and ONE wake armed, RETEX_REFUSED_S doubling: outside the map nothing pumped it again, Codex r259c S2)
+                self.retex_todo.add(ck)
+                self.retex_stats["refused"] = self.retex_stats.get("refused", 0) + 1
+                if self.retex_stats["refused"] <= 3:
+                    log.warning("live retexture not started: %r", e)
+                n = self._retex_refused_n = getattr(self, "_retex_refused_n", 0) + 1
+                self._retex_timer = loop.call_later(min(RETEX_REFUSED_MAX_S, RETEX_REFUSED_S * 2 ** min(n - 1, 16)),
+                                                    self._retex_wake)
+                return
+            if lease is None:               # (_retex_pick passed over busy slots: not reached)
+                wants.pop(ck, None)
+                continue
+            self._retex_refused_n = 0
+            fut = lease.fut
+            fut.add_done_callback(lambda f, ck=ck, lease=lease: self._tile_done(ck, f, lease))
             fut.add_done_callback(self._retex_done)
             self.retex_busy += 1
             self.retex_stats["started"] += 1
@@ -8285,36 +8641,88 @@ class Server:
                     replacement["slotSerial"] = serial = next(self.slot_serial)
                     c.slot_holds[matslotsmod.MatSlots.number(info.material)] = serial
                 message["replacement"] = replacement
-            c.send(message)
-            self.retex_stats["sent"] += 1
+            if c.send(message) is not False:    # (refused: closing or over its buffer, not sent; Codex r259p nit)
+                self.retex_stats["sent"] += 1
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
     def schedule_prune(self, keep_from):
-        """prune(keep_from) after prune_delay seconds (once per keep_from)."""
-        if keep_from in self._prune_scheduled or not any(a < keep_from for a in self.anchors):
+        """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
+        (_prune_pass)."""
+        if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
+                not any(a < keep_from for a in self._known_anchor_ids()):
             return
         self._prune_scheduled.add(keep_from)
 
-        loop = asyncio.get_running_loop()
-
-        def run():
-            # the mod may still show a previous anchor's tiles long after far_done (it applies
-            # far_removes only once every tile received before them is shown; a rebase reload
-            # can take minutes at speed): a file deleted under a live TSStatic gets reloaded
-            if any(a < keep_from for a in self.held_anchors()):
-                loop.call_later(self.prune_recheck, run)
-                return
+        def due():
             self._prune_scheduled.discard(keep_from)
-            self.prune(keep_from)
-        loop.call_later(self.prune_delay, run)
+            self._prune_ready.add(keep_from)
+            self._prune_pass()
+        asyncio.get_running_loop().call_later(self.prune_delay, due)
+
+    def _known_anchor_ids(self):
+        """The anchors retirement must know of: s.anchors and every connection's prepare pins (a ground prepare pins its
+        anchor at new_anchor and inserts it only after its terrain: a far_done of a newer anchor meanwhile saw nothing
+        older and never came back for it, Codex r259h S5)."""
+        ids = set(self.anchors)
+        for c in list(self.connections):
+            ids.update(getattr(c, "anchor_pins", ()))
+        return ids
+
+    def _prune_again(self, keep_from):
+        """prune(keep_from) kept a busy anchor: asked again at the next recheck (one timer for every keep_from)."""
+        self._prune_ready.add(keep_from)
+        if self._prune_timer is None:
+            self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
+
+    def _prune_pass(self):
+        """The ready keep_from values that no held anchor blocks run as ONE prune (the largest: it forgets every anchor
+        the smaller ones would); the blocked ones wait for one recheck timer. The mod may still show a previous anchor's
+        tiles long after far_done (it applies far_removes only once every tile received before them is shown; a rebase
+        reload can take minutes at speed): a file deleted under a live TSStatic gets reloaded."""
+        if self._prune_timer is not None:
+            self._prune_timer.cancel()
+            self._prune_timer = None
+        held = set(self.held_anchors())
+        floor = min(held) if held else None
+        runnable = [k for k in self._prune_ready if floor is None or k <= floor]
+        if runnable:
+            self._prune_ready.difference_update(runnable)
+            self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
+        # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
+        # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
+        known = self._known_anchor_ids()
+        points = sorted(known | held)
+        keep = []
+        for k in sorted(self._prune_ready):
+            if not any(a < k for a in known):
+                continue                    # (nothing older left to forget, nor being prepared)
+            if keep and not any(keep[-1] <= a < k for a in points):
+                keep.pop()
+            keep.append(k)
+        self._prune_ready = set(keep)
+        if self._prune_ready and self._prune_timer is None:
+            self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        busy = {k[0] for k in self.tile_inflight} | {k[0] for k in self.restoring}
+        # (farowner O5: a lease, a dispatched delete or a waiting request of a local slot holds its anchor; global
+        # slots' anchor id GLOBAL_AID is never an anchor's)
+        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting} | {k[0] for k in self.far_waiters}
         busy.update(k[0] for k in self.hm_inflight)
         busy.update(k[0] for k in self.prov_info)
         busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
-        retry = False
+        # every connection's active anchor and the ones its prepare requests pin (Codex r259b #5, r259c S4): keep_from
+        # is one connection's far field done, and the mod's held report leaves out its own current anchor, so B's done
+        # pruned A's active anchor (A's stream then stopped serving its queue and its pose code met a missing anchor);
+        # and A's view anchor between its anchor_ready and the commit (the commit was then ignored as unknown)
+        for c in list(self.connections):
+            a = getattr(c, "active", None)
+            if a is not None:
+                busy.add(a)
+            busy.update(getattr(c, "anchor_pins", ()))
+        # (an older anchor still being prepared, pinned but not in s.anchors yet: this keep_from comes back for it once
+        # it can go, Codex r259h S5)
+        retry = any(a < keep_from for a in self._known_anchor_ids() - set(self.anchors))
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
         # (and indexed once by "<kind>_<anchor id>_": a scan of every name for each anchor and kind was ~10 x anchors x
@@ -8363,6 +8771,9 @@ class Server:
             for ck in [k for k in self.tex_rev if k[0] == aid]:
                 del self.tex_rev[ck]
             self.retex_todo = {ck for ck in self.retex_todo if ck[0] != aid}
+            refused = self.__dict__.get("renew_refused", {})
+            for ck in [k for k in refused if k[0] == aid]:
+                del refused[ck]
             for rk in list(self.cm_waiting):    # (a teleport: regions far from the new anchor never finish)
                 self.cm_waiting[rk] = {ck for ck in self.cm_waiting[rk] if ck[0] != aid}
                 if not self.cm_waiting[rk]:
@@ -8371,9 +8782,9 @@ class Server:
                 if key not in self.hm_committed and key not in self.hm_sent:
                     del self.hm[key]
                     getattr(self.hm_sent, "ever", set()).discard(key)
-            retry = getattr(self, "repaint_retry", {})      # (the blocks gone with it: no retry state; round 2 #14)
-            for key in [k for k in retry if k[0] == aid and k not in self.hm]:
-                del retry[key]
+            repaint = getattr(self, "repaint_retry", {})    # (the blocks gone with it: no retry state; round 2 #14)
+            for key in [k for k in repaint if k[0] == aid and k not in self.hm]:
+                del repaint[key]
             keep = {name for info in self.hm.values() for name in block_files(info)}
             doomed = []
             for p in starting(self.out_dir, "far", aid):
@@ -8405,7 +8816,7 @@ class Server:
                 doomed += starting(self.out_dir, stem, aid)
             self.queue_delete(p for p in dict.fromkeys(doomed) if listed(p))     # (there when listed: no stat each)
         if retry:
-            self.schedule_prune(keep_from)
+            self._prune_again(keep_from)
 
 
 def discard_private_block(server, future):
@@ -8587,6 +8998,12 @@ class Connection:
         self.tasks = set()
         self.lease = None
         self.closing = False
+        # anchors this game's prepare requests pin against prune: {anchor id: request seq} (Codex r259c S4); a pin goes
+        # at its commit, when its prepare fails or is cancelled, once a newer request is made (the mod keeps ONE
+        # pending request: an older reply is never committed) and at the disconnect
+        self.anchor_pins = {}
+        self._prep_seq = 0
+        self._prep_running = set()
         self.active = None              # committed anchor id
         self.block = None               # farfield.Block of the committed terrain
         self.confirmed_terrain = None   # last commit_terrain on this transport (commit_anchor can be view-only)
@@ -9830,6 +10247,7 @@ class Connection:
             self.closing = True
             self.route_dl_version += 1          # (a running route_download stops: no one to show its bar to)
             self.s.connections.discard(self)
+            self.__dict__.get("anchor_pins", {}).clear()    # (its prepare requests' anchors: no reply is committed now)
             if getattr(self.s, "roadstate", None) is not None:
                 self.s.roadstate.drop_connection(self)
             if self.radio is not None:
@@ -10824,7 +11242,8 @@ class Connection:
     def abandon_old(self, aid):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
         on it (BeamMP: a player still there); the road plans warmed ahead for it are dropped too."""
-        if any(c is not self and getattr(c, "active", None) == aid for c in list(self.s.connections)):
+        if any(c is not self and (getattr(c, "active", None) == aid or aid in getattr(c, "anchor_pins", ()))
+               for c in list(self.s.connections)):
             return
         Server.set_abandoned(self.s, add=[aid])
         self.abandoned_from = (getattr(self, "abandoned_from", None) or []) + [aid]
@@ -10861,6 +11280,9 @@ class Connection:
 
         report()
         tick = asyncio.create_task(heartbeat())
+        # (taken right before the try: its _prep_end in the finally then runs on every exit; a raise from report() or
+        # create_task above left a running seq behind)
+        progress["seq"] = self._prep_begin()
         try:
             await self._prepare_anchor(msg, progress)
         except asyncio.CancelledError:
@@ -10874,6 +11296,7 @@ class Connection:
                 self.send({"type": "anchor_error", "requestId": req, "stage": progress["stage"],
                            "error": f"{type(e).__name__}: {e}"})
         finally:
+            self._prep_end(progress)
             tick.cancel()
             try:
                 await tick
@@ -10882,6 +11305,40 @@ class Connection:
             for aid in [aid for aid, a in self.s.anchors_preparing.items() if aid not in self.s.anchors
                         and getattr(a, "prep_req", None) == (id(self), req)]:
                 self.s.anchors_preparing.pop(aid, None)     # (a failed one: its grid and tiles are not kept for it)
+
+    def _prep_begin(self):
+        """A prepare request starts: its seq. The mod keeps ONE pending request (core.lua), so the anchors of the
+        finished older requests (replied, never to be committed) are let go now; a running one's at its end."""
+        self._prep_seq = getattr(self, "_prep_seq", 0) + 1     # (getattr / setdefault: tests' bare connections)
+        self.__dict__.setdefault("_prep_running", set()).add(self._prep_seq)
+        self._unpin_stale()
+        return self._prep_seq
+
+    def _prep_end(self, progress):
+        """A prepare request's every exit: its anchor's pin goes unless it replied anchor_ready and is still the
+        newest request (then it goes at the commit, at the next request or at the disconnect)."""
+        seq = progress.get("seq")
+        self.__dict__.setdefault("_prep_running", set()).discard(seq)
+        aid = progress.get("aid")
+        pins = self.__dict__.setdefault("anchor_pins", {})
+        if aid is not None and (not progress["done"] or seq != getattr(self, "_prep_seq", 0)) and pins.get(aid) == seq:
+            del pins[aid]
+
+    def _pin_anchor(self, aid, progress):
+        """The anchor a prepare request made: kept from prune until that request's pin goes (_prep_end)."""
+        progress["aid"] = aid
+        if not getattr(self, "closing", False):
+            self.__dict__.setdefault("anchor_pins", {})[aid] = progress.get("seq")
+
+    def _commit_unpin(self, aid):
+        """A commit's handoff done (aid active from here on, or unknown): its pin and the finished older ones go."""
+        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)
+        self._unpin_stale()
+
+    def _unpin_stale(self):
+        pins, running = self.__dict__.setdefault("anchor_pins", {}), self.__dict__.get("_prep_running", ())
+        for aid in [aid for aid, seq in pins.items() if seq not in running and seq != getattr(self, "_prep_seq", 0)]:
+            del pins[aid]
 
     async def _prepare_anchor(self, msg, progress):
         req = msg.get("requestId")
@@ -10910,6 +11367,7 @@ class Connection:
             # view's ground, and took 13 s of a fresh place (Milan) before anything could be drawn
             t0 = time.perf_counter()
             anchor = self.s.new_anchor(lat, lon)
+            self._pin_anchor(anchor.id, progress)
             # (its height quantum without the survey: no block is ever driven on in this frame (the car goes back to
             # its own, 'carback'; Drive here is a teleport, a new anchor), and every far tile waited on the survey's
             # DEM, queued behind the last view's road and tree work: Turin's far field started 35 s late, 2026-11-07)
@@ -10919,9 +11377,11 @@ class Connection:
                 self.s.horizon_grid(anchor, self.eye if self.eye is not None else 0.0)
             log.info("anchor %d (%.5f, %.5f) for the map's view in %.2f s (no block)", anchor.id, lat, lon,
                      time.perf_counter() - t0)
-            progress["done"] = True
-            self.send({"type": "anchor_ready", "requestId": req, "anchorId": anchor.id, "lat": lat, "lon": lon,
-                       "groundZ": None, "floorZ": None, "terrain": None, "provisional": False, "view": True})
+            # (done, the pin handed to the commit, only once the transport took the reply: conn_send is False when it
+            # did not, and a raise leaves done False; Codex r259h nit)
+            progress["done"] = self.send({"type": "anchor_ready", "requestId": req, "anchorId": anchor.id, "lat": lat,
+                                          "lon": lon, "groundZ": None, "floorZ": None, "terrain": None,
+                                          "provisional": False, "view": True}) is not False
             return
         # (a session's first place, or a jump: the provisional first block; the mod says so since 1.6.3, a teleport
         # under TELEPORT_PAUSE_M away waited 26 s for a graded first block in Manhattan, 2026-10-25)
@@ -10952,6 +11412,7 @@ class Connection:
         if prev is not None and prev != self.active and teleport:
             self.abandon_old(prev)
         anchor = self.s.new_anchor(lat, lon)
+        self._pin_anchor(anchor.id, progress)
         anchor.ramp = teleport
         if teleport:
             # (a log line only, on a thread: it may read the start's file list from disk; the mode is the start's)
@@ -11056,8 +11517,7 @@ class Connection:
                 log.warning("leaf calendar at the anchor: %s", e)
         if self.s.gas_stations:         # the shapes of the region's gas stations, preloaded (only that region's)
             ready["fuelShapes"] = gasstationsmod.style_shapes(gasstationsmod.style_of(lat, lon))
-        progress["done"] = True
-        self.send(ready)
+        progress["done"] = self.send(ready) is not False     # (see the view reply: only a reply the transport took)
         self.status(f"Terrain ready ({time.perf_counter() - t0:.1f} s)")
         if gz is not None and declared:     # (a player's teleport: not a rebase while driving, nor the level start)
             self.spawn(self.tunnel_floor_late(anchor, place or (0.0, 0.0), gz))
@@ -11251,6 +11711,7 @@ class Connection:
         anchor = self.s.anchors.get(aid)
         if anchor is None:
             log.warning("commit of unknown anchor %r ignored", aid)
+            self._commit_unpin(aid)
             return
         old = self.s.anchors.get(self.active)
         if old is not None:
@@ -11290,6 +11751,7 @@ class Connection:
         # anchor's: the mod keeps them loading, placed into the new anchor; not after a resync, old is None)
         self.far.commit(self.active, old is not None)
         self.active = aid
+        self._commit_unpin(aid)             # (after `active`: a raise before it left the anchor neither pinned nor active)
         self.desired = {}
         old_grid = self.s.horizon_grids.get(old.id) if old is not None else None
         self.prev_horizon = (old.frame, old_grid) if old_grid is not None and old_grid.merc is not None else None
@@ -12589,6 +13051,16 @@ class Connection:
         except asyncio.CancelledError:
             self.far.cancel()
             raise
+        except Exception as e:
+            # the far field stops for this game (a mixed install: Python and native module of different releases, whose
+            # NativeMissing a forced start without main()'s check only meets here; or a bug): logged and told to the
+            # game, never only gathered (return_exceptions) at the disconnect, as before (Codex r259b #2)
+            log.error("client %s: the far tile stream stopped: %s: %s", self.peer, type(e).__name__, e, exc_info=e)
+            try:
+                self.status(f"world server error, far tiles stopped: {type(e).__name__}: {e}")
+            except Exception:
+                pass
+            raise
         finally:
             if self._stream_waker is not None:
                 self._stream_waker.cancel()
@@ -12696,9 +13168,8 @@ class Connection:
                     cands.append((ck, info))
                 needs = self.s.tile_tex_px_many(anchor, [info.tile for _ck, info in cands]) if cands else []
                 for (ck, info), need in zip(cands, needs):
-                    if need > info.tex_px and not info.stale:
-                        info.stale = True
-                        self.s.retex_request(ck, pump=False)
+                    if need > info.tex_px:
+                        self.s.far_stale(ck, info, pump=False)
             if self.s.retex_todo and (self.map_view or self.map_open):
                 self.s._retex_pump()        # (re-renders into the far slots builds left free)
             far.collect(self, self.s, self.active, self.first_ramp is not None, self.s.vfs_dir,
@@ -13633,6 +14104,11 @@ def main():
 
 
 def run(ap, args):
+    try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
+        fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
+    except fast.NativeMissing as ex:
+        log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
+        raise SystemExit(str(ex))
     try:
         bad = _app_modules()[0].drive_relative_problem(args.cache_dir)
     except Exception:
@@ -13723,12 +14199,6 @@ def run(ap, args):
     except Exception:
         pass
     raise_open_files()
-    import fast
-    try:
-        fast.require(fast.MIN_VERSION, "the world server")     # at start, not in the middle of a drive
-    except fast.NativeMissing as ex:
-        log.error("%s", ex)
-        raise SystemExit(str(ex))
     try:                # (npyguard at this file's top: an AVX-512 CPU's numpy kernels held back)
         on512 = npyguard.avx512_active()
         if on512:
