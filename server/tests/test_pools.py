@@ -480,6 +480,113 @@ class ThreadEndTest(unittest.TestCase):
         self.assertFalse(reaper[0].is_alive(), "the reaper kept after shutdown")
 
 
+class _HeldPickle:
+    """An argument whose pickling (in the executor's queue feeder thread) waits for gate, then fails."""
+
+    def __init__(self, gate):
+        self.gate = gate
+
+    def __reduce__(self):
+        self.gate.wait(30)
+        raise TypeError("on purpose: not picklable")
+
+
+class ExecutorThreadsTest(unittest.TestCase):
+    """CPython's own threads behind a ProcessPoolExecutor (3.12, 3.14), Codex r259-ram: its manager thread that cannot
+    start (P1), a done callback on its queue feeder thread or on a slot's loop that shuts the pool down waiting (P2)."""
+
+    def _manager_fails_once(self):
+        import concurrent.futures.process as cfp
+        real, left = cfp._ExecutorManagerThread.start, [1]
+
+        def start(t):
+            if left:
+                left.pop()
+                raise RuntimeError("can't start new thread")
+            return real(t)
+        return unittest.mock.patch.object(cfp._ExecutorManagerThread, "start", start)
+
+    def _shut(self, p):
+        t = threading.Thread(target=p.shutdown, daemon=True)
+        t.start()
+        t.join(60)
+        self.assertFalse(t.is_alive(), "shutdown(wait=True) never came back")
+
+    def test_a_manager_that_cannot_start_strands_no_job(self):
+        """CPython's first submit queues the job (and may start a process) before it stores and starts its manager
+        thread; a start() that raises leaves that thread stored, never started, and the executor not broken: every
+        later submit returned a future nobody would ever hand to a process. The job is given to a new executor, the
+        later ones too, and the processes the first one started end."""
+        for kw in ({}, {"tasks_per_child": 5}):
+            with self.subTest(**kw):
+                p = pools.RespawningPool("tm", 1, mp_context=SPAWN, **kw)
+                first, a = p._pool, None
+                try:
+                    with self._manager_fails_once():
+                        try:
+                            a = p.submit(abs, -1)
+                        except RuntimeError:
+                            pass
+                        procs = list((first._processes or {}).values())
+                        b = p.submit(abs, -2)
+                        self.assertEqual(b.result(timeout=30), 2, "a job behind a manager that never started")
+                    self.assertIsNotNone(a, "the job whose submit met it failed")
+                    self.assertEqual(a.result(timeout=30), 1)
+                finally:
+                    self._shut(p)
+                self.assertIsNot(p._pool, first)
+                self.assertFalse([q for q in procs if q.is_alive()], "a process of the executor left running")
+
+    def test_a_callback_on_the_feeder_thread_may_shut_down_waiting(self):
+        """A job that cannot be pickled fails on the executor's queue feeder thread, its done callbacks there; one that
+        shut the pool down waiting joined the manager, whose end joins that feeder thread: it waited for itself."""
+        p = pools.RespawningPool("tf", 1, mp_context=SPAWN)
+        try:
+            self.assertEqual(p.submit(abs, -1).result(timeout=60), 1)
+            gate, back = threading.Event(), []
+
+            def cb(_f):
+                p.shutdown(wait=True)
+                back.append(threading.current_thread().name)
+            f = p.submit(abs, _HeldPickle(gate))
+            f.add_done_callback(cb)
+            gate.set()
+            with self.assertRaises(TypeError):
+                f.result(timeout=30)
+            import time
+            deadline = time.monotonic() + 30
+            while not back and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(back, ["QueueFeederThread"], "shutdown(wait=True) on the feeder thread came back")
+        finally:
+            self._shut(p)
+
+    def test_slot_callbacks_shutting_down_waiting_do_not_join_each_other(self):
+        """SlotPool (no scheduler): a done callback runs on the slot's loop; two of them shutting the pool down waiting
+        each joined the other's loop."""
+        import time
+        sp = pools.SlotPool(None, "tsl", 2, mp_context=SPAWN)
+        try:
+            barrier, back = threading.Barrier(2, timeout=20), []
+
+            def cb(_f):
+                try:
+                    barrier.wait()
+                except threading.BrokenBarrierError:
+                    pass
+                sp.shutdown(wait=True)
+                back.append(threading.current_thread().name)
+            futs = [sp.submit(time.sleep, 1.0) for _ in range(2)]
+            for f in futs:
+                f.add_done_callback(cb)
+            deadline = time.monotonic() + 40
+            while len(back) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(sorted(back), ["tsl-slot0", "tsl-slot1"], "the slot loops waited for each other")
+        finally:
+            self._shut(sp)
+
+
 class BusyTest(unittest.TestCase):
     def test_every_count_read_in_one_lock_step(self):
         """pools.busy (Server.live_busy, the saved areas' gate): every pool's inflight read inside ONE hold of _L, so no
