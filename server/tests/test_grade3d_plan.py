@@ -123,11 +123,3 @@ def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_ma
     assert mapdata.MapData._planned(md, "16/1/2", "buildings", layer) is layer
     assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
 
-
-def test_a_moved_road_s_line_is_read_every_two_metres_its_vertices_kept():
-    import grading
-    pts = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 3.0]])
-    dense, keep = grading._dense_line(pts, 2.0)
-    assert np.allclose(dense[keep], pts)
-    assert np.hypot(*np.diff(dense, axis=0).T).max() <= 2.0 + 1e-9
-    assert len(dense) == 5 + 2 + 1

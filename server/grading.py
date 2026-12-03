@@ -7171,7 +7171,6 @@ roadsmod.SOLVED_DECKS_HOOK = _solved_decks_hook
 # meshes and paint, the AI graph, grading's plans, walls and fills, the buildings' clearance, the lane sections) reads
 # the road there: MapData hands the build this layer (MapData.plan_store_fn: the process's PlanStore), the solve the
 # map's own (roads.map_only). One line, the one the solve put the road on; no reader moves it again.
-PLAN_DENSE_M = 2.0          # m between the points of a moved road's line (network.DENSE_M: the solve's lines are read so)
 PLAN_MOVED_M = 1e-4         # m: a road moved less than this is where the map has it
 PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built", "_lanes_built", "_drive_built",
                   "_lidar_rule")    # (what the decode set on a layer, kept on its moved copy: not memos made from it)
@@ -7180,7 +7179,7 @@ PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built",
 def planned_roads(store, md, key, feats):
     """feats (cell key's roads layer, as the decode made it) as the build reads it: each road the 3D solve moves in
     plan (the blocks over the layer: grade3d.region.blended's moves of its "set" pieces) moved there, its line read
-    every PLAN_DENSE_M where it moves; feats itself where none moves. Kept on feats (one copy per layer object)."""
+    every roads.LINE_STEP_M where it moves (as its lines are where they taper, shift or move); feats itself where none moves. Kept on feats (one copy per layer object)."""
     memo = feats.__dict__.get("_bnge_planned")
     if memo is not None and memo[0] is store:
         return memo[1]
@@ -7200,7 +7199,10 @@ def _planned_roads(store, md, key, feats):
     key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
     pl = store.planner_of_cell(key)
     xy = feats.xy_in(pl.frame)
-    got = {k: _region.block(pl, *k) for k in _region.blocks_over(xy.min(0), xy.max(0))}
+    # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
+    # moved where its cell's are, not along its whole length kilometres off)
+    lo, hi = _region.cell_box(pl, key)
+    got = {k: _region.block(pl, *k) for k in _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
     fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
     if not fids:
         return feats
@@ -7216,9 +7218,10 @@ def _planned_roads(store, md, key, feats):
             pts = xy[co[r]:co[r + 1]]
             if len(pts) < 2:
                 continue
-            dense, keep = _dense_line(pts, PLAN_DENSE_M)
+            dense = roadsmod.densify(pts, roadsmod.LINE_STEP_M)
+            keep = (dense[:, None, :] == pts[None, :, :]).all(-1).any(1)        # (its own points)
             _z, v = _region.blended(got.values(), str(fid), "set", dense)
-            moved = np.hypot(v[:, 0], v[:, 1]) >= PLAN_MOVED_M
+            moved = dnp.hypot(v[:, 0], v[:, 1]) >= PLAN_MOVED_M
             if not moved.any():
                 continue
             near = moved | np.r_[moved[1:], False] | np.r_[False, moved[:-1]]
@@ -7246,18 +7249,6 @@ def _planned_roads(store, md, key, feats):
         out.__dict__["_bnge_cell"] = (cell[0], cell[1], "%s plan:%s" % (cell[2], dig))
     out.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, key)
     return out
-
-
-def _dense_line(pts, step):
-    """(points (m, 2), keep (m,) bool): the line pts (k, 2) read every step at most, its own vertices kept."""
-    pts = np.asarray(pts, np.float64)
-    d = dnp.hypot(*np.diff(pts, axis=0).T)
-    k = np.maximum(1, np.ceil(d / step).astype(np.int64))
-    seg = np.repeat(np.arange(len(k)), k)
-    u = (np.arange(len(seg)) - np.repeat(np.r_[0, np.cumsum(k)[:-1]], k)) / np.repeat(k, k)
-    out = np.concatenate([pts[seg] + (pts[seg + 1] - pts[seg]) * u[:, None], pts[-1:]])
-    keep = np.r_[u == 0.0, True]
-    return out, keep
 
 
 def _track_z_hook(frame, rails):
