@@ -145,9 +145,9 @@ def test_a_curve_law_in_a_contradiction_is_named():
     # both ends joined to a street's one sample, the middle 5 m over it: a change of 1.0. The curve's law is a row of
     # the grade change's two parts, whose heights the search reads through the equality row that defines them, #216)
     deck = dict(t=np.full(3, 10.0), w=np.zeros(3), xy=np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]),
-                R=np.full(3, 100.0), ds=np.full(2, 10.0), glim=np.full(2, 0.5))
+                R=np.full(3, 100.0), ds=np.full(2, 10.0), glim=np.full(2, 0.5), lo=np.full(3, -np.inf))
     street = dict(t=np.full(1, 10.0), w=np.ones(1), xy=np.array([[10.0, 5.0]]), R=np.zeros(1), ds=np.zeros(0),
-                  glim=np.zeros(0))
+                  glim=np.zeros(0), lo=np.full(1, -np.inf))
     pr = problem.Problem([deck, street], [(0, 0, 1, 0, "eq", 0.0), (0, 2, 1, 0, "eq", 0.0), (0, 1, 1, 0, "ge", 5.0)],
                          [("join", 0), ("join", 1), ("clear", 0)], ["the deck", "the street"])
     with pytest.raises(solve.NotSolved):
@@ -490,3 +490,47 @@ def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
     slip = sm.of(1)
     d = sm.xy[slip][:, 1]
     assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
+
+
+def _sea_crossing(ground):
+    # (a motorway's deck over a residential street, both on flat ground at the given height: the street costs a
+    # sixteenth of the motorway a metre, so it is the street that dips under the deck where it can)
+    ms = [_m("w", _line(-400, 0, -100, 0), cls="motorway"), _m("deck", _line(-100, 0, 100, 0), "deck", "motorway", 1.0),
+          _m("e", _line(100, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential")]
+    return ms, _run(ms, lambda xy: np.full(len(xy), ground))
+
+
+def test_a_road_on_dry_ground_by_the_sea_is_never_dug_under_its_surface():
+    # (#515, #518: Perth's freeways by the Swan River, on ground 1-3 m up, dug under the sea that floods the square)
+    import grading
+    import seatiles
+    floor = seatiles.SEA_E + grading.UNDER_SEA_M
+    ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(1.5)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    assert got["floor_short_max"] < 1e-6, got
+    street = sol.z[sm.of(net.at[3][0])]
+    assert street.min() >= floor - 1e-6, street.min()
+    need = gsh.headroom(ms[3]) + gsh.deck_depth(200.0)
+    assert _z(net, sm, sol, "deck", x=0.0) - _z(net, sm, sol, "street", y=0.0) >= need - 1e-5
+    # (the street dips as far as its floor; the deck makes the rest)
+    assert abs(_z(net, sm, sol, "street", y=0.0) - floor) < 1e-3
+    lo = lw.lo[sm.of(net.at[3][0])]
+    assert np.allclose(lo, floor)
+
+
+def test_a_road_on_ground_under_its_floor_is_not_lowered_and_a_polder_s_dips():
+    import grading
+    import seatiles
+    floor = seatiles.SEA_E + grading.UNDER_SEA_M
+    # (a bank under the floor, over a polder's: the road keeps its ground, it is not lowered)
+    bank = (grading.UNDER_POLDER_M + floor) / 2
+    _ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(bank)
+    _held(got)
+    assert _z(net, sm, sol, "street", y=0.0) >= bank - 1e-6
+    assert np.allclose(lw.lo[sm.of(net.at[3][0])], bank)
+    # (a polder behind its dikes: no floor, the street dips under the deck as anywhere inland)
+    _ms, (net, sm, lw, _pr, sol, got) = _sea_crossing(grading.UNDER_POLDER_M - 3.0)
+    _held(got)
+    assert np.all(np.isneginf(lw.lo[sm.of(net.at[3][0])]))
+    assert _z(net, sm, sol, "street", y=0.0) < grading.UNDER_POLDER_M - 3.0 - 0.5
