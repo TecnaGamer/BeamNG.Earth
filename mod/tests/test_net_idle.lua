@@ -104,6 +104,6 @@ do
   for i = 1, 3 do upd('after the failure ' .. i) end
   chunks = { framing.encode('{}') }; upd('message after the failure')
   for i = 1, 3 do upd('idle again ' .. i) end
-  T.check(got >= 2, 'messages after a failed receive still arrive: ' .. got)
+  T.check(got == 3, 'the message held back by the failed receive arrives once, the next one too: ' .. got)
 end
 T.done('net_idle')

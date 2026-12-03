@@ -1231,6 +1231,23 @@ do
   farfield.setPreview(false)
   agree('previewGroup: map closed')
   T.check(o(c1).hidden and o(c1).pos.z == inst(c1).z, 'r263e: previewGroup tile hidden at its own height')
+  -- 6. (adversarial pass) previewGroup's failure, the map closed before any retry, then the group starts: the tile
+  --    shows at its own height (the lift recorded after writePos, so refresh moves it back)
+  local c2, hold2 = key(0, 5, 40), key(0, 6, 40); all[#all + 1] = c2
+  farfield.onSwap(swap(81, 8104, { c2, hold2 }))
+  farfield.onTile(tile(81, 0, 5, 40, { state = 'prefetch' }))
+  step(); step(); step()
+  T.check(inst(c2).loaded and inst(c2).prefetch, 'r263e: second prefetch tile loaded (test setup)')
+  failOnce(o(c2), 'setHidden')
+  farfield.setPreview(true, 1000)
+  T.check(not pcall(step, free, camNorth), 'r263e: previewGroup threw again (test setup)')
+  farfield.setPreview(false)
+  agree('previewGroup failure, map closed')
+  all[#all + 1] = hold2
+  farfield.onTile(tile(81, 0, 6, 40))
+  for _ = 1, 120 do step(free, camNorth); agree('previewGroup failure: group start') end
+  T.check(farfield._tile(c2) and not o(c2).hidden and o(c2).pos.z == inst(c2).z,
+    'r263e: previewGroup failure: the group shows the tile at its own height, not lifted')
 end
 
 T.done('test_farfield')
