@@ -93,12 +93,12 @@ class Harness:
         self.ids = itertools.count(1)
         self.cm_pending = frozenset()
         self.restore_hit = {}           # ck -> bool (default True)
+        self.timeouts = []              # gates a fake writer gave up on after WAIT_S (close() fails the test)
         s.make_tile = self.make_tile
         self.conn = None
 
     def close(self):
-        for g in list(self.gates.values()):
-            g.set()
+        self.open_all()                 # (and a writer that enters from now on goes at once: no WAIT_S at teardown)
         self.s.tile_pool.shutdown(wait=True)
         self.s.hm_pool.shutdown(wait=True)
         self.s.restore_pool.shutdown(wait=True)
@@ -106,6 +106,11 @@ class Harness:
         if pool is not None:
             pool.shutdown(wait=True)
         self.tmp.cleanup()
+        if self.timeouts:
+            # (a schedule that went on only because a fake writer gave up waiting pins nothing, and it raced the
+            # schedule's own WAIT_S: DispatchGuard's rebuild waited 5 s for its delete, flaky under load, tq265)
+            gave_up, self.timeouts = self.timeouts, []
+            raise AssertionError(f"fake writers gave up on their gates (never opened): {gave_up}")
 
     def connect(self, shown=(), queue=()):
         c = Conn()
@@ -132,6 +137,12 @@ class Harness:
             self.entered.append((kind, ck, wid))
         return wid, gate
 
+    def wait(self, gate, what):
+        """A fake writer's wait for its gate: opened by the schedule, or it gives up after WAIT_S (recorded)."""
+        if not gate.wait(WAIT_S):
+            self.timeouts.append(what)
+            raise AssertionError(f"{what} gate not opened")
+
     def _leave(self, ck, wid):
         with self.lock:
             self.active[ck].discard(wid)
@@ -157,8 +168,7 @@ class Harness:
         ck = self.s.far_ck(anchor.id, tile.key)
         wid, gate = self._enter("build", ck)
         try:
-            if not gate.wait(WAIT_S):
-                raise AssertionError("build gate not opened")
+            self.wait(gate, "build")
             self._write(ck, wid)
             return self.info(ck, tile, wid)
         finally:
@@ -174,8 +184,7 @@ class Harness:
             keys.append(ck)
             wid, gate = self._enter("restore", ck)
             try:
-                if not gate.wait(WAIT_S):
-                    raise AssertionError("restore gate not opened")
+                self.wait(gate, "restore")
                 if self.restore_hit.get(ck, True):
                     self._write(ck, wid)
                     infos[ck] = self.info(ck, t, wid)
@@ -184,8 +193,7 @@ class Harness:
         post = self.gates.setdefault(("post", tuple(keys)), threading.Event())
         if "post" in self.auto:
             post.set()
-        if not post.wait(WAIT_S):
-            raise AssertionError("restore post gate not opened")
+        self.wait(post, "restore post")
         loop.call_soon_threadsafe(publish, keys, infos)
 
     # --- schedule control -------------------------------------------------------------------------------------
@@ -203,6 +211,13 @@ class Harness:
 
     def open(self, wid):
         self.gates[wid].set()
+
+    def let_deletes_go(self):
+        """Every eviction delete of the slot goes: the ones waiting at their gates now and any dispatched later."""
+        self.auto.add("delete")
+        for k, _, wid in list(self.entered):
+            if k == "delete":
+                self.gates[wid].set()
 
     def open_all(self):
         self.auto.update(("build", "restore", "post", "reslot", "delete"))
@@ -481,8 +496,7 @@ class WholeInvariant(unittest.TestCase):
         def gated_remove(path):             # every unlink is a writer of the slot (the only deletes queued: its own)
             wid, gate = h._enter("delete", h.ck)
             try:
-                if not gate.wait(WAIT_S):
-                    raise AssertionError("delete gate not opened")
+                h.wait(gate, "delete")
                 return remove(path)
             finally:
                 h._leave(h.ck, wid)
@@ -491,8 +505,7 @@ class WholeInvariant(unittest.TestCase):
         def reslot(ck, info):
             wid, gate = h._enter("reslot", ck)
             try:
-                if not gate.wait(WAIT_S):
-                    raise AssertionError("reslot gate not opened")
+                h.wait(gate, "reslot")
                 if h.reslot_fails:
                     raise OSError("disk full")
                 h._write(ck, wid)              # (the restamp's copy under a new name: a write of the slot)
@@ -676,8 +689,7 @@ class WholeInvariant(unittest.TestCase):
             copy = dataclasses.replace(info_, material="bngEarthFar_new", shape="slot_new.cdae")
             wid, gate = h._enter("reslot", ck_)
             try:
-                if not gate.wait(WAIT_S):
-                    raise AssertionError("reslot gate not opened")
+                h.wait(gate, "reslot")
                 return copy
             finally:
                 h._leave(ck_, wid)
@@ -1094,8 +1106,7 @@ class ExitsAndIntent(unittest.TestCase):
         def reslot(ck_, info_):
             out = dataclasses.replace(info_, material=s.matslots.take(ck_))     # (the copy reads stale False)
             copied.set()
-            if not gate.wait(WAIT_S):
-                raise AssertionError("reslot gate not opened")
+            h.wait(gate, "reslot")
             h._write(ck_, 999)
             return out
         s._write_reslot = reslot
@@ -1782,6 +1793,11 @@ class DispatchGuard(unittest.TestCase):
                 else:
                     s.restore_pool = h.real_pool
                 s.tiles.pop(ck, None)
+                # (the rebuild's refusal dropped the record (rebuild_renewal: Server._drop_record), so its file's paced
+                # delete is dispatched once the lease goes, and the slot admits no writer until it is done (farowner
+                # O4): it goes now. Held, the build below started only when the delete gave up at WAIT_S, racing
+                # entered_n's own WAIT_S: flaky under load, tq265)
+                h.let_deletes_go()
                 second = s.tile(h.anchor, tile)
                 w = await h.entered_n("build", ck, 1 if site != "rebuild" else 1)
                 await asyncio.get_running_loop().run_in_executor(None, pool.run_queued)
@@ -2102,6 +2118,7 @@ class RefusalRearm(unittest.TestCase):
         def make_tile(anchor, tile_, prev=None):
             renders.append(prev.retex_repeat)
             if not gate.acquire(timeout=WAIT_S):
+                h.timeouts.append("render")
                 raise AssertionError("render gate not opened")
             return dataclasses.replace(prev, retex_repeat=prev.retex_repeat + 1)
         s.make_tile = make_tile
@@ -2706,6 +2723,7 @@ class SlotRefusalAndIntent(unittest.TestCase):
         def make_tile(anchor, tile_, prev=None):
             renders.append(1)
             if not gate.acquire(timeout=WAIT_S):
+                h.timeouts.append("render")
                 raise AssertionError("render gate not opened")
             raise OSError("worker died")
         s.make_tile = make_tile
