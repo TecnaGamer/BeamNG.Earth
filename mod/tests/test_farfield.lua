@@ -1053,4 +1053,96 @@ do
   pend.zzPreview = nil; o:delete()
 end
 
+-- tq263 r263d P2: invariant 'once setPreview(false) is called, no farfield pass shows or lifts a tile for the preview
+-- until setPreview(true); the cleanup still owed is its own state, cleared only after every previewed tile is hidden'.
+-- A failed shutdown used to leave preview.on true, so the normal farfield update between attempts previewed new
+-- tiles and re-showed processed ones. Real loaded tiles, injected setHidden failures (once, then persistent), a
+-- normal update between every attempt as map3d makes them.
+do
+  farfield.switchAnchor(80, false, false)
+  local keys = { key(0, 0, 30), key(0, 1, 30), key(0, 2, 30) }
+  for _, k in ipairs(keys) do
+    local l, i, j = k:match('^(%d+)_(%d+)_(%d+)$')
+    farfield.onTile(tile(80, tonumber(l), tonumber(i), tonumber(j)))
+  end
+  step(); step()
+  local function inst(k) return farfield._pending(k) end
+  local function o(k) return S.objects[inst(k).id] end
+  T.check(inst(keys[1]).loaded and inst(keys[2]).loaded and o(keys[1]).hidden and o(keys[2]).hidden,
+    'preview shutdown: tiles loaded hidden (test setup)')
+  farfield.setPreview(true, 1000)
+  step(free, camNorth)
+  T.check(inst(keys[1]).preview and not o(keys[1]).hidden and inst(keys[2]).preview and not o(keys[2]).hidden,
+    'preview shutdown: previewed tiles shown (test setup)')
+  -- a tile that loads only after the shutdown starts (no preview, it must stay hidden)
+  local late = key(0, 3, 30)
+  farfield.onTile(tile(80, 0, 3, 30))
+  local settled -- tiles the last shutdown attempt already hid (or never previewed): none may be shown again
+  local function markSettled()
+    settled = {}
+    for _, k in ipairs({ keys[1], keys[2], keys[3], late }) do
+      local a = inst(k)
+      if a and not a.preview then settled[k] = true end
+    end
+  end
+  local function noPreviewSince(label)
+    for k in pairs(settled) do
+      local a = inst(k)
+      T.check(not a.preview and (not a.loaded or (o(k).hidden and (a.off or 0) == 0)),
+        label .. ': ' .. k .. ' not shown or lifted again')
+    end
+    local a = inst(late)
+    T.check(a == nil or not a.preview, label .. ': no new tile previewed')
+  end
+  -- 1. one injected failure: the first shutdown throws part way, a normal update, then the retry finishes
+  local victim = o(keys[1])
+  local real = victim.setHidden
+  victim.setHidden = function(self) self.setHidden = real; error('injected setHidden failure') end
+  T.check(not pcall(farfield.setPreview, false), 'preview shutdown: the first attempt threw (test setup)')
+  markSettled()
+  step(free, camNorth); step(free, camNorth)
+  T.check(inst(late).loaded, 'preview shutdown: the late tile loaded between attempts (test setup)')
+  noPreviewSince('between shutdown attempts')
+  farfield.setPreview(false)
+  for _, k in ipairs({ keys[1], keys[2], late }) do
+    T.check(not inst(k).preview and o(k).hidden, 'preview shutdown retried: ' .. k .. ' hidden, not previewed')
+  end
+  markSettled()
+  step(free, camNorth)
+  noPreviewSince('after the retry')
+  -- 2. persistent failure: every attempt throws, frames go on; nothing is previewed or re-shown meanwhile
+  farfield.setPreview(true, 1000)
+  step(free, camNorth)
+  T.check(inst(keys[2]).preview and not o(keys[2]).hidden, 'preview back on after a finished shutdown')
+  victim = o(keys[2])
+  real = victim.setHidden
+  victim.setHidden = function() error('injected persistent setHidden failure') end
+  for f = 1, 4 do
+    T.check(not pcall(farfield.setPreview, false), 'persistent failure: attempt ' .. f .. ' threw (test setup)')
+    markSettled()
+    step(free, camNorth)
+    noPreviewSince('persistent failure frame ' .. f)
+  end
+  victim.setHidden = real
+  farfield.setPreview(false)
+  for _, k in ipairs({ keys[1], keys[2], late }) do
+    T.check(not inst(k).preview and o(k).hidden, 'persistent failure cleared: ' .. k .. ' hidden')
+  end
+  -- 3. setPreview(true) while a cleanup is owed: preview mode wins, the owed cleanup is dropped (the tiles are
+  --    previewed again as they should be), and the next off finishes normally
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  victim = o(keys[3]); real = victim.setHidden
+  victim.setHidden = function(self) self.setHidden = real; error('injected setHidden failure') end
+  pcall(farfield.setPreview, false)
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  T.check(inst(keys[3]).preview and not o(keys[3]).hidden, 'preview on again over an owed cleanup')
+  farfield.setPreview(false)
+  for _, k in ipairs(keys) do T.check(not inst(k).preview and o(k).hidden, 'final shutdown: ' .. k .. ' hidden') end
+  -- 4. nothing owed: setPreview(false) returns at once (the closed map's no-op; a stray preview flag stays as is)
+  inst(keys[1]).preview = true
+  farfield.setPreview(false)
+  T.check(inst(keys[1]).preview == true, 'setPreview(false) with nothing owed does not walk the tiles')
+  inst(keys[1]).preview = nil
+end
+
 T.done('test_farfield')

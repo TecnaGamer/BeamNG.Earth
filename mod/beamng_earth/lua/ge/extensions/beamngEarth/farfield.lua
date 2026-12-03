@@ -734,24 +734,26 @@ M.PREVIEW_LIFT_MIN_M = 5
 -- (0.03 drew the lifted tiles' skirts as dark lines on hillsides as the 3D map's detail steps came, Rapid City
 -- 2026-11-07; a coarse tile showing through in places is the lesser evil)
 M.PREVIEW_LIFT_EYE_SHARE = 0.008    -- at most this share of the eye's height (never seen from up there)
-local preview = {on = false, eye = 0}
+-- (on: the requested mode, the only thing the frame reads (previewPending / previewGroup); owed: a shutdown's tile
+-- cleanup not yet finished. Kept apart (tq263 r263d): a shutdown that throws part way turns the preview off at once,
+-- so the frames between attempts preview no new tile and show no hidden one again, and only the cleanup is retried)
+local preview = {on = false, eye = 0, owed = false}
 
 function M.setPreview(on, eye)
-  on = on and true or false
   preview.eye = tonumber(eye) or 0
-  if on == preview.on then return end
-  if not on then          -- (back to the swap's own rule: previewed tiles hidden until their group starts)
-    for _, inst in pairs(pending) do
-      if inst.preview then
-        local o = getObj(inst)
-        if o then setHidden(o, true); writePos(o, inst, 0) end
-        inst.hidden, inst.off, inst.preview = true, 0, nil
-      end
+  if on then preview.on, preview.owed = true, false return end   -- (tiles still previewed are wanted again)
+  if not preview.on and not preview.owed then return end         -- (the closed map: nothing owed, no tile walk)
+  preview.on, preview.owed = false, true
+  -- (back to the swap's own rule: previewed tiles hidden until their group starts; a tile's flag cleared after its
+  -- object was hidden and put back, so a retry redoes exactly the tiles a failure left)
+  for _, inst in pairs(pending) do
+    if inst.preview then
+      local o = getObj(inst)
+      if o then setHidden(o, true); writePos(o, inst, 0) end
+      inst.hidden, inst.off, inst.preview = true, 0, nil
     end
   end
-  -- (recorded after the tiles: a failure part way leaves preview.on as it was, so the next setPreview(false) finishes
-  -- the job instead of returning early, tq263)
-  preview.on = on
+  preview.owed = false
 end
 
 local function previewGroup(g)
