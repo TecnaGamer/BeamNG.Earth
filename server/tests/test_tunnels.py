@@ -1604,6 +1604,73 @@ class CutEdgesMeetTheTube(unittest.TestCase):
         self.assertTrue((u2[:, on] == u[:, on]).all())
 
 
+class LowMouthsMeetTheirCap(unittest.TestCase):
+    """GitHub fork #245 (the A25's west portals at Popoli, the real rebuild of 2026-12-03): a low arch's mouth is cut
+    by where it lies (the squares from its flat band up to the soil over its vault), and the kept squares behind the
+    cut stood on the hill up to metres over the stone top laid over the mouth (roadmesh._arch_cap), a staircase over
+    the box with its roof seen between the steps. The rule: the cut's edges at a low arch's mouth stand no higher than
+    the soil kept over its vault (roads.ARCH_SOIL_MIN), the cap's top; the holes the same; and the cap's top follows
+    the floor back from the face, never under that soil."""
+    SPEC = Spec(10.0, "paved", False, "primary")
+    TH = 5.0
+
+    def place(self, ang, ox, oy):
+        sq = roadmesh.GRID_M
+        t = np.array([math.cos(ang), math.sin(ang)])
+        xy = np.array([0.0 * t, 20.0 * t, 40.0 * t])
+        z = np.array([10.0, 10.8, 11.6])
+        part = ("f.0#0", self.SPEC, xy, z, 0.0)
+        n = 96
+        x0, y0 = ox * sq - n * sq / 2, oy * sq - n * sq / 2
+        gx, gy = np.meshgrid(x0 + np.arange(n) * sq, y0 + np.arange(n) * sq)
+        s, w = gx * t[0] + gy * t[1], gy * t[0] - gx * t[1]
+        u = 10.0 + np.clip(0.9 * s, -0.5, 40.0) + np.clip(w / 4.0, -2.0, 6.0)
+        u = roads.arch_raise([part], {"f.0#0": self.TH}, gx.ravel(), gy.ravel(), u.ravel()).reshape(u.shape)
+        hw = self.SPEC.width / 2 + roadmesh.TUNNEL_SHOULDER + roads.TUNNEL_HOLE_MARGIN
+        return part, (xy, z, hw, self.TH, True, True), u, x0, y0, n, t
+
+    def test_the_edges_come_down_to_the_soil_over_the_vault(self):
+        sq = roadmesh.GRID_M
+        edges = CutEdgesMeetTheTube.edges
+        worst_before = 0.0
+        for deg in (0.0, 30.0, 45.0, 120.0):
+            for ox, oy in ((0.0, 0.0), (0.37, 0.81)):
+                part, arch, u, x0, y0, n, t = self.place(math.radians(deg), ox, oy)
+                cx, cy = x0 + n * sq / 2, y0 + n * sq / 2
+                heights = {"f.0#0": self.TH}
+                mask = roads.tunnel_hole_mask([part], u, cx, cy, sq, heights, {"f.0#0": (True, True)})
+                self.assertGreater(int(mask.sum()), 5, "the mouth is cut")
+                u2 = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [], None, [arch])
+                at = "direction %g, lattice (%g, %g)" % (deg, ox, oy)
+                again = roads.tunnel_hole_mask([part], u2, cx, cy, sq, heights, {"f.0#0": (True, True)})
+                self.assertTrue((again == mask).all(), at)
+                self.assertTrue((u2 <= u).all(), at)
+                edge = edges(self, mask)
+                self.assertTrue((u2[~edge] == u[~edge]).all(), "%s: only the holes' edges move" % at)
+                iy, ix = np.nonzero(edge)
+                p = np.c_[x0 + ix * sq, y0 + iy * sq]
+                s = np.clip((p * t).sum(axis=1), 0.0, 40.0)
+                soil = 10.0 + 0.04 * s + self.TH + roads.ARCH_SOIL_MIN
+                worst_before = max(worst_before, float((u[iy, ix] - soil).max()))
+                self.assertLessEqual(float((u2[iy, ix] - soil).max()), 1e-6, at)
+                # (the soil over the vault is never dug: arch_raise's height stays)
+                self.assertTrue((u2[iy, ix] >= np.minimum(u[iy, ix], soil) - 1e-6).all(), at)
+        self.assertGreater(worst_before, 1.0, "the edges stood over the soil before: the case is measured")
+
+    def test_the_cap_follows_the_floor(self):
+        mid = np.array([[0.0, 0.0], [4.0, 0.0], [8.0, 0.0]])
+        u = np.array([[0.0, 1.0]] * 3)
+        z = np.array([10.0, 10.4, 10.8])
+        P, T, UV, M = [], [], [], []
+        top = 6.0
+        roadmesh._arch_cap(P, T, UV, M, 0, mid, u, z, 0, 3, 6.0, top, 5.0, np.zeros(3), depth=6.0)
+        cap = P[0]
+        soil = top - (roadmesh.LOW_PORTAL_UP - roadmesh.ARCH_CAP_OVER)
+        np.testing.assert_allclose(cap[:2, 2], 10.0 + soil)
+        np.testing.assert_allclose(cap[2:, 2], 10.6 + soil)
+        np.testing.assert_allclose(P[1][2:, 2], 10.6 + 5.0 + 0.1)
+
+
 class HolesHaveFloors(unittest.TestCase):
     """GitHub fork #244 (Galleria Casagranda's north portal, 2026-12-02): the terrain was cut where the road tile built
     nothing: squares up to 1.9 m outside the tube's wall (the cover's sides stand 1.5 m out) and up to 1.4 m in front
