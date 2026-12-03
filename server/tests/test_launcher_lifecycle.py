@@ -361,7 +361,7 @@ class RunServerWatchTest(unittest.TestCase):
     """tq259: the packaged server's parent watch. Windows: before `import earthd`, as dev; Linux: by earthd.main right
     after the cores' split (START_GUARD: the split wants one thread), and a launcher already gone then is seen at once."""
 
-    def run_server(self, win):
+    def run_server(self, win, armed=True, disarmed=True):
         import builtins
         order = []
         fake = mock.Mock()
@@ -375,8 +375,11 @@ class RunServerWatchTest(unittest.TestCase):
             return real_import(name, *a, **k)
         with mock.patch.object(launcher, "IS_WIN", win), \
                 mock.patch.object(launcher, "watch_parent", side_effect=lambda **k: order.append(("watch", k))), \
-                mock.patch.object(launcher, "arm_parent_death", side_effect=lambda: order.append("arm")), \
-                mock.patch.object(launcher, "disarm_parent_death", side_effect=lambda: order.append("disarm")), \
+                mock.patch.object(launcher, "arm_parent_death", side_effect=lambda: order.append("arm") or armed), \
+                mock.patch.object(launcher, "disarm_parent_death",
+                                  side_effect=lambda: order.append("disarm") or disarmed), \
+                mock.patch.object(launcher, "ensure_ca_certs", side_effect=lambda: order.append("ca")), \
+                mock.patch("builtins.print", side_effect=lambda *a, **k: order.append("print")), \
                 mock.patch.object(sys, "argv", list(sys.argv)), mock.patch.object(sys, "path", list(sys.path)), \
                 mock.patch("builtins.__import__", side_effect=imp):
             launcher.run_server(["--port", "1"])
@@ -386,13 +389,24 @@ class RunServerWatchTest(unittest.TestCase):
         return order
 
     def test_windows_watch_before_the_import(self):
-        self.assertEqual(self.run_server(True), [("watch", {"world_server": True}), "import earthd", "main"])
+        self.assertEqual(self.run_server(True), [("watch", {"world_server": True}), "ca", "import earthd", "main"])
 
     def test_linux_watch_from_the_guard(self):
         """Linux: the kernel's parent-death signal from the first line (no thread), the watch thread at the guard,
         then the signal off (round 4, Codex r259c #2)."""
-        self.assertEqual(self.run_server(False), ["arm", "import earthd", "main", ("watch", {"world_server": True}),
-                                                  "disarm", "guard called"])
+        self.assertEqual(self.run_server(False), ["arm", "ca", "import earthd", "main",
+                                                  ("watch", {"world_server": True}), "disarm", "guard called"])
+
+    def test_linux_arm_failure_starts_the_watch_before_anything(self):
+        """Round 5 (Codex r259d #2): a signal that cannot be armed went straight to `import earthd` with no guard;
+        now dev's watch thread starts first (the split is then dev's one class), and the guard adds nothing."""
+        self.assertEqual(self.run_server(False, armed=False),
+                         ["arm", ("watch", {"world_server": True}), "ca", "import earthd", "main"])
+
+    def test_linux_disarm_failure_is_said(self):
+        self.assertEqual(self.run_server(False, disarmed=False),
+                         ["arm", "ca", "import earthd", "main", ("watch", {"world_server": True}), "disarm", "print",
+                          "guard called"])
 
     def test_linux_parent_gone_before_the_watch_kills_at_once(self):
         seen = []
@@ -422,8 +436,9 @@ class ParentDeathTest(unittest.TestCase):
     with the kernel's parent-death signal. The kernel sends it when the launcher's THREAD that started the server ends
     too (a restart from a short-lived thread), so the handler stops only when the parent pid is not the launcher."""
 
-    def arm(self, ppid, prctl=True, parent="4242", prev="PREV"):
+    def arm(self, ppid, prctl=True, parent="4242", prev="PREV", inherited=(), disarm_prctl=None):
         seen = []
+        printed = []
         handlers = {}
 
         def sig(n, h):
@@ -443,15 +458,19 @@ class ParentDeathTest(unittest.TestCase):
         stack.enter_context(mock.patch.object(launcher.os, "getppid",
                                               side_effect=lambda: next(ppids) if ppids else ppid))
         stack.enter_context(mock.patch.object(launcher.signal, "signal", side_effect=sig))
+        names = {launcher.signal.SIG_UNBLOCK: "unblock", launcher.signal.SIG_BLOCK: "block"}
         stack.enter_context(mock.patch.object(launcher.signal, "pthread_sigmask", create=True,
-                                              side_effect=lambda how, s: seen.append(("unblock", sorted(s)))))
-        stack.enter_context(mock.patch.object(launcher, "_set_pdeathsig",
-                                              side_effect=lambda n: seen.append(("prctl", n)) or prctl))
+                                              side_effect=lambda how, s: seen.append((names[how], sorted(s))) or
+                                              set(inherited)))
+        stack.enter_context(mock.patch.object(launcher, "_set_pdeathsig", side_effect=lambda n: seen.append(
+            ("prctl", n)) or (disarm_prctl if n == 0 and disarm_prctl is not None else prctl)))
         stack.enter_context(mock.patch.object(launcher.os, "getpgid", return_value=77, create=True))
         stack.enter_context(mock.patch.object(launcher.os, "killpg", create=True,
                                               side_effect=lambda g, s: seen.append(("kill", g))))
         stack.enter_context(mock.patch.object(launcher.os, "_exit", side_effect=lambda c: seen.append(("exit", c))))
-        stack.enter_context(mock.patch("builtins.print"))
+        stack.enter_context(mock.patch("builtins.print", side_effect=lambda *a, **k: printed.append(a)))
+        stack.enter_context(mock.patch.object(launcher.sys.stdout, "flush",
+                                              side_effect=lambda: printed.append("flush")))
         with stack:
             armed = launcher.arm_parent_death()
             handler = handlers.get(launcher.PDEATH_SIG)
@@ -460,9 +479,11 @@ class ParentDeathTest(unittest.TestCase):
                 del seen[:]
                 handler(launcher.PDEATH_SIG, None)
                 calls["on_signal"] = list(seen)
+                calls["printed"] = list(printed)
                 del seen[:]
-                launcher.disarm_parent_death()
+                calls["disarmed"] = launcher.disarm_parent_death()
                 calls["disarm"] = list(seen)
+                calls["left"] = dict(launcher._PDEATH)
         launcher._PDEATH.clear()
         return calls
 
@@ -478,6 +499,21 @@ class ParentDeathTest(unittest.TestCase):
     def test_launcher_gone_stops_the_group(self):
         c = self.arm([4242, 1])         # at arming the launcher; at the signal init (or a subreaper)
         self.assertEqual(c["on_signal"], [("kill", 77), ("exit", 1)])
+        self.assertEqual(c["printed"], [], "no print or flush in the death path (round 5, Codex r259d #2)")
+
+    def test_inherited_blocked_mask_is_put_back(self):
+        c = self.arm(4242, inherited={launcher.PDEATH_SIG})
+        self.assertTrue(c["disarmed"])
+        self.assertEqual(c["disarm"], [("prctl", 0), ("block", [launcher.PDEATH_SIG]),
+                                       ("signal", launcher.PDEATH_SIG, "PREV")],
+                         "the signal off, then the inherited mask back (the worker processes inherit dev's mask)")
+
+    def test_disarm_failure_keeps_the_handler_and_says_so(self):
+        c = self.arm(4242, inherited={launcher.PDEATH_SIG}, disarm_prctl=False)
+        self.assertFalse(c["disarmed"], "an error, never a silent hand-over")
+        self.assertEqual(c["disarm"], [("prctl", 0)], "the launcher check and the unblocked signal stay: the default "
+                                                      "SIGUSR2 action would end the server at a launcher thread's end")
+        self.assertIn("prev", c["left"])
 
     def test_launcher_gone_before_arming_stops_at_once(self):
         c = self.arm(1)
@@ -486,15 +522,17 @@ class ParentDeathTest(unittest.TestCase):
 
     def test_disarm_turns_the_signal_off_before_the_handler_goes(self):
         c = self.arm(4242)
+        self.assertTrue(c["disarmed"])
         self.assertEqual(c["disarm"], [("prctl", 0), ("signal", launcher.PDEATH_SIG, "PREV")],
-                         "the signal off first: the default SIGUSR2 action would end the server")
+                         "the signal off first: the default SIGUSR2 action would end the server; a mask that did not "
+                         "block it is left as is")
 
     def test_prctl_refused_puts_the_handler_back(self):
         c = self.arm(4242, prctl=False)
         self.assertFalse(c["armed"])
         self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"), ("unblock", [launcher.PDEATH_SIG]),
-                                     ("prctl", launcher.PDEATH_SIG), ("prctl", 0),
-                                     ("signal", launcher.PDEATH_SIG, "PREV")])
+                                     ("prctl", launcher.PDEATH_SIG), ("signal", launcher.PDEATH_SIG, "PREV")],
+                         "never armed: nothing to turn off, the handler back")
 
     def test_no_launcher_pid_arms_nothing(self):
         for parent in (None, "", "0", "x"):

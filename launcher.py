@@ -324,7 +324,8 @@ def watch_parent(world_server=False):
 
 PDEATH_SIG = getattr(signal, "SIGUSR2", None)    # the kernel's word that the launcher died (arm_parent_death)
 PR_SET_PDEATHSIG = 1
-_PDEATH = {}                # "prev": the signal's handler before arm_parent_death (disarm puts it back)
+_PDEATH = {}                # "prev": the signal's handler before arm_parent_death, "mask": the signal mask it inherited
+                            # (disarm puts both back)
 
 
 def _launcher_pid():
@@ -353,17 +354,18 @@ def arm_parent_death():
     (a restart started from a short-lived thread) as well as when the launcher dies: the handler stops the server only
     when its parent is no longer the launcher (BNGEARTH_PARENT). A launcher already gone when this is armed stops it
     at once. disarm_parent_death at START_GUARD hands over to the watch thread (dev's, which lets the log drain).
-    Returns True when armed."""
+    Returns True when armed (False: run_server starts dev's watch thread instead, never no guard).
+    The stop is killpg and _exit only (round 5, Codex r259d #2: no print or flush in the death path, a full or
+    blocked stdout pipe never holds it). Its limit: Python runs the handler between bytecodes of the main thread, so a
+    long native call there (a numpy or earthfast call) delays the stop until it returns; a strict guarantee would need
+    a helper process blocked on a launcher-owned pipe (EOF when the launcher dies), more code than this (the launcher's
+    every server start and restart passing the pipe, the helper's own end with the server), so not done."""
     parent = _launcher_pid()
     if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
         return False
 
     def stop():
         try:
-            try:        # (a closed or full stdout must not keep the server from stopping)
-                print("[BeamNG.Earth] the launcher is gone: the world server stops", flush=True)
-            except Exception:
-                pass
             os.killpg(os.getpgid(0), signal.SIGTERM)    # (its own session: start_server's start_new_session)
         finally:
             os._exit(1)
@@ -373,13 +375,14 @@ def arm_parent_death():
             stop()
     try:
         _PDEATH["prev"] = signal.signal(PDEATH_SIG, on)
-        # (a mask is inherited across fork and exec: a launcher thread with SIGUSR2 blocked would leave it pending)
-        signal.pthread_sigmask(signal.SIG_UNBLOCK, {PDEATH_SIG})
+        # (a mask is inherited across fork and exec: a launcher thread with SIGUSR2 blocked would leave it pending;
+        # the inherited mask is kept for disarm to put back, so the worker processes inherit what the server did)
+        _PDEATH["mask"] = signal.pthread_sigmask(signal.SIG_UNBLOCK, {PDEATH_SIG})
     except (OSError, ValueError, AttributeError):
-        disarm_parent_death()
+        _put_back()
         return False
-    if not _set_pdeathsig(PDEATH_SIG):
-        disarm_parent_death()
+    if not _set_pdeathsig(PDEATH_SIG):     # (the kernel never took it: nothing to turn off)
+        _put_back()
         return False
     if os.getppid() != parent:          # (gone before it was armed: the kernel sends nothing for that)
         stop()
@@ -387,15 +390,33 @@ def arm_parent_death():
 
 
 def disarm_parent_death():
-    """START_GUARD's hand-over: the watch thread runs now (watch_parent), the kernel's signal is off again and its
-    handler the one before (the worker processes, started after this, never inherit it)."""
+    """START_GUARD's hand-over: the watch thread runs now (watch_parent), the kernel's signal is off again, then the
+    signal mask the server inherited and the handler before are put back (the worker processes, started after this,
+    never inherit the handler). True when all of that held (or nothing was armed). False is an error: when the
+    kernel's signal could not be turned off the handler (the launcher check) and the unblocked signal STAY, since the
+    default SIGUSR2 action would end the server when a launcher thread ends (round 5, Codex r259d #2)."""
     if "prev" not in _PDEATH:
-        return
-    _set_pdeathsig(0)
+        return True
+    if not _set_pdeathsig(0):
+        return False
+    return _put_back()
+
+
+def _put_back():
+    """The inherited mask of PDEATH_SIG and its handler before arm_parent_death back; True when both held."""
+    if "prev" not in _PDEATH:
+        return True
+    prev, mask, ok = _PDEATH.pop("prev"), _PDEATH.pop("mask", None), True
     try:
-        signal.signal(PDEATH_SIG, _PDEATH.pop("prev"))
+        if mask is not None and PDEATH_SIG in mask:
+            signal.pthread_sigmask(signal.SIG_BLOCK, {PDEATH_SIG})
+    except (OSError, ValueError, AttributeError):
+        ok = False
+    try:
+        signal.signal(PDEATH_SIG, signal.SIG_DFL if prev is None else prev)
     except (OSError, ValueError, TypeError):
-        pass
+        ok = False
+    return ok
 
 
 def run_server(argv):
@@ -403,17 +424,25 @@ def run_server(argv):
     when its launcher is gone, from its first line: Windows, the parent watch thread before `import earthd`, as dev
     (the split there is the process's mask, whatever its threads); Linux, the kernel's parent-death signal (no thread:
     arm_parent_death), then by earthd.main right after its cores' split (START_GUARD) the watch thread, which the
-    split wants after it (tq259: cpupin.start_split puts the split on the whole process while it has one thread)."""
+    split wants after it (tq259: cpupin.start_split puts the split on the whole process while it has one thread).
+    The guard is first, before the CA discovery too (round 5, Codex r259d #2); a Linux signal that cannot be armed is
+    dev's watch thread at once (the split is then dev's one class: two threads), never no guard."""
+    armed = False
     if IS_WIN:
         watch_parent(world_server=True)
     else:
-        arm_parent_death()
+        armed = arm_parent_death()
+        if not armed:
+            watch_parent(world_server=True)
+    ensure_ca_certs()
     sys.path.insert(0, os.path.join(ROOT, "server"))
     import earthd
-    if not IS_WIN:
+    if armed:
         def guard():
             watch_parent(world_server=True)
-            disarm_parent_death()
+            if not disarm_parent_death():
+                print("[BeamNG.Earth] the parent-death signal could not be turned off: its launcher check stays",
+                      flush=True)
         earthd.START_GUARD = guard
     sys.argv = ["earthd"] + argv
     earthd.main()
@@ -2529,8 +2558,7 @@ def main():
         # (not tee_log: its output goes to server.log already. Teed, every line of the server's log was written a second
         # time into launcher.log, flushed line by line, and the launcher's own lines were trimmed out of it within a
         # session: a Windows test PC's launcher.log was 290 KB of server lines, 2026-11-12)
-        ensure_ca_certs()
-        run_server(sys.argv[2:])
+        run_server(sys.argv[2:])        # (ensure_ca_certs there, after the parent guard)
         return
     tee_log()
     ensure_ca_certs()
