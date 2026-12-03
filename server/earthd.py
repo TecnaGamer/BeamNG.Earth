@@ -529,8 +529,7 @@ HM_KEEP_SENT = 2            # terrains handed to the mod but maybe not committed
 # Generated far-tile files kept per server, by layout: a 64-cell tile is ~3.7x the bytes (348 KB)
 # and a pose needs ~300 tiles instead of ~811 (docs/V1_4_SPEC.md §3.1).
 TILE_CACHE = {32: 6000, 64: 2500}
-FAR_LEASE_NATIVE = 682         # earthfast with the far slot leases (farowner.py): restore_batches' publish callable,
-                                # restore_publish / restore_finished by lease, start_renewal through _far_admit
+# (the far slot leases' native interface is identified by name, not by this counter: fast.require_far_lease)
 TILE_EVICT_SLACK = 0.05         # a full far-tile cache is evicted this far under its cap at once (Server._tile_done)
 HM_THREADS = 4
 HM_REQUEST_THREADS = 2          # Server.hm_req_pool: the request lane's (they wait on its block process)
@@ -1253,6 +1252,7 @@ class _SentLog(deque):
 
 
 class Server:
+    FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
 
     def __init__(self, user_dir, cache_dir, tile_workers=3, kfun=None,
@@ -7554,7 +7554,7 @@ class Server:
         """Event loop (Connection._stream): the connection's queued far tiles that the revisit cache may hold finished
         put back in bulk (restore_far) when there are MIN_BATCH or more not tried yet; once per queue. Not with the
         3D map open (its textures follow the screen) nor for a coarse cover's or a piece's tiles."""
-        fast.require(FAR_LEASE_NATIVE, "bulk far restore")
+        fast.require_far_lease("bulk far restore")
         reservation = conn.far.reserve_restore(conn, self, anchor, farrestoremod.MIN_BATCH)
         if reservation is None:
             return
@@ -7575,16 +7575,17 @@ class Server:
         loop = asyncio.get_running_loop()
         try:
             fut = loop.run_in_executor(self.restore_pool, self.restore_far, anchor, kept, loop, leases)
-        except BaseException:
+        except Exception as e:          # (the pool shut down: the slots go to the usual builds, the stream goes on)
             for lease in leases.values():
                 farowner.release(self, lease)
             self.restore_tried.difference_update(leases)
-            raise
+            log.warning("far restore not started: %r", e)
+            return
         fut.add_done_callback(lambda f: fast._ef.restore_finished(self, leases, f, log))
 
     def restore_far(self, anchor, tiles, loop, leases):
         """Restore executor: the batch's tiles found and written, each chunk published on the loop by _restored."""
-        fast.require(FAR_LEASE_NATIVE, "restore_batches")
+        fast.require_far_lease("restore_batches")
         fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK,
                                  functools.partial(self._restored, leases))
 
@@ -7908,6 +7909,11 @@ class Server:
         Connection.prebuild_coarse)."""
         ck = self.far_ck(anchor.id, tile.key)
         loop = self.loop = asyncio.get_running_loop()
+        if not self.far_live(ck):
+            # its anchor was pruned (farowner O5: no writer for it; prune has queued its files' deletes untagged)
+            f = loop.create_future()
+            f.set_exception(farowner.AnchorGone(f"far tile {tile.key} of anchor {anchor.id}: the anchor is gone"))
+            return f
         holder = self.far_owner.get(ck)
         if holder is not None and holder.kind == "renew":
             fut = holder.fut
@@ -8017,6 +8023,7 @@ class Server:
             prev = self.tiles.get(ck)
             if moved and prev is not None and prev.stale:   # (its last texture, marked stale meanwhile: queued now)
                 self.retex_request(ck)
+            self._far_redo(lease)
             return
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
@@ -8048,6 +8055,7 @@ class Server:
             # state; stale before the far stream sends it, which then asks for its re-render: farstate.rs)
             info.stale, info.retex_repeat = True, 0
             self.retex_request(ck, pump=False)
+        self._far_redo(lease, pump=False)
         if info.stale:
             self._retex_pump()
         if self.matslots.short():
@@ -8090,8 +8098,25 @@ class Server:
 
     def renew_slot(self, ck, info, anchor, tile):
         """One producer holds the slot through I/O and publication, even across a disconnect."""
-        fast.require(FAR_LEASE_NATIVE, "far tile renewal")
+        fast.require_far_lease("far tile renewal")
         return matslotsmod.start_renewal(self, ck, info, anchor, tile)
+
+    def far_live(self, ck):
+        """May slot ck get a writer (farowner O5)? A local slot while its anchor is kept; a global one always (it is
+        shared by every anchor and prune never deletes its files)."""
+        return ck[0] == GLOBAL_AID or ck[0] in self.anchors
+
+    def _far_redo(self, lease, pump=True):
+        """After lease's release (farowner O6): a re-render asked while it held the slot (it may have read the input
+        that changed before the change) asked again for the slot's record now."""
+        if not lease.dirty:
+            return
+        lease.dirty = False
+        info = self.tiles.get(lease.ck)
+        if info is None or info.material is None:
+            return
+        info.stale = True
+        self.retex_request(lease.ck, pump)
 
     def _far_admit(self, ck, kind):
         """(native start_renewal) farowner.admit."""
@@ -8116,8 +8141,11 @@ class Server:
         queued keeps its own: farowner O2); a running write keeps the lease until it is done, even if this task is
         cancelled."""
         ck = lease.ck
-        work = loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
-        requeue = False
+        try:
+            work = loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
+        except BaseException:           # (not submitted: nothing writes; the lease goes with the task's failure)
+            farowner.release(self, lease)
+            raise
         try:
             try:
                 renewed = await asyncio.shield(work)
@@ -8134,17 +8162,18 @@ class Server:
                 # marked stale during the restamp (a region's correction, best photos, snow) after the worker's copy
                 # read the flag: kept
                 out.stale, out.retex_repeat = True, info.retex_repeat
-            # a stale record's re-render request made while the renewal held the slot was passed over (busy): asked
-            # again once the lease is released, below
-            requeue = out.stale
+            if out.stale:
+                # a stale record's re-render request made before or while the renewal held the slot was passed over
+                # (_retex_pick: busy): asked again once the lease is released (farowner O6, _far_redo below)
+                lease.dirty = True
             return out
         finally:
             if work.done():
-                farowner.release(self, lease)
-                if requeue and getattr(self.tiles.get(ck), "stale", False):
-                    self.retex_request(ck)
+                if farowner.release(self, lease):
+                    self._far_redo(lease)
             else:
-                work.add_done_callback(lambda f: (f.cancelled() or f.exception(), farowner.release(self, lease)))
+                work.add_done_callback(lambda f: (f.cancelled() or f.exception(),
+                                                  farowner.release(self, lease) and self._far_redo(lease)))
 
     def _evict_tile(self, ck):
         info = self.tiles.pop(ck)
@@ -8257,14 +8286,29 @@ class Server:
     def far_lazy_done(self, ck):
         """(event loop) A far tile's best photos are in (Connection.far_lazy_tick): rendered again with them."""
         info = self.tiles.get(ck)
-        if info is None or info.material is None or info.stale:
+        if info is None or info.material is None:
             return
-        info.stale = True
-        self.far_lazy_stats = getattr(self, "far_lazy_stats", 0) + 1
-        self.retex_request(ck)
+        if self.far_stale(ck, info):
+            self.far_lazy_stats = getattr(self, "far_lazy_stats", 0) + 1
+
+    def far_stale(self, ck, info, pump=True):
+        """(event loop) An input of cached far tile ck's look changed: its record marked stale and its re-render asked
+        (True), or, already stale, asked again only when a writer holds the slot (it may have read the old input;
+        farowner O6: its release asks again). The sites that skipped a stale record lost that request."""
+        if not info.stale:
+            info.stale = True
+            self.retex_request(ck, pump)
+            return True
+        if ck in self.far_owner:
+            self.retex_request(ck, pump)
+        return False
 
     def retex_request(self, ck, pump=True):
-        """A stale tile to re-render live if some mod shows it (event loop)."""
+        """A stale tile to re-render live if some mod shows it (event loop). Asked while a writer holds the slot: that
+        lease is marked (farowner O6), the record it publishes is asked again after it."""
+        lease = self.far_owner.get(ck)
+        if lease is not None:
+            lease.dirty = True
         if self.retex_rate <= 0 or self.imagery is None:
             return
         self.retex_todo.add(ck)
@@ -8281,6 +8325,9 @@ class Server:
             viewers = self._retex_viewers(ck) if info is not None and info.stale else []
             if not viewers or farowner.busy(self, ck) or (ck[0] not in self.anchors and ck[0] != GLOBAL_AID) \
                     or (ck not in self.degraded and info.retex_repeat >= RETEX_REPEAT):
+                lease = self.far_owner.get(ck)
+                if viewers and lease is not None and lease.kind in ("renew", "restore"):
+                    lease.dirty = True      # (it writes no new texture: asked again after it, farowner O6)
                 self.retex_todo.discard(ck)
                 if info is not None and info.stale and not farowner.busy(self, ck):
                     self.retex_stats["dropped"] += 1
@@ -8392,7 +8439,9 @@ class Server:
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
-        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting}
+        # (farowner O5: a lease, a dispatched delete or a waiting request of a local slot holds its anchor; global
+        # slots' anchor id GLOBAL_AID is never an anchor's)
+        busy = {k[0] for k in self.far_owner} | {k[0] for k in self.far_deleting} | {k[0] for k in self.far_waiters}
         busy.update(k[0] for k in self.hm_inflight)
         busy.update(k[0] for k in self.prov_info)
         busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
@@ -8453,9 +8502,9 @@ class Server:
                 if key not in self.hm_committed and key not in self.hm_sent:
                     del self.hm[key]
                     getattr(self.hm_sent, "ever", set()).discard(key)
-            retry = getattr(self, "repaint_retry", {})      # (the blocks gone with it: no retry state; round 2 #14)
-            for key in [k for k in retry if k[0] == aid and k not in self.hm]:
-                del retry[key]
+            repaint = getattr(self, "repaint_retry", {})    # (the blocks gone with it: no retry state; round 2 #14)
+            for key in [k for k in repaint if k[0] == aid and k not in self.hm]:
+                del repaint[key]
             keep = {name for info in self.hm.values() for name in block_files(info)}
             doomed = []
             for p in starting(self.out_dir, "far", aid):
@@ -12778,9 +12827,8 @@ class Connection:
                     cands.append((ck, info))
                 needs = self.s.tile_tex_px_many(anchor, [info.tile for _ck, info in cands]) if cands else []
                 for (ck, info), need in zip(cands, needs):
-                    if need > info.tex_px and not info.stale:
-                        info.stale = True
-                        self.s.retex_request(ck, pump=False)
+                    if need > info.tex_px:
+                        self.s.far_stale(ck, info, pump=False)
             if self.s.retex_todo and (self.map_view or self.map_open):
                 self.s._retex_pump()        # (re-renders into the far slots builds left free)
             far.collect(self, self.s, self.active, self.first_ramp is not None, self.s.vfs_dir,
@@ -13933,6 +13981,7 @@ def run(ap, args):
     import fast
     try:
         fast.require(fast.MIN_VERSION, "the world server")     # at start, not in the middle of a drive
+        fast.require_far_lease("the world server")             # (the far slot leases' interface, by name)
     except fast.NativeMissing as ex:
         log.error("%s", ex)
         raise SystemExit(str(ex))

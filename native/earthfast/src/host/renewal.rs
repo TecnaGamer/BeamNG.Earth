@@ -101,6 +101,7 @@ fn start_renewal<'py>(
 ) -> PyResult<Obj<'py>> {
     // One lease table owns the slot (server/farowner.py): a slot not free is joined (or
     // waited for, under a restore or a delete) as Server.tile does, never a second writer.
+    super::restore::lease_abi(s)?;
     let aio = s.py().import("asyncio")?;
     let lease = s.call_method1("_far_admit", (ck, "renew"))?;
     if lease.is_none() {

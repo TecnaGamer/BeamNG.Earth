@@ -6,6 +6,25 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 type Obj<'py> = Bound<'py, PyAny>;
 
+/// The far slot lease interface (server/farowner.py FAR_LEASE_ABI), by name: the VERSION
+/// counter could not identify it (pr1588-fix numbered other kernels 682, Codex r259 #1).
+pub(super) const FAR_LEASE_ABI: u32 = 1;
+
+/// Does the server's Python speak this interface (Server.FAR_LEASE_ABI)? Checked before an
+/// entry that calls its lease callbacks changes anything: an older server with this module
+/// stops there with this message, not at a missing callback halfway through.
+pub(super) fn lease_abi(s: &Obj<'_>) -> PyResult<()> {
+    let have = s.getattr("FAR_LEASE_ABI").ok().and_then(|v| v.extract::<u32>().ok());
+    if have == Some(FAR_LEASE_ABI) {
+        return Ok(());
+    }
+    Err(pyo3::exceptions::PyRuntimeError::new_err(format!(
+        "earthfast speaks the far slot lease interface {FAR_LEASE_ABI}, the server's Python {}: \
+         install the server and its native module of one release",
+        have.map_or("none".to_string(), |v| v.to_string())
+    )))
+}
+
 fn wake(s: &Obj<'_>) -> PyResult<()> {
     for c in s.getattr("connections")?.try_iter()? {
         c?.getattr("wake")?.call_method0("set")?;
@@ -22,6 +41,7 @@ pub(super) fn restore_finished(
     future: &Obj<'_>,
     log: &Obj<'_>,
 ) -> PyResult<()> {
+    lease_abi(s)?;
     if !future.call_method0("cancelled")?.is_truthy()? {
         let error = future.call_method0("exception")?;
         if !error.is_none() {
@@ -40,7 +60,9 @@ pub(super) fn restore_finished(
 
 /// A chunk on the loop: each slot's restored record published (as a build's: _tile_done,
 /// which releases the lease first and publishes only if it still held the slot); a miss
-/// releases its lease (the usual build then).
+/// releases its lease (the usual build then). Every slot is handled and the streamers are
+/// woken even when one slot's publication raises (the first error is returned after): a
+/// release that freed a slot must always wake the native restore_wait (Codex r259 #3).
 #[pyfunction]
 pub(super) fn restore_publish(
     s: &Obj<'_>,
@@ -48,11 +70,10 @@ pub(super) fn restore_publish(
     infos: &Bound<'_, PyDict>,
     leases: &Bound<'_, PyDict>,
 ) -> PyResult<()> {
-    let loop_ = s.py().import("asyncio")?.call_method0("get_running_loop")?;
-    for ck in cks.try_iter()? {
-        let ck = ck?;
+    lease_abi(s)?;
+    let one = |ck: Obj<'_>, loop_: &Obj<'_>| -> PyResult<()> {
         let Some(lease) = leases.get_item(&ck)? else {
-            continue;
+            return Ok(());
         };
         match infos.get_item(&ck)? {
             Some(info) if !info.is_none() => {
@@ -64,8 +85,27 @@ pub(super) fn restore_publish(
                 s.call_method1("_far_release", (lease,))?;
             }
         }
+        Ok(())
+    };
+    let mut first: Option<PyErr> = None;
+    match s.py().import("asyncio").and_then(|a| a.call_method0("get_running_loop")) {
+        Ok(loop_) => match cks.try_iter() {
+            Ok(it) => {
+                for ck in it {
+                    if let Err(e) = ck.and_then(|ck| one(ck, &loop_)) {
+                        first.get_or_insert(e);
+                    }
+                }
+            }
+            Err(e) => first = Some(e),
+        },
+        Err(e) => first = Some(e),
     }
-    wake(s)
+    let woke = wake(s);
+    match first {
+        Some(e) => Err(e),
+        None => woke,
+    }
 }
 
 #[pyfunction]
@@ -80,6 +120,7 @@ pub(super) fn restore_batches<'py>(
     chunk: usize,
     publish: &Obj<'py>,
 ) -> PyResult<()> {
+    lease_abi(s)?;
     let py = s.py();
     let n = s.call_method0("fin_name_len")?;
     if !n.is_truthy()? || tiles.is_empty() {
@@ -218,6 +259,7 @@ pub(super) fn restore_batches<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("FAR_LEASE_ABI", FAR_LEASE_ABI)?;
     m.add_function(wrap_pyfunction!(restore_finished, m)?)?;
     m.add_function(wrap_pyfunction!(restore_publish, m)?)?;
     m.add_function(wrap_pyfunction!(restore_batches, m)?)

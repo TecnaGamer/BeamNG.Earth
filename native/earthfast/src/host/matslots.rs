@@ -268,6 +268,7 @@ impl MatSlots {
     /// keeps its name: a restore takes its names in the worker before it publishes, and was
     /// not in tile_inflight, so its name looked lost (tq259).
     fn reclaim_server(&self, py: Python<'_>, s: &Bound<'_, PyAny>) -> PyResult<usize> {
+        super::restore::lease_abi(s)?;
         let used = s.call_method0("names_in_use")?;
         let tiles = s.getattr("tiles")?;
         let building = s.getattr("far_owner")?;

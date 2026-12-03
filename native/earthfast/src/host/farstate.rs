@@ -1762,8 +1762,15 @@ impl FarState {
                 }
             }
             let ckt = ck_tuple(py, &ck)?;
-            // the server's latest record: a live retexture may have finished since this build
-            let info = tiles.call_method1("get", (&ckt, fut.call_method0("result")?))?;
+            // the server's latest record: a live retexture may have finished since this build. Only a
+            // PUBLISHED record is sent (Codex r259 #5): a done future whose record is not cached (not
+            // published, evicted, pruned) is not sent; the tile stays desired and is asked for again
+            // at the next pick (restore_wait: next_tile takes a waiting tile once nothing restores it).
+            let info = tiles.call_method1("get", (&ckt,))?;
+            if info.is_none() {
+                self.lock(py)?.restore_wait.push(t);
+                continue;
+            }
             if !info.getattr("material")?.is_none() && (server.getattr("renewing")?.contains(&ckt)?
                 || !matslots.call_method1("owns", (&ckt, info.getattr("material")?))?.is_truthy()?) {
                 let anchor = server.getattr("anchors")?.get_item(aid_py)?;

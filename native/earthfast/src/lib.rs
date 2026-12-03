@@ -8059,7 +8059,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
     // 682 (tq259): the far slot leases (server/farowner.py). restore_batches takes the publish callable,
     // restore_publish / restore_finished act by lease (never by key), start_renewal admits through _far_admit.
-    // Every caller passes the new signatures, so fast.MIN_VERSION is 682.
-    m.add("VERSION", 682)?;
+    // Every caller passes the new signatures. 682 collided with pr1588-fix's airport kernels (and
+    // 683-695 are taken on other branches), so this is 696 = fast.MIN_VERSION; the interface itself
+    // is identified by name, FAR_LEASE_ABI (host/restore.rs), which fast.require_far_lease checks.
+    m.add("VERSION", 696)?;
     Ok(())
 }

@@ -18,6 +18,14 @@ Invariants (the whole mechanism; test_far_owner_races enumerates them):
      (the restored record then serves it, or a build starts).
   O4 deletes never overlap a writer: a queued delete of ck's files is dispatched only while ck is neither cached nor
      owned, and admit() refuses ck until its dispatched deletes are done (far_deleting).
+  O5 anchor lifetime (Codex r259 #2): admit() refuses a slot whose anchor is gone (s.far_live: a local slot's anchor
+     still in s.anchors; a global slot is shared by every anchor and outlives each). Server.prune keeps an anchor while
+     any lease, dispatched delete or waiting request (far_waiters) of its local slots exists, and the waiters stay
+     registered until drain() runs them (wake() only schedules it), so a request can never be re-asked for a pruned
+     anchor whose files prune has queued for deletion untagged.
+  O6 dirty intent (Codex r259 #4): a re-render asked while ck has a writer (Server.retex_request) marks that lease
+     dirty; its release then marks the slot's record stale and asks again (Server._far_redo), so an input that changed
+     after the writer read it is never lost because the writer installs a fresh record.
 tile_inflight (ck -> the holder's future: builds, re-renders, renewals), restoring and renewing are kept as views of
 the table for their readers (native farstate next_tile / reserve_restore, farselect's coarse prebuild, matslots
 reclaim); only this module changes them.
@@ -26,16 +34,26 @@ import asyncio
 import itertools
 
 KINDS = ("build", "retex", "renew", "restore")
+# The far lease interface between this module's callers and earthfast (native restore_batches' publish callable,
+# restore_publish / restore_finished by lease, start_renewal through Server._far_admit, reclaim by far_owner): a NAMED
+# identity, not the VERSION counter (two branches numbered different interfaces 682, Codex r259 #1). earthfast exports
+# the same constant (fast.require_far_lease checks it); the native entries check Server.FAR_LEASE_ABI before acting.
+FAR_LEASE_ABI = 1
+
+
+class AnchorGone(RuntimeError):
+    """A far tile asked for under an anchor that was pruned (O5: no writer is admitted for it)."""
 
 
 class Lease:
     """One admitted writer of far tile slot ck. gen: its generation at admission; attempt: its current write attempt's
     (gen at first, a new one per regen()); fut: the future joiners wait on (None for a restore: they wait in after());
     snow_gen: the snow generation its render reads (None: not checked, as for a restore)."""
-    __slots__ = ("ck", "kind", "gen", "attempt", "fut", "snow_gen")
+    __slots__ = ("ck", "kind", "gen", "attempt", "fut", "snow_gen", "dirty")
 
     def __init__(self, ck, kind, gen, snow_gen):
         self.ck, self.kind, self.gen, self.attempt, self.fut, self.snow_gen = ck, kind, gen, gen, None, snow_gen
+        self.dirty = False      # a re-render asked while it held the slot (O6)
 
     def __repr__(self):
         return f"Lease({self.ck!r}, {self.kind}, gen {self.gen}, attempt {self.attempt})"
@@ -46,6 +64,7 @@ def init(s):
     s.far_owner = {}            # ck -> Lease
     s.far_deleting = {}         # ck -> deletes of its files handed to the delete worker, not done yet
     s.far_waiters = {}          # ck -> [callable] asked again once ck is neither restoring nor being deleted
+    s.far_draining = set()      # ck whose waiters' drain() is scheduled (they stay in far_waiters until it runs)
     s.far_gen = itertools.count(1)
     for name, empty in (("tile_inflight", dict), ("restoring", set), ("renewing", set)):
         if not hasattr(s, name):
@@ -58,9 +77,10 @@ def busy(s, ck):
 
 
 def admit(s, ck, kind):
-    """A new Lease of ck, or None when ck is owned or a delete of its files runs. Event loop only."""
+    """A new Lease of ck, or None when ck is owned, a delete of its files runs or its anchor is gone (O5). Event loop
+    only."""
     assert kind in KINDS, kind
-    if busy(s, ck):
+    if busy(s, ck) or not s.far_live(ck):
         return None
     lease = Lease(ck, kind, next(s.far_gen), None if kind == "restore" else getattr(s, "snow_gen", 0))
     s.far_owner[ck] = lease
@@ -138,24 +158,40 @@ def deleted(s, ck):
         wake(s, ck)
 
 
-def wake(s, ck):
-    """ck free of restores and deletes: its waiters asked again (on the next loop turn, after the publish that freed
-    it in the same callback)."""
+def waiting(s, ck):
+    """Is ck under a restore or a running delete (a request for it waits: after())?"""
     holder = s.far_owner.get(ck)
-    if ck in s.far_deleting or (holder is not None and holder.kind == "restore"):
-        return
-    waiters = s.far_waiters.pop(ck, None)
-    if not waiters:
+    return ck in s.far_deleting or (holder is not None and holder.kind == "restore")
+
+
+def wake(s, ck):
+    """ck maybe free of restores and deletes: its waiters' drain() scheduled for the next loop turn (after the publish
+    that freed it in the same callback). They stay registered (O5: their anchor stays held) until drain() runs."""
+    if waiting(s, ck) or ck not in s.far_waiters or ck in s.far_draining:
         return
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         loop = None
-    for w in waiters:
-        if loop is not None:
-            loop.call_soon(w)
-        else:
+    if loop is None:
+        drain(s, ck)
+        return
+    s.far_draining.add(ck)
+    loop.call_soon(drain, s, ck)
+
+
+def drain(s, ck):
+    """ck's waiters asked again now, each on its own (one that raises leaves the others theirs), unless ck is under a
+    restore or a delete again (they wait for that one's wake). Each one's again() runs here, in this callback: it is
+    admitted, joins, is served or registers again before anything else on the loop can prune its anchor."""
+    s.far_draining.discard(ck)
+    if waiting(s, ck):
+        return
+    for w in s.far_waiters.pop(ck, ()):
+        try:
             w()
+        except Exception:       # (its future's loop closed: nobody waits on it)
+            pass
 
 
 def after(s, ck, again):
