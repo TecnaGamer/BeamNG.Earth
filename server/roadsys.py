@@ -1302,6 +1302,9 @@ def chain_heights(store, comp, parts, ground_ll=None):
         if KEEP_ON:
             gu, kept_ends = _keep_ends(store, sf, ks, parts_in, plist, ep, gu)
         # (the floors each part holds over other roads, its holds: a dropped end comes back to the profile by its nearest)
+        # ((695, tq259 own pass, Codex r259-roadfix #1) floor_points lie on the knots' chord, matched to the deck part's
+        # pool line within HOLD_M: a hold matches a deck part of its own feature, so its stroke is a structure stroke,
+        # knotted every deck.rs KNOT_M 1 m: the chord is at most 0.5 m off the line (square.rs chord_slack), under HOLD_M)
         fp = fast._ef.roadsys_floor_points(sqs, [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0])
         holds = []
         for k in ks:
