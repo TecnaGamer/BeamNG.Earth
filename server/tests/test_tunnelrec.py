@@ -503,6 +503,29 @@ class FreeEnds(unittest.TestCase):
         self.assertEqual([tunnelrec.STATS[k] - before.get(k, 0) for k in ("cut_joint", "cut_loop", "unowned_free", "bad_owned")],
                          [1, 1, 1, 0])
 
+    def test_prep_refuses_a_network_of_two_parts_before_reading_anything(self):
+        """(round 12, own pass) _prep's own part count is _decide's first rule on the network as the pool has it: two
+        parts, or one part and one the pool gives under two points (comp counts, not the usable keys), are refused
+        before the covered-way test, a square or a kind is read (a store that raises on any read), for builds() and
+        solve() alike; counted cut_joint once per counted call."""
+        from unittest import mock
+        import fast
+
+        class Store:
+            def __getattr__(self, name):
+                raise AssertionError("read " + name)
+        pool = {"a": (Spec(7.0, "primary"), self.A), "b": (Spec(7.0, "primary"), self.B),
+                "c": (Spec(7.0, "primary"), self.A[:1])}
+        with mock.patch.object(fast, "require", lambda *a, **k: None):
+            for comp in (["a", "b"], ["a", "c"], ["a", "b", "c"]):
+                before = tunnelrec.STATS["cut_joint"]
+                self.assertFalse(tunnelrec.builds(Store(), comp, pool))
+                self.assertEqual(tunnelrec.STATS["cut_joint"], before)
+                self.assertIsNone(tunnelrec.solve(Store(), comp, pool))
+                self.assertEqual(tunnelrec.STATS["cut_joint"], before + 1)
+            with self.assertRaises(AssertionError):         # (one part: the reads begin)
+                tunnelrec.builds(Store(), ["a"], pool)
+
     def test_builds_and_solve_read_one_decision(self):
         from unittest import mock
         calls = []
