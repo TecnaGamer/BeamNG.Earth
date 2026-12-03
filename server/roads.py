@@ -12713,9 +12713,10 @@ WALL_TOP_EDGE_M = 0.3   # a road surface goes this far onto a wall's top at most
 WALL_TOP_FIXED = os.environ.get("BNE_WALL_FIXED", "on") != "off"
 
 
-def _taper(xy, run):
+def wall_taper(xy, run):
     """Per point of a road's wall sample line xy (k, 2): its wall's height factor, 0 at the ends of each run of run (k,)
-    rising (smoothstep) to 1 over WALL_TAPER_M (no full-height wall ending in a cliff, the user 2026-10-21). Pure."""
+    rising (smoothstep) to 1 over WALL_TAPER_M (no full-height wall ending in a cliff, the user 2026-10-21). The
+    grading's cutting comes down by it too (grading._add_cuts): the earth behind a wall comes down with its top. Pure."""
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T))]
     f = np.zeros(len(xy))
     i = 0
@@ -13394,7 +13395,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
             onc[m] = others.near(fp[m], 0.0, (fid, lf))
         full &= ~onc
         # (its ends lowered over WALL_TAPER_M toward the road, the whole wall's ends, not a tile edge's)
-        taper = _taper(xy, full)
+        taper = wall_taper(xy, full)
         cut = full & inside
         i = 0
         while i < len(cut):

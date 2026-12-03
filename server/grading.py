@@ -1234,10 +1234,36 @@ def _add_cuts(frame, plans, elev):
             lone = shallow & ~climb[:, ::-1]
             for side, c0 in ((0, 0), (1, 3)):
                 cut[lone[:, side], c0:c0 + 3] = np.nan
+            # (and down toward the road over the ends of each of its runs as the wall's top comes down there,
+            # roads.wall_taper: the cut stood at full height over a tapered wall's top, the bank through its soil top in
+            # shards beside the street between the A25's boxes at Popoli, GitHub fork #265)
+            low = zmin + roadsmod.WALL_TAPER_LOW_M
             for c in (1, 4):
                 cut[:, c] = np.minimum(cut[:, c], zmin + getattr(p, "max_wall", WALL_MAX_H_M))
+                run = np.isfinite(cut[:, c])
+                if run.any():
+                    f = _cut_taper(p.xy, run)
+                    cut[run, c] = np.minimum(cut[run, c], low[run] + (cut[run, c] - low[run]).clip(0) * f[run])
             if np.isfinite(cut[:, 0]).any() or np.isfinite(cut[:, 3]).any():
                 p.cut = cut
+
+
+def _cut_taper(xy, run):
+    """Per segment of a plan's line xy (k, 2): the wall's height factor (roads.wall_taper) over each run of segments run
+    (k - 1,), measured along the run from its first vertex to its last, the mean of a segment's two vertices'. Pure."""
+    f = np.zeros(len(run))
+    i = 0
+    while i < len(run):
+        if not run[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(run) and run[j + 1]:
+            j += 1
+        fv = roadsmod.wall_taper(np.asarray(xy, np.float64)[i:j + 2, :2], np.ones(j - i + 2, bool))
+        f[i:j + 1] = 0.5 * (fv[:-1] + fv[1:])
+        i = j + 1
+    return f
 
 
 LL_GRID_M = 32.0       # m: enu_to_ll_dense's node spacing (the frame's conversion is smooth to < 0.1 mm over a cell)
