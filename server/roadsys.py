@@ -130,13 +130,9 @@ def set_water_fn(fn):
     """The process's water layer reader (mapdata.MapData, at its start): the waterways a deck end may cross."""
     global WATER_FN
     WATER_FN = fn
-# (629, T1) BNE_ROADSYS_TUNNELS=on with surface: the tunnels from the road system's record (native/roadsys tunnel.rs,
-# server/tunnelrec.py): the profile squares make it with their profiles; roads.TunnelProfiles hands it on to every
-# consumer (floors, sections, portals, holes), its own solve left to the networks under water (T3)
-# (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
-import revisit as _revisit  # noqa: E402
-TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
-TUNNELS_KERNEL = 695        # (695, tq259: one legacy question per tunnel range (tq[r] holds it twice), roadsys_tunnel_mouths 10-tuple) (694, tq257: tunnel_lines (wf, dbase, hand_m, questions, tuns, keep cases, blob), roadsys_pins_legacy by question flags) (693, tq255: tunnel_lines' keep groups, roadsys_pins_legacy kws / kbuilt / klegacy) (692, tq255: the record's joined0 / joined1 by tunnel_goes_on) (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel; 689: both take the keep weight kw)
+# (tq259 round 14, THE CUT: the tunnels from the road system's record (629, T1: BNE_ROADSYS_TUNNELS, tunnelrec.py) are
+# removed from the server. No switch, setting or argument asks the kernel for a tunnel record or reads one: every
+# tunnel is roads.TunnelProfiles' own solve. tests/test_tunnels.py NoRecordTunnels pins it.)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
 POOL_KERNEL = 695           # (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
@@ -709,8 +705,6 @@ _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
 CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
-LEGACY_REACH_M = 250.0      # (636, T1) m along its stroke a line's nearest tunnel decides its legacy weights (pins_near:
-                            # past HAND_MAX_M and TUNNEL_FADE_M, the reach of a mouth's dig and of the old fade)
 
 
 GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional inputs (blockworker._ground_state: tunnel
@@ -830,7 +824,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
         revisit.fault(here=True)        # (the caller's scope too: what is made from this square is not kept)
     stamps = tuple(cc.rows.get(str(k), (None,))[0] for k in cells)
     gfn = ground_ll or GROUND
-    mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", ""))) + (("tun1",) if TUNNELS else ()) + (GROUND_STATE,)
+    mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", "")), GROUND_STATE)
     with _memo_lock:
         got = _squares.get(mk)
         lk = _sq_locks.setdefault((fid, sq), threading.Lock())
@@ -859,7 +853,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
         if disk is not None and b.complete:
             import hashlib
             name = "sq%d.%d_%d_%d_%s" % (FORMAT, int(getattr(fast._ef, "VERSION", 0)), sq[0], sq[1],
-                                          hashlib.sha256(repr((fid, stamps, mk[3]) if not TUNNELS else (fid, stamps, mk[3:5])).encode()).hexdigest()[:24])
+                                          hashlib.sha256(repr((fid, stamps, mk[3])).encode()).hexdigest()[:24])
             try:
                 data = disk[0](name)
                 if data is not None:
@@ -879,11 +873,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
                 dump = os.path.join(DUMP_DIR, "%d_%d.rssq" % sq)
             try:
                 with revisit.scope() as sb:     # (what it reads: its ground, the measured decks)
-                    if TUNNELS:     # (T1: with the tunnel record; its bytes and key apart, mk and the disk name too)
-                        fast.require(TUNNELS_KERNEL, "roadsys_tunnel_kinds")
-                        got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame), True)
-                    else:
-                        got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame))
+                    got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame))
             except Exception as e:      # (its ground not at hand, a DEM tile missing: no square, the asker not kept)
                 revisit.fault(here=True)
                 with _memo_lock:
@@ -1368,66 +1358,6 @@ def _regions_of(la, lo):
     return (np.int64(FRAME_Z) << 48) | (xs << 24) | ys
 
 
-def _legacy_line(frame, tl):
-    """(694, tq257, Codex r238b #3) One RoadsysSquare.tunnel_lines entry (wf, dbase, hand_m, questions [(feature, (x,
-    y))], tuns [(dist, face, q0, q1, dt, dm0, dm1, dx0, dx1)], keep cases [(question indices, kw)], blob) with each question as
-    pins_near asks it: (feature, lat, lon) rounded to 9 places, the same for every line that reads that tunnel end."""
-    wf, dbase, hand_m, qs, tuns, kcs, blob = tl
-    qll = []
-    for qfeat, qp in qs:
-        qla, qlo, _ = frame.enu_to_geodetic(np.array([qp[0]]), np.array([qp[1]]), 0.0)
-        qll.append((str(qfeat), round(float(np.asarray(qla)[0]), 9), round(float(np.asarray(qlo)[0]), 9)))
-    return (np.asarray(wf, np.float64), np.asarray(dbase, np.float64), float(hand_m), tuple(qll),
-            [(float(t[0]), int(t[1]), int(t[2]), int(t[3])) + tuple(np.asarray(a, np.float64) for a in t[4:9]) for t in tuns],
-            [(tuple(int(i) for i in k[0]), np.asarray(k[1], np.float64)) for k in kcs], bytes(blob))
-
-
-def _legacy_run(lq, run):
-    """(694, tq257) A pin run's legacy extra from its line's _legacy_line: () when no question can change its weights
-    (the line as the record has it, bit for bit), else ((wf, dbase, hand_m, questions, tuns [(face, q0, q1, dt, dm0,
-    dm1, dx0, dx1)], kws, blob, need),) with every array cut to the run (unrounded: roadsys_pins_legacy composes them)
-    and need the questions whose answer can change the run's weights, a pure function of the run: a range's facing end
-    within LEGACY_REACH_M (its old fade; past TUNNEL_FADE_M it fades nothing), an end whose record mouth's dig reaches
-    a point (dm < hand_m: lw is 0 past it), an end whose crossing lows over its range reach a point (dx < hand_m, Codex
-    r238b #4), every end a keep case reads where its weight is not 0. A question not in need answers "built" unasked,
-    which is the same weights as asking it; one without a feature is never asked (built)."""
-    wf, dbase, hand_m, qll, tuns, kcs, blob = lq
-    hm = max(hand_m, 1.0)
-    need = set()
-    tcut = []
-    for dist, face, q0, q1, dt, dm0, dm1, dx0, dx1 in tuns:
-        dm = (np.ascontiguousarray(dm0[run]), np.ascontiguousarray(dm1[run]))
-        dx = (np.ascontiguousarray(dx0[run]), np.ascontiguousarray(dx1[run]))
-        if dist <= LEGACY_REACH_M:
-            need.add((q0, q1)[face])
-        for e in (0, 1):
-            if bool(np.any(dm[e] < hm)) or bool(np.any(dx[e] < hm)):
-                need.add((q0, q1)[e])
-        tcut.append((face, q0, q1, np.ascontiguousarray(dt[run]), dm[0], dm[1], dx[0], dx[1]))
-    kcut = []
-    for kq, kw in kcs:
-        kcut.append(np.ascontiguousarray(kw[run]))
-        if bool(np.any(kcut[-1] > 0.0)):
-            need.update(kq)
-    need = tuple(sorted(i for i in need if qll[i][0]))
-    if not need:
-        return ()
-    return ((np.ascontiguousarray(wf[run]), np.ascontiguousarray(dbase[run]), hand_m, qll, tuple(tcut), tuple(kcut), blob,
-             need),)
-
-
-def _square_pins(fid, frame, sq, cell_fn, ground_ll):
-    """Square sq's terrain target lines: [(xy (n, 2) in the frame, lat (n,), lon (n,), height (n,), half width, fade
-    (n,), share (n,))], heights blended over it and the neighbours its lines' bands reach, the points of its own
-    region only; None when a square is not at hand (the asker's scope faulted)."""
-    import revisit
-    with revisit.scope() as ps:
-        got = _square_pins_in(fid, frame, sq, cell_fn, ground_ll)
-    if not ps.complete:
-        revisit.fault(here=True)
-    return got[0]
-
-
 def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     """_square_pins' work, in its own revisit scope: (lines or None, memo entry or None)."""
     import fast
@@ -1445,12 +1375,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         return None, None
     out = []
     cache = {tuple(sq): me}
-    # (636, T1) each line as tunnels left off the record have it (pins_near's legacy), only with the record; (640) each
-    # tunnel range on its stroke on its own
-    if TUNNELS:
-        fast.require(TUNNELS_KERNEL, "RoadsysSquare.tunnel_lines")
-    legacy = me.tunnel_lines() if TUNNELS else None
-    for li, (feat, pts, tans, w, share, half, hand, low) in enumerate(me.pins()):
+    for feat, pts, tans, w, share, half, hand, low in me.pins():
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
         for q in fast._ef.roadsys_squares_of_box(box):
@@ -1467,15 +1392,12 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         idx = np.flatnonzero(ok)
         if len(idx) < 2:
             continue
-        lq = _legacy_line(frame, legacy[li]) if legacy is not None else None    # (tq255: none without the switch)
         for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
             if len(run) >= 2:
-                extra = _legacy_run(lq, run) if lq is not None else ()
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
-                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4))
-                           + extra)
+                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4)))
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1486,20 +1408,14 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     return out, entry
 
 
-def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, legacy=None):
+def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     """grading.PROFILE_PINS under BNE_ROADSYS=heights: the terrain targets of the profile squares within pad_m of the box
     (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share)]:
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares, sorted by content (roadshape.pins_near). today_ll is read only at those points.
-    legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
-    LEGACY_REACH_M along it) that the record does not build (under water, or a record fallback:
-    TunnelProfiles.feature_legacy) the line takes the weights and lows it had without the record (that tunnel's fade, no
-    digs at its record mouths): its floor is the old solve's. (640) Each tunnel on its own: round round 4 the line's
-    nearest tunnel decided for all, and I-395 N's mouth lost its dig to another range. (694, tq257) Asked once per
-    tunnel END (the feature just inside it, the mapped end's point: square.rs TunEnd), only for a line with a point in
-    the box and only where the answer can change that line's weights; the fade, the end's mouth dig and the keeps at
-    that mouth all take the one answer."""
+    (tq259 round 14: the legacy question per tunnel end went with the record-built tunnels; every tunnel is the
+    legacy solve and the squares are solved without the record, so the targets are the squares' own.)"""
     import math
     import dmath
     import fast
@@ -1527,22 +1443,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                 if got is None:
                     revisit.fault(here=True)
                     continue
-                for xy, pla, plo, z, half, w, share, hand, low, *extra in got:
+                for xy, pla, plo, z, half, w, share, hand, low in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
-                    if not inn.any():           # (r238b: clipped before legacy is asked: no question for a line outside)
+                    if not inn.any():
                         continue
-                    if extra and legacy is not None:
-                        # (640, 694 tq257: each tunnel END on its own, one question, one answer: the fade towards it, its
-                        # record mouth's dig and every keep case at a node it is a mouth of (KeepCase::active, then
-                        # resolve_joint once in Rust) read that one flag; the tunnel may be on another stroke)
-                        wf, dbase, hand_m, qll, tuns, kws, blob, need = extra[0]
-                        flags = [False] * len(qll)
-                        for qi in need:
-                            f, qa, qb = qll[qi]
-                            flags[qi] = bool(legacy(f, qa, qb))
-                        if any(flags):
-                            w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, hand_m, list(tuns), flags, list(kws), blob)
-                            w, low = np.round(np.asarray(w2, np.float64), 4), np.round(np.asarray(low2, np.float64), 4)
                     keep = inn.copy()
                     keep[1:] |= inn[:-1]
                     keep[:-1] |= inn[1:]

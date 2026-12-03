@@ -57,10 +57,8 @@ FEATURES = (
                        "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on"}, None),
                        # (BNE_ROADSYS_TUNNELS, tunnel plan T1, stays out of this setting until its corpus gate passes:
                        # 2026-11-25 it made 24 of 51 tunnel mouths and 15 of 66 road places worse on drivability)
-                       # (tq259 round 13: EXPERIMENTAL, default OFF, on only by the server's environment
-                       # (roadsys.TUNNELS); never add it to a setting, a launcher, the mod or a build script before
-                       # that gate passes. With it on the record builds only lone bores (tunnelrec.py's docstring);
-                       # tests/test_tunnelrec.py pins that no setting here holds it)
+                       # (tq259 round 14: the record-built tunnels are removed from the server; the variable is
+                       # retired, revisit.NOT_SWITCHES: nothing reads it)
     ("expSurfaceOverlay", {"BNE_SURFACE_V2": "on"}, None),                # roadsurf: the second surface layer (P1c)
     ("expNewSidewalks", {"BNE_SIDEWALK_V2": "on"}, None),                 # sidewalks_v2: town sidewalks (P1d, S5)
     ("expEuScenery", {"BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"}, None),

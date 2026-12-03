@@ -396,6 +396,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
+                "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
+                                            # nothing reads it, a leftover value keys as unset: the default's items)
                 "BNE_ROADSHAPE_DEBUG",      # (v2 P2a's fork records written beside the build: nothing built reads them)
                 "BNE_ROADSURF_V3_DEBUG",    # (v3 S1's lane graphs written beside the build: nothing built reads them)
                 # (which process makes a cell's plans and road stage: the same plans, earthd.Server.plan_first,
@@ -450,7 +452,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_ROADSYS_TUNNELS", "BNE_MT_ENDPOINT")
+ON_ONLY = ("BNE_MT_ENDPOINT",)
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
@@ -645,17 +647,10 @@ def keyed_env(k):
 # BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 654): legacy per tunnel: each tunnel range on a terrain target line's
 # stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
 # the tunnel at the point (a feature can be several tunnels: I-395's motorway).
-# BNE_ROADSYS_TUNNELS 6 (tq259 round 12, Codex r259d-roadfix: THE CUT): the record builds a tunnel network only when
-# it is ONE pool part (ends over 2 m apart, every covered end owning the record's outer portal); every network of two
-# parts or more is the legacy solve, its terrain targets with it (tunnelrec._decide; Python only, no kernel change).
-# BNE_ROADSYS_TUNNELS 7 (tq259 round 13, Codex r259f-roadfix: THE FURTHER CUT): the record builds only a LONE BORE: one
-# part with no other tunnel part of the map within twin reach of its line and not back on itself (tunnelrec._alone,
-# read from the map's cells round the part, not the resolver's component), covered or daylight from end to end (no
-# portal inside a part); a record section's mesh chunks take their portal where a chunk's end is the section's own
-# (roads._tunnel_chunks, by provenance); the mesher never pairs a record part as a twin. Twin bores, junctions in a
-# tunnel, split segments and parts with a gap keep the legacy tunnel (Python only, no kernel change).
-# EXPERIMENTAL, DEFAULT OFF: read from the server's environment only (ON_ONLY below; roadsys.TUNNELS), in no player
-# setting (experimental.py), set by no launcher, mod, build or packaging script. Keep it so until its gate passes.
+# BNE_ROADSYS_TUNNELS RETIRED (tq259 round 14, 2026-12-03, after Codex r259k: THE CUT): the record-built tunnels are
+# removed from the server (tunnelrec.py, roadsys.TUNNELS, the record's pins, portals and holes): every tunnel is
+# TunnelProfiles' own solve. The switch is read by nothing and is no build switch (NOT_SWITCHES); it has no version
+# (its .rst plan key part is gone with it: no output had it with the switch off). The notes 1-5 above are history.
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
@@ -738,8 +733,7 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 16, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_TUNNELS": 7}
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 16, "BNE_ROADSYS_XSEC": 1}
 
 
 def keyed_value(k, v):
