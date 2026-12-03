@@ -708,6 +708,23 @@ class MeasuredFloorPortalTest(unittest.TestCase):
             secs, out = self.check([0] * 5 + [2] * 45 + [0], (True, True), heights)
             self.assertAlmostEqual(out[secs[-2][1]], self.HULL, places=6)
 
+    def test_rule_moves_only_under_a_keyed_mode(self):
+        # (own pass: the section-index rule is read off roadsys.HEIGHTS; every mode that turns it on must key its
+        # outputs apart from dev's (revisit.keyed_env), or dev's cached floors and the new rule would mix under one key)
+        import subprocess
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for mode in ("", "off", "shadow", " Shadow ", "heights", "structures", "surface", "SURFACE", "bogus"):
+            env = dict(os.environ, BNE_ROADSYS=mode)
+            out = subprocess.run([sys.executable, "-c", "import roadsys, revisit; "
+                                  "print(roadsys.HEIGHTS, revisit.keyed_env('BNE_ROADSYS'))"],
+                                 cwd=here, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            heights, keyed = out.stdout.split()
+            if heights == "True":
+                self.assertEqual(keyed, "True", (mode, "the n rule under dev's key"))
+            if mode.strip().lower() in ("", "off", "shadow"):
+                self.assertEqual(heights, "False", (mode, "dev's rule where dev's key is"))
+
     def test_whole_invariant_random_parts(self):
         rng = np.random.default_rng(259016)
         for _ in range(300):
