@@ -942,6 +942,49 @@ class SquareMemoGroundTest(unittest.TestCase):
             if old is not None:
                 roadsys.set_ground_state(old)
 
+    def test_every_entry_point_hands_the_effective_state(self):
+        """(694, tq257, Codex r238b #6) init, attach_main and detach_main each hand roadsys the EFFECTIVE state's ground
+        (_st: a worker's state wins over the server's own) through _ground_changed, every memo let go each time
+        (attach_main never did: the server's process kept its memos keyed () whatever its lids)."""
+        import logging
+        from unittest import mock
+        roadsys = blockworker._roadsys
+        old = roadsys.GROUND_STATE
+
+        def fill():
+            for k in ("_squares", "_pins", "_kept_memo", "_views", "_ceil_memo", "_run_memo"):
+                getattr(roadsys, k)[("sentinel",)] = "the last state's"
+
+        def empty():
+            return not any(getattr(roadsys, k) for k in ("_squares", "_pins", "_kept_memo", "_views", "_ceil_memo", "_run_memo"))
+
+        class Server:
+            lids = object()
+            mapdata = None
+        srv = Server()
+        try:
+            with mock.patch.object(blockworker, "_s", None), mock.patch.object(blockworker, "_main", None), \
+                    mock.patch.object(blockworker.embankfield, "of", lambda st: None):
+                fill()
+                blockworker.attach_main(srv)
+                self.assertEqual(roadsys.GROUND_STATE, ("lids",))
+                self.assertTrue(empty())
+                fill()
+                blockworker.detach_main()
+                self.assertEqual(roadsys.GROUND_STATE, ())
+                self.assertTrue(empty())
+                # (a worker's state in the process: it is the effective one, whoever attaches after it)
+                with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False, lids=None, widths=None)):
+                    blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertEqual(roadsys.GROUND_STATE, ())
+                fill()
+                blockworker.attach_main(srv)
+                self.assertEqual(roadsys.GROUND_STATE, (), "the worker's state, not the server's")
+                self.assertTrue(empty())
+                blockworker.detach_main()
+        finally:
+            roadsys.set_ground_state(old)
+
 
 class TestStateAgain(unittest.TestCase):
     def test_a_new_state_never_grades_through_the_last_ones_frames(self):

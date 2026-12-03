@@ -712,14 +712,20 @@ LEGACY_REACH_M = 250.0      # (636, T1) m along its stroke a line's nearest tunn
 
 
 GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional inputs (blockworker._ground_state: tunnel
-                            # lids, embankments): in the memos' keys (_squares, _pins), as in the squares' disk key
+                            # lids, embankments): in the keys of every memo that reads the ground or the decks (_squares,
+                            # _short_sq, _pins, _kept_memo, _views, _ceil_memo), as in the squares' disk key. (694, tq257,
+                            # Codex r238b #6) Set ONLY by set_ground_state, called by blockworker._ground_changed whenever
+                            # this process's effective state is made, attached or let go (init, attach_main, detach_main)
 
 
 def set_ground_state(state):
     """(tq255, Codex r238a #4) A worker state made again (blockworker.init) hands its ground's optional inputs here: the
     memos are let go and keyed by them. A state at the same place with tunnel lids on and grading toggled read the
     same map stamps and the same plan_elev name, and _squares / _pins gave the last state's squares and weights before
-    the disk key (which carries the state) was read."""
+    the disk key (which carries the state) was read. (694, tq257, Codex r238b #6) Every memo is let go (clear_memory:
+    _kept_memo and _views were kept, so a state made again at the same place read the last one's ramps and bridge
+    chains), even for an equal tuple (a state made again over other map data); a result computed under the last state
+    and stored after this is stored under its key (each such memo's key carries GROUND_STATE as read when it began)."""
     global GROUND_STATE
     clear_memory()
     with _memo_lock:
@@ -729,15 +735,20 @@ def set_ground_state(state):
 def clear_memory():
     """This process's road system memos let go (budget.register_shed): the cells' tables, the ceilings, the deck ends,
     the profile squares (read again from DISK) and their pins. None was dropped by a shed before: a Baltimore road
-    process held ~230 MB of them after 80 geotiles (the ceilings 146 MB, the tables 47, the ends 25; 2026-11-26)."""
+    process held ~230 MB of them after 80 geotiles (the ceilings 146 MB, the tables 47, the ends 25; 2026-11-26).
+    (694, tq257, Codex r238b #6) EVERY memo of this module (tests.test_roadsys sweeps the module's dicts): the approach
+    runs, the kept ends' ramps and the bridge chains' views too (set_ground_state lets go through here)."""
     with _memo_lock:
         _cells_of.clear()
         _squares.clear()
         _short_sq.clear()
         _pins.clear()
+        _run_memo.clear()
+        _kept_memo.clear()
     with _ends_lock:
         _ceil_memo.clear()
         _ends_memo.clear()
+        _views.clear()
 
 
 def _reads_of(cell_fn):
@@ -1590,15 +1601,16 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
     import mapcells
     import math
     import revisit
+    gs = GROUND_STATE           # (read once: the view and the memo's key of one state)
     _fid, fr = region((g0 + g1) / 2, (h0 + h1) / 2)
-    view = _decks_view(fr)
+    view = _decks_view(fr, gs)
     if view is None:
         return []
     bx, by, _u = fr.geodetic_to_enu(np.array([g0, g0, g1, g1]), np.array([h0, h1, h0, h1]), np.zeros(4))
     sn = RAMP_SNAP_M
     box = (float(np.floor(np.min(bx) / sn) * sn), float(np.floor(np.min(by) / sn) * sn),
            float(np.ceil(np.max(bx) / sn) * sn), float(np.ceil(np.max(by) / sn) * sn))
-    mk = (_frame_key(fr), box)
+    mk = (_frame_key(fr), box, gs)     # (r238b #6: the decks' view and their ramps are of the state's ground)
     with _memo_lock:
         got = _kept_memo.get(mk)
     if got is not None:
@@ -2036,11 +2048,12 @@ CEIL_STATS = {"built": 0, "hits": 0, "decks": 0, "short": 0, "cut": 0}
 CEIL_DUMP = os.environ.get("ROADSYS_CEIL_DUMP") or None     # (tools only: each ceiling's whole input, `roadsys ceil`)
 
 
-def _decks_view(frame):
-    """The road bridges' ChainView in frame (DECKS_FN's, one per frame), or None."""
+def _decks_view(frame, gs):
+    """The road bridges' ChainView in frame (DECKS_FN's, one per frame and ground state gs: the caller's GROUND_STATE,
+    read once with its own memo's key), or None."""
     if DECKS_FN is None:
         return None
-    fk = _frame_key(frame)
+    fk = (_frame_key(frame), gs)      # (r238b #6: DECKS_FN's chains are solved on the state's ground)
     with _ends_lock:
         v = _views.get(fk)
     if v is None:
@@ -2207,7 +2220,8 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
     import mapcells
     import revisit
     box = None if box is None else tuple(float(v) for v in box)
-    mk = (_frame_key(frame), str(key), float(heightmap.SQUARE), box)
+    gs = GROUND_STATE           # (read once: the view and the memo's key of one state; r238b #6: the decks' heights)
+    mk = (_frame_key(frame), str(key), float(heightmap.SQUARE), box, gs)
     with _ends_lock:
         got = _ceil_memo.get(mk)
         if got is not None and (got[1] or time.monotonic() - got[2] < CEIL_SHORT_TTL_S):
@@ -2225,7 +2239,7 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
             ends = ends_for_box(frame, cell_fn, box)
         if ends is None:
             return None
-        view = _decks_view(frame)
+        view = _decks_view(frame, gs)
         if view is None:
             return ends.ceil([], [])
         import fast

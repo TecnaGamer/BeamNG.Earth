@@ -106,12 +106,23 @@ def attach_main(server):
     """earthd.Server (its __init__): this process's state for the reads above is the server's own (_MainState)."""
     global _main
     _main = _MainState(server)
+    _ground_changed()
 
 
 def detach_main():
     """No server's own state any more (tests)."""
     global _main
     _main = None
+    _ground_changed()
+
+
+def _ground_changed():
+    """(694, tq257, Codex r238b #6) THE one place this process's effective state (_st: a worker's, else the server's own)
+    is handed to the road system when it is made, attached or let go (init, attach_main, detach_main): its memos let go
+    and keyed by the state's ground inputs. attach_main never did: the server's own process graded with the squares,
+    pins, ramps and bridge views of whatever state it had before, keyed () whatever its lids and embankments."""
+    st = _st()
+    _roadsys.set_ground_state(_ground_state(st) if st is not None else ())
 
 
 def _st():
@@ -443,7 +454,7 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     _s.regional_poles = regional_poles
     # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
     # this one's optional inputs; the disk key carries them too, _square_disk)
-    _roadsys.set_ground_state(_ground_state(_s))
+    _ground_changed()
     with _geo_lock:
         # (the geotile frames' graders are views of the state's plan store: a state made again (a test harness's next
         # place, tools/widecorpus build.py) never reads the last one's plans through a frame it saw)

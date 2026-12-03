@@ -1276,7 +1276,7 @@ class CeilTest(unittest.TestCase):
         key = mapcells.CellKey(mapcells.ZOOM, 1, 1)
         roadsys._ceil_memo.clear()
         with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
-                mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
+                mock.patch.object(roadsys, "_decks_view", lambda f, gs: object()), \
                 mock.patch.object(roadsys, "_ceil_inputs", inputs):
             for _ in range(3):
                 with revisit.scope() as b:
@@ -1318,7 +1318,7 @@ class CeilTest(unittest.TestCase):
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
                         mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
-                        mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
+                        mock.patch.object(roadsys, "_decks_view", lambda f, gs: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):
                     mid = (la0 + la1) / 2
@@ -1391,7 +1391,7 @@ class CeilTest(unittest.TestCase):
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
                         mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
-                        mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
+                        mock.patch.object(roadsys, "_decks_view", lambda f, gs: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):
                     la = np.array([(la0 + la1) / 2, (la0 + la1) / 2 + 1e-5])
@@ -1557,6 +1557,76 @@ def _arm(aid, deg, deck, m=NOM):
     import math
     r = math.radians(deg)
     return (aid, True, (math.cos(r), math.sin(r)), True, True, deck, deck, m)
+
+
+class GroundStateMemoTest(unittest.TestCase):
+    """(694, tq257, Codex r238b #6) The whole invariant: no memo of this module answers with another ground state's
+    result. clear_memory lets go of EVERY module dict (a sweep: a memo added later and not let go fails here);
+    set_ground_state always goes through it; each memo that reads the ground or the decks carries the state in its key
+    (a result computed before a change and stored after it is under the old key)."""
+
+    NOT_MEMOS = {"_sq_locks"}       # (one lock per square for single-flight builds: no answer kept in it)
+
+    def _memos(self):
+        import roadsys
+        return sorted(k for k, v in vars(roadsys).items()
+                      if isinstance(v, dict) and k.startswith("_") and not k.startswith("__") and k not in self.NOT_MEMOS)
+
+    def test_clear_memory_and_set_ground_state_let_go_of_every_memo(self):
+        import roadsys
+        names = self._memos()
+        for want in ("_squares", "_short_sq", "_pins", "_cells_of", "_run_memo", "_kept_memo", "_views", "_ceil_memo",
+                     "_ends_memo"):
+            self.assertIn(want, names)
+        old = roadsys.GROUND_STATE
+        try:
+            for go in (roadsys.clear_memory, lambda: roadsys.set_ground_state(old),
+                       lambda: roadsys.set_ground_state(("lids",))):
+                for k in names:
+                    getattr(roadsys, k)[("sentinel", k)] = "the last state's"
+                go()
+                self.assertEqual([k for k in names if getattr(roadsys, k)], [])
+        finally:
+            roadsys.set_ground_state(old)
+
+    def test_the_same_box_reads_its_ramps_again_after_a_state_change(self):
+        """_kept_near (surface pins' ramps) over a real DECKS_FN path at one box: the second query is a memo hit (the
+        view not made again); a new ground state (a worker made again with lids) makes the view and the ramps again and
+        answers with the new ones (693 kept _kept_memo by frame and box, _views by frame: the last state's ramps)."""
+        import roadsys
+        made = []
+
+        class View:
+            def __init__(self, dz):
+                self.dz = dz
+
+            def parts_published_short(self, cells, reg, m):
+                return [("part", None, None, None, None)]
+
+            def kept_of_part(self, key):
+                return [(None, np.array([[54.0, 12.6], [54.0001, 12.6]]), np.array([0.0, 11.0]), self.dz, 30.0, 4.0)]
+
+        def decks(frame):
+            made.append(frame)
+            return View(1.0 if roadsys.GROUND_STATE == () else 2.0)
+        old = roadsys.GROUND_STATE
+        box = (53.9999, 12.5999, 54.0001, 12.6001)
+        try:
+            roadsys.set_ground_state(())
+            with mock.patch.object(roadsys, "DECKS_FN", decks):
+                a = roadsys._kept_near(*box, lambda k: object())
+                b = roadsys._kept_near(*box, lambda k: object())
+                self.assertEqual(len(made), 1, "a memo hit")
+                self.assertEqual([x[2] for x in a], [1.0])
+                self.assertIs(a, b)
+                roadsys.set_ground_state(("lids",))
+                c = roadsys._kept_near(*box, lambda k: object())
+                self.assertEqual(len(made), 2, "the view made again")
+                self.assertEqual([x[2] for x in c], [2.0])
+                self.assertTrue(all(k[-1] == ("lids",) for k in roadsys._kept_memo))
+                self.assertTrue(all(k[-1] == ("lids",) for k in roadsys._views))
+        finally:
+            roadsys.set_ground_state(old)
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 694, "earthfast 694 (keep cases, one question per tunnel end) required")
