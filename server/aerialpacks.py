@@ -268,9 +268,10 @@ def consent():
     --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8); absent (not started by earthd): none."""
     try:
         import cpupin
-        import earthargs
         import telemetry
-        if os.environ.get(earthargs.UPLOADS_ENV) != "on":
+        # (earthargs.UPLOADS_ENV by its literal name: test_plan_neutral's guard reads a computed name as any
+        # switch's; test_aerialpacks checks the two are the same)
+        if os.environ.get("BNGEARTH_UPLOADS") != "on":
             return False
         user_dir = os.environ.get("BNGE_USER_DIR") or ""
         return bool(user_dir) and telemetry.ON and telemetry.choices(cpupin.player_settings(user_dir))["main"]
