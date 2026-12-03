@@ -121,6 +121,22 @@ class PlanCacheTest(unittest.TestCase):
         self.grader(md).apply(la, lo, np.zeros(50))
         self.assertGreater(md.calls, 0, "planned again: the last run's plans were not complete")
 
+    def test_the_plans_read_the_land_covers_widths(self):
+        """#413: a road is planned at the width its tile paints: the store's urban (the build's land cover, road_specs'
+        urban_fn) reaches the planner's road specs, so a town street's core is its urban one; and the plans made with
+        it are kept apart from those made without (the cache's signature)."""
+        la, lo, _ = FRAME.enu_to_geodetic(0.0, 20.0, 0.0)
+        key = mapcells.cell_of(float(la), float(lo))
+        got = {}
+        for name, urban in (("rural", None), ("town", lambda la_, lo_: np.ones(np.shape(la_), bool))):
+            f = features([[(-300, 20), (300, 20)]], ["residential"])
+            store = grading.PlanStore(FakeMD(f), lambda la_, lo_: 10.0 + 0.0 * np.asarray(la_), None, urban)
+            g = grading.Grader(FRAME, store.md, store.elev, None, store=store)
+            got[name] = (max(store.planner_of_cell(key)._cell_enu(key)["ground_core"]),
+                         plancache.for_grader(self.dir, g, None, None).signature)
+        self.assertGreater(got["town"][0], got["rural"][0])
+        self.assertNotEqual(got["town"][1], got["rural"][1])
+
     def test_no_run_no_cache(self):
         os.environ.pop(plancache.RUN_ENV, None)
         self.assertIsNone(plancache.for_grader(self.dir, self.grader(FakeMD(None), False), None, None))
