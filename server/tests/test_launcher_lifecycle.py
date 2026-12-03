@@ -375,6 +375,8 @@ class RunServerWatchTest(unittest.TestCase):
             return real_import(name, *a, **k)
         with mock.patch.object(launcher, "IS_WIN", win), \
                 mock.patch.object(launcher, "watch_parent", side_effect=lambda **k: order.append(("watch", k))), \
+                mock.patch.object(launcher, "arm_parent_death", side_effect=lambda: order.append("arm")), \
+                mock.patch.object(launcher, "disarm_parent_death", side_effect=lambda: order.append("disarm")), \
                 mock.patch.object(sys, "argv", list(sys.argv)), mock.patch.object(sys, "path", list(sys.path)), \
                 mock.patch("builtins.__import__", side_effect=imp):
             launcher.run_server(["--port", "1"])
@@ -387,8 +389,10 @@ class RunServerWatchTest(unittest.TestCase):
         self.assertEqual(self.run_server(True), [("watch", {"world_server": True}), "import earthd", "main"])
 
     def test_linux_watch_from_the_guard(self):
-        self.assertEqual(self.run_server(False), ["import earthd", "main", ("watch", {"world_server": True}),
-                                                  "guard called"])
+        """Linux: the kernel's parent-death signal from the first line (no thread), the watch thread at the guard,
+        then the signal off (round 4, Codex r259c #2)."""
+        self.assertEqual(self.run_server(False), ["arm", "import earthd", "main", ("watch", {"world_server": True}),
+                                                  "disarm", "guard called"])
 
     def test_linux_parent_gone_before_the_watch_kills_at_once(self):
         seen = []
@@ -411,6 +415,204 @@ class RunServerWatchTest(unittest.TestCase):
             launcher.watch_parent(world_server=True)
         self.assertEqual(seen, [("kill", 77), ("sleep", 10), ("exit", 1)], "no wait before the kill")
 
+
+
+class ParentDeathTest(unittest.TestCase):
+    """tq259 round 4 (Codex r259c #2): Linux, arm_parent_death covers the server from its first line to START_GUARD
+    with the kernel's parent-death signal. The kernel sends it when the launcher's THREAD that started the server ends
+    too (a restart from a short-lived thread), so the handler stops only when the parent pid is not the launcher."""
+
+    def arm(self, ppid, prctl=True, parent="4242", prev="PREV"):
+        seen = []
+        handlers = {}
+
+        def sig(n, h):
+            old = handlers.get(n, prev)
+            handlers[n] = h
+            seen.append(("signal", n, h if not callable(h) else "handler"))
+            return old
+        ppids = iter(ppid) if isinstance(ppid, list) else None
+        env = {"BNGEARTH_PARENT": parent} if parent is not None else {}
+        launcher._PDEATH.clear()
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(launcher, "IS_WIN", False))
+        stack.enter_context(mock.patch.object(launcher.sys, "platform", "linux"))
+        stack.enter_context(mock.patch.dict(os.environ, env, clear=False))
+        if parent is None:
+            os.environ.pop("BNGEARTH_PARENT", None)
+        stack.enter_context(mock.patch.object(launcher.os, "getppid",
+                                              side_effect=lambda: next(ppids) if ppids else ppid))
+        stack.enter_context(mock.patch.object(launcher.signal, "signal", side_effect=sig))
+        stack.enter_context(mock.patch.object(launcher, "_set_pdeathsig",
+                                              side_effect=lambda n: seen.append(("prctl", n)) or prctl))
+        stack.enter_context(mock.patch.object(launcher.os, "getpgid", return_value=77, create=True))
+        stack.enter_context(mock.patch.object(launcher.os, "killpg", create=True,
+                                              side_effect=lambda g, s: seen.append(("kill", g))))
+        stack.enter_context(mock.patch.object(launcher.os, "_exit", side_effect=lambda c: seen.append(("exit", c))))
+        stack.enter_context(mock.patch("builtins.print"))
+        with stack:
+            armed = launcher.arm_parent_death()
+            handler = handlers.get(launcher.PDEATH_SIG)
+            calls = {"armed": armed, "seen": list(seen), "handler": handler}
+            if callable(handler):
+                del seen[:]
+                handler(launcher.PDEATH_SIG, None)
+                calls["on_signal"] = list(seen)
+                del seen[:]
+                launcher.disarm_parent_death()
+                calls["disarm"] = list(seen)
+        launcher._PDEATH.clear()
+        return calls
+
+    def test_launcher_thread_ending_is_not_the_launcher(self):
+        c = self.arm(4242)
+        self.assertTrue(c["armed"])
+        self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"), ("prctl", launcher.PDEATH_SIG)],
+                         "the handler before the kernel's signal (a signal in between would kill the server)")
+        self.assertEqual(c["on_signal"], [], "the parent is still the launcher: a thread of it ended")
+
+    def test_launcher_gone_stops_the_group(self):
+        c = self.arm([4242, 1])         # at arming the launcher; at the signal init (or a subreaper)
+        self.assertEqual(c["on_signal"], [("kill", 77), ("exit", 1)])
+
+    def test_launcher_gone_before_arming_stops_at_once(self):
+        c = self.arm(1)
+        self.assertEqual(c["seen"][-2:], [("kill", 77), ("exit", 1)], "the kernel sends nothing for a parent "
+                                                                       "already gone")
+
+    def test_disarm_turns_the_signal_off_before_the_handler_goes(self):
+        c = self.arm(4242)
+        self.assertEqual(c["disarm"], [("prctl", 0), ("signal", launcher.PDEATH_SIG, "PREV")],
+                         "the signal off first: the default SIGUSR2 action would end the server")
+
+    def test_prctl_refused_puts_the_handler_back(self):
+        c = self.arm(4242, prctl=False)
+        self.assertFalse(c["armed"])
+        self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"), ("prctl", launcher.PDEATH_SIG),
+                                     ("prctl", 0), ("signal", launcher.PDEATH_SIG, "PREV")])
+
+    def test_no_launcher_pid_arms_nothing(self):
+        for parent in (None, "", "0", "x"):
+            c = self.arm(4242, parent=parent)
+            self.assertFalse(c["armed"])
+            self.assertEqual(c["seen"], [])
+
+    def test_windows_arms_nothing(self):
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "5"}), \
+                mock.patch.object(launcher, "_set_pdeathsig") as prctl:
+            self.assertFalse(launcher.arm_parent_death())
+        prctl.assert_not_called()
+
+
+# B: the server's first lines (arm, then block on opening a FIFO, as a settings path that blocks on open would).
+# Its handler is wrapped to write "sig" so the test sees the kernel's signal arrive.
+_SERVER = r"""
+import os, signal, sys
+sys.path.insert(0, sys.argv[1])
+import launcher
+out = open(sys.argv[2], "a", buffering=1)
+if not launcher.arm_parent_death():
+    out.write("not armed\n"); sys.exit(3)
+inner = signal.getsignal(launcher.PDEATH_SIG)
+def wrapped(n, f):
+    out.write("sig %d\n" % os.getppid())
+    inner(n, f)
+signal.signal(launcher.PDEATH_SIG, wrapped)
+out.write("armed\n")
+open(sys.argv[3]).read()
+out.write("unblocked\n")
+"""
+
+# A: the launcher. mode "thread": B started from a thread that ends once B is armed; A lives on and reports whether
+# B is still running. mode "exit": A prints B's pid once armed and exits.
+_LAUNCHER = r"""
+import os, subprocess, sys, threading, time
+root, out, fifo, mode = sys.argv[1:5]
+env = dict(os.environ, BNGEARTH_PARENT=str(os.getpid()))
+box = {}
+def armed():
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        try:
+            if "armed" in open(out).read():
+                return True
+        except OSError:
+            pass
+        time.sleep(0.02)
+    return False
+def start():
+    box["p"] = subprocess.Popen([sys.executable, "-I", "-c", sys.argv[5], root, out, fifo], env=env,
+                                start_new_session=True)
+    box["armed"] = armed()
+if mode == "thread":
+    t = threading.Thread(target=start); t.start(); t.join()
+    time.sleep(1.0)
+    alive = box["p"].poll() is None
+    print("pid", box["p"].pid, "armed", box["armed"], "alive", alive, flush=True)
+    box["p"].kill(); box["p"].wait()
+else:
+    start()
+    print("pid", box["p"].pid, "armed", box["armed"], flush=True)
+"""
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "Linux PR_SET_PDEATHSIG")
+class ParentDeathSpawnTest(unittest.TestCase):
+    """Real processes: the launcher (A) starts the server (B, its own session as start_server does, so its group
+    kill cannot reach this test runner)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = os.path.join(self.tmp.name, "out")
+        self.fifo = os.path.join(self.tmp.name, "fifo")
+        os.mkfifo(self.fifo)
+        self.pids = []
+
+    def tearDown(self):
+        import signal
+        for pid in self.pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        self.tmp.cleanup()
+
+    def launcher(self, mode):
+        root = str(Path(launcher.__file__).resolve().parent)
+        r = subprocess.run([sys.executable, "-I", "-c", _LAUNCHER, root, self.out, self.fifo, mode, _SERVER],
+                           capture_output=True, text=True, timeout=60)
+        words = r.stdout.split()
+        self.assertIn("pid", words, r.stdout + r.stderr)
+        self.pids.append(int(words[words.index("pid") + 1]))
+        return dict(zip(words[::2], words[1::2])), Path(self.out).read_text()
+
+    @staticmethod
+    def running(pid):
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                return f.read().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
+        except OSError:
+            return False
+
+    def test_launcher_thread_ending_keeps_the_server(self):
+        got, out = self.launcher("thread")
+        self.assertEqual(got.get("armed"), "True", out)
+        self.assertIn("sig ", out, "the kernel sent the signal for the launcher thread's end (the pitfall is real)")
+        self.assertEqual(got.get("alive"), "True", out)
+        self.assertNotIn("unblocked", out)
+
+    def test_launcher_gone_stops_the_server_inside_a_blocked_open(self):
+        import time
+        got, _ = self.launcher("exit")
+        self.assertEqual(got.get("armed"), "True")
+        pid = self.pids[-1]
+        end = time.monotonic() + 5
+        while self.running(pid) and time.monotonic() < end:
+            time.sleep(0.05)
+        out = Path(self.out).read_text()
+        self.assertFalse(self.running(pid), out)
+        self.assertIn("sig ", out)
+        self.assertNotIn("unblocked", out)
 
 if __name__ == "__main__":
     unittest.main()

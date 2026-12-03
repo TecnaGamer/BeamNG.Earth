@@ -322,18 +322,96 @@ def watch_parent(world_server=False):
     threading.Thread(target=run, name="watch-parent", daemon=True).start()
 
 
+PDEATH_SIG = getattr(signal, "SIGUSR2", None)    # the kernel's word that the launcher died (arm_parent_death)
+PR_SET_PDEATHSIG = 1
+_PDEATH = {}                # "prev": the signal's handler before arm_parent_death (disarm puts it back)
+
+
+def _launcher_pid():
+    try:
+        return int(os.environ.get("BNGEARTH_PARENT") or 0)
+    except ValueError:
+        return 0
+
+
+def _set_pdeathsig(sig):
+    """prctl(PR_SET_PDEATHSIG, sig) (Linux; 0 disarms); True when the kernel took it."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_PDEATHSIG, int(sig), 0, 0, 0) == 0
+    except (OSError, AttributeError, ValueError, TypeError):
+        return False
+
+
+def arm_parent_death():
+    """Linux, the packaged server's guard from its first line (run_server, before `import earthd`; tq259 round 4,
+    Codex r259c #2): the kernel sends PDEATH_SIG when the launcher dies (prctl PR_SET_PDEATHSIG), with no thread, so
+    earthd's one-thread cores' split keeps its precondition and nothing from here to START_GUARD (the import, the
+    argument and settings reads, a settings file that blocks on open, the split) can outlive the launcher (dev
+    started its watch thread here). The kernel sends it when the launcher's *thread* that started this server ends
+    (a restart started from a short-lived thread) as well as when the launcher dies: the handler stops the server only
+    when its parent is no longer the launcher (BNGEARTH_PARENT). A launcher already gone when this is armed stops it
+    at once. disarm_parent_death at START_GUARD hands over to the watch thread (dev's, which lets the log drain).
+    Returns True when armed."""
+    parent = _launcher_pid()
+    if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
+        return False
+
+    def stop():
+        try:
+            try:        # (a closed or full stdout must not keep the server from stopping)
+                print("[BeamNG.Earth] the launcher is gone: the world server stops", flush=True)
+            except Exception:
+                pass
+            os.killpg(os.getpgid(0), signal.SIGTERM)    # (its own session: start_server's start_new_session)
+        finally:
+            os._exit(1)
+
+    def on(signum, frame):
+        if os.getppid() != parent:
+            stop()
+    try:
+        _PDEATH["prev"] = signal.signal(PDEATH_SIG, on)
+    except (OSError, ValueError):
+        return False
+    if not _set_pdeathsig(PDEATH_SIG):
+        disarm_parent_death()
+        return False
+    if os.getppid() != parent:          # (gone before it was armed: the kernel sends nothing for that)
+        stop()
+    return True
+
+
+def disarm_parent_death():
+    """START_GUARD's hand-over: the watch thread runs now (watch_parent), the kernel's signal is off again and its
+    handler the one before (the worker processes, started after this, never inherit it)."""
+    if "prev" not in _PDEATH:
+        return
+    _set_pdeathsig(0)
+    try:
+        signal.signal(PDEATH_SIG, _PDEATH.pop("prev"))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def run_server(argv):
-    """In this process: server/earthd.py with argv (the --server mode of the packaged app). The parent watch (a thread):
-    Windows, first, as always (the split there is the process's mask, whatever its threads); Linux, by earthd.main
-    right after its cores' split (START_GUARD), which wants the process at one thread (tq259: cpupin.start_split).
-    Between the two on Linux the server holds no port and has no worker: a launcher that died meanwhile is seen at once
-    when the watch starts (the parent pid differs); only a server hung inside `import earthd` outlives it."""
+    """In this process: server/earthd.py with argv (the --server mode of the packaged app). The guard that ends it
+    when its launcher is gone, from its first line: Windows, the parent watch thread before `import earthd`, as dev
+    (the split there is the process's mask, whatever its threads); Linux, the kernel's parent-death signal (no thread:
+    arm_parent_death), then by earthd.main right after its cores' split (START_GUARD) the watch thread, which the
+    split wants after it (tq259: cpupin.start_split puts the split on the whole process while it has one thread)."""
     if IS_WIN:
         watch_parent(world_server=True)
+    else:
+        arm_parent_death()
     sys.path.insert(0, os.path.join(ROOT, "server"))
     import earthd
     if not IS_WIN:
-        earthd.START_GUARD = lambda: watch_parent(world_server=True)
+        def guard():
+            watch_parent(world_server=True)
+            disarm_parent_death()
+        earthd.START_GUARD = guard
     sys.argv = ["earthd"] + argv
     earthd.main()
 
