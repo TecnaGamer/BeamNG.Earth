@@ -240,6 +240,58 @@ class RailTunnelWindowsTest(unittest.TestCase):
         self.assertAlmostEqual(float(z[0]), 10.0, delta=0.05, msg="at the west portal's bed")
         self.assertAlmostEqual(float(z[-1]), 10.0, delta=0.05, msg="at the east portal's bed")
 
+    # (Codex r263b 1, tq264: the chain's portals were found outside the scope that kept the tunnel, under a key without
+    # them; a portal missed on a short read gave a bed without it, kept and handed to the complete builds after)
+    def short_map(self, fault):
+        """The tunnel's feature without its ground parts (their cells not read yet): the same chain, no portal."""
+        import revisit
+        short = features([[(0.0, 100.0), (6000.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                         flags=[(0, "is_tunnel", 0.0, 1.0)])
+
+        def load(key):
+            if fault:
+                revisit.fault()
+            return short
+        return load
+
+    def tunnel(self, load):
+        import revisit
+        rails = [r for r in railways.parts(FRAME, [self.f], (2000.0, 50.0, 2100.0, 150.0), clip=True)
+                 if r[2] == "tunnel"]
+        with revisit.scope() as b:
+            z = railprofile.tunnel_beds(FRAME, "t", load, valley, rails)[0]
+        return z, b.complete
+
+    def fresh(self):
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        return self.tunnel(lambda key: self.f)
+
+    def test_a_tunnel_laid_on_a_short_map_read_is_not_kept(self):
+        want, ok = self.fresh()
+        self.assertTrue(ok)
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        z, ok = self.tunnel(self.short_map(fault=True))
+        self.assertFalse(ok)
+        self.assertGreater(float(np.abs(z - want).max()), 1.0, "(the fixture: a portal-less bed differs)")
+        self.assertEqual(len(railprofile._TUNNELS), 0, "a bed laid on a short read is not kept")
+        got, ok = self.tunnel(lambda key: self.f)
+        self.assertTrue(ok)
+        np.testing.assert_array_equal(got, want, "the complete build after it lays the whole tunnel")
+
+    def test_the_portals_are_in_the_tunnels_key(self):
+        """A chain read with other portals (the map's data changed, no fault) is another tunnel: never the bed kept
+        for the first."""
+        want, _ok = self.fresh()
+        railprofile._TUNNELS.clear()
+        railprofile._NODES.clear()
+        self.tunnel(self.short_map(fault=False))
+        got, ok = self.tunnel(lambda key: self.f)
+        self.assertTrue(ok)
+        np.testing.assert_array_equal(got, want)
+        self.assertEqual(len(railprofile._TUNNELS), 2, "one bed per chain and portals")
+
 
 if __name__ == "__main__":
     unittest.main()
