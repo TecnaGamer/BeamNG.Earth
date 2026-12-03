@@ -39,7 +39,13 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
 3. **A road that is neither an overpass nor a tunnel stays at ground level.**
    - It may be pushed around in plan to solve a junction.
    - It is not dug under its ground, nor lifted off it, to make room for another structure.
+   - It may follow its own terrain: its grade and curve limits are no stricter than its terrain's own, read over the
+     drivability measure's 5 m chord. The real road is drivable as built. On a deck, in a tunnel, or stacked over or
+     under another line, its class's laws hold. A major road keeps the 0.20 g drive law whatever its terrain.
    - The user's SOP: "non overpass tunnel stay at ground level but can be pushed around to solve a junction".
+   - The user approved the terrain rule on 2026-12-04, through the coordinator, on #321. The occasion was Plymouth's
+     Normandy Hill, a street climbing 14.5 % over a railway. Held to its class's 11.2 % grade and 193 m curve, it sank
+     3.7 m into its hill, and the side streets joining it went with it.
 4. **Cuts may spawn walls, and the earth behind a wall never shows through it.**
    - Earth cut to make room for a road may stand behind a retaining wall.
    - The cut is deep enough that the earth never shows through the wall.

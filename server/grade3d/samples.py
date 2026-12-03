@@ -174,25 +174,21 @@ def _foot(sm, pid, a, b):
     return j, t, d
 
 
-def pave(m):
-    """Member m's painted carriageway's half width (m): Member.pave, its travel lanes' where it has none (a deck, a
-    tunnel, a track)."""
-    return m.pave if m.pave is not None else m.lane
-
-
 def shared_ground(network, sm):
     """[(path a, sample a, path b, sample j, t, d, stretch)]: the junctions' ground (#230, the user: "road leading to
     junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
     depending on grade and movement on the ground connection node").
 
-    Two roads the map joins leave their node side by side: for as long as their carriageways overlap (their lines
-    nearer than their two painted carriageways' half widths, Member.pave: what the build lays as one surface,
-    grading.lane_surface), the two are on one pavement, which holds one height at a place. Each sample of one there
-    (a), with the other's line where it is nearest: between that path's samples j and j + 1 at t of the way, d m from
-    a. By their carriageways and not by the widths they are built to (Member.half, core): a slip road's graded core is
-    16 m wide at Boston's Storrow Drive for 2.4 m of lanes, and the trunk at the foot of its 3.8 m bank, 12 to 16 m
-    from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper. Nor by their travel lanes alone
-    (Member.lane): the build lays the carriageway, its edge strips and parking lanes too, as one surface (#321).
+    Two roads the map joins leave their node side by side: for as long as no wall fits between them (their lines
+    nearer than their travel lanes' half widths, Member.lane, and a wall's band, shoulders.wall_band: the grading's
+    ground flat at the lower's level, then its climb), the two are on one pavement, which holds one height at a place
+    (#410: Kawazu's two roads forking and joining again 6.4 to 7.3 m apart and 2 to 3.3 m apart in height, a wall's faces
+    inside both carriageways, 0.77 m ledges on their wheel tracks). Farther apart their room and wall take it
+    (grade3d.plan's room law, #319: it begins where this band ends). Each sample of one there (a), with the other's
+    line where it is nearest: between that path's samples j and j + 1 at t of the way, d m from a. By their lanes and
+    not by the widths they are built to (Member.half, core): a slip road's graded core is 16 m wide at Boston's Storrow
+    Drive for 2.4 m of lanes, and the trunk at the foot of its 3.8 m bank, 12 to 16 m from its line for 200 m, was held
+    to it, the bridges it climbs to 0.6 g steeper.
     Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
     is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
     into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
@@ -202,16 +198,18 @@ def shared_ground(network, sm):
     if len(sm.s) < 2 or not sm.joins:
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
-    lane = np.array([float(pave(m)) for m in network.members])[sm.member]
+    from . import shoulders
+    band = shoulders.wall_band()
+    lane = np.array([float(m.lane) for m in network.members])[sm.member]
     ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
-    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + float(sm.h.max()), output_type="ndarray")
+    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
     ok = (pid[a] != pid[b]) & ground[a] & ground[b]
     a, b = a[ok], b[ok]
-    ok = _to_line(sm, pid, a, b) < lane[a] + lane[b]
+    ok = _to_line(sm, pid, a, b) < lane[a] + lane[b] + band
     a, b = a[ok], b[ok]
     if not len(a):
         return []

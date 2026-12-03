@@ -466,14 +466,26 @@ def _ground_rows(pr):
     return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "ground"]
 
 
-def test_the_junction_s_ground_ends_where_the_travel_lanes_part_whatever_width_the_roads_are_built_to():
+def _row_d(sm, c):
+    """m between a junction ground row's sample and the other line's place it is held to."""
+    pa, ia, pb, jb, _k, _v, t = c
+    xa, xb = sm.xy[sm.of(pa)], sm.xy[sm.of(pb)]
+    q = xb[jb] + t * (xb[min(jb + 1, len(xb) - 1)] - xb[jb])
+    return float(np.hypot(*(xa[ia] - q)))
+
+
+def test_the_junction_s_ground_ends_where_a_wall_fits_between_their_lanes_whatever_width_they_are_built_to():
     # (Boston's Storrow Drive: a slip road's graded core mapped 16 m wide for 2.4 m of lanes; the trunk at the foot of
-    # its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it by their built widths)
+    # its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it by their built widths. One pavement while no
+    # wall fits between their travel lanes (#410), past that their room and wall, #319)
+    from grade3d import shoulders
     ms = [m._replace(half=16.0, core=16.0, lane=2.4) for m in _slip_road()]
-    _net, _sm, _lw, pr = _pose(ms, _hillside)
+    _net, sm, _lw, pr = _pose(ms, _hillside)
     rows = _ground_rows(pr)
     assert rows
-    assert max(c[5] for c in rows) < problem.JUNCTION_GRADE * 4.8
+    band = 4.8 + shoulders.wall_band()
+    d = [_row_d(sm, c) for c in rows]
+    assert max(d) < band + 1e-6 and max(d) > band - sm.h.max()
 
 
 def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at_one_level():
@@ -489,17 +501,6 @@ def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at
     assert rows(_m("over", _line(-280, -40, -280, 40), "deck", level=1.0))
     # (both under one deck: one level, one pavement)
     assert rows(_m("over", _line(40, -40, 40, 40), "deck", level=1.0))
-
-
-def test_the_junction_s_ground_is_where_the_painted_carriageways_overlap():
-    # (#321: the build lays a road's painted carriageway as one surface, edge strips and parking lanes too, not its
-    # travel lanes alone: two roads 2.4 m of lanes wide, carriageways 3.5 m, 5 m apart, share 2 m of pavement)
-    def rows(pave):
-        ms = [m._replace(lane=1.2, pave=pave) for m in _slip_road()]
-        return _ground_rows(_pose(ms, _hillside)[3])
-    narrow, wide = rows(None), rows(3.5)
-    assert len(wide) > len(narrow)
-    assert max(c[5] for c in wide) > problem.JUNCTION_GRADE * 2.4
 
 
 def _twin_approaches(kind):

@@ -12,8 +12,12 @@ over R, the line between them measured up to 7 x 4 / 25 = 1.12 times the limit (
 solved to the law, measured 0.216 g, #321). Each member keeps
 its own along a path of several: a link going on into its motorway is a link up to where it joins it (Pregerson's HOV
 connector, chained into the Century Freeway, climbed under the freeway's 844 m curves, its block with no answer). A
-road lying on ground steeper than its grade follows that ground: the terrain's own grade round each segment, where
-both its samples lie on the terrain, is allowed there.
+road on the ground may follow its own terrain (the user, 2026-12-04, AGENTS.md 3): its grade and vertical curve no
+stricter than its terrain's own, read over the measure's chord (DRIVE_CHORD_M): the grade over a chord C centred on
+each segment, the radius C^2 / |t(s - C) - 2 t(s) + t(s + C)| at each sample. The real road is drivable as built: held to
+its class's 11.2 % and 193 m, Plymouth's Normandy Hill, climbing 14.5 % over the railway, sank 3.7 m into its hill
+with the side streets joining it (#321). Where both its samples lie on the terrain: on a deck, in a tunnel, or stacked
+over or under another line (STACK_M) its class's laws hold. A major road keeps its drive law whatever its terrain.
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
@@ -49,7 +53,6 @@ from . import problem as _problem
 
 REF_KMH = 50.0              # km/h at which a metre of road a metre wide a metre off its terrain costs 1
 STACK_M = 8.0               # m along each line either side of a crossing at two layers where the terrain is neither's
-GROUND_GRADE_WIN = 5        # samples either side over which the terrain's own grade is read (a road may follow it)
 RAIL_KMH = 120.0            # a track's speed outside a city
 RAIL_CITY_KMH = 50.0        # ... and in one
 RAIL_CITY_R_MIN_M = 300.0   # m: the tightest vertical curve of a track in a city (outside: gradeshapes.R_MIN_RAIL_M)
@@ -233,14 +236,21 @@ def lay(network, samples, ground, shore=None):
         n = sl.stop - sl.start
         if n < 2:
             continue
-        # (the terrain's own grade round each segment, where both its samples lie on the terrain; a segment across a
-        # joint of two members, the joint inside it, the grade of either)
+        # (its own terrain, read over the measure's chord C, where the samples lie on the terrain: the grade over a
+        # chord centred on each segment, the radius at each sample; a segment across a joint of two members, the joint
+        # inside it, the grade of either)
+        # (a chord on the path: shortened alike either side where the path ends nearer than C)
         s, g = samples.s[sl], t[sl]
-        k = np.arange(n - 1)
-        i0, i1 = np.maximum(0, k - GROUND_GRADE_WIN), np.minimum(n - 1, k + 1 + GROUND_GRADE_WIN)
-        own = np.abs(g[i1] - g[i0]) / np.maximum(s[i1] - s[i0], 1e-3)
+        mid = (s[:-1] + s[1:]) / 2.0
+        h = np.maximum(np.minimum(DRIVE_CHORD_M / 2.0, np.minimum(mid - s[0], s[-1] - mid)), 1e-3)
+        own = np.abs(np.interp(mid + h, s, g) - np.interp(mid - h, s, g)) / (2.0 * h)
         seg = np.maximum(grade[sl][:-1], grade[sl][1:])
         glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
+        h = np.minimum(DRIVE_CHORD_M, np.minimum(s - s[0], s[-1] - s))
+        bend = np.abs(np.interp(s - h, s, g) - 2.0 * g + np.interp(s + h, s, g))
+        inner = on & np.r_[False, on[:-2] & on[2:], False] & (h > 1e-3) if n > 2 else np.zeros(n, bool)
+        own_r = np.where(inner & (bend > 1e-9), h * h / np.maximum(bend, 1e-9), np.inf)
+        R[sl] = np.where(inner & (R[sl] > 0), np.minimum(R[sl], own_r), R[sl])
     # (the sea's floor: every sample by the sea of a line on the ground, stacked or not, whose terrain is no polder's)
     lo = np.full(N, -np.inf)
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)

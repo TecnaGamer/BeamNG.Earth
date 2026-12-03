@@ -100,8 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core pave",
-                    defaults=(None, False, None, None, None, None))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core",
+                    defaults=(None, False, None, None, None))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -114,8 +114,7 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # less its shoulders, edge strips and parking lanes, at most its mapped lanes), a track's train (TRAIN_HALF_M); its
 # volume's (grade3d.samples.volumes, #155); core: the half width the build makes of it beside its lanes, as far as it
 # fits (grade3d.shoulders, #161): a road on the ground's graded core (grading.plan_halves: its carriageway as a town's,
-# and its flat verge), None: half; pave: the half width of its painted carriageway, the one surface the build lays of
-# it (grading.plan_halves, Plan.road_half: lane_surface's carriageway; grade3d.samples.shared_ground), None: lane
+# and its flat verge), None: half
 
 PATHS = gradelaw.PATHS
 MINOR = {"residential", "service", "unclassified", "living_street", "road"}
