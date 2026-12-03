@@ -121,6 +121,50 @@ class GenerationsTest(unittest.TestCase):
                 del os.environ["BNGE_STALE_ANY_SWITCHES"]
             return [g["id"] for g in revisit.older(self.d, now=10.0)]
 
+    def test_the_retired_rule_refuses_only_retired_outputs(self):
+        """(tq259 round 15, own adversarial pass on B1) The rule refuses no legitimate generation: the record register()
+        writes names its switches through the JSON file (the override's admission reads that list, not a hand-built
+        dict); plan tokens next to the retired one (rsh, rsm, rstx, rs7, xrst1) are not it; a production older() (no
+        override) serves a same-switch generation with or without names. And a register() over an older file keeps its
+        unnamed records as they were (no migration rewrites another generation's provenance)."""
+        cur = revisit.register(self.d, now=5.0)
+        with open(revisit._gens_path(self.d), encoding="utf-8") as f:
+            rec = json.load(f)[0]
+        self.assertEqual(rec["names"], sorted(n for n in os.environ if revisit.keyed_env(n)))
+        other = "0123456789abcdef" if cur["switches"] != "0123456789abcdef" else "fedcba9876543210"
+        written = []
+        for i, tail in enumerate(("", ".rsh16", ".rsh16.rsm", ".rstx", ".rs7", ".xrst1", ".rst")):
+            for j, (sw, named) in enumerate(((cur["switches"], True), (cur["switches"], False), (other, True))):
+                g = dict(rec, id=f"a{i}{j}".ljust(16, "0"), code=f"{i}{j}".ljust(40, "0"), plans=rec["plans"] + tail,
+                         switches=sw, t=4.0)
+                if not named:
+                    g.pop("names")
+                written.append(g)
+        with open(revisit._gens_path(self.d), "w", encoding="utf-8") as f:
+            json.dump(written, f)
+        stale_gens = revisit.STALE_GENS
+        self.addCleanup(setattr, revisit, "STALE_GENS", stale_gens)
+        revisit.STALE_GENS = 100
+        for override in (False, True):
+            env = {"BNGE_STALE_ANY_SWITCHES": "1"} if override else {}
+            with mock.patch.dict(os.environ, env):
+                if not override:
+                    os.environ.pop("BNGE_STALE_ANY_SWITCHES", None)
+                got = {g["id"] for g in revisit.older(self.d, now=10.0)}
+            for g in written:
+                with self.subTest(plans=g["plans"][len(rec["plans"]):], switches=g["switches"], named="names" in g,
+                                  override=override):
+                    want = not g["plans"].endswith(".rst") and (
+                        g["switches"] == cur["switches"] or (override and "names" in g))
+                    self.assertEqual(g["id"] in got, want)
+        # another start over that file: the other generations' records unchanged (unnamed ones stay unnamed)
+        revisit.register(self.d, now=6.0)
+        with open(revisit._gens_path(self.d), encoding="utf-8") as f:
+            kept = {g["id"]: g for g in json.load(f)}
+        for g in written[:revisit.GENS_KEPT - 1]:
+            if g["id"] in kept:
+                self.assertEqual(kept[g["id"]], g)
+
     def test_a_retired_output_is_never_an_older_version(self):
         """(tq259 round 15, Codex r259o-roadfix B1) An older generation is admitted (older(), the producer) and read
         (readable(): every kind's alias and the terrain block's stale_hit, the consumers) only when every key part it
