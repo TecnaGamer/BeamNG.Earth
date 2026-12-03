@@ -196,9 +196,28 @@ def test_a_truck_stands_at_every_crossing_under_a_bridge_or_a_railway():
     assert ev.crossings_under(under, [(np.array([[0.0, -40.0], [0.0, 40.0]]), [], True)]) == [0.5]  # (a railway: yes)
 
 
-def test_a_short_tunnel_is_open_ground_a_long_one_is_not():
-    assert ev._kind([(0.4, 0.5, "tunnel")], 0.45, 100.0) is None
+def test_a_tunnel_of_any_length_is_a_tunnel():
+    assert ev._kind([(0.4, 0.5, "tunnel")], 0.45, 100.0) == "tunnel"
     assert ev._kind([(0.0, 0.8, "tunnel")], 0.45, 100.0) == "tunnel"
+
+
+def test_a_short_tunnel_s_trucks_stand_on_its_floor_and_those_by_its_portals_lie_level():
+    """#270: Earth builds a short tunnel as a tube under the ground over it (Popoli's 15 m SR17 tube under the railway at
+    grade). Read as open ground, its trucks stood on the cover, 5.6 m over the floor, and the ones by its portals took their
+    pitch from the cover 3 m on: 30-40 degrees, into the railway and the tube's roof."""
+    floor = strip(-27.5, 27.5, -3.5, 3.5, 0.0)
+    roof = strip(-27.5, 27.5, -5.0, 5.0, 5.0)
+    ground = strip(-60, 60, -20, 20, 0.0)
+    tris = np.concatenate([floor, roof, ground])
+    cls = np.array([ev.ROAD] * len(floor) + [ev.TUNNEL] * len(roof) + [ev.GROUND] * len(ground), np.int8)
+    lines = {"road": [(np.array([[-60.0, 0.0], [60.0, 0.0]]), [(32.5 / 120, 87.5 / 120, "tunnel")])], "rail": []}
+    cover = lambda x, y: 5.6 if abs(x) < 27.5 else 0.0                                    # noqa: E731 (over the tube)
+    b = boxes(ev.reference_vehicles(tris, cls, lines=lines, ground=cover)[0])
+    mid, bottom = b.mean(axis=(1, 2)), b[..., 2].min(axis=(1, 2))
+    inside = np.abs(mid[:, 0]) < 27.5
+    assert inside.sum() >= 2 and np.allclose(bottom[inside], 0.0)                       # on the floor in the tube
+    assert (~inside).sum() >= 2 and np.allclose(bottom[~inside], 0.0)
+    assert np.allclose(np.ptp(b[..., 2], axis=(1, 2)), ev.TRUCK_LWH[2])                 # level, the portals' too
 
 # ---- a wagon on its rails' heads, lying along its chord ------------------------------------------------------------------------
 def rect(x0, x1, y0, y1, z):

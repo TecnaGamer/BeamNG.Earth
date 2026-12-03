@@ -220,7 +220,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
     cmd += ["--add-data", f"{os.path.join(work, npyguard.FROZEN_FILE)}{SEP}."]
     cmd += ["--onefile"] if onefile else ["--onedir"]
     if IS_WIN:
-        vf, mf = version_files(work, ver)
+        vf, mf = version_files(work, ver or version())      # (no ver given: the VERSION file's)
         cmd += ["--version-file", vf, "--manifest", mf]
     for m in mods:                                  # the server runs from launcher.py --server: all of it
         cmd += ["--hidden-import", m]

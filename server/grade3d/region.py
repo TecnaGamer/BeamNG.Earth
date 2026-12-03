@@ -1,6 +1,6 @@
 """Step 9 of the 3D solve: the solve in the build, what _Planner._shape_region gives a map cell.
 
-    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck])]}  a cell's heights (outputs' form), from the
+    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck, on])]}  a cell's heights (outputs' form), from the
                                                                     blocks, and what its sides are narrowed by (shoulders)
     block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
 
@@ -365,10 +365,11 @@ def _on_decks(xy, spans):
 
 
 def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode, narrow[, deck])]} of map cell home: its members' pieces, their heights the blocks' blended,
-    and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the blocks
-    make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along the
-    piece), its narrow then the road's on the ground all along. The members as the solve has them, the
+    """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the blocks'
+    blended, and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the
+    blocks make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along
+    the piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,)
+    bool, _on_decks of the blocks' decks: the one answer to where the solve made a deck of it). The members as the solve has them, the
     map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
     import roads as _roads
     lo, hi = cell_box(planner, home)
@@ -436,6 +437,6 @@ def cell_profiles(planner, home):
             s = np.asarray(s, np.float64)
             near = on[np.abs(s[:, None] - s[on][None]).argmin(1)]
             item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
-                    narrow[near])
+                    narrow[near], lids[n].copy())
         prof.setdefault(outputs.fid_of(m), []).append(item)
     return prof
