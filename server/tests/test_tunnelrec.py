@@ -154,7 +154,10 @@ class RecordEnds(unittest.TestCase):
         joint, no stub rule, no nearest-portal-of-the-feature lookup for a part end."""
         import inspect
         src = inspect.getsource(tunnelrec.solve)
-        self.assertIn("_ends(", src)
+        # (695, tq259: _prep decides each end (_decide: _ends, _seams, _free_ends) for builds() and solve() alike)
+        self.assertIn("_decide(", inspect.getsource(tunnelrec._prep))
+        self.assertIn("_ends(", inspect.getsource(tunnelrec._decide))
+        self.assertNotIn("roadsys_tunnel_mouths", src)
         for gone in ("JOIN_M", "_joints", "STUB_M", "PORTAL_FACE_COS"):
             self.assertNotIn(gone, src)
         self.assertFalse(hasattr(tunnelrec, "_joints"))
@@ -215,8 +218,10 @@ class SeamMouths(unittest.TestCase):
         frame = SimpleNamespace(geodetic_to_enu=lambda la, lo, z: (None, None, np.asarray(z, np.float64)))
         store = SimpleNamespace(frame=frame, raw=None, _ground=lambda xy: np.where(np.asarray(xy)[:, 0] < 95.5, 30.0, 0.5),
                                 _ends_ground=lambda q: np.zeros(len(q)), _road_caps=None)
-        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: (keys, lls, lines, [None], per)), \
-                mock.patch.object(fast._ef, "roadsys_tunnel_mouths", lambda sqs: [self.OUT, self.GAP], create=True):
+        mouths = [self.OUT, self.GAP]
+        own, fill, free = tunnelrec._decide(lines, ["a", "b"], [p[3] for p in per], mouths)
+        self.assertEqual(free, [])
+        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: (keys, lls, lines, [None], per, mouths, own, fill)):
             out = tunnelrec.solve(store, set(keys), pool)
         floor, secs, subs, holes, joints = out[keys[0]]
         self.assertEqual((secs, holes, joints), ([(0, 2, 2)], {0: (20.0, 12.0)}, (False, False)))
@@ -224,6 +229,51 @@ class SeamMouths(unittest.TestCase):
         floor, secs, subs, holes, joints = out[keys[1]]
         self.assertEqual((secs, holes), ([(0, 3, 0)], {}))
         self.assertEqual(subs, {0: (0, None, None, None, None)})
+
+
+class FreeEnds(unittest.TestCase):
+    """(695, tq259, Codex r259-roadfix #1) A covered part end that owns no record portal and meets no other end of the
+    network (no verified continuation) sends the network to the legacy solve, builds() and solve() alike (_prep: one
+    _decide); never a covered section published with no frame, hole or hand-over."""
+
+    A = np.array([[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]])
+    B = np.array([[100.3, 0.0], [150.0, 0.0]])          # (A's joint: the same map vertex, 0.3 m apart by the cells' copies)
+
+    @staticmethod
+    def m(ox, reach=20.0, f="a"):
+        return (ox, 0.0, 1.0, 0.0, reach, f, f, ox, 0.0, False)
+
+    def test_cases(self):
+        D = tunnelrec._decide
+        cov = lambda n: np.full(n, 2)
+        # a lone covered part owning both its portals: built; one owning none at an end: free there
+        self.assertEqual(D([self.A], ["a"], [cov(3)], [self.m(0.0), self.m(100.0)])[2], [])
+        self.assertEqual(D([self.A], ["a"], [cov(3)], [self.m(0.0)])[2], [(0, 1)])
+        # Codex's fixture: the portal's owner point 2.98 m off the part's end (two metrics' cuts): free, not a joint
+        self.assertEqual(D([self.A], ["a"], [cov(3)], [self.m(0.0), self.m(100.0 - 2.98)])[2], [(0, 1)])
+        # a joint: another part's end within OWN_M (its own end free in turn unless owned)
+        self.assertEqual(D([self.A, self.B], ["a", "a"], [cov(3), cov(2)], [self.m(0.0), self.m(150.0)])[2], [])
+        far = self.B + [tunnelrec.OWN_M + 0.01, 0.0]
+        self.assertEqual(D([self.A, far], ["a", "a"], [cov(3), cov(2)], [self.m(0.0), self.m(far[-1][0])])[2], [(0, 1), (1, 0)])
+        # a daylight end (the record's kinds 0 there: a stub, a gap) needs no portal
+        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 0])], [self.m(0.0)])[2], [])
+        # a 255 end (a hair past the run) takes its neighbour's kind: covered, free
+        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 255])], [self.m(0.0)])[2], [(0, 1)])
+        # a loop: the part's own other end meets it
+        loop = np.array([[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 0.0]])
+        self.assertEqual(D([loop], ["a"], [cov(4)], [])[2], [])
+
+    def test_builds_and_solve_read_one_decision(self):
+        from unittest import mock
+        calls = []
+
+        def prep(store, comp, pool, count=True):
+            calls.append(count)
+            return None
+        with mock.patch.object(tunnelrec, "_prep", prep):
+            self.assertFalse(tunnelrec.builds(None, set(), {}))
+            self.assertIsNone(tunnelrec.solve(None, set(), {}))
+        self.assertEqual(calls, [False, True])
 
 
 class LegacyPins(unittest.TestCase):

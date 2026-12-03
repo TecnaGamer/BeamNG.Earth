@@ -51,6 +51,12 @@ const HELD_MAJOR: [&str; 6] = ["motorway", "motorway_link", "trunk", "trunk_link
 const HELD_MAJOR_LOW_M: f64 = 5.0;
 const DECK_PAST_M: f64 = 60.0;          // (M5) m past a mapped structure end a deck of the deck builder still takes its profile
 const FEAT_TOL_M: f64 = 2.0;
+/// (695, tq259) m the net line between two knots ds apart along it with chord c lies off that chord at most: the
+/// semi-minor axis of the ellipse with foci the knots and major axis ds (every path of length ds between them lies in
+/// it). 0 for a straight stretch; at most ds / 2 (prof::H_M / 2 for road knots).
+fn chord_slack(ds: f64, c: f64) -> f64 { 0.5 * (ds * ds - c * c).max(0.0).sqrt() }
+/// (695, tq259) the grid radius round a point that holds every stroke whose envelope (project_env) is within r of it.
+const ENV_M: f64 = prof::H_M / 2.0;
 const PIN_STEP_M: f64 = 2.5;
 const PIN_FINE_M: f64 = 0.25;
 const PIN_FINE_REACH_M: f64 = 20.0;
@@ -466,7 +472,18 @@ impl SqStroke {
     }
     /// (station, offset) of q on the kept knots' polyline (nearest; ties the first) and the tangent there.
     fn project(&self, q: P2) -> (f64, f64, P2) {
+        let (s, d, t, _g) = self.project_env(q);
+        (s, d, t)
+    }
+    /// project, and (695, tq259, Codex r259-roadfix #1) how far q lies outside the line's own envelope: the least over
+    /// the knot segments of (q's distance from the chord less chord_slack). The knots are points of the net line at
+    /// stations s (prof::knot_points, deck.rs KNOT_M); between two of them the line is ds = s[k+1] - s[k] long, so every
+    /// point of it lies within chord_slack of their chord (the exact ellipse bound). A map vertex at a corner the
+    /// chord cuts (5 m knots: up to 2.5 m off, a 60 degree corner 1.06 m) is on its own stroke by this test, as a
+    /// point on a straight stretch is by its offset; the station is still the nearest chord point's.
+    fn project_env(&self, q: P2) -> (f64, f64, P2, f64) {
         let mut best = (f64::INFINITY, 0.0, [1.0, 0.0]);
+        let mut g = f64::INFINITY;
         for k in 0..self.pts.len().saturating_sub(1) {
             let (a, b) = (self.pts[k], self.pts[k + 1]);
             let ab = sub(b, a);
@@ -474,8 +491,10 @@ impl SqStroke {
             let u = if l2 > 0.0 { clampf(dot(sub(q, a), ab) / l2, 0.0, 1.0) } else { 0.0 };
             let d = norm(sub(q, lerp(a, b, u)));
             if d < best.0 { best = (d, self.s[k] + (self.s[k + 1] - self.s[k]) * u, unit(ab).unwrap_or([1.0, 0.0])); }
+            g = g.min(d - chord_slack(self.s[k + 1] - self.s[k], l2.sqrt()));
         }
-        (best.1, best.0, best.2)
+        if self.pts.len() == 1 { g = norm(sub(q, self.pts[0])); }
+        (best.1, best.0, best.2, g)
     }
 }
 
@@ -518,10 +537,12 @@ impl Square {
     pub fn sample(&self, q: P2, t: Option<P2>, feat: &str, deck: bool) -> Option<f64> {
         let r = if deck { MATCH_M } else { ROAD_MATCH_M };
         let mut best: Option<(f64, u64, f64)> = None;
-        for k in self.near(q, r) {
+        // (695, tq259, Codex r259-roadfix #1: a road's vertex within ROAD_MATCH_M of its stroke's envelope, not of the
+        // knots' chord, which cuts a corner by up to H_M / 2; a deck's knots are KNOT_M apart, within MATCH_M anyway)
+        for k in self.near(q, if deck { r } else { r + ENV_M }) {
             let st = &self.strokes[k];
-            let (s, d, ts) = st.project(q);
-            if d > r { continue; }
+            let (s, d, ts, g) = st.project_env(q);
+            if if deck { d > r } else { g > r } { continue; }
             // (its feature there, give or take FEAT_TOL_M: a deck's end vertex is its feature's end, where the knots'
             // chord may put the foot on the next feature)
             if !st.feats.iter().any(|f| f.2 == feat && s >= f.0 - FEAT_TOL_M && s <= f.1 + FEAT_TOL_M) { continue; }
@@ -537,10 +558,10 @@ impl Square {
     /// ROAD_MATCH_M (ties by uid), as `sample` finds it. None: no such stroke here.
     pub fn tunnel_at(&self, q: P2, t: Option<P2>, feat: &str) -> Option<(u8, f64)> {
         let mut best: Option<(f64, u64, (u8, f64))> = None;
-        for k in self.near(q, ROAD_MATCH_M) {
+        for k in self.near(q, ROAD_MATCH_M + ENV_M) {
             let st = &self.strokes[k];
-            let (s, d, ts) = st.project(q);
-            if d > ROAD_MATCH_M { continue; }
+            let (s, d, ts, g) = st.project_env(q);
+            if g > ROAD_MATCH_M { continue; }       // (695: as sample's, the envelope's)
             if !st.feats.iter().any(|f| f.2 == feat && s >= f.0 - FEAT_TOL_M && s <= f.1 + FEAT_TOL_M) { continue; }
             if let Some(t) = t { if absf(dot(t, ts)) < MATCH_COS { continue; } }
             let got = st.run_at(s);
@@ -573,19 +594,23 @@ impl Square {
             for r in &st.tun {
                 for (s, hole, own, sign) in r.mouths() {
                     let Some((p, t)) = at(s) else { continue };
-                    if !(p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3]) { continue; }
-                    let f = st.feature_at(s).unwrap_or("").to_string();
                     // (the owner's range: SqStroke.sup's tunnel intervals are the record's ranges in order; from_bytes
                     // and keep_ends hold own.range < tq.len(), pins holds tq.len() == the intervals')
                     let Some(&(ra, rb)) = tunnels.get(own.range) else { continue };
                     let e = if own.hi { rb } else { ra };
-                    let inside = if own.hi { (e - 0.01).max(ra) } else { (e + 0.01).min(rb) };
-                    let of = st.feature_at(inside).or(st.feature_at(s)).unwrap_or("").to_string();
                     // (the owner point: the range end's exact mapped point (tpts, the net line's: the map vertex Python's
                     // part ends at), not the knots' chord through it, which cuts a corner by up to h / 2; a square
                     // without tpts (none: tunnels off) the chord's)
                     let op = st.tpts.get(own.range).map(|q| q[own.hi as usize])
                         .unwrap_or_else(|| if own.inner { at(e).map(|x| x.0).unwrap_or(p) } else { p });
+                    // (695, tq259, Codex r259-roadfix #1) the square of an outer portal is the one holding its exact
+                    // point (op: the part end the builder's box holds), not the chord's p, which may lie in a square
+                    // off that box; a gap mouth's is its own point's (op names its range's end, elsewhere)
+                    let sel = if own.inner { p } else { op };
+                    if !(sel[0] >= b[0] && sel[0] < b[2] && sel[1] >= b[1] && sel[1] < b[3]) { continue; }
+                    let f = st.feature_at(s).unwrap_or("").to_string();
+                    let inside = if own.hi { (e - 0.01).max(ra) } else { (e + 0.01).min(rb) };
+                    let of = st.feature_at(inside).or(st.feature_at(s)).unwrap_or("").to_string();
                     out.push((p, [t[0] * sign, t[1] * sign], hole, f, st.uid, TunEnd { feat: of, p: op }, own.inner));
                 }
             }
@@ -1997,6 +2022,40 @@ mod tests {
         bad.strokes[k].tq[0][1].feat.push('x');
         assert!(Square::from_bytes(&bad.to_bytes()).is_err());
         assert!(Square::from_bytes(&sq.to_bytes()).is_ok());
+    }
+
+    /// (695, tq259, Codex r259-roadfix #1) The corner fixture's map vertex reads its own stroke: tunnel_at and sample
+    /// (non-deck) match within ROAD_MATCH_M of the line's envelope between two knots (project_env), not of the knots'
+    /// chord, which lies over ROAD_MATCH_M off the vertex there (694: None, the network fell back as "unmatched"); and
+    /// the outer portal there is exported by the square holding its exact point (the part end), not the chord's.
+    #[test]
+    fn a_corner_vertex_is_on_its_own_stroke_and_its_portal_in_its_own_square() {
+        let (c, sn) = (0.5f64, 0.866_025_403_784_438_6f64);
+        // (the vertex 0.4 m under the square's north edge: the chord through the corner runs inside the turn, north of it)
+        let v = [602.5, 1999.6];
+        let mut t = seg("t|0", &[[100.0, v[1]], v, [v[0] + 800.0 * c, v[1] + 800.0 * sn]], 4, 0, 60.0, &[], None);
+        let len = 502.5 + 800.0;
+        t.tunnel = vec![(300.0 / len, 502.5 / len)];
+        t.level = vec![(300.0 / len, 502.5 / len, -1.0)];
+        let p = Place { segs: vec![t], ..Default::default() };
+        let flat = |pts: &[P2]| -> Vec<f64> { vec![50.0; pts.len()] };
+        prof::store_clear();
+        let sq = solve(&p, (0, 0), &flat, Opts { tunnels: true, ..Default::default() });
+        prof::store_clear();
+        let up = solve(&p, (0, 1), &flat, Opts { tunnels: true, ..Default::default() });
+        // (the chord is over ROAD_MATCH_M off the vertex: the old test refused it)
+        let k = sq.strokes.iter().position(|s| !s.tun.is_empty()).expect("the tunnel's stroke");
+        let (_s, d, _t, g) = sq.strokes[k].project_env(v);
+        assert!(d > ROAD_MATCH_M && g <= ROAD_MATCH_M, "chord offset {}, envelope gap {}", d, g);
+        assert!(sq.tunnel_at(v, None, "t").is_some(), "tunnel_at at the corner vertex");
+        assert!(sq.sample(v, None, "t", false).map(|z| z.is_finite()).unwrap_or(false), "sample at the corner vertex");
+        // (a point 1.5 m off the envelope on the outside of the turn is still no match: the slack is the envelope's only)
+        assert!(sq.tunnel_at([v[0], v[1] - 2.0 - d], None, "t").is_none());
+        let own = |s: &Square| s.tunnel_mouths().into_iter()
+            .filter(|m| !m.6 && absf(m.5.p[0] - v[0]) < 1e-6 && absf(m.5.p[1] - v[1]) < 1e-6).collect::<Vec<_>>();
+        let (a, b) = (own(&sq), own(&up));
+        assert_eq!((a.len(), b.len()), (1, 0), "the portal in the square of its exact point only: {:?} / {:?}", a, b);
+        assert!(a[0].0[1] >= 2000.0, "the fixture's chord point lies in the next square: {:?}", a[0].0);
     }
 
     /// (695, tq259, Codex r259-roadfix #2) A station between two runs of one range reads the record's answer: a gap's

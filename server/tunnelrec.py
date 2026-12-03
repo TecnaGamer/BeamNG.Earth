@@ -30,7 +30,7 @@ HOLE_MARGIN_M = 0.5         # m round the tube's footprint the holes reach (tunn
 HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is under all its corners' ground
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
 WAY_STEP_M = 2.0            # (r4) m between the ground samples of the covered-way test (_covered_way)
-STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0, "unowned": 0}
+STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0, "unowned": 0, "unowned_free": 0}
 _lock = threading.Lock()
 
 
@@ -88,7 +88,7 @@ def _ends(lines, feats, mouths):
     return out
 
 
-def _seams(lines, feats, kinds, mouths, own):
+def _seams(lines, feats, kinds, mouths, own, count=True):
     """(695, tq259, Codex r259-roadfix #2) A record gap mouth (inner: a covered run's end next to a daylight gap) whose
     point is a part's end, at a feature seam the pool cut there: (own, kinds) with each such end settled from the
     record. The end whose next vertex is covered (kinds after the 255 fill) and lies inward of the mouth (against its
@@ -96,7 +96,7 @@ def _seams(lines, feats, kinds, mouths, own):
     is the gap's (kind 0) IS the mouth seen from the gap: its own vertex reads 0 (no covered sliver on the gap's side,
     no portal, no hole). Matched on the point (OWN_M) and on the mouth's feature being one of the parts meeting there
     (the record names the feature at the seam's station, either side's); a mouth two ends would both own is owned by
-    neither (counted "unowned"). own: _ends' list (tuples), kinds: per part arrays; both copied, never changed."""
+    neither (counted "unowned" when count). own: _ends' list (tuples), kinds: per part arrays; both copied, never changed."""
     own = [list(o) for o in own]
     kinds = [np.array(k, copy=True) for k in kinds]
     for mx, my, dx, dy, reach, f, _of, _ox, _oy, inner in mouths:
@@ -120,7 +120,7 @@ def _seams(lines, feats, kinds, mouths, own):
                 claim.append((i, e))
         if len(claim) == 1:
             own[claim[0][0]][claim[0][1]] = float(reach)
-        elif claim:
+        elif claim and count:
             _count("unowned")
     return [tuple(o) for o in own], kinds
 
@@ -180,9 +180,12 @@ def _covered_way(store, keys, pool):
 
 
 def _prep(store, comp, pool, count=True):
-    """solve's record reads for the network comp: (keys, lls, lines, sqs, [(feat, tangents, z, kinds, cmin)]), or None
-    when the record does not build it (the legacy solve: a covered way at the street's level (_covered_way), a square
-    not at hand, a vertex on no stroke of its feature, a floor not finite). One test for the solve and for the grading's legacy targets (builds), so the two never differ."""
+    """solve's record reads for the network comp: (keys, lls, lines, sqs, [(feat, tangents, z, kinds, cmin)], mouths,
+    own, fill), or None when the record does not build it (the legacy solve: a covered way at the street's level
+    (_covered_way), a square not at hand, a vertex on no stroke of its feature, a floor not finite, a free covered end
+    (_free_ends)). mouths: roadsys_tunnel_mouths; own: each part end's owned portal reach or None (_ends, then _seams);
+    fill: per part the kinds with 255 filled (_fill) and _seams' gap-side ends. One decision for the solve and for the
+    grading's legacy targets (builds), so the two never differ."""
     import fast
     fast.require(KERNEL, "roadsys_tunnel_kinds")
     keys = [k for k in sorted(comp, key=str) if len(pool[k][1]) >= 2]
@@ -226,7 +229,59 @@ def _prep(store, comp, pool, count=True):
                 _count("unmatched")
             return None
         per.append((feat, tg, z, kinds, cmin))
-    return keys, lls, lines, sqs, per
+    mouths = fast._ef.roadsys_tunnel_mouths(sqs)
+    own, fill, free = _decide(lines, [p[0] for p in per], [p[3] for p in per], mouths, count)
+    if free:
+        if count:
+            _count("unowned_free")
+        return None
+    return keys, lls, lines, sqs, per, mouths, own, fill
+
+
+def _decide(lines, feats, kinds_of, mouths, count=True):
+    """(own, fill, free) of a network's parts (lines, their features, the record's kinds per vertex, its portals):
+    each part end's owned portal reach or None (_ends: the one answer for the hand-over, the portals and their holes;
+    an end owning none is a joint, 695: no distance or facing inference, no stub rule here: the record's), then the
+    gap mouths at feature seams settled (_seams, Codex r259-roadfix #2: the covered side's end owns it); the filled
+    kinds (_fill, _seams'); the free covered ends (_free_ends: any, and the network stays on the legacy solve)."""
+    own = _ends(lines, feats, mouths)
+    own, fill = _seams(lines, feats, _fill(kinds_of), mouths, own, count)
+    return own, fill, _free_ends(lines, own, fill)
+
+
+def _fill(kinds_of):
+    """Per part the kinds with every 255 (a vertex on no covered run: a part's end a hair past its run's) its previous
+    vertex's kind, a leading run of them 2 (a vertex between two runs of one range reads the record's own answer,
+    SqStroke::run_at: a gap's next to a gap). Copies."""
+    out = []
+    for k in kinds_of:
+        kinds = np.array(k, copy=True)
+        for j in range(len(kinds)):
+            if kinds[j] == 255:
+                kinds[j] = kinds[j - 1] if j > 0 and kinds[j - 1] != 255 else 2
+        out.append(kinds)
+    return out
+
+
+def _free_ends(lines, own, fill):
+    """(695, tq259, Codex r259-roadfix #1: no silent covered end) [(part, end)] of the ends whose section is covered
+    (fill there not 0) that own no record portal (own None) and that no other end of the network meets within OWN_M
+    (another part's, or the same part's other end: a loop): no portal, no hole, no hand-over and no verified
+    continuation (the record's portal not exported, or its point more than OWN_M off: frames, a square off the box).
+    Any: the network stays on the legacy solve (builds and solve alike, _prep). A part end inside a tunnel is a
+    segment joint (Overture's roads come whole in every cell, never clipped at one, and the canonical resolve reads the
+    cells of every part's ends), so its continuation is in the network; past TUNNEL_CANON_CELLS a part may be missing:
+    the fallback is right there."""
+    ends = [(i, e, np.asarray(ln[-1 if e else 0], np.float64)) for i, ln in enumerate(lines) if len(ln) >= 2
+            for e in (0, 1)]
+    out = []
+    for i, e, p in ends:
+        if own[i][e] is not None or int(fill[i][-1 if e else 0]) == 0:
+            continue
+        if not any((j, f) != (i, e) and float(dnp.hypot(float(q[0]) - float(p[0]), float(q[1]) - float(p[1]))) < OWN_M
+                   for j, f, q in ends):
+            out.append((i, e))
+    return out
 
 
 def builds(store, comp, pool):
@@ -248,23 +303,9 @@ def solve(store, comp, pool, ground=None):
     got = _prep(store, comp, pool)
     if got is None:
         return None
-    keys, lls, lines, sqs, per = got
+    # (695, tq259: the portals, each end's owned one and the filled kinds are _prep's, the decision builds() reads too)
+    keys, lls, lines, sqs, per, mouths, own, fill = got
     sf = store.frame
-    mouths = fast._ef.roadsys_tunnel_mouths(sqs)
-    # each part end's own record portal (_ends): the one answer for the hand-over, the portals and their holes; an end
-    # owning none is a joint (695: no distance or facing inference, no stub rule here: the record's)
-    own = _ends(lines, [p[0] for p in per], mouths)
-    # a vertex on no covered run (a part's end a hair past its run's): its neighbour's kind (a vertex between two runs of
-    # one range reads the record's own answer, SqStroke::run_at: a gap's next to a gap)
-    fill = []
-    for i in range(len(keys)):
-        kinds = per[i][3].copy()
-        for j in range(len(kinds)):
-            if kinds[j] == 255:
-                kinds[j] = kinds[j - 1] if j > 0 and kinds[j - 1] != 255 else 2
-        fill.append(kinds)
-    # (695, tq259, Codex r259-roadfix #2) a gap mouth at a part's end (a feature seam): the covered side's end owns it
-    own, fill = _seams(lines, [p[0] for p in per], fill, mouths, own)
     for i in range(len(keys)):
         for e in (0, 1):
             # (a diagnostic only: an end owning no portal although a portal of its feature lies near; were the two
