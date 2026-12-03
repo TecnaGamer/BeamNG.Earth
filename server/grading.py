@@ -1234,10 +1234,36 @@ def _add_cuts(frame, plans, elev):
             lone = shallow & ~climb[:, ::-1]
             for side, c0 in ((0, 0), (1, 3)):
                 cut[lone[:, side], c0:c0 + 3] = np.nan
+            # (and down toward the road over the ends of each of its runs as the wall's top comes down there,
+            # roads.wall_taper: the cut stood at full height over a tapered wall's top, the bank through its soil top in
+            # shards beside the street between the A25's boxes at Popoli, GitHub fork #265)
+            low = zmin + roadsmod.WALL_TAPER_LOW_M
             for c in (1, 4):
                 cut[:, c] = np.minimum(cut[:, c], zmin + getattr(p, "max_wall", WALL_MAX_H_M))
+                run = np.isfinite(cut[:, c])
+                if run.any():
+                    f = _cut_taper(p.xy, run)
+                    cut[run, c] = np.minimum(cut[run, c], low[run] + (cut[run, c] - low[run]).clip(0) * f[run])
             if np.isfinite(cut[:, 0]).any() or np.isfinite(cut[:, 3]).any():
                 p.cut = cut
+
+
+def _cut_taper(xy, run):
+    """Per segment of a plan's line xy (k, 2): the wall's height factor (roads.wall_taper) over each run of segments run
+    (k - 1,), measured along the run from its first vertex to its last, the mean of a segment's two vertices'. Pure."""
+    f = np.zeros(len(run))
+    i = 0
+    while i < len(run):
+        if not run[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(run) and run[j + 1]:
+            j += 1
+        fv = roadsmod.wall_taper(np.asarray(xy, np.float64)[i:j + 2, :2], np.ones(j - i + 2, bool))
+        f[i:j + 1] = 0.5 * (fv[:-1] + fv[1:])
+        i = j + 1
+    return f
 
 
 LL_GRID_M = 32.0       # m: enu_to_ll_dense's node spacing (the frame's conversion is smooth to < 0.1 mm over a cell)
@@ -2746,11 +2772,9 @@ class _Planner:
                                                                          rough=rough)):
                 if p is not None:
                     p.rid = road_id(fid)
-                    import lanesections
                     fi = feats.index(fid)
-                    # (the graded core follows the tapers: a lane section's, and with the speed tapers every
-                    # road's, roads.SPEED_TAPERS)
-                    if fi >= 0 and (roadsmod.SPEED_TAPERS or lanesections.profile(feats, fi)):
+                    # (the graded core follows every road's tapers, roads.road_tapers)
+                    if fi >= 0:
                         la, lo, _ = self.frame.enu_to_geodetic(p.xy[:, 0], p.xy[:, 1], 0.)
                         tp = roadsmod.road_tapers(feats, None, self.widths)[fi]
                         ws = roadsmod.taper_widths(part[1].width, tp, lo, la)
@@ -3724,7 +3748,7 @@ class _Planner:
                 continue
             xy, e = items[q][0], np.asarray(items[q][4 if deck and len(items[q]) > 4 else 3], np.float64)
             w = e[j] + (e[j + 1] - e[j]) * t
-            same = float(np.dot(tan[n], np.asarray(xy[j + 1], np.float64) - np.asarray(xy[j], np.float64))) >= 0.0
+            same = float(dnp.dot(tan[n], np.asarray(xy[j + 1], np.float64) - np.asarray(xy[j], np.float64))) >= 0.0
             out[n] = w if same else w[::-1]
         return out[:, 0], out[:, 1]
 
@@ -3734,7 +3758,7 @@ class _Planner:
         line = np.asarray(line, np.float64)[:, :2]
         s_ = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
         ss = np.r_[np.arange(0.0, s_[-1], SHAPES_CELL_STEP_M), s_[-1]]
-        dense = np.c_[np.interp(ss, s_, line[:, 0]), np.interp(ss, s_, line[:, 1])]
+        dense = np.c_[dnp.interp(ss, s_, line[:, 0]), dnp.interp(ss, s_, line[:, 1])]
         la, lo, _ = self.frame.enu_to_geodetic(dense[:, 0], dense[:, 1], 0.0)
         return sorted({mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}, key=str)
 
@@ -3849,10 +3873,10 @@ class _Planner:
                 ll = np.asarray(f.lonlat[int(f.coord_off[r0]):int(f.coord_off[r0 + 1])], np.float64)
                 e, n_, _ = self.frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
                 line = np.stack([np.asarray(e, np.float64), np.asarray(n_, np.float64)], axis=1)
-                s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(line, axis=0).T))]
+                s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
                 at = [float(tab.start[r]) * float(s[-1]) for r in rows]
                 out[fid] = (frozenset(str(tab.value[r]) for r in rows),
-                            tuple((str(tab.value[r]), float(np.interp(a, s, line[:, 0])), float(np.interp(a, s, line[:, 1])))
+                            tuple((str(tab.value[r]), float(dnp.interp(a, s, line[:, 0])), float(dnp.interp(a, s, line[:, 1])))
                                   for r, a in zip(rows, at)), tuple(at), line, s)
         with self.lock:
             if len(memo) > 256:
@@ -6874,7 +6898,7 @@ def solved_line(xy, z, what=None):
         return z
     xy = np.asarray(xy, np.float64)[:, :2]
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    return np.interp(s, s[ok], z[ok])
+    return dnp.interp(s, s[ok], z[ok])
 
 
 def _deck_z_hook(frame, lines, fids=None):
@@ -7047,9 +7071,9 @@ def _ring_fraction(ring, p):
     pp = np.array([p[0] * c, p[1]]) * 111320.0
     a, b = q[:-1], q[1:]
     ab = b - a
-    L = np.hypot(ab[:, 0], ab[:, 1])
+    L = dnp.hypot(ab[:, 0], ab[:, 1])
     t = np.clip(((pp - a) * ab).sum(1) / np.maximum(L * L, 1e-12), 0.0, 1.0)
-    d = np.hypot(*(a + t[:, None] * ab - pp).T)
+    d = dnp.hypot(*(a + t[:, None] * ab - pp).T)
     k = int(np.argmin(d))
     s = np.r_[0.0, np.cumsum(L)]
     return float((s[k] + t[k] * L[k]) / max(s[-1], 1e-9)), float(d[k])
@@ -7105,7 +7129,7 @@ def _solved_decks(store, feats, i):
     for a, b in spans:
         # (the deck's points every metre on this copy of the road: a layer holds a long road cut to its cell, and the
         # blocks hold the road's decks wherever they are along it)
-        n = max(2, int(np.ceil(float(np.hypot(*(np.asarray(b) - np.asarray(a)))))) + 1)
+        n = max(2, int(np.ceil(float(dnp.hypot(*(np.asarray(b) - np.asarray(a)))))) + 1)
         ab = np.linspace(np.asarray(a, np.float64), np.asarray(b, np.float64), n)
         la, lo_, _ = pl.frame.enu_to_geodetic(ab[:, 0], ab[:, 1], 0.0)
         on = [_ring_fraction(ring, (float(x), float(y))) for x, y in zip(np.asarray(lo_), np.asarray(la))]
@@ -7867,7 +7891,7 @@ def _lane_pick(px, py, segs, lift, decks=None):
     qx, qy = px[P] - a[S, 0], py[P] - a[S, 1]
     t = (qx * abx + qy * aby) / (ln * ln)
     tc = np.clip(t, 0.0, 1.0)
-    d = np.hypot(qx - tc * abx, qy - tc * aby)
+    d = dnp.hypot(qx - tc * abx, qy - tc * aby)
     # (the core and carriageway on the point's side end at the road's line, as gradebins' hs = min(h, cwall) on the
     # same side of the segment; beside the segment, inside its line, the point is the road's own, #173: not round past
     # its ends, where a road's plan stops at a bridge's abutment and its round end reached over the road under the
@@ -9060,7 +9084,7 @@ def blend_teeth_m(dz):
     break across the square's diagonal: roadmesh.GRID_DIAG_M). Pure."""
     dz = np.asarray(dz, np.float64)
     run = np.clip(SLOPE_RUN * dz, T_MIN, T_MAX)
-    return 6.0 * dz / run ** 2 * roadsmod.roadmesh.GRID_M ** 2 / 4.0
+    return 6.0 * dz / dnp.sq(run) * dnp.sq(roadsmod.roadmesh.GRID_M) / 4.0
 
 
 def fill_wall_at(dz, max_h):
@@ -9227,9 +9251,9 @@ def abutment_walls(plans, specs, ground):
             z = np.asarray(a.z, f64)
             end, back, ze = (xy[0], xy[1], float(z[0])) if e == 0 else (xy[-1], xy[-2], float(z[-1]))
             along = end - back
-            if float(np.hypot(*along)) <= 1e-6 or ze - float(np.asarray(ground(end[None, :]), f64)[0]) <= WALL_CUT_M:
+            if float(dnp.hypot(*along)) <= 1e-6 or ze - float(np.asarray(ground(end[None, :]), f64)[0]) <= WALL_CUT_M:
                 continue
-            along /= np.hypot(*along)
+            along /= dnp.hypot(*along)
             # (the end line across the approach's core, the end itself first: a point about every metre)
             q = np.concatenate([end[None, :], end[None, :] + np.linspace(-a.half, a.half, max(2, int(math.ceil(
                 2.0 * a.half)) + 1))[:, None] * np.array([-along[1], along[0]])[None, :]])

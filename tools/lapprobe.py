@@ -36,7 +36,7 @@ RECOMMENDED = ["--deshadow", "full", "--near-visual", "detail", "--airports", "o
 SWITCHES = ("BNE_BATTER=vanilla,BNE_DECK_K_SPEED=on,BNE_FAST_DECK_ENDS=on,BNE_FAST_DECK_GROUND=on,BNE_FAST_GAP=on,"
             "BNE_FOOT_CLEAR=on,BNE_GEN_GROUND=on,BNE_RACEWAY_DIG=on,BNE_RACEWAY_PROPS=on,BNE_RAIL_CURVES=on,"
             "BNE_RAIL_LIFECYCLE=on,BNE_RAIL_ROAD_FIT=on,BNE_ROADSHAPE=sheet,BNE_SIDEWALK_V2=on,"
-            "BNE_SPEED_TAPERS=on,BNE_SURFACE_V2=on,BNE_TUNNEL_ROAD_OVER=on")
+            "BNE_SURFACE_V2=on,BNE_TUNNEL_ROAD_OVER=on")
 DT = 1.0 / 60.0
 LOG_TS = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}) ")
 COUNTS = {"builds": re.compile(r"INFO earthd: terrain \(\d+, "),

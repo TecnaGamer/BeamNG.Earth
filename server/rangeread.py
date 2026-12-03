@@ -171,6 +171,11 @@ def pinned_version(fetcher, url, folder, kind, ttl_s, retry_s, what):
         if etag is None:
             raise RangeError(f"{url}: unreachable at the last try")
         return etag, size, left
+    # The ask claims the marker first, its count as it is: every other thread and road-tile process takes the answer
+    # above at once (the pin, or RangeError) instead of asking a dead host too, each waiting out its connect timeouts
+    # (2026-11-08, GitHub #435: "the road workers may be stuck"). The answer replaces the claim.
+    os.makedirs(folder, exist_ok=True)
+    _write_small(down, f"{fails}\n")
     try:
         with netfetch.stale_ok(etag is not None):
             r = fetcher.get(url, kind=kind, headers={"Range": "bytes=0-15"})

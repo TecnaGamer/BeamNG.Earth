@@ -1714,40 +1714,40 @@ def _street_spec_key(urban_fn, widths, left_hand):
 # Lane tapers (the user, 2026-10-31: "the bridge geometry as lanes merge and split is rough"; bridgewidth.py: 54 of
 # central Baltimore's 163 bridges met a road of another width): where a road goes on as one of another width (the map
 # splits its ways where the lane count changes) or onto its own deck (a city street's parking lanes end at its bridge),
-# what is drawn of it (markings, curbs and sidewalks, the ground's paint) runs to the width at the joint over
-# TAPER_M_PER_M per metre of change instead of stepping there: half way between two ground roads, the deck's own
-# width at a deck (a deck keeps its width: its parapets and collision). Only where two roads alone meet: across a
-# junction the width changes as real streets' do (its curbs and crosswalks are at each road's width), and a deck that
-# splits into a divided road's carriageways widened each to its own width over the other. MUTCD 3B.09's lane-shift taper is about 50 m a
-# 3.6 m lane at 45 mph (L = WS).
-TAPER_M_PER_M = 12.0
-TAPER_M = (15.0, 90.0)          # m: a taper's length at the least and most ...
-TAPER_SHARE = 0.45              # ... and at most this share of the road's length (a taper at each end)
+# what is drawn of it (markings, curbs and sidewalks, the ground's paint) runs to the width at the joint instead of
+# stepping there: half way between two ground roads, the deck's own width at a deck (a deck keeps its width: its
+# parapets and collision). Only where two roads alone meet: across a junction the width changes as real streets' do
+# (its curbs and crosswalks are at each road's width), and a deck that splits into a divided road's carriageways
+# widened each to its own width over the other.
+# A taper is as long as the standards ask at the road's design speed (the road revamp's R1, 2026-11-16, plan §2.3;
+# every road's since GitHub fork #274, the user: "it's quite abrupt there's no easing"; earthfast tapers::speed_taper_m:
+# MUTCD's W·V·min(V/155, 0.62), at least the length that keeps the quintic shape's lateral acceleration at 0.5 m/s²,
+# 20-400 m; a 3.6 m lane 54 m at 30 km/h, 125 m at 70, 268 m at 120 km/h), for the width change on its own side (half
+# at a joint of two roads, all of it at a deck's end), TAPER_SHARE of the road at most; the distance measured along
+# the road, not in a straight line from the joint, and the width eased by the quintic smootherstep (curvature
+# continuous at both ends); the graded core widened with it (grading).
+TAPER_SHARE = 0.45              # the most of a road's length a taper takes (a taper at each end)
 TAPER_MIN_DW = 0.4              # m of width change that tapers
 TAPER_MAX_TURN = 35.0           # degrees between two roads' directions at a joint: one going on as the other
-# Speed tapers (the road revamp's R1, 2026-11-16; plan §2.3): a taper as long as the standards ask at the road's design
-# speed (earthfast tapers::speed_taper_m: MUTCD's W·V·min(V/155, 0.62), at least the length that keeps the quintic
-# shape's lateral acceleration at 0.5 m/s², 20-400 m; a 3.6 m lane 54 m at 30 km/h, 125 m at 70, 268 m at 120 km/h,
-# against 43 m at any speed before), its width change on its own side (half at a joint of two roads, all of it at a
-# deck's end), TAPER_SHARE of the road at most; the distance measured along the road, not in a straight line from the
-# joint, and the width eased by the quintic smootherstep (curvature continuous at both ends); the graded core widened
-# with it on every road, not only on lane sections. Off by default until reviewed in game (then on with a PLANS_FORMAT
-# bump); BNE_SPEED_TAPERS=on.
-SPEED_TAPERS = os.environ.get("BNE_SPEED_TAPERS", "off") == "on"
 # class -> its rank for tapers::design_speed_kmh (0 motorway ... 6 service / track; any other: 5)
 _SPEED_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiary": 4, "unclassified": 5,
                "residential": 5, "living_street": 5, "service": 6, "track": 6, "unknown": 5}
 
 
-def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
+def road_tapers(feats, urban_fn=None, widths=None, left_hand=False, width_of=None):
     """Per feature: its tapers ((lon, lat, width at the joint m, length m), ...) (TAPER_*), with the widths of
-    road_specs(feats, urban_fn, widths, left_hand); () none. Pure; remembered on feats."""
+    road_specs(feats, urban_fn, widths, left_hand); () none. width_of(spec) -> the width tapered, a road's and its
+    deck's (None: the drawn width, spec.width; navgraph: the driving lanes', so the AI's road tapers between the lanes
+    of the roads joined, not their parking or shoulders). Pure; remembered on feats."""
     memo = feats.__dict__.setdefault("_road_tapers", {})
-    k = _street_spec_key(urban_fn, widths, left_hand)
+    k = _street_spec_key(urban_fn, widths, left_hand) + ((width_of,) if width_of is not None else ())
     got = memo.get(k)
     if got is None:
         specs = road_specs(feats, urban_fn, widths, left_hand)
-        got = _tapers(feats, specs)
+        bridge = None
+        if width_of is not None:
+            specs, bridge = _width_specs(specs, width_of), _width_specs(bridge_specs(feats), width_of)
+        got = _tapers(feats, specs, bridge=bridge)
         for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
             if sp is not None and sp.mountain:
                 a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
@@ -1763,13 +1763,19 @@ def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
     return got
 
 
-def _tapers(feats, specs, decks=False):
-    """road_tapers' kernel (earthfast.road_tapers): the per-road rows marshalled, the joints found in Rust."""
+def _width_specs(specs, width_of):
+    """specs with each one's width width_of(spec) (road_tapers)."""
+    return [None if sp is None else sp._replace(width=float(width_of(sp))) for sp in specs]
+
+
+def _tapers(feats, specs, decks=False, bridge=None):
+    """road_tapers' kernel (earthfast.road_tapers): the per-road rows marshalled, the joints found in Rust. bridge: the
+    decks' specs (None: bridge_specs')."""
     import fast
-    fast.require(341, "road_tapers (speed tapers)")
+    fast.require(683, "road_tapers")
     n = len(feats)
     out = [()] * n
-    bridge = bridge_specs(feats)
+    bridge = bridge_specs(feats) if bridge is None else bridge
     if not n:
         return out
     starts = feats.coord_off[feats.ring_off[feats.part_off[:-1]]]
@@ -1777,7 +1783,7 @@ def _tapers(feats, specs, decks=False):
     off = np.zeros(n + 1, np.int64)
     off[1:] = np.cumsum(stops - starts)
     lonlat = np.concatenate([feats.lonlat[a:b] for a, b in zip(starts, stops)]) if off[-1] else np.zeros((0, 2))
-    attrs = np.full((n, 9 if SPEED_TAPERS else 5), np.nan)
+    attrs = np.full((n, 9), np.nan)
     codes, own = {}, []
     for i, sp in enumerate(specs):
         bs = bridge[i]
@@ -1786,12 +1792,11 @@ def _tapers(feats, specs, decks=False):
             continue
         cls = (sp or bs).cls
         attrs[i, 1] = codes.setdefault(cls, len(codes))
-        if SPEED_TAPERS:                        # (tapers::design_speed_kmh's inputs)
-            ref = sp or bs
-            attrs[i, 5] = np.nan if ref.kmh is None else float(ref.kmh)
-            attrs[i, 6] = float(_SPEED_RANK.get(cls, 5))
-            attrs[i, 7] = 1.0 if ref.urban else 0.0
-            attrs[i, 8] = 1.0 if ref.link else 0.0
+        ref = sp or bs                          # (tapers::design_speed_kmh's inputs)
+        attrs[i, 5] = np.nan if ref.kmh is None else float(ref.kmh)
+        attrs[i, 6] = float(_SPEED_RANK.get(cls, 5))
+        attrs[i, 7] = 1.0 if ref.urban else 0.0
+        attrs[i, 8] = 1.0 if ref.link else 0.0
         attrs[i, 2:4] = 0.0
         if sp is not None:
             attrs[i, 0] = sp.width
@@ -1807,15 +1812,14 @@ def _tapers(feats, specs, decks=False):
                 own.extend((i, f) for f in (a0, b0) if 1e-3 < f < 1 - 1e-3)
     rows, line_off, line_ll, s_joint = fast._ef.road_tapers(
         np.ascontiguousarray(lonlat, np.float64), off, attrs, np.asarray(own, np.float64).reshape(-1, 2),
-        np.array([TAPER_M_PER_M, TAPER_M[0], TAPER_M[1], TAPER_SHARE, TAPER_MIN_DW, TAPER_MAX_TURN]
-                 + ([1.0 if decks else 0.0, 1.0] if SPEED_TAPERS else [1.0] if decks else []), np.float64))
+        np.array([TAPER_SHARE, TAPER_MIN_DW, TAPER_MAX_TURN, 1.0 if decks else 0.0], np.float64))
     got = {}
     for k, r in enumerate(np.asarray(rows)):
         t = (float(r[1]), float(r[2]), float(r[3]), float(r[4]))
-        if SPEED_TAPERS:                        # (its stretch of the road's line: taper_widths along the road)
-            # (as tuples: taper rows compare and hash like the plain ones)
-            t += ((tuple(map(tuple, np.asarray(line_ll[line_off[k]:line_off[k + 1]], np.float64).tolist())),
-                   float(s_joint[k])),)
+        # (its stretch of the road's line: taper_widths along the road; as tuples: taper rows compare and hash like
+        # the plain ones)
+        t += ((tuple(map(tuple, np.asarray(line_ll[line_off[k]:line_off[k + 1]], np.float64).tolist())),
+               float(s_joint[k])),)
         got.setdefault(int(r[0]), []).append(t)
     for i, t in got.items():
         out[i] = tuple(t)
@@ -1893,14 +1897,18 @@ def copies_of(cells):
     return _Copies(cells)
 
 
-def deck_tapers(feats):
+def deck_tapers(feats, width_of=None):
     """Per feature: the tapers of its deck where it meets another deck end to end at another width (both run to half
-    way: _tapers' deck mode), as road_tapers. A deck kept its width at such a joint: the I-95 viaduct by the Middle
-    Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31). Pure;
-    remembered on feats."""
-    got = feats.__dict__.get("_deck_tapers")
+    way: _tapers' deck mode), as road_tapers (width_of: as its). A deck kept its width at such a joint: the I-95 viaduct
+    by the Middle Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31).
+    Pure; remembered on feats."""
+    memo = feats.__dict__.setdefault("_deck_tapers", {})
+    got = memo.get(width_of)
     if got is None:
-        got = feats.__dict__["_deck_tapers"] = _tapers(feats, road_specs(feats), decks=True)
+        specs, bridge = road_specs(feats), None
+        if width_of is not None:
+            specs, bridge = _width_specs(specs, width_of), _width_specs(bridge_specs(feats), width_of)
+        got = memo[width_of] = _tapers(feats, specs, decks=True, bridge=bridge)
     return got
 
 
@@ -1923,15 +1931,33 @@ def deck_width_fn(frame, cells):
     return ws_of
 
 
+def taper_ease(taper, lon, lat):
+    """Per point (lon, lat arrays) the share of one of road_tapers' tapers (lon, lat, width, span, its stretch of the
+    road's line) still to run: 1 at its joint, easing along the road by the quintic to 0 span m from it, as
+    taper_widths runs its width (a move made with it: placement's joint shift, Placement.joints)."""
+    import fast
+    fast.require(341, "taper_widths_along")
+    lon, lat = np.asarray(lon, np.float64), np.asarray(lat, np.float64)
+    line, sj = taper[4]
+    w, _hit = fast._ef.taper_widths_along(
+        0.0, np.array([[1.0, float(taper[3]), float(sj), float(taper[1])]], np.float64), np.array([0, len(line)],
+                                                                                                    np.int64),
+        np.ascontiguousarray(np.asarray(line, np.float64).reshape(-1, 2)), np.ascontiguousarray(lon.ravel()),
+        np.ascontiguousarray(lat.ravel()))
+    return np.asarray(w, np.float64).reshape(lon.shape)
+
+
 def taper_widths(width, tapers, lon, lat):
-    """Per point (lon, lat arrays) the drawn width of a road width m wide with these tapers (road_tapers), smoothstepped
-    from the width at each joint to its own over the taper's length; None where no taper reaches any point (width
-    all along). Deterministic from absolute positions: every tile draws a road alike."""
+    """Per point (lon, lat arrays) the drawn width of a road width m wide with these tapers (road_tapers), eased from
+    the width at each joint to its own over the taper's length (a joint's taper by its distance along the road, the
+    quintic smootherstep; a hairpin's, an entrance flare's and a lane section's by its straight distance, the
+    smoothstep); None where no taper reaches any point (width all along). Deterministic from absolute positions: every
+    tile draws a road alike."""
     if not tapers:
         return None
     lon, lat = np.asarray(lon, np.float64), np.asarray(lat, np.float64)
     out, hit = np.full(lon.shape, float(width)), False
-    along = [t for t in tapers if len(t) > 4]   # (speed tapers: SPEED_TAPERS, along the road, quintic: in Rust)
+    along = [t for t in tapers if len(t) > 4]   # (road_tapers' own: along the road, quintic: in Rust)
     if along:
         import fast
         fast.require(341, "taper_widths_along")
@@ -2311,9 +2337,10 @@ def _with_tunnels(full, tunnels):
 def placement_shift(feats, i, lon, lat, spec, joints=()):
     """Per point (lon, lat arrays on feature i) the lateral shift (m, + left of its geometry: offset_polyline's) that
     puts its lanes where placement=* says (_part_shift per lane-tag part, lane_tag_parts), eased between parts of
-    different shifts (smoothstep, PLACEMENT_EASE_*), plus its joints' ((lon, lat, span m, delta m), ...: Placement.joints)
-    deltas, each smoothstepped from its whole at the joint to none span m from it as taper_widths runs a width; None
-    where nothing moves it. Pure."""
+    different shifts (smoothstep, PLACEMENT_EASE_*), plus its joints' ((lon, lat, span m, delta m[, its taper's
+    stretch of the road's line]), ...: Placement.joints) deltas, each from its whole at the joint to none span m from
+    it: a joint's taper as taper_widths runs its width (along the road, the quintic: taper_ease), a joint of one width
+    smoothstepped by the distance; None where nothing moves it. Pure."""
     parts = lane_tag_parts(feats, i)
     if spec is None:
         return None
@@ -2360,7 +2387,10 @@ def placement_shift(feats, i, lon, lat, spec, joints=()):
                     u = (s[zone] - (at - left)) / (left + right)
                     shift[zone] = d0 + (d1 - d0) * u * u * (3.0 - 2.0 * u)
             out -= shift
-    for jlon, jlat, span, delta in joints:
+    for jlon, jlat, span, delta, *along in joints:
+        if along:               # (a joint's taper: eased as its width, along the road: taper_ease)
+            out += delta * taper_ease((jlon, jlat, 1.0, span, along[0]), lon, lat)
+            continue
         d = dnp.hypot((lon - jlon) * 111320.0 * dmath.cos(math.radians(jlat)), (lat - jlat) * 110540.0)
         t = np.clip(d / span, 0.0, 1.0)
         out += np.where(d < span, delta * (1.0 - t * t * (3.0 - 2.0 * t)), 0.0)
@@ -2508,7 +2538,8 @@ class Placement:
         return ((dy if alone else 0.5 * (dx + dy)) - dx, alone)
 
     def joints(self, f, i, fid):
-        """Feature i's joint deltas ((lon, lat, span m, delta m), ...) for placement_shift, for every ring of it: its
+        """Feature i's joint deltas ((lon, lat, span m, delta m[, the taper's stretch of the road]), ...) for
+        placement_shift, for every ring of it: its
         ground ends' (road_tapers, its road spec) and its deck's ends' (deck_tapers, its bridge spec), so its own deck's
         abutment inside a ground joint's taper eases with the ground (and the ground beside a deck joint); () none."""
         if not self.on:
@@ -2553,8 +2584,8 @@ class Placement:
                 continue                        # (its own deck's or a hairpin's taper, or no placed road there)
             done.add(k)
             got = self._target(f, i, fid, spec, e, k, deck)
-            if got is not None:
-                out.append((float(tlon), float(tlat), float(span), got[0]))
+            if got is not None:         # (with its stretch of the road: eased as its width, taper_ease)
+                out.append((float(tlon), float(tlat), float(span), got[0]) + tuple(t[4:5]))
         a, b = f.coord_off[f.ring_off[f.part_off[i]]], f.coord_off[f.ring_off[f.part_off[i + 1]]]
         for e in mine:
             if ends[e] in done:
@@ -12759,9 +12790,10 @@ WALL_TOP_EDGE_M = 0.3   # a road surface goes this far onto a wall's top at most
 WALL_TOP_FIXED = os.environ.get("BNE_WALL_FIXED", "on") != "off"
 
 
-def _taper(xy, run):
+def wall_taper(xy, run):
     """Per point of a road's wall sample line xy (k, 2): its wall's height factor, 0 at the ends of each run of run (k,)
-    rising (smoothstep) to 1 over WALL_TAPER_M (no full-height wall ending in a cliff, the user 2026-10-21). Pure."""
+    rising (smoothstep) to 1 over WALL_TAPER_M (no full-height wall ending in a cliff, the user 2026-10-21). The
+    grading's cutting comes down by it too (grading._add_cuts): the earth behind a wall comes down with its top. Pure."""
     s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(np.asarray(xy, np.float64)[:, :2], axis=0).T))]
     f = np.zeros(len(xy))
     i = 0
@@ -12777,6 +12809,47 @@ def _taper(xy, run):
         f[i:j + 1] = d * d * (3 - 2 * d)
         i = j + 1
     return f
+
+
+WALL_LINE_T_MAX = 0.8   # share of the way from the coping to the back edge up to which wall_top_over reads the ground
+
+
+def lattice_high(ground, P):
+    """Per point of P (k, 2) (the frame's m): the highest of the terrain's lattice samples (roadmesh.GRID_M apart, on
+    the frame's multiples of it: heightmap.lattice_coords) within one square of it, ground(points (n, 2)) -> heights:
+    the most the terrain stands there as its lattice draws the ground, between the reads a wall takes 1 m across and
+    WALL_STEP along it. A steep blend's squares stood up to 0.8 m over the graded ground read at the wall's own steps
+    at Popoli (GitHub fork #265). Pure given ground."""
+    import roadmesh
+    P = np.asarray(P, np.float64).reshape(-1, 2)
+    if not len(P):
+        return np.zeros(0)
+    G = roadmesh.GRID_M
+    c = np.rint(P / G).astype(np.int64)
+    off = np.array([(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)], np.int64)
+    nodes = (c[:, None, :] + off[None, :, :]).reshape(-1, 2)
+    uniq, inv = np.unique(nodes, axis=0, return_inverse=True)
+    h = np.asarray(ground(uniq.astype(np.float64) * G), np.float64)
+    return h[np.asarray(inv).reshape(len(P), len(off))].max(axis=1)
+
+
+def wall_top_over(top, back_top, face, thick, steps, gs):
+    """Per point of a wall (k,): the least coping height (m) at which its top, a straight line across its body from the
+    coping (roadmesh.WALL_COPING_M behind the face) up to back_top at its back edge (face + thick), stands WALL_TOP_M
+    over the graded ground gs (k, len(steps)) read at the offsets steps (m from the road's line) under it; top where
+    no step lies under it. The bank behind a short wall at Popoli climbed steeply and then eased (the grading's blend,
+    no cutting there), and the straight top between its tapered coping and its back edge ran under it: the earth stood
+    up to 0.8 m through it in shards beside the street between the A25's boxes (GitHub fork #265). Pure."""
+    import roadmesh
+    top = np.asarray(top, np.float64)
+    face = np.asarray(face, np.float64)[:, None]
+    thick = np.asarray(thick, np.float64)[:, None]
+    cop = np.minimum(roadmesh.WALL_COPING_M, thick)
+    t = (np.asarray(steps, np.float64)[None, :] - face - cop) / np.maximum(thick - cop, 1e-6)
+    under = (t >= 0.0) & (t <= WALL_LINE_T_MAX)
+    bt = np.asarray(back_top, np.float64)[:, None]
+    need = (np.asarray(gs, np.float64) + WALL_TOP_M - bt * t) / np.maximum(1.0 - t, 1e-6)
+    return np.maximum(top, np.where(under, need, -np.inf).max(axis=1))
 
 
 class _Segs:
@@ -13440,7 +13513,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
             onc[m] = others.near(fp[m], 0.0, (fid, lf))
         full &= ~onc
         # (its ends lowered over WALL_TAPER_M toward the road, the whole wall's ends, not a tile edge's)
-        taper = _taper(xy, full)
+        taper = wall_taper(xy, full)
         cut = full & inside
         i = 0
         while i < len(cut):
@@ -13486,6 +13559,20 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                 # standing out in front of the slope read as a thick freestanding wall, the user 2026-10-31)
                 back_top = top if ground_at is None else np.maximum(top, np.minimum(np.minimum(
                     ground_at(face[sl] + th, range(i, j + 1)), z[sl] + cap + BACK_TOP_OVER_M), floor_n[sl]))
+                if ground_at is not None:
+                    # (and its top over the ground as the terrain's lattice draws it, all through its body: the back
+                    # edge over the highest lattice sample round it, the coping no lower than the soil's line from it
+                    # to the back edge needs to pass over those round each step; up to the wall's own height and a
+                    # deck's underside: its ends come down only as far as the earth behind them does)
+                    ext = xy[sl][:, None, :] + out_n[sl][:, None, :] * steps[None, :, None]
+                    hi = lattice_high(ground, ext.reshape(-1, 2)).reshape(len(base), len(steps))
+                    bk = lattice_high(ground, xy[sl] + out_n[sl] * (face[sl] + th)[:, None])
+                    back_top = np.maximum(back_top, np.minimum(np.minimum(
+                        bk + WALL_TOP_M, z[sl] + cap + BACK_TOP_OVER_M), floor_n[sl]))
+                    top = np.maximum(top, np.minimum(np.minimum(
+                        wall_top_over(top, back_top, face[sl], th, steps, hi),
+                        z[sl] + max_h + WALL_TOP_M), floor_n[sl]))
+                    back_top = np.maximum(back_top, top)
                 out.append({"base": base, "top": top, "back_top": back_top, "foot": z[sl] - WALL_FOOT_M,
                             "mountain": bool(mountain),
                             "toward": -out_n[sl], "thick": th,

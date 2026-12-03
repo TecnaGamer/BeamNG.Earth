@@ -56,6 +56,7 @@ class UpdateAtStart(unittest.TestCase):
         import selfupdate
         started = []
         with mock.patch.object(selfupdate, "packaged_path", lambda: "/d/My.AppImage"), \
+                mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.dict(os.environ, {"BNE_APP_PATH": "/d/My.AppImage"}), \
                 mock.patch.object(launcher, "asset_is_appimage", lambda: True):
             r = launcher.update_at_start(argparse.Namespace(no_update_check=False), ask=lambda q: "y",

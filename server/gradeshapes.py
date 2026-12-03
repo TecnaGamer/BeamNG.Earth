@@ -604,11 +604,11 @@ def _coincide(net, e, se, o):
     has no node ids)."""
     q = at_s(net.lines[e], net.s[e], se)
     le, lo = np.asarray(net.lines[e], np.float64)[:, :2], np.asarray(net.lines[o], np.float64)[:, :2]
-    pe = le[np.hypot(*(le - q[:2]).T) <= NODE_M]
-    po = lo[np.hypot(*(lo - q[:2]).T) <= NODE_M + NODE_EPS_M]
+    pe = le[dnp.hypot(*(le - q[:2]).T) <= NODE_M]
+    po = lo[dnp.hypot(*(lo - q[:2]).T) <= NODE_M + NODE_EPS_M]
     if not len(pe) or not len(po):
         return False
-    return bool((np.hypot(pe[:, None, 0] - po[None, :, 0], pe[:, None, 1] - po[None, :, 1]) <= NODE_EPS_M).any())
+    return bool((dnp.hypot(pe[:, None, 0] - po[None, :, 0], pe[:, None, 1] - po[None, :, 1]) <= NODE_EPS_M).any())
 
 
 def _joins(net, i, j, ends):

@@ -452,7 +452,8 @@ def _resident(arrays):
     return sum(v.nbytes for v in arrays.values() if getattr(v, "flags", None) is not None and v.flags.writeable)
 
 
-_SLOTS = ("filename", "filename2", "name", "obj", "path")   # (attributes some built-in exceptions keep outside __dict__)
+# (attributes some built-in exceptions keep outside __dict__; winerror: a Windows OSError's, in its text, "[WinError 3]")
+_SLOTS = ("filename", "filename2", "winerror", "name", "obj", "path")
 
 
 def _bare_error(e):
