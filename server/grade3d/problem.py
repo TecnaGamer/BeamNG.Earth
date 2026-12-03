@@ -165,28 +165,57 @@ def pose(network, samples, laws):
             continue
         (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
         add((pu, iu, pl, il, "ge", float(lay.need)), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
-    for c, stretch in shared(network, samples, pr.couplings):
+    for c, stretch in shared(network, samples, pr.couplings, laws):
         add(c, ("ground", stretch))
     return pr
 
 
-def shared(network, samples, couplings):
+def shared(network, samples, couplings, laws):
     """The "lean" couplings of the junctions' ground (the module doc) from samples.shared, each with its stretch (the
-    two roads' overlap into their join: its rows one group, named by the two). A stretch one of whose samples a
-    clearance of the two paths holds (couplings: "ge") is left out whole: one passes over the other there, and the
-    clearance holds them. Roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made
-    to leave it: held to the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its
-    portal, its trench across a street, a 9.6 m step, #230)."""
+    two roads' overlap into their join: its rows one group, named by the two). One pavement only where the map has the
+    two at one level (#321):
+    - a stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is left out whole: one passes
+      over the other there, and the clearance holds them;
+    - so is a stretch where the map holds one of the two over or under a third line and not the other alike, within
+      the reach its grade law needs to make that clearance (need / glim along its path from the stretch): there the
+      two part in height, two roads beside each other, not one pavement (their room and wall, #319). Two roads under
+      one bridge stay one pavement. Storrow Drive under the Mass Ave deck beside its ramp, the I-395 link going under a
+      street beside a frontage street, Nanpu's trunk link rising to its deck 34 m from the primary's carriageway: no
+      answer, the map's levels against one surface;
+    - roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made to leave it: held to
+      the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its portal, its trench
+      across a street, a 9.6 m step, #230)."""
     if not samples.shared:
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
     held = set()
-    for pa, ia, pb, ib, kind, *_r in couplings:
+    marks = {}                  # (path: [(s, the line it is held over or under, "over"/"under", reach m)])
+    for pa, ia, pb, ib, kind, *r in couplings:
         if kind == "ge":
-            held.add((pa, ia % (samples.of(pa).stop - samples.of(pa).start), pb))
-            held.add((pb, ib % (samples.of(pb).stop - samples.of(pb).start), pa))
+            ia, ib = ia % (samples.of(pa).stop - samples.of(pa).start), ib % (samples.of(pb).stop - samples.of(pb).start)
+            held.add((pa, ia, pb))
+            held.add((pb, ib, pa))
+            for p, i, q, side in ((pa, ia, pb, "over"), (pb, ib, pa, "under")):
+                sl = samples.of(p)
+                g = laws.glim[sl.start + min(i, sl.stop - sl.start - 2)] if sl.stop - sl.start > 1 else 0.0
+                marks.setdefault(p, []).append((float(samples.s[sl][i]), q, side,
+                                                float(r[0]) / g if g > 0 else np.inf))
     stacked = {c for pa, ia, pb, jb, t, _d, c in samples.shared
                if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
+    span = {}                   # (stretch: {path: [s from, s to]})
+    for pa, ia, pb, jb, _t, _d, c in samples.shared:
+        for p, i in ((pa, ia), (pb, jb)):
+            s = float(samples.s[samples.of(p)][i])
+            lo, hi = span.setdefault(c, {}).get(p, (s, s))
+            span[c][p] = (min(lo, s), max(hi, s))
+
+    def lines(p, lo, hi, pair):
+        return {(q, side) for s, q, side, reach in marks.get(p, ()) if q not in pair and lo - reach <= s <= hi + reach}
+    for c, by in span.items():
+        if len(by) == 2:
+            (pa, (la, ha)), (pb, (lb, hb)) = by.items()
+            if lines(pa, la, ha, (pa, pb)) != lines(pb, lb, hb, (pa, pb)):
+                stacked.add(c)
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
         if c in stacked:

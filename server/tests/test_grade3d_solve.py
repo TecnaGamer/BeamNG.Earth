@@ -476,6 +476,21 @@ def test_the_junction_s_ground_ends_where_the_travel_lanes_part_whatever_width_t
     assert max(c[5] for c in rows) < problem.JUNCTION_GRADE * 4.8
 
 
+def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at_one_level():
+    # (#321: Storrow Drive under the Mass Ave deck beside its ramp, the I-395 link under a street beside a frontage
+    # street, Nanpu's trunk link rising to its deck 34 m from the primary's carriageway: one surface against the map's
+    # levels, no answer. One of the two held under a deck the other is not, within the reach the motorway's grade law
+    # needs to make that clearance: two roads beside each other, no lean)
+    def rows(*extra):
+        return _ground_rows(_pose(_slip_road() + list(extra), _hillside)[3])
+    assert rows()
+    assert not rows(_m("over", _line(-30, -40, -30, 40), "deck", level=1.0))
+    # (far past that reach the map has them at one level at the junction)
+    assert rows(_m("over", _line(-280, -40, -280, 40), "deck", level=1.0))
+    # (both under one deck: one level, one pavement)
+    assert rows(_m("over", _line(40, -40, 40, 40), "deck", level=1.0))
+
+
 def test_the_junction_s_ground_is_where_the_painted_carriageways_overlap():
     # (#321: the build lays a road's painted carriageway as one surface, edge strips and parking lanes too, not its
     # travel lanes alone: two roads 2.4 m of lanes wide, carriageways 3.5 m, 5 m apart, share 2 m of pavement)
