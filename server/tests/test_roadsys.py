@@ -597,6 +597,122 @@ class StructureDepthTest(unittest.TestCase):
         self.assertNotIn("unknown", roadsys.RAIL_CLASSES)
 
 
+def _pool_way(lon0, lat0, legs):
+    """A lon / lat way from (lon0, lat0): legs [(bearing deg, length m)] stepped on a sphere's local scale."""
+    pts = [(lon0, lat0)]
+    for brg, m in legs:
+        lon, lat = pts[-1]
+        b = np.radians(brg)
+        pts.append((lon + m * np.sin(b) / (111320.0 * np.cos(np.radians(lat))), lat + m * np.cos(b) / 110574.0))
+    return np.asarray(pts, np.float64)
+
+
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 695, "earthfast 695 (pool_stations) required")
+class PoolMetricTest(unittest.TestCase):
+    """(695, tq259, Codex r259-roadfix #1) ONE CUT METRIC: a mapped range's fraction (bridge, tunnel; level and maxh
+    ranges ride the same remap) lands where the pool cuts it (roads.sub_polyline: lon scaled by the cos of the mean
+    lat), for every roadsys reader: RoadsysSegments(ll=)'s ranges (the square's ends: net.rs seg_ranges, cut_nodes,
+    on_structure, tpts) and earthfast.pool_stations (_run_lines' stops); the pool part's end and the square's are one
+    point. Brute force over random ways (corners to 170 degrees, segments to 600 m, lat -70..70)."""
+
+    def _segs(self, ll, xy, rngs, with_ll=True):
+        n = len(rngs)
+        kw = {"ll": np.ascontiguousarray(ll)} if with_ll else {}
+        return fast._ef.RoadsysSegments(
+            ["w|0"], ["14/0/0"], [("US", "secondary", "", "", "")], np.asarray([(7.0, 7.0, 50.0, 3.5)], np.float64),
+            np.asarray([(2, 0, 4, 0, 0, 2, -1, -1, 0)], np.int64), np.ascontiguousarray(xy), np.asarray([0, len(xy)], np.int64),
+            np.zeros(0, np.int64), [], np.zeros(0, np.int64), np.zeros(n, np.int64),
+            np.asarray(rngs, np.float64).reshape(-1, 4), STYLE, **kw)
+
+    @staticmethod
+    def _frame(ll):
+        import geotiles
+        fr = geotiles.WorldFrame(float(ll[0, 1]), float(ll[0, 0]))
+        e, n, _u = fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+        return fr, np.ascontiguousarray(np.column_stack((e, n)), np.float64)
+
+    @staticmethod
+    def _at(xy, x):
+        """The point station x m along xy (geom::Line's arc: its segments' lengths summed in order) and the length."""
+        d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        k = int(min(max(np.searchsorted(d, x, side="right") - 1, 0), len(xy) - 2))
+        u = (x - d[k]) / (d[k + 1] - d[k]) if d[k + 1] > d[k] else 0.0
+        return xy[k] + u * (xy[k + 1] - xy[k]), float(d[-1])
+
+    @staticmethod
+    def _pool_pt(fr, ll, f):
+        import roads
+        part = np.asarray(roads.sub_polyline(np.ascontiguousarray(ll), f, 1.0) if f < 1.0 else
+                          roads.sub_polyline(np.ascontiguousarray(ll), 0.0, 1.0)[-1:], np.float64)
+        e, n, _u = fr.geodetic_to_enu(part[:1, 1], part[:1, 0], 0.0)
+        return np.array([float(e[0]), float(n[0])])
+
+    def _worst(self, ll, fracs, with_ll=True):
+        """The farthest (m) any range end the kernel reads lies from the pool's cut point of the same fraction."""
+        fr, xy = self._frame(ll)
+        # (alternate bridges and tunnels; ranges() gives the bridges first, then the tunnels, each in the given order)
+        rngs = [(a, b, float(j % 2), 0.0) for j, (a, b) in enumerate(fracs)]
+        order = [j for kd in (0, 1) for j in range(len(fracs)) if j % 2 == kd]
+        got = self._segs(ll, xy, rngs, with_ll).ranges()
+        self.assertEqual([g[1] for g in got], [j % 2 for j in order])
+        st = fast._ef.pool_stations(np.ascontiguousarray(ll), xy, [f for ab in fracs for f in ab])
+        worst = 0.0
+        for j, (fid, _kd, a, b) in zip(order, got):
+            self.assertEqual(fid, "w|0")
+            for f_map, f_seg, x in ((fracs[j][0], a, st[2 * j]), (fracs[j][1], b, st[2 * j + 1])):
+                L = self._at(xy, 0.0)[1]
+                q, _L = self._at(xy, f_seg * L)
+                worst = max(worst, float(np.hypot(*(q - self._pool_pt(fr, ll, f_map)))))
+                if with_ll:
+                    self.assertAlmostEqual(f_seg * L, x, delta=1e-6)        # (_run_lines' stops: the same station)
+        return worst
+
+    def test_codex_fixture_east_then_north_at_the_equator(self):
+        """Codex r259-roadfix #1: 0.01 deg east then 0.01 deg north at the equator, a range ending at 0.4: the pool cuts
+        it 890.56 m along, the projected line's own fraction (694) 887.58 m; with ll= the square's end is the pool's."""
+        ll = np.asarray([(0.0, 0.0), (0.01, 0.0), (0.01, 0.01)], np.float64)
+        fr, _xy = self._frame(ll)
+        self.assertAlmostEqual(float(self._pool_pt(fr, ll, 0.4)[0]), 890.56, delta=0.05)
+        self.assertGreater(self._worst(ll, [(0.1, 0.4), (0.4, 0.7)], with_ll=False), 1.0)   # (the 694 reading)
+        self.assertLess(self._worst(ll, [(0.1, 0.4), (0.4, 0.7)]), 0.05)
+
+    def test_every_range_end_is_the_pools_point(self):
+        rng = np.random.default_rng(259)
+        worst = 0.0
+        for _ in range(300):
+            k = int(rng.integers(1, 7))
+            brg = float(rng.uniform(0, 360))
+            legs = []
+            for _j in range(k):
+                legs.append((brg, float(rng.uniform(0.5, 30.0) if rng.random() < 0.3 else rng.uniform(5.0, 600.0))))
+                brg += float(rng.uniform(-170, 170) if rng.random() < 0.5 else rng.uniform(-10, 10))
+            ll = _pool_way(float(rng.uniform(-170, 170)), float(rng.uniform(-70, 70)), legs)
+            # (random fractions, the way's ends, and its vertices' own pool fractions: a range ending on a corner)
+            arc = np.r_[0.0, np.cumsum(np.hypot(np.diff(ll[:, 0]) * np.cos(np.radians(np.mean(ll[:, 1]))), np.diff(ll[:, 1])))]
+            cand = sorted(set([0.0, 1.0] + [float(x) for x in rng.uniform(0, 1, 4)] + [float(x / arc[-1]) for x in arc[1:-1]]))
+            fracs = []
+            for _j in range(3):
+                a, b = sorted(rng.choice(cand, 2, replace=False))
+                fracs.append((float(a), float(b)))
+            worst = max(worst, self._worst(ll, fracs))
+        self.assertLess(worst, 0.05)
+
+    def test_pool_stations_edge_cases(self):
+        """A ring of no length keeps f of the projected line (sub_polyline gives its first point, no part); NaN stays
+        NaN; fractions past the ends clamp to them; xy must be the ring's points."""
+        ll = np.asarray([(5.0, 40.0), (5.0, 40.0)], np.float64)
+        xy = np.asarray([(0.0, 0.0), (0.0, 0.0)], np.float64)
+        self.assertEqual(fast._ef.pool_stations(ll, xy, [0.5]), [0.0])
+        ll = np.asarray([(5.0, 40.0), (5.001, 40.0)], np.float64)
+        _fr, xy = self._frame(ll)
+        got = fast._ef.pool_stations(ll, xy, [-0.5, 0.0, 1.0, 2.0, float("nan")])
+        L = float(np.hypot(*(xy[1] - xy[0])))
+        self.assertEqual(got[:4], [0.0, 0.0, L, L])
+        self.assertTrue(np.isnan(got[4]))
+        with self.assertRaises(ValueError):
+            fast._ef.pool_stations(ll, xy[:1], [0.5])
+
+
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 596, "earthfast 596 (roadsys) required")
 class KernelTest(unittest.TestCase):
     def test_same_bytes_whatever_the_order(self):

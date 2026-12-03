@@ -1969,6 +1969,18 @@ mod tests {
         let k = bad.strokes.iter().position(|s| !s.tpts.is_empty()).unwrap();
         bad.strokes[k].tpts.push([[0.0, 0.0], [0.0, 0.0]]);
         assert!(Square::from_bytes(&bad.to_bytes()).is_err());
+        // (Codex r259-roadfix #3) no end points with questions (the chord's owner would come back) and two questions
+        // for one range are refused too; the producer's own bytes read back
+        let mut bad = sq.clone();
+        bad.strokes[k].tpts.clear();
+        assert!(!bad.strokes[k].tq.is_empty() && Square::from_bytes(&bad.to_bytes()).is_err());
+        let mut bad = sq.clone();
+        bad.strokes[k].tq[0][1].p[0] += 1e-9;
+        assert!(Square::from_bytes(&bad.to_bytes()).is_err());
+        let mut bad = sq.clone();
+        bad.strokes[k].tq[0][1].feat.push('x');
+        assert!(Square::from_bytes(&bad.to_bytes()).is_err());
+        assert!(Square::from_bytes(&sq.to_bytes()).is_ok());
     }
 
     #[test]
