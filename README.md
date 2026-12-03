@@ -558,10 +558,10 @@ deleted in the background while you play (no long wait for the many small files)
 keeps the area around you.
 
 **Cars or the ground black from orbit (the 3D map):** the game may still be using an old compiled copy of its sky
-shader. Linux and Proton: close BeamNG.drive and start the app once with `--reset-shader-cache` (it moves the cache
-files in the game's `temp/shaders` folder aside; it does nothing while the game may be running). Windows: close the
-game and delete the `.db` files in `temp/shaders` of its user folder. The next start takes longer once while the
-game builds its shaders again.
+shader. Close BeamNG.drive, then delete these files in the `temp/shaders` folder of the game's user folder (the app's
+"Sky" line at start names the folder it found): `shaders.db`, `shaders.d3d12.db`, `pipelinecache.d3d12.db`,
+`shaders.vk.db` and `pipelinecache.vk.db`. The app never deletes them itself. The next start may take longer once
+while the game builds its shaders again.
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.
