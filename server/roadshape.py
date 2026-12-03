@@ -1349,7 +1349,7 @@ def _ground_lines(store, decks, with_ids=False):
     la, lo, _ = store.frame.enu_to_geodetic(np.array([x0, x1]), np.array([y0, y1]), 0.0)
     # (tq259 r259d, Codex P2 3: longitudes unwrapped round the frame's origin (cells_for_coords): a deck end 11 m
     # west of +180 asked min/max over +-180 and raised CellBudgetExceeded (16384 cells); off the seam the same call)
-    keys = mapcells.cells_for_coords(np.asarray(la, np.float64), np.asarray(lo, np.float64), float(store.frame.lon0))
+    keys = mapcells.cells_for_coords(np.asarray(la, np.float64), np.asarray(lo, np.float64))
     best = {}
     for key in sorted(keys, key=str):
         for k, lines in _cell_ground(store, key):

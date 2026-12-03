@@ -541,7 +541,7 @@ def _copy_cells(tables, fids):
             continue
         for k, ll in zip(tab["ids"], tab["ll"]):
             if k.split("|", 1)[0] in want:
-                out.update(mapcells.cells_for_coords(ll[:, 1], ll[:, 0], ll[0, 0]))
+                out.update(mapcells.cells_for_coords(ll[:, 1], ll[:, 0]))
     return out
 
 
@@ -1852,10 +1852,8 @@ def _cells_round(fr, la, lo, pad, padlo):
     the frame's origin (cells_for_coords): across +-180 its few cells; elsewhere the same cells_for_bbox call, and
     cells_near_points beyond the cell budget as cells_for_points."""
     import mapcells
-    try:
-        return mapcells.cells_for_coords(la, lo, float(fr.lon0), pad_lat=pad, pad_lon=padlo)
-    except ValueError:
-        return mapcells.cells_for_points(la, lo, pad, padlo)
+    # (tq259 r12: cells_for_points takes its box by mapcells.lon_span now, the one unwrap; fr is unused)
+    return mapcells.cells_for_points(la, lo, pad, padlo)
 
 
 def roads_near_m():

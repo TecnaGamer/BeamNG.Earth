@@ -193,25 +193,57 @@ def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     return [CellKey(z, ix % n, iy) for iy in range(iy0, iy1 + 1) for ix in range(ix0, ix1 + 1)]
 
 
-def cells_for_coords(lat, lon, origin_lon, max_cells=4096, pad_lat=0.0, pad_lon=0.0):
-    """Cells under a local footprint, with west and east measured around its frame origin (longitudes unwrapped
-    within a half turn of origin_lon, so a footprint across +-180 is its few cells, never the world's); pad_lat /
-    pad_lon (degrees) grow it (tq259 r259d: cells_for_points' pads; away from +-180 the same cells_for_bbox call)."""
-    lon = np.asarray(lon)
-    local = np.where(lon < origin_lon - 180., lon + 360., np.where(lon > origin_lon + 180., lon - 360., lon))
-    west, east = float(local.min()) - pad_lon, float(local.max()) + pad_lon
-    if west < -180.:
-        west += 360.
-    if east > 180.:
-        east -= 360.
-    return cells_for_bbox(float(np.min(lat)) - pad_lat, west, float(np.max(lat)) + pad_lat, east, max_cells=max_cells)
+def lon_span(lon):
+    """(tq259 r12, Codex r259e P2 3: THE longitude unwrap, at a query's entry, before any bound is taken) (west, east)
+    degrees of the longitudes lon: their raw (min, max) when that spans at most a half turn (every footprint away from
+    +-180: the same bits as before); else, the negatives shifted a turn (+360), that span when it is at most a half
+    turn (a footprint across +-180: west in [0, 180], east in (180, 360), which cells_for_bbox, cell_of and the frames
+    take as it is); else the raw (min, max) (a footprint round the world: conservative). Non-finite values: raw."""
+    lon = np.asarray(lon, np.float64).ravel()
+    w, e = float(lon.min()), float(lon.max())
+    if not e - w > 180.0:           # (NaN: raw, as before)
+        return w, e
+    sh = np.where(lon < 0.0, lon + 360.0, lon)
+    w2, e2 = float(sh.min()), float(sh.max())
+    if e2 - w2 <= 180.0:
+        return w2, e2
+    return w, e
+
+
+def lon_spans(w, e):
+    """lon_span of many two-longitude ranges at once (arrays west w, east e, raw boxes: w <= e): a range spanning more
+    than a half turn (a box across +-180 by its raw min / max) is (e, w + 360); else as it is (the same bits)."""
+    w, e = np.asarray(w, np.float64), np.asarray(e, np.float64)
+    wide = e - w > 180.0
+    return np.where(wide, e, w), np.where(wide, w + 360.0, e)
+
+
+def lon_overlaps(w, e, h0, h1):
+    """Per range [w, e] (arrays, lon_spans' form), does it meet [h0, h1] as it is or shifted a turn either way (+-360):
+    across +-180 a box east of 180 meets one just east of -180. Away from +-180 the shifted compares are false: the
+    raw compare's bits. A NaN bound is never outside (as the raw compares had it)."""
+    w, e = np.asarray(w, np.float64), np.asarray(e, np.float64)
+    out = np.zeros(np.broadcast(w, e).shape, bool)
+    with np.errstate(invalid="ignore"):
+        for s in (0.0, 360.0, -360.0):
+            out |= ~((w + s > h1) | (e + s < h0))
+    return out
+
+
+def cells_for_coords(lat, lon, max_cells=4096, pad_lat=0.0, pad_lon=0.0):
+    """Cells under a local footprint (its box: lon_span's west and east, so a footprint across +-180 is its few cells,
+    never the world's), pad_lat / pad_lon (degrees) grow it. Away from +-180 the cells_for_bbox call of the raw min /
+    max (tq259 r12: lon_span replaces r259d's unwrap round a frame origin)."""
+    west, east = lon_span(lon)
+    return cells_for_bbox(float(np.min(lat)) - pad_lat, west - pad_lon, float(np.max(lat)) + pad_lat, east + pad_lon,
+                          max_cells=max_cells)
 
 
 def cells_for_frame_box(frame, box, pad=0., max_cells=4096):
     x0, y0, x1, y1 = box
     la, lo, _ = frame.enu_to_geodetic(np.array([x0 - pad, x1 + pad, x1 + pad, x0 - pad]),
                                       np.array([y0 - pad, y0 - pad, y1 + pad, y1 + pad]), 0.)
-    return cells_for_coords(la, lo, frame.lon0, max_cells)
+    return cells_for_coords(la, lo, max_cells)
 
 
 def bbox_ranges(lat0, lon0, lat1, lon1, z=ZOOM):
@@ -247,8 +279,11 @@ def cells_for_points(lat, lon, pad_lat=0.0, pad_lon=0.0, z=ZOOM, max_cells=4096)
     if not lat.size:
         return []
     try:
-        return cells_for_bbox(float(lat.min()) - pad_lat, float(lon.min()) - pad_lon,
-                              float(lat.max()) + pad_lat, float(lon.max()) + pad_lon, z, max_cells)
+        # (tq259 r12: the box by lon_span: across +-180 its few cells, never cells_near_points' fallback from a box
+        # round the world; elsewhere the same call)
+        west, east = lon_span(lon)
+        return cells_for_bbox(float(lat.min()) - pad_lat, west - pad_lon, float(lat.max()) + pad_lat, east + pad_lon, z,
+                              max_cells)
     except ValueError:
         m = np.abs(lat) <= MAX_LAT + pad_lat
         return cells_near_points(lat[m], lon[m], pad_lat, pad_lon, z)
