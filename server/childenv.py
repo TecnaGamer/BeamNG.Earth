@@ -11,20 +11,25 @@ The contract (tq259 round 7, design review r259g): a spawn env is canonical() at
 the add-on runner copy their base through it), every write of a name that is not a fixed upper-case constant
 (overlays, add-on variables, the launcher's own names) goes through put()/overlay(), and the env is canonical() again
 at the spawn boundary; a fixed upper-case constant written plainly into a canonical env (the srvrestart, experimental
-and cliffsettings helpers) is the same write as put(). The names compared are ASCII: str.upper() is Windows' ordinal
-case-insensitive comparison for them (not for arbitrary non-ASCII names, which no launcher-owned name is)."""
+and cliffsettings helpers) is the same write as put(). Only ASCII letters are folded (a-z to A-Z, every other character
+kept as it is): str.upper() mapped non-ASCII names onto owned ones ("BNE_CLI\ufb00S", with the ff ligature, became
+BNE_CLIFFS; tq259 round 8, Codex r259j #7). Windows' own folding of non-ASCII letters is not modelled: such a name is
+kept apart here, and no launcher-owned name has one."""
 
 import os
 
 WIN = os.name == "nt"
 
 
+_ASCII_UPPER = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
 def put(env, key, value, win=None):
-    """env[key] = value as the child will see it: on Windows (win, default this system) every case variant of key is
-    removed first and the key is stored upper-case. Returns env."""
+    """env[key] = value as the child will see it: on Windows (win, default this system) every ASCII case variant of key
+    is removed first and the key is stored with its ASCII letters upper-case. Returns env."""
     if WIN if win is None else win:
-        up = key.upper()
-        for k in [k for k in env if k.upper() == up]:
+        up = key.translate(_ASCII_UPPER)
+        for k in [k for k in env if k.translate(_ASCII_UPPER) == up]:
             del env[k]
         env[up] = value
     else:

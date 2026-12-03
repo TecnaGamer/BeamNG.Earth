@@ -94,7 +94,7 @@ def main():
     # a new version unzipped over (or next to) the old one: the game gets this folder's mod, the server this
     # folder's packages, without running the installer again (2026-10-15: easy setup)
     if install_now:
-        install.install_mod(mod_dir, True, dry_run=False, env=install_env(first[0]))
+        install.install_mod(mod_dir, True, dry_run=False, env=install_env(first[0], cmd[4:]))
 
     install.say(f"BeamNG.Earth {install.version()}: starting the world server")
     install.say(f"  BeamNG.drive user folder: {user_dir}")
@@ -143,13 +143,18 @@ def server_command(py, user_dir, args_extra, help_text, telemetry=False):
     return [py, EARTHD, "--user-dir", parsed.user_dir] + options, parsed.profile, extra, skipped, refused
 
 
-def install_env(server_env_):
+def install_env(server_env_, options=()):
     """This process's environment with the first start's frozen cliff choice (cliffsettings.CHOICES_ENV) when it has
-    one: the mod's texture plan takes that choice, never a read of its own (round 7, design review r259g F2)."""
+    one: the mod's texture plan takes that choice, never a read of its own (round 7, design review r259g F2); no
+    inherited choice when that start froze none (round 8, r259j #6); the preparation's offline flag when earthd's parse
+    of the child's options says --offline (round 8, r259j #4c)."""
     env = dict(os.environ)
     name = "BNGEARTH_CLIFF_CHOICES"
     if name in server_env_:
         env[name] = server_env_[name]
+    else:
+        env.pop(name, None)
+    _prep_offline(env, options)
     return env
 
 
@@ -181,12 +186,15 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, m
             install.say(f"  Map data: Overture {pick.release()} ({pick.why})")
         # Use the same lazy game lookup and private cache as the app launcher.
         # Complete conversion before the child starts, also on --keep-mod/restart.
-        if pick is not None and env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-            import childenv
-            childenv.put(env, "BNGE_CACHE_DIR", pick.cache_dir)
+        if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
+            import childenv     # (this generation's cache folder by earthd's rule over the child's own options: their
+            from launcher import pick_cache_dir     # --cache-dir, else the folder saved NOW, else the default; not the
+            childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, cmd[4:]))  # session's pick.cache_dir, r259j #4)
+            _prep_offline(env, cmd[4:])
         import childenv
         env = childenv.canonical(env)   # (the spawn boundary: the preparation and the child read the same keys)
         cliffstock.prepare_enabled(game_install_dir, mod_dir or user_dir, env=env, diagnostic=install.say)
+        env.pop("BNGEARTH_PREP_OFFLINE", None)      # (the preparation's alone; canonical: the upper-case key)
         if not first and ids:
             install.say("  Experimental features on (the settings page): " + ", ".join(ids))
         first = False
@@ -199,6 +207,16 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, m
             return code
         install.say("")
         install.say("Restarting the world server (asked from the game's settings page): the settings are read again")
+
+
+def _prep_offline(env, options):
+    """The cliff preparation's offline flag (clifftextures.OFFLINE_ENV = "1" when earthd's parse of the child's options
+    says --offline; tq259 round 8, Codex r259j #4c): put into the preparation's env, popped before the child starts."""
+    from launcher import server_profile
+    import childenv
+    parsed = server_profile("", list(options))
+    if parsed.refused is None and parsed.args.offline:
+        childenv.put(env, "BNGEARTH_PREP_OFFLINE", "1")
 
 
 def _srvrestart():
@@ -267,15 +285,17 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         sr = _srvrestart()
         sr.apply_ground(env, settings)
         sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
-        sr.supervisor_env(env, settings, base_env=base_env, times=times)
+        sr.supervisor_env(env, settings, base_env=childenv.canonical(base_env), times=times)   # (hand-set names
+        # folded as the child's: a lowercase override is fixed on Windows too, tq259 round 8, Codex r259j #7)
     except Exception:                   # (no restart button then: no marks, none inherited, tq259 round 7)
         for k in ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES"):
             env.pop(k, None)
     try:            # (the cliff choice of the same read, frozen for the preparation and the server: tq259 round 6)
         import cliffsettings
         env = cliffsettings.frozen_env(env, settings)
-    except Exception:
-        pass
+    except Exception:           # (no inherited choice then: the defaults, tq259 round 8, Codex r259j #6)
+        for k in [k for k in env if k.upper() == "BNGEARTH_CLIFF_CHOICES"]:
+            del env[k]
     return env, ids
 
 

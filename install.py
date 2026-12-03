@@ -608,12 +608,14 @@ def load_config():
         return {}
 
 
-def freeze_cliff_choice(user_dir, settings=None):
+def freeze_cliff_choice(user_dir, settings=None, env=None):
     """This start's environment with its cliff choice frozen (cliffsettings.frozen_env: from settings when given, else
     the settings file of user_dir read once), handed explicitly to the texture plan (install_mod) and the cliff
-    preparation, so they share one choice and neither reads the file (tq259 round 7, Codex r259f #2, r259g F2). This
-    process's environment unchanged; a copy of it when the cliffs are off or the reader cannot load."""
-    env = dict(os.environ)
+    preparation, so they share one choice and neither reads the file (tq259 round 7, Codex r259f #2, r259g F2). env:
+    the server's base environment (launcher.server_base_env: BNGE_SERVER_ENV's BNE_CLIFFS is the child's, tq259 round
+    8, Codex r259j #6), default this process's; never changed, a copy of it when the cliffs are off. When the reader
+    cannot load, no inherited cliff choice (CHOICES_ENV) is kept: the plan then takes the defaults, as the server does."""
+    env = dict(os.environ if env is None else env)
     try:
         server = os.path.join(ROOT, "server")
         if server not in sys.path:
@@ -621,6 +623,7 @@ def freeze_cliff_choice(user_dir, settings=None):
         import cliffsettings
         return cliffsettings.frozen_env(dict(env, BNGE_USER_DIR=user_dir), settings)
     except Exception:
+        env.pop("BNGEARTH_CLIFF_CHOICES", None)     # (cliffsettings.CHOICES_ENV)
         return env
 
 

@@ -726,7 +726,8 @@ def restart_env(user_dir, env, times=(), settings=None):
     try:
         import experimental         # (experimental_env put the server folder on the path)
         _srvrestart().supervisor_env(env, experimental.read_settings(user_dir) if settings is None else settings,
-                                     base_env=os.environ, times=times)
+                                     base_env=server_base_env(), times=times)   # (BNGE_SERVER_ENV's hand-set
+        # names too: one base for every decision, tq259 round 8, Codex r259j #6/#7)
     except Exception as e:          # (no button then; the server runs as before)
         clear_restart_marks(env)
         say(f"(the restart button is off: {type(e).__name__}: {e})")
@@ -836,6 +837,33 @@ def restart_extra(own, first):
     return (["--cache-dir", cache] if cache else []) + list(own)
 
 
+PREP_OFFLINE_ENV = "BNGEARTH_PREP_OFFLINE"   # (clifftextures.OFFLINE_ENV: the cliff preparation of an --offline server)
+
+
+def server_base_env():
+    """The world server's base environment: this process's, canonical (childenv), with the developer's BNGE_SERVER_ENV
+    items over it. start_server builds the child's env in this order (its own writes between); the installer's cliff
+    choice (install.freeze_cliff_choice) and the Telemetry line take this same base, so a BNE_CLIFFS or BNE_TELEMETRY
+    set in BNGE_SERVER_ENV is seen by every decision as by the child (tq259 round 8, Codex r259j #6)."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import childenv
+    return childenv.overlay(childenv.canonical(os.environ), os.environ.get("BNGE_SERVER_ENV", ""))
+
+
+def install_env(user_dir, settings, served):
+    """The mod's texture plan's environment (install.install_mod): the server's base (server_base_env) with this
+    start's cliff choice frozen from settings, and PREP_OFFLINE_ENV when the server is started --offline (served:
+    earthd's parse of the final argv), so the 4K texture resolver fetches nothing then (tq259 round 8, Codex r259j #4c
+    #6)."""
+    import install
+    env = install.freeze_cliff_choice(user_dir, settings, env=server_base_env())
+    if served.args is not None and served.args.offline:
+        env = dict(env, **{PREP_OFFLINE_ENV: "1"})
+    return env
+
+
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
     # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
     # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
@@ -887,8 +915,9 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6)
         import cliffsettings
         env = cliffsettings.frozen_env(env, settings)
-    except Exception:
-        pass
+    except Exception:           # (no inherited choice then: the server's default, as install.freeze_cliff_choice)
+        for k in [k for k in env if k.upper() == "BNGEARTH_CLIFF_CHOICES"]:
+            del env[k]
     env = childenv.canonical(env)       # (the spawn boundary: the preparation reads what the child will see)
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
@@ -896,7 +925,10 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
         given = parsed.args.cache_dir       # (earthd's parse of the final argv: "--cache-d X" too, round 7 F5)
         childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, [] if given is None else ["--cache-dir", given]))
+        if parsed.args.offline:     # (the preparation fetches nothing for an --offline server: tq259 round 8, #4c)
+            childenv.put(env, PREP_OFFLINE_ENV, "1")
     cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
+    env.pop(PREP_OFFLINE_ENV, None)     # (the preparation's alone, never the child's; canonical: upper-case)
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
         childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
     kw = {"cwd": ROOT, "env": env}
@@ -3208,7 +3240,7 @@ def run(args):
         # served folder's, tq259 round 7, design review r259g F2)
         first_read = start_settings(served.profile)
         status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running,
-                                     env=install.freeze_cliff_choice(user_dir, first_read[0]))
+                                     env=install_env(user_dir, first_read[0], served))
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
         row("Mod", {"current": "up to date", "enabled": "turned back on", "updated": "updated",

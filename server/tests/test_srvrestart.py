@@ -1503,5 +1503,127 @@ class Round8RefusalTest(unittest.TestCase):
         self.assertLess(src.index("layout_problem"), src.index("cdnmod.chain"), "refused before any fetch")
 
 
+
+class Round8EnvTest(unittest.TestCase):
+    """tq259 round 8, Codex r259j #4b/c, #6, #7: one input per decision. The installer's cliff choice and the child's
+    come from one base (launcher.server_base_env); a failed freeze keeps no inherited choice; childenv folds ASCII
+    only; start.py's restart metadata sees a hand-set name as the child does; the cliff preparation takes each
+    generation's cache folder and the server's --offline."""
+
+    CHOICE = {"version": 4, "naturalCliffs": True, "cliffTextures": "4k"}
+
+    def launch(self, extra=(), osenv=None, settings=None):
+        """launcher.start_server under fakes; (child env, the cliff preparation's env or None, the folder)."""
+        import cliffstock
+        import launcher
+        seen = {}
+
+        def prep(game_dir, user_dir, env=None, diagnostic=None):
+            seen["env"] = dict(env)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        with mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "telemetry_on", return_value=False), \
+                mock.patch.object(launcher, "app_settings", return_value={}), \
+                mock.patch.object(cliffstock, "prepare_enabled", side_effect=prep), \
+                mock.patch.dict(os.environ, osenv or {}, clear=False):
+            write_settings(folder, settings or self.CHOICE)
+            launcher.start_server(folder, list(extra), os.path.join(folder, "server.log"))
+            installer = launcher.install_env(folder, settings or self.CHOICE, launcher.server_profile(folder,
+                                                                                                      list(extra)))
+        return popen.call_args.kwargs["env"], seen.get("env"), installer
+
+    def clean_env(self):
+        return {k: v for k, v in os.environ.items() if not k.upper().startswith(("BNE_", "BNGEARTH_", "BNGE_"))}
+
+    def test_installer_and_child_freeze_the_same_choice(self):
+        import cliffsettings
+        for osenv in ({"BNE_CLIFFS": "on", "BNGE_SERVER_ENV": "BNE_CLIFFS=off"},
+                      {"BNE_CLIFFS": "off", "BNGE_SERVER_ENV": "BNE_CLIFFS=on"}):
+            with self.subTest(osenv=osenv), mock.patch.dict(os.environ, self.clean_env(), clear=True):
+                child, _prep, installer = self.launch(osenv=osenv)
+                self.assertEqual(cliffsettings.CliffSettings.from_env(installer),
+                                 cliffsettings.CliffSettings.from_env(child))
+
+    def test_failed_freeze_keeps_no_inherited_choice(self):
+        import cliffsettings
+        import install
+        inherited = cliffsettings.CliffSettings(True, True, "normal", "4k").published()
+        osenv = {"BNE_CLIFFS": "on", cliffsettings.CHOICES_ENV: inherited}
+        with mock.patch.dict(os.environ, self.clean_env(), clear=True), \
+                mock.patch.object(cliffsettings, "frozen_env", side_effect=RuntimeError("x")):
+            child, prep, _ = self.launch(osenv=osenv)
+            self.assertNotIn(cliffsettings.CHOICES_ENV, child)
+            self.assertNotIn(cliffsettings.CHOICES_ENV, prep)
+            with mock.patch.dict(os.environ, osenv):
+                self.assertNotIn(cliffsettings.CHOICES_ENV, install.freeze_cliff_choice("/u", {}))
+
+    def test_offline_server_prep_fetches_nothing(self):
+        import clifftextures
+        with mock.patch.dict(os.environ, self.clean_env(), clear=True):
+            child, prep, installer = self.launch(["--offline"], osenv={"BNE_CLIFFS": "on"})
+            self.assertEqual(prep[clifftextures.OFFLINE_ENV], "1")
+            self.assertEqual(installer[clifftextures.OFFLINE_ENV], "1")
+            self.assertNotIn(clifftextures.OFFLINE_ENV, child, "the preparation's alone")
+            child, prep, installer = self.launch([], osenv={"BNE_CLIFFS": "on"})
+            self.assertNotIn(clifftextures.OFFLINE_ENV, prep)
+            self.assertNotIn(clifftextures.OFFLINE_ENV, installer)
+
+    def test_source_overrides_offline_fetcher(self):
+        import cliffsettings
+        import clifftextures
+        import netfetch
+        seen = []
+        env = {"BNE_CLIFFS": "on", cliffsettings.CHOICES_ENV:
+               cliffsettings.CliffSettings(True, False, "normal", "4k").published(),
+               "BNGE_CACHE_DIR": tempfile.gettempdir(), clifftextures.OFFLINE_ENV: "1"}
+        with mock.patch.object(netfetch, "default_fetcher", side_effect=AssertionError("online fetcher")), \
+                mock.patch.object(clifftextures, "pack_url", side_effect=lambda e, c, f: seen.append(f)):
+            clifftextures.source_overrides({"a/cliff/b.dds": {"source": "b"}}, env)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].offline_flag)
+
+    def test_ascii_fold_only(self):
+        import childenv
+        env = {"BNE_CLIFFS": "on"}
+        childenv.put(env, "BNE_CLI\ufb00S", "x", win=True)
+        self.assertEqual(env, {"BNE_CLIFFS": "on", "BNE_CLI\ufb00S": "x"}, "the ligature is not FF")
+        childenv.put(env, "bne_cliffs", "off", win=True)
+        self.assertEqual(env["BNE_CLIFFS"], "off")
+        self.assertEqual(len(env), 2)
+
+    def test_source_restart_sees_lowercase_hand_override(self):
+        import childenv
+        import start
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(childenv, "WIN", True):
+            write_settings(folder, {"version": 4, "groundSource": "photos"})   # (the page's value = the hand's)
+            env, _ids = start.server_env(folder, {"PATH": "x", "bne_gen_ground": "off"}, ())
+        self.assertIn("groundSource", json.loads(env[srvrestart.START_ENV])["fixed"], "set by hand: fixed")
+
+    def test_source_generation_cache_and_offline(self):
+        import cliffstock
+        import launcher
+        import start
+        preps, runs = [], []
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(cliffstock, "prepare_enabled",
+                                  side_effect=lambda g, u, env=None, diagnostic=None: preps.append(dict(env))), \
+                mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved-now"}), \
+                mock.patch.object(start.install, "say"):
+            pick = types.SimpleNamespace(release=lambda: None, cache_dir="/session", why="t")
+            base = {"PATH": "x", "BNE_CLIFFS": "on"}
+            for opts in (["--cache-dir", "/given", "--offline"], []):
+                cmd = ["py", "earthd", "--user-dir", folder] + opts
+                first = start.server_env(folder, base, ())
+                start.run_restarting(cmd, folder, base, run=lambda c, p, e: runs.append(dict(e)) or 0, pick=pick,
+                                     first_env=first)
+        self.assertEqual(preps[0]["BNGE_CACHE_DIR"], os.path.abspath("/given"))
+        self.assertEqual(preps[0]["BNGEARTH_PREP_OFFLINE"], "1")
+        self.assertEqual(preps[1]["BNGE_CACHE_DIR"], "/saved-now", "the folder saved now, not the session's")
+        self.assertNotIn("BNGEARTH_PREP_OFFLINE", preps[1])
+        self.assertNotIn("BNGEARTH_PREP_OFFLINE", runs[0], "the preparation's alone")
+
+
 if __name__ == "__main__":
     unittest.main()
