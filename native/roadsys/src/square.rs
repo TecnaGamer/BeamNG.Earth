@@ -409,7 +409,7 @@ impl SqStroke {
     }
     /// (689) The record's portals on this stroke (its runs' mouth ends, in run order).
     fn mouths(&self) -> Vec<f64> {
-        self.tun.iter().flat_map(|r| [(r.mouth0, r.s0), (r.mouth1, r.s1)]).filter(|m| m.0).map(|m| m.1).collect()
+        self.tun.iter().flat_map(|r| r.mouths()).map(|m| m.0).collect()
     }
     /// (689) low_w split: the record's portals (mlows: a portal's own approach cut) and the floors it is the lower road
     /// of (lows). low_w is the larger of the two (smooth is monotone: the same number). (693, tq255, Codex r238a #3:
@@ -520,8 +520,11 @@ impl Square {
     }
 
     /// (T1) The portals of the record whose point lies in this square itself (each portal in exactly one square):
-    /// (point, outward unit direction, hole reach in (m), map feature there, stroke uid), in stroke order.
-    pub fn tunnel_mouths(&self) -> Vec<(P2, P2, f64, String, u64)> {
+    /// (point, outward unit direction, hole reach in (m), map feature there, stroke uid, owner), in stroke order.
+    /// (695, tq259, Codex r238c #3) owner: the tunnel end the record made the portal for (tunnel::End: its range's
+    /// end question, st.tq, and whether it is a daylight gap's mouth inside the range): the builder finds a part end's
+    /// portal by that mapped end, not by the built point (rule P moves it up to X_MAX, onto another feature too).
+    pub fn tunnel_mouths(&self) -> Vec<(P2, P2, f64, String, u64, TunEnd, bool)> {
         let b = bounds(self.sq);
         let mut out = Vec::new();
         for st in &self.strokes {
@@ -535,12 +538,13 @@ impl Square {
                 Some((lerp(st.pts[k], st.pts[k + 1], u), unit(sub(st.pts[k + 1], st.pts[k])).unwrap_or([1.0, 0.0])))
             };
             for r in &st.tun {
-                for (on, s, hole, sign) in [(r.mouth0, r.s0, r.hole0, -1.0), (r.mouth1, r.s1, r.hole1, 1.0)] {
-                    if !on { continue; }
+                for (s, hole, own, sign) in r.mouths() {
                     let Some((p, t)) = at(s) else { continue };
                     if !(p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3]) { continue; }
                     let f = st.feature_at(s).unwrap_or("").to_string();
-                    out.push((p, [t[0] * sign, t[1] * sign], hole, f, st.uid));
+                    // (from_bytes and keep_ends hold own.range < tq.len())
+                    let Some(q) = st.tq.get(own.range) else { continue };
+                    out.push((p, [t[0] * sign, t[1] * sign], hole, f, st.uid, q[own.hi as usize].clone(), own.inner));
                 }
             }
         }
@@ -652,8 +656,10 @@ impl Square {
                 u(&mut b, st.tun.len() as u64);
                 for r in &st.tun {
                     f(&mut b, r.s0); f(&mut b, r.s1);
-                    u(&mut b, r.kind as u64 | (r.mouth0 as u64) << 8 | (r.mouth1 as u64) << 9);
+                    u(&mut b, r.kind as u64 | (r.mouth0 as u64) << 8 | (r.mouth1 as u64) << 9
+                              | (r.own0.hi as u64) << 10 | (r.own0.inner as u64) << 11 | (r.own1.hi as u64) << 12 | (r.own1.inner as u64) << 13);
                     f(&mut b, r.cmin); f(&mut b, r.hole0); f(&mut b, r.hole1);
+                    u(&mut b, r.own0.range as u64); u(&mut b, r.own1.range as u64);
                 }
                 u(&mut b, st.tsnap.len() as u64);
                 for q in &st.tsnap { f(&mut b, q.mapped); f(&mut b, q.built); f(&mut b, q.cut); }
@@ -747,7 +753,12 @@ impl Square {
                     let (s0, s1) = (fl(&mut pos)?, fl(&mut pos)?);
                     let fb = rd(&mut pos)?;
                     let (cmin, hole0, hole1) = (fl(&mut pos)?, fl(&mut pos)?, fl(&mut pos)?);
-                    sqr.strokes[k].tun.push(crate::tunnel::Run { s0, s1, kind: (fb & 0xff) as u8, mouth0: fb & 0x100 != 0, mouth1: fb & 0x200 != 0, cmin, hole0, hole1 });
+                    let (r0, r1) = (rd(&mut pos)?, rd(&mut pos)?);
+                    // (695: every run end's owner is a range of this stroke with its questions; no bit unread)
+                    let nq = sqr.strokes[k].tq.len() as u64;
+                    if fb >> 14 != 0 || r0 >= nq || r1 >= nq { return Err("roadsys square: tunnel run owner".into()); }
+                    let own = |r: u64, sh: u32| crate::tunnel::End { range: r as usize, hi: fb >> sh & 1 != 0, inner: fb >> (sh + 1) & 1 != 0 };
+                    sqr.strokes[k].tun.push(crate::tunnel::Run { s0, s1, kind: (fb & 0xff) as u8, mouth0: fb & 0x100 != 0, mouth1: fb & 0x200 != 0, cmin, hole0, hole1, own0: own(r0, 10), own1: own(r1, 12) });
                 }
                 let n = rd(&mut pos)? as usize;
                 if n > 1_000_000 { return Err("roadsys square: size".into()); }
@@ -930,16 +941,12 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
         }
         v
     }).collect();
-    // (the record's mouths, each the mouth of the range nearest it, the first of the nearest (pins' owner), and of that
-    // range's nearer end, ties the lower)
-    let range_d = |s: f64, a: f64, b: f64| -> f64 { if s < a { a - s } else if s > b { s - b } else { 0.0 } };
+    // (695, tq259, Codex r238c #1: the record's mouths, each with the tunnel end the record made it for (tunnel::End:
+    // carried from stroke_record; ranges is tunnel_record's own list, one index space). 694 found the owner again as
+    // the range nearest the built station: a portal rule P moved out took the next range's question)
     let built: Vec<Vec<(f64, usize, bool)>> = (0..ns).map(|si| {
         if !rec[si] { return Vec::new(); }
-        strokes[at[&si]].mouths().into_iter().filter_map(|m| {
-            let mut best: Option<(f64, usize)> = None;
-            for (r, &(a, b)) in ranges[si].iter().enumerate() { let d = range_d(m, a, b); if best.map(|x| d < x.0).unwrap_or(true) { best = Some((d, r)); } }
-            best.map(|x| { let (a, b) = ranges[si][x.1]; (m, x.1, absf(m - a) > absf(m - b)) })
-        }).collect()
+        strokes[at[&si]].tun.iter().flat_map(|r| r.mouths()).filter(|m| m.2.range < ranges[si].len()).map(|m| (m.0, m.2.range, m.2.hi)).collect()
     }).collect();
     // (stroke o's mouths at the stations `near` takes)
     let mouths_of = |o: usize, near: &dyn Fn(f64) -> bool| -> Mouths {
@@ -1141,7 +1148,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             // hand-over) and the streets over it lost their floors: Moscow's Garden Ring under Taganskaya Square
             // 2.4 m under the streets, its tube through them)
             // (693, tq255: in mlows, apart from the crossing lows)
-            for r in &runs { if r.mouth0 { ss.mlows.push(r.s0); } if r.mouth1 { ss.mlows.push(r.s1); } }
+            for r in &runs { for m in r.mouths() { ss.mlows.push(m.0); } }
             ss.mlows.sort_by(|a, b| a.total_cmp(b));
             ss.tun = runs;
             ss.tsnap = snaps;
@@ -1207,7 +1214,8 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     for st in &out.strokes { h = net::uid_of("st", &[h, st.uid]); for &z in &st.z { h = net::uid_of("z", &[h, z.to_bits()]); } }
     if out.tunnels {        // (T1: the record in the key; squares without it keyed as before)
         h = net::uid_of("tun1", &[h]);
-        for st in &out.strokes { for r in &st.tun { h = net::uid_of("run", &[h, r.s0.to_bits(), r.s1.to_bits(), r.kind as u64, r.mouth0 as u64, r.mouth1 as u64, r.cmin.to_bits(), r.hole0.to_bits(), r.hole1.to_bits()]); } }
+        for st in &out.strokes { for r in &st.tun { h = net::uid_of("run", &[h, r.s0.to_bits(), r.s1.to_bits(), r.kind as u64, r.mouth0 as u64, r.mouth1 as u64, r.cmin.to_bits(), r.hole0.to_bits(), r.hole1.to_bits(),
+                                                                         r.own0.range as u64, r.own0.hi as u64 | (r.own0.inner as u64) << 1, r.own1.range as u64, r.own1.hi as u64 | (r.own1.inner as u64) << 1]); } }
     }
     // (689, Codex r240c: the stations whose ground is kept (keep) are in the bytes' checksum and so in the key; squares
     // without any keyed as before)
@@ -1327,13 +1335,9 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
         // (636) the record's mouths among the lows; (637) each one the mouth of the tunnel range nearest it (the first
         // in station order), the other lows the base (dbase); (693, tq255) the mouths are mlows, the crossing lows lows
         let range_d = |s: f64, a: f64, b: f64| -> f64 { if s < a { a - s } else if s > b { s - b } else { 0.0 } };
-        let owner = |m: f64| -> Option<usize> {
-            let mut best: Option<(f64, usize)> = None;
-            for (t, &(a, b)) in tunnels.iter().enumerate() { let d = range_d(m, a, b); if best.map(|x| d < x.0).unwrap_or(true) { best = Some((d, t)); } }
-            best.map(|x| x.1)
-        };
         // (694, tq257) per tunnel end its own lows (the line's PinTun, asked with that end's question): its record
-        // mouths (each with its range's nearer end, ties the lower: keep_ends' built) and, Codex r238b #4, the crossing
+        // mouths (695, Codex r238c #1: each with the end the record made it for, Run::own, as keep_ends' built: no
+        // owner found again from the station) and, Codex r238b #4, the crossing
         // lows over that range (only with the record: net makes no crossing low over SUP_TUNNEL without Opts.tunnels),
         // each with the nearer end of the range it lies in (the first support interval holding it, as net's
         // support_at: SqStroke.sup is the net stroke's in order); the other lows the base (dbase)
@@ -1352,8 +1356,9 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
             }
         }
         let mut tun_lows: Vec<[Vec<f64>; 2]> = vec![[Vec::new(), Vec::new()]; tunnels.len()];
-        for &x in &st.mlows {
-            if let Some(t) = owner(x) { let (a, b) = tunnels[t]; tun_lows[t][(absf(x - a) > absf(x - b)) as usize].push(x); } else { base_lows.push(x); }
+        // (mlows is these stations sorted: solve fills both from the runs; low_w reads mlows)
+        for (x, _, own, _) in st.tun.iter().flat_map(|r| r.mouths()) {
+            if per_end && own.range < tunnels.len() { tun_lows[own.range][own.hi as usize].push(x); } else { base_lows.push(x); }
         }
         // (694, tq257) the stroke's questions: its ranges' ends and every end its keep cases read, sorted, each once
         let same = |a: &TunEnd, b: &TunEnd| a.feat == b.feat && a.p[0].to_bits() == b.p[0].to_bits() && a.p[1].to_bits() == b.p[1].to_bits();
@@ -1734,7 +1739,7 @@ mod tests {
         prof::store_clear();
         let sq = solve(&p, (0, 0), &hill, Opts { tunnels: true, ..Default::default() });
         let st = sq.strokes.iter().find(|s| !s.tun.is_empty()).expect("a tunnel record");
-        let mouths: Vec<f64> = st.tun.iter().flat_map(|r| [(r.mouth0, r.s0), (r.mouth1, r.s1)]).filter(|m| m.0).map(|m| m.1).collect();
+        let mouths: Vec<f64> = st.mouths();
         assert!(!mouths.is_empty(), "{:?}", st.tun);
         for m in mouths {
             assert!(st.mlows.iter().any(|&x| absf(x - m) < 1e-9), "{} not in mlows {:?}", m, st.mlows);
@@ -1768,7 +1773,7 @@ mod tests {
         prof::store_clear();
         let sq = solve(&p, (0, 0), &hill, Opts { tunnels: true, ..Default::default() });
         let st = sq.strokes.iter().find(|s| !s.tun.is_empty()).expect("a tunnel record");
-        let mouths: Vec<f64> = st.tun.iter().flat_map(|r| [(r.mouth0, r.s0), (r.mouth1, r.s1)]).filter(|m| m.0).map(|m| m.1).collect();
+        let mouths: Vec<f64> = st.mouths();
         assert!(mouths.len() >= 2, "{:?}", st.tun);
         let lines = pins(&sq);
         let (mut seen_both, mut dug) = (false, 0);
@@ -1887,6 +1892,59 @@ mod tests {
         let sq0 = solve(&gap_place(494.0, 6.0), (0, 0), &cliff, Opts::default());
         let st0 = sq0.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
         assert!(st0.keep.is_empty(), "keep {:?}", st0.keep);
+    }
+
+    /// (695, tq259, Codex r238c #1) ONE END RECORD. Two tunnels of one road 16 m apart, the ground deep just past the
+    /// first one's east end: rule P moves that portal out, nearer the second tunnel than its own. Its owner is still
+    /// the first tunnel's east end, for every reader: the portal Python gets (tunnel_mouths' owner), the pin lines'
+    /// per-end mouth distances (dm) and so legacy_weights, and the bytes. 694's keep_ends and pins found the owner
+    /// again as the range nearest the built station: the second tunnel's west end, whose legacy flag then took the
+    /// first tunnel's portal dig while the first tunnel's own flag still decided its fade.
+    #[test]
+    fn a_moved_portal_keeps_its_own_tunnels_end_for_every_reader() {
+        let mut t = seg("t|0", &[[100.0, 1000.0], [1900.0, 1000.0]], 4, 0, 60.0, &[], None);
+        t.tunnel = vec![(500.0 / 1800.0, 600.0 / 1800.0), (616.0 / 1800.0, 800.0 / 1800.0)];
+        t.level = vec![(500.0 / 1800.0, 600.0 / 1800.0, -1.0), (616.0 / 1800.0, 800.0 / 1800.0, -1.0)];
+        let p = Place { segs: vec![t], ..Default::default() };
+        let cliff = |pts: &[P2]| -> Vec<f64> { pts.iter().map(|q| if q[0] > 701.0 && q[0] < 712.0 { 80.0 } else { 50.0 }).collect() };
+        prof::store_clear();
+        let sq = solve(&p, (0, 0), &cliff, Opts { tunnels: true, ..Default::default() });
+        let st = sq.strokes.iter().find(|s| !s.tun.is_empty()).expect("a tunnel record");
+        assert_eq!(st.tq.len(), 2, "sup {:?}", st.sup);
+        let moved = st.tun.iter().flat_map(|r| r.mouths()).find(|m| m.0 > 601.0 && m.0 < 615.0).unwrap_or_else(|| panic!("no moved portal: tun {:?} snaps {:?}", st.tun, st.tsnap));
+        let x = moved.0;
+        assert!(x - 600.0 > 616.0 - x, "the moved portal {} is not nearer the second tunnel", x);
+        assert_eq!(moved.2, crate::tunnel::End { range: 0, hi: true, inner: false });
+        // (the invariant over the whole square: every run end's owner is a range of its stroke; mlows are the mouths)
+        for s in &sq.strokes {
+            for r in &s.tun { for o in [r.own0, r.own1] { assert!(o.range < s.tq.len(), "{:?}", r); } }
+            let mut m = s.mouths();
+            m.sort_by(|a, b| a.total_cmp(b));
+            assert_eq!(m, s.mlows);
+        }
+        // (Python's portal: owned by the first tunnel's mapped east end, x 700)
+        let pm = sq.tunnel_mouths();
+        let got = pm.iter().find(|m| absf(m.0[0] - (100.0 + x)) < 1e-6).unwrap_or_else(|| panic!("{:?}", pm));
+        assert!(got.5 == st.tq[0][1] && absf(got.5.p[0] - 700.0) < 1e-6 && !got.6, "{:?}", got);
+        // (the pin lines: the moved portal is among the first tunnel's east end's mouths, not the second's west end's)
+        let mut seen = 0;
+        for l in pins(&sq).into_iter().filter(|l| l.feat == "t") {
+            assert_eq!(l.tuns.len(), 2);
+            for (i, q) in l.pts.iter().enumerate() {
+                let s = q[0] - 100.0;
+                assert!(absf(l.tuns[0].dm[1][i] - absf(s - x)) < 1e-6, "station {}: {}", s, l.tuns[0].dm[1][i]);
+                assert!(absf(l.tuns[1].dm[0][i] - absf(s - 616.0)) < 1e-6, "station {}: {}", s, l.tuns[1].dm[0][i]);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
+        let back = Square::from_bytes(&sq.to_bytes()).unwrap();
+        assert!(back.strokes.iter().zip(&sq.strokes).all(|(a, b)| a.tun == b.tun) && back.to_bytes() == sq.to_bytes());
+        // (a run owner naming a range the stroke does not have is refused: the bytes re-summed, as a writer's bug would be)
+        let mut bad = sq.clone();
+        let k = bad.strokes.iter().position(|s| !s.tun.is_empty()).unwrap();
+        bad.strokes[k].tun[0].own0.range = 2;
+        assert!(Square::from_bytes(&bad.to_bytes()).is_err());
     }
 
     /// (tq255, Codex r238a #3) The tunnel of the rule-P test flagged legacy (Python's TunnelProfiles.feature_legacy: the
