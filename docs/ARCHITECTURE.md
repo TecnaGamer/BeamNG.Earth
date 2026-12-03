@@ -288,9 +288,6 @@ their chunk arrived.
   statistics; `core` keeps the server's `status.backlog` (`status().serverBacklog`).
 - **Server**: every `status` carries `backlog` (desired − shown, current anchor); `--status-interval S`
   (default 0 = v1.3.1) re-sends the last status while it changes — harness runs use 1.
-- **Default = v1.3.1** (`server/tests/test_v131_default.py`): a default `earthd.Server`'s selection,
-  switch distances, DEM zooms, tile geometry, written .cdae / .dae sizes, swap deltas and heightmap
-  match `tests/fixtures/v131_golden.json`, written by the v1.3.1 code.
 - **Offline**: `server/tests/test_demand.py` reproduces table 2.1's v1.3.1 rows (14.2 / 33.7 / 50.3
   adds/s at 40 / 90 / 134 m/s against 14.4 / 33.4 / 49.9; M1/M3a/M5 hooks marked);
   `server/tests/bench_build.py` (not discovered) times `Server.make_tile` per level, cold and warm.
@@ -344,7 +341,7 @@ their chunk arrived.
 - P8 gate: 64-cell textured imports 4.03 ms (256 px) and 4.21 ms (512 px) at ~300 objects (gate:
   <= 7.5 / 12 ms); the shape (348 KB) dominates. Governor priors set to these values.
 - 64 cells is now the command-line default in mesh mode (`--cells 32` keeps the v1.3.1 layout;
-  `Server()` itself still defaults to 32, pinned by test_v131_default).
+  `Server()` itself still defaults to 32, pinned by test_server's `test_default_is_v131`).
 - Terrain-follow commit frames are still 55-80 ms (M4 addresses them); no rebase in these 12 km runs.
 - Harness lesson: per-frame placement of a lifted, soft-sprung car (the user's Hopper Off-Road) at
   67 m/s made its physics unstable and the engine removed it. drive.py now drives a stock test car
