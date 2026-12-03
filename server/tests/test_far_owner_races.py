@@ -1753,6 +1753,45 @@ class DispatchGuard(unittest.TestCase):
                 asyncio.run(run())
                 self.assertEqual(h.violations, [])
 
+    def test_refused_build_is_a_failed_future_not_a_raise(self):
+        """Server.tile with its dispatch refused: native FarState.pump calls it with `?`, so a raise ended the game's
+        far stream (Connection.stream). Now: a done future carrying the refusal (shielded or not, and for a request
+        that waited for a delete), no lease, no writer; with a working pool the next ask builds the tile once."""
+        for mode in ("before", "after"):
+            with self.subTest(mode=mode):
+                if self.h is not None:
+                    self.h.close()
+                h = self.harness()
+                s = h.s
+                tile = ff.Tile(1, 5, 0)
+                ck = h.ck = s.far_ck(1, tile.key)
+                writers = lambda: [w for k, c, w in h.entered if k == "build" and c == ck]     # noqa: E731
+
+                async def run():
+                    s.loop = asyncio.get_running_loop()
+                    refusing = SimpleNamespace(submit=lambda *a, **k: RaisingPool(mode).submit(*a, **k))
+                    real, s.tile_pool = s.tile_pool, refusing
+                    for shield in (True, False):
+                        f = s.tile(h.anchor, tile, shield=shield)       # (raised RuntimeError before the fix)
+                        self.assertTrue(f.done())
+                        self.assertIsInstance(f.exception(), RuntimeError)
+                    farowner.deleting(s, ck)                # a delete of its old files runs: the ask waits for it
+                    f = s.tile(h.anchor, tile)
+                    self.assertFalse(f.done())
+                    farowner.deleted(s, ck)
+                    await h.until(lambda: f.done(), "the waiting ask answered")
+                    self.assertIsInstance(f.exception(), RuntimeError)
+                    self.assertEqual((s.far_owner, s.tile_inflight, s.far_waiters, writers()), ({}, {}, {}, []))
+                    s.tile_pool = real
+                    f = s.tile(h.anchor, tile)
+                    await h.entered_n("build", ck, 1)
+                    h.open_all()
+                    await asyncio.wait_for(f, WAIT_S)
+                    await h.until(lambda: not s.far_owner and not s.tile_inflight, "the slot idle")
+                    self.assertEqual(len(writers()), 1)
+                asyncio.run(run())
+                self.assertEqual(h.violations, [])
+
     def test_every_far_submit_goes_through_dispatch(self):
         """No far slot writer is handed to an executor any other way (AST: run_in_executor / submit of tile_pool,
         restore_pool or _delete_pool in earthd.py; the native rebuild by Server._far_dispatch)."""

@@ -7934,7 +7934,15 @@ class Server:
             # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
             fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
         else:
-            lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
+            try:
+                lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
+            except Exception as e:
+                # refused (a shut tile pool, no thread to start): fn never runs, ck stays free. A failed future, not a
+                # raise: native FarState.pump calls this with `?`, so the raise ended the game's far stream
+                # (Connection.stream); a failed tile is marked failed (asked again after a regroup or rebase)
+                f = loop.create_future()
+                f.set_exception(e)
+                return f
             fut = lease.fut
             fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
         if not shield:
