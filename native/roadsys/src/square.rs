@@ -2214,6 +2214,66 @@ mod tests {
         assert_eq!(ss.dig_w(575.0).to_bits(), ss.low_w(575.0).to_bits());
     }
 
+    /// The stations a stroke keeps with the tunnels whose feature leg() names flagged legacy (694: its keep cases).
+    fn kept_under(st: &SqStroke, leg: &dyn Fn(&str) -> bool) -> Vec<f64> {
+        st.kcases.iter().filter(|c| c.active(&|e: &TunEnd| leg(&e.feat))).map(|c| c.x).collect()
+    }
+
+    /// (Codex r238b #1, square level; fails at 3a3528c96) Decks end at a four-arm node, ways out 180 (d1) and 210 (d2);
+    /// tunnel a leaves it at 0, its mapped range 6 m on, its built mouth moved out to the node by rule P (a 600 m
+    /// ridge over both tunnels, starting at the node: the profile cannot follow it there);
+    /// tunnel b at 5, its mouth 2.6 m on (built and mapped). Nothing flagged: d1-a and d2-b. a flagged legacy: a's mouth
+    /// is gone (its mapped end 6 m off), b goes on from d1 (the most opposite) and d2 keeps nothing; 693 filtered the
+    /// union of a built and a mapped pass and kept d2 (built pass: d2-b) and dropped d1.
+    #[test]
+    fn a_flagged_mouth_at_a_node_hands_its_deck_to_the_tunnel_left() {
+        let deg = |d: f64| [1000.0 + 600.0 * d.to_radians().cos(), 1000.0 + 600.0 * d.to_radians().sin()];
+        let d1 = seg("d1|0", &[deg(180.0), [1000.0, 1000.0]], 4, 0, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let d2 = seg("d2|0", &[deg(210.0), [1000.0, 1000.0]], 4, 0, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let mut a = seg("a|0", &[[1000.0, 1000.0], deg(0.0)], 4, 0, 60.0, &[("n", 0)], None);
+        let mut b = seg("b|0", &[[1000.0, 1000.0], deg(5.0)], 4, 0, 60.0, &[("n", 0)], None);
+        for (t, m) in [(&mut a, 6.0), (&mut b, 2.6)] {
+            t.tunnel = vec![(m / 600.0, 0.5)];
+            t.level = vec![(m / 600.0, 0.5, -1.0)];
+        }
+        let cliff = |q: &[P2]| -> Vec<f64> { q.iter().map(|p| if p[0] > 999.0 && p[0] < 1300.0 { 650.0 } else { 50.0 }).collect() };
+        prof::store_clear();
+        let sq = solve(&Place { segs: vec![d1, d2, a, b], ..Default::default() }, (0, 0), &cliff, Opts { tunnels: true, ..Default::default() });
+        let at = |f: &str| sq.strokes.iter().find(|x| x.feature_at(590.0) == Some(f) && x.on_structure(590.0)).unwrap_or_else(|| panic!("{}", f));
+        let kept = |f: &str, leg: &dyn Fn(&str) -> bool| kept_under(at(f), leg).iter().any(|&x| absf(x - 600.0) < 0.5);
+        let ta = sq.strokes.iter().find(|x| x.feature_at(10.0) == Some("a") && !x.tun.is_empty()).expect("a's record");
+        assert!(ta.tsnap.iter().any(|s| absf(s.mapped - 6.0) < 0.5 && s.built < 3.0), "a's snaps {:?} tun {:?}", ta.tsnap, ta.tun);
+        assert!(kept("d1", &|_| false) && kept("d2", &|_| false), "nothing flagged: d1 {:?} d2 {:?}", at("d1").keep, at("d2").keep);
+        assert!(kept("d1", &|f| f == "a"), "a flagged: d1 keeps (b goes on from it)");
+        assert!(!kept("d2", &|f| f == "a"), "a flagged: d2 keeps nothing");
+    }
+
+    /// (Codex r238b #2, square level; fails at 3a3528c96) Two decks end at a four-arm node, their ways out at 180 and 205
+    /// degrees; two tunnels (no record: mapped mouths 2.6 m on) leave it at 0 and -25. 180 -> -25 and 205 -> 0 are two
+    /// joints (each within 45 degrees of opposite); 693's greedy took 180 -> 0 (the best dot) and the 205 deck kept nothing.
+    #[test]
+    fn two_decks_and_two_tunnels_at_a_node_make_two_joints() {
+        let (c, s) = (25f64.to_radians().cos() * 600.0, 25f64.to_radians().sin() * 600.0);
+        let d1 = seg("d1|0", &[[400.0, 1000.0], [1000.0, 1000.0]], 4, 0, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let d2 = seg("d2|0", &[[1000.0 - c, 1000.0 - s], [1000.0, 1000.0]], 4, 0, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let mut t1 = seg("t1|0", &[[1000.0, 1000.0], [1600.0, 1000.0]], 4, 0, 60.0, &[("n", 0)], None);
+        let mut t2 = seg("t2|0", &[[1000.0, 1000.0], [1000.0 + c, 1000.0 - s]], 4, 0, 60.0, &[("n", 0)], None);
+        for t in [&mut t1, &mut t2] {
+            t.tunnel = vec![(2.6 / 600.0, 0.5)];
+            t.level = vec![(2.6 / 600.0, 0.5, -1.0)];
+        }
+        for rev in [false, true] {
+            let mut segs = vec![d1.clone(), d2.clone(), t1.clone(), t2.clone()];
+            if rev { segs.reverse(); }
+            prof::store_clear();
+            let sq = solve(&Place { segs, ..Default::default() }, (0, 0), &|q: &[P2]| vec![50.0; q.len()], Opts::default());
+            for f in ["d1", "d2"] {
+                let st = sq.strokes.iter().find(|x| x.feature_at(590.0) == Some(f) && x.on_structure(590.0)).unwrap_or_else(|| panic!("{}", f));
+                assert!(st.keep.iter().any(|&x| absf(x - 600.0) < 0.5), "rev {}: {} keep {:?}", rev, f, st.keep);
+            }
+        }
+    }
+
     /// (tq255, Codex r238a #1) A Y of two one-way decks at a tunnel's mouth: d1 flows into the node and on into the
     /// one-way tunnel t, d2 flows out of the node (both ways out within 45 degrees of t's): only d1 is the joint's deck
     /// (689 kept both). The south road r makes the node a four-arm one (no fork, no strokes joined through it).
