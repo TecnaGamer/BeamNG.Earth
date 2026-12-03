@@ -3841,5 +3841,383 @@ class LonSpanTest(unittest.TestCase):
         self.assertEqual(got[:2], (("a", 0), 1))
 
 
+def _brute_cells(lat, lon, z=14):
+    """(tq259 r13, I3) Brute force for the cell discovery invariant: (required, allowed) cell sets of points (lat, lon):
+    required = every point's own cell (mapcells.cell_of) and every cell meeting the OPEN box (the minimal longitude arc
+    over the points, found by trying each point as its west end; rows by the open latitude range); allowed = those and
+    every cell meeting the CLOSED box. Columns by their exact [l0, l1) edges (mapcells._lon_of), shifted -360 / 0 / +360;
+    rows by CellKey.bounds()' (south, north] edges. None when the points span more than a half turn."""
+    import mapcells
+    lat = np.asarray(lat, np.float64).ravel()
+    lon = np.asarray(lon, np.float64).ravel()
+    best = None
+    for w in lon.tolist():
+        ext = max(((v - w) % 360.0) for v in lon.tolist())
+        if best is None or ext < best[1]:
+            best = (w, ext)
+    if best[1] > 180.0:
+        return None
+    W, E = best[0], best[0] + best[1]
+    S, N = float(lat.min()), float(lat.max())
+    n = 1 << z
+    c = np.arange(n)
+    l0 = c / n * 360.0 - 180.0
+    l1 = (c + 1) / n * 360.0 - 180.0
+    col_open = np.zeros(n, bool)
+    col_closed = np.zeros(n, bool)
+    for k in (-360.0, 0.0, 360.0):
+        col_open |= (l0 + k < E) & (l1 + k > W)
+        col_closed |= (l0 + k <= E) & (l1 + k >= W)
+    owners = {mapcells.cell_of(a, b) for a, b in zip(lat.tolist(), lon.tolist())}
+    ys = sorted({k.y for k in owners})
+    rows_open, rows_closed = [], []
+    for y in range(max(0, ys[0] - 2), min(n, ys[-1] + 3)):
+        _w, south, _e, north = mapcells.CellKey(z, 0, y).bounds()
+        if south < N and north > S:
+            rows_open.append(y)
+        if south <= N and north >= S:
+            rows_closed.append(y)
+    req = set(owners) | {mapcells.CellKey(z, int(x), y) for x in np.flatnonzero(col_open) for y in rows_open}
+    alw = set(owners) | {mapcells.CellKey(z, int(x), y) for x in np.flatnonzero(col_closed) for y in rows_closed}
+    return req, alw, best[1]
+
+
+class CellDiscoveryPropertyTest(unittest.TestCase):
+    """(tq259 r13, Codex r259f P2 I3) Cell discovery for ANY longitude range is complete and wrap-correct: for every
+    footprint, near +-180 (exactly 180.0, -180.0, 179.99999, -179.99999, spans across) and away from it, the cells of
+    mapcells.cells_for_points / cells_for_coords hold every point's own cell and every cell of the open box, and nothing
+    beyond the closed box (brute force, _brute_cells), each once, in the box's row-major order; lon_span is the minimal
+    arc. f05af7158: [179.99999, -180.0] gave column 16383 alone (cell_of(-180.0) is column 0); the in-process navgraph
+    and roadsurf3._cells_of asked 32768 cells at the seam (raw min / max)."""
+
+    SPECIAL = (180.0, -180.0, 179.99999, -179.99999, 179.9999999, -179.9999999, 179.99, -179.99)
+
+    def _cases(self):
+        import itertools
+        import mapcells
+        rng = np.random.default_rng(13)
+        n = 1 << 14
+        y_edge = mapcells.CellKey(14, 0, 7734).bounds()[1]      # (a row's exact south edge)
+        lats = (10.01, 10.0101, float(y_edge))
+        for la in lats:
+            for k in (1, 2, 3):
+                for combo in itertools.combinations(self.SPECIAL, k):
+                    yield np.full(k, la), np.array(combo)
+        for _ in range(400):
+            k = int(rng.integers(1, 5))
+            span = float(rng.choice([1e-6, 1e-4, 1e-3, 0.05]))
+            lo = 180.0 + rng.uniform(-span, span, k)
+            lo = np.where(lo > 180.0, lo - 360.0, lo)
+            if rng.random() < 0.2:
+                lo[0] = float(rng.choice([180.0, -180.0]))
+            la = float(rng.uniform(-60.0, 60.0)) + rng.uniform(0.0, span, k)
+            yield la, lo
+        for _ in range(200):           # (off the seam, and points exactly on column edges)
+            k = int(rng.integers(1, 5))
+            c0 = float(rng.uniform(-179.0, 179.0))
+            lo = c0 + rng.uniform(0.0, 0.01, k)
+            if rng.random() < 0.3:
+                lo[-1] = (int(rng.integers(0, n)) / n) * 360.0 - 180.0
+                lo[:-1] = lo[-1] - rng.uniform(0.0, 0.01, k - 1)
+            yield float(rng.uniform(-60.0, 60.0)) + rng.uniform(0.0, 0.01, k), lo
+
+    def _check(self, fn, la, lo):
+        import mapcells
+        bf = _brute_cells(la, lo)
+        if bf is None:
+            return
+        req, alw, _ext = bf
+        got = fn(la, lo)
+        self.assertEqual(len(got), len(set(got)), (la, lo, got))
+        gs = set(got)
+        self.assertTrue(req <= gs, (fn.__name__, la.tolist(), lo.tolist(), sorted(map(str, req - gs))))
+        self.assertTrue(gs <= alw, (fn.__name__, la.tolist(), lo.tolist(), sorted(map(str, gs - alw))))
+        # (row-major in the box: rows north to south, then the columns east from the box's west column, wrapped)
+        x0 = min(got, key=lambda k: (((k.x - got[0].x) % (1 << 14)), k.y)).x
+        order = [(k.y, (k.x - x0) % (1 << 14)) for k in got]
+        self.assertEqual(order, sorted(order), (fn.__name__, lo.tolist(), [str(k) for k in got]))
+
+    def test_cells_for_points_and_coords_against_brute_force(self):
+        import mapcells
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        for la, lo in self._cases():
+            la = np.broadcast_to(np.asarray(la, np.float64), lo.shape).copy()
+            self._check(mapcells.cells_for_points, la, lo)
+            self._check(mapcells.cells_for_coords, la, lo)
+
+    def test_lon_span_is_the_minimal_arc(self):
+        import mapcells
+        for la, lo in self._cases():
+            bf = _brute_cells(np.full(lo.shape, 10.0), lo) if fast.AVAILABLE else None
+            w, e = mapcells.lon_span(lo)
+            self.assertLessEqual(w, e)
+            if bf is not None:
+                self.assertAlmostEqual(e - w, bf[2], delta=1e-9)
+            for v in lo.tolist():
+                self.assertTrue(any(w - 1e-12 <= v + s <= e + 1e-12 for s in (-360.0, 0.0, 360.0)), (lo, w, e, v))
+
+    def test_seam_regression_point_owners(self):
+        import mapcells
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        la, lo = np.array([10.01, 10.01]), np.array([179.99999, -180.0])
+        self.assertEqual({str(k) for k in mapcells.cells_for_points(la, lo)}, {"14/16383/7734", "14/0/7734"})
+
+    def test_navgraph_and_roadsurf3_siblings_at_the_seam(self):
+        from types import SimpleNamespace as S
+        import earthd
+        import geotiles
+        import mapcells
+        import navgraph
+        import roadsurf3
+        import blockworker
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        fr = geotiles.WorldFrame(0.0, 179.99999)
+        box = (-3.0, -3.0, 3.0, 3.0)
+        self.assertEqual(sorted(roadsurf3._cells_of(fr, box), key=str), sorted(mapcells.cells_for_frame_box(fr, box), key=str))
+        self.assertLessEqual(len(roadsurf3._cells_of(fr, box)), 4)
+        seen = {}
+
+        def load_cells(md, keys, layers):
+            seen["keys"] = list(keys)
+            raise RuntimeError("stop")
+        s = S(anchors={0: S(frame=fr, zooms=[14])}, mapdata=object(), road_pool=None, out_dir="/nonexistent")
+        with mock.patch.object(mapcells, "load_cells", load_cells):
+            try:
+                earthd.Server.build_navgraph(s, 0, 0.0, 0.0, 1)
+            except Exception:
+                pass
+        want = blockworker._nav_cells(fr, 0.0, 0.0, navgraph.WINDOW_M + 200.0)
+        self.assertEqual(sorted(seen.get("keys", ()), key=str), sorted(want, key=str))
+
+    def test_deck_pack_applies_across_the_seam(self):
+        import types
+        import grading
+        import geotiles
+        line = np.array([[-500.0, 0.0], [500.0, 0.0]])
+        rows = np.array([[0.0, 1.0, 1.0, 5.0, 5.0, 0.0], [1000.0, 1.0, 1.0, 5.0, 5.0, 0.0]])
+        got = {}
+        for lon0 in (20.0, 179.99999):
+            fr = geotiles.WorldFrame(0.0, lon0)
+            pl = types.SimpleNamespace(frame=fr)
+            pack = grading._Planner._pack_of(pl, [(line, 5.0, rows)])
+            la, lo, _ = fr.enu_to_geodetic(np.array([0.0]), np.array([0.0]), 0.0)
+            with mock.patch.object(fast, "deck_ground_apply", return_value=np.array([-2.0])) as ap:
+                got[lon0] = (float(grading._Planner._apply_pack(pl, pack, np.asarray(la), np.asarray(lo),
+                                                               np.array([0.0]))[0]), ap.called)
+        self.assertEqual(got[179.99999], got[20.0])
+
+
+class ReadRecordTest(unittest.TestCase):
+    """(tq259 r13, Codex r259f P2 I2) Every read failure class maps to ONE record: a NaN height, a None layer and a raised
+    DemUnavailable / FetchError give the same answer AND the same status (short: the scope faulted), and only a
+    complete answer is memoised (the second call reads again). f05af7158: station_reads' NaN run was complete, its raise
+    short; _run_lines answered None for a None layer and raised for a FetchError; _kept_near and _deck_simple cached an
+    empty answer from a None layer with complete scopes; feature_legacy answered a faulted empty mouth False, a raise
+    (through _legacy_asked) True; the square's table read raised for a FetchError, None built a provisional square."""
+
+    MODES = ("none", "raise", "stand")
+
+    def _get(self, mode, bad, calls):
+        import mapgeom
+        import netfetch
+        import revisit
+
+        def get(k):
+            calls.append(str(k))
+            if bad is not None and str(k) not in bad:
+                return mapgeom.empty("roads")
+            if mode == "raise":
+                raise netfetch.FetchError("cell")
+            if mode == "none":
+                return None
+            revisit.fault(here=True)
+            f = mapgeom.empty("roads")
+            f._bnge_fallback = 1.0
+            return f
+        return get
+
+    def test_station_reads_nan_is_the_raise_record(self):
+        import dem
+        import revisit
+        import roadsys
+        cols = (np.arange(6.0),)
+        offs = [0, 3, 6]
+        out = {}
+        for how in ("nan", "raise"):
+            def read(x, how=how):
+                x = np.asarray(x)
+                if how == "raise" and (x == 4.0).any():
+                    raise dem.DemUnavailable("x")
+                return np.where(x == 4.0, np.nan, x + 1.0)
+            with revisit.scope() as s:
+                got = roadsys.station_reads(read, cols, offs)
+            out[how] = (got.tobytes(), s.complete)
+        self.assertEqual(out["nan"], out["raise"])
+        self.assertFalse(out["nan"][1])
+        with revisit.scope() as s:
+            roadsys.station_reads(lambda x: np.asarray(x) + 1.0, cols, offs)
+        self.assertTrue(s.complete)
+
+    def test_road_layer_one_record(self):
+        import revisit
+        import roadsys
+        for mode in self.MODES:
+            calls = []
+            with revisit.scope() as s:
+                f = roadsys.road_layer(self._get(mode, None, calls), "k")
+            self.assertFalse(s.complete, mode)
+            self.assertEqual(len(f), 0, mode)
+            self.assertIn("_bnge_fallback", f.__dict__, mode)
+
+    def test_run_lines_one_record_never_memoised(self):
+        import mapcells
+        import revisit
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        home = mapcells.cell_of(40.0, -74.0)
+        ans = {}
+        for mode in self.MODES:
+            roadsys._run_memo.clear()
+            calls = []
+            get = self._get(mode, {str(home)}, calls)
+            for _ in range(2):
+                with revisit.scope() as s:
+                    got = roadsys._run_lines(get, home, frame)
+                self.assertFalse(s.complete, mode)
+            self.assertEqual(len(calls), 18, mode)
+            ans[mode] = repr(got)
+        self.assertEqual(len(set(ans.values())), 1, ans)
+
+    def test_kept_near_one_record_never_memoised(self):
+        import revisit
+        import roadsys
+        view = mock.Mock()
+        view.parts_published_short.return_value = []
+        ans = {}
+        with mock.patch.object(roadsys, "_decks_view", return_value=view):
+            for mode in self.MODES:
+                roadsys._kept_memo.clear()
+                calls = []
+                for _ in range(2):
+                    with revisit.scope() as s:
+                        got = roadsys._kept_near(40.0, -74.0, 40.0, -74.0, self._get(mode, None, calls))
+                    self.assertFalse(s.complete, mode)
+                self.assertEqual(len(roadsys._kept_memo), 0, mode)
+                ans[mode] = repr(got)
+        self.assertEqual(len(set(ans.values())), 1, ans)
+
+    def test_deck_simple_one_record_never_memoised(self):
+        import geotiles
+        import revisit
+        import roads
+        frame = geotiles.WorldFrame(10.0, 20.0)
+        k = ("d", 0)
+        ans = {}
+        for mode in self.MODES:
+            calls = []
+            p = roads.BridgeProfiles(frame, self._get(mode, None, calls), lambda la, lo: np.zeros_like(la))
+            pool = {k: (None, np.array([[0.0, 0.0], [40.0, 0.0]]))}
+            for _ in range(2):
+                with revisit.scope() as s:
+                    got = p._deck_simple(k, pool)
+                self.assertFalse(s.complete, mode)
+            self.assertEqual(p.__dict__.get("_simple_memo", {}), {}, mode)
+            ans[mode] = got
+        self.assertEqual(len(set(ans.values())), 1, ans)
+
+    def test_feature_legacy_short_is_legacy(self):
+        import geotiles
+        import revisit
+        import roads
+        import roadsys
+        frame = geotiles.WorldFrame(40.0, -74.0)
+        ans = {}
+        for mode in self.MODES:
+            tp = roads.TunnelProfiles(frame, self._get(mode, None, []), lambda a, b: np.zeros_like(a))
+            with revisit.scope() as s:
+                ans[mode] = roadsys._legacy_asked(tp.feature_legacy, "f", 40.0, -74.0)
+            self.assertFalse(s.complete, mode)
+            self.assertEqual(tp.__dict__.get("_feat_legacy", {}), {}, mode)
+        self.assertEqual(set(ans.values()), {True}, ans)
+
+    def test_square_table_one_record(self):
+        import revisit
+        import roadsys
+        for mode in self.MODES:
+            cc = roadsys._Cells(cell_fn=self._get(mode, None, []))
+            with revisit.scope() as s:
+                tab = cc.table("14/0/0")
+            self.assertIsNone(tab, mode)
+            self.assertFalse(s.complete, mode)
+
+
+class AdmissionBeforeFilterTest(unittest.TestCase):
+    """(tq259 r13, Codex r259f P2 I1) A copy is admitted on canonical provenance BEFORE any hole / packet filter: the
+    movement and presence gates run on the MERGED member (pins_near), so two equal-owner copies with complementary
+    holes give the complete record's field (f05af7158: one copy lost the sole movement vote and emitted nothing, the
+    other lost the adjacent station: -0.387 m became 0.000 m in both orders), and a hole never hands the member to
+    another owner."""
+
+    def _built(self, hole=None, lift=0.0, e0=100.0, bump=True):
+        import revisit
+        import roadshape
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        xy = np.c_[np.full(60, e0), 100.0 + 2 * np.arange(60.0)]
+
+        def ground(q):
+            g = np.where((q[:, 1] == 160.0) & bump, 12.0, 7.0)
+            return np.where(q[:, 1] == hole, np.nan, g) if hole is not None else g
+        with revisit.scope():
+            r = roadshape._built([], {}, [], [], [0, 60], 0, [(0, 0, -1, 1)], xy, np.full(60, 7.0 + lift), [4.0],
+                                 frame, ground)
+        return r, frame
+
+    def _field(self, recs, frame):
+        return list(PinIdentityTest._field(PinIdentityTest(), recs, frame, np.array([100.0]), np.array([161.0])))
+
+    def test_complementary_holes_give_the_complete_field(self):
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        ref, frame = self._built()
+        a, _ = self._built(160.0)
+        b, _ = self._built(162.0)
+        self.assertEqual(ref["pin_owner"], a["pin_owner"])
+        want = self._field([ref], frame)
+        self.assertNotEqual(want, [0.0])
+        self.assertEqual(self._field([a, b], frame), want)
+        self.assertEqual(self._field([b, a], frame), want)
+
+    def test_a_hole_never_hands_the_member_to_another_owner(self):
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        x, frame = self._built(160.0)           # (its only movement at the hole: f05af7158 emitted nothing)
+        y = None
+        for k in range(1, 40):                  # (another solve of the same deck end, a greater owner)
+            c, _ = self._built(None, lift=0.001 * k)
+            if c["pin_owner"] > x["pin_owner"]:
+                y = c
+                break
+        self.assertIsNotNone(y)
+        self.assertEqual(x["pin_ids"][:1], y["pin_ids"][:1])
+        alone = self._field([x], frame)
+        self.assertEqual(self._field([x, y], frame), alone)
+        self.assertEqual(self._field([y, x], frame), alone)
+        self.assertNotEqual(self._field([y], frame), alone)
+
+    def test_a_member_that_never_moves_is_none(self):
+        import roadshape
+        # (the gate moved to the merged member, not changed: a copy whose stations never move PIN_MIN_DZ_M, alone or
+        # beside a copy of itself, is no member, as before)
+        flat, frame = self._built(None, lift=0.0, bump=False)
+        self.assertEqual(roadshape.pins_near([flat], 39.0, -75.0, 41.0, -73.0, 50.0), [])
+        self.assertEqual(roadshape.pins_near([flat, dict(flat)], 39.0, -75.0, 41.0, -73.0, 50.0), [])
+        moved, _ = self._built(None)
+        self.assertEqual(len(roadshape.pins_near([moved], 39.0, -75.0, 41.0, -73.0, 50.0)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
