@@ -1715,6 +1715,35 @@ class LegacyKeepTest(unittest.TestCase):
                 for a, b in zip(full, part_w):
                     np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=f"trial {trial} ans {ans} need {need}")
 
+    def test_legacy_low_is_each_ends_own_lows_brute_force(self):
+        """(694, tq257, Codex r238b #4) roadsys_pins_legacy's low over random lines with no keep case, against the rule
+        written out: the base lows (dbase) and each UNFLAGGED end's crossing lows over its range (dx) dig as one
+        distance, each unflagged end's record mouths (dm) on their own, the larger; a flagged end's are gone (the
+        recordless solve has neither), bit for bit."""
+        rng = np.random.default_rng(2574)
+        sm = lambda u: (lambda c: c * c * (3.0 - 2.0 * c))(np.clip(u, 0.0, 1.0))
+        for trial in range(200):
+            n = int(rng.integers(1, 6))
+            nq = int(rng.integers(1, 5))
+            qs = [("t%d" % i, (float(i), float(trial))) for i in range(nq)]
+            hand_m = float(rng.choice([0.5, 20.0, 40.0]))
+            vals = [0.0, 3.0, hand_m - 0.1, hand_m + 5.0, np.inf]
+            dbase = rng.choice(vals, n)
+            tuns = []
+            for _ in range(int(rng.integers(0, 3))):
+                q0, q1 = int(rng.integers(0, nq)), int(rng.integers(0, nq))
+                tuns.append((int(rng.integers(0, 2)), q0, q1, np.full(n, 500.0)) + tuple(rng.choice(vals, n) for _ in range(4)))
+            flags = [bool(rng.random() < 0.5) for _ in range(nq)]
+            _w, low = fast._ef.roadsys_pins_legacy(np.ones(n), dbase, hand_m, tuns, flags, [], _keep_blob(qs, []))
+            hm = max(hand_m, 1.0)
+            lw = lambda d: np.where(np.isfinite(d), sm(1.0 - d / hm), 0.0)
+            db, dm = dbase.copy(), np.full(n, np.inf)
+            for _f, q0, q1, _dt, dm0, dm1, dx0, dx1 in tuns:
+                for q, m, x in ((q0, dm0, dx0), (q1, dm1, dx1)):
+                    if not flags[q]:
+                        db, dm = np.minimum(db, x), np.minimum(dm, m)
+            np.testing.assert_array_equal(np.asarray(low), np.maximum(lw(db), lw(dm)), err_msg=f"trial {trial}")
+
     def _two_lines(self):
         """Two pin lines either side of a short tunnel (20 m, ends ta / tb: each END's own feature and point), each
         with the range's two questions, its facing end within reach, the other end's record mouth within the hand

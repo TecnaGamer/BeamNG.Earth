@@ -1368,12 +1368,12 @@ def _legacy_line(frame, tl):
 def _legacy_run(lq, run):
     """(694, tq257) A pin run's legacy extra from its line's _legacy_line: () when no question can change its weights
     (the line as the record has it, bit for bit), else ((wf, dbase, hand_m, questions, tuns [(face, q0, q1, dt, dm0,
-    dm1, dx0, dx1)], kws, blob, need),) with every array cut to the run (unrounded: roadsys_pins_legacy composes them) and need the
-    questions whose answer can change the run's weights, a pure function of the run: a range's facing end within
-    LEGACY_REACH_M (its old fade; past TUNNEL_FADE_M it fades nothing), an end whose record mouth's dig reaches a point
-    (dm < hand_m: lw is 0 past it), an end whose crossing lows over its range reach a point (dx < hand_m, r238b #4),
-    every end a keep case reads where its weight is not 0. A question not in need
-    answers "built" unasked, which is the same weights as asking it; one without a feature is never asked (built)."""
+    dm1, dx0, dx1)], kws, blob, need),) with every array cut to the run (unrounded: roadsys_pins_legacy composes them)
+    and need the questions whose answer can change the run's weights, a pure function of the run: a range's facing end
+    within LEGACY_REACH_M (its old fade; past TUNNEL_FADE_M it fades nothing), an end whose record mouth's dig reaches
+    a point (dm < hand_m: lw is 0 past it), an end whose crossing lows over its range reach a point (dx < hand_m, Codex
+    r238b #4), every end a keep case reads where its weight is not 0. A question not in need answers "built" unasked,
+    which is the same weights as asking it; one without a feature is never asked (built)."""
     wf, dbase, hand_m, qll, tuns, kcs, blob = lq
     hm = max(hand_m, 1.0)
     need = set()
