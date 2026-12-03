@@ -210,7 +210,7 @@ FAST = {}                   # "cpus": the fast cores' CPUs where the last split 
 Plan = namedtuple("Plan", "server game fast info")   # fast: the fast cores' CPUs where the plan used two classes
 
 
-def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None):
+def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None, detected=None):
     """Plan(server CPU set, game CPU set, fast, info): the last cores (with their hyperthread siblings) for the server.
 
     The share is counted in whole cores, a core being as many CPUs as the machine's widest core has. Where the cores
@@ -226,11 +226,12 @@ def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None):
     chooses (plan_split; "auto" by default). read: the /sys reader (tests); cores: start_split's snapshot (default:
     this process's now). Pure: nothing is set or published here, not FAST (start_split publishes it once the set
     read back) and not INFO (info is its value). classes=False: no detection, the split of one class (why: the reason,
-    for describe). fast: frozenset of the fast cores' CPUs only where plan_split used two classes, else None."""
+    for describe). detected: start_split's (caps, source) of its snapshot (no read here then). fast: frozenset of the
+    fast cores' CPUs only where plan_split used two classes, else None."""
     cores = _siblings() if cores is None else cores
     caps, source = (None, "")
     if len(cores) >= 4:
-        caps, source = core_capacities(cores, read) if classes else (None, why)
+        caps, source = (None, why) if not classes else detected if detected is not None else core_capacities(cores, read)
     mode = core_class()
     server, game, how = plan_split(cores, caps, share, _want(), mode)
     fast = None
@@ -283,12 +284,21 @@ def core_class(environ=None):
     return v if v in CORE_CLASSES else "auto"
 
 
+class Unreadable(Exception):
+    """A core-class detection input that exists but could not be read (tq259 round 4, Codex r259c #1: a denied PMU list
+    taken for an absent one let the cpu_capacity numbers decide; it is never absence)."""
+
+
 def _read_sys(path):
+    """A /sys file's text; None when it is absent (no such PMU or attribute on this kernel: FileNotFoundError,
+    NotADirectoryError); Unreadable raised on any other failure (denied, an I/O error, not ASCII)."""
     try:
         with open(path, encoding="ascii") as f:
             return f.read()
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError):
         return None
+    except (OSError, ValueError) as e:
+        raise Unreadable(f"{path}: {type(e).__name__}") from e
 
 
 def cpu_list(text):
@@ -416,7 +426,7 @@ def parse_core_classes(buf, ptr=8):
                 group = struct.unpack_from("<H", buf, at + ptr)[0]
                 out.append((group, mask, eff))
         off += size
-    return out
+    return out if off == len(buf) else []       # (bytes left over too short for a record header: a malformed buffer)
 
 
 def win_cpu_capacities(records):
@@ -428,6 +438,8 @@ def win_cpu_capacities(records):
         return {}, "several processor groups"
     for group, mask, e in records:
         for c in _bits(mask):
+            if c in eff:                # (a CPU in two cores' records: a malformed source, never relabelled)
+                return {}, "EfficiencyClass unclear"
             eff[c] = e
     if len(set(eff.values())) < 2:
         return {}, "one class"
@@ -441,7 +453,8 @@ def _masks_whole(ptr, ncpu):
 
 
 def _win_core_classes():
-    """GetLogicalProcessorInformationEx(RelationProcessorCore) as parse_core_classes' records ([] on any failure)."""
+    """GetLogicalProcessorInformationEx(RelationProcessorCore) as parse_core_classes' records; None on any failure (a
+    failed call, a size out of range, masks too narrow for every CPU, a malformed buffer: unreadable, not one class)."""
     import ctypes
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     f = k.GetLogicalProcessorInformationEx
@@ -450,35 +463,55 @@ def _win_core_classes():
     n = ctypes.c_ulong(0)
     f(0, None, ctypes.byref(n))
     if not 0 < n.value < (1 << 22) or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
-        return []
+        return None
     buf = ctypes.create_string_buffer(n.value)
     if not f(0, buf, ctypes.byref(n)):
-        return []
-    return parse_core_classes(buf.raw[:n.value], ctypes.sizeof(ctypes.c_void_p))
+        return None
+    return parse_core_classes(buf.raw[:n.value], ctypes.sizeof(ctypes.c_void_p)) or None
+
+
+Detected = namedtuple("Detected", "per_cpu source ok")    # ok False: an input could not be read (never a plan)
+
+
+def detect_classes(cpus, read=None, win=None, win_records=None):
+    """Detected({cpu: worth, 1.0 fast} or {} (one class or unclear), source, ok) for the CPUs: every detection input
+    read once. ok is False when any input exists but could not be read (Unreadable, a kernel32 failure, any surprise):
+    tq259 round 4, an unreadable input is never taken for an absent one. Never raises. read: the Linux /sys reader,
+    win / win_records: the Windows path and its records (tests)."""
+    try:
+        if WIN if win is None else win:
+            recs = _win_core_classes() if win_records is None else win_records
+            if recs is None:
+                return Detected({}, "EfficiencyClass unreadable", False)
+            per_cpu, source = win_cpu_capacities(recs)
+        else:
+            per_cpu, source = linux_cpu_capacities(cpus, read)
+        return Detected(per_cpu or {}, source, True)
+    except Unreadable as e:
+        return Detected({}, f"core classes unreadable ({e})", False)
+    except Exception as e:      # (a /sys or kernel32 surprise)
+        return Detected({}, f"core classes unreadable ({type(e).__name__})", False)
+
+
+def caps_for(cores, det):
+    """([capacity per core of cores: 1.0 for a fast core, its share of the fastest for a slow one] or None, source)
+    from a Detected: None when the cores are of one class, the detection is unclear or unreadable, a core's CPU is
+    missing from it or a core's CPUs differ (hyperthread siblings of one worth). Pure."""
+    if not det.ok or not det.per_cpu:
+        return None, det.source
+    caps = []
+    for _, cpus in cores:
+        if any(c not in det.per_cpu for c in cpus):
+            return None, det.source + " incomplete"
+        if len({det.per_cpu[c] for c in cpus}) != 1:
+            return None, det.source + ": hyperthread siblings differ"     # (unclear: the split of one class)
+        caps.append(det.per_cpu[cpus[0]])
+    return (caps if any(c < 1.0 for c in caps) else None), det.source
 
 
 def core_capacities(cores, read=None, win=None, win_records=None):
-    """([capacity per core of cores: 1.0 for a fast core, its share of the fastest for a slow one] or None when the
-    cores are of one class or the detection is unclear, source). A core's CPUs must have one worth. Never raises: any
-    failure is one class (the old split). read: the Linux /sys reader, win / win_records: the Windows path and its
-    records (tests)."""
-    try:
-        if WIN if win is None else win:
-            per_cpu, source = win_cpu_capacities(_win_core_classes() if win_records is None else win_records)
-        else:
-            per_cpu, source = linux_cpu_capacities([c for _, cpus in cores for c in cpus], read)
-        if not per_cpu:
-            return None, source
-        caps = []
-        for _, cpus in cores:
-            if any(c not in per_cpu for c in cpus):
-                return None, source + " incomplete"
-            if len({per_cpu[c] for c in cpus}) != 1:
-                return None, source + ": hyperthread siblings differ"     # (unclear: the split of one class)
-            caps.append(per_cpu[cpus[0]])
-        return (caps if any(c < 1.0 for c in caps) else None), source
-    except Exception as e:      # (a /sys or kernel32 surprise: the split as before)
-        return None, f"not detected ({type(e).__name__})"
+    """caps_for(cores, detect_classes(their CPUs)): (caps or None, source). Never raises: any failure is one class."""
+    return caps_for(cores, detect_classes([c for _, cpus in cores for c in cpus], read, win, win_records))
 
 
 # The settings page's Performance section (GitHub #529: an i5-3470's map loading paused 10-20 s with the server on one of
@@ -592,15 +625,19 @@ def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
 # restart is a fresh process from the launcher) and never changed afterwards except by the boosts.
 #
 # The invariant (tq259 round 3): a class-aware set is written only after EVERY input of one snapshot (_snapshot: each
-# read once) was read and proven clear; a CPU Set seen on the server (Windows) = nothing written at all; any other
-# unknown = dev's behaviour (dev's split of one class and its pin_self), never a new write. decide() is that rule, pure.
+# read once, the core classes too since round 4) was read and proven clear; a CPU Set seen on the server (Windows) =
+# nothing written at all; any other unknown (an input that exists but cannot be read is never an absent one; the
+# kernel's -1 topology) = dev's behaviour (dev's split of one class and its pin_self), never a new write. decide() is
+# that rule, pure.
 _START = {}                 # "cpus": the CPU set the process started on (None: unreadable); "split": start_split's result
 Split = namedtuple("Split", "server game cap error")    # the CPU sets (None, None: no split), the native threads' cap
 NO_SPLIT = Split(None, None, None, None)
 # win: Windows; cpus: the CPU set (frozenset, None unreadable); tasks: Linux threads (int, None unreadable); topo: Linux
 # _topology of cpus; masks: Windows cores' processor masks (None: the call failed); cpu_sets: Windows
-# _win_cpu_sets_clear(None) (True clear, False a CPU Set seen, None unknown)
-Snap = namedtuple("Snap", "win cpus tasks topo masks cpu_sets")
+# _win_cpu_sets_clear(None) (True clear, False a CPU Set seen, None unknown); classes: detect_classes of cpus (a
+# Detected; None: not read, the CPU set unread)
+Snap = namedtuple("Snap", "win cpus tasks topo masks cpu_sets classes", defaults=(None,))
+Decision = namedtuple("Decision", "action why cores caps")   # caps: the class plan's (caps, source), "classes" only
 
 
 def _tasks():
@@ -623,7 +660,7 @@ def _affinity():
     return None
 
 
-def _snapshot():
+def _snapshot(read=None):
     """Every input of the start decision, each read once (the read sites: tq259-ecore-c.md, round 3's table). On
     Windows the CPU Sets are read whatever the mask read (Codex r259b #1: an unreadable mask skipped them)."""
     cpus = _affinity()
@@ -632,8 +669,10 @@ def _snapshot():
             masks = _win_core_masks()
         except Exception:
             masks = None
-        return Snap(True, cpus, None, None, masks, _win_cpu_sets_clear(None))
-    return Snap(False, cpus, _tasks(), _topology(sorted(cpus)) if cpus else None, None, None)
+        return Snap(True, cpus, None, None, masks, _win_cpu_sets_clear(None), detect_classes(sorted(cpus or ()), read))
+    tasks = _tasks()
+    topo = _topology(sorted(cpus)) if cpus else None
+    return Snap(False, cpus, tasks, topo, None, None, detect_classes(sorted(cpus), read) if cpus else None)
 
 
 def _partitions(cores, cpus):
@@ -642,20 +681,27 @@ def _partitions(cores, cpus):
     return len(seen) == len(set(seen)) and set(seen) == set(cpus)
 
 
+def _sentinel(key):
+    """Is a Linux topology key the kernel's "unknown" (-1: physical_package_id or core_id where the architecture does
+    not say, Documentation/admin-guide/cputopology)? Such a CPU's core cannot be trusted for a class plan."""
+    return key is not None and min(key) < 0
+
+
 def decide(snap):
-    """(action, why, cores) for a Snap. Pure: the one start rule.
+    """Decision(action, why, cores, caps) for a Snap. Pure: the one start rule.
       "leave"   (Windows) a CPU Set on the server or any of its threads: no split, nothing written (its hard mask
                 would beat the CPU Set: the player's tool decides);
-      "classes" every read succeeded and is clear: the CPU set read, (Linux) one thread and every CPU's topology read,
-                (Windows) the CPU Sets read clear and the cores' masks partition the CPU set exactly; the plan may
-                use the core classes;
-      "dev"     anything else (why: the reason): the split of one class, written by dev's pin_self as dev did.
+      "classes" every read succeeded and is clear: the CPU set read, (Linux) one thread and every CPU's topology read
+                and none the kernel's -1, (Windows) the CPU Sets read clear and the cores' masks partition the CPU set
+                exactly; and the core classes read whole and two of them over those cores (caps);
+      "dev"     anything else (why: the reason; a clean detection of one class or an unclear one too): the split of
+                one class, written by dev's pin_self as dev did.
     cores: the snapshot's cores ([(key, [cpus])], dev's grouping of the same read), None where the CPU set is unread
     (dev reads its own then)."""
     if snap.win and snap.cpu_sets is False:
-        return "leave", "CPU Sets on the server", None
+        return Decision("leave", "CPU Sets on the server", None, None)
     if not snap.cpus:           # (unreadable, or read empty: never a plan over nothing)
-        return "dev", "CPU set unreadable: one class", None
+        return Decision("dev", "CPU set unreadable: one class", None, None)
     if snap.win:
         cores = cores_from_masks(snap.masks or [], snap.cpus)
         why = ("CPU Sets unreadable: one class" if snap.cpu_sets is not True else
@@ -665,8 +711,18 @@ def decide(snap):
         n = snap.tasks
         why = (f"{n} threads: one class" if n and n != 1 else "threads unreadable: one class" if n != 1 else
                "core topology unreadable: one class" if any(v is None for v in (snap.topo or {}).values()) else
+               "core topology unknown (-1): one class" if any(_sentinel(v) for v in (snap.topo or {}).values()) else
                "" if _partitions(cores, snap.cpus) else "core topology does not cover the CPU set: one class")
-    return ("dev" if why else "classes"), why, cores
+    caps = None
+    if not why:
+        det = snap.classes
+        if det is None or not det.ok:
+            why = (det.source if det is not None else "core classes not read") + ": one class"
+        else:
+            caps = caps_for(cores, det)
+            if caps[0] is None:
+                why = caps[1] or "one class"        # (one class, or unclear: dev's split; the source for describe)
+    return Decision("dev" if why else "classes", why, cores, caps if not why else None)
 
 
 def _set_whole(cpus):
@@ -693,11 +749,11 @@ def start_split(share=SERVER_SHARE, read=None):
     returned as error with the plan, as earthd always logged it). native_threads' cap is from the snapshot's cores."""
     if "split" in _START:
         return _START["split"]
-    snap = _snapshot()
+    snap = _snapshot(read)
     _START.clear()
     _START["cpus"] = snap.cpus
     FAST.clear()
-    action, why, cores = decide(snap)
+    action, why, cores, caps = decide(snap)
     if action == "leave":
         INFO.clear()
         INFO.update(source=why, mode=core_class(), how="not applied (CPU Sets on the server: its hard mask would beat"
@@ -705,7 +761,7 @@ def start_split(share=SERVER_SHARE, read=None):
         _START["split"] = NO_SPLIT
         return NO_SPLIT
     try:
-        p = plan(share, read, classes=action == "classes", why=why, cores=cores)
+        p = plan(share, read, classes=action == "classes", why=why, cores=cores, detected=caps)
         if p.fast and p.server and not (p.game and not p.server & p.game and p.server | p.game == snap.cpus):
             p = plan(share, read, classes=False, why="the plan does not partition the CPU set: one class", cores=cores)
         cap = native_threads(p.server if p.game else None, cores)

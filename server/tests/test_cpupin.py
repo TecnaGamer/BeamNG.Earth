@@ -6,6 +6,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cpupin  # noqa: E402
+_REAL_READ_SYS = cpupin._read_sys       # (setUpModule replaces it; the round 4 tests read through it, open faked)
 
 CORES = [((0, c), [c, c + 8]) for c in range(8)]     # 8 cores, 16 CPUs, siblings c and c + 8
 _PATCHES = []
@@ -464,7 +465,9 @@ class CoreClassDetectionTest(unittest.TestCase):
             raise RuntimeError("no /sys")
         caps, src = cpupin.core_capacities(cores, boom, win=False)
         self.assertIsNone(caps)
-        self.assertIn("not detected", src)
+        self.assertIn("unreadable", src)
+        det = cpupin.detect_classes([0, 1], boom, win=False)
+        self.assertFalse(det.ok, "a reader failure is unreadable, never one class (round 4)")
 
     def test_cpu_list(self):
         self.assertEqual(cpupin.cpu_list("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11])
@@ -1645,6 +1648,86 @@ class Round3FailFirstTest(unittest.TestCase):
         self.assertEqual((s.server, s.game), old_split(cpupin.cores_from_masks(masks, range(20))), "dev's split")
 
 
+def fs_open(files, denied=()):
+    """cpupin.open for the /sys reader: {path: text}; a path in denied raises PermissionError, any other path missing
+    FileNotFoundError (an absent file: the kernel has no such PMU)."""
+    import io
+
+    def f(path, *a, **k):
+        if path in denied:
+            raise PermissionError(13, "Permission denied", path)
+        if path not in files:
+            raise FileNotFoundError(2, "No such file or directory", path)
+        return io.StringIO(files[path])
+    return f
+
+
+class Round4FailFirstTest(unittest.TestCase):
+    """tq259 round 4 (Codex r259c-ecore #1, #5 and the Ex parser notes): the reproductions, fail-first."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+
+    def start(self, proc, ps):
+        for p in ps:
+            p.start()
+        try:
+            return cpupin.start_split()
+        finally:
+            for p in reversed(ps):
+                p.stop()
+
+    def test_an_unreadable_pmu_list_is_not_an_absent_one(self):
+        # #1: cpu_core/cpus denied, the other PMU lists absent, valid cpu_capacity tiers: the numeric fallback ran
+        # and the class-aware set was written
+        cores, files = hybrid(6, 8)
+        proc = FakeProcess(cores)
+        ps = proc.patches(sys_reader({})) + [mock.patch.object(cpupin, "_read_sys", side_effect=_REAL_READ_SYS)]
+        ps.append(mock.patch.object(cpupin, "open", create=True,
+                                    side_effect=fs_open(files, denied={"/sys/devices/cpu_core/cpus"})))
+        s = self.start(proc, ps)
+        self.assertFalse(cpupin.FAST, "an unreadable detection input: no class-aware write")
+        self.assertEqual((s.server, s.game), old_split(cores), "dev's split")
+        self.assertIn("unreadable", cpupin.INFO.get("source", ""))
+
+    def test_an_unreadable_capacity_file_is_no_class_plan(self):
+        cores, files = hybrid(6, 8)
+        proc = FakeProcess(cores)
+        ps = proc.patches(sys_reader({})) + [mock.patch.object(cpupin, "_read_sys", side_effect=_REAL_READ_SYS)]
+        ps.append(mock.patch.object(cpupin, "open", create=True, side_effect=fs_open(
+            files, denied={"/sys/devices/system/cpu/cpu13/cpu_capacity"})))
+        s = self.start(proc, ps)
+        self.assertFalse(cpupin.FAST)
+        self.assertEqual((s.server, s.game), old_split(cores))
+
+    def test_package_minus_one_is_no_class_plan(self):
+        # #1: physical_package_id -1 (the kernel's "unknown") on CPU 11: CPUs 10 and 11 went to different sides
+        cores, files = hybrid(6, 8)
+        proc = FakeProcess(cores)
+        key = {c: k for k, cs in cores for c in cs}
+        topo = {c: ((-1, key[c][1]) if c == 11 else key[c]) for c in key}
+        ps = proc.patches(sys_reader(dict(files, **pmu_files(cores, set(range(12)))))) + [
+            mock.patch.object(cpupin, "_topology", side_effect=lambda cpus: {c: topo[c] for c in cpus})]
+        s = self.start(proc, ps)
+        self.assertFalse(cpupin.FAST, "a sentinel topology: no class-aware write")
+        dev_cores = cpupin._group(topo)
+        self.assertEqual((s.server, s.game), old_split(dev_cores), "dev's split over dev's grouping of the same read")
+
+    def test_ex_buffer_trailing_bytes_rejected(self):
+        buf = CoreClassDetectionTest.slpi_ex([(0b11, 1), (0b100, 0)])
+        self.assertEqual(cpupin.parse_core_classes(buf), [(0, 0b11, 1), (0, 0b100, 0)])
+        self.assertEqual(cpupin.parse_core_classes(buf + b"\0" * 4), [], "a short trailing record header")
+
+    def test_ex_overlapping_masks_rejected(self):
+        self.assertEqual(cpupin.win_cpu_capacities([(0, 0b11, 1), (0, 0b10, 0), (0, 0b100, 0)])[0], {},
+                         "a CPU in two cores' records: unclear")
+
+
 class StartMatrixTest(unittest.TestCase):
     """tq259 round 3: the whole start invariant over every read result (ok / unknown / error) at every read site of
     _snapshot() and every write outcome. The oracle, written apart from decide(): Windows, a CPU Set on the server ->
@@ -1666,8 +1749,20 @@ class StartMatrixTest(unittest.TestCase):
                        "unclear": dict(files, **{"/sys/devices/cpu_core/cpus": "0-10\n",      # (CPU 11 in no list)
                                                  "/sys/devices/cpu_atom/cpus": "12-19\n"}),
                        "none": {}}
-        self.records = {"two": [(0, sum(1 << c for c in cs), 1 if i < 6 else 0)
-                                for i, (_, cs) in enumerate(self.cores)], "none": []}
+        self.readers = {k: sys_reader(v) for k, v in self.detect.items()}
+
+        def denied(path, deny, files):
+            if path in deny:
+                raise cpupin.Unreadable(path)
+            return files.get(path)
+        # (round 4: an input that exists but cannot be read; were it taken for an absent one, the cpu_capacity tiers
+        # in files would decide "two")
+        self.readers["pmu denied"] = lambda path: denied(path, {"/sys/devices/cpu_core/cpus"}, files)
+        self.readers["capacity denied"] = lambda path: denied(
+            path, {"/sys/devices/system/cpu/cpu15/cpu_capacity"}, self.detect["two"])
+        two = [(0, sum(1 << c for c in cs), 1 if i < 6 else 0) for i, (_, cs) in enumerate(self.cores)]
+        self.records = {"two": two, "none": [], "failed": None,
+                        "overlap": two + [(0, 1 << 12, 1)]}        # (CPU 12 in two cores' records)
         self.writes = {"ok": {}, "refused": dict(fail="first"), "other": dict(readback={0, 1})}
 
     def run_case(self, proc, ps):
@@ -1707,22 +1802,29 @@ class StartMatrixTest(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "sched_getaffinity"), "Linux")
     def test_linux_every_read_result(self):
         bad_cpu = 3                 # (its guessed key (0, 3) is the real core (0, 3)'s: dev merged it with CPUs 6, 7)
+        key = {c: k for k, cs in self.cores for c in cs}
+
+        def tk(topo, c):            # (CPU 11's package -1: its sibling 10 keeps (0, 5), round 4)
+            if topo == "one unreadable" and c == bad_cpu:
+                return None
+            if topo == "minus one" and c == 11:
+                return (-1, key[c][1])
+            return key[c]
         n = 0
         for aff in ("ok", "raise"):
             for tasks in (1, 2, None):
-                for topo in ("ok", "one unreadable"):
-                    for det in ("two", "unclear", "none"):
+                for topo in ("ok", "one unreadable", "minus one"):
+                    for det in ("two", "unclear", "none", "pmu denied", "capacity denied"):
                         for write in ("ok", "refused", "other"):
                             with self.subTest(aff=aff, tasks=tasks, topo=topo, det=det, write=write):
                                 proc = FakeProcess(self.cores, tasks=tasks, **self.writes[write])
-                                key = {c: k for k, cs in self.cores for c in cs}
                                 topo_reads = []
 
                                 def read_topo(cpus, topo=topo):
                                     topo_reads.append(tuple(cpus))
-                                    return {c: None if topo != "ok" and c == bad_cpu else key[c] for c in cpus}
+                                    return {c: tk(topo, c) for c in cpus}
                                 get = proc.get if aff == "ok" else mock.Mock(side_effect=OSError(22, "x"))
-                                ps = proc.patches(sys_reader(self.detect[det])) + [
+                                ps = proc.patches(self.readers[det]) + [
                                     mock.patch.object(cpupin, "_topology", side_effect=read_topo),
                                     mock.patch.object(cpupin.os, "sched_getaffinity", side_effect=get, create=True)]
                                 own = proc.siblings()           # (dev's own read, of the start set)
@@ -1731,8 +1833,7 @@ class StartMatrixTest(unittest.TestCase):
                                 if aff == "ok":
                                     groups = {}
                                     for c in sorted(self.allc):
-                                        k = None if topo != "ok" and c == bad_cpu else key[c]
-                                        groups.setdefault(k or (0, c), []).append(c)
+                                        groups.setdefault(tk(topo, c) or (0, c), []).append(c)
                                     dev_cores = sorted(groups.items())
                                 else:
                                     dev_cores = own
@@ -1740,7 +1841,7 @@ class StartMatrixTest(unittest.TestCase):
                                 self.check(s, proc, ok, dev_cores, write)
                                 self.assertEqual(cpupin._START["cpus"], self.allc if aff == "ok" else None)
                                 n += 1
-        self.assertEqual(n, 108)
+        self.assertEqual(n, 270)
 
     def test_windows_every_read_result(self):
         part = [sum(1 << c for c in cs) for _, cs in self.cores[1:]]
@@ -1749,12 +1850,12 @@ class StartMatrixTest(unittest.TestCase):
         for aff in ("ok", None):
             for sets in (True, False, None):
                 for masks in ("ok", "partial", "empty", "raise"):
-                    for recs in ("two", "none"):
+                    for recs in ("two", "none", "failed", "overlap"):
                         for write in ("ok", "refused", "other"):
                             with self.subTest(aff=aff, sets=sets, masks=masks, recs=recs, write=write):
                                 proc = FakeProcess(self.cores, tasks=None, **self.writes[write])
                                 got = {"ok": whole, "partial": part, "empty": []}.get(masks)
-                                counts = {"masks": 0, "sets": 0}
+                                counts = {"masks": 0, "sets": 0, "recs": 0}
 
                                 def read_masks(got=got):
                                     counts["masks"] += 1
@@ -1766,14 +1867,17 @@ class StartMatrixTest(unittest.TestCase):
                                     counts["sets"] += 1
                                     self.assertIsNone(pid)
                                     return sets
-                                ps = proc.patches(sys_reader({}), win=True, win_records=self.records[recs]) + [
+                                ps = proc.patches(sys_reader({}), win=True) + [
+                                    mock.patch.object(cpupin, "_win_core_classes", side_effect=lambda r=recs: (
+                                        counts.__setitem__("recs", counts["recs"] + 1) or self.records[r])),
                                     mock.patch.object(cpupin, "_win_core_masks", side_effect=read_masks),
                                     mock.patch.object(cpupin, "_win_cpu_sets_clear", side_effect=read_sets)]
                                 if aff is None:
                                     ps.append(mock.patch.object(cpupin, "_win_own_mask", return_value=None))
                                 own = proc.siblings()           # (dev's own read, of the start set)
                                 s = self.run_case(proc, ps)
-                                self.assertEqual(counts, {"masks": 1, "sets": 1}, "each read once, whatever else")
+                                self.assertEqual(counts, {"masks": 1, "sets": 1, "recs": 1},
+                                                 "each read once, whatever else")
                                 if sets is False:
                                     self.assertEqual(proc.calls, [], "a CPU Set on the server: nothing written")
                                     self.assertEqual(s, cpupin.NO_SPLIT)
@@ -1784,13 +1888,19 @@ class StartMatrixTest(unittest.TestCase):
                                 ok = aff and sets is True and masks == "ok" and recs == "two"
                                 self.check(s, proc, ok, dev_cores, write, win=True)
                                 n += 1
-        self.assertEqual(n, 144)
+        self.assertEqual(n, 288)
 
     def test_decide_table(self):
         cpus = frozenset(range(8))
         topo = {c: (0, c // 2) for c in cpus}
         masks = [0b11 << (2 * i) for i in range(4)]
         W, L = True, False
+        two = cpupin.Detected({c: 1.0 if c < 4 else 0.6 for c in cpus}, "cpu_capacity", True)
+        one = cpupin.Detected({}, "one class", True)
+        unclear = cpupin.Detected({}, "cpu_capacity unclear", True)
+        unread = cpupin.Detected({}, "core classes unreadable (x)", False)
+        partial = cpupin.Detected({c: 1.0 if c < 4 else 0.6 for c in range(7)}, "cpu_capacity", True)
+        sib = cpupin.Detected({c: 1.0 if c < 3 else 0.6 for c in cpus}, "cpu_capacity", True)   # (core 1 split)
         rows = [
             # Snap(win, cpus, tasks, topo, masks, cpu_sets) -> action, cores given
             (cpupin.Snap(W, cpus, None, None, masks, False), "leave", False),
@@ -1802,7 +1912,15 @@ class StartMatrixTest(unittest.TestCase):
             (cpupin.Snap(W, cpus, None, None, [], True), "dev", True),
             (cpupin.Snap(W, cpus, None, None, None, True), "dev", True),
             (cpupin.Snap(W, cpus, None, None, masks + [0b11], True), "dev", True),     # (a CPU in two cores)
-            (cpupin.Snap(W, cpus, None, None, masks, True), "classes", True),
+            (cpupin.Snap(W, cpus, None, None, masks, True, two), "classes", True),
+            (cpupin.Snap(W, cpus, None, None, masks, True), "dev", True),          # (classes not read)
+            (cpupin.Snap(W, cpus, None, None, masks, True, unread), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks, True, one), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks, True, unclear), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks, True, partial), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks, True, sib), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks, None, two), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks, False, two), "leave", False),
             (cpupin.Snap(L, None, 1, None, None, None), "dev", False),
             (cpupin.Snap(L, frozenset(), 1, None, None, None), "dev", False),     # (an empty read: own pass)
             (cpupin.Snap(W, frozenset(), None, None, masks, True), "dev", False),
@@ -1811,19 +1929,30 @@ class StartMatrixTest(unittest.TestCase):
             (cpupin.Snap(L, cpus, 0, topo, None, None), "dev", True),
             (cpupin.Snap(L, cpus, 1, {**topo, 3: None}, None, None), "dev", True),
             (cpupin.Snap(L, cpus, 1, None, None, None), "dev", True),
-            (cpupin.Snap(L, cpus, 1, topo, None, None), "classes", True),
-            (cpupin.Snap(L, cpus, 1, topo, None, False), "classes", True),     # (cpu_sets: Windows only)
+            (cpupin.Snap(L, cpus, 1, topo, None, None, two), "classes", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, False, two), "classes", True),     # (cpu_sets: Windows only)
+            (cpupin.Snap(L, cpus, 1, topo, None, None), "dev", True),               # (classes not read)
+            (cpupin.Snap(L, cpus, 1, topo, None, None, unread), "dev", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, None, one), "dev", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, None, unclear), "dev", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, None, partial), "dev", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, None, sib), "dev", True),
+            (cpupin.Snap(L, cpus, 1, {**topo, 7: (-1, 3)}, None, None, two), "dev", True),   # (the kernel's -1)
+            (cpupin.Snap(L, cpus, 1, {**topo, 7: (0, -1)}, None, None, two), "dev", True),
+            (cpupin.Snap(L, cpus, 2, topo, None, None, two), "dev", True),
+            (cpupin.Snap(L, cpus, 1, {**topo, 3: None}, None, None, two), "dev", True),
         ]
         for snap, want, has_cores in rows:
             with self.subTest(snap=snap):
-                action, why, cores = cpupin.decide(snap)
+                action, why, cores, caps = cpupin.decide(snap)
                 self.assertEqual(action, want)
                 self.assertEqual(bool(why), want != "classes")
+                self.assertEqual(caps is not None, want == "classes", "caps only for a class plan")
                 self.assertEqual(cores is not None, has_cores)
                 if want == "classes":
                     self.assertTrue(cpupin._partitions(cores, snap.cpus))
                     self.assertEqual(sorted(c for _, cs in cores for c in cs), sorted(cpus))
-        self.assertEqual(cpupin.decide(cpupin.Snap(L, cpus, 1, {**topo, 3: None}, None, None))[2],
+        self.assertEqual(cpupin.decide(cpupin.Snap(L, cpus, 1, {**topo, 3: None}, None, None, two))[2],
                          sorted({(0, 0): [0, 1], (0, 1): [2], (0, 3): [3, 6, 7], (0, 2): [4, 5]}.items()),
                          "dev's guessed key for the unreadable CPU, of the same read")
 
@@ -1860,7 +1989,8 @@ class StartMatrixTest(unittest.TestCase):
 
 class EntryOrderTest(unittest.TestCase):
     """tq259 adversarial pass: earthd.main splits before its first thread, then the guard, then the log listener;
-    a split not at one thread never reads /sys for classes."""
+    a split not at one thread never uses the classes (round 4: the snapshot reads them with every other input, once;
+    decide() leaves them unused)."""
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux")
     def test_main_splits_first(self):
@@ -1883,7 +2013,7 @@ class EntryOrderTest(unittest.TestCase):
                 earthd.main()
         self.assertEqual([k for k, _ in seen], ["split", "guard", "log"])
 
-    def test_not_whole_reads_no_classes(self):
+    def test_not_whole_uses_no_classes(self):
         cores, files = hybrid(6, 8)
         reads = []
         proc = FakeProcess(cores, tasks=3)
@@ -1895,12 +2025,14 @@ class EntryOrderTest(unittest.TestCase):
         try:
             with mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: "performance"}):
                 s = cpupin.start_split()
+                info = dict(cpupin.INFO)
         finally:
             for p in reversed(ps):
                 p.stop()
             for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
                 d.clear()
-        self.assertEqual(reads, [], "no detection: the class setting cannot matter")
+        self.assertLessEqual(len(reads), len(set(reads)), "each detection file read once")
+        self.assertIn("3 threads", info.get("source", ""), "the class setting cannot matter")
         self.assertEqual((s.server, s.game), old_split(cores))
 
 
