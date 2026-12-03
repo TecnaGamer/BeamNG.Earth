@@ -1797,6 +1797,114 @@ class Round4FailFirstTest(unittest.TestCase):
                          "a CPU in two cores' records: unclear")
 
 
+class Round5CapacityReadTest(unittest.TestCase):
+    """tq259 round 5 (Codex r259d #1): each CPU's cpu_capacity is read once and judged as a whole: absent on every CPU
+    = no numbers (the PMU lists' default worths); malformed, partial or unreadable on ANY CPU = unreadable (dev's
+    split), never a stop at the first bad file that hid a later denied one."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+
+    def start(self, cores, files, denied=()):
+        proc = FakeProcess(cores)
+        ps = proc.patches(sys_reader({})) + [mock.patch.object(cpupin, "_read_sys", side_effect=_REAL_READ_SYS),
+                                             mock.patch.object(cpupin, "open", create=True,
+                                                               side_effect=fs_open(files, denied=denied))]
+        for p in ps:
+            p.start()
+        try:
+            return cpupin.start_split(), proc
+        finally:
+            for p in reversed(ps):
+                p.stop()
+
+    def pmu(self):
+        cores, files = hybrid(6, 8)
+        return cores, dict(files, **pmu_files(cores, set(range(12))))
+
+    def test_bad_cpu0_and_denied_cpu13_is_dev(self):
+        # the reproduction: CPU 0's capacity malformed (or missing), CPU 13's denied, the PMU lists clean: the read
+        # stopped at CPU 0, took the numbers as absent, used the default worths and wrote the class-aware set
+        for cpu0 in ("bad\n", None, "0\n", "nan\n", "-5\n"):
+            with self.subTest(cpu0=cpu0):
+                for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                    d.clear()
+                cores, files = self.pmu()
+                path0 = "/sys/devices/system/cpu/cpu0/cpu_capacity"
+                if cpu0 is None:
+                    del files[path0]
+                else:
+                    files[path0] = cpu0
+                s, proc = self.start(cores, files, denied={"/sys/devices/system/cpu/cpu13/cpu_capacity"})
+                self.assertFalse(cpupin.FAST, "no class-aware write")
+                self.assertEqual((s.server, s.game), old_split(cores), "dev's split")
+                self.assertIn("unreadable", cpupin.INFO.get("source", ""))
+
+    def test_any_single_bad_capacity_is_dev(self):
+        # every CPU in turn malformed, missing alone, or denied (with the PMU lists and without): never a class plan
+        for with_pmu in (True, False):
+            for cpu in range(20):
+                for kind in ("malformed", "missing", "denied"):
+                    with self.subTest(pmu=with_pmu, cpu=cpu, kind=kind):
+                        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                            d.clear()
+                        cores, files = self.pmu() if with_pmu else hybrid(6, 8)
+                        path = f"/sys/devices/system/cpu/cpu{cpu}/cpu_capacity"
+                        denied = set()
+                        if kind == "malformed":
+                            files[path] = "1024x\n"
+                        elif kind == "missing":
+                            del files[path]
+                        else:
+                            denied = {path}
+                        s, _ = self.start(cores, files, denied)
+                        self.assertFalse(cpupin.FAST)
+                        self.assertEqual((s.server, s.game), old_split(cores))
+
+    def test_wholly_absent_capacities_use_the_default_worths(self):
+        cores, files = self.pmu()
+        files = {k: v for k, v in files.items() if not k.endswith("/cpu_capacity")}
+        s, _ = self.start(cores, files)
+        self.assertEqual(cpupin.FAST["cpus"], frozenset(range(12)), "the PMU lists decide, default worths")
+        self.assertEqual(s.server, {10, 11} | set(range(12, 20)))
+        # and without the PMU lists: no source at all, one class (dev's split)
+        cores, files = hybrid(6, 8)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        s, _ = self.start(cores, {})
+        self.assertFalse(cpupin.FAST)
+        self.assertEqual((s.server, s.game), old_split(cores))
+
+    def test_each_capacity_file_read_once(self):
+        cores, files = self.pmu()
+        seen = []
+
+        def read(path):
+            seen.append(path)
+            return files.get(path)
+        det = cpupin.detect_classes(list(range(20)), read, win=False)
+        self.assertTrue(det.ok)
+        caps = [p for p in seen if p.endswith("/cpu_capacity")]
+        self.assertEqual(sorted(caps), sorted(set(caps)), "no file read twice")
+        self.assertEqual(len(caps), 20, "every CPU's file read")
+        # a denied file first: the later ones are still read (one view), the result unreadable
+        seen.clear()
+
+        def read_denied(path):
+            seen.append(path)
+            if path.endswith("cpu0/cpu_capacity"):
+                raise cpupin.Unreadable(path)
+            return files.get(path)
+        det = cpupin.detect_classes(list(range(20)), read_denied, win=False)
+        self.assertFalse(det.ok)
+        self.assertEqual(len([p for p in seen if p.endswith("/cpu_capacity")]), 20)
+
+
 class StartMatrixTest(unittest.TestCase):
     """tq259 round 3: the whole start invariant over every read result (ok / unknown / error) at every read site of
     _snapshot() and every write outcome. The oracle, written apart from decide(): Windows, a CPU Set on the server ->

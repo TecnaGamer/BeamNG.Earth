@@ -319,15 +319,29 @@ def cpu_list(text):
 
 
 def _numbers(cpus, read, fmt):
-    """{cpu: value} of a per-CPU /sys file, or None unless every CPU has a finite positive number."""
-    out = {}
+    """{cpu: value} of a per-CPU /sys file, every CPU's file read once (tq259 round 5, Codex r259d #1: a read that
+    stopped at the first bad file never saw a later denied one); None only when the file is absent on EVERY CPU (no
+    such attribute: the source is not there). Unreadable raised when any CPU's file exists but cannot be read, does
+    not hold a finite positive number, or is absent while another CPU's is present (a partial source is never a
+    source, nor an absence)."""
+    texts, bad = {}, None
     for c in cpus:
         try:
-            v = float((read(fmt.format(c)) or "").strip())
+            texts[c] = read(fmt.format(c))
+        except Unreadable as e:
+            bad = bad or e                  # (the other files are still read: one view of every CPU)
+    if bad is not None:
+        raise bad
+    if all(t is None for t in texts.values()):
+        return None
+    out = {}
+    for c, t in texts.items():
+        try:
+            v = float((t or "").strip()) if t is not None else None
         except ValueError:
-            return None
-        if not (math.isfinite(v) and v > 0):
-            return None
+            v = None
+        if v is None or not (math.isfinite(v) and v > 0):
+            raise Unreadable(f"{fmt.format(c)}: " + ("absent while others are present" if t is None else "malformed"))
         out[c] = v
     return out
 
@@ -364,6 +378,7 @@ def _pmu_classes(cpus, read):
         return {}, "hybrid PMU lists unclear"
     worth = {c: (1.0 if name == "cpu_core" else SLOW_WORTH if name == "cpu_atom" else LOWPOWER_WORTH)
              for name, got in lists.items() for c in got}
+    # (absent on every CPU: the default worths; malformed, partial or unreadable on any: Unreadable, dev's split)
     nums = _numbers(sorted(want), read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
     if nums and max(nums[c] for c in want if worth[c] < 1.0) < min(nums[c] for c in lists["cpu_core"]):
         top = max(nums.values())
