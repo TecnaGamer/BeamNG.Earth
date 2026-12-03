@@ -675,7 +675,11 @@ class FloorAsDevTest(unittest.TestCase):
         old = roadz.PROVIDER
         roadz.PROVIDER = StubProvider(measured, level=-1)
         try:
-            with mock.patch.multiple(roadsys, **flags), mock.patch.object(roads, "CHAIN_PINS", chain_pins), \
+            # (the import-time switches roads.py derives from the mode too, as a process started in that mode has them)
+            consts = {"UNDERWATER_BOX": flags["SURFACE"], "TUNNEL_CANON": flags["SURFACE"],
+                      "MOUTH_HANDOVER": flags["SURFACE"] and flags["STRUCTURES"]}
+            with mock.patch.multiple(roadsys, **flags), mock.patch.multiple(roads, **consts), \
+                    mock.patch.object(roads, "CHAIN_PINS", chain_pins), \
                     mock.patch.object(roads.TunnelProfiles, "_cover_roads", cover), \
                     mock.patch.object(roads.TunnelProfiles, "_solve", solve):
                 ch = roads._tunnel_chunks(tp, [f], (-400.0, -400.0, 400.0, 400.0))
