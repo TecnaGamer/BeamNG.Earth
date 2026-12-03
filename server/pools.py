@@ -365,9 +365,9 @@ class _StateLock:
 
 # ONE lock for every pool's state (tq257; before it seven locks and five flags, each added by a fix: Codex r248a-d).
 # Under _L, and only under it, are read-to-decide and changed:
-#   RespawningPool: _state (RUNNING -> DRAINING -> SHUT), _cell (the executor in use), every cell's `handing`, _held and
-#     _handed (the gate), _gen and its counts (tasks_per_child's queue), _busy, _retired, _last, respawns, rotations,
-#     inflight, _cancel, _waiters, _thread;
+#   RespawningPool: _state (RUNNING -> DRAINING -> SHUT), _cell (the executor in use), _old (the replaced ones not
+#     settled), _spare, every cell's fields (_Cell), _held and _handed (the gate), _gen and its counts (tasks_per_child's
+#     queue), _busy, _last, respawns, rotations, inflight, _cancel, _thread;
 #   ElasticPool: extra (the burst), _idle_since, _closed, inflight, its start/stop counts;
 #   SlotPool: inflight;
 #   _draining (the stopped bursts).
@@ -390,6 +390,15 @@ class _StateLock:
 #   6. No job is stranded: a DRAINING pool still hands its held and queued jobs to its own executors (the gate open,
 #      generations still swapped, a broken executor still made again), and is SHUT only with nothing held, queued or
 #      on its way; a job that cannot be handed over gets the exception.
+#   7. No executor is made and no thread started under _L (a slow or failing call inside a decision): a replacement
+#      uses a spare executor made outside it (_stock) and installed by the decision (_install); a burst's pool is made
+#      outside it and installed by the decision (ElasticPool.submit), discarded when the decision refuses it.
+#   8. Every executor is one _Cell with one owner and a forward-only state: in use (_cell) -> retired (in _old, no job
+#      chosen for it) -> down (its one shutdown call made, by the one thread that set `calling`, never waiting) ->
+#      settled (down and none of its processes running: dropped from _old). Its processes are read live from the
+#      executor's own dict (a worker a late job starts in a replaced executor is in it), never from a snapshot; every
+#      reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell. Nothing called from an executor's
+#      own thread (a done callback) calls that executor (_on_manager_thread: its shutdown offloaded, no wait).
 # Other locks (_low_cv, _live_lock, SlotPool's _queue_cv and _free_cv, CpuWatch's) are leaves of their own features;
 # _L is never held while one of them is taken (SlotPool takes _L under _queue_cv, for its count alone).
 _L = _StateLock()
@@ -405,21 +414,58 @@ def _after(calls):
             log.debug("pools: %s: %s", type(e).__name__, e)
 
 
+def _on_manager_thread():
+    """Whether the calling thread is an executor's own (concurrent.futures' manager thread: a done callback of a job
+    that ended or of a broken executor, run while that thread holds the executor's shutdown lock: a shutdown of that
+    executor from there would wait for itself, rule 8)."""
+    kind = getattr(getattr(concurrent.futures, "process", None), "_ExecutorManagerThread", None)
+    return kind is not None and isinstance(threading.current_thread(), kind)
+
+
+def _offload(fn):
+    """fn run by a thread of its own (a cell's shutdown asked for on an executor's own thread, rule 8). False when no
+    thread could be started (tried again by the next look: RespawningPool._retry)."""
+    try:
+        threading.Thread(target=fn, daemon=True, name="pools-shutdown").start()
+        return True
+    except RuntimeError:
+        return False
+
+
 class _Cell:
-    """One executor of a RespawningPool and what its shutdown waits for (under _L): handing, the jobs chosen for it and
-    not yet in it; closing, None or the cancel_futures of the shutdown asked for; shut, that shutdown made or on its
-    way (once)."""
-    __slots__ = ("ex", "handing", "closing", "shut", "manager")
+    """One executor of a RespawningPool (rule 8), its fields under _L: handing, the jobs chosen for it and not yet in
+    it; closing, None while in use, else the cancel_futures its shutdown is to have (only ever grows: False -> True);
+    calling, a thread is making its shutdown call (the only one that makes it); sent, the cancel_futures of the last
+    call returned (None before); down, a call returned; manager, the executor's own thread taken before the first
+    call (the call drops the executor's reference to it). procs: the executor's own dict of processes, kept when its
+    shutdown drops the executor's reference to it (CPython keeps that one dict for the executor's life: the manager
+    thread holds it and a late submit's process is added to it)."""
+    __slots__ = ("ex", "procs", "handing", "closing", "calling", "sent", "down", "manager")
 
     def __init__(self, ex):
-        self.ex, self.handing, self.closing, self.shut, self.manager = ex, 0, None, False, None
+        self.ex, self.procs = ex, {}
+        self.handing, self.closing, self.calling, self.sent, self.down, self.manager = 0, None, False, None, False, None
+        self._dict()
 
-    def shutdown(self):
-        """(outside _L) The executor shut down without waiting; manager: its own thread as it was just before (the
-        shutdown drops the executor's reference to it: a later shutdown(wait=True) joined nothing and came back with
-        the processes still ending, Codex r248e P2)."""
-        self.manager = getattr(self.ex, "_executor_manager_thread", None)
-        self.ex.shutdown(wait=False, cancel_futures=bool(self.closing))
+    def _dict(self):
+        d = getattr(self.ex, "_processes", None)
+        if isinstance(d, dict):
+            self.procs = d
+        return self.procs
+
+    def running(self):
+        """(under _L) Its processes not seen to end, read now."""
+        d = self._dict()
+        for _ in range(3):
+            try:
+                return [p for p in list(d.values()) if _running(p)]
+            except RuntimeError:        # (changed while read: the executor starting or reaping one)
+                continue
+        return [p for p in list(dict(d).values()) if _running(p)]
+
+    def settled(self):
+        """(under _L) Down and none of its processes running: nothing of it is left to watch."""
+        return self.down and not self.running()
 
 
 class _Job:
@@ -432,25 +478,31 @@ class _Job:
         self.fn, self.args, self.kwargs, self.token, self.gen = fn, args, kwargs, token, False
 
 
+_STOCK = object()       # (RespawningPool._select's step: a spare executor to make outside _L, rule 7)
+
+
 class RespawningPool:
     """ProcessPoolExecutor(*args, **kwargs) made again when broken. submit / shutdown as the executor's."""
 
     _THREAD = True      # (tests: False, no queue thread; they run _pump themselves)
     _burst = False      # (an ElasticPool's extras: once stopped no executor is made in it any more, _fixed)
 
-    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, over_limit_gate=False, **kwargs):
-        # (takes no lock: an ElasticPool makes its burst under _L)
+    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, over_limit_gate=False, burst=False, **kwargs):
+        # (made outside _L, rule 7; burst: an ElasticPool's extras, _fixed once stopped)
         kwargs = dict(kwargs, initializer=functools.partial(_named_init, name, kwargs.get("initializer")),
                       initargs=tuple(kwargs.get("initargs", ())))         # (its processes named: proc_name)
         self.name, self._args, self._kwargs = name, args, kwargs
         self._state = RUNNING       # RUNNING; DRAINING (shutdown asked: no new job, its waiting ones still handed
         #                             over); SHUT (nothing waits or is on its way: the last executor shut down)
-        self._cell = _Cell(self._make())
+        self._burst = bool(burst)
+        ex = self._make()
+        self._cell = _Cell(ex)      # the executor in use (rule 8)
+        self._old = []              # replaced executors (_Cell) not settled yet
+        self._spare = None          # an executor made outside _L for the next replacement (_stock, _install)
         self._cv = threading.Condition(_L)      # (the queue thread's and shutdown(wait=True)'s wait)
-        self._thread = None         # the queue thread (_pump), started with the first job that waits
+        self._thread = None         # the queue thread (_pump), started here for a pool whose jobs can wait
         self._busy = False          # a waiting job is on its way to the executor (one at a time: their order kept)
-        self._cancel = False        # shutdown's cancel_futures
-        self._waiters = 0           # shutdown(wait=True) callers: one of them makes the last executor's shutdown
+        self._cancel = False        # shutdown's cancel_futures (only ever grows)
         self._last = -float("inf")
         self.respawns = 0
         self.inflight = 0           # jobs submitted and not done (Server.live_busy: the saved areas' downloads wait)
@@ -491,10 +543,12 @@ class RespawningPool:
         # busy or hung (overdue): its processes' CPU, read by the watchdog and result_running(pool=) while jobs run
         self.cpu = CpuWatch(every=min(CPU_SAMPLE_S, self.WATCH_S) if hung_s else CPU_SAMPLE_S)
         self._warned = weakref.WeakSet()    # jobs past their time whose waiting on was logged (once each)
-        # replaced executors' processes (multiprocessing.Process) not seen to end yet: their CPU counted (overdue),
-        # killed with the rest (recycle), a stopped burst alive while one runs (_drain_count). Taken with the swap
-        # (and with SHUT): the executor's shutdown drops its own list of them
-        self._retired = []
+        # (a pool whose jobs can wait here, gated or tasks_per_child: its queue thread started now, never under _L, so no
+        # job waits without one; a thread that cannot start fails the pool's making: rule 7)
+        if self._THREAD and (self.over_limit_gate or self.tasks_per_child):
+            t = threading.Thread(target=self._pump, args=(True,), daemon=True, name=f"{name}-queue")
+            t.start()
+            self._thread = t
         if hung_s:
             threading.Thread(target=self._watch, name=f"{name} watchdog", daemon=True).start()
         # the memory watch (budget.ROTATE_MB: small machines): a worker over it has its pool rotated (rotate)
@@ -516,11 +570,68 @@ class RespawningPool:
         return self._state == SHUT or (self._burst and self._state != RUNNING)
 
     def _close(self, cell, cancel, after):
-        """(under _L) An executor no longer in use: shut down (after) once no job is on its way to it (rule 4)."""
+        """(under _L) An executor no longer in use: shut down (after, _shut_cell) once no job is on its way to it (rule
+        4), by one thread (calling); called again with cancel when a later shutdown asks for it (closing only grows)."""
         cell.closing = bool(cancel) or bool(cell.closing)
-        if cell.handing == 0 and not cell.shut:
-            cell.shut = True
-            after.append(cell.shutdown)
+        if cell.handing == 0 and not cell.calling and (cell.sent is None or (cell.closing and not cell.sent)):
+            cell.calling = True
+            after.append(functools.partial(self._shut_cell, cell))
+
+    def _shut_cell(self, cell):
+        """(outside _L; the thread that set cell.calling) The executor's shutdown call, without waiting, sent again
+        while a cancel asked for meanwhile was not in the last one (CPython: a second call's cancel_futures replaces
+        the first's); then down. On an executor's own thread the call is made by another (rule 8)."""
+        if _on_manager_thread():
+            if _offload(functools.partial(self._shut_cell, cell)):
+                return
+            with _L:
+                cell.calling = False        # (no thread now: the next look tries again, _retry)
+            return
+        if cell.manager is None:
+            cell.manager = getattr(cell.ex, "_executor_manager_thread", None)
+        while True:
+            with _L:
+                cancel = bool(cell.closing)
+            try:
+                cell.ex.shutdown(wait=False, cancel_futures=cancel)
+            except Exception as e:          # (an executor already broken)
+                log.debug("%s shutdown: %s: %s", self.name, type(e).__name__, e)
+            with _L:
+                cell.sent = bool(cell.sent) or cancel
+                if cell.closing and not cell.sent:
+                    continue
+                cell.calling, cell.down = False, True
+                self._cv.notify_all()
+                return
+
+    def _retry(self, after):
+        """(under _L) Settled cells dropped; a closing cell whose call could not be made (no thread) asked again."""
+        self._old = [c for c in self._old if not c.settled()]
+        for c in self._old + [self._cell]:
+            if c.closing is not None:
+                self._close(c, c.closing, after)
+
+    def _install(self, cancel, after):
+        """(under _L) The spare executor in use from now on; the old one retired and shut down once no job is on its
+        way to it (rule 4). The callers decide whether one may be made (rule 5) and that a spare is there (rule 7)."""
+        old, self._cell, self._spare = self._cell, _Cell(self._spare), None
+        self._old.append(old)
+        self._close(old, cancel, after)
+
+    def _stock(self):
+        """(outside _L) A spare executor made for the next replacement (rule 7); one made in vain (a spare there
+        already, the pool fixed meanwhile) shut down. False when none could be made."""
+        try:
+            ex = self._make()
+        except Exception as e:
+            log.warning("%s: no new executor (%s: %s)", self.name, type(e).__name__, e)
+            return False
+        with _L:
+            if self._spare is None and not self._fixed():
+                self._spare, ex = ex, None
+        if ex is not None:
+            _after([functools.partial(ex.shutdown, wait=False)])
+        return True
 
     def _release(self, cell, after):
         """(under _L) A job chosen for cell's executor is in it (or failed to get there)."""
@@ -529,21 +640,22 @@ class RespawningPool:
             self._close(cell, cell.closing, after)
         self._cv.notify_all()
 
-    def _swap(self, cancel, after):
-        """(under _L) A fresh executor in use from now on; the old one's processes remembered (_retired) and it shut
-        down (rule 4). The callers decide whether one may be made (rule 5)."""
-        old = self._cell
-        self._retired = self._procs_now()
-        self._cell = _Cell(self._make())
-        self._close(old, cancel, after)
-
     def _procs_now(self):
-        """(under _L) The pool's processes not seen to end: the executor's in use and the remembered ones."""
-        seen = {}
-        for p in self._retired + _procs(self._cell.ex):
-            if _running(p):
-                seen[id(p)] = p
-        return list(seen.values())
+        """(under _L) The pool's processes not seen to end: every cell's (in use and retired), read live (rule 8)."""
+        self._old = [c for c in self._old if not c.settled()]
+        return [p for c in [self._cell] + self._old for p in c.running()]
+
+    def _alive(self):
+        """(under _L) The processes of this pool still alive, at least 1 while it is not SHUT or one of its executors'
+        shutdown calls has not returned (a stopped burst alive: _drain_count)."""
+        n = len(self._procs_now())
+        if n or (self._state == SHUT and all(c.down for c in [self._cell] + self._old)):
+            return n
+        return 1
+
+    def _ended(self):
+        """(under _L) SHUT with every executor settled: the pool's own threads (watchdog, memory) end."""
+        return self._state == SHUT and not self._procs_now() and all(c.down for c in [self._cell] + self._old)
 
     def _to_pool(self, cell, fn, args, kwargs):
         """A job chosen for cell's executor under _L (cell.handing counted there) given to it: the executor's future.
@@ -559,14 +671,13 @@ class RespawningPool:
             after = []
             with _L:
                 self._release(cell, after)
-                if isinstance(error, BrokenProcessPool) and first:
-                    try:
-                        again = self._renew(cell, time.monotonic(), after)
-                        again.handing += 1
-                    except BrokenProcessPool as e:
-                        error = e
                 stopping = self._state != RUNNING
             _after(after)
+            if isinstance(error, BrokenProcessPool) and first:
+                try:
+                    again = self._renewed(cell)
+                except BrokenProcessPool as e:
+                    error = e
             if again is not None:
                 cell, first = again, False
                 continue
@@ -606,14 +717,7 @@ class RespawningPool:
             self._cv.notify_all()
 
     def _wake(self):
-        """(under _L) A job waits: the queue thread started (once) and woken."""
-        if self._thread is None and self._THREAD:
-            t = threading.Thread(target=self._pump, args=(True,), daemon=True, name=f"{self.name}-queue")
-            try:
-                t.start()
-                self._thread = t
-            except RuntimeError:        # (no thread to be had now: tried again with the next job that waits, and
-                pass                    # shutdown hands the waiting jobs over itself; Codex r248e P2)
+        """(under _L) A job waits: the queue thread (started with the pool, rule 7) woken."""
         self._cv.notify_all()
 
     def _admit(self, fn, args, kwargs):
@@ -681,31 +785,44 @@ class RespawningPool:
                 self._low_cv.notify()
 
     def _pump(self, block=False):
-        """The pool's waiting jobs moved on: each step chosen under _L (_select), carried out outside it. block: the
-        queue thread, waiting for the next step until the pool is SHUT; else until nothing can be done now (shutdown,
-        the last job on its way of a pool being shut down, the tests)."""
+        """The pool's waiting jobs moved on: each step chosen under _L (_select), carried out outside it (a job given to
+        its executor, a spare executor made: _STOCK). block: the queue thread, waiting for the next step until the pool
+        is SHUT; else until nothing can be done now (shutdown, the last job on its way of a pool being shut down, the
+        tests). Every step inside one handler: the queue thread ends only at SHUT (rule 6)."""
         while True:
             after = []
-            with _L:
-                while True:
-                    step = self._select(time.monotonic(), after)
-                    if step is not None or after or not block:
-                        break
-                    if self._state == SHUT:
-                        self._thread = None
-                        return      # (nothing waits and nothing can any more: _admit)
-                    # (budget.OVER_LIMIT and the let-through jobs' ages looked at every GATE_POLL_S while jobs are
-                    # held; a broken executor's RESPAWN_S every second)
-                    self._cv.wait(timeout=GATE_POLL_S if self._held else 1.0 if self.tasks_per_child else None)
-            _after(after)
-            if step is None:
+            try:
+                with _L:
+                    while True:
+                        step = self._select(time.monotonic(), after)
+                        if step is not None or after or not block:
+                            break
+                        if self._state == SHUT:
+                            self._thread = None
+                            return      # (nothing waits and nothing can any more: _admit)
+                        # (budget.OVER_LIMIT and the let-through jobs' ages looked at every GATE_POLL_S while jobs are
+                        # held; a broken executor's RESPAWN_S every second)
+                        self._cv.wait(timeout=GATE_POLL_S if self._held else 1.0 if self.tasks_per_child else None)
+                calls, after = after, []
+                _after(calls)
+                if step is None:
+                    if not block:
+                        return
+                elif step is _STOCK:
+                    if not self._stock():
+                        if not block:
+                            return
+                        with _L:
+                            self._cv.wait(timeout=1.0)
+                else:
+                    self._give(*step)
+            except Exception as e:      # (never let the queue thread die while it has work)
+                _after(after)
+                log.warning("%s queue: %s: %s", self.name, type(e).__name__, e)
                 if not block:
                     return
-                continue
-            try:
-                self._give(*step)
-            except Exception as e:      # (never let the queue thread die while it has work)
-                log.warning("%s queue: %s: %s", self.name, type(e).__name__, e)
+                with _L:
+                    self._cv.wait(timeout=1.0)
 
     def _select(self, now, after):
         """(under _L) The next waiting job to give to the executor: (job, cell), counted on its way (_busy,
@@ -742,13 +859,16 @@ class RespawningPool:
                 # compact layouts' road processes)
                 if now - self._last < RESPAWN_S:
                     break                       # (too soon: looked at again within a second, _pump's wait)
-                self._renew(cell, now, after)
+                if self._renew(cell, now, after) is None:
+                    return _STOCK               # (a spare executor first, made outside _L: rule 7)
             elif full and self._gen_active == 0 and (self._gen or self._state == RUNNING):
                 # the generation has had its jobs and finished them: swapped at once, not at the next submit (an idle
                 # server gets the memory back; the fresh executor starts its processes with its first job). Its
                 # processes have nothing left to run: rule 5's exception. A pool being shut down swaps only for the
                 # jobs still queued (shutdown(wait=False): none stranded behind a full generation, Codex r248d P2)
-                self._swap(False, after)
+                if self._spare is None:
+                    return _STOCK
+                self._install(False, after)
                 self.rotations += 1
                 self._last_rotate = now
             elif not full and self._gen and self._gen_active < self.workers:
@@ -764,9 +884,10 @@ class RespawningPool:
                 break
         if self._state == DRAINING and not self._held and not self._gen and self._cell.handing == 0:
             self._state = SHUT
-            self._retired = self._procs_now()   # (before the shutdown, which drops the executor's list of them)
-            if not self._waiters:               # (else a shutdown(wait=True) caller's to make, waiting)
-                self._close(self._cell, self._cancel, after)
+            self._close(self._cell, self._cancel, after)
+            if self._spare is not None:         # (no executor is made in it any more: rule 5)
+                after.append(functools.partial(self._spare.shutdown, wait=False))
+                self._spare = None
             self._cv.notify_all()
         return None
 
@@ -867,21 +988,39 @@ class RespawningPool:
         else:
             outer.set_result(inner.result())
     def _renew(self, cell, now, after):
-        """(under _L) cell's executor is broken: a new one in use unless one was made meanwhile; the cell in use.
-        BrokenProcessPool when none may be made: within RESPAWN_S of the last, or the pool a stopped burst's or shut
-        (rule 5)."""
+        """(under _L) cell's executor is broken: a new one in use unless one was made meanwhile; the cell in use, or
+        None when a spare executor is to be made first (_stock, outside _L: rule 7; then asked again). BrokenProcessPool
+        when none may be made: within RESPAWN_S of the last, or the pool a stopped burst's or shut (rule 5)."""
         if self._cell is not cell and self._state != SHUT:
             return self._cell
         if self._fixed():           # (SHUT: the executor in use is shut down, or about to be: rule 4)
             raise BrokenProcessPool(f"{self.name} pool broken and stopped: not made again")
         if now - self._last < RESPAWN_S:
             raise BrokenProcessPool(f"{self.name} pool broken again within {RESPAWN_S:.0f} s")
+        if self._spare is None:
+            return None
         self._last = now
         self.respawns += 1
         after.append(lambda n=self.respawns: log.warning(
             "%s worker process died: its pool made again (%d so far)", self.name, n))
-        self._swap(True, after)
+        self._install(True, after)
         return self._cell
+
+    def _renewed(self, cell):
+        """(outside _L) _renew for a job whose submit found cell's executor broken: the cell in use then, the job counted
+        on its way to it (handing). BrokenProcessPool when none may be made or none could be."""
+        for _ in range(3):
+            after = []
+            with _L:
+                got = self._renew(cell, time.monotonic(), after)
+                if got is not None:
+                    got.handing += 1
+            _after(after)
+            if got is not None:
+                return got
+            if not self._stock():
+                break
+        raise BrokenProcessPool(f"{self.name} pool broken: no new executor could be made")
 
     WATCH_S = 5.0
 
@@ -890,6 +1029,9 @@ class RespawningPool:
         more recycles the pool; its waiters and those of the rest in flight get BrokenProcessPool (they retry)."""
         while True:
             time.sleep(self.WATCH_S)
+            with _L:
+                if self._ended():
+                    return
             try:
                 self._watch_step(time.monotonic())
             except Exception as e:      # (never let the watchdog die)
@@ -925,7 +1067,6 @@ class RespawningPool:
         """The process ids of the pool's processes: the current executor's and those of replaced ones still finishing
         their jobs."""
         with _L:
-            self._retired = [p for p in self._retired if _running(p)]
             procs = self._procs_now()
         return [p.pid for p in procs]
 
@@ -969,23 +1110,26 @@ class RespawningPool:
         flight end with BrokenProcessPool (their callers retry). At most every RESPAWN_S (force: at once, SlotPool's
         preemption of a job of a place left). True when recycled. A stopped burst's or a shut pool's processes are
         killed all the same, and no executor made (rule 5): its jobs end with BrokenProcessPool."""
+        with _L:
+            if time.monotonic() - self._last < RESPAWN_S and not force:
+                return False
+            need = self._spare is None and not self._fixed()
+        if need:
+            self._stock()           # (outside _L, rule 7; none made: the processes killed all the same, _renew after)
         after = []
         with _L:
             now = time.monotonic()
             if now - self._last < RESPAWN_S and not force:
-                return False
+                return False        # (another recycle meanwhile)
             self._last = now
             self.respawns += 1
             n = self.respawns
-            # (the replaced executors' processes too: the job given up on may be running in one of them. They stay
-            # remembered until seen to end: a stopped burst is alive until then, _drain_count)
-            procs = self._procs_now()
-            for p in procs:
+            # (every cell's processes: the job given up on may be running in a replaced executor. A stopped burst is
+            # alive until they are seen to end, _drain_count)
+            for p in self._procs_now():
                 after.append(p.kill)
-            if not self._fixed():
-                self._swap(True, after)     # (its shutdown after the kills)
-            else:
-                self._retired = procs
+            if not self._fixed() and self._spare is not None:
+                self._install(True, after)      # (its shutdown after the kills)
             self._cv.notify_all()
         log.warning("%s worker processes restarted (%s; %d so far)", self.name, why, n)
         _after(after)
@@ -996,52 +1140,70 @@ class RespawningPool:
         import budget
         while True:
             time.sleep(budget.ROTATE_CHECK_S)
+            with _L:
+                if self._ended():
+                    return
             try:
                 self._mem_step(time.monotonic())
             except Exception as e:      # (never let the watch die)
                 log.debug("%s memory watch: %s: %s", self.name, type(e).__name__, e)
 
+    def sample(self):
+        """(cell, pids): the executor in use and its processes' ids, read together (a rotation's caller names the cell
+        its sample was of: rotate(cell=), rule 1)."""
+        with _L:
+            cell = self._cell
+            return cell, [p.pid for p in cell.running()]
+
     def worker_mb(self):
         """{pid: MB} of the current pool's processes (budget.process_mb; None where unreadable)."""
         import budget
-        with _L:
-            pool = self._cell.ex
-        return {pid: budget.process_mb(pid) for pid in list((getattr(pool, "_processes", None) or {}).keys())}
+        return {pid: budget.process_mb(pid) for pid in self.sample()[1]}
 
     def _mem_step(self, now):
         """One memory check at now (time.monotonic()): True when it rotated the pool."""
         import budget
         if budget.ROTATE_MB <= 0 or now - self._last_rotate < budget.ROTATE_MIN_S:
             return False
-        mbs = [mb for mb in self.worker_mb().values() if mb is not None]
+        cell, pids = self.sample()
+        mbs = [mb for mb in (budget.process_mb(pid) for pid in pids) if mb is not None]
         if not mbs or max(mbs) < budget.ROTATE_MB:
             return False
-        if self.inflight > self.workers:
-            return False                    # (a backlog: it would run in the old processes beside the new ones)
-        return self.rotate(f"a process at {max(mbs):.0f} MB, over {budget.ROTATE_MB} MB", now)
+        # (no backlog: it would run in the old processes beside the new ones; looked at under _L with the swap)
+        return self.rotate(f"a process at {max(mbs):.0f} MB, over {budget.ROTATE_MB} MB", now, cell=cell,
+                           no_backlog=True)
 
-    def rotate(self, why, now=None, idle=False):
+    def rotate(self, why, now=None, idle=False, cell=None, no_backlog=False):
         """A fresh pool for the jobs from now on; the old one finishes what it was given (queued and running jobs: none
         fails) and its processes exit after, giving their memory back (budget.ROTATE_MB). True when rotated. Not while
         a stopped burst's processes still finish their jobs (bursts_draining: new processes beside them would add to
         the memory the stop is giving back; idle: asked for all the same, by a caller whose old processes have nothing
         left to run); never a pool being shut down, a stopped burst's among them, nor a broken one (_renew's to make).
-        The decision and the swap are one step under _L (rule 1): a burst is stopped (ElasticPool._stop) either before
-        it, and seen, or after it (Codex r248c P1)."""
-        after = []
-        with _L:
-            if self._state != RUNNING or getattr(self._cell.ex, "_broken", False):
+        cell: the executor the caller's sample was of (sample()), refused once another is in use; no_backlog: refused
+        while more jobs are in flight than processes. The decision and the swap are one step under _L (rule 1), the
+        spare executor made before it outside _L (rule 7)."""
+        for _ in range(3):
+            after = []
+            with _L:
+                if self._state != RUNNING or getattr(self._cell.ex, "_broken", False) \
+                        or (cell is not None and cell is not self._cell) \
+                        or (no_backlog and self.inflight > self.workers) \
+                        or (not idle and _drain_count(time.monotonic())):
+                    return False
+                done = self._spare is not None
+                if done:
+                    self._install(False, after)
+                    self._last_rotate = time.monotonic() if now is None else now
+                    self.rotations += 1
+                    n = self.rotations
+            if done:
+                log.info("%s worker processes replaced (%s; %d so far): the old ones finish their jobs and exit",
+                         self.name, why, n)
+                _after(after)
+                return True
+            if not self._stock():
                 return False
-            if not idle and _drain_count(time.monotonic()):
-                return False
-            self._swap(False, after)
-            self._last_rotate = time.monotonic() if now is None else now
-            self.rotations += 1
-            n = self.rotations
-        log.info("%s worker processes replaced (%s; %d so far): the old ones finish their jobs and exit",
-                 self.name, why, n)
-        _after(after)
-        return True
+        return False
 
     def _stop(self, cancel_futures, after):
         """(under _L) shutdown's first step: RUNNING -> DRAINING (no new job; the gate open to its held jobs);
@@ -1060,44 +1222,43 @@ class RespawningPool:
 
     def shutdown(self, wait=True, *, cancel_futures=False):
         """As an executor's. The jobs still waiting here (held at the gate, in tasks_per_child's queue) are cancelled
-        (cancel_futures) or still handed to this pool's own executors, by this call or the queue thread, and the last
-        executor shut down once none is left (rule 6; wait: waited for, then for the jobs)."""
+        (cancel_futures: those queued in the retired executors too) or still handed to this pool's own executors, by
+        this call or the queue thread, and the last executor shut down once none is left (rule 6). wait: until every
+        executor's shutdown call has returned (made by its cell's one owner, never by this call: rule 8), then their
+        own threads joined (which end once their jobs are done and their processes have exited) and their processes
+        seen to end. From an executor's own thread: no wait (it would wait for itself)."""
         after = []
         with _L:
             self._stop(cancel_futures, after)
-            if wait:
-                self._waiters += 1
+            if cancel_futures:
+                for c in self._old + ([self._cell] if self._state == SHUT else []):
+                    self._close(c, True, after)
         _after(after)
         self._pump()
-        if not wait:
+        if not wait or _on_manager_thread():
             return None
-        after = []
-        try:
-            while True:
-                with _L:
-                    if self._state == SHUT:
-                        break
-                    self._cv.wait(timeout=1.0)
-                self._pump()
-        finally:
+        seen = {}
+        while True:
+            after = []
             with _L:
-                self._waiters -= 1
-                cell = self._cell
-                mine = self._state == SHUT and not cell.shut
-                if mine:
-                    cell.shut = True
-                elif self._state == SHUT and not self._waiters:
-                    self._close(cell, self._cancel, after)      # (this wait given up on: shut down all the same)
+                self._retry(after)
+                for c in [self._cell] + self._old:
+                    seen[id(c)] = c
+                done = self._state == SHUT and all(c.down for c in seen.values())
+                if not done and not after:
+                    self._cv.wait(timeout=1.0)
             _after(after)
-        if mine:
-            return cell.ex.shutdown(wait=True, cancel_futures=self._cancel)
-        # (another waiter, or an earlier shutdown(wait=False), makes the shutdown: wait for the processes all the
-        # same, by the executor's thread remembered before it was shut down)
-        cell.ex.shutdown(wait=True)
-        manager = cell.manager
-        if manager is not None and manager is not threading.current_thread():
-            manager.join()
-        return None
+            if done:
+                break
+            self._pump()
+        for c in seen.values():
+            if c.manager is not None and c.manager is not threading.current_thread():
+                c.manager.join()
+        while True:                 # (their processes reaped by those threads: at once; else looked at every second)
+            with _L:
+                if not [p for c in seen.values() for p in c.running()]:
+                    return None
+                self._cv.wait(timeout=1.0)
 
 
 # An ElasticPool's extra processes stop once none of them has had a job for this long (s). BNGE_POOL_EXTRA_IDLE_S=0:
@@ -1142,8 +1303,9 @@ def bursts_draining(now=None, pool=None):
 
 
 def _drain_live(d):
-    """(under _L) A stopped burst's processes not seen to end; at least 1 while its pool is not SHUT."""
-    return len(d.pool._procs_now()) or (1 if d.pool._state != SHUT else 0)
+    """(under _L) A stopped burst's processes not seen to end, every executor's (rule 8); at least 1 while its pool is
+    not SHUT or one of its executors' shutdown calls has not returned (RespawningPool._alive)."""
+    return d.pool._alive()
 
 
 def _drain_count(now, pool=None):
@@ -1223,25 +1385,41 @@ class ElasticPool:
         more than the base at once (want), else to the extras (started now if they are not running). The choice of
         the pool, a burst's start and the job's admission to that pool are one step under _L: no stop of the burst
         comes between them (never a submit to a pool shut down)."""
-        # (outside _L, rule 3: want is the caller's; both only ever keep a job in the base)
+        # (outside _L, rule 3: want is the caller's; it only ever keeps a job in the base)
         within = not self.extra_n or self._within_base()
-        fits = not within and burst_fits(self.name, self.extra_n)
-        started = False
-        with _L:
-            pool = self.base
-            if not within and not self._closed and self.base.inflight >= self.base_n:
-                # (no burst that would take the server over its memory limit: its processes as big as the base's; nor
-                # one beside a stopped burst's processes still finishing their jobs: rule 5)
-                if self.extra is None and fits and not _drain_count(time.monotonic(), self):
-                    self.extra = RespawningPool(self.name, self.extra_n, *self._args, **self._kwargs)
-                    self.extra._burst = True
-                    self.extra_starts += 1
-                    started = True
-                if self.extra is not None:
-                    pool = self.extra
-                    self._idle_since = None
-            got = pool._admit(fn, args, kwargs)
-            self.inflight += 1
+        burst, failed, started = None, False, False
+        try:
+            while True:
+                make = False
+                with _L:
+                    pool = self.base
+                    if not within and not self._closed and self.base.inflight >= self.base_n:
+                        # (no burst that would take the server over its memory limit, read here with the decision:
+                        # memwatch publishes them under _L, rule 1; nor one beside a stopped burst's processes still
+                        # finishing their jobs: rule 5)
+                        if self.extra is None and not failed and not (budget.OVER or budget.OVER_LIMIT) \
+                                and burst_fits(self.name, self.extra_n) and not _drain_count(time.monotonic(), self):
+                            if burst is None:
+                                make = True
+                            else:
+                                self._start_burst(burst)
+                                burst, started = None, True
+                        if self.extra is not None:
+                            pool = self.extra
+                            self._idle_since = None
+                    if not make:
+                        got = pool._admit(fn, args, kwargs)
+                        self.inflight += 1
+                if not make:
+                    break
+                try:                    # (the burst's pool made outside _L, rule 7; installed by the next look)
+                    burst = RespawningPool(self.name, self.extra_n, *self._args, burst=True, **self._kwargs)
+                except Exception as e:
+                    failed = True       # (this job to the base)
+                    log.warning("%s: no burst processes (%s: %s)", self.name, type(e).__name__, e)
+        finally:
+            if burst is not None:       # (made in vain: the decision refused it)
+                burst.shutdown(wait=False)
         if started:
             log.info("%s: %d more processes for a burst (they stop after %.0f s without a job)", self.name,
                      self.extra_n, self.idle_s)
@@ -1252,6 +1430,11 @@ class ElasticPool:
             raise
         fut.add_done_callback(self._done)
         return fut
+
+    def _start_burst(self, burst):
+        """(under _L) burst (a RespawningPool made outside _L) the running burst from now on."""
+        self.extra = burst
+        self.extra_starts += 1
 
     def _done(self, _fut):
         with _L:
@@ -1305,7 +1488,8 @@ class ElasticPool:
                 return False
             self._stop(now, after)
         _after(after)
-        ex._pump()
+        if ex._thread is None:      # (else its queue thread, woken by _stop, moves it on)
+            ex._pump()
         log.info("%s: the %d burst processes stopped (idle %.0f s)", self.name, self.extra_n, self.idle_s)
         return True
 
@@ -1322,20 +1506,30 @@ class ElasticPool:
             left = self.extra.inflight
             ex = self._stop(time.monotonic(), after)
         _after(after)
-        ex._pump()
+        if ex._thread is None:
+            ex._pump()
         log.info("%s: the burst stopped (%s): its %d processes finish the %d jobs they were given and exit; the "
                  "%d base processes take the rest", self.name, why, len(ex._pids()), left, self.base_n)
         return True
 
-    def shutdown(self, *args, **kwargs):
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        """As an executor's: in one step under _L no burst from now on, the burst stopped and the base stopped (no job
+        admitted after it); then every pool of this one shut down (the base, its stopped bursts) and, wait, waited
+        for (the jobs it was given, wherever they run)."""
         after = []
         with _L:
             self._closed = True
-            ex = self._stop(time.monotonic(), after) if self.extra is not None else None
+            if self.extra is not None:
+                self._stop(time.monotonic(), after)
+            self.base._stop(cancel_futures, after)
+            mine = [d.pool for d in _draining if d.owner is self]
         _after(after)
-        if ex is not None:
-            ex.shutdown(*args, **kwargs)
-        return self.base.shutdown(*args, **kwargs)
+        for m in mine + [self.base]:
+            m.shutdown(wait=False, cancel_futures=cancel_futures)
+        if wait:
+            for m in mine + [self.base]:
+                m.shutdown(wait=True)
+        return None
 
 
 # BNE_V2_HOST (SlotPool): s a job of a place left may go on in its process after its place was left (its own cancel

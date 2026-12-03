@@ -272,7 +272,7 @@ class WatchTest(unittest.TestCase):
         burst = pools.ElasticPool("far tile", 1, 2, mp_context=multiprocessing.get_context("spawn"), idle_s=0)
         self.addCleanup(burst.shutdown)
         proc = mock.Mock(pid=4343, _popen=mock.Mock(returncode=None))
-        stopped = mock.Mock(_state=pools.SHUT, _procs_now=lambda: [proc])      # (its pool shut, the process alive)
+        stopped = mock.Mock(_state=pools.SHUT, _procs_now=lambda: [proc], _alive=lambda: 1)   # (shut, its process alive)
         entry = pools._Stop(stopped, burst, time.monotonic())
         with pools._L:
             pools._draining.append(entry)
