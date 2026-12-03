@@ -1045,6 +1045,11 @@ class RestartExtraTest(unittest.TestCase):
             arg.assert_called_once_with(None)
             self.assertEqual(launcher.restart_extra(["--cache-dir", "/mine"], ["--cache-dir", "/mine"]),
                              ["--cache-dir", "/mine"], "the player's own --cache-dir stays")
+            for own in (["--cache-d", "/mine"], ["--cache=/mine"], ["--verbose", "--cache-dir=~/c"]):
+                self.assertEqual(launcher.restart_extra(own, own), own,
+                                 f"{own}: earthd's parse sees the player's own folder (tq259 r8 own pass)")
+            refused = ["--port", "bad"]
+            self.assertEqual(launcher.restart_extra(refused, ["first"]), ["first"], "refused: as the first start")
         with mock.patch.object(launcher, "cache_dir_arg", return_value=None):
             self.assertEqual(launcher.restart_extra([], first), [], "back to the default folder")
         with mock.patch.object(launcher, "cache_dir_arg", side_effect=OSError("x")):

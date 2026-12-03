@@ -831,8 +831,10 @@ PORT_FREE_S = 20.0      # s a restart waits for the old server's port to be free
 def restart_extra(own, first):
     """A restarted server's options: the player's own (own) with the download cache folder as saved now (the settings
     page's "Change...": "next start"), as a new start would take it; first (the first start's) when the player gave
-    --cache-dir themselves or the saved folder cannot be read."""
-    if "--cache-dir" in own or any(a.startswith("--cache-dir=") for a in own):
+    --cache-dir themselves (in any form earthd's parse takes: "--cache-d X", "--cache=X"; a scan of the text missed
+    them, tq259 round 8 own pass), the options are refused, or the saved folder cannot be read."""
+    parsed = server_profile("", [str(x) for x in own])
+    if parsed.refused is not None or parsed.args.cache_dir is not None:
         return first
     try:
         cache = cache_dir_arg(None)
