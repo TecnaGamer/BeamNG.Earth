@@ -27,6 +27,16 @@ from test_genground_far import _Im  # noqa: E402
 LAT, LON = test_server.LAT, test_server.LON
 
 
+class _Toggle(_Im):
+    """One photo (one memo key: the key holds the imagery) that reads short while .short."""
+    short = False
+
+    def render(self, *a, **kw):
+        if self.short:
+            revisit.fault(here=True)
+        return super().render(*a, **kw)
+
+
 def _short(fn):
     """fn, reading something short on the way (a fault with no pending marker: mapdata.py's parquet fallback)."""
     def run(*a, **kw):
@@ -177,16 +187,82 @@ class FarSquareMemoTest(unittest.TestCase):
         return b
 
     def test_short_square_not_complete(self):
-        class Short(_Im):
-            render = _short(_Im.render)
-        self.assertFalse(self.far(Short()).complete)
+        im = _Toggle()
+        im.short = True
+        self.assertFalse(self.far(im).complete)
         self.assertFalse(any(v[1] for v in gg._far_sq.values()), "the memo's entry is not complete")
-        self.assertFalse(self.far(_Im()).complete, "its memo hit is short for the next caller too")
+        im.short = False
+        self.assertFalse(self.far(im).complete, "its memo hit is short for the next caller too")
 
     def test_whole_square_complete(self):
         self.assertTrue(self.far(_Im()).complete)
         self.assertTrue(all(v[1] for v in gg._far_sq.values()))
         self.assertTrue(self.far(_Im()).complete)
+
+
+@mock.patch.object(gg, "ON", False)
+class AdversarialTest(_ServerCase):
+    """Rule K's own adversarial pass (tq265): a fault after the render, a fault in one of a node's pieces, a retry after
+    a fault, an older build's record on disk."""
+
+    def test_fault_after_the_render_not_kept(self):
+        s, a = self.server()
+        tile = ff.tile_of("2_1_0")
+        with mock.patch.object(revisit, "store"):
+            info = s.make_tile(a, tile)
+        s.finish_tile_texture = _short(s.finish_tile_texture)      # (the snow look / rock faces read short)
+        s._retexture(a, tile, info)
+        revisitpack.reset()
+        self.assertIsNone(revisit.load(self.cache, "fartex", s.tex_key(a, tile, s.tile_tex_px(a, tile),
+                                                                       s.far_snow(a, tile))))
+
+    def test_fault_in_one_of_the_pieces(self):
+        s, a = self.server()
+        x0, y0, x1, y1 = ff.tile_of("3_0_1").bbox
+        xm = (x0 + x1) / 2
+        qa, qb = (x0, y0, xm, y0, xm, y1, x0, y1), (xm, y0, x1, y0, x1, y1, xm, y1)
+        pa, pb = ff.Piece(3, 0, 1, 9, 3, 4, qa, qa), ff.Piece(3, 0, 1, 9, 4, 4, qb, qb)
+        whole = s.render_tile
+        s.render_tile = _short(whole)
+        s.make_tile(a, pa)
+        node = pa.base
+        tk = s.tex_key(a, node, s.tile_tex_px(a, pa), s.far_snow(a, pa))
+        self.assertIsNone(s.piece_parts[(a.id, node.key)]["tex"])
+        revisitpack.reset()
+        self.assertIsNone(revisit.load(self.cache, "fartex", tk))
+        s.render_tile = whole
+        info = s.make_tile(a, pb)           # (rendered again, whole: kept for the node, not the short one handed on)
+        revisitpack.reset()
+        got = revisit.load(self.cache, "fartex", tk)
+        self.assertIsNotNone(got)
+        with open(os.path.join(s.out_dir, info.texture), "rb") as fh:
+            self.assertEqual(got[0]["tex.dds"].read(), fh.read())
+
+    def test_retry_after_a_fault(self):
+        frame = geodesy.EnuFrame(40.877, -77.566)
+
+        im = _Toggle()
+        now = [1000.0]
+        with mock.patch.object(gg, "ON", True), mock.patch.object(gg, "generate", lambda rgb, *a, **kw: (rgb, True)), \
+                mock.patch.object(gg, "_now", lambda: now[0]):
+            gg._far_sq.clear()
+            self.addCleanup(gg._far_sq.clear)
+            for short, dt, want in ((True, 0.0, False), (False, 1.0, False), (False, gg.FAR_RETRY_S + 1, True),
+                                    (True, 1.0, True)):
+                im.short = short
+                now[0] += dt
+                with revisit.scope() as b:
+                    gg.render_far(im, frame, 0.0, 0.0, 512.0, 256, None, None, pending=set())
+                self.assertEqual(b.complete, want, (short, dt))
+
+    def test_older_builds_record_unreachable(self):
+        s, a = self.server()
+        tile = ff.tile_of("2_1_0")
+        args = (a, tile, s.tile_tex_px(a, tile), s.far_snow(a, tile))
+        with mock.patch.object(revisit, "code_key", lambda: "an older build"):
+            old = s.tex_key(*args)
+        self.assertNotEqual(old, s.tex_key(*args), "the code is in the key")
+        self.assertNotIn("fartex", revisit.STALE_KINDS, "and no stand-in from an older generation")
 
 
 if __name__ == "__main__":
