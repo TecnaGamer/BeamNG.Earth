@@ -726,6 +726,10 @@ def stale_line(stale):
     if st == "may":
         return (f"old shader caches may still hold the unpatched sky ({', '.join(stale['names'])}): if cars or the "
                 f"ground are black from orbit, close BeamNG.drive and start the launcher once with {RESET_FLAG}")
+    if st == "unknown":         # (an odd temp/shaders is never passed over in silence: own adversarial pass)
+        bad = ", ".join(f"{n} ({e})" for n, e in stale.get("failed") or [])
+        return (f"could not look at the old shader caches ({bad}): if cars or the ground are black from orbit, "
+                "close BeamNG.drive and delete the .db files in temp/shaders of its user folder")
     if st == "unsupported":
         return WINDOWS_HINT
     return ""

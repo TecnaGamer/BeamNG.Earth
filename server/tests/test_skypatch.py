@@ -229,6 +229,8 @@ class StaleTest(CacheFixture, unittest.TestCase):
                 before = snapshot(self._d.name)
                 out = self.finishes(skypatch.stale_caches, self.game, self.user, True, unblock=fifos)
                 self.assertIn(out["state"], ("may", "none", "unknown"))
+                if out["state"] == "unknown":           # (told, with the reason)
+                    self.assertIn("could not look", skypatch.stale_line(out))
                 self.assert_unchanged(before)
                 self.tearDown()
                 self.setUp()
