@@ -24,7 +24,7 @@ log = logging.getLogger("earthd.pools")
 
 RESPAWN_S = 10.0
 QUEUED_POLL_S = 1.0
-GATE_POLL_S = 0.5       # s between a pool's looks at budget.OVER_LIMIT while jobs wait in it (RespawningPool._gate_loop)
+GATE_POLL_S = 0.5       # s between a pool's looks at budget.OVER_LIMIT while jobs wait in it (RespawningPool._pump)
 # The gate's bounded wait: a job handed over this long ago (s) no longer counts against the gate's cap, so a job that
 # hangs or takes minutes holds the next one back this long at most (the gate slows the background work, never stops it)
 GATE_SLOT_S = 120.0
@@ -409,10 +409,17 @@ class _Cell:
     """One executor of a RespawningPool and what its shutdown waits for (under _L): handing, the jobs chosen for it and
     not yet in it; closing, None or the cancel_futures of the shutdown asked for; shut, that shutdown made or on its
     way (once)."""
-    __slots__ = ("ex", "handing", "closing", "shut")
+    __slots__ = ("ex", "handing", "closing", "shut", "manager")
 
     def __init__(self, ex):
-        self.ex, self.handing, self.closing, self.shut = ex, 0, None, False
+        self.ex, self.handing, self.closing, self.shut, self.manager = ex, 0, None, False, None
+
+    def shutdown(self):
+        """(outside _L) The executor shut down without waiting; manager: its own thread as it was just before (the
+        shutdown drops the executor's reference to it: a later shutdown(wait=True) joined nothing and came back with
+        the processes still ending, Codex r248e P2)."""
+        self.manager = getattr(self.ex, "_executor_manager_thread", None)
+        self.ex.shutdown(wait=False, cancel_futures=bool(self.closing))
 
 
 class _Job:
@@ -513,7 +520,7 @@ class RespawningPool:
         cell.closing = bool(cancel) or bool(cell.closing)
         if cell.handing == 0 and not cell.shut:
             cell.shut = True
-            after.append(lambda: cell.ex.shutdown(wait=False, cancel_futures=cell.closing))
+            after.append(cell.shutdown)
 
     def _release(self, cell, after):
         """(under _L) A job chosen for cell's executor is in it (or failed to get there)."""
@@ -601,8 +608,12 @@ class RespawningPool:
     def _wake(self):
         """(under _L) A job waits: the queue thread started (once) and woken."""
         if self._thread is None and self._THREAD:
-            self._thread = threading.Thread(target=self._pump, args=(True,), daemon=True, name=f"{self.name}-queue")
-            self._thread.start()
+            t = threading.Thread(target=self._pump, args=(True,), daemon=True, name=f"{self.name}-queue")
+            try:
+                t.start()
+                self._thread = t
+            except RuntimeError:        # (no thread to be had now: tried again with the next job that waits, and
+                pass                    # shutdown hands the waiting jobs over itself; Codex r248e P2)
         self._cv.notify_all()
 
     def _admit(self, fn, args, kwargs):
@@ -1080,8 +1091,13 @@ class RespawningPool:
             _after(after)
         if mine:
             return cell.ex.shutdown(wait=True, cancel_futures=self._cancel)
-        # (another waiter makes the shutdown: wait for the processes as it does)
-        return cell.ex.shutdown(wait=True)
+        # (another waiter, or an earlier shutdown(wait=False), makes the shutdown: wait for the processes all the
+        # same, by the executor's thread remembered before it was shut down)
+        cell.ex.shutdown(wait=True)
+        manager = cell.manager
+        if manager is not None and manager is not threading.current_thread():
+            manager.join()
+        return None
 
 
 # An ElasticPool's extra processes stop once none of them has had a job for this long (s). BNGE_POOL_EXTRA_IDLE_S=0:

@@ -318,6 +318,45 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class LateShutdownTest(unittest.TestCase):
+    """Codex r248e P2 (found on the head before tq257; the same two shapes were in the rewrite)."""
+
+    def test_a_later_shutdown_still_waits_for_the_processes(self):
+        """shutdown(wait=False) made the executor forget its own thread, so a later shutdown(wait=True) joined nothing
+        and came back while the processes were still ending."""
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN)
+        self.assertEqual(p.submit(abs, -1).result(timeout=60), 1)
+        manager, procs = p._pool._executor_manager_thread, pools._procs(p._pool)
+        self.assertTrue(manager.is_alive() and len(procs) == 1)
+        p.shutdown(wait=False)
+        p.shutdown(wait=True)
+        self.assertFalse(manager.is_alive(), "waited for")
+        self.assertFalse(any(q.is_alive() for q in procs))
+
+    def test_a_queue_thread_that_cannot_start_strands_no_job(self):
+        """The queue's thread stored before its start(): one that failed to start was taken for running by every
+        later submit, whose jobs nobody handed over. Not stored now: the next waiting job tries again."""
+        real = threading.Thread.start
+
+        def no_queue_thread(t):         # (the pools' queue threads alone: the executor's own still start)
+            if t.name.endswith("-queue"):
+                raise RuntimeError("can't start new thread")
+            return real(t)
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN, tasks_per_child=5)
+        self.addCleanup(p.shutdown, wait=False, cancel_futures=True)
+        with unittest.mock.patch.object(threading.Thread, "start", no_queue_thread):
+            first = p.submit(abs, -1)
+        self.assertIsNone(p._thread)
+        self.assertEqual((p.inflight, len(p._gen)), (1, 1), "accepted and waiting")
+        second = p.submit(abs, -2)
+        self.assertEqual((first.result(timeout=60), second.result(timeout=60)), (1, 2))
+        q = pools.RespawningPool("test", 1, mp_context=SPAWN, tasks_per_child=5)
+        with unittest.mock.patch.object(threading.Thread, "start", no_queue_thread):
+            only = q.submit(abs, -3)
+            q.shutdown(wait=False)      # (no thread at all: the shutdown hands it over)
+        self.assertEqual(only.result(timeout=60), 3)
+
+
 class HungWatchdogTest(unittest.TestCase):
     """GitHub #1058: every road process stopped finishing jobs; their waiters (the AI road graph, terrain patches) had
     no timeout, so nothing restarted the processes. A job running hung_s or more recycles the pool."""
