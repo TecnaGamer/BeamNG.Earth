@@ -1063,8 +1063,8 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         # finite / MISSING_MARK: its two segments out, earthfast pins.rs present), the rest of the approach kept: round 3
         # dropped the whole approach for one missing ground sample. r259: the one packer (roadsys.knots: rounded first,
         # then the mask); a half width that places nothing is no line (roadsys.half_ok: NaN was 15 m, a negative one
-        # aborted the native call); the approach is a member by its present stations' movement only (roadsys.could_dig's
-        # rule: a missing station adds none, whichever input it lacks))
+        # aborted the native call); the approach is a member by its stations' votes (roadsys.could_dig's rule: a station
+        # lacking a membership input adds no movement, whichever it lacks))
         import roadsys
         half = halves[int(ameta[i][0])]
         if not roadsys.half_ok(half):
@@ -1072,8 +1072,13 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         ok, (pla_g, plo_g, pdz, ph, pw, psh) = roadsys.knots(
             roadsys.finite(dz, qla[a:b], qlo[a:b], qh[a:b]), (qla[a:b], 9), (qlo[a:b], 9), (dz, 4), (qh[a:b], 4), (w, 4),
             (1.0 - PIN_SHARE_DROP * np.minimum(d, PIN_REACH_M) / PIN_REACH_M, 4))
+        # (tq259 adversarial pass: the vote reads the station's MEMBERSHIP inputs only (dz: the solve's and the ground's
+        # heights; w: the fade), each as packed (rounded): a station lacking one votes no; its value inputs (lat/lon,
+        # today's height qh) make it missing but never touch its vote, as roadsys.could_dig for a square line's today.
+        # Every input finite: vote == ok, the same bits)
+        vote, _vv = roadsys.knots(roadsys.finite(dz, w), (dz, 4), (w, 4))
         with np.errstate(invalid="ignore", over="ignore"):
-            moved = np.abs(np.where(ok, dz * w, 0.0))
+            moved = np.abs(np.where(vote, dz * w, 0.0))
         if not ok.any() or float(moved.max()) < PIN_MIN_DZ_M:
             continue
         nz = np.flatnonzero(w > 0.0)

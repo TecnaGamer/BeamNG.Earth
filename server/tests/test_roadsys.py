@@ -2029,6 +2029,72 @@ class PinProducersTest(unittest.TestCase):
         lines, _ = run(pts)
         self.assertEqual((len(lines), len(lines[0][1])), (1, nk - 2))
 
+    def test_a_station_far_out_of_its_square_is_a_missing_knot(self):
+        """(tq259 adversarial pass) square.rs pins keeps a square's stations inside it and one 2.5 m step past: a station
+        farther than roadsys.PIN_OUT_M out of its square is a missing knot like a NaN x, so a line's box spans at most
+        3 x 3 squares (a finite 1e12 x asked ~5e8 squares of roadsys_squares_of_box at eed58e4a4; an infinite one
+        OOM-killed 63231f7cc)."""
+        import roadsys
+        run, base, nk, K = self._square_run()
+        real = fast._ef.roadsys_squares_of_box
+        asked = []
+
+        def bounded(box):
+            asked.append(list(box))
+            if not (box[2] - box[0] <= roadsys.SQUARE_M + 2 * roadsys.PIN_OUT_M
+                    and box[3] - box[1] <= roadsys.SQUARE_M + 2 * roadsys.PIN_OUT_M):
+                raise MemoryError("an unbounded squares box: %r" % (box,))
+            return real(box)
+        bz = np.full(nk, 2.0)
+        bz[K] = np.nan
+        with mock.patch.object(fast._ef, "roadsys_squares_of_box", bounded):
+            _lines, ref = run(blend_z=bz)
+            for c in (0, 1):
+                for bad in (1e12, -1e12, 1e308, roadsys.SQUARE_M + roadsys.PIN_OUT_M + 1.0):
+                    with self.subTest(col=c, bad=bad):
+                        pts = base.copy()
+                        pts[K, c] = bad
+                        lines, got = run(pts)
+                        self.assertEqual(len(lines), 1)
+                        self.assertTrue(np.isnan(lines[0][1][K]) and np.isnan(lines[0][2][K]))
+                        self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
+            # (a station 2.5 m past the square's edge, as square.rs keeps one: present, the same bits as before)
+            pts = base.copy()
+            pts[K, 0] = -2.5
+            lines, _ = run(pts)
+            self.assertTrue(np.isfinite(lines[0][1][K]))
+        self.assertTrue(asked)
+
+    def test_built_vote_reads_membership_inputs_only(self):
+        """(tq259 adversarial pass) P3b votes as roadsys.could_dig: a station lacking a MEMBERSHIP input (the solve's
+        height, the ground's: dz; the fade) adds no movement, but one lacking only a VALUE input (here today's height qh,
+        the conversion's NaN) is a missing knot that keeps its vote (eed58e4a4 dropped the approach: any missing votes no,
+        unlike a square line's missing today)."""
+        import roadshape
+        import roadsys
+        lift = np.zeros(60)
+        lift[45] = 5.0
+        y45 = 100.0 + 2.0 * 45
+        real = roadsys.region(40.0, -74.0)[1]
+
+        class Fr:
+            def __getattr__(self, k):
+                return getattr(real, k)
+
+            def enu_to_geodetic(self, e, n, h):
+                la, lo, hh = (np.array(v, np.float64) for v in real.enu_to_geodetic(e, n, h))
+                if np.ndim(h) and np.any(np.asarray(h) != 0.0):
+                    hh[np.abs(np.asarray(n) - y45) < 1e-9] = np.nan
+                return la, lo, hh
+        nk = 60
+        xy = np.ascontiguousarray(np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1))
+        got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, 7.0 + lift, [4.0], Fr(),
+                               lambda q: np.full(len(q), 7.0))["pins"]
+        self.assertEqual(len(got), 1)                       # (a member: knot 45 votes by its dz and fade)
+        dz = np.asarray(got[0][2])
+        self.assertEqual(int(np.isnan(dz).sum()), 1)        # (knot 45 itself missing: its two segments out)
+        self.assertEqual(self._built(lift=lift, ground_bad=(y45,))[0], [])     # (a membership input missing: votes no)
+
     def test_rounding_never_packs_a_non_finite_value(self):
         """(tq259, Codex r259 P2) roadsys.knots rounds first, then masks: a finite value that rounds to inf (1e308 to 4
         decimals) is a missing knot, MISSING_MARK in every value; round 2 packed a ramp's height inf with a live dz and

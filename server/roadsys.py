@@ -706,6 +706,10 @@ _cells_of = {}              # (one _Cells per cell function: a store's roads lay
 # (markings play no part in the heights: any style)
 _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0), False)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
+PIN_OUT_M = 250.0           # m (tq259 adversarial pass): square.rs pins keeps a square's stations inside it and the first
+                            # one out either side (<= PIN_STEP_M 2.5 m out); one farther out is no station of it: a missing
+                            # knot (_square_pins_in), which bounds the squares a line's box enumerates (a finite 1e12 x
+                            # asked ~5e8 squares (8 GB) of roadsys_squares_of_box; an infinite one OOM-killed 63231f7cc)
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
 CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
 DIG_TAPER_GRADE = 0.08     # (690, tq252 R2) a dig pin's wall at most this across (its own taper |dz| / this)
@@ -1440,8 +1444,12 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         # missing knot (lat/lon MISSING_MARK, kept inside its run), never an input of the square box, the blend or the
         # region cut: a NaN x raised in Web Mercator (_regions_of) and the provider's fallback lost every pin of the
         # query; an infinite one reached the squares' enumeration. Every station finite: the same calls, the same bits)
+        # (adversarial pass: and within PIN_OUT_M of the square, so the box below spans at most 3 x 3 squares; a NaN or
+        # infinite x/y fails the comparisons too)
         pts = np.asarray(pts, np.float64)
-        fin = finite(pts[:, 0], pts[:, 1])
+        x0, y0 = float(sq[0]) * SQUARE_M - PIN_OUT_M, float(sq[1]) * SQUARE_M - PIN_OUT_M
+        x1, y1 = x0 + SQUARE_M + 2.0 * PIN_OUT_M, y0 + SQUARE_M + 2.0 * PIN_OUT_M
+        fin = (pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)
         if int(fin.sum()) < 2:
             continue
         allf = bool(fin.all())
