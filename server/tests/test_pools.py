@@ -2,6 +2,7 @@
 import collections
 import concurrent.futures
 import contextlib
+import errno
 import itertools
 import os
 import sys
@@ -924,19 +925,55 @@ class KillTest(unittest.TestCase):
         self.addCleanup(lambda: (p.kill(), p.join()))
         return p
 
+    FAKE_SENTINEL = 1 << 20     # (a fake's sentinel: never read, its looks scripted by _looks)
+
     @staticmethod
     def _fake(returncode=None, kill=None):
-        """A fake worker: its look reads returncode (no sentinel), its kill by pid a Mock (nothing signalled)."""
+        """A fake worker: its look reads returncode, then its sentinel through _looks' script; its kill by pid a Mock
+        (nothing signalled)."""
         import types
-        popen = types.SimpleNamespace(pid=987654321, returncode=returncode, sentinel=None, poll=lambda *a: None)
+        popen = types.SimpleNamespace(pid=987654321, returncode=returncode, sentinel=KillTest.FAKE_SENTINEL,
+                                      poll=lambda *a: None)
         proc = type("FakeWorker", (), {})()            # (weakly referable, as a Process is: _kill's warned set)
         proc.pid, proc._popen, proc.kill = 987654321, popen, unittest.mock.Mock(side_effect=kill)
         return proc
 
-    def _run(self, proc, windows=False, pidfd=True, opened=None, sent=None, closed=None, end_at=None):
+    @contextlib.contextmanager
+    def _looks(self, script=(), counter=None):
+        """The fake sentinel's looks scripted, in order (then "alive" for ever): "exited" (ready), "alive" (not ready),
+        "invalid" (an invalid descriptor: CPython's selector reports POLLNVAL as ready), or an exception the probe
+        raises. Patched at both the tri-state probes (_look_fd, _look_handle) and multiprocessing.connection.wait (the
+        probe before round 14) so a test reads the same on either. counter: a list a "look" is appended to per look."""
+        import multiprocessing.connection
+        script, fake = list(script), self.FAKE_SENTINEL
+
+        def nxt(fd):
+            if fd != fake:
+                raise AssertionError("a real sentinel read through the scripted look: %r" % (fd,))
+            if counter is not None:
+                counter.append("look")
+            o = script.pop(0) if script else "alive"
+            if isinstance(o, BaseException):
+                raise o
+            return o
+
+        def tri(fd):
+            return {"exited": getattr(pools, "EXITED", "exited"), "alive": getattr(pools, "ALIVE", "alive"),
+                    "invalid": getattr(pools, "UNKNOWN", "unknown")}[nxt(fd)]
+
+        def wait(objs, timeout=None):
+            fd, = objs
+            return [] if nxt(fd) == "alive" else [fd]
+        with unittest.mock.patch.object(pools, "_look_fd", tri, create=True), \
+                unittest.mock.patch.object(pools, "_look_handle", tri, create=True), \
+                unittest.mock.patch.object(multiprocessing.connection, "wait", wait):
+            yield
+
+    def _run(self, proc, windows=False, pidfd=True, opened=None, sent=None, closed=None, end_at=None, looks=None):
         """_kill(proc) with the bound path's calls faked: opened / sent / closed, the exception that step raises (None:
-        it works); end_at, the step after which the worker's exit is collected ("open", "send"). Returns (result,
-        trace): trace lists "open", "send", "close", "kill" in order."""
+        it works); end_at, the step after which the worker's exit is collected ("open", "send"); looks, a fake's
+        sentinel looks scripted (_looks; None: a real worker's, not scripted). Returns (result, trace): trace lists
+        "look" (scripted ones), "open", "send", "close", "kill" in order."""
         trace, fds, real_close = [], [], os.close
 
         def open_(pid, *a):
@@ -967,7 +1004,10 @@ class KillTest(unittest.TestCase):
 
         kill = proc.kill
         proc.kill = unittest.mock.Mock(side_effect=lambda: (trace.append("kill"), kill())[1])
-        with unittest.mock.patch.object(pools, "_WINDOWS", windows, create=True), \
+        scripted = self._looks(looks, trace) if looks is not None else contextlib.nullcontext()
+        if looks is None and getattr(proc._popen, "sentinel", None) == self.FAKE_SENTINEL:
+            scripted = self._looks((), [])          # (a fake: alive at every look, the looks not traced)
+        with scripted, unittest.mock.patch.object(pools, "_WINDOWS", windows, create=True), \
                 unittest.mock.patch.object(os, "pidfd_open", open_ if pidfd else None, create=True), \
                 unittest.mock.patch.object(pools.signal, "pidfd_send_signal", send, create=True), \
                 unittest.mock.patch.object(os, "close", close):
@@ -1016,6 +1056,251 @@ class KillTest(unittest.TestCase):
                     proc._popen.pid = pid
                     self.assertEqual(self._run(proc, **kw), (False, []))
 
+    LOOKS = ["exited", "alive", "invalid", OSError(errno.ENOMEM, "no memory"), OSError(errno.EBADF, "bad fd"),
+             OSError(errno.EINTR, "x"), ValueError("filedescriptor out of range in select()"), RuntimeError("x"),
+             MemoryError()]
+
+    @staticmethod
+    def _oracle(path, looks, kill):
+        """The rule (round 14, Codex r259e-ram P2): a worker is ended only on proof (exit collected, a valid sentinel
+        ready, ESRCH); a look that raises or reads an invalid descriptor is unknown. Windows: the spawn handle kills
+        whatever the look but a proven end. POSIX: a signal through a pidfd only after a look that saw it ALIVE; the
+        kill by pid only after a fresh ALIVE look; an unknown there is withheld and warned. -> (result, steps,
+        warnings)."""
+        looks = list(looks)
+
+        def look(steps):
+            steps.append("look")
+            o = looks.pop(0) if looks else "alive"
+            return o if o in ("exited", "alive") else "unknown"
+
+        def by_pid(steps):
+            steps.append("kill")
+            if kill is None:
+                return True, steps, 0
+            return False, steps, 0 if isinstance(kill, ProcessLookupError) else 1
+        steps = []
+        if look(steps) == "exited":
+            return False, steps, 0
+        if path == "windows":
+            return by_pid(steps)
+        if path != "no pidfd":
+            steps.append("open")
+            if path != "open refused":
+                seen = look(steps)
+                if seen == "exited":
+                    return False, steps + ["close"], 0
+                if seen == "alive":
+                    steps.append("send")
+                    if path == "pidfd":
+                        return True, steps + ["close"], 0
+                steps.append("close")
+        seen = look(steps)
+        if seen == "exited":
+            return False, steps, 0
+        if seen == "unknown":
+            return False, steps, 1
+        return by_pid(steps)
+
+    def test_every_look_outcome_on_every_path_against_the_rule(self):
+        """Codex r259e-ram P2 (whole matrix): every look (the first, the one after the pidfd, the fresh one before the
+        kill by pid) giving each outcome (exited, alive, an invalid descriptor, each exception type the probe can
+        raise), on every path (pidfd works, pidfd_open refused, pidfd_send_signal refused, no pidfd, Windows), with
+        the kill by pid working / refused / finding the process gone: (result, ordered steps, warnings) as the rule
+        says, every pidfd closed once, never an exception. Before round 14 a failed or invalid look read as "ended"
+        (no kill, no warning)."""
+        paths = {"pidfd": {}, "open refused": {"opened": PermissionError(errno.EPERM, "x")},
+                 "send refused": {"sent": PermissionError(errno.EPERM, "x")}, "no pidfd": {"pidfd": False},
+                 "windows": {"windows": True}}
+        kills = [None, PermissionError(errno.EPERM, "denied"), ProcessLookupError(errno.ESRCH, "gone")]
+        bad, n = [], 0
+        for (path, kw), looks, kill in itertools.product(paths.items(), itertools.product(self.LOOKS, repeat=3), kills):
+            want = self._oracle(path, looks, kill)
+            proc = self._fake(kill=kill)
+            with unittest.mock.patch.object(pools.log, "warning") as warned:
+                got = self._run(proc, looks=looks, **kw)
+            n += 1
+            if got + (warned.call_count,) != want:
+                bad.append((path, looks, kill, got + (warned.call_count,), want))
+        self.assertEqual(n, 5 * 9 ** 3 * 3)
+        self.assertEqual(bad[:12], [], "%d of %d cases off the rule" % (len(bad), n))
+
+    def test_a_failed_fresh_look_after_a_refused_send_is_warned_not_skipped(self):
+        """Codex r259e-ram's reproducer: a worker seen alive twice, pidfd_send_signal refused, the fresh look failing
+        (ENOMEM): nothing signalled by pid (its identity unproven), a warning (before: False, no kill, no warning);
+        and Windows after a failed look kills through the spawn handle."""
+        proc = self._fake()
+        with self.assertLogs("earthd.pools", "WARNING") as logs:
+            got = self._run(proc, sent=OSError(errno.EPERM, "x"),
+                            looks=["alive", "alive", OSError(errno.ENOMEM, "no memory")])
+        self.assertEqual(got, (False, ["look", "open", "look", "send", "close", "look"]))
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(str(proc._popen.pid), logs.output[0])
+        proc = self._fake()
+        self.assertEqual(self._run(proc, windows=True, looks=[OSError(errno.ENOMEM, "x")]), (True, ["look", "kill"]))
+        proc = self._fake()
+        self.assertEqual(self._run(proc, windows=True, looks=["invalid"]), (True, ["look", "kill"]))
+
+    def test_a_worker_without_a_sentinel_is_unknown_never_alive(self):
+        """A Popen with no sentinel (returncode None): its end unproven either way: POSIX signals nothing and warns
+        (before: read as alive, killed by pid without any proof of identity); its exit code collected: ended."""
+        import types
+        for kw in ({}, {"pidfd": False}, {"sent": OSError(errno.EPERM, "x")}):
+            with self.subTest(**kw):
+                proc = self._fake()
+                proc._popen.sentinel = None
+                with unittest.mock.patch.object(pools.log, "warning") as warned:
+                    result, trace = self._run(proc, **kw)
+                self.assertFalse(result)
+                self.assertNotIn("send", trace)
+                self.assertNotIn("kill", trace)
+                self.assertEqual(warned.call_count, 1)
+        self.assertEqual(pools._look_exit(types.SimpleNamespace(returncode=None, sentinel=None)), pools.UNKNOWN)
+        self.assertEqual(pools._look_exit(types.SimpleNamespace(returncode=0, sentinel=None)), pools.EXITED)
+        self.assertEqual(pools._look_exit(types.SimpleNamespace()), pools.UNKNOWN)
+
+    @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
+    def test_the_posix_look_on_real_descriptors(self):
+        """_look_exit on POSIX: a pipe whose write end is open ALIVE, closed EXITED (POLLHUP), a descriptor not open
+        UNKNOWN (POLLNVAL; CPython's selector calls it ready), its exit code collected EXITED whatever the sentinel;
+        the same through select() where there is no poll() (EBADF raised: UNKNOWN)."""
+        import select
+        import types
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        hup_r, hup_w = os.pipe()
+        os.close(hup_w)
+        self.addCleanup(os.close, hup_r)
+        bad_r, bad_w = os.pipe()
+        os.close(bad_r)
+        os.close(bad_w)                     # (bad_r: a number no descriptor has now; nothing opens one after it)
+        try:
+            for name, poll in [("poll", getattr(select, "poll", None)), ("select", None)]:
+                if name == "poll" and poll is None:
+                    continue
+                with self.subTest(name), unittest.mock.patch.object(select, "poll", poll, create=True):
+                    def look(fd, rc=None):
+                        return pools._look_exit(types.SimpleNamespace(returncode=rc, sentinel=fd))
+                    self.assertEqual(look(r), pools.ALIVE)
+                    self.assertEqual(look(hup_r), pools.EXITED)
+                    self.assertEqual(look(bad_r), pools.UNKNOWN)
+                    self.assertEqual(look(bad_r, rc=-9), pools.EXITED)
+                    self.assertEqual(look(1 << 20), pools.UNKNOWN)      # (past FD_SETSIZE for select: ValueError)
+        finally:
+            os.close(w)
+
+    @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
+    def test_every_poll_answer_and_failure(self):
+        """POSIX poll() answers: POLLIN or POLLHUP EXITED; POLLNVAL or POLLERR (alone or with POLLHUP) UNKNOWN; none
+        ALIVE; register or poll raising any exception UNKNOWN."""
+        import select
+        import types
+        if not hasattr(select, "poll"):
+            self.skipTest("no poll() here")
+        fd = 7
+        answers = [([(fd, select.POLLIN)], pools.EXITED), ([(fd, select.POLLHUP)], pools.EXITED),
+                   ([(fd, select.POLLIN | select.POLLHUP)], pools.EXITED), ([(fd, select.POLLNVAL)], pools.UNKNOWN),
+                   ([(fd, select.POLLERR)], pools.UNKNOWN), ([(fd, select.POLLERR | select.POLLHUP)], pools.UNKNOWN),
+                   ([(fd, select.POLLNVAL | select.POLLIN)], pools.UNKNOWN), ([], pools.ALIVE)]
+        for e in self.LOOKS[3:]:
+            answers += [(e, pools.UNKNOWN), (("register", e), pools.UNKNOWN)]
+        for answer, want in answers:
+            with self.subTest(answer=answer):
+                class Poll:
+                    def register(self, f, events):
+                        if isinstance(answer, tuple) and answer[0] == "register":
+                            raise answer[1]
+
+                    def poll(self, timeout=None):
+                        self_t = timeout
+                        assert self_t == 0, "a look never waits"
+                        if isinstance(answer, BaseException):
+                            raise answer
+                        return answer if isinstance(answer, list) else []
+                with unittest.mock.patch.object(select, "poll", Poll):
+                    self.assertEqual(pools._look_exit(types.SimpleNamespace(returncode=None, sentinel=fd)), want)
+
+    def test_the_windows_look(self):
+        """Windows (faked anywhere): the handle signalled EXITED, not ALIVE, the wait raising any exception
+        UNKNOWN."""
+        import multiprocessing.connection
+        import types
+        h = 4242
+        for answer, want in [([h], pools.EXITED), ([], pools.ALIVE)] + [(e, pools.UNKNOWN) for e in self.LOOKS[3:]]:
+            with self.subTest(answer=answer):
+                def wait(objs, timeout=None):
+                    self.assertEqual((list(objs), timeout), ([h], 0))
+                    if isinstance(answer, BaseException):
+                        raise answer
+                    return answer
+                with unittest.mock.patch.object(pools, "_WINDOWS", True), \
+                        unittest.mock.patch.object(multiprocessing.connection, "wait", wait):
+                    self.assertEqual(pools._look_exit(types.SimpleNamespace(returncode=None, sentinel=h)), want)
+
+    def test_an_orphan_with_an_unreadable_look_stays_tracked_and_warned_once(self):
+        """An orphan whose sentinel cannot be read (POSIX, every look unknown): never signalled (identity
+        unproven), one warning, its cell kept in _old and looked at again at every look; dropped once its exit
+        code is collected."""
+        import types
+        proc = self._fake()
+        p = pools.RespawningPool("kill", 1)
+        c = pools._Cell(types.SimpleNamespace(_processes={proc.pid: proc}))
+        c.down = c.orphan = True
+        c.closing, c.sent = False, False
+        opened = []
+        try:
+            with pools._L:
+                p._old.append(c)
+            with unittest.mock.patch.object(pools, "_WINDOWS", False), \
+                    unittest.mock.patch.object(os, "pidfd_open", lambda pid: opened.append(pid) or os.open(
+                        os.devnull, os.O_RDONLY), create=True), \
+                    unittest.mock.patch.object(pools.signal, "pidfd_send_signal", unittest.mock.Mock(), create=True) \
+                    as send, self._looks(["invalid"] * 30), unittest.mock.patch.object(pools.log, "warning") as warned:
+                for _ in range(3):
+                    p._look()
+                    self.assertIn(c, p._old, "a worker not proven ended stays tracked")
+                self.assertEqual(len(opened), 3, "looked at again at every look")
+                send.assert_not_called()
+                proc.kill.assert_not_called()
+                self.assertEqual(warned.call_count, 1)
+                proc._popen.returncode = -9
+                p._look()
+            self.assertNotIn(c, p._old)
+        finally:
+            with pools._L:
+                if c in p._old:
+                    p._old.remove(c)
+            p.shutdown(wait=False)
+
+    def test_concurrent_refusals_warn_once(self):
+        """Codex r259e-ram P3: two threads (watchdog, memory watcher, shutdown) refused at once for the same worker
+        claim its warning atomically: one warning. The claim's membership test is held open until the other thread
+        could reach it too (0.5 s at most)."""
+        import time
+        import weakref
+        proc = self._fake(kill=PermissionError(errno.EPERM, "denied"))
+        inside, both = [], threading.Event()
+
+        class Slow(weakref.WeakSet):
+            def __contains__(self, item):
+                seen = super().__contains__(item)       # (read, then held: the other thread's insert comes after)
+                inside.append(1)
+                if len(inside) >= 2:
+                    both.set()
+                both.wait(0.5)
+                return seen
+        results = []
+        with unittest.mock.patch.object(pools, "_unkilled", Slow()), \
+                unittest.mock.patch.object(pools, "_WINDOWS", True), self._looks(), \
+                unittest.mock.patch.object(pools.log, "warning") as warned:
+            ts = [threading.Thread(target=lambda: results.append(pools._kill(proc))) for _ in range(2)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(10)
+        self.assertEqual(results, [False, False])
+        self.assertEqual(warned.call_count, 1)
+
     def test_a_kill_refused_everywhere_is_warned_once_and_never_raises(self):
         """pidfd refused and the kill by pid refused too (a sandbox; Windows: TerminateProcess denied): False, one
         warning per process (an orphan is killed again at every look), never an exception; a kill by pid that finds
@@ -1059,7 +1344,7 @@ class KillTest(unittest.TestCase):
         try:
             with pools._L:
                 p._old.append(c)
-            with unittest.mock.patch.object(pools, "_WINDOWS", True, create=True):
+            with unittest.mock.patch.object(pools, "_WINDOWS", True, create=True), self._looks():
                 with self.assertLogs("earthd.pools", "WARNING"):
                     p._look()
                 self.assertEqual(len(tries), 1)

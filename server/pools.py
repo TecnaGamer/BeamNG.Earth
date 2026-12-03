@@ -409,8 +409,9 @@ class _StateLock:
 #      there and is BrokenProcessPool to its caller (an interrupt as raised). Once down without a manager started its
 #      processes are killed (again at every look while one runs) and reaped here (orphan: no other thread would);
 #      every kill is _kill's (a pidfd or the spawn handle: never a process that got a reaped worker's pid; a bound
-#      path refused falls back to the look and the kill by pid, a kill refused there too is warned: never silently
-#      nothing). Every
+#      path refused falls back to the look and the kill by pid; ended only on proof, a look that cannot tell is no
+#      end: Windows kills through the handle, POSIX withholds a signal it cannot prove is the worker's; a kill refused
+#      or withheld is warned: never silently nothing). Every
 #      submitted job is thus handed to a process or failed (rule 6), by one executor. Its processes are read live
 #      from the executor's own dict (a worker a late job starts in a replaced executor is in it), never from a
 #      snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell.
@@ -478,47 +479,83 @@ def _reap(proc):
         pass
 
 
-def _exited(popen):
-    """Whether a worker process has ended, as far as this process can tell: its exit code collected, or its sentinel
-    ready (the worker's end of that pipe closed by its exit, before anyone collects it; on Windows its process
-    handle signalled). A sentinel that cannot be read counts as ended (nothing is signalled on a guess)."""
-    if getattr(popen, "returncode", None) is not None:
-        return True
-    fd = getattr(popen, "sentinel", None)
-    if fd is None:
-        return False
+EXITED, ALIVE, UNKNOWN = "exited", "alive", "unknown"     # (_look_exit's answers)
+
+
+def _look_exit(popen):
+    """Whether a worker process has ended, three-valued (Codex r259e-ram P2: a probe that fails is no proof of
+    either): EXITED only on proof (its exit code collected; its sentinel ready on a valid descriptor: POSIX, the
+    worker's end of that pipe closed by its exit, before anyone collects it; Windows, its process handle signalled);
+    ALIVE when the look worked and saw no end; UNKNOWN for anything else (no sentinel; an invalid or erroring
+    descriptor, POLLNVAL / POLLERR, which CPython's selector reports as ready; the look raising any exception). Never
+    waits."""
     try:
-        import multiprocessing.connection
-        return bool(multiprocessing.connection.wait([fd], 0))
+        if getattr(popen, "returncode", None) is not None:
+            return EXITED
+        fd = getattr(popen, "sentinel", None)
+        if fd is None:
+            return UNKNOWN
+        return _look_handle(fd) if _WINDOWS else _look_fd(fd)
     except Exception:
-        return True
+        return UNKNOWN
+
+
+def _look_fd(fd):
+    """(POSIX; _look_exit) The sentinel pipe looked at without waiting: POLLIN / POLLHUP EXITED (end of file: the
+    worker's write end closed; no one writes to it), POLLNVAL / POLLERR UNKNOWN, nothing ALIVE. Without poll() (some
+    macOS builds) select(), which raises for an invalid descriptor (UNKNOWN, _look_exit)."""
+    import select
+    poll = getattr(select, "poll", None)
+    if poll is None:
+        return EXITED if select.select([fd], [], [], 0)[0] else ALIVE
+    p = poll()
+    p.register(fd, select.POLLIN)
+    seen = 0
+    for _, ev in p.poll(0):
+        seen |= ev
+    if seen & (select.POLLNVAL | select.POLLERR):
+        return UNKNOWN
+    return EXITED if seen & (select.POLLIN | select.POLLHUP) else ALIVE
+
+
+def _look_handle(handle):
+    """(Windows; _look_exit) The worker's process handle looked at without waiting: signalled EXITED, else ALIVE."""
+    import multiprocessing.connection
+    return EXITED if multiprocessing.connection.wait([handle], 0) else ALIVE
 
 
 _WINDOWS = sys.platform == "win32"
-_unkilled = weakref.WeakSet()       # (workers whose kill was refused everywhere, already warned about)
+_unkilled = weakref.WeakSet()       # (workers whose kill was refused or withheld everywhere, already warned about)
+_unkilled_lock = threading.Lock()   # (a leaf: the warning's claim alone, never held while logging or signalling)
 
 
 def _kill(proc):
     """(outside _L) A worker process of this module's executors killed: every kill made here (an orphan's, its
     retries, recycle). Never another process that got the worker's pid after another thread collected its exit
     (memwatch's active_children, the executor's manager, an orphan's _reap: Codex r259c-ram P2), and never silently
-    nothing for a worker seen alive (Codex r259d-ram P2 1). Linux: the bound path first (_kill_bound: a pidfd, the
-    look, the signal through it). Windows: the process handle kept from its start (multiprocessing's kill:
-    TerminateProcess). Only ESRCH or the look (exit collected, sentinel ready: _exited) means ended; any other
-    failure of the bound path (no pidfd here: another POSIX, a kernel before 5.3; a sandbox refusing pidfd_open or
-    pidfd_send_signal: EPERM / EACCES / ENOSYS; no fd left; any errno or type) falls through to the look made again,
-    then the kill by pid (stated residual: a pid reused between that look and the kill). A kill refused there too is
-    a warning (once per process; an orphan is killed again at every look until its exit is collected: _retry).
-    True when a signal was sent; never raises."""
+    nothing for a worker not PROVEN ended (Codex r259d-ram P2 1, r259e-ram P2). Ended means proof: _look_exit's
+    EXITED (exit collected, a valid sentinel ready) or ESRCH; a look that cannot tell (UNKNOWN) is never "ended".
+    Windows: the process handle kept from its start (multiprocessing's kill: TerminateProcess), whatever the look
+    but EXITED (the handle is the worker's: no pid involved). POSIX: the bound path first (_kill_bound: a pidfd, a
+    look that saw it ALIVE, the signal through the pidfd); any other outcome of it (no pidfd here: another POSIX, a
+    kernel before 5.3; a sandbox refusing pidfd_open or pidfd_send_signal; no fd left; the look after the open
+    UNKNOWN) falls through to a fresh look: ALIVE -> the kill by pid (stated residual: a pid reused between that look
+    and the kill); UNKNOWN -> no signal (its identity unproven) and a warning. A kill refused there too is a warning.
+    Warned once per process; the worker stays tracked (its exit code not collected): an orphan is killed again at
+    every look (_retry), a hung job's at the watchdog's next recycle. True when a signal was sent; never raises."""
     popen = getattr(proc, "_popen", None)
     pid = getattr(popen, "pid", None)
-    if not isinstance(pid, int) or pid <= 0 or _exited(popen):
+    if not isinstance(pid, int) or pid <= 0 or _look_exit(popen) == EXITED:
         return False                # (a pid of 0 or below names a process group: never a worker)
     if not _WINDOWS:
         done = _kill_bound(popen, pid)
         if done is not None:
             return done
-        if _exited(popen):
+        seen = _look_exit(popen)
+        if seen == EXITED:
+            return False
+        if seen != ALIVE:
+            _warn_unkilled(proc, pid, "its end could not be looked at: not signalled by pid")
             return False
     try:
         proc.kill()
@@ -526,23 +563,30 @@ def _kill(proc):
     except ProcessLookupError:      # (ended meanwhile)
         return False
     except Exception as e:
+        _warn_unkilled(proc, pid, "%s: %s" % (type(e).__name__, e))
+        return False
+
+
+def _warn_unkilled(proc, pid, why):
+    """(_kill) A worker not killed warned about, once per process: the claim made atomically (_unkilled_lock: the
+    watchdog, the memory watch and a shutdown can be refused for the same worker at once, Codex r259e-ram P3), the
+    warning logged outside the lock."""
+    with _unkilled_lock:
         try:
             warn = proc not in _unkilled
             _unkilled.add(proc)
         except TypeError:           # (not weakly referable)
             warn = True
-        if warn:
-            log.warning("pools: worker %s could not be killed (%s: %s); tried again while it runs", pid,
-                        type(e).__name__, e)
-        return False
+    if warn:
+        log.warning("pools: worker %s could not be killed (%s); tried again while it runs", pid, why)
 
 
 def _kill_bound(popen, pid):
-    """(Linux; _kill) The kill through a pidfd opened FIRST, then the worker seen not to have ended (_exited), then
-    the signal through that pidfd. The worker was started before the open and is alive after it, so it held the pid
-    at the open and the pidfd is its own; when it has ended nothing is signalled. True signalled, False ended (the
-    look, or ESRCH at the open or the send); None undecided (no pidfd here, or refused at either step: _kill goes on
-    by pid). The pidfd is always closed; a close that fails changes nothing."""
+    """(POSIX; _kill) The kill through a pidfd opened FIRST, then the worker seen ALIVE (_look_exit), then the signal
+    through that pidfd. The worker was started before the open and is alive after it, so it held the pid at the open
+    and the pidfd is its own; when it has ended nothing is signalled. True signalled, False ended (EXITED, or ESRCH
+    at the open or the send); None undecided (no pidfd here; refused at either step; the look after the open UNKNOWN:
+    _kill looks again). The pidfd is always closed; a close that fails changes nothing."""
     open_fd, send = getattr(os, "pidfd_open", None), getattr(signal, "pidfd_send_signal", None)
     if open_fd is None or send is None:
         return None
@@ -553,8 +597,9 @@ def _kill_bound(popen, pid):
     except Exception:
         return None
     try:
-        if _exited(popen):
-            return False
+        seen = _look_exit(popen)
+        if seen != ALIVE:
+            return False if seen == EXITED else None
         send(fd, getattr(signal, "SIGKILL", 9))
         return True
     except ProcessLookupError:
@@ -1334,7 +1379,7 @@ class RespawningPool:
     def recycle(self, why, force=False, fut=None):
         """The pool's processes killed and the pool made again: for a worker that is alive but never answers (a
         road tile in flight for minutes left the loading line at "roads & buildings 0/26" for good, Windows,
-        1.7.0-beta, KyzoFox): a dead process makes the pool broken (_renew), a hung one never did. The futures in
+        1.7.0-beta): a dead process makes the pool broken (_renew), a hung one never did. The futures in
         flight end with BrokenProcessPool (their callers retry). At most every RESPAWN_S (force: at once, SlotPool's
         preemption of a job of a place left). True when recycled. A stopped burst's or a shut pool's processes are
         killed all the same, and no executor made (rule 5): its jobs end with BrokenProcessPool. fut: the job the
