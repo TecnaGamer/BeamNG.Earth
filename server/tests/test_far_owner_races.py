@@ -2277,5 +2277,351 @@ class CallerSignatures(unittest.TestCase):
         self.assertEqual(calls, [(ck, fut)])
 
 
+
+class SlotRefusalAndIntent(unittest.TestCase):
+    """Codex r259h, invariant B per SLOT: a refusal arms ONE bounded wake for the slot (not one per streamer task),
+    every attempt counts (refused, raised, or fresh at a size another viewer still finds short) and only an event resets
+    the count, wherever the record is (idle or leased); a log line and a terminal drop say what happened to the current
+    record and go through the ordinary eviction (S1 shared backoff, S2 false "sent" and tiles.pop shortcuts, S3 an idle
+    record's region event at the cap, S4 the first viewer's size and uncounted failures)."""
+    harness = WholeInvariant.harness
+    cache = WholeInvariant.cache
+    refusing = staticmethod(RefusalRearm.refusing)
+
+    def setUp(self):
+        fast.require_far_lease("far owner tests")
+        self.h = None
+
+    def tearDown(self):
+        if self.h is not None:
+            self.h.close()
+
+    def test_s1_three_streamers_share_one_backoff_per_slot(self):
+        """Three games collect the same slot (its name reclaimed), each starting a little later, every restamp refused:
+        the refusals stay RENEW_REFUSED_MAX in all, spaced by the doubling wait (each streamer's renewal admitted a new
+        task while the first slept, the third one dropped the record before any wait was over); no "cached record
+        sent"; at most one ERROR per game."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 6, 1)
+        key = tile.key
+        ck = h.ck = s.far_ck(1, key)
+        mx = getattr(earthd, "RENEW_REFUSED_MAX", 3)
+        refused = []
+
+        def refuse(*a, **k):
+            refused.append(time.monotonic())
+            return RaisingPool("before").submit(*a, **k)
+
+        async def run():
+            loop = s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            s.matslots.release(ck)
+            fars = []
+            for _ in range(3):
+                done = loop.create_future()
+                done.set_result(info)
+                far = earthd.msgs.FarState(earthd._far_cfg())
+                far.set_desired({key: tile})
+                far.set_inflight({ck: (done, tile)})
+                fars.append(far)
+            conn = SimpleNamespace(send=lambda m: None, slot_holds={})
+            real, s.tile_pool = s.tile_pool, SimpleNamespace(submit=refuse)
+            try:
+                with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.05, create=True), \
+                        self.assertLogs(earthd.log, "WARNING") as logs:
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < 3.0 and len(refused) <= 3 * mx:
+                        live = fars[:1 + int((time.monotonic() - t0) / 0.008)]
+                        for far in live:
+                            far.collect(conn, s, 1, False, "", True)
+                        if len(live) == 3 and all(key in f.failed or not f.is_inflight(ck) for f in fars):
+                            break
+                        await asyncio.sleep(0.002)
+            finally:
+                s.tile_pool = real
+            self.assertEqual(len(refused), mx, f"{len(refused)} refused restamps of one slot")
+            for i in range(1, mx):
+                self.assertGreaterEqual(refused[i] - refused[i - 1], 0.05 * 2 ** (i - 1) * 0.9,
+                                        f"refusal {i + 1} came before the slot's backoff was over")
+            self.assertEqual([line for line in logs.output if "cached record sent" in line], [])
+            errors = [line for line in logs.output if line.startswith("ERROR")]
+            self.assertLessEqual(len(errors), 3, errors)
+            self.assertEqual((s.far_owner, s.renewing), ({}, set()))
+        asyncio.run(run())
+
+    def test_s2_failed_writer_with_a_reclaimed_name_is_not_logged_sent(self):
+        """A stale record's writer failed and the record's name was reclaimed: collect renews it before it can be sent,
+        so "the cached record sent" is not logged then; once the renewal gives a record with its name, it is sent."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 6, 2)
+        key = tile.key
+        ck = h.ck = s.far_ck(1, key)
+        info = self.cache(ck, tile)
+        s.matslots.release(ck)
+        failed = concurrent.futures.Future()
+        failed.set_exception(OSError("re-render failed"))
+        renewal = concurrent.futures.Future()
+        asked = []
+        s.renew_slot = lambda *a: asked.append(a) or renewal
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        far.set_desired({key: tile})
+        far.set_inflight({ck: (failed, tile)})
+        sent = []
+        conn = SimpleNamespace(send=sent.append, slot_holds={})
+        with self.assertLogs(earthd.log, "DEBUG") as logs:
+            earthd.log.debug("(marker)")
+            far.collect(conn, s, 1, False, "", True)
+        self.assertEqual([line for line in logs.output if "cached record sent" in line], [],
+                         "a record that could not be sent was logged as sent")
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(sent, [])
+        renewed = s.tiles[ck] = dataclasses.replace(info, material=s.matslots.take(ck))
+        renewal.set_result(renewed)
+        far.collect(conn, s, 1, False, "", True)
+        self.assertEqual([m.get("type") for m in sent], ["far_tile"])
+
+    def drop_checks(self, h, ck, rev):
+        s = h.s
+        self.assertNotIn(ck, s.tiles)
+        self.assertEqual(s.tex_rev.get(ck), rev + 1, "the dropped record's texture name would be used again")
+        self.assertNotIn(ck, s.degraded)
+        self.assertTrue(any(c == ck and p.endswith("_r%d.dds" % rev) for p, c in s.delete_queue)
+                        or any(c == ck for p, c in h.deleted), "the dropped record's files were never queued")
+
+    def test_s2_terminal_and_rebuild_drop_through_eviction(self):
+        """The RENEW_REFUSED_MAX-th refusal and the native renewal rebuild drop the record as an eviction does: its
+        texture revision counted (a later build never reuses a name the game cached), its files queued for the paced
+        delete (left alone while the slot is written again), degraded bookkeeping cleared."""
+        h = self.harness()
+        s = h.s
+        h.deleted = []
+        real_q = s.queue_delete
+        s.queue_delete = lambda paths, ck=None: (h.deleted.extend((p, ck) for p in list(paths)), None)[1]
+        tile = ff.Tile(1, 6, 3)
+        ck = h.ck = s.far_ck(1, tile.key)
+        mx = getattr(earthd, "RENEW_REFUSED_MAX", 3)
+
+        def cached(rev):
+            info = self.cache(ck, tile)
+            s.tiles[ck] = info = dataclasses.replace(info, rev=rev, texture=s.texture_name(*ck, rev), stale=True)
+            s.degraded.add(ck)
+            s.matslots.release(ck)
+            return info
+
+        async def run():
+            loop = s.loop = asyncio.get_running_loop()
+            cached(2)
+            s.__dict__.setdefault("renew_refused", {})[ck] = mx - 1
+            with self.assertRaises(RuntimeError):
+                await s._renew_refused(ck, OSError("refused"))
+            self.drop_checks(h, ck, 2)
+            h.deleted.clear()
+            s.tex_rev.pop(ck, None)
+            cached(4)
+            h.open_all()
+            work = earthd.matslotsmod.rebuild_renewal(s, ck, h.anchor, tile, loop)
+            self.drop_checks(h, ck, 4)
+            await asyncio.wrap_future(work) if isinstance(work, concurrent.futures.Future) else await work
+        try:
+            asyncio.run(run())
+        finally:
+            s.queue_delete = real_q
+
+    def test_s3_an_idle_records_region_event_at_the_cap_renders(self):
+        """A record at RETEX_REPEAT with nothing writing it, a region's correction then ready and changed
+        (_cm_settle(changed=True), an event): it is rendered again (the reset only reached a lease: _retex_pick dropped
+        it at the cap)."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 8, 1)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+        rk = (3, 4)
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            info.retex_repeat, info.cm_pending = earthd.RETEX_REPEAT, frozenset({rk})
+            s._retex_next = 0
+            s._cm_settle(ck, rk, True)
+            await h.entered_n("build", ck, 1)
+            h.open_all()
+            await h.until(lambda: not s.far_owner and not s.retex_busy, "the re-render done")
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+
+    def test_s3_a_region_ready_during_the_render_restarts_the_count(self):
+        """The render's record was made without a region that turned ready (and changes it) while it ran: _tile_done
+        settles it (an event) and then did the repeat accounting, which put the count back at the cap (a stale new
+        record counted as a repeat): the region's re-render never ran."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 8, 2)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+        rk = (5, 6)
+        s._region_status = lambda r: True if r == rk else None
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            info.stale, info.retex_repeat = True, earthd.RETEX_REPEAT - 1
+            h.cm_pending = frozenset({rk})
+            s._retex_next = 0
+            s.retex_request(ck)
+            w = await h.entered_n("build", ck, 1)
+            h.cm_pending = frozenset()
+            h.open(w)
+            await h.entered_n("build", ck, 2)
+            h.open_all()
+            await h.until(lambda: not s.far_owner and not s.retex_busy, "the re-render done")
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+
+    def test_s4_a_shared_tile_renders_at_its_largest_viewers_size(self):
+        """A global tile two games show from different anchors, the second needing a larger texture: the live re-render
+        (anchored on the first viewer) renders at the larger size, or the second game's size check found it short
+        after every fresh render and asked again."""
+        h = self.harness()
+        s = h.s
+        s.anchors[2] = SimpleNamespace(id=2, lat=0.0, lon=0.0)
+        tile = ff.GTile(9, 10, 11, 3, (0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0), 1000.0)
+        ck = h.ck = s.far_ck(1, tile.key)
+        self.assertEqual(ck[0], earthd.GLOBAL_AID)
+        c1 = h.connect(shown=[ck])
+        c2 = h.connect(shown=[ck])
+        c2.active = 2
+        s.connections = [c1, c2]           # (in this order: the pump anchors the render on the first viewer)
+        s.tile_tex_px = lambda anchor, t: {1: 256, 2: 1024}[anchor.id]
+        rendered = []
+
+        def render_tile(anchor, t, px, pending):
+            rendered.append(px)
+            raise earthd.imagerymod.ImageryError("no photos here")
+        s.render_tile = render_tile
+        s.make_tile = lambda anchor, t, prev=None: earthd.Server._retexture(s, anchor, t, prev)
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            self.cache(ck, tile).stale = True
+            s._retex_next = 0
+            s.retex_request(ck)
+            await h.until(lambda: rendered and not s.far_owner and not s.retex_busy, "the re-render done")
+        asyncio.run(run())
+        self.assertEqual(rendered[:1], [1024], "rendered at the first viewer's size, short for the other")
+
+    def test_s4_failed_renders_count_toward_the_cap(self):
+        """Every live re-render raises (a hard worker error) while the periodic size check (an observation) marks the
+        lease: the attempts stop at RETEX_REPEAT (the error branch asked again without counting: forever)."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 8, 3)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+        gate, renders = threading.Semaphore(0), []
+
+        def make_tile(anchor, tile_, prev=None):
+            renders.append(1)
+            if not gate.acquire(timeout=WAIT_S):
+                raise AssertionError("render gate not opened")
+            raise OSError("worker died")
+        s.make_tile = make_tile
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            self.cache(ck, tile).stale = True
+            s._retex_next = 0
+            try:
+                s.retex_request(ck)
+                n = 0
+                while n < 10:
+                    t0 = time.monotonic()
+                    while len(renders) == n and time.monotonic() - t0 < 0.4:
+                        await asyncio.sleep(0.002)
+                    if len(renders) == n:
+                        break
+                    n += 1
+                    lease = s.far_owner.get(ck)
+                    s.far_stale(ck, s.tiles[ck], pump=False)
+                    gate.release()
+                    await h.until(lambda: s.far_owner.get(ck) is not lease, "the render done")
+                self.assertEqual(n, earthd.RETEX_REPEAT, f"{n} failed renders: failures not counted")
+            finally:
+                gate.release(20)
+        asyncio.run(run())
+
+
+class RetirementAndHandoff(unittest.TestCase):
+    """Codex r259h, invariant A: a pinned anchor is known to retirement before it enters s.anchors (S5: a slow
+    prepare's anchor missed the only far_done prune that could retire it), and a pin goes only once its handoff really
+    happened (nit: anchor_ready refused by the transport; a commit raising before `active` was set)."""
+    LAT, LON = AnchorPinLifetime.LAT, AnchorPinLifetime.LON
+    Writer = AnchorPinLifetime.Writer
+    setUp = AnchorPinLifetime.setUp
+    conn = AnchorPinLifetime.conn
+    anchor = AnchorPinLifetime.anchor
+    msg = AnchorPinLifetime.msg
+    ready = staticmethod(AnchorPinLifetime.ready)
+
+    def test_s5_a_slow_prepares_anchor_is_retired_later(self):
+        """A prepares its first anchor slowly (pinned, not inserted); B commits a newer one and its far_done schedules
+        prune(B's): A commits, then leaves; A's anchor goes at a recheck (schedule_prune skipped: nothing older was in
+        s.anchors, so nothing ever retired it while B stayed settled)."""
+        s = self.s
+        s.prune_delay = s.prune_recheck = 0.01
+
+        async def run():
+            ca, cb = self.conn(None), self.conn(None)
+            task = asyncio.ensure_future(ca.prepare_anchor(self.msg(1, "rebase")))
+            await asyncio.sleep(0.01)
+            (x,) = self.gates
+            self.assertNotIn(x, s.anchors)
+            cb.active = self.anchor().id
+            self.assertLess(x, cb.active)
+            s.schedule_prune(cb.active)
+            await asyncio.sleep(0.05)               # (the prune pass ran: x not inserted yet)
+            self.gates[x].set_result(True)
+            await task
+            self.assertEqual(self.ready(ca, 1), x)
+            ca.commit_anchor(x)
+            await asyncio.sleep(0.03)
+            self.assertIn(x, s.anchors)             # (A's active anchor)
+            ca.anchor_pins.clear()                  # A leaves (Connection.close)
+            s.connections.discard(ca)
+            await self.h.until(lambda: x not in s.anchors, "the slow prepare's anchor retired")
+            self.assertIn(cb.active, s.anchors)
+        asyncio.run(run())
+
+    def test_nit_a_reply_the_transport_refused_keeps_no_pin(self):
+        """send() returned False for anchor_ready (the transport refused it): the request did not hand its anchor to
+        the game, so its pin goes at its end (done was set before the send)."""
+        async def run():
+            a = self.anchor()
+            ca = self.conn(a.id)
+            ca.send = lambda m: (ca.out.append(m), m.get("type") != "anchor_ready")[1]
+            await ca.prepare_anchor(self.msg(1, "view"))
+            self.assertIsNotNone(self.ready(ca, 1))
+            self.assertEqual(ca.anchor_pins, {}, "a reply never delivered kept its anchor pinned")
+        asyncio.run(run())
+
+    def test_nit_a_commit_that_raises_before_active_keeps_the_pin(self):
+        """commit_anchor raising in the frame conversion (before `active` is set): the anchor stays pinned (popped
+        before the lookup, it was neither pinned nor active)."""
+        async def run():
+            a = self.anchor()
+            ca = self.conn(a.id)
+            await ca.prepare_anchor(self.msg(1, "view"))
+            v = self.ready(ca, 1)
+            ca.shown = {(a.id, "k"): (0.0, 0.0, 1.0, 1.0)}
+            with mock.patch.object(earthd.farfield, "transform_bbox", side_effect=RuntimeError("frame")):
+                with self.assertRaises(RuntimeError):
+                    ca.commit_anchor(v)
+            self.assertEqual(ca.active, a.id)
+            self.assertIn(v, ca.anchor_pins, "a failed commit left its anchor neither pinned nor active")
+        asyncio.run(run())
+
+
 if __name__ == "__main__":
     unittest.main()
