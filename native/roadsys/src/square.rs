@@ -1250,8 +1250,8 @@ pub struct PinRaw { pub feat: String, pub pts: Vec<P2>, pub tan: Vec<P2>, pub w:
                    pub hand: Vec<f64>, pub low: Vec<f64>,
                    // (637, T1 r5) the same line with any of its stroke's tunnels left off the record (TunnelProfiles' legacy
                    // solve: under water, a record fallback), each tunnel on its own (legacy_weights): the weight before any
-                   // tunnel fade (wf), the distance along to the nearest low that is not one of the record's mouths (dbase,
-                   // inf: none), the stroke's hand-over reach, and each tunnel range on the stroke (PinTun)
+                   // tunnel fade (wf), the distance along to the nearest low that is not one of the record's mouths nor a
+                   // crossing low over a tunnel range (dbase, inf: none; 694 r238b #4: those are PinTun's dx), the stroke's hand-over reach, and each tunnel range on the stroke (PinTun)
                    pub wf: Vec<f64>, pub dbase: Vec<f64>, pub hand_m: f64, pub tuns: Vec<PinTun>,
                    // (694, tq257) the questions the line's weights read (qs: tunnel ends, sorted, each once; one legacy
                    // flag each) and its stroke's keep cases with per point each one's keep weight (SqStroke::keep_w of
@@ -1266,16 +1266,17 @@ pub struct PinCase { pub case: KeepCase, pub q: Vec<usize>, pub kw: Vec<f64> }
 /// (637; 694, tq257) One tunnel range on a pin line's stroke: the distance along from the line to it, the end of it
 /// facing the line (face: 0 its lower end, 1 its upper; the nearer one, the first of the nearest in station order),
 /// its two ends' questions (q: indices in PinRaw::qs), and per point the distance along to the range (dt) and to the
-/// lows that are the record mouths of each end (dm[0], dm[1]; inf: none).
+/// lows that are the record mouths of each end (dm[0], dm[1]; inf: none) and to the crossing lows over the range
+/// nearer that end (dx[0], dx[1]; inf: none; Codex r238b #4: they exist only with the record).
 #[derive(Clone, Debug)]
-pub struct PinTun { pub dist: f64, pub face: usize, pub q: [usize; 2], pub dt: Vec<f64>, pub dm: [Vec<f64>; 2] }
+pub struct PinTun { pub dist: f64, pub face: usize, pub q: [usize; 2], pub dt: Vec<f64>, pub dm: [Vec<f64>; 2], pub dx: [Vec<f64>; 2] }
 
 /// legacy_weights' view of one PinTun (its arrays cut as the line is).
-pub struct LegTun<'a> { pub face: usize, pub q: [usize; 2], pub dt: &'a [f64], pub dm: [&'a [f64]; 2] }
+pub struct LegTun<'a> { pub face: usize, pub q: [usize; 2], pub dt: &'a [f64], pub dm: [&'a [f64]; 2], pub dx: [&'a [f64]; 2] }
 
 /// (637, T1 r5) A pin line's (weight, low) with the tunnel ends flagged in legacy (one flag per question of PinRaw::qs)
 /// as the record leaves them: a range whose end facing the line is flagged fades the weight (TUNNEL_FADE_M past the
-/// range, as without the record), a flagged end's record mouths are not among the lows; the record's own (no fade,
+/// range, as without the record), a flagged end's record mouths and crossing lows (dx) are not among the lows; the record's own (no fade,
 /// its mouths dug) round the rest. None flagged: the line's own w / low, bit for bit; all flagged: the line as a square
 /// without the record has it (one distance taken through smooth, as pins does). A service road beside a record-built
 /// motorway mouth keeps the dig that mouth needs although another tunnel on its stroke is a fallback (I-395 N, round
@@ -1295,15 +1296,16 @@ pub fn legacy_weights(wf: &[f64], dbase: &[f64], hand_m: f64, tuns: &[LegTun], q
     for i in 0..n {
         let mut dt = f64::INFINITY;
         let mut dm = f64::INFINITY;
+        let mut db = dbase[i];
         for t in tuns {
             if flags[t.q[t.face]] { dt = dt.min(t.dt[i]); }
-            for e in 0..2 { if !flags[t.q[e]] { dm = dm.min(t.dm[e][i]); } }
+            for e in 0..2 { if !flags[t.q[e]] { dm = dm.min(t.dm[e][i]); db = db.min(t.dx[e][i]); } }
         }
         let mut k = 0.0f64;
         for (c, &a) in on.iter().enumerate() { if a { k = k.max(kws[c][i]); } }
         let wt = if dt.is_finite() { smooth(dt / TUNNEL_FADE_M) } else { 1.0 };
         w.push(wf[i] * wt);
-        low.push(((1.0 - k) * lw(dbase[i])).max(lw(dm)));
+        low.push(((1.0 - k) * lw(db)).max(lw(dm)));
     }
     (w, low)
 }
@@ -1330,8 +1332,25 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
             for (t, &(a, b)) in tunnels.iter().enumerate() { let d = range_d(m, a, b); if best.map(|x| d < x.0).unwrap_or(true) { best = Some((d, t)); } }
             best.map(|x| x.1)
         };
-        let mut base_lows: Vec<f64> = st.lows.clone();
-        // (694, tq257) each record mouth with its range's nearer end (ties the lower: keep_ends' built)
+        // (694, tq257) per tunnel end its own lows (the line's PinTun, asked with that end's question): its record
+        // mouths (each with its range's nearer end, ties the lower: keep_ends' built) and, Codex r238b #4, the crossing
+        // lows over that range (only with the record: net makes no crossing low over SUP_TUNNEL without Opts.tunnels),
+        // each with the nearer end of the range it lies in (the first support interval holding it, as net's
+        // support_at: SqStroke.sup is the net stroke's in order); the other lows the base (dbase)
+        let per_end = sqr.tunnels && st.tq.len() == tunnels.len();
+        let mut base_lows: Vec<f64> = Vec::with_capacity(st.lows.len());
+        let mut tun_xlows: Vec<[Vec<f64>; 2]> = vec![[Vec::new(), Vec::new()]; tunnels.len()];
+        for &x in &st.lows {
+            let at = st.sup.iter().position(|u| x >= u.0 && x <= u.1);
+            match at {
+                Some(j) if per_end && st.sup[j].2 == SUP_TUNNEL => {
+                    let t = st.sup[..j].iter().filter(|u| u.2 == SUP_TUNNEL).count();
+                    let (a, b) = tunnels[t];
+                    tun_xlows[t][(absf(x - a) > absf(x - b)) as usize].push(x);
+                }
+                _ => base_lows.push(x),
+            }
+        }
         let mut tun_lows: Vec<[Vec<f64>; 2]> = vec![[Vec::new(), Vec::new()]; tunnels.len()];
         for &x in &st.mlows {
             if let Some(t) = owner(x) { let (a, b) = tunnels[t]; tun_lows[t][(absf(x - a) > absf(x - b)) as usize].push(x); } else { base_lows.push(x); }
@@ -1406,7 +1425,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     let c = cur.get_or_insert_with(|| PinRaw { feat: feat.clone(), pts: Vec::new(), tan: Vec::new(), w: Vec::new(), share: Vec::new(), half: 0.0, hand: Vec::new(), low: Vec::new(),
                                                                wf: Vec::new(), dbase: Vec::new(), hand_m: st.hand_m, qs: qs.clone(),
                                                                kcs: if !sqr.tunnels { Vec::new() } else { st.kcases.iter().map(|c| { let mut q: Vec<usize> = c.ends().into_iter().map(&qi).collect(); q.sort(); q.dedup(); PinCase { case: c.clone(), q, kw: Vec::new() } }).collect() },
-                                                               tuns: if !sqr.tunnels || st.tq.len() != tunnels.len() { Vec::new() } else { st.tq.iter().map(|q| PinTun { dist: f64::INFINITY, face: 0, q: [qi(&q[0]), qi(&q[1])], dt: Vec::new(), dm: [Vec::new(), Vec::new()] }).collect() } });
+                                                               tuns: if !sqr.tunnels || st.tq.len() != tunnels.len() { Vec::new() } else { st.tq.iter().map(|q| PinTun { dist: f64::INFINITY, face: 0, q: [qi(&q[0]), qi(&q[1])], dt: Vec::new(), dm: [Vec::new(), Vec::new()], dx: [Vec::new(), Vec::new()] }).collect() } });
                     // (687, tq240 S1: the kept ground's weight is 0 wherever a low digs, so pins_near's
                     // (1 - hand) * low is the dig; 689: low is the dig's weight, dig_w: the crossing lows' save round a
                     // deck end at a tunnel's mouth (keep), the record's mouths' own whatever is near)
@@ -1424,7 +1443,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                         let (a, b) = tunnels[t];
                         let d = range_d(s, a, b);
                         u.dt.push(d);
-                        for e in 0..2 { u.dm[e].push(near_d(&tun_lows[t][e], s)); }
+                        for e in 0..2 { u.dm[e].push(near_d(&tun_lows[t][e], s)); u.dx[e].push(near_d(&tun_xlows[t][e], s)); }
                         if d < u.dist {
                             u.dist = d;
                             u.face = if s < a { 0 } else if s > b { 1 } else { (s - a > b - s) as usize };
@@ -1725,7 +1744,7 @@ mod tests {
 
     /// (694) legacy_weights over a pin line: one flag per question (PinRaw::qs).
     fn leg(l: &PinRaw, flags: &[bool]) -> (Vec<f64>, Vec<f64>) {
-        let tuns: Vec<LegTun> = l.tuns.iter().map(|u| LegTun { face: u.face, q: u.q, dt: &u.dt, dm: [&u.dm[0], &u.dm[1]] }).collect();
+        let tuns: Vec<LegTun> = l.tuns.iter().map(|u| LegTun { face: u.face, q: u.q, dt: &u.dt, dm: [&u.dm[0], &u.dm[1]], dx: [&u.dx[0], &u.dx[1]] }).collect();
         let cases: Vec<KeepCase> = l.kcs.iter().map(|k| k.case.clone()).collect();
         let kws: Vec<&[f64]> = l.kcs.iter().map(|k| k.kw.as_slice()).collect();
         // (through the blob, as Python hands it back)
@@ -1904,26 +1923,86 @@ mod tests {
 
     /// (tq255, Codex r238a #3) A crossing low at the very station of a record mouth stays a crossing low: 689-692 told the
     /// two apart by station, so it was taken for the mouth (its dig the mouth's, gone with a legacy flag) and the base
-    /// lows (low_parts_w's, pins' dbase) never saw it.
+    /// lows (low_parts_w's, pins' dbase) never saw it. (694, tq257, Codex r238b #4) Which list holds it is the support
+    /// under it, never the mouth: here the mouth is the range's own end, so a crossing there lies over SUP_TUNNEL (only
+    /// with the record) and goes with that end (dx, not dbase); one 1 m short of it lies on the ground: dbase.
     #[test]
     fn a_crossing_low_at_a_record_mouths_station_stays_a_crossing_low() {
         prof::store_clear();
         let mut sq = solve(&gap_place(492.0, 2.6), (0, 0), &gap_hill, Opts { tunnels: true, ..Default::default() });
         let k = sq.strokes.iter().position(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
         let m = *sq.strokes[k].mouths().iter().find(|&&x| absf(x - 494.6) < 0.5).expect("the mouth");
-        // (a lower road crossing at the mouth's own station: a crossing low, as solve's crossings loop pushes it)
-        sq.strokes[k].lows.push(m);
+        let g = m - 1.0;
+        let tr = sq.strokes[k].sup.iter().filter(|u| u.2 == SUP_TUNNEL).position(|u| m >= u.0 && m <= u.1).expect("the mouth on its range");
+        assert!(!sq.strokes[k].sup.iter().any(|u| g >= u.0 && g <= u.1), "{} on a structure {:?}", g, sq.strokes[k].sup);
+        // (lower roads crossing at the mouth's own station and 1 m short of it: crossing lows, as solve's crossings loop
+        // pushes them)
+        for x in [m, g] { sq.strokes[k].lows.push(x); }
         sq.strokes[k].lows.sort_by(|a, b| a.total_cmp(b));
         assert_eq!(sq.strokes[k].low_parts_w(m).0, 1.0, "lows {:?}", sq.strokes[k].lows);
         let mut seen = 0;
         for l in pins(&sq).into_iter().filter(|l| l.feat == "r") {
+            let u = &l.tuns[tr];
+            let (a, b) = { let r = sq.strokes[k].sup.iter().filter(|u| u.2 == SUP_TUNNEL).nth(tr).unwrap(); (r.0, r.1) };
+            let e = (absf(m - a) > absf(m - b)) as usize;
             for i in 0..l.pts.len() {
                 let x = l.pts[i][0] - 400.0;
                 if absf(x - m) < 20.0 { seen += 1; }
-                assert!(l.dbase[i] <= absf(x - m) + 1e-9, "station {}: dbase {}", x, l.dbase[i]);
+                assert!(l.dbase[i] <= absf(x - g) + 1e-9, "station {}: dbase {}", x, l.dbase[i]);
+                assert!(u.dx[e][i] <= absf(x - m) + 1e-9, "station {}: dx {}", x, u.dx[e][i]);
+                assert!(u.dx[1 - e][i] == f64::INFINITY, "station {}: other end's dx {}", x, u.dx[1 - e][i]);
             }
         }
         assert!(seen > 0, "no pin point near the mouth");
+    }
+
+    /// (694, tq257, Codex r238b #4) A ground road crossing over a tagged tunnel a few m inside its range makes the tunnel
+    /// road a crossing low only with the record (net: a low over SUP_TUNNEL needs Opts.tunnels; the recordless solve
+    /// skips that crossing). It belongs to the nearer end of that range: none flagged, the line's own low bit for bit;
+    /// that end flagged, it digs nothing (all flagged: the lows the recordless square has); the other end flagged only,
+    /// the near end's approach keeps its dig unchanged.
+    #[test]
+    fn a_crossing_low_over_a_tunnel_goes_with_the_nearer_end() {
+        let mut t = seg("t|0", &[[100.0, 1000.0], [1900.0, 1000.0]], 4, 0, 60.0, &[], None);
+        t.tunnel = vec![(0.4, 0.6)];
+        t.level = vec![(0.4, 0.6, -1.0)];
+        // (the range is s 720..1080; g crosses over it at s 732)
+        let g = seg("g|0", &[[832.0, 400.0], [832.0, 1600.0]], 4, 0, 50.0, &[], None);
+        let p = Place { segs: vec![t, g], ..Default::default() };
+        let hill = |pts: &[P2]| -> Vec<f64> { pts.iter().map(|q| 10.0 + (40.0 - 0.2 * absf(q[0] - 1000.0)).max(0.0)).collect() };
+        prof::store_clear();
+        let bare = solve(&p, (0, 0), &hill, Opts { tunnels: false, ..Default::default() });
+        let bt = bare.strokes.iter().find(|s| s.feature_at(300.0) == Some("t")).expect("t's stroke, no record");
+        assert!(!bt.lows.iter().any(|&x| x > 719.0 && x < 1081.0), "recordless lows {:?}", bt.lows);
+        prof::store_clear();
+        let sq = solve(&p, (0, 0), &hill, Opts { tunnels: true, ..Default::default() });
+        let st = sq.strokes.iter().find(|s| s.feature_at(300.0) == Some("t")).expect("t's stroke");
+        let x = *st.lows.iter().find(|&&x| x > 720.0 && x < 745.0).expect("the crossing low inside the range");
+        let lw = |d: f64, h: f64| if d.is_finite() { smooth(1.0 - d / h.max(1.0)) } else { 0.0 };
+        let (mut near, mut seen) = (0, 0);
+        for l in pins(&sq).into_iter().filter(|l| l.feat == "t" && l.tuns.len() == 1) {
+            let (w0, low0) = leg(&l, &none(&l));
+            for i in 0..w0.len() { assert_eq!(low0[i].to_bits(), l.low[i].to_bits(), "none flagged: low at {}", i); }
+            let q = l.tuns[0].q;
+            let (_, low1) = leg(&l, &all(&l));
+            let (_, low_near) = leg(&l, &(0..l.qs.len()).map(|k| k == q[0]).collect::<Vec<bool>>());
+            let (_, low_far) = leg(&l, &(0..l.qs.len()).map(|k| k == q[1]).collect::<Vec<bool>>());
+            for i in 0..l.pts.len() {
+                let s = l.pts[i][0] - 100.0;
+                if s > 720.0 { continue; }
+                seen += 1;
+                // (all flagged: the lows without the record: no crossing low in the range, no record mouth)
+                let rec: Vec<f64> = st.lows.iter().copied().filter(|&y| y < 719.0 || y > 1081.0).collect();
+                let d = rec.iter().fold(f64::INFINITY, |m, &y| m.min(absf(s - y)));
+                assert_eq!(low1[i].to_bits(), lw(d, l.hand_m).to_bits(), "all flagged at s {}: low {} dbase {}", s, low1[i], l.dbase[i]);
+                if absf(s - x) < 0.5 * l.hand_m {
+                    near += 1;
+                    assert!(low_near[i] < low0[i], "near end flagged at s {}: low {} (record {})", s, low_near[i], low0[i]);
+                    assert_eq!(low_far[i].to_bits(), low0[i].to_bits(), "far end flagged at s {}", s);
+                }
+            }
+        }
+        assert!(seen > 0 && near > 0, "no pin point on the near approach ({} {})", seen, near);
     }
 
     /// (689) A deck-tunnel joint at a node: the bridge b's deck ends at the node, the tunnel t (another stroke: a

@@ -1667,7 +1667,8 @@ class LegacyKeepTest(unittest.TestCase):
             fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], [False] * 3, kws, blob + b"\0")
 
     def test_need_is_exactly_the_questions_that_can_change_the_weights(self):
-        """_legacy_run's need, over random lines (ranges near and past LEGACY_REACH_M, mouths in and out of the hand,
+        """_legacy_run's need, over random lines (ranges near and past LEGACY_REACH_M, mouths and crossing lows over a
+        range in and out of the hand,
         keep cases with weight and without, questions without a feature): asking only those (the rest answering
         built) gives the weights of asking every question, bit for bit, for every answer."""
         import roadsys
@@ -1683,7 +1684,10 @@ class LegacyKeepTest(unittest.TestCase):
                 dist = float(rng.choice([0.0, 30.0, 119.0, 249.0, 250.0, 251.0, 400.0]))
                 dt = dist + rng.choice([0.0, 5.0, 300.0], n)
                 dms = [np.where(rng.random(n) < 0.3, np.inf, rng.choice([0.0, hand_m - 0.1, hand_m, hand_m + 5.0], n)) for _ in (0, 1)]
-                tuns.append((dist, int(rng.integers(0, 2)), int(rng.integers(0, nq)), int(rng.integers(0, nq)), dt, dms[0], dms[1]))
+                # (r238b #4: each end's crossing lows over its range, in and out of the hand, as the mouths)
+                dxs = [np.where(rng.random(n) < 0.5, np.inf, rng.choice([0.0, 3.0, hand_m - 0.1, hand_m, hand_m + 5.0], n)) for _ in (0, 1)]
+                tuns.append((dist, int(rng.integers(0, 2)), int(rng.integers(0, nq)), int(rng.integers(0, nq)), dt, dms[0], dms[1],
+                             dxs[0], dxs[1]))
             cases, kcs = [], []
             for _ in range(int(rng.integers(0, 3))):
                 q = sorted({int(rng.integers(0, nq)) for _ in range(2)})
@@ -1723,9 +1727,11 @@ class LegacyKeepTest(unittest.TestCase):
         qs = [("ta", tuple(xy[1])), ("tb", tuple(xy[2]))]
         cases = [(0.0, (False, [qs[0]], []), 0, []), (0.0, (False, [qs[1]], []), 0, [])]
         blob = _keep_blob(qs, cases)
-        west = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 0, 0, 1, np.array([17.0, 0.0]), np.array([17.0, 0.0]), np.array([37.0, 20.0]))],
+        west = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 0, 0, 1, np.array([17.0, 0.0]), np.array([17.0, 0.0]), np.array([37.0, 20.0]),
+                                                      np.full(2, np.inf), np.full(2, np.inf))],
                 [((0,), np.array([0.0, 0.8])), ((1,), np.zeros(2))], blob)
-        east = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 1, 0, 1, np.array([0.0, 17.0]), np.array([20.0, 37.0]), np.array([0.0, 17.0]))],
+        east = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 1, 0, 1, np.array([0.0, 17.0]), np.array([20.0, 37.0]), np.array([0.0, 17.0]),
+                                                      np.full(2, np.inf), np.full(2, np.inf))],
                 [((0,), np.zeros(2)), ((1,), np.array([0.8, 0.0]))], blob)
         return frame, xy, west, east
 

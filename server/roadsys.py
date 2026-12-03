@@ -1353,7 +1353,7 @@ def _regions_of(la, lo):
 
 def _legacy_line(frame, tl):
     """(694, tq257, Codex r238b #3) One RoadsysSquare.tunnel_lines entry (wf, dbase, hand_m, questions [(feature, (x,
-    y))], tuns [(dist, face, q0, q1, dt, dm0, dm1)], keep cases [(question indices, kw)], blob) with each question as
+    y))], tuns [(dist, face, q0, q1, dt, dm0, dm1, dx0, dx1)], keep cases [(question indices, kw)], blob) with each question as
     pins_near asks it: (feature, lat, lon) rounded to 9 places, the same for every line that reads that tunnel end."""
     wf, dbase, hand_m, qs, tuns, kcs, blob = tl
     qll = []
@@ -1361,31 +1361,32 @@ def _legacy_line(frame, tl):
         qla, qlo, _ = frame.enu_to_geodetic(np.array([qp[0]]), np.array([qp[1]]), 0.0)
         qll.append((str(qfeat), round(float(np.asarray(qla)[0]), 9), round(float(np.asarray(qlo)[0]), 9)))
     return (np.asarray(wf, np.float64), np.asarray(dbase, np.float64), float(hand_m), tuple(qll),
-            [(float(t[0]), int(t[1]), int(t[2]), int(t[3]), np.asarray(t[4], np.float64), np.asarray(t[5], np.float64),
-              np.asarray(t[6], np.float64)) for t in tuns],
+            [(float(t[0]), int(t[1]), int(t[2]), int(t[3])) + tuple(np.asarray(a, np.float64) for a in t[4:9]) for t in tuns],
             [(tuple(int(i) for i in k[0]), np.asarray(k[1], np.float64)) for k in kcs], bytes(blob))
 
 
 def _legacy_run(lq, run):
     """(694, tq257) A pin run's legacy extra from its line's _legacy_line: () when no question can change its weights
     (the line as the record has it, bit for bit), else ((wf, dbase, hand_m, questions, tuns [(face, q0, q1, dt, dm0,
-    dm1)], kws, blob, need),) with every array cut to the run (unrounded: roadsys_pins_legacy composes them) and need the
+    dm1, dx0, dx1)], kws, blob, need),) with every array cut to the run (unrounded: roadsys_pins_legacy composes them) and need the
     questions whose answer can change the run's weights, a pure function of the run: a range's facing end within
     LEGACY_REACH_M (its old fade; past TUNNEL_FADE_M it fades nothing), an end whose record mouth's dig reaches a point
-    (dm < hand_m: lw is 0 past it), every end a keep case reads where its weight is not 0. A question not in need
+    (dm < hand_m: lw is 0 past it), an end whose crossing lows over its range reach a point (dx < hand_m, r238b #4),
+    every end a keep case reads where its weight is not 0. A question not in need
     answers "built" unasked, which is the same weights as asking it; one without a feature is never asked (built)."""
     wf, dbase, hand_m, qll, tuns, kcs, blob = lq
     hm = max(hand_m, 1.0)
     need = set()
     tcut = []
-    for dist, face, q0, q1, dt, dm0, dm1 in tuns:
+    for dist, face, q0, q1, dt, dm0, dm1, dx0, dx1 in tuns:
         dm = (np.ascontiguousarray(dm0[run]), np.ascontiguousarray(dm1[run]))
+        dx = (np.ascontiguousarray(dx0[run]), np.ascontiguousarray(dx1[run]))
         if dist <= LEGACY_REACH_M:
             need.add((q0, q1)[face])
         for e in (0, 1):
-            if bool(np.any(dm[e] < hm)):
+            if bool(np.any(dm[e] < hm)) or bool(np.any(dx[e] < hm)):
                 need.add((q0, q1)[e])
-        tcut.append((face, q0, q1, np.ascontiguousarray(dt[run]), dm[0], dm[1]))
+        tcut.append((face, q0, q1, np.ascontiguousarray(dt[run]), dm[0], dm[1], dx[0], dx[1]))
     kcut = []
     for kq, kw in kcs:
         kcut.append(np.ascontiguousarray(kw[run]))

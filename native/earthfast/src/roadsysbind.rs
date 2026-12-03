@@ -315,7 +315,7 @@ impl RoadsysSquare {
     /// Python)). Empty without the record.
     #[allow(clippy::type_complexity)]
     fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64, Vec<(String, (f64, f64))>,
-                                                         Vec<(f64, usize, usize, usize, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>,
+                                                         Vec<(f64, usize, usize, usize, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>,
                                                          Vec<(Vec<usize>, Bound<'py, PyArray1<f64>>)>, Bound<'py, pyo3::types::PyBytes>)> {
         roadsys::square::pins(&self.sq).into_iter()
             .map(|p| {
@@ -323,7 +323,7 @@ impl RoadsysSquare {
                 let blob = roadsys::square::legacy_blob(&p.qs, &cases);
                 (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), p.hand_m,
                  p.qs.into_iter().map(|q| (q.feat, (q.p[0], q.p[1]))).collect(),
-                 p.tuns.into_iter().map(|u| { let [d0, d1] = u.dm; (u.dist, u.face, u.q[0], u.q[1], PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, d0), PyArray1::from_vec(py, d1)) }).collect(),
+                 p.tuns.into_iter().map(|u| { let ([d0, d1], [x0, x1]) = (u.dm, u.dx); (u.dist, u.face, u.q[0], u.q[1], PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, d0), PyArray1::from_vec(py, d1), PyArray1::from_vec(py, x0), PyArray1::from_vec(py, x1)) }).collect(),
                  p.kcs.into_iter().map(|k| (k.q, PyArray1::from_vec(py, k.kw))).collect(),
                  pyo3::types::PyBytes::new(py, &blob))
             })
@@ -333,23 +333,23 @@ impl RoadsysSquare {
 
 /// (637, T1 r5; 694, tq257) A pin line's (weight, low) with the tunnel ends flagged in legacy (one flag per question)
 /// left off the record (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike; tuns:
-/// per range (facing end, its two questions, dt, dm of each end); kws: the keep cases' weights; blob: the line's bytes).
+/// per range (facing end, its two questions, dt, dm of each end, dx of each end: r238b #4); kws: the keep cases' weights; blob: the line's bytes).
 #[pyfunction]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>, hand_m: f64,
-                                tuns: Vec<(usize, usize, usize, PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>)>,
+                                tuns: Vec<(usize, usize, usize, PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>, PyReadonlyArray1<'py, f64>)>,
                                 flags: Vec<bool>, kws: Vec<PyReadonlyArray1<'py, f64>>, blob: &[u8])
                                 -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let (wf, dbase) = (wf.as_slice()?, dbase.as_slice()?);
     let (qs, cases) = roadsys::square::legacy_unblob(blob).map_err(PyValueError::new_err)?;
     let kws: Vec<&[f64]> = kws.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
     let mut lt: Vec<roadsys::square::LegTun> = Vec::with_capacity(tuns.len());
-    for (face, q0, q1, dt, d0, d1) in &tuns {
-        let (dt, d0, d1) = (dt.as_slice()?, d0.as_slice()?, d1.as_slice()?);
-        if *face > 1 || *q0 >= flags.len() || *q1 >= flags.len() || dt.len() != wf.len() || d0.len() != wf.len() || d1.len() != wf.len() {
+    for (face, q0, q1, dt, d0, d1, x0, x1) in &tuns {
+        let (dt, d0, d1, x0, x1) = (dt.as_slice()?, d0.as_slice()?, d1.as_slice()?, x0.as_slice()?, x1.as_slice()?);
+        if *face > 1 || *q0 >= flags.len() || *q1 >= flags.len() || [dt.len(), d0.len(), d1.len(), x0.len(), x1.len()].iter().any(|&n| n != wf.len()) {
             return Err(PyValueError::new_err("roadsys_pins_legacy: tunnel range"));
         }
-        lt.push(roadsys::square::LegTun { face: *face, q: [*q0, *q1], dt, dm: [d0, d1] });
+        lt.push(roadsys::square::LegTun { face: *face, q: [*q0, *q1], dt, dm: [d0, d1], dx: [x0, x1] });
     }
     if dbase.len() != wf.len() || qs.len() != flags.len() || cases.len() != kws.len() || kws.iter().any(|a| a.len() != wf.len()) {
         return Err(PyValueError::new_err("roadsys_pins_legacy: inconsistent lengths"));

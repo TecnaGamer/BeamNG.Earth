@@ -93,8 +93,8 @@ class LegacyPins(unittest.TestCase):
             extra = roadsys._legacy_run((np.ones(6), inf, hand_m, qll, list(tuns), [], blob), np.arange(6))
             return (np.zeros((6, 2)), la, lo, np.full(6, 5.0), 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6)) + extra
         # "tun" nearest (1 m, its mouth on the line), "rec" farther (200 m along: past its fade, its mouth too)
-        near = (1.0, 0, 0, 1, np.full(6, 1.0), np.zeros(6), inf)
-        other = (200.0, 0, 2, 3, np.full(6, 200.0), np.full(6, 200.0), inf)
+        near = (1.0, 0, 0, 1, np.full(6, 1.0), np.zeros(6), inf, inf, inf)
+        other = (200.0, 0, 2, 3, np.full(6, 200.0), np.full(6, 200.0), inf, inf, inf)
         lines = [line(near)]
         roadsys._square_pins = lambda fid, frame, sq, cell_fn, ground_ll: lines
 
@@ -112,14 +112,14 @@ class LegacyPins(unittest.TestCase):
         self.assertEqual(roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: True), [])
         # the legacy tunnel nearer (125 m: past its fade) than the record's mouth (130 m, hand-over 200 m): round 4 took
         # the nearest's legacy for the whole line and lost the record mouth's dig; now only that tunnel's
-        a = (125.0, 0, 0, 1, np.full(6, 125.0), np.full(6, 125.0), inf)
-        b = (130.0, 0, 2, 3, np.full(6, 130.0), np.full(6, 130.0), inf)
+        a = (125.0, 0, 0, 1, np.full(6, 125.0), np.full(6, 125.0), inf, inf, inf)
+        b = (130.0, 0, 2, 3, np.full(6, 130.0), np.full(6, 130.0), inf, inf, inf)
         lines[:] = [line(a, b, hand_m=200.0)]
         part = roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: f == "tun")
         u = 1.0 - 130.0 / 200.0
         self.assertTrue(part)
         self.assertAlmostEqual(float(part[0][2][0]), round(-2.0 * round(u * u * (3.0 - 2.0 * u), 4), 4), places=4)
-        far = (roadsys.LEGACY_REACH_M + 1.0, 0, 2, 3, np.full(6, 300.0), np.full(6, 300.0), np.full(6, 300.0))
+        far = (roadsys.LEGACY_REACH_M + 1.0, 0, 2, 3, np.full(6, 300.0), np.full(6, 300.0), np.full(6, 300.0), inf, inf)
         lines[:] = [line(far)]
         asked = []
 
