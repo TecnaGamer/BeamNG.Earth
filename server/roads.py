@@ -1815,8 +1815,11 @@ def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
         side = added_side(lane_tags(feats, i), len(lines[i]) + 1, left_hand) * _one_way_travel(feats, i, sp)
         got.append((True, side, 0.0, 0.0))
     if any(g[0] for g in got):          # (beside a road of fewer lanes each goes on from)
-        rows, pairs = _tapers(feats, specs, lines=lines, lane_specs=specs, layout=got)
-        sides = [_lanes_by_side(feats, i, sp, lines[i], g[1]) if g[0] else None
+        # (where laid roads meet end to end, by the map's lines alone: no decks, which wait on the session's lidar
+        # decisions and a stand-in block's quick paint must not, surface.paint_roads; the same on all 32
+        # drivability sites' 2056 roads laid by lanes)
+        rows, pairs = _tapers(feats, specs, lines=lines, lane_specs=specs, layout=got, bridge=[None] * len(feats))
+        sides =[_lanes_by_side(feats, i, sp, lines[i], g[1]) if g[0] else None
                  for i, (sp, g) in enumerate(zip(specs, got))]
         # (fewest lanes first: a road laid beside one itself laid beside another stands where that one does)
         for i in sorted((i for i, g in enumerate(got) if g[0]), key=lambda i: (len(lines[i]), i)):
