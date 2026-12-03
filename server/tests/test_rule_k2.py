@@ -27,6 +27,14 @@ from test_rule_k import _Cache, _ServerCase, _short  # noqa: E402
 SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
+NODE = "2_1_0"      # (a node the test place's DEM covers whole: its grid reads no stand-in)
+
+
+def _short_grid():
+    """The far geometry reads something short on the way (a DEM stand-in with no marker), inside its build."""
+    return mock.patch.object(ff, "build_tile", _short(ff.build_tile))
+
+
 def _piece(key, i):
     x0, y0, x1, y1 = ff.tile_of(key).bbox
     xm = (x0 + x1) / 2
@@ -47,8 +55,8 @@ class GridTest(_ServerCase):
         s, a = self.server()
         self.assertIsNone(s.far_pool, "no far-tile process: the grid is made before the texture's scope")
         tile = ff.tile_of("2_1_0")
-        s._tile_geometry = _short(s._tile_geometry)
-        s.make_tile(a, tile)
+        with _short_grid():
+            s.make_tile(a, tile)
         self.assertIsNone(self.kept(s, a, tile), "the grid read short: its texture not kept")
 
     def test_direct_grid_whole(self):
@@ -59,20 +67,22 @@ class GridTest(_ServerCase):
 
     def test_sibling_grid(self):
         s, a = self.server()
-        pa, pb = _piece("3_0_1", 0), _piece("3_0_1", 1)
-        whole = s._tile_geometry
-        s._tile_geometry = _short(whole)
-        s.make_tile(a, pa)
-        s._tile_geometry = whole
+        pa, pb = _piece(NODE, 0), _piece(NODE, 1)
+        with _short_grid():
+            s.make_tile(a, pa)
         self.assertIsNone(s.piece_parts[(a.id, pa.base.key)]["tex"], "a texture on a short grid: not handed on")
         s.make_tile(a, pb)          # (the node's short grid from piece_parts)
         self.assertIsNone(self.kept(s, a, pa.base), "neither piece's texture kept: both drawn on the short grid")
 
+    def test_sibling_grid_whole(self):
+        s, a = self.server()
+        s.make_tile(a, _piece(NODE, 0))
+        self.assertIsNotNone(s.piece_parts[(a.id, NODE)]["tex"], "control: a whole grid's texture is handed on")
+
     def test_retexture_of_a_short_grid(self):
         s, a = self.server()
         tile = ff.tile_of("2_1_0")
-        s._tile_geometry = _short(s._tile_geometry)
-        with mock.patch.object(revisit, "store"):
+        with _short_grid(), mock.patch.object(revisit, "store"):
             info = s.make_tile(a, tile)
         self.assertIsNotNone(info.grid_faults)
         self.assertFalse(revisit.taken(info.grid_faults).complete)
@@ -120,7 +130,7 @@ class SiblingTokenTest(_ServerCase):
         s.connections = [types.SimpleNamespace(map_open=True, map_view=True, active=None, cam=None, loop=None,
                                                vel=(0.0, 0.0), lod_ramp=1.0, eye_clearance=lambda: 0.0)]
         s.imagery.fetch_later = lambda *a, **k: [token]
-        pa, pb = _piece("3_0_1", 0), _piece("3_0_1", 1)
+        pa, pb = _piece(NODE, 0), _piece(NODE, 1)
         ia = s.make_tile(a, pa)
         self.assertIn(token, ia.cm_pending)
         self.assertIsNotNone(s.piece_parts[(a.id, pa.base.key)]["tex"])
@@ -244,7 +254,7 @@ class ImageryFallbackTest(_Cache):
 # records a fault (revisit.fault / revisitmod.fault) or is listed here with why it puts no data in place of what failed.
 LINTED = {
     "imagery.py": ("Imagery._render", "Imagery.render_where", "Imagery.render", "Imagery.tiles", "Imagery.finished"),
-    "blockworker.py": ("base_photo", "base_photo.prepare", "base_photo.detail", "far_tile", "_far_tile_",
+    "blockworker.py": ("base_photo", "_base_photo", "_base_photo.prepare", "_base_photo.detail", "far_tile", "_far_tile_",
                        "_far_global_tile", "far_global_tile", "far_geometry", "far_global_geometry"),
     "earthd.py": ("Server.write_base", "Server.write_base.prepare", "Server.write_base.detail", "Server._base_photo",
                   "Server._base_in", "Server._base_elsewhere", "Server._make_tile", "Server.render_tile",
@@ -254,18 +264,23 @@ LINTED = {
                      "_render_square", "_occluders"),
 }
 ALLOWED = {     # (file, function, exception type, n-th such handler of the function): why
-    ("blockworker.py", "base_photo", "imagerymod.ImageryError", 0): "returns None: the server renders the photo",
-    ("blockworker.py", "base_photo", "imagerymod.ImageryError", 1): "returns None: the server renders the photo",
+    ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 0): "returns None: the server renders the photo",
+    ("blockworker.py", "_base_photo", "imagerymod.ImageryError", 1): "returns None: the server renders the photo",
     ("blockworker.py", "far_tile", "Exception", 0): "the store failed: nothing kept",
     ("blockworker.py", "_far_tile_", "imagerymod.ImageryError", 0): "returns no texture: the server renders it",
     ("blockworker.py", "_far_tile_", "imagerymod.ImageryError", 1): "returns no texture: the server renders it",
     ("blockworker.py", "_far_global_tile", "imagerymod.ImageryError", 0): "returns no texture",
     ("earthd.py", "Server._base_in", "Exception", 0): "returns None: rendered here",
     ("earthd.py", "Server.write_base", "Exception", 1): "returns None: no photo",
+    ("earthd.py", "Server.write_base", "OSError", 0): "the packed copy not written: the photo's own bytes are whole",
+    ("earthd.py", "Server.road_faces", "Exception", 0): "the far-tile process failed: the same paint here",
     ("earthd.py", "Server._make_tile", "imagerymod.ImageryError", 0): "the palette texture, degraded, never kept",
     ("earthd.py", "Server._retexture", "imagerymod.ImageryError", 0): "the previous texture stays: nothing rendered",
     ("earthd.py", "Server.coarse_texture", "Exception", 0): "the fetch failed: the worker renders from disk or None",
     ("imagery.py", "Imagery.tiles", "ImageryError", 0): "raised after the loop",
+    ("genground.py", "_layer", "Exception", 0): "_absent records the fault (revisit.fault) and asks for the layer",
+    ("genground.py", "tree_floor", "Exception", 0): "waiting: revisit.fault() after the loop, no floor drawn",
+    ("genground.py", "_cell_sun", "Exception", 0): "no photo: its no-fit path records the fault (revisit.fault)",
 }
 
 

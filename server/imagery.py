@@ -66,6 +66,7 @@ import fast     # Rust kernels (earthfast): the warp, mips and BC1 blocks
 import dmath
 import dnp
 import netfetch
+import revisit
 import season
 import staging
 
@@ -2175,7 +2176,8 @@ class Imagery:
             small = max(MATCH_MIN_PX, px // MATCH_DOWN)
             try:
                 ref, ref_used = self._render(where, small, pending, skip_lazy=True, keep_canvas=True)
-            except ImageryError:            # the reference is unreachable: NAIP as served
+            except ImageryError:            # the reference is unreachable: NAIP as served (not kept: rule K)
+                revisit.fault(here=True)
                 ref, ref_used = None, {}
             if ref is not None and ref_used.get("none"):
                 # (texels no source of the reference has, FALLBACK_RGB: none to match to. The roofs' photo, md6in
@@ -2277,9 +2279,10 @@ class Imagery:
                     continue
             try:
                 fin = self.finished(keys.values(), pending)
-            except ImageryError as e:       # this source is unreachable: the next one may do
+            except ImageryError as e:       # this source is unreachable: the next one may do (not kept: rule K)
                 if self.strict:
                     raise
+                revisit.fault(here=True)
                 error = e
                 continue
             tiles, cm_any, jpeg_of = [], False, {}

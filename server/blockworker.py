@@ -4728,13 +4728,12 @@ def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex):
     photo from the imagery tiles on disk, raw, rock faces drawn), written to tex["path"]: (Built, (texture bytes,
     sources used)), or (Built, None) when a photo tile it needs is not on disk. In the server's own interpreter these
     waited 26 s each at a fresh city, one at a time (2026-11-07). Run in a scope of its own: the Built carries its
-    fault record (revisit_faults: revisit.record), read back by the server (revisit.received) before it keeps the
-    texture (rule K)."""
+    fault record (revisit.stamp): the Built its geometry's (far_global_geometry: a texture the server renders on its
+    grid), the texture the whole call's, read back by the server (revisit.received) before it keeps either (rule K)."""
     import revisit
     with revisit.scope() as b:
         built, got = _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b)
-    built.revisit_faults = revisit.record(b)
-    return built, got
+    return built, (None if got is None else revisit.stamp(got, b))
 
 
 def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
@@ -4815,6 +4814,17 @@ def _base_veg():
 
 def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cache, fuel_pads=None, out_px=None,
                quick=False, trees=False, canopy=False, allow_none=False, pack=True):
+    """_base_photo in a scope of its own (rule K round 2, tq265): a photo returned carries the render's fault record
+    (a revisit.Stamped tuple: revisit.stamp), which the server takes (revisit.received) in the scope that keeps it."""
+    import revisit
+    with revisit.scope() as b:
+        got = _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cache, fuel_pads, out_px, quick,
+                          trees, canopy, allow_none, pack)
+    return revisit.stamp(got, b) if isinstance(got, tuple) else got
+
+
+def _base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cache, fuel_pads=None, out_px=None,
+                quick=False, trees=False, canopy=False, allow_none=False, pack=True):
     """earthd.Server.write_base here, for a server without its imagery analyses (a small machine): the block's base
     photo from the imagery tiles on disk, its building footprints filled and its cliffs as rock, written to path
     (PNG) and packed into the game's terrain texture cache (cache: terraincache.base_entry's arguments but the rgb).
@@ -4829,6 +4839,7 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
     earthd Server._base_pack); the canopy version is returned then too."""
     _take_pads(fuel_pads)
     import imagery as imagerymod
+    import revisit
     import roads as roadsmod
     import rockface as rockfacemod
     import staging
@@ -4848,8 +4859,9 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
             can = genground.canopy_if_differs(rgb, cout)
         except imagerymod.ImageryError:
             return None
-        except Exception as e:      # (the Sentinel-2 photo alone then)
+        except Exception as e:      # (the Sentinel-2 photo alone then: not kept, rule K)
             log.info("base photo: generated ground: %s: %s", type(e).__name__, e)
+            revisit.fault(here=True)
             rgb = can = None
             pending.discard(genground.GEN_PENDING)
     try:
@@ -4883,13 +4895,15 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
                 mask = buildingsmod.photo_mask(frame, x0, y0, size, px, _s.md)
                 if mask is not None:
                     rgb = buildingsmod.fill_photo(rgb, mask, size, px)
-            except Exception as e:      # the photo stays as it is
+            except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: building mask: %s", e)
+                revisit.fault(here=True)
         if roadsmod.ROADS_IN_GROUND:          # (earthd.Server.write_base)
             try:
                 rgb = surfacemod.unghost_square(rgb, frame, x0, y0, size, getattr(_s, "surface", None), _s.widths)
-            except Exception as e:      # the photo stays as it is
+            except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: road ghosts: %s", e)
+                revisit.fault(here=True)
         return rgb
 
     def detail(rgb):
@@ -4897,16 +4911,18 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
             try:
                 rgb = surfacemod.paint_square(rgb, frame, x0, y0, size, getattr(_s, "surface", None), _s.widths,
                                               pending=pending)
-            except Exception as e:      # the photo stays as it is
+            except Exception as e:      # the photo stays as it is (not kept: rule K)
                 log.info("base photo: roads: %s", e)
+                revisit.fault(here=True)
         try:            # (earthd.Server.write_base)
             n = 65
             xs = x0 + np.arange(n) * (size / (n - 1))
             ys = y0 + np.arange(n) * (size / (n - 1))
             _, U = heightmap.surface(frame, lambda la, lo: _s.dem.sample(la, lo, rock_zoom), xs, ys)
             rgb = rockfacemod.rock(rgb, frame, x0, y0, size, U, x0, y0, size / (n - 1))
-        except Exception as e:
+        except Exception as e:      # (no rock: not kept, rule K)
             log.debug("base photo: rock faces: %s", e)
+            revisit.fault(here=True)
             U = None
         if tex.get("snow") is not None:     # (earthd.Server.write_base: winter's snow after the roads and rock)
             import snowcover
@@ -4954,6 +4970,7 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
             revisit.place(blobs["mask.dds"], mask[0])       # (a kept file: hard-linked, nothing written)
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
+        built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
         if not quick:
             _keep_fin(k, built, tex, mask, got, lat, lon)
         return built, got
@@ -5106,9 +5123,12 @@ _geo_t = threading.local()
 
 def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask):
     import imagery as imagerymod
+    import revisit
     import rockface as rockfacemod
     tg = time.perf_counter()
-    built = _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout)    # (its CPU counted here)
+    with revisit.scope() as gb:     # (the geometry's own record: a texture the server renders on its grid, rule K)
+        built = _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout)    # (its CPU counted here)
+    built.revisit_faults = revisit.record(gb)
     _geo_t.v = time.perf_counter() - tg
     im = _imagery(tex)
     frame = geodesy.EnuFrame(lat, lon)
@@ -5128,8 +5148,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             return built, None              # again)
         except Exception as e:      # (the plain photo, not kept: made again)
             log.debug("far tile %s: generated ground: %s: %s", tile.key, type(e).__name__, e)
-            import revisit
-            revisit.fault()
+            revisit.fault(here=True)
             rgb = None
     try:
         if rgb is None:
@@ -5150,8 +5169,9 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             try:
                 paint = surfacemod.square_paint_layers(frame, *sq, px, px, _paint_surface(), _s.widths,
                                                        pads=tex.get("pads") or ())
-            except Exception as e:
+            except Exception as e:      # (no roads painted: not kept, rule K)
                 log.debug("road faces of %s: %s", tile.key, e)
+                revisit.fault(here=True)
         road = water = None
         if tex.get("snow") is not None and surfacemod.far_photo_roads(tile.size, px):     # (earthd.Server.snow_masks)
             road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
@@ -5163,8 +5183,9 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         try:
             g = np.asarray(built.grid)
             rgb = rockfacemod.rock(rgb, frame, *sq, g, x0, y0, tile.size / (g.shape[1] - 1))
-        except Exception as e:
+        except Exception as e:      # (no rock: not kept, rule K)
             log.debug("rock faces of %s: %s", tile.key, e)
+            revisit.fault(here=True)
     import roads as roadsmod
     if rgb is not None and roadsmod.ROADS_IN_GROUND:          # (earthd.Server.road_faces)
         try:
@@ -5172,16 +5193,18 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             # (the server's pads with the job; a helper's: none. The far pool's processes had no Surface, and the
             # textures made here went without their roads painted in)
             rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=tex.get("pads") or ())
-        except Exception as e:
+        except Exception as e:      # (no roads painted: not kept, rule K)
             log.debug("road faces of %s: %s", tile.key, e)
+            revisit.fault(here=True)
     if mask:                            # (earthd.Server.write_road_mask)
         try:
             import surface as surfacemod
             m = surfacemod.road_mask(frame, *sq, mask[1], _paint_surface(), _s.widths)
             if m is not None:
                 imagerymod.write_dds(mask[0], np.repeat(m[..., None], 3, axis=2))
-        except Exception as e:
+        except Exception as e:      # (no road mask: not kept, rule K)
             log.debug("road mask of %s: %s", tile.key, e)
+            revisit.fault(here=True)
     if rgb is not None:
         if tex.get("snow") is not None:     # (earthd.Server.finish_tile_texture: after the roads)
             g = None if built.grid is None else np.asarray(built.grid, np.float64)
