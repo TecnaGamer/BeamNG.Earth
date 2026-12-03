@@ -1935,6 +1935,8 @@ class RunFlagTest(unittest.TestCase):
             p("beammp_up", return_value=beammp)
             p("wait_for_game", return_value=True)
             p("stop_server")
+            p("wait_server")    # (ecore-server-pin's --no-game wait polls server.poll() under the mocked sleep: the
+            #                    mock server never ends, so the real one spins; it stands in for server.wait() here)
             st.enter_context(mock.patch.object(bmplaunch, "stop"))
             st.enter_context(mock.patch.object(launcher.time, "sleep"))
             st.enter_context(mock.patch.object(launcher.subprocess, "Popen", popen))
@@ -2176,9 +2178,8 @@ class SpawnSitesTest(unittest.TestCase):
                                   "spawnle", "spawnlp", "spawnlpe", "posix_spawn", "posix_spawnp", "fork",
                                   "forkpty")})
     KNOWN = {   # (file, function, call): (how many references, what it starts)
-        ("launcher.py", "watch_parent.run", "subprocess.run"): (1, "tasklist (Windows parent check)"),
         ("launcher.py", "start_server", "subprocess.Popen"): (1, "the world server"),
-        ("launcher.py", "stop_server", "subprocess.run"): (1, "taskkill"),
+        ("launcher.py", "taskkill_tree", "subprocess.Popen"): (1, "taskkill /T /F, bounded (ecore-server-pin round 16; was stop_server's subprocess.run)"),
         ("launcher.py", "windows_game_main_pids", "subprocess.run"): (1, "PowerShell process list"),
         ("launcher.py", "game_pids", "subprocess.run"): (1, "pgrep / tasklist"),
         ("launcher.py", "steam_launch", "os.startfile"): (1, "Steam link (Windows)"),
@@ -2199,7 +2200,7 @@ class SpawnSitesTest(unittest.TestCase):
         ("launcher.py", "start_replaced", "subprocess.Popen"): (1, "the replaced launcher"),
         ("launcher.py", "_fork_parent_pid", "from multiprocessing import"): (1, "multiprocessing.spawn.is_forking: reads argv, starts nothing (ram-report-v2's spawned_child, met at the friday merge)"),
         ("bmplaunch.py", "start", "subprocess.Popen"): (1, "BeamMP's launcher (--no-launch: it never starts the game)"),
-        ("bmplaunch.py", "stop", "subprocess.run"): (1, "taskkill"),
+        ("bmplaunch.py", "taskkill_tree", "subprocess.Popen"): (1, "taskkill /T /F, bounded (ecore-server-pin round 16; was stop's subprocess.run)"),
         ("start.py", "server_flags", "subprocess.run"): (1, "python -c (server flags)"),
         ("start.py", "run_logged", "subprocess.call"): (2, "the world server (source run)"),
         ("start.py", "run_logged", "subprocess.Popen"): (1, "the world server (source run)"),
