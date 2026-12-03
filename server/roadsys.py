@@ -1358,6 +1358,18 @@ def _regions_of(la, lo):
     return (np.int64(FRAME_Z) << 48) | (xs << 24) | ys
 
 
+def _square_pins(fid, frame, sq, cell_fn, ground_ll):
+    """Square sq's terrain target lines: [(xy (n, 2) in the frame, lat (n,), lon (n,), height (n,), half width, fade
+    (n,), share (n,))], heights blended over it and the neighbours its lines' bands reach, the points of its own
+    region only; None when a square is not at hand (the asker's scope faulted)."""
+    import revisit
+    with revisit.scope() as ps:
+        got = _square_pins_in(fid, frame, sq, cell_fn, ground_ll)
+    if not ps.complete:
+        revisit.fault(here=True)
+    return got[0]
+
+
 def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     """_square_pins' work, in its own revisit scope: (lines or None, memo entry or None)."""
     import fast
