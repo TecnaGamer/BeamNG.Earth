@@ -13909,7 +13909,7 @@ def run(ap, args):
     elif args.chosen:
         log.info("the settings page: the server on %s", ", ".join(args.chosen))
     import cliffsettings
-    cliffsettings.capture_startup()
+    cliffsettings.capture_startup(settings=args.settings_file)   # (the start's one read: tq259 round 6, Codex r259e #2)
     try:            # (the same moment's start-time values for the settings page's restart button: srvrestart.py)
         args.start_settings, args.start_fixed = (srvrestartmod.start_view(
             args.user_dir, square=heightmap.SQUARE, hand=hand, settings=getattr(args, "settings_file", None))

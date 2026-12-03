@@ -776,6 +776,128 @@ class OneViewPerStartTest(unittest.TestCase):
         self.assertEqual(cpupin.snapshot_text(None), ("{}", False))
 
 
+class Round6OneViewTest(unittest.TestCase):
+    """tq259 round 6 (Codex r259e-ecore #2): every consumer of a start's settings, the cliff choice on both sides
+    included, is derived from the start's ONE read; a published value that does not parse is the defaults, never the
+    file read again; the reader locates the file by either casing but never reopens the other after a failed read."""
+    A = {"version": 4, "naturalCliffs": False, "cliffRoadCuts": False}     # the read the start took (cliffs off)
+    B = {"version": 4}                                                    # saved later (defaults: cliffs on)
+
+    def reads(self):
+        got = []
+
+        def read(user_dir):
+            got.append(user_dir)
+            return dict(self.A if len(got) == 1 else self.B)
+        return got, read
+
+    def cliff_prep(self):
+        """Patches around cliffstock.prepare_enabled: the native module and the asset work faked; the choice its
+        texture step would act on recorded (clifftextures.prepare is only reached for an enabled choice)."""
+        import cliffsettings
+        import cliffstock
+        import clifftextures
+        import modtextures
+        seen = []
+
+        def textures(user_dir, env, diagnostic=print):
+            seen.append(cliffsettings.CliffSettings.from_env(dict(env, BNGE_USER_DIR=str(user_dir))))
+        return seen, [mock.patch.object(modtextures, "native"),
+                      mock.patch.object(clifftextures, "prepare", side_effect=textures),
+                      mock.patch.object(cliffstock, "prepare"), mock.patch.object(cliffstock, "prepare_ground"),
+                      mock.patch.object(cliffstock, "prepare_models")]
+
+    def run_patched(self, patches, fn):
+        for p in patches:
+            p.start()
+        try:
+            return fn()
+        finally:
+            for p in reversed(patches):
+                p.stop()
+
+    def test_launcher_cliff_prep_uses_the_start_read_without_restart(self):
+        import launcher
+        got, read = self.reads()
+        seen, ps = self.cliff_prep()
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "row"), mock.patch.object(launcher, "pick_cache_dir", return_value=folder), \
+                mock.patch.object(launcher, "game_install_dir", return_value=None), \
+                mock.patch.object(experimental, "read_settings", side_effect=read), \
+                mock.patch.object(srvrestart, "supervisor_env", side_effect=RuntimeError("no restart")), \
+                mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "", "BNE_CLIFFS": "on"}, clear=False):
+            os.environ.pop(srvrestart.START_ENV, None)
+            self.run_patched(ps, lambda: launcher.start_server(folder, [], os.path.join(folder, "server.log")))
+        env = popen.call_args.kwargs["env"]
+        self.assertEqual(len(got), 1, "one read")
+        self.assertEqual(seen, [], "the cliffs are off in the start's read; the newer file never decides")
+        import cliffsettings
+        self.assertFalse(cliffsettings.CliffSettings.from_env(env).enabled)
+
+    def test_start_py_cliff_prep_uses_the_start_read_without_restart(self):
+        import start
+        got, read = self.reads()
+        seen, ps = self.cliff_prep()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(start.install, "say"), \
+                mock.patch.object(start, "server_log_path", return_value=None), \
+                mock.patch.object(experimental, "read_settings", side_effect=read), \
+                mock.patch.object(srvrestart, "supervisor_env", side_effect=RuntimeError("no restart")):
+            envs = []
+            self.run_patched(ps, lambda: start.run_restarting(["x"], folder, {"PATH": "x", "BNE_CLIFFS": "on"},
+                                                              run=lambda c, p, e: envs.append(e) or 0))
+        self.assertEqual(len(got), 1, "one read")
+        self.assertEqual(seen, [], "the cliffs are off in the start's read")
+
+    def test_server_cliff_choice_is_the_start_dict_and_published(self):
+        import cliffsettings
+        reads = []
+        with mock.patch.dict(os.environ, {"BNE_CLIFFS": "1"}, clear=False), \
+                mock.patch.object(experimental, "read_settings", side_effect=lambda u: reads.append(u) or dict(self.B)), \
+                mock.patch.object(cliffsettings, "SETTINGS"):
+            for k in (srvrestart.START_ENV, cliffsettings.CHOICES_ENV):
+                os.environ.pop(k, None)
+            cliffsettings.capture_startup(settings=dict(self.A))
+            self.assertFalse(cliffsettings.SETTINGS.enabled, "the start's dict, not the newer file")
+            worker = cliffsettings.CliffSettings.from_env(dict(os.environ))
+            self.assertEqual(worker, cliffsettings.SETTINGS, "a worker sees the published choice")
+            self.assertIn(cliffsettings.CHOICES_ENV, os.environ)
+        self.assertEqual(reads, [], "no read")
+
+    def test_unparseable_published_values_are_the_defaults_never_the_file(self):
+        import cliffsettings
+        with mock.patch.object(experimental, "read_settings", side_effect=AssertionError("read")):
+            for env in ({srvrestart.START_ENV: "junk"}, {srvrestart.START_ENV: "[1]"}, {srvrestart.START_ENV: "{}"},
+                        {cliffsettings.CHOICES_ENV: "junk"}, {cliffsettings.CHOICES_ENV: "[1]"},
+                        {cliffsettings.CHOICES_ENV: "junk", srvrestart.START_ENV: json.dumps({"values": self.A})}):
+                with self.subTest(env=env):
+                    got = cliffsettings.CliffSettings.from_env(dict(env, BNE_CLIFFS="1"))
+                    self.assertEqual(got, cliffsettings.CliffSettings.from_env({"BNE_CLIFFS": "1"}, {}))
+
+    def test_earthd_freezes_the_cliffs_from_its_one_read(self):
+        import inspect
+        import earthd
+        self.assertIn("capture_startup(settings=args.settings_file)", inspect.getsource(earthd.run))
+
+    def test_reader_never_reopens_the_other_casing_after_a_failed_read(self):
+        import cpupin
+        for reader in (experimental.read_settings, cpupin.settings_file):
+            with self.subTest(reader=reader.__module__), tempfile.TemporaryDirectory() as folder:
+                os.makedirs(os.path.join(folder, "settings"))
+                main = os.path.join(folder, "settings", "beamngEarth.json")
+                lower = os.path.join(folder, "settings", "beamngearth.json")
+                with open(lower, "w", encoding="utf-8") as f:
+                    json.dump({"serverCores": "2"}, f)
+                self.assertEqual(reader(folder), {"serverCores": "2"}, "found by the other casing")
+                with open(main, "w", encoding="utf-8") as f:
+                    f.write("{half")
+                self.assertEqual(reader(folder), {}, "a located file that does not parse: {}, not the other one")
+                os.remove(main)
+                os.mkdir(main)
+                self.assertEqual(reader(folder), {}, "located but unreadable: {}")
+
+
 class RestartExtraTest(unittest.TestCase):
     def test_cache_folder_read_again(self):
         import launcher

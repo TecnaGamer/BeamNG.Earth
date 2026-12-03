@@ -33,8 +33,11 @@ def prepare_enabled(game_dir, user_dir, *, env=None, diagnostic=print):
     if not enabled:
         return None
     modtextures.native()  # Also makes server modules available to standalone installers.
-    from cliffsettings import CliffSettings
-    if not CliffSettings.from_env(dict(env, BNGE_USER_DIR=str(user_dir))).enabled:
+    from cliffsettings import CliffSettings, frozen_env
+    # (the choice frozen once, the supervisor's published one or the installer's one read; every step below reads it
+    # from env, never the file again: tq259 round 6)
+    env = frozen_env(dict(env, BNGE_USER_DIR=str(user_dir)))
+    if not CliffSettings.from_env(env).enabled:
         return None
     import clifftextures
     clifftextures.prepare(user_dir, env, diagnostic)

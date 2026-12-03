@@ -696,6 +696,11 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     if not settings_ok:
         say("The settings file could not be read; the world server starts with the default settings.")
     restart_env(user_dir, env, restart_times, settings)
+    try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6)
+        import cliffsettings
+        env = cliffsettings.frozen_env(env, settings)
+    except Exception:
+        pass
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock

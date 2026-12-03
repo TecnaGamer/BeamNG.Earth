@@ -219,6 +219,11 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         sr.supervisor_env(env, settings, base_env=base_env, times=times)
     except Exception:
         pass                            # (no restart button then)
+    try:            # (the cliff choice of the same read, frozen for the preparation and the server: tq259 round 6)
+        import cliffsettings
+        env = cliffsettings.frozen_env(env, settings)
+    except Exception:
+        pass
     return env, ids
 
 

@@ -103,15 +103,24 @@ SINCE_VERSION = {"roadSigns": 3}
 
 def read_settings(user_dir):
     """The mod's settings file in the game's user folder as a dict ({} when there is none or it is unreadable: any
-    failure of the read, e.g. RecursionError on a deeply nested file, never an exception out of here, tq259 round 4)."""
+    failure of the read, e.g. RecursionError on a deeply nested file, never an exception out of here, tq259 round 4).
+    The other casing only LOCATES the file (the game writes it in lower case on Linux): the first name that exists is
+    the file, and a failed read of it is {} (tq259 round 6, Codex r259e #2: a retry after a failed read could open the
+    same file again on a case-insensitive volume, a newer save). The one reader (cpupin.settings_file is this)."""
     if not user_dir:
         return {}
     for name in (SETTINGS_FILE[1], SETTINGS_FILE[1].lower()):
         try:
-            with open(os.path.join(user_dir, SETTINGS_FILE[0], name), encoding="utf-8") as f:
+            f = open(os.path.join(user_dir, SETTINGS_FILE[0], name), encoding="utf-8")
+        except (FileNotFoundError, NotADirectoryError):
+            continue                    # (not under this name)
+        except Exception:
+            return {}                   # (there but not openable: denied, a folder)
+        try:
+            with f:
                 d = json.load(f)
         except Exception:
-            continue
+            return {}
         return d if isinstance(d, dict) else {}
     return {}
 

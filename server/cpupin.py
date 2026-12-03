@@ -552,19 +552,10 @@ PRIORITIES = ("low", "normal")
 
 
 def settings_file(user_dir):
-    """The settings page's file as a dict ({} when there is none, it is unreadable (any failure of the read, e.g.
-    RecursionError on a deeply nested file: never an exception out of here, tq259 round 4) or not an object). The game
-    writes its file names in lower case on Linux (settings/beamngearth.json)."""
-    if not user_dir:
-        return {}
-    for name in (MOD_SETTINGS[1], MOD_SETTINGS[1].lower()):
-        try:
-            with open(os.path.join(user_dir, MOD_SETTINGS[0], name), encoding="utf-8") as f:
-                d = json.load(f)
-        except Exception:
-            continue
-        return d if isinstance(d, dict) else {}
-    return {}
+    """The settings page's file as a dict ({} when there is none, it is unreadable or not an object): the one reader,
+    experimental.read_settings (tq259 round 6: this module's own copy retried the other casing after a failed read)."""
+    import experimental
+    return experimental.read_settings(user_dir)
 
 
 SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # the supervisor's settings read, JSON, for the server it starts
