@@ -247,7 +247,10 @@ do
 end
 
 -- (adversarial pass: a clear cut short by a failing delete; the next updates still remove the rest, and a later set
--- is made: removeAll bumps first, and update's anchor check retries it)
+-- is made. What makes it recover is update's anchor check, outside the version gate: removeAll throws before it clears
+-- madeAnchor, so the next update calls it again (want is nil). The bump positions in clear and removeAll are not
+-- load-bearing on this path (dev's clear passed it too; r263e Low): the test checks the recovery path itself and the
+-- one bump a failed clear must still make, riversVersion, which ambience's river sounds follow)
 do
   local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
   sea.clear()
@@ -257,7 +260,10 @@ do
   T.check(j and blocks()[sea.PREFIX .. 'k'], 'failing clear: set made (test setup)')
   local realDelete = j.delete
   j.delete = function(self) self.delete = realDelete; error('injected delete failure') end
+  local rv = sea.riversVersion
   T.check(not pcall(sea.clear), 'failing clear: clear threw (test setup)')
+  T.check(sea.riversVersion ~= rv, 'a clear cut short by a failing delete still bumps riversVersion')
+  T.check(sea.status().tiles > 0, 'failing clear: tiles left for update to remove (test setup: the retry path runs)')
   sea.update(8, p0)
   T.check(next(blocks()) == nil, 'a clear cut short by a failing delete: the next update removes every tile')
   sea.onMessage({ type = 'sea', anchorId = 8, tiles = { tile('j', 0, 0, 0, 512) } })
