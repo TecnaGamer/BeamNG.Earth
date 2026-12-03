@@ -53,11 +53,12 @@ class Lease:
     """One admitted writer of far tile slot ck. gen: its generation at admission; attempt: its current write attempt's
     (gen at first, a new one per regen()); fut: the future joiners wait on (None for a restore: they wait in after());
     snow_gen: the snow generation its render reads (None: not checked, as for a restore)."""
-    __slots__ = ("ck", "kind", "gen", "attempt", "fut", "snow_gen", "dirty")
+    __slots__ = ("ck", "kind", "gen", "attempt", "fut", "snow_gen", "dirty", "event")
 
     def __init__(self, ck, kind, gen, snow_gen):
         self.ck, self.kind, self.gen, self.attempt, self.fut, self.snow_gen = ck, kind, gen, gen, None, snow_gen
         self.dirty = False      # a re-render asked while it held the slot (O6)
+        self.event = False      # ... for a new input (an event, not a periodic check): its RETEX_REPEAT count restarts
 
     def __repr__(self):
         return f"Lease({self.ck!r}, {self.kind}, gen {self.gen}, attempt {self.attempt})"

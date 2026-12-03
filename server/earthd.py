@@ -972,6 +972,11 @@ RETEX_RATE = 8.0
 MAP_RETEX_BOOST = 4         # the 3D map open: RETEX_INFLIGHT and RETEX_RATE times this (retexture: in workers)
 RETEX_INFLIGHT = 2         # (2: the 3D map's quick textures sharpen as their photos come, 2026-11-07)
 RETEX_REPEAT = 3
+# A refused dispatch (a shut tile pool, no thread to start; Codex r259c S1, S2): asked again after a bounded wait.
+RENEW_REFUSED_S = 1.0       # s; a refused restamp waits this, doubling, before collect renews again
+RENEW_REFUSED_MAX = 3       # refusals of one slot's restamp in a row: its record dropped, the tile failed (one ERROR)
+RETEX_REFUSED_S = 1.0       # s; a refused live re-render: the pump woken after this, doubling
+RETEX_REFUSED_MAX_S = 30.0
 SNOW_HIST_MAX = 64          # snow generations whose fields are kept (Server._snow_since; older: made again)
 # Shown in the mod's UI (V1_3_SPEC §C), after the imagery credits.
 ELEVATION_CREDIT = "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen"
@@ -1395,6 +1400,9 @@ class Server:
         self.retex_busy = 0
         self._retex_next = 0.0
         self._retex_timer = None
+        self._retex_refused_n = 0      # refused live re-renders in a row (the wake after one: RETEX_REFUSED_S doubling)
+        self.renew_refused = {}        # ck -> refused restamps in a row (_renew_refused)
+        self.tile_refused = 0          # refused far builds (the first few warned)
         self.retex_stats = {"started": 0, "sent": 0, "dropped": 0}
         self.tone = tone
         self.imagery = (imagerymod.Imagery(os.path.join(cache_dir, "imagery"), imagery, tone=tone,
@@ -7944,8 +7952,14 @@ class Server:
                 # refused (a shut tile pool, no thread to start): fn never runs, ck stays free. A failed future, not a
                 # raise: native FarState.pump calls this with `?`, so the raise ended the game's far stream
                 # (Connection.stream); a failed tile is marked failed (asked again after a regroup or rebase)
+                # (retrieved at once: the native coarse prebuild drops the futures it builds ahead, and each logged
+                # "Future exception was never retrieved"; collect and awaiters still read the error; Codex r259c nit)
                 f = loop.create_future()
                 f.set_exception(e)
+                f.exception()
+                self.tile_refused = getattr(self, "tile_refused", 0) + 1
+                if self.tile_refused <= 3:
+                    log.warning("far tile build not started: %r", e)
                 return f
             fut = lease.fut
             fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
@@ -8123,11 +8137,15 @@ class Server:
         that changed before the change) asked again for the slot's record now."""
         if not lease.dirty:
             return
-        lease.dirty = False
+        event, lease.dirty, lease.event = lease.event, False, False
         info = self.tiles.get(lease.ck)
         if info is None or info.material is None:
             return              # (nothing published: the next writer reads the changed input)
-        info.stale, info.retex_repeat = True, 0     # (a new input, not a loop: the RETEX_REPEAT count starts over)
+        info.stale = True
+        if event:
+            # (a new input, not a loop: the RETEX_REPEAT count starts over; a repeated observation (the periodic size
+            # check) is no input, or its count restarted at every release and the cap never held: Codex r259c S3)
+            info.retex_repeat = 0
         self.retex_request(lease.ck, pump)
 
     def _far_dispatch(self, loop, fn, *args):
@@ -8160,9 +8178,13 @@ class Server:
         ck = lease.ck
         try:
             work = farowner.dispatch(loop, self.tile_pool, self._write_reslot, ck, info)
-        except BaseException:           # (refused: it never runs; the lease goes with the task's failure)
+        except Exception as exc:        # (refused: it never runs, the lease goes)
+            farowner.release(self, lease)
+            return await self._renew_refused(ck, exc)
+        except BaseException:
             farowner.release(self, lease)
             raise
+        self.__dict__.get("renew_refused", {}).pop(ck, None)
         try:
             try:
                 renewed = await asyncio.shield(work)
@@ -8191,6 +8213,30 @@ class Server:
             else:
                 work.add_done_callback(lambda f: (f.cancelled() or f.exception(),
                                                   farowner.release(self, lease) and self._far_redo(lease)))
+
+    async def _renew_refused(self, ck, exc):
+        """A restamp refused (Codex r259c S1): the renewal's future failed with the record cached, so collect logged
+        "the cached record sent" and renewed again at once, forever. Now it waits RENEW_REFUSED_S doubling and resolves
+        (collect sees the name still not owned and renews again); the RENEW_REFUSED_MAX-th refusal in a row drops the
+        record (as native rebuild_renewal does) and fails: collect's ONE error, the key failed (asked again after a
+        regroup or rebase)."""
+        counts = self.__dict__.setdefault("renew_refused", {})
+        n = counts.get(ck, 0) + 1
+        if n < RENEW_REFUSED_MAX:
+            counts[ck] = n
+            wait = RENEW_REFUSED_S * 2 ** (n - 1)
+            if n == 1:
+                log.warning("far tile %s of anchor %d: material name renewal not started (%r), again in %.1f s",
+                            ck[1], ck[0], exc, wait)
+            await asyncio.sleep(wait)
+            return self.tiles.get(ck)
+        counts.pop(ck, None)
+        rec = self.tiles.get(ck)
+        if rec is not None and not farowner.busy(self, ck) and \
+                (rec.material is None or not self.matslots.owns(ck, rec.material)):
+            self.tiles.pop(ck, None)
+            self.matslots.release(ck)
+        raise RuntimeError(f"far tile renewal refused {n} times ({exc!r}): its record dropped, built again when asked")
 
     def _evict_tile(self, ck):
         info = self.tiles.pop(ck)
@@ -8262,7 +8308,7 @@ class Server:
                 info.stale = True
                 if reset_backoff:
                     info.retex_repeat = 0
-                self.retex_request(ck, pump=False)
+                self.retex_request(ck, pump=False, event=reset_backoff)
         self._retex_pump()
 
     def _region_status(self, rk):
@@ -8290,7 +8336,7 @@ class Server:
         info.cm_pending = info.cm_pending - {rk}
         if changed:
             info.stale = True
-            self.retex_request(ck, pump)
+            self.retex_request(ck, pump, event=True)
 
     # --- live retexture (far_retex) ---------------------------------------------------------
     def _retex_viewers(self, ck):
@@ -8320,6 +8366,8 @@ class Server:
         lease = self.far_owner.get(ck)
         if lease is not None:
             lease.dirty = True
+            if event:
+                lease.event = True
         if info is None:
             info = self.tiles.get(ck)
         if info is None or info.material is None:
@@ -8334,12 +8382,15 @@ class Server:
             self.retex_request(ck, pump)
         return fresh
 
-    def retex_request(self, ck, pump=True):
+    def retex_request(self, ck, pump=True, event=False):
         """A stale tile to re-render live if some mod shows it (event loop). Asked while a writer holds the slot: that
-        lease is marked (farowner O6), the record it publishes is asked again after it."""
+        lease is marked (farowner O6), the record it publishes is asked again after it; for an event (a new input) its
+        RETEX_REPEAT count starts over then too (_far_redo)."""
         lease = self.far_owner.get(ck)
         if lease is not None:
             lease.dirty = True
+            if event:
+                lease.event = True
         if self.retex_rate <= 0 or self.imagery is None:
             return
         self.retex_todo.add(ck)
@@ -8406,13 +8457,18 @@ class Server:
             except Exception as e:          # refused (a shut pool, no thread to start): fn never runs, ck stays free
                 # (the raise went to retex_request, the done callbacks and Connection._stream's pump: it ended that
                 # game's far stream); asked again at the next pump, rate-bounded by _retex_next above
+                # (and ONE wake armed, RETEX_REFUSED_S doubling: outside the map nothing pumped it again, Codex r259c S2)
                 self.retex_todo.add(ck)
                 self.retex_stats["refused"] = self.retex_stats.get("refused", 0) + 1
                 if self.retex_stats["refused"] <= 3:
                     log.warning("live retexture not started: %r", e)
+                n = self._retex_refused_n = getattr(self, "_retex_refused_n", 0) + 1
+                self._retex_timer = loop.call_later(min(RETEX_REFUSED_MAX_S, RETEX_REFUSED_S * 2 ** min(n - 1, 16)),
+                                                    self._retex_wake)
                 return
             if lease is None:               # (_retex_pick passed over busy slots: not reached)
                 continue
+            self._retex_refused_n = 0
             fut = lease.fut
             fut.add_done_callback(lambda f, ck=ck, lease=lease: self._tile_done(ck, f, lease))
             fut.add_done_callback(self._retex_done)
@@ -8571,6 +8627,9 @@ class Server:
             for ck in [k for k in self.tex_rev if k[0] == aid]:
                 del self.tex_rev[ck]
             self.retex_todo = {ck for ck in self.retex_todo if ck[0] != aid}
+            refused = self.__dict__.get("renew_refused", {})
+            for ck in [k for k in refused if k[0] == aid]:
+                del refused[ck]
             for rk in list(self.cm_waiting):    # (a teleport: regions far from the new anchor never finish)
                 self.cm_waiting[rk] = {ck for ck in self.cm_waiting[rk] if ck[0] != aid}
                 if not self.cm_waiting[rk]:

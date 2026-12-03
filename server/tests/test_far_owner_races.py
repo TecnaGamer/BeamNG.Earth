@@ -824,12 +824,15 @@ class ExitsAndIntent(unittest.TestCase):
             s.loop = asyncio.get_running_loop()
             info = self.cache(ck, tile)
             s.tile_pool.shutdown(wait=True)
-            req = s.renew_slot(ck, info, h.anchor, tile)
-            self.assertEqual(s.far_owner[ck].kind, "renew")
-            with self.assertRaises(RuntimeError):
-                await asyncio.wait_for(req, WAIT_S)
-            await asyncio.sleep(0)
-            self.assertEqual((s.far_owner, s.renewing, s.tile_inflight), ({}, set(), {}))
+            with mock.patch.object(earthd, "RENEW_REFUSED_S", 0.05), self.assertLogs(earthd.log, "WARNING"):
+                req = s.renew_slot(ck, info, h.anchor, tile)
+                self.assertEqual(s.far_owner[ck].kind, "renew")
+                await asyncio.sleep(0.01)
+                # (released at once; the renewal waits RENEW_REFUSED_S, then resolves to the cached record: collect
+                # renews again, the RENEW_REFUSED_MAX-th refusal fails: RefusalRearm S1)
+                self.assertEqual((s.far_owner, s.renewing, s.tile_inflight), ({}, set(), {}))
+                self.assertFalse(req.done())
+                self.assertIs(await asyncio.wait_for(req, WAIT_S), info)
             self.assertIsNotNone(farowner.admit(s, ck, "build"))    # (the slot free again: a later request writes)
         asyncio.run(run())
         self.assertEqual(h.entered, [])
@@ -2235,8 +2238,11 @@ class CallerSignatures(unittest.TestCase):
                 tree = ast.parse(open(p, encoding="utf-8").read())
             except (SyntaxError, UnicodeDecodeError):
                 continue
+            # (farfail.tile_done itself makes a dev tree's two-argument call when the server has no lease table)
+            exempt = {n for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "tile_done"
+                      and p.endswith(os.path.join("portcheck", "farfail.py")) for n in ast.walk(f)}
             for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node not in exempt and \
                         node.func.attr == "_tile_done" and not any(isinstance(a, ast.Starred) for a in node.args):
                     # (ck, fut, lease) on an instance; through the class (`Server._tile_done(srv, ...)`, `S` bound to
                     # earthd.Server: a capitalised receiver name) self is passed too
