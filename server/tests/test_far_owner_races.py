@@ -2472,6 +2472,7 @@ class SlotRefusalAndIntent(unittest.TestCase):
             s._retex_next = 0
             s.retex_request(ck)
             w = await h.entered_n("build", ck, 1)
+            s._cm_ready(rk, True)               # (the region's report while it renders: an event for this render)
             h.open(w)                           # (its record: made without the region, ready now)
             await h.entered_n("build", ck, 2)
             h.cm_pending = frozenset()          # (the re-render's record: its region is in)

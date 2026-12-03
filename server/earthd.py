@@ -1388,6 +1388,8 @@ class Server:
             self.colormatch.add_listener(self._cm_listener)
         self.loop = None                    # the event loop (set by tile()), for the colormatch listener
         self.cm_waiting = {}                # region -> {(anchorId, key)} rendered without its correction
+        self.cm_seq = 0                     # region ready reports so far (_cm_ready); farowner Lease.cm_seq reads it
+        self.cm_ready_seq = {}              # region -> the number of its latest ready report (one int per region)
         self.tex_rev = {}                   # (anchorId, key) -> texture revision of its next build
         # live retexture (far_retex): stale tiles to re-render while shown, the renders running, the
         # earliest start of the next one, its timer, and the counts for the log / tests
@@ -8083,16 +8085,32 @@ class Server:
             self.degraded_fails[ck] = fails
             backoff = min(300.0, 15.0 * (2 ** min(fails - 1, 5)))
             self.degraded_retry[ck] = time.monotonic() + backoff
+        # Regions it was rendered without, before the repeat count (which reads info.stale). Only a region's ready
+        # REPORT is a new input (_cm_ready): one numbered above this attempt's admission came while it rendered, an
+        # event, settled after the count so its reset is final (counted after the settle, the new record went back to
+        # the cap and never rendered, Codex r259h S3). A ready status with no such report is no input: a status that
+        # cannot be trusted (a render that keeps reporting the region pending looped forever when each settle restarted
+        # the count) or its report still queued behind this callback: the record is stale under the cap and the slot
+        # keeps waiting for the report (cm_waiting), which then settles it as the event.
+        events, seen, since = [], self.__dict__.get("cm_ready_seq", {}), getattr(lease, "cm_seq", 0)
+        marked = False
+        for rk in sorted(info.cm_pending, key=str):
+            st = self._region_status(rk)
+            if st is not None and seen.get(rk, 0) > since:
+                events.append((rk, st))     # reported ready while it rendered
+                continue
+            if st:
+                info.stale = marked = True
+            if st is None or st:
+                self.cm_waiting.setdefault(rk, set()).add(ck)
+            else:                           # (ready, changes nothing: nothing to wait for)
+                info.cm_pending = info.cm_pending - {rk}
         if before is not None and info is not before:     # a re-render: stale at once again, or not
             info.retex_repeat = (0 if recovered else before.retex_repeat) + 1 if info.stale else 0
-        # (after the repeat count: a region ready meanwhile that changes the texture is an event and starts the count
-        # over (retex_request); counted after it, the new record went back to the cap and never rendered, Codex r259h S3)
-        for rk in sorted(info.cm_pending, key=str):     # regions it was rendered without
-            st = self._region_status(rk)
-            if st is None:
-                self.cm_waiting.setdefault(rk, set()).add(ck)
-            else:                           # ready meanwhile (while the texture was being rendered)
-                self._cm_settle(ck, rk, st, pump=False)
+        if marked:                          # (asked under the cap: _retex_pick drops it at RETEX_REPEAT)
+            self.retex_request(ck, pump=False)
+        for rk, st in events:
+            self._cm_settle(ck, rk, st, pump=False)
         if moved and info.material is not None and info.texture is not None and not info.stale and \
                 Server._snow_since(self, gen0, ck, info):
             # (submitted before a snow change that changes its look, a first build too: it may have read the old
@@ -8369,7 +8387,11 @@ class Server:
         """The far tiles whose textures were rendered without the region's correction (colour match or
         de-shadow): if it changes them they are stale. tile() renders the texture again (only the
         texture, under the next revision's name) whenever the tile is sent again, and a tile some mod
-        shows (or holds, sent) is re-rendered live and swapped with far_retex (_retex_pump)."""
+        shows (or holds, sent) is re-rendered live and swapped with far_retex (_retex_pump).
+        The report is numbered (cm_ready_seq): a render admitted before it settles the region as an event too
+        (_tile_done), a ready status without a report does not restart the RETEX_REPEAT count."""
+        self.cm_seq = getattr(self, "cm_seq", 0) + 1
+        self.__dict__.setdefault("cm_ready_seq", {})[rk] = self.cm_seq
         for ck in sorted(self.cm_waiting.pop(rk, ())):
             self._cm_settle(ck, rk, changed, pump=False)
         self._retex_pump()                  # once all are queued: the nearest goes first

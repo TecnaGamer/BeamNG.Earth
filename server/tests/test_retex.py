@@ -278,14 +278,108 @@ class SchedulerTest(unittest.TestCase):
             s.retex_rate, s.imagery = earthd.RETEX_RATE, types.SimpleNamespace()
 
     def test_retex_repeat_guard(self):
+        """A stale record at RETEX_REPEAT is not rendered again for an observation (a re-ask without a new input: the
+        periodic checks), and it is for a new input: its region's ready report (Codex r259h S3: the report at the cap
+        was dropped)."""
+        s = self.s
         ck = self.add("0_1_0")
-        self.s.tiles[ck].retex_repeat = earthd.RETEX_REPEAT
+        s.tiles[ck].retex_repeat, s.tiles[ck].stale = earthd.RETEX_REPEAT, True
 
         async def body():
-            self.s._cm_ready(R, True)
+            s.retex_request(ck)                 # an observation: the cap holds
+            s.far_stale(ck)
+            for _ in range(20):
+                await asyncio.sleep(0.005)
+            self.assertEqual((self.conn.msgs, s.retex_stats["started"]), ([], 0))
+            self.assertTrue(s.tiles[ck].stale)
+            s._cm_ready(R, True)                # the region's report: an event, rendered
         self.run_loop(body)
-        self.assertEqual(self.conn.msgs, [])
-        self.assertTrue(self.s.tiles[ck].stale)
+        self.assertEqual([m["type"] for m in self.conn.msgs], ["far_retex"])
+        self.assertFalse(s.tiles[ck].stale)
+
+    def test_region_report_orderings_against_an_oracle(self):
+        """Every ordering of region ready reports, ready statuses seen before their report (the report still queued),
+        render admissions and completions, and observations (re-asks without an input), on a record starting below,
+        at and past the cap, with renders that use the region once ready (honest) or never (a status that cannot be
+        trusted): (a) no report is dropped: each one that finds the record pending or a render running is followed by
+        a render admitted after it, and an honest render ends fresh with the region in; (b) without a new report the
+        renders stop: at most RETEX_REPEAT + 1 admitted between two reports (and after the last)."""
+        import random
+        s = self.s
+        real_pool, cap = s.tile_pool, earthd.RETEX_REPEAT
+
+        class HeldPool:                         # renders run when the ordering says so
+            def __init__(self):
+                self.q, self.n = [], 0
+
+            def submit(self, fn):
+                self.q.append(fn)
+                self.n += 1
+
+        try:
+            for seed in range(160):
+                rng = random.Random(seed)
+                honest = rng.random() < 0.5
+                state = {"ready": False}
+                pool = s.tile_pool = HeldPool()
+
+                def make_tile(anchor, tile, prev=None, state=state, honest=honest):
+                    pending = frozenset() if honest and state["ready"] else frozenset({R})
+                    return replace(prev, texture=s.texture_name(anchor.id, tile.key, prev.rev + 1), rev=prev.rev + 1,
+                                   stale=False, cm_pending=pending)
+                s.make_tile = make_tile
+                s.colormatch = types.SimpleNamespace(status=lambda r, state=state: True if state["ready"] else None)
+                for name in ("tiles", "cm_waiting", "far_owner", "tile_inflight", "cm_ready_seq", "retex_want"):
+                    getattr(s, name, {}).clear()
+                s.retex_todo.clear()
+                s.retex_busy, s._retex_timer, s.retex_rate, s._retex_next = 0, None, 1e6, 0.0
+                s.matslots.release((1, "0_1_0"))
+                self.conn.msgs.clear()
+                ck = self.add("0_1_0")
+                s.tiles[ck].retex_repeat = rng.choice((0, cap - 1, cap, cap + 2))
+                s.tiles[ck].stale = rng.random() < 0.5
+                ops = [rng.choice(("report", "flip", "finish", "finish", "observe")) for _ in range(rng.randint(1, 8))]
+                reports = []                    # (pool.n at the report, a render must follow it)
+
+                async def body(pool=pool, state=state, ops=ops, reports=reports, ck=ck, honest=honest):
+                    async def settle():
+                        for _ in range(4):
+                            await asyncio.sleep(0.001)
+
+                    for op in ops:
+                        if op == "flip":        # the status turns ready, its report still queued
+                            state["ready"] = True
+                        elif op == "report":
+                            state["ready"] = True
+                            # (a render running then: an honest one reads the region in; an untrusted one needs
+                            # another render after the report)
+                            need = R in s.tiles[ck].cm_pending or (bool(s.far_owner) and not honest)
+                            reports.append((pool.n, need))
+                            s._cm_ready(R, True)
+                        elif op == "finish" and pool.q:
+                            pool.q.pop(0)()
+                        elif op == "observe":
+                            s.retex_request(ck)
+                        await settle()
+                    for _ in range(4 * cap + 8):  # drain: run what is admitted until nothing is
+                        if not pool.q:
+                            break
+                        pool.q.pop(0)()
+                        await settle()
+                    self.assertEqual(pool.q, [], (seed, ops))
+                self.run_loop(body, settle=0.2)
+                with self.subTest(seed=seed, honest=honest, ops=ops):
+                    bounds = [0] + [n for n, _ in reports] + [pool.n]
+                    for lo, hi in zip(bounds, bounds[1:]):
+                        self.assertLessEqual(hi - lo, cap + 1, ("renders without a new report", reports, pool.n))
+                    for n, need in reports:
+                        if need:
+                            self.assertGreater(pool.n, n, ("a report dropped", reports))
+                    info = s.tiles[ck]
+                    if honest and reports:
+                        self.assertEqual((R in info.cm_pending, info.stale), (False, False), reports)
+        finally:
+            s.tile_pool = real_pool
 
     def test_degraded_tile_retextures_and_clears_degraded_status(self):
         """A tile built without imagery is registered in s.degraded; when s.retex_degraded()
@@ -585,8 +679,10 @@ class SchedulerTest(unittest.TestCase):
 
         def make_tile(anchor, tile, prev=None):
             renders.append(tile.key)
+            # (bounded: past RETEX_REPEAT + 3 the region is in, so a loop fails with its count, not 3 s of renders)
+            pending = frozenset({R}) if len(renders) <= earthd.RETEX_REPEAT + 3 else frozenset()
             return replace(prev, texture=s.texture_name(anchor.id, tile.key, prev.rev + 1), rev=prev.rev + 1,
-                           stale=False, cm_pending=frozenset({R}))
+                           stale=False, cm_pending=pending)
         s.make_tile = make_tile
         ck = self.add("0_1_0")
 
