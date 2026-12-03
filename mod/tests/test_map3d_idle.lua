@@ -42,4 +42,19 @@ T.check(setUp(m3.onUpdate, 'previewSent', true), 'map was open again (test setup
 m3.onUpdate(0.016); m3.onUpdate(0.016); m3.onUpdate(0.016)
 T.check(#previews == 4 and previews[3] == false and previews[4] == false,
   'a failed preview shutdown is retried once the next frame, then not again: ' .. #previews)
+
+-- (round 17 sweep: shadowSaved is cleared only after the restore's setField; a failing restore (which aborts the closed
+-- frame before the preview shutdown) is retried the next frame with the preview shutdown, then nothing more)
+do
+  sky.fields.castShadows = '0'
+  local realSet = sky.setField
+  sky.setField = function(self) self.setField = realSet; error('injected setField failure') end
+  T.check(setUp(m3.onUpdate, 'shadowSaved', '1') and setUp(m3.onUpdate, 'previewSent', true), 'map open (test setup)')
+  local n0, f0 = #previews, finds
+  T.check(not pcall(m3.onUpdate, 0.016), 'the restore threw (test setup)')
+  m3.onUpdate(0.016); m3.onUpdate(0.016); m3.onUpdate(0.016)
+  T.check(sky.fields.castShadows == '1' and finds - f0 == 2, 'a failed shadow restore is retried once: ' .. (finds - f0))
+  T.check(#previews == n0 + 1 and previews[#previews] == false, 'and the preview shutdown it held back runs once')
+  sky.setField = realSet
+end
 T.done('test_map3d_idle')

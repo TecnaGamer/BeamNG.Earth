@@ -83,4 +83,21 @@ do
   T.check(sb.text() == 'Third St', 'text memo: and goes again')
   sb.reset()
 end
+-- (round 17 sweep: the memo is written only after compose returned: a compose that throws leaves the memo as it was,
+-- so the next call composes the new location, never a stale or half-written memo)
+do
+  sb.reset()
+  sb.onResult({ street = 'Main St', place = 'Town', region = 'State', country = 'Land' })
+  local a = sb.text()
+  sb.onResult({ street = 'Other St', place = 'City' })
+  -- (compose itself, SEP and the location unchanged: only a transient failure inside compose, so a memo written
+  -- before compose returned would match these inputs and hand out the old text)
+  local realConcat = table.concat
+  table.concat = function() table.concat = realConcat; error('injected failure inside compose') end
+  local ok = pcall(sb.text)
+  table.concat = realConcat
+  T.check(not ok, 'compose threw (test setup)')
+  T.check(sb.text() == sb.compose(sb.location(), nil, nil) and sb.text() ~= a, 'after a failed compose: the new text')
+  sb.reset()
+end
 T.done('test_statusbar')

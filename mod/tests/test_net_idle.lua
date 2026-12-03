@@ -66,4 +66,44 @@ for _, r in ipairs(routes) do
   pcall(function() e[1] = 'w' end)
   for f = 1, 3 do guarded(N.update(0.01), r[1] .. ': frame ' .. f .. ' after') end
 end
+-- (round 17 sweep: update takes the kept empty table (spare) before receiving, and keeps a result as the next spare only
+-- once the frame finished empty. A receive that throws part way leaves nothing aliased: every later result is either a
+-- table never handed out before or the guarded empty one, and messages after the failure still arrive.)
+do
+  package.loaded['beamngEarth/net'] = nil
+  local framing = require('beamngEarth/framing')
+  local chunks, failNext = {}, false
+  local fake2 = { settimeout = function() end, connect = function() return true end, setoption = function() end,
+    close = function() end, getpeername = function() return '127.0.0.1', 1 end, send = function(_, d) return #d end,
+    receive = function()
+      if failNext then failNext = false; error('injected receive failure') end
+      if #chunks > 0 then return nil, 'timeout', table.remove(chunks, 1) end
+      return nil, 'timeout', ''
+    end }
+  package.loaded.socket = { tcp = function() return fake2 end }
+  jsonDecode = function() return { type = 'notice' } end
+  local N2 = require('beamngEarth/net')
+  local seen, got = {}, 0
+  local function upd(label)
+    local r = N2.update(0.01)
+    if #r > 0 then
+      T.check(not seen[r], label .. ': a non-empty result is a table never handed out before')
+      seen[r] = true
+      for _, e in ipairs(r) do if type(e) == 'table' and e.type == 'notice' then got = got + 1 end end
+    else
+      T.check(not pcall(function() r[1] = 'x' end) and #r == 0 and next(r) == nil, label .. ': empty result guarded')
+    end
+    return r
+  end
+  for i = 1, 3 do upd('connect ' .. i) end
+  chunks = { framing.encode('{}') }; upd('first message')
+  T.check(got == 1, 'a message arrives (test setup): ' .. got)
+  for i = 1, 3 do upd('idle ' .. i) end
+  chunks = { framing.encode('{}') }; failNext = true
+  T.check(not pcall(N2.update, 0.01), 'receive threw (test setup)')
+  for i = 1, 3 do upd('after the failure ' .. i) end
+  chunks = { framing.encode('{}') }; upd('message after the failure')
+  for i = 1, 3 do upd('idle again ' .. i) end
+  T.check(got >= 2, 'messages after a failed receive still arrive: ' .. got)
+end
 T.done('net_idle')

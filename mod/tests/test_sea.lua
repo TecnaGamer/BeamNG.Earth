@@ -271,4 +271,28 @@ do
   T.check(blocks()[sea.PREFIX .. 'j'] ~= nil, 'and the next set is made')
 end
 
+-- (round 17 sweep: update's pass records settledVer only after a pass that found nothing missing; a create that throws
+-- leaves its tile missing (made is written last in create), so the next pass makes it, and only then it settles)
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
+  sea.clear(); sea.update(9, p0)
+  local realC, failed = createObject, false
+  createObject = function(class)
+    if not failed and class == 'WaterBlock' then failed = true; error('injected create failure') end
+    return realC(class)
+  end
+  sea.onMessage({ type = 'sea', anchorId = 9, tiles = { tile('m', 0, 0, 0, 512), tile('n', 512, 0, 0, 512) } })
+  local ok = pcall(sea.update, 9, p0)
+  createObject = realC
+  T.check(not ok and failed, 'failing create: the pass threw (test setup)')
+  sea.update(9, p0); sea.update(9, p0)
+  T.check(blocks()[sea.PREFIX .. 'm'] ~= nil and blocks()[sea.PREFIX .. 'n'] ~= nil,
+    'a pass cut short by a failing create: the next pass makes both tiles')
+  local realPairs, scans = pairs, 0
+  pairs = function(t) scans = scans + 1; return realPairs(t) end
+  sea.update(9, p0)
+  pairs = realPairs
+  T.check(scans <= 2, 'and then it settles: ' .. scans)
+end
+
 T.done('test_sea')
