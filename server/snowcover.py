@@ -192,7 +192,8 @@ def field_for(south, west, north, east):
 
 # field: (res, ci0, cj0, idx int32 (nj, ni), tables, counts) or None; leaf, wsh: the winter packs' grids round the box
 # (pack_grid: (values uint8, north, west, res, scale, nodata)) or None; credits: the data credits' ids of what it used
-Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees", defaults=(None, None, frozenset(), None))
+Spec = namedtuple("Spec", "sig field perm leaf wsh credits trees short", defaults=(None, None, frozenset(), None, False))
+# (short: a pack read failed for it (_pack_grids); not in sig: its render records a fault in look(), not kept, rule K)
 
 # The winter packs (winterpacks.py, the data repo's leaftype / watershare: ESA CCI's evergreen share, JRC's water share),
 # set by the server's main process (set_packs); without them the climate's evergreen share and the photo's water.
@@ -223,11 +224,13 @@ def _pack_window(values, north, west, res, south, west_, north_, east, pad):
 
 
 def _pack_grids(south, west, north, east):
-    """(leaf, wsh, credits, versions, trees) of the winter packs round the box (each grid None when not had)."""
+    """(leaf, wsh, credits, versions, trees, short) of the winter packs round the box (each grid None when not had;
+    short: a pack read failed)."""
     if _packs is None:
-        return None, None, frozenset(), None, None
+        return None, None, frozenset(), None, None, False
     import winterpacks
     leaf = wsh = trees = None
+    short = False
     credits = set()
     try:
         g = _packs.leaf_grid()
@@ -242,6 +245,7 @@ def _pack_grids(south, west, north, east):
     except Exception as e:
         import logging
         logging.getLogger("earthd.snowcover").debug("leaf type pack: %s: %s", type(e).__name__, e)
+        short = True
     try:
         if west <= east:
             pad = 2.0 / winterpacks.WATER_PER_DEG
@@ -255,7 +259,8 @@ def _pack_grids(south, west, north, east):
     except Exception as e:
         import logging
         logging.getLogger("earthd.snowcover").debug("water share pack: %s: %s", type(e).__name__, e)
-    return leaf, wsh, frozenset(credits), _packs.versions(), trees
+        short = True
+    return leaf, wsh, frozenset(credits), _packs.versions(), trees, short
 
 
 def credit_ids(spec):
@@ -376,7 +381,7 @@ def spec_for_box(south, west, north, east):
     perm = climate_snow() and perm_possible(south, west, north, east)
     if win is None and not perm:
         return None
-    leaf, wsh, credits, versions, trees = _pack_grids(south, west, north, east)
+    leaf, wsh, credits, versions, trees, short = _pack_grids(south, west, north, east)
     # (the packs' versions, and whether each was had for this box: what the texture is made with)
     h = hashlib.sha1(repr(("snow", LOOK_VERSION, PARAMS.tobytes(), GEO_N, perm, versions, leaf is not None,
                            wsh is not None)).encode())
@@ -388,7 +393,7 @@ def spec_for_box(south, west, north, east):
         h.update(idx.tobytes())
         h.update(tables.tobytes())
         h.update(counts.tobytes())
-    return Spec(("snow", h.hexdigest()[:20]), win, perm, leaf, wsh, credits, trees)
+    return Spec(("snow", h.hexdigest()[:20]), win, perm, leaf, wsh, credits, trees, short)
 
 
 def _look_of(win, roads):
@@ -445,7 +450,12 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
     """The earthfast.SnowLook of a texture over [x0, x0 + size]^2 of frame with height grid U (frame z, [j north from
     uy0, i east from ux0], spacing usp), or None (no spec / no heights). road: its plow classes per texel (road_classes),
     or None."""
-    if spec is None or U is None:
+    if spec is None:
+        return None
+    if getattr(spec, "short", False):   # (made without a pack it should have had: not kept, rule K)
+        import revisit
+        revisit.fault(here=True)
+    if U is None:
         return None
     U = np.ascontiguousarray(np.asarray(U, np.float64))
     if U.ndim != 2 or min(U.shape) < 2:
