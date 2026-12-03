@@ -213,6 +213,33 @@ class SeamMouths(unittest.TestCase):
             own, fill, free, jm, _g = D([self.A, self.B], ["a", "b"], [np.full(3, kk), np.full(4, kk)], [])
             self.assertEqual((free, jm), ([(0, 0), (1, 1)] if kk else [], [(False, False), (False, False)]))
 
+    def test_fill_and_the_slivers_before_the_joints(self):
+        """(own pass after r259c, both found by JointNetworks) _fill: a leading 255 is its run's (2 before a lid was a
+        zero-length tube section holding the start's portal), a first vertex of another covered kind than the second
+        takes the second's. _joint_mouths: every joint's slivers read daylight before any joint is decided (a
+        2-vertex part between two joints: one list order was the legacy solve, the other built)."""
+        F = lambda *k: tunnelrec._fill([np.array(k)])[0].tolist()
+        self.assertEqual(F(255, 1, 1, 255), [1, 1, 1, 1])
+        self.assertEqual(F(255, 255, 0, 2, 255), [0, 0, 0, 2, 2])
+        self.assertEqual(F(255, 255), [2, 2])
+        self.assertEqual(F(1, 2, 2), [2, 2, 2])
+        self.assertEqual(F(2, 1, 0), [1, 1, 0])
+        self.assertEqual(F(2, 0, 1), [2, 0, 1], "a sliver is _joint_mouths' to decide")
+        self.assertEqual(F(0, 2, 1), [0, 2, 1])
+        self.assertEqual([s for s in tunnelrec._runs(F(255, 1, 1, 0)) if s[2] and s[0] == s[1]], [])
+        # A covered 0..60, P 60..65 reads (0, 2): its end a sliver at the joint with C, C covered from 65
+        A = np.array([[0.0, 0.0], [30.0, 0.0], [60.0, 0.0]])
+        P = np.array([[60.0, 0.0], [65.0, 0.0]])
+        C = np.array([[65.0, 0.0], [100.0, 0.0], [150.0, 0.0]])
+        ms = [(0.0, 0.0, -1.0, 0.0, 20.0, "a", "a", 0.0, 0.0, False), (150.0, 0.0, 1.0, 0.0, 20.0, "c", "c", 150.0, 0.0, False)]
+        parts = [(A, "a", np.full(3, 2)), (P, "p", np.array([0, 2])), (C, "c", np.full(3, 2))]
+        for order in ([0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0]):
+            ps = [parts[o] for o in order]
+            _own, fill, free, jm, _g = tunnelrec._decide([p[0] for p in ps], [p[1] for p in ps], [p[2] for p in ps], ms, False)
+            self.assertEqual(free, [], order)
+            self.assertEqual({order[i]: j for i, j in enumerate(jm)}, {0: (False, True), 1: (False, False), 2: (True, False)})
+            self.assertEqual(fill[order.index(1)].tolist(), [0, 0])
+
     def test_groups_are_the_components_within_own_m(self):
         G = tunnelrec._groups
         P = lambda x0, x1: np.array([[x0, 0.0], [x1, 0.0]])
@@ -613,12 +640,21 @@ class JointNetworks(unittest.TestCase):
         for gi in jframes:
             self.assertFalse(any(where[ie] == gi for ie in bare), "a joint's gap portal facing a tube that goes on")
         # the main line's frames: each within one pool segment (+ OWN_M) of a record mouth
+        # (the segments at the frame's vertex: its own part's and, at a part end, those of the ends meeting it: a
+        # run ending inside another part's last segment has its frame on the joint)
+        def seg_at(i, at):
+            ln = lines[i]
+            out = [float(np.hypot(*(ln[j + 1] - ln[j]))) for j in (at - 1, at) if 0 <= j < len(ln) - 1]
+            if at in (0, len(ln) - 1):
+                for j, f in groups[where[(i, 1 if at else 0)]]:
+                    out.append(float(np.hypot(*(lines[j][-1] - lines[j][-2]) if f else (lines[j][1] - lines[j][0]))))
+            return max(out)
         for i in range(len(keys)):
             if order[i] not in net["main"]:
                 continue
             x = lines[i][:, 0]
-            seg = float(np.abs(np.diff(x)).max())
             for at in frames.get(order[i], []):
+                seg = seg_at(i, at)
                 d = min(abs(float(x[at]) - b) for b in net["marks"]["main"])
                 self.assertLessEqual(d, seg + tunnelrec.OWN_M + 1e-9, ("a frame off every record mouth", float(x[at])))
         # a lift target only at an owned outer portal

@@ -30,7 +30,8 @@ HOLE_MARGIN_M = 0.5         # m round the tube's footprint the holes reach (tunn
 HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is under all its corners' ground
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
 WAY_STEP_M = 2.0            # (r4) m between the ground samples of the covered-way test (_covered_way)
-STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0, "unowned": 0, "unowned_free": 0}
+STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0, "unowned": 0, "unowned_free": 0,
+         "bad_owned": 0, "bad_two_covered": 0, "bad_short_gap": 0}     # (networks per _joint_mouths rule, _decide)
 _lock = threading.Lock()
 
 
@@ -118,7 +119,7 @@ def _groups(lines):
     return out
 
 
-def _joint_mouths(lines, kinds, own, groups):
+def _joint_mouths(lines, kinds, own, groups, why=None):
     """(695, tq259, Codex r259-roadfix #2 / r259c-roadfix #1) The record's gap mouths that fall on a joint (a feature
     seam the pool cut near a mouth's station): (kinds, jm, bad). The vertex kinds are the record's (SqStroke::run_at by
     station) and a section boundary is a vertex (_runs), so inside a part a gap mouth's frame is the covered section's
@@ -138,7 +139,9 @@ def _joint_mouths(lines, kinds, own, groups):
            is not the record's to say), or a daylight end whose inward neighbour is covered (a gap shorter than a
            segment at the joint: two frames back to back): bad; else the one covered end is the joint's portal (jm).
     bad: [(part, end)]: any, and the network stays on the legacy solve (_decide's free). kinds: per part arrays
-    (copied, never changed)."""
+    (copied, never changed). Rule 1 runs on every joint before rule 2 on any (a 2-vertex part between two joints: its
+    sliver at one decides its other end's inward neighbour; group by group, the list order chose between the legacy
+    solve and the record). why: a dict filled with each bad end's rule ("owned", "two_covered", "short_gap")."""
     kinds = [np.array(k, copy=True) for k in kinds]
     jm = [[False, False] for _ in lines]
     bad = []
@@ -152,17 +155,24 @@ def _joint_mouths(lines, kinds, own, groups):
         for i, e in g:
             if own[i][e] is not None and (int(kinds[i][at(i, e)]) == 0 or int(kinds[i][nb(i, e)]) == 0):
                 bad.append((i, e))
+                if why is not None:
+                    why[(i, e)] = "owned"
+    sliver = [(i, e) for g in groups if len(g) > 1 for i, e in g
+              if own[i][e] is None and int(kinds[i][at(i, e)]) != 0 and int(kinds[i][nb(i, e)]) == 0]
+    for i, e in sliver:                 # (read on the record's kinds, all before any is changed)
+        kinds[i][at(i, e)] = 0
     for g in groups:
         if len(g) < 2:
             continue
-        for i, e in g:
-            if own[i][e] is None and int(kinds[i][at(i, e)]) != 0 and int(kinds[i][nb(i, e)]) == 0:
-                kinds[i][at(i, e)] = 0
         cov = [(i, e) for i, e in g if int(kinds[i][at(i, e)]) != 0]
         if not cov or len(cov) == len(g):
             continue
         if len(cov) > 1 or any(int(kinds[i][at(i, e)]) == 0 and int(kinds[i][nb(i, e)]) != 0 for i, e in g):
-            bad.extend(ie for ie in cov if ie not in bad)
+            for ie in cov:
+                if ie not in bad:
+                    bad.append(ie)
+                    if why is not None:
+                        why[ie] = "two_covered" if len(cov) > 1 else "short_gap"
         else:
             jm[cov[0][0]][cov[0][1]] = True
     return kinds, [tuple(x) for x in jm], bad
@@ -293,24 +303,37 @@ def _decide(lines, feats, kinds_of, mouths, count=True):
     (_groups, the one grouping); the gap mouths at joints (_joint_mouths, Codex r259-roadfix #2 / r259c #1: jm, the
     covered end a gap portal at the joint, and the filled kinds, _fill, with the joints' slivers daylight); free: the
     ends that keep the network on the legacy solve (_free_ends: a covered end with no portal and no continuation;
-    _joint_mouths' bad: a boundary the pool's vertices cannot carry). count: unused (no counter left here)."""
+    _joint_mouths' bad: a boundary the pool's vertices cannot carry). count: STATS bad_owned / bad_two_covered /
+    bad_short_gap, the networks each of _joint_mouths' rules sent to the legacy solve (a network under each rule that
+    fired in it; _prep counts unowned_free once for any)."""
     own = _ends(lines, feats, mouths)
     groups = _groups(lines)
-    fill, jm, bad = _joint_mouths(lines, _fill(kinds_of), own, groups)
+    why = {}
+    fill, jm, bad = _joint_mouths(lines, _fill(kinds_of), own, groups, why)
+    if count:
+        for r in sorted(set(why.values())):
+            _count("bad_" + r)
     free = _free_ends(own, fill, jm, groups)
     return own, fill, free + [ie for ie in bad if ie not in free], jm, groups
 
 
 def _fill(kinds_of):
     """Per part the kinds with every 255 (a vertex on no covered run: a part's end a hair past its run's) its previous
-    vertex's kind, a leading run of them 2 (a vertex between two runs of one range reads the record's own answer,
-    SqStroke::run_at: a gap's next to a gap). Copies."""
+    vertex's kind, a leading run of them the first kind after it (2 when the part has no other: a part's start a
+    hair before its run's is that run's; 2 there, before a lid or a gap, was a zero-length tube section holding the
+    start's portal, since T1) (a vertex between two runs of one range reads the record's own answer, SqStroke::run_at:
+    a gap's next to a gap). A first vertex covered by another kind than the second (both covered: the part starts on
+    the station where a lid goes on as a tube) takes the second's: _runs gives a part's first run its first vertex
+    alone, a covered section of no length that took the start's portal and hole from the tube behind it. Copies."""
     out = []
     for k in kinds_of:
         kinds = np.array(k, copy=True)
+        first = next((int(v) for v in kinds if v != 255), 2)
         for j in range(len(kinds)):
             if kinds[j] == 255:
-                kinds[j] = kinds[j - 1] if j > 0 and kinds[j - 1] != 255 else 2
+                kinds[j] = kinds[j - 1] if j > 0 else first
+        if len(kinds) >= 2 and kinds[0] != 0 and kinds[1] != 0:
+            kinds[0] = kinds[1]
         out.append(kinds)
     return out
 
