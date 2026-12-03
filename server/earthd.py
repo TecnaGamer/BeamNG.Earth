@@ -8257,7 +8257,7 @@ class Server:
                 work.add_done_callback(lambda f: self._tile_done(ck, f, lease) if lease.attempt == attempt else None)
                 return await asyncio.shield(work)
             if not farowner.holds(self, lease):
-                return self.tiles.get(ck, renewed)
+                return self.tiles.get(ck, self._restamped(info, snap, renewed))     # (unpublished: the same merge)
             # (marked stale during the restamp (a region's correction, best photos, snow) after the worker's copy:
             # kept, as every other field the loop changed meanwhile)
             out = matslotsmod.finish_renewal(self, ck, info, self._restamped(info, snap, renewed))
