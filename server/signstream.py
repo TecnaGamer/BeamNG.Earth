@@ -94,6 +94,12 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
                                  autobahn=german) if dirs else (None, {}))
     rsign_mesh = _rsigns(md, frame, tx, ty, elev, context, decks, left_hand, mph, country) if rsigns else None
     import busstationsign               # the bus stations' name signs (on whether or not the direction boards are)
+    if dirs and os.environ.get("BNE_NVDB_SIGNS") == "on":
+        import nvdb_signs
+        nvdb_mesh, nvdb_faces = _optional('Norwegian NVDB signs', nvdb_signs.build_tile, md, frame, (x0, y0, x1, y1),
+                                           elev, decks, out_dir, vfs_dir)
+        if nvdb_mesh is not None:
+            dir_mesh, dir_faces = busstationsign.merge(dir_mesh, nvdb_mesh), {**dir_faces, **nvdb_faces}
     bus_mesh, bus_faces = _optional('Bus station signs', busstationsign.sign_tile, md, frame, tx, ty, elev, out_dir,
                                     vfs_dir, country)
     if bus_mesh is not None:

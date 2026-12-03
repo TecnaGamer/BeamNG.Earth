@@ -1481,9 +1481,18 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
         sv = src.version()
     except Exception:
         sv = None
+    nvdb = ()
+    if dirs and os.environ.get("BNE_NVDB_SIGNS") == "on":
+        import nvdb_signs
+        try:
+            nvdb = nvdb_signs.cache_parts(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty))
+        except Exception:
+            # The optional builder handles border-data failures without holding up the signs queue.
+            return _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country, dirs,
+                               rsigns, dej, towns_on)
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
-                    ("rules", _ground_rules()), *_radar_key(), *de)
+                    ("rules", _ground_rules()), *_radar_key(), *de, *nvdb)
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
                          lambda: _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country,
                                              dirs, rsigns, dej, towns_on),
