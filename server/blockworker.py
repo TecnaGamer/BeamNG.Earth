@@ -5122,7 +5122,8 @@ _geo_t = threading.local()
 
 
 # tex["pads"] when the server's pads round the square failed (earthd.Server.tile_pads): the roads painted without them,
-# the texture not kept (rule K; a string, unlike a pad list, survives the pickling as itself)
+# the texture not kept (rule K; a string, unlike a pad list, survives the pickling as itself). (PADS_SHORT, rings): only
+# the runways failed, the gas station and bus yard pads collected before them painted, the texture not kept either
 PADS_SHORT = "short"
 
 
@@ -5139,6 +5140,9 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
     if isinstance(pads, str):       # (PADS_SHORT: the server's pads failed, painted without them: not kept, rule K)
         revisit.fault(here=True)
         pads = None
+    elif isinstance(pads, tuple) and pads and pads[0] == PADS_SHORT:     # (the runways short: the others painted)
+        revisit.fault(here=True)
+        pads = pads[1]
     im = _imagery(tex)
     frame = geodesy.EnuFrame(lat, lon)
     x0, y0, _, _ = tile.bbox

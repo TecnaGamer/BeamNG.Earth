@@ -7645,7 +7645,8 @@ class Server:
 
     def tile_pads(self, anchor, tile, px):
         """The gas station and runway pads round a far tile's photo square (surface._square_pads) for the far-tile
-        process that paints its roads (blockworker._far_tile_), or None where its texels are too coarse for roads."""
+        process that paints its roads (blockworker._far_tile_), or None where its texels are too coarse for roads;
+        blockworker.PADS_SHORT if they failed, (PADS_SHORT, the others) if only the runways did."""
         if not roadsmod.ROADS_IN_GROUND or self.surface is None:
             return None
         try:
@@ -7654,6 +7655,10 @@ class Server:
             if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL:
                 return None
             return surfacemod._square_pads(anchor.frame, *sq, self.surface, strict=True)
+        except surfacemod.PadsShort as e:   # (the runways failed: the others painted, the render not kept, rule K)
+            log.debug("pads of %s: %s", tile.key, e)
+            revisitmod.fault(here=True)
+            return blockworker.PADS_SHORT, e.rings
         except Exception as e:          # (painted without them: the far-tile process keeps nothing of it, rule K)
             log.debug("pads of %s: %s: %s", tile.key, type(e).__name__, e)
             revisitmod.fault(here=True)

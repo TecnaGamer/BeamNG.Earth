@@ -389,7 +389,7 @@ class Round3Test(unittest.TestCase):
         with mock.patch.object(roadsmod, "ROADS_IN_GROUND", True), \
                 mock.patch.object(surfacemod, "PHOTO_ROADS_MAX_TEXEL", 1e12):
             got = earthd.Server.tile_pads(server, anchor, ff.tile_of(NODE), 8)
-        self.assertEqual(got, blockworker.PADS_SHORT, "the far-tile process told")
+        self.assertEqual(got, (blockworker.PADS_SHORT, []), "the far-tile process told (no other pads collected)")
 
     def test_extra_pads_raise_keeps_rings(self):    # C6 round 4: the pads collected before the runways failed
         import geodesy

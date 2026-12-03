@@ -981,9 +981,18 @@ def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
     return photo_ghosts(rgb, frame, x0, y0, size, feats, surface.urban, widths)
 
 
+class PadsShort(Exception):
+    """Surface.fuel_pads(strict=True): extra_pads (the runways) failed; rings: the pads collected before it (gas
+    stations, bus yards), painted by the far-tile process with the render not kept (earthd.Server.tile_pads)."""
+
+    def __init__(self, rings):
+        super().__init__("extra pads failed")
+        self.rings = rings
+
+
 def _square_pads(frame, x0, y0, size, surface, strict=False):
     """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits; strict:
-    the runways failing raises)."""
+    the runways failing raises PadsShort with the others)."""
     if not (getattr(surface, "gas_pads", False) or getattr(surface, "bus_pads", False)) \
             and getattr(surface, "extra_pads", None) is None:
         return []
@@ -1932,7 +1941,8 @@ class Surface:
 
     def fuel_pads(self, lat, lon, strict=False):
         """[(lat (k,), lon (k,))] of the kept pads within the points' bounding box (the painters'; never waits), and
-        extra_pads' (the runways). strict: extra_pads failing raises (a far-tile process told: PADS_SHORT)."""
+        extra_pads' (the runways). strict: extra_pads failing raises PadsShort with the others (a far-tile process
+        told: PADS_SHORT)."""
         out = [r for _, rings in self.fuel_pad_items(lat, lon) for r in rings]
         if self.extra_pads is not None:
             try:
@@ -1941,7 +1951,7 @@ class Surface:
                 log.debug("surface: extra pads: %s: %s", type(e).__name__, e)
                 revisit.fault(here=True)
                 if strict:
-                    raise
+                    raise PadsShort(out) from e
         return out
 
     def lots(self, lat, lon):
