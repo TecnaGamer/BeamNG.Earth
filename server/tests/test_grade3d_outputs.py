@@ -175,6 +175,11 @@ def test_under_a_deck_the_tube_goes_on_its_vault_under_the_deck_and_its_soil_whe
     assert cap[0] == 4.5, "the deck the box's lid, the solve's headroom under it"
     assert abs(cap[1] - (6.0 - roads.ARCH_SOIL_MIN)) < 1e-9, "its soil under the track where there is room"
     assert np.isnan(cap[2])
+    import gradeshapes as gsh
+    truck = gsh.HEADROOM_M + gsh.HEADROOM_MARGIN_M
+    low = roads.vault_cap(np.array([4.2, truck + roads.ARCH_SOIL_MIN + 0.1]), roads.TUNNEL_LOW_H)
+    assert low[0] == 4.2, "a low box's soil never under the solve's truck headroom: the deck its lid"
+    assert abs(low[1] - (truck + 0.1)) < 1e-9
 
 
 def test_a_track_over_what_passes_under_it_is_a_rail_decks_depth():

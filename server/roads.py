@@ -6059,10 +6059,15 @@ def under_ceiling(s, kinds, floor, ceil, min_m=SECTION_MIN_M):
 def vault_cap(room, low_h):
     """m: the highest tube (floor to vault) under a deck or track room m over the floor (its underside less the floor;
     NaN: none over it) for a tube whose lowest box is low_h: under the vault its soil (ARCH_SOIL_MIN) where the room
-    holds the lowest box and its soil, else a box whose lid is the deck or track itself, the solve's truck headroom
-    under it (the coordinator's rule on #269: the deck or track its roof). Pure."""
+    holds its soil over the lowest box and over the truck headroom the solve cleared (gradeshapes.HEADROOM_M and its
+    margin), else a box whose lid is the deck or track itself, the solve's headroom under it (the coordinator's rule on
+    #269: the deck or track its roof). Its soil over a 3.6 m low box under a deck 4.2 m over the floor, a service
+    road's tube under the Porte Maillot's street deck stood 0.6 m under the solve's headroom, its trucks in the vault's
+    haunches. Pure."""
+    import gradeshapes
     room = np.asarray(room, np.float64)
-    return np.where(room - ARCH_SOIL_MIN >= low_h, room - ARCH_SOIL_MIN, room)
+    need = max(float(low_h), gradeshapes.HEADROOM_M + gradeshapes.HEADROOM_MARGIN_M)
+    return np.where(room - ARCH_SOIL_MIN >= need, room - ARCH_SOIL_MIN, room)
 
 
 def cover_roads(xy, s, kinds, lines, halves, cover=None):
