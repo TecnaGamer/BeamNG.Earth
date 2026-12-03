@@ -400,7 +400,9 @@ def arm_parent_death():
     10 s, _exit in finally). Residuals (player cost: a server or worker left behind holding the port, the next start's
     port check asks to close it): the bootloader window before this runs; a native call holding the GIL delays the
     Python watcher indefinitely, also after START_GUARD with the port open; workers that outlive the server; Windows
-    taskkill's process creation is outside its timeout, and _exit after a timeout can leave descendants."""
+    taskkill's process creation is outside its timeout, and _exit after a timeout can leave descendants; Windows names
+    the launcher by its pid (BNGEARTH_PARENT): a launcher gone before the watcher's first OpenProcess, or during its
+    retry after a denied one, whose pid another process took by then, is watched as that process (never stopped)."""
     parent = _launcher_pid()
     if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
         return False
