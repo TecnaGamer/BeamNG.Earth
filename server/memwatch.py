@@ -313,8 +313,8 @@ class _Watch:
         burst stopped first, HARD_HOLD_S; no replacement while a stopped one's processes are alive). Returns the
         action ("burst": a burst stopped)."""
         now = self.clock()
-        with _lock:
-            limit = floored(_state["limit"])
+        with _lock:                 # (the limit and the setting it was made from: one read, set_setting changes both)
+            limit, auto = floored(_state["limit"]), not _state["setting"]
         reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
         cands, cells, sizes = [], [], {}
         for p in pools:             # (one sample a pool: its rotation asked for on the executor sampled, rotate(cell=))
@@ -340,7 +340,9 @@ class _Watch:
         # Every decision of this sample made first, then its budget values published in ONE step (a burst's commit
         # reads them under pools._L: never the gate of this sample with the room of the last, Codex r259-ram P2 6),
         # then the actions carried out, each on what was sampled (the burst, the executor), never on what is there now
-        running = [(b, b.extra) for b in bursts if getattr(b, "extra", None) is not None]
+        # (each burst read ONCE: a second read could see it detached, (b, None), and stop_burst(burst=None) would stop
+        # whichever burst runs by then, Codex r259b-ram P2)
+        running = [(b, x) for b, x in ((b, getattr(b, "extra", None)) for b in bursts) if x is not None]
         if limit and total >= eff and over_s >= HARD_HOLD_S and running:
             # (the burst's processes before any replacement: a replacement keeps the old processes beside the new ones
             # until their jobs are done, the burst's stop gives its memory back after them)
@@ -366,7 +368,7 @@ class _Watch:
         # system has free past the reserve and the game's share (Auto's 24 GB cap kept a 64 GB PC with 16-26 GB
         # available on 3 far-tile processes through two teleports, Baltimore 2026-11-26). None room: none
         room = (float(fast._ef.ram_burst_room_mb(eff, total, avail if avail is not None else -1.0, reserve,
-                                                 not _state["setting"])) if limit else None)
+                                                 auto)) if limit else None)
         with _Published():
             budget.OVER_LIMIT, budget.GATE_RELAXED = gate
             budget.ROOM_MB = room

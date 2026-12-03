@@ -248,6 +248,54 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.w.step({1: 1500, 11: 500}, 2000, 8000, [a, b], [burst]), "ok")
         self.assertFalse(budget.OVER_LIMIT, "under: as before")
 
+    def test_the_hard_hold_reads_each_burst_once(self):
+        """Codex r259b-ram P2: the hard hold's snapshot read a burst's `extra` twice; detached between the two reads it
+        gave (pool, None), and stop_burst(burst=None) stops whichever burst runs by then (a successor). Each burst is
+        read once: the stop names the burst sampled, and a burst read as None is skipped."""
+        class Burst:
+            name = "far tile"
+
+            def __init__(self, reads):
+                self.reads, self.stops = list(reads), []
+
+            @property
+            def extra(self):            # (each read the next value: a detach between two reads)
+                return self.reads.pop(0) if self.reads else None
+
+            def stop_burst(self, why, burst=None):
+                self.stops.append(burst)
+                return True
+
+            def draining(self):
+                return 0
+        x = object()
+        racing, gone = Burst([x, None, None]), Burst([None, x, x])
+        mbs = {1: 1500, 11: 2900}
+        memwatch._state["setting"] = 4.0
+        self.w.over_since = self.t[0] - memwatch.HARD_HOLD_S - 1
+        self.assertEqual(self.w.step(mbs, 4400, 8000, [_Pool([11])], [racing, gone]), "burst")
+        self.assertEqual(racing.stops, [x], "the burst sampled, never None (a wildcard)")
+        self.assertEqual(gone.stops, [], "read as None once: not running, skipped")
+
+    def test_the_setting_is_read_with_the_limit(self):
+        """Codex r259b-ram P2: the burst room's Auto/manual choice was read from _state after the step, unlocked: a
+        live change (set_setting) could pair the old limit with the new setting. Both are read in one locked step."""
+        import fast
+        memwatch._state.update(limit=4000.0, setting=4.0)
+        seen = []
+        real_eff = fast.ram_effective_mb
+
+        def eff(*a):                    # (the settings page changes Max RAM to Auto in the middle of the step)
+            memwatch._state.update(setting=0.0, limit=24576.0)
+            return real_eff(*a)
+
+        def room(*a):
+            seen.append(a[-1])
+            return 100.0
+        with mock.patch.object(fast, "ram_effective_mb", eff), mock.patch.object(fast._ef, "ram_burst_room_mb", room):
+            self.w.step({1: 1500, 11: 900}, 2400, 8000, [_Pool([11])])
+        self.assertEqual(seen, [False], "the step's limit was the 4 GB setting's: room under it, not Auto's")
+
     def test_a_refused_replacement_is_not_counted(self):
         """pools.RespawningPool.rotate refuses (False) while a stopped burst drains or its pool is broken: asked
         again at the next check, not after ROTATE_GAP_S."""
