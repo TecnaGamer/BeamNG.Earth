@@ -18,7 +18,11 @@ trough under the square.
 
 - Tracks: OSM has no speed for a track. In a city (URBAN_ROADS_M of road within URBAN_R_M) a train runs at RAIL_CITY_KMH,
   its line bending as one that slow may (the curve's radius by that speed, RAIL_CITY_GRADE). Outside a city it runs at
-  RAIL_KMH with RAIL_GRADE."""
+  RAIL_KMH with RAIL_GRADE. A track's city is read where it is (cities: its places every CITY_STEP_M along it), not
+  once for its whole path: Shanghai South's flyover track and the track it leaves, read at their paths' middles (one in
+  the city, one in an empty yard 1.8 km off), were held to 3.5 % and 2.5 % under the same streets, and their 14.2 m
+  over and under the Humin elevated 214 m from their switch had no answer (#267). layers.Reach reads the same grades:
+  what the laws let two places part by decides whether the map's joins hold them together."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -35,8 +39,9 @@ RAIL_CITY_KMH = 50.0        # ... and in one
 RAIL_CITY_R_MIN_M = 300.0   # m: the tightest vertical curve of a track in a city (outside: gradeshapes.R_MIN_RAIL_M)
 RAIL_GRADE = 0.025          # a track's grade outside a city (the survey's 99th percentile over 100 m)
 RAIL_CITY_GRADE = 0.035     # ... and in one
-URBAN_R_M = 250.0           # a track is in a city with URBAN_ROADS_M of road within this of its middle
+URBAN_R_M = 250.0           # a track's place is in a city with URBAN_ROADS_M of road within this of it
 URBAN_ROADS_M = 3000.0      # (streets 100 m apart: ~5000 m within 250 m; open country a few hundred)
+CITY_STEP_M = 50.0          # m between a track's places where its city is read (a sample's: its nearest place's)
 DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the class's speed, at most (lift_g)
 DRIVE_KMH = {"motorway": 130.0, "trunk": 100.0, "primary": 90.0, "secondary": 80.0}   # (drivability.SPEED_MS)
 EARTH_KINDS = ("ground", "rail")
@@ -44,9 +49,9 @@ EARTH_KINDS = ("ground", "rail")
 
 @dataclass
 class Laws:
-    """Per path (P,): urban (a track in a city; False for roads). Per sample (N,), by the member it lies on: grade (its
-    steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it costs; 0:
-    nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last)."""
+    """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
+    city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
+    costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -90,6 +95,49 @@ def road_length_near(network, xy, r=URBAN_R_M):
                 if ks is not None:
                     out[q] += float(ln[ks][np.hypot(*(mid[ks] - xy[q]).T) <= r].sum())
     return out
+
+
+def cities(network):
+    """{path: city (k + 1,) bool} of each path with a track on it: its places at k even intervals of CITY_STEP_M at
+    most along it, its two ends included, each in a city or not (URBAN_ROADS_M of road within URBAN_R_M of it). Read
+    once per network (network.cities): the laws and layers' Reach read one answer."""
+    if network.cities is not None:
+        return network.cities
+    from . import samples as _samples
+    marks = {}
+    for p, path in enumerate(network.paths):
+        if any(_network.family(network.members[i].kind) == "rail" for i in path.members()):
+            k = max(1, int(np.ceil(float(path.length) / CITY_STEP_M)))
+            marks[p] = _samples._along(network.net, path, np.linspace(0.0, float(path.length), k + 1))[0]
+    out = {}
+    if marks:
+        near = road_length_near(network, np.concatenate(list(marks.values()))) >= URBAN_ROADS_M
+        at = np.cumsum([0] + [len(v) for v in marks.values()])
+        out = {p: near[a:b] for p, a, b in zip(marks, at[:-1], at[1:])}
+    network.cities = out
+    return out
+
+
+def _place(network, p, s, k):
+    """The index of the nearest of path p's k + 1 places (cities') to each arc length s."""
+    L, s = float(network.paths[p].length), np.asarray(s, np.float64)
+    return np.clip(np.rint(s / L * k) if L > 0 else np.zeros(s.shape), 0, k).astype(np.int64)
+
+
+def city_at(network, p, s):
+    """bool per arc length s (m) of path p: whether its track is in a city there (its nearest place of cities')."""
+    s = np.atleast_1d(np.asarray(s, np.float64))
+    c = cities(network).get(p)
+    return np.zeros(len(s), bool) if c is None else c[_place(network, p, s, len(c) - 1)]
+
+
+def city_in(network, p, lo, hi):
+    """Whether path p's track is in a city anywhere between arc lengths lo and hi (city_at of any sample there)."""
+    c = cities(network).get(p)
+    if c is None:
+        return False
+    i0, i1 = _place(network, p, [lo, hi], len(c) - 1)
+    return bool(c[i0:i1 + 1].any())
 
 
 def member_law(m, urban=False):
@@ -139,24 +187,22 @@ def stacked(network, samples):
 
 def lay(network, samples, ground):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4)."""
-    P, N = len(network.paths), len(samples)
-    urban = np.zeros(P, bool)
+    N = len(samples)
+    urban = np.zeros(N, bool)
     grade, R, kmh = np.zeros(N), np.zeros(N), np.zeros(N)
     t = np.asarray(ground, np.float64).copy()
     w, glim = np.zeros(N), np.zeros(N)
     kind = np.array([m.kind for m in network.members], dtype=object)
     half = np.array([float(m.half) for m in network.members])
-    rail = [p for p, path in enumerate(network.paths)
-            if any(_network.family(kind[i]) == "rail" for i in path.members())]
-    if rail:            # (a track's city: the road round its middle sample)
-        mids = np.array([samples.xy[samples.of(p)][(samples.of(p).stop - samples.of(p).start) // 2] for p in rail])
-        urban[rail] = road_length_near(network, mids) >= URBAN_ROADS_M
+    for p in cities(network):           # (a track's city: where each of its samples is)
+        urban[samples.of(p)] = city_at(network, p, samples.s[samples.of(p)])
     earth = np.isin(kind[samples.member], EARTH_KINDS) & ~stacked(network, samples)
     for p, path in enumerate(network.paths):
         sl = samples.of(p)
+        key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
+        law = {k: law_of(network.members[k[0]], k[1]) for k in set(key)}
+        grade[sl], R[sl], kmh[sl] = (np.array([law[k][j] for k in key]) for j in range(3))
         mem = samples.member[sl]
-        law = {int(i): law_of(network.members[int(i)], bool(urban[p])) for i in np.unique(mem)}
-        grade[sl], R[sl], kmh[sl] = (np.array([law[int(i)][k] for i in mem]) for k in range(3))
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]
@@ -177,4 +223,5 @@ def lay(network, samples, ground):
 
 def summary(laws):
     """Counts of what the laws hold."""
-    return dict(city_tracks=int(laws.urban.sum()), on_terrain=int((laws.w > 0).sum()), free=int((laws.w == 0).sum()))
+    return dict(city_track_samples=int(laws.urban.sum()), on_terrain=int((laws.w > 0).sum()),
+                free=int((laws.w == 0).sum()))
