@@ -616,6 +616,8 @@ do
       return true end,
     takeRoute = function(id) local r = answers[id]; answers[id] = nil return r end }    -- (by id, as core's mailbox)
   getPlayerVehicle = function() return nil end
+  local savedGm, paths = rawget(_G, 'core_groundMarkers'), {}
+  core_groundMarkers = { setPath = function(t) paths[#paths + 1] = t or 'none' return true end }
   local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }   -- (a degree: 1 km)
   local function at(y) return { x = 0, y = y, lat = y / 1000, lon = 0 } end
   G.clear()
@@ -657,6 +659,25 @@ do
   T.check(G.status() == nil and #events == 3 and events[3][1] == 'routeArrived' and events[3][2].name == 'Home',
     'Home: arrived, routeArrived once, at the end only')
 
+  -- Codex v266a P2: the arrows to a reached stop go with it, also when the next leg has no plan and no graph node
+  do
+    local savedMap, savedVec = rawget(_G, 'map'), rawget(_G, 'vec3')
+    vec3 = savedVec or function(x, y, z) return { x = x, y = y, z = z } end
+    local graph = { nodes = { n = { pos = { x = 0, y = 1000, z = 0 } } } }   -- (a node at S1)
+    map = { getMap = function() return graph end }
+    G.clear()
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 0, lon = 0, name = 'Home' } })
+    G.update(anchor, at(500))     -- (no plan comes: the arrows toward S1 over the graph)
+    T.check(G.status().arrows == 'final' and type(paths[#paths]) == 'table', 'arrows to S1 up')
+    graph.nodes = {}              -- (the next leg: no plan, no graph node near)
+    G.update(anchor, at(990))
+    T.check(G.status() and G.status().waypoints == nil, 'S1 reached')
+    G.update(anchor, at(990))
+    T.check(paths[#paths] == 'none' and G.status().arrows == nil, "S1's arrows cleared with it, none set for Home")
+    G.clear()
+    map, vec3 = savedMap, savedVec
+  end
+
   -- a listener that sets or clears the GPS: what it set stays (events fire after the check)
   events = {}
   G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 0, lon = 0, name = 'Home' } })
@@ -691,7 +712,7 @@ do
   T.check(not G.setQueue({ { lat = 0 / 0, lon = 0 }, { lat = 1, lon = 1 } }) and not G.setDestination(0 / 0, 1)
     and not G.setDestination(1, 200) and G.status() == nil and G.stopsRev() == r0, 'NaN or out of range: refused, nothing set')
   G.CHECK_S = check
-  beamngEarth_core, getPlayerVehicle, beamngEarth_api = savedCore, savedGet, savedApi
+  beamngEarth_core, getPlayerVehicle, beamngEarth_api, core_groundMarkers = savedCore, savedGet, savedApi, savedGm
 end
 -- tq266 (Codex r250c #7, v266a P1): a fresh load's revisions are above every one an earlier load gave: a codeswap
 -- (globals kept, no time between), a Ctrl+L (globals gone) after a burst whose lead over the clock is far larger than

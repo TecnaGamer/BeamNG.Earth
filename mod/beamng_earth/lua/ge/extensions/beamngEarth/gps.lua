@@ -1442,6 +1442,7 @@ local function step(anchor, player)
       defer('message', 'Stop: ' .. (stop.name or 'reached'))
       defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
       if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
+      clearArrows()       -- (its arrows go with it: the next leg may get no plan and no graph node to set new ones)
       newLeg()
       changed()
       return
