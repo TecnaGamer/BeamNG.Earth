@@ -5016,6 +5016,27 @@ class Server:
                                 heightmap.lattice_index(cy, self.layout.block), (cx - half_, cy - half_, cx + half_, cy + half_))
             part_s["seat"] += time.perf_counter() - t1
             return u
+        cut_post = None
+        if self.mapdata is not None and not provisional:
+            def cut_post(u, keep_):
+                """The deck seats' heights (seat_post), then the edges of the block's tunnel holes brought down onto
+                the tubes (roads.block_cut_edges; blockworker._build's cut_post): the holes _tunnel_holes cuts in the
+                heights written are the same."""
+                if seat is not None:
+                    u = seat_post(u, keep_)
+                t1 = time.perf_counter()
+                try:
+                    import railways
+                    u = roadsmod.block_cut_edges(
+                        tun, cell_fn, anchor.frame, {"lat": keep_["lat"], "lon": keep_["lon"], "u": u}, cx, cy,
+                        heightmap.SQUARE,
+                        rail_parts=((lambda box: railways.tunnel_hole_parts(anchor.frame, cell_fn, self.plan_store.elev, box))
+                                    if railways.TUNNELS_ON and getattr(self, "plan_store", None) is not None else None))
+                except Exception:       # (as the holes themselves: the heights as they were rather than no block)
+                    log.exception("tunnel holes' edges of block (%s, %s)", cx, cy)
+                    revisitmod.fault()  # (one without them is not kept: blockcache.py)
+                part_s["cutEdges"] = time.perf_counter() - t1
+                return u
 
         def heights():
             info = heightmap.generate(anchor.frame, gen,
@@ -5023,7 +5044,7 @@ class Server:
                                       size=self.layout.block, keep=keep, chunks=chunks,
                                       ground_at=ground_at,
                                       post=(l0roads.post_for(anchor.frame, self.surface, cx, cy, self.layout.block, l0_st)
-                                            if provisional else seat_post if seat is not None else None),
+                                            if provisional else cut_post or (seat_post if seat is not None else None)),
                                       disk=bc.disk if bc is not None else None)
             stages = {"heights": time.perf_counter() - t0, "grading": grade_s[0], "gradingCpu": grade_s[1],
                       "heightsCpu": time.thread_time() - c0, **part_s, **l0_st}

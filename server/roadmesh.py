@@ -3876,8 +3876,13 @@ def tunnel(chunks, origin, walls=()):
                     near, low), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
                 if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                     # a low arch's top over its mouth (the terrain is cut away there): at the ground behind the
-                    # headwall, as wide as the headwall
-                    soil = portals.crown_top(fitd, th, low) - portals.parapet(fitd, low)
+                    # headwall, as wide as the headwall; never under the soil the terrain keeps over the vault
+                    # (roads.arch_raise, ARCH_SOIL_MIN), whose cut's edges come down to it (roads.tunnel_cut_edges):
+                    # read from the headwall's ground alone it lay as low as the vault's top, the terrain's cut
+                    # standing up to 1.4 m over it, stairs over the box behind the A25's west portals at Popoli
+                    # (GitHub fork #245)
+                    import roads as roadsmod
+                    soil = max(portals.crown_top(fitd, th, low) - portals.parapet(fitd, low), th + roadsmod.ARCH_SOIL_MIN)
                     nv = _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, hw + min(float(fitd["sl"]), float(fitd["sr"])),
                                    soil + (LOW_PORTAL_UP - ARCH_CAP_OVER), th, origin,
                                    LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone_p else 0)
@@ -3945,19 +3950,28 @@ def _add_blocks(P, T, UV, M, nv, mesh, face_mat, collar_mat=7):
 def _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, side, top, th, origin, depth=None, side_mat=2):
     """A low arch's stone top over its mouth (LOW_CAP_M back from the portal face at row `at`, side either way of
     the centre, `top` over the floor): its top, its sides down to the floor's level (outside the tube's walls) and
-    its back down to just over the vault (th), each face one-sided, facing out. Appended to P, T, UV, M; returns the new vertex count."""
+    its back down to just over the vault (th), each face one-sided, facing out. Its top follows the floor back from
+    the face (the floor's rows from `at` in, the last one's height past them), as the soil the terrain keeps over the
+    vault does (roads.arch_raise): flat at the face's height it stood under that soil where the floor climbs into the
+    tube. Appended to P, T, UV, M; returns the new vertex count."""
     nb = 1 if at == 0 else k - 2
     t = mid[nb] - mid[at]
     t = t / max(float(dnp.hypot(*t)), 1e-9)              # into the tube
     a = mid[at]
-    b = a + t * (LOW_CAP_M if depth is None else depth)
+    d = LOW_CAP_M if depth is None else depth
+    b = a + t * d
     ua = u[at]
-    z0 = float(z[at]) + top - (LOW_PORTAL_UP - ARCH_CAP_OVER)   # the soil's level (the face stands over it)
-    corners = np.array([[*(a + ua * side), z0], [*(a - ua * side), z0], [*(b - ua * side), z0], [*(b + ua * side), z0]])
+    rows = slice(None) if at == 0 else slice(None, None, -1)    # (the floor from the face in)
+    fm, fz = np.asarray(mid, np.float64)[rows], np.asarray(z, np.float64)[rows]
+    zb = float(dnp.interp(d, np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(fm, axis=0).T))], fz))
+    za = float(z[at])
+    z0 = top - (LOW_PORTAL_UP - ARCH_CAP_OVER)          # the soil's level over the floor (the face stands over it)
+    corners = np.array([[*(a + ua * side), za + z0], [*(a - ua * side), za + z0], [*(b - ua * side), zb + z0],
+                        [*(b + ua * side), zb + z0]])
     foot = corners.copy()
-    foot[:, 2] = float(z[at])
+    foot[:, 2] = (za, za, zb, zb)
     over = corners.copy()
-    over[:, 2] = float(z[at]) + th + 0.1
+    over[:, 2] = foot[:, 2] + th + 0.1
     quads = [corners,                                   # the top
              np.array([corners[3], corners[2], over[2], over[3]]),     # its back, toward the soil over the vault
              np.array([corners[0], corners[3], foot[3], foot[0]]),     # its sides
