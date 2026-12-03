@@ -30,10 +30,10 @@ A crossing's approach (#319): where a road on the ground crosses over another at
 each other on the way in, the upper climbing to its clearance, with less room between their travel lanes than the
 wall's band between two roads at other levels (shoulders.wall_band): no wall stands there but in their lanes, and no
 move in plan opens it (the two meet at the crossing). That stretch is the crossing's structure: the upper road is a deck
-there, the crossing's own extended back along it until the two have the wall's room again or stand within
-grading.WALL_CUT_M of each other (approaches: the ends are where the room's rule is met again), the ground under it the
-lower road's. Only where they run beside each other on the way in (within problem.MIN_SIN of parallel somewhere along
-it): a crossing at an angle has no such stretch. The room's laws and the moves (plan) leave such a stretch to it."""
+there, the crossing's own extended back along it over the pair's shortfalls that run on unbroken from the crossing's
+clearance (plan.approaches: the ends are the samples where the room's rule is met again), the ground under it the lower
+road's. A crossing at an angle has none (the shortfalls are of roads beside each other). The room's laws and the
+moves (plan) leave such a stretch to it."""
 import numpy as np
 
 from . import problem as _problem
@@ -110,63 +110,6 @@ def _at(sm, p, s0):
     return np.array([np.interp(s0, s, xy[:, 0]), np.interp(s0, s, xy[:, 1])])
 
 
-def _lane(m):
-    return float(m.lane if m.lane is not None else m.half)
-
-
-def approaches(net, sm, z=None):
-    """[(upper path, lower path, s_a, s_b, upper member, crossing (path, sample))]: each crossing's approach (the module's
-    doc): the stretch of the upper road (a road on the ground) along its path, from the crossing back and ahead to where
-    it has the wall's room beside the lower path again (the room between their travel lanes, along the line to its
-    nearest point, the wall's band at least) or, with heights z, stands within grading.WALL_CUT_M of it; only where
-    the two run within problem.MIN_SIN of parallel somewhere along it. z None: by the room alone (the plan's room laws,
-    before the heights)."""
-    import grading
-    from . import shoulders
-    band = shoulders.wall_band()
-    cut = float(grading.WALL_CUT_M)
-    cos_beside = float(np.sqrt(1.0 - _problem.MIN_SIN ** 2))
-    out = []
-    for pa, ia, pb, ib, lay in sm.crossings:
-        if lay.upper is None:
-            continue
-        (pu, iu, mu), (pl, il, ml) = ((pa, ia, lay.a), (pb, ib, lay.b)) if lay.upper == "a" else             ((pb, ib, lay.b), (pa, ia, lay.a))
-        mU = net.members[mu]
-        if mU.kind not in UPPER or pu == pl:
-            continue
-        su, sl = sm.of(pu), sm.of(pl)
-        xu, xl = sm.xy[su], sm.xy[sl]
-        if len(xl) < 2:
-            continue
-        mem_u, mem_l = sm.member[su], sm.member[sl]
-        lane_l = np.array([_lane(net.members[int(m)]) for m in mem_l])
-        dl = np.diff(xl, axis=0)
-        ll = np.maximum((dl * dl).sum(1), 1e-12)
-        iu = iu % len(xu)
-        ends, beside = [], False
-        for step in (-1, 1):
-            j, met = iu, False
-            while 0 <= j + step < len(xu) and net.members[int(mem_u[j + step])].kind in UPPER:
-                q = xu[j + step]
-                t = np.clip(((q - xl[:-1]) * dl).sum(1) / ll, 0.0, 1.0)
-                d = np.hypot(*(xl[:-1] + t[:, None] * dl - q).T)
-                k = int(np.argmin(d))
-                gap = float(d[k]) - _lane(net.members[int(mem_u[j + step])]) -                     float(lane_l[k] + (lane_l[k + 1] - lane_l[k]) * t[k])
-                met = gap >= band
-                if z is not None and not met:
-                    zl = float(z[sl.start + k] + (z[sl.start + k + 1] - z[sl.start + k]) * t[k])
-                    met = abs(float(z[su.start + j + step]) - zl) <= cut
-                if met:
-                    break
-                tu = _problem.tangent(sm, pu, j + step)
-                beside |= abs(float(tu @ (dl[k] / np.sqrt(ll[k])))) >= cos_beside
-                j += step
-            ends.append(float(sm.s[su][j + step if met else j]))   # (the end: where the room's rule is met again)
-        if beside and ends[1] > ends[0]:
-            out.append((pu, pl, ends[0], ends[1], mu, (pu, iu)))
-    return out
-
-
 def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
     from . import outputs
@@ -214,14 +157,15 @@ def find(net, sm, pr, z, lo=None, hi=None):
                 far = _alone(bands, sm, pu, pl, float(mU.level), s0, side, (H + wide * cos) / sin, wide)
                 r[e] = max(r[e], far)
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
-    for pu, _pl, sa, sb, _mu, (_p, iu) in approaches(net, sm, z):   # (each crossing's approach: the module's doc)
+    from . import plan
+    for pu, _pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
         q = sm.xy[sm.of(pu)][iu]
         if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
             continue
         path = net.paths[pu]
         for k, (i, _fw) in enumerate(path.parts):     # (each road of the path the stretch runs on: its own deck)
             a, b = max(sa, float(path.start[k])), min(sb, float(path.start[k] + net.net.L[i]))
-            if b - a > 1e-6:
+            if b - a > 1e-6 and net.members[i].kind in UPPER:
                 spans.setdefault((pu, outputs.fid_of(net.members[i])), []).append((a, b))
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):

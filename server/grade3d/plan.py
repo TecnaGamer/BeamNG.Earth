@@ -46,7 +46,7 @@ from scipy.spatial import cKDTree
 
 import fast
 import gradeshapes as _gsh
-from . import decks, laws as _laws, outputs, problem as _problem, shoulders
+from . import laws as _laws, outputs, problem as _problem, shoulders
 
 TOL_M = 0.01                # m of shortfall that is none
 TIE = 1.0e-4                # (laws: the moves' cost against a metre of room, between equal answers)
@@ -70,6 +70,76 @@ def _stacked(problem, samples):
             out.add((pa, ia % (samples.of(pa).stop - samples.of(pa).start), pb))
             out.add((pb, ib % (samples.of(pb).stop - samples.of(pb).start), pa))
     return out
+
+
+def approaches(network, samples, problem, z=None):
+    """[(upper path, lower path, s_a, s_b, crossing sample)]: each crossing's approach (decks' doc, #319): of two roads
+    crossing at levels (problem's "clear" couplings, the upper the higher path, a road on the ground), the stretch of
+    the upper's path the pair's shortfalls (shortfalls: both on the ground beside each other, the wall's room short
+    between their lanes; at the heights z those at other levels, without z any) run on over unbroken from the samples
+    the clearance holds, sample after sample on the upper's path; its ends the samples next past them, where the
+    room's rule is met again. None where no shortfall of the pair touches the clearance."""
+    pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)) if z is None else z)
+    if not pcs:
+        return []
+    c = shoulders.contacts(network, pcs, None)
+    rows = shortfalls(samples, problem, c, np.zeros(len(c.P), bool), walled=z is not None)
+    if not rows:
+        return []
+    clear = {}                      # (upper path, lower path) -> {upper sample: the crossing's sample there}
+    for cp, (what, _k) in zip(problem.couplings, problem.why):
+        if what == "clear" and cp[0] != cp[2]:
+            pu, iu, pl = cp[0], cp[1] % (samples.of(cp[0]).stop - samples.of(cp[0]).start), cp[2]
+            if network.members[int(samples.member[samples.of(pu).start + iu])].kind in UPPER_KINDS:
+                clear.setdefault((pu, pl), set()).add(iu)
+    on = {}                         # (upper path, lower path) -> {upper sample the pair is short at}
+    for k, _side, a, b, t, _short in rows:
+        pk, po = int(c.PA[k]), int(c.PA[a])
+        for (pu, pl), s_at in (((pk, po), float(c.S[k])), ((po, pk), float(c.S[a] + (c.S[b] - c.S[a]) * t))):
+            if (pu, pl) in clear:
+                ss = samples.s[samples.of(pu)]
+                i = int(np.clip(np.searchsorted(ss, s_at), 0, len(ss) - 1))
+                on.setdefault((pu, pl), set()).update({max(i - 1, 0), i})
+    out = []
+    for (pu, pl), held in sorted(clear.items()):
+        short = on.get((pu, pl), set())
+        ss = samples.s[samples.of(pu)]
+        idx = np.array(sorted(held))
+        close = _close(network, samples, pu, pl, c.wall)
+        for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):    # (each crossing of the two: its own)
+            ends = []
+            for step, edge in ((-1, int(run[0])), (1, int(run[-1]))):
+                j, last = edge, edge
+                while 0 <= j + step < len(ss) and (j + step in short or close[j + step]):
+                    j += step
+                    if j in short:
+                        last = j
+                ends.append(int(np.clip(last + step, 0, len(ss) - 1)) if last != edge or edge + step in short
+                            else edge)
+            if ends[0] < int(run[0]) or ends[1] > int(run[-1]):
+                out.append((pu, pl, float(ss[ends[0]]), float(ss[ends[1]]), int(run[len(run) // 2])))
+    return out
+
+
+def _close(network, samples, pu, pl, band):
+    """(n,) bool per sample of path pu: its travel lanes within band of path pl's (to pl's nearest point): the two
+    still touching between a crossing's clearance and the shortfalls beside it (approaches)."""
+    xu, xl = samples.xy[samples.of(pu)], samples.xy[samples.of(pl)]
+    if len(xl) < 2:
+        return np.zeros(len(xu), bool)
+    lane = np.array([float(m.lane if m.lane is not None else m.half) for m in network.members])
+    lu = lane[samples.member[samples.of(pu)]]
+    ll = lane[samples.member[samples.of(pl)]]
+    d = np.diff(xl, axis=0)
+    L2 = np.maximum((d * d).sum(1), 1e-12)
+    t = np.clip(((xu[:, None, :] - xl[None, :-1]) * d[None]).sum(2) / L2[None], 0.0, 1.0)
+    dist = np.hypot(*(xl[None, :-1] + t[..., None] * d[None] - xu[:, None, :]).transpose(2, 0, 1))
+    k = np.argmin(dist, axis=1)
+    r = np.arange(len(xu))
+    return dist[r, k] - lu - (ll[k] + (ll[k + 1] - ll[k]) * t[r, k]) < band
+
+
+UPPER_KINDS = ("ground",)       # (decks.UPPER: the upper road a crossing's approach makes a deck of)
 
 
 def shortfalls(samples, problem, c, lids_p, walled=True, runs=()):
@@ -300,7 +370,7 @@ def laws(network, samples, problem, add=True):
         return 0
     c = shoulders.contacts(network, pcs, None)
     none = np.zeros(len(c.P), bool)
-    rows = shortfalls(samples, problem, c, none, walled=False, runs=decks.approaches(network, samples))
+    rows = shortfalls(samples, problem, c, none, walled=False, runs=approaches(network, samples, problem))
     problem.plan_reach = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
     if not rows or not add:
         return 0
@@ -344,7 +414,7 @@ def moves(network, samples, problem, pieces, lids=None, where=None, z=None):
     lids_p = (np.concatenate([np.asarray(v, bool) for v in lids]) if lids is not None
               else np.zeros(sum(len(pc[1]) for pc in pieces), bool))
     c = shoulders.contacts(network, pieces, lids)
-    rows = shortfalls(samples, problem, c, lids_p, runs=decks.approaches(network, samples, z))
+    rows = shortfalls(samples, problem, c, lids_p, runs=approaches(network, samples, problem, z))
     if not rows:
         return out
     pr = _Program(network, samples, c, reach(network, samples, problem), lids_p)
