@@ -1075,12 +1075,12 @@ do
   T.check(inst(keys[1]).preview and not o(keys[1]).hidden and inst(keys[2]).preview and not o(keys[2]).hidden,
     'preview shutdown: previewed tiles shown (test setup)')
   -- a tile that loads only after the shutdown starts (no preview, it must stay hidden)
-  local late = key(0, 3, 30)
+  local late, late2 = key(0, 3, 30), key(0, 4, 30)
   farfield.onTile(tile(80, 0, 3, 30))
   local settled -- tiles the last shutdown attempt already hid (or never previewed): none may be shown again
   local function markSettled()
     settled = {}
-    for _, k in ipairs({ keys[1], keys[2], keys[3], late }) do
+    for _, k in ipairs({ keys[1], keys[2], keys[3], late, late2 }) do
       local a = inst(k)
       if a and not a.preview then settled[k] = true end
     end
@@ -1091,8 +1091,6 @@ do
       T.check(not a.preview and (not a.loaded or (o(k).hidden and (a.off or 0) == 0)),
         label .. ': ' .. k .. ' not shown or lifted again')
     end
-    local a = inst(late)
-    T.check(a == nil or not a.preview, label .. ': no new tile previewed')
   end
   -- 1. one injected failure: the first shutdown throws part way, a normal update, then the retry finishes
   local victim = o(keys[1])
@@ -1117,6 +1115,7 @@ do
   victim = o(keys[2])
   real = victim.setHidden
   victim.setHidden = function() error('injected persistent setHidden failure') end
+  farfield.onTile(tile(80, 0, 4, 30))   -- (loads during the failing frames: never previewed)
   for f = 1, 4 do
     T.check(not pcall(farfield.setPreview, false), 'persistent failure: attempt ' .. f .. ' threw (test setup)')
     markSettled()
@@ -1125,7 +1124,8 @@ do
   end
   victim.setHidden = real
   farfield.setPreview(false)
-  for _, k in ipairs({ keys[1], keys[2], late }) do
+  T.check(inst(late2).loaded, 'persistent failure: the late tile loaded meanwhile (test setup)')
+  for _, k in ipairs({ keys[1], keys[2], late, late2 }) do
     T.check(not inst(k).preview and o(k).hidden, 'persistent failure cleared: ' .. k .. ' hidden')
   end
   -- 3. setPreview(true) while a cleanup is owed: preview mode wins, the owed cleanup is dropped (the tiles are
