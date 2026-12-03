@@ -217,7 +217,9 @@ def program(chains, couplings, why):
     tie = TIE * unit * (a_ds + b_ds) / 2.0
     c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
               [float(couplings[k][6]) for k in near]]
-    bounds = [(None, None)] * n + [(0.0, None)] * (ncol - n)
+    # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
+    lo = np.concatenate([np.asarray(c["lo"], np.float64) for c in chains]) if chains else np.zeros(0)
+    bounds = [(None if not np.isfinite(v) else float(v), None) for v in lo] + [(0.0, None)] * (ncol - n)
     return c, A, b, A_eq, b_eq, bounds, rows.g, n
 
 
@@ -368,15 +370,17 @@ def _value(z, off, c):
 
 def measure(problem, z):
     """{earthwork (the cost), moved_mean, moved_p99, moved_max (m off the terrain where that costs), grade_excess_max,
-    curve_excess_max (past the laws), join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m)}."""
+    curve_excess_max (past the laws), join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m),
+    floor_short_max (m under a sample's floor, laws.lay's lo)}."""
     off = np.r_[0, np.cumsum([len(c["t"]) for c in problem.chains])].astype(np.int64)
-    moved, gx, cx, work = [], [0.0], [0.0], 0.0
+    moved, gx, cx, work, sunk = [], [0.0], [0.0], 0.0, 0.0
     for p, c in enumerate(problem.chains):
         zp = z[off[p]:off[p + 1]]
         w, t = np.asarray(c["w"]), np.asarray(c["t"])
         if (w > 0).any():
             moved.append(np.abs(zp - t)[w > 0])
             work += float((w * np.abs(zp - t)).sum())
+        sunk = max(sunk, float(np.max(np.asarray(c["lo"]) - zp, initial=0.0)))
         if len(zp) >= 2:
             ds = np.asarray(c["ds"])
             g = np.diff(zp) / ds
@@ -397,7 +401,7 @@ def measure(problem, z):
             n_short += s > 0.05
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx), join_gap_max=gap,
-                clear_short_max=short, clear_short_count=n_short)
+                clear_short_max=short, clear_short_count=n_short, floor_short_max=sunk)
 
 
 def worst(problem, z, n=10, what="clear"):
@@ -490,7 +494,7 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R"):
+        for key in ("t", "w", "xy", "R", "lo"):
             ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):
             ch[key] = np.asarray(ch[key])[a:e]

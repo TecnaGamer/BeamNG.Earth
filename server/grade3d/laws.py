@@ -16,6 +16,15 @@ cost nothing: they span or bore. Nor does a sample where two lines are stacked (
 each either side): the heightmap has one height there and does not say whose, the square over a tunnel's trough or the
 trough under the square.
 
+Per sample, its floor: a road or a track on the ground by the sea is never under it. The sea's WaterBlock tiles flood
+their whole square, and the tiles keep a square whole where it is mostly sea: seatiles splits the tiles away from a road
+dug under the sea elsewhere (low_points), but not within seatiles.LOW_ROAD_SHORE_M of the sea (seatiles.near_sea, the
+shore: the samples lay's shore marks). There, where its terrain stands at grading.UNDER_POLDER_M or higher, it stays at
+the sea's surface plus grading.UNDER_SEA_M or its terrain, the lower (a road on a bank under that is not lowered); a
+polder's, behind its dikes, has none. Its stacked samples too: the dip under a deck is where it went under. Away from
+the sea there is no floor: a cutting, a basin behind a dam (Boston's Charles: its Storrow Drive links 1.3 to 2.6 m over
+the sea), a polder's road.
+
 - Tracks: OSM has no speed for a track. In a city (URBAN_ROADS_M of road within URBAN_R_M) a train runs at RAIL_CITY_KMH,
   its line bending as one that slow may (the curve's radius by that speed, RAIL_CITY_GRADE). Outside a city it runs at
   RAIL_KMH with RAIL_GRADE. A track's city is read where it is (cities: its places every CITY_STEP_M along it), not
@@ -27,7 +36,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+import grading as _grading
 import gradeshapes as _gsh
+import seatiles as _seatiles
 from . import network as _network
 from . import problem as _problem
 
@@ -51,7 +62,8 @@ EARTH_KINDS = ("ground", "rail")
 class Laws:
     """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
-    costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last)."""
+    costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last), lo (the
+    least height it may have, the sea's floor; -inf: none)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -59,14 +71,15 @@ class Laws:
     t: np.ndarray
     w: np.ndarray
     glim: np.ndarray
+    lo: np.ndarray
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: t, w, xy (its samples' places), ds (m between its samples), glim (per
-        segment), R (per sample), step."""
+        segment), R (per sample), lo (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
         return dict(t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), step=float(samples.h[p]))
+                    R=self.R[sl].copy(), lo=self.lo[sl], step=float(samples.h[p]))
 
 
 def road_length_near(network, xy, r=URBAN_R_M):
@@ -185,8 +198,9 @@ def stacked(network, samples):
     return out
 
 
-def lay(network, samples, ground):
-    """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4)."""
+def lay(network, samples, ground, shore=None):
+    """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
+    bool: the samples by the sea (region.shore; None: none)."""
     N = len(samples)
     urban = np.zeros(N, bool)
     grade, R, kmh = np.zeros(N), np.zeros(N), np.zeros(N)
@@ -218,7 +232,12 @@ def lay(network, samples, ground):
         own = np.abs(g[i1] - g[i0]) / np.maximum(s[i1] - s[i0], 1e-3)
         seg = np.maximum(grade[sl][:-1], grade[sl][1:])
         glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
-    return Laws(grade, R, kmh, urban, t, w, glim)
+    # (the sea's floor: every sample by the sea of a line on the ground, stacked or not, whose terrain is no polder's)
+    lo = np.full(N, -np.inf)
+    dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
+    dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
+    lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
+    return Laws(grade, R, kmh, urban, t, w, glim, lo)
 
 
 def summary(laws):
