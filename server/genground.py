@@ -1219,9 +1219,10 @@ def cell_sun(key, imagery, md, dem, pending=None, missing=None):
     now = _now()
     with _fits_lock:
         memo = _fits.get(fk)
-    # (made again: after FIT_PARTIAL_S when its photo or ground was not all there; at once when the map data it
+    # (made again: after FIT_PARTIAL_S when its photo or ground was not all there, or something it read faulted (its
+    # record: a short fit is not replayed for good once the cause clears, rule K); at once when the map data it
     # missed is here now, data_ready's own wait)
-    if memo is not None and not (memo[1] and now - memo[0] >= FIT_PARTIAL_S) \
+    if memo is not None and not ((memo[1] or memo[5][0] or memo[5][1]) and now - memo[0] >= FIT_PARTIAL_S) \
             and not (memo[4] and md is not None and all(md.has(k2, layer) for k2, layer in memo[4])):
         if missing is not None and _fit_pending(key, memo[1], memo[4]):
             missing.append((key, SHADE_LAYER))
