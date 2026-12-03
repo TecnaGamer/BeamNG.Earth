@@ -50,6 +50,7 @@ core_camera = {
 local veh = {}
 function veh:getPosition() hit(); return vec3(0, 0, 4000) end
 function veh:getID() return 1 end
+function veh:queueLuaCommand(c) E.sentCmd = c end
 function getPlayerVehicle() hit(); return veh end
 function castRayStatic(from) hit(); return from.z - 3990 end
 function getAllVehicles() hit(); return {} end
@@ -212,6 +213,65 @@ do
   local w7 = window(2, 0.005)
   check(E.fogReads == f0 and w7.allocNoCall == 0, 'released: no more fog reads: ' .. (E.fogReads - f0))
   settings.viewDistanceKm = 20
+end
+
+-- 8. a part's update throws once in Off while it still has something applied: weather.lua goes on calling it until the
+-- part says nothing is left (read from the part's own state), then the frames are idle again. Before, a stored false
+-- stopped the calls with the wet look, the aquaplaning water or a flash left on until the weather came back on (tq265)
+local wl, aq, sm = require('beamngEarth/wetlook'), require('beamngEarth/aquaplane'), require('beamngEarth/storm')
+local function throwOnce(mod, name)
+  local orig, armed = mod[name], true
+  mod[name] = function(...)
+    if armed then armed = false; error('injected ' .. name) end
+    return orig(...)
+  end
+  return function() mod[name] = orig end
+end
+do
+  W.setPresetChoice('rain')
+  W.setMode('preset')
+  run(120, 0.05)
+  check(wl.active() and aq.sent(), 'rain: the wet look applied and water sent: ' .. tostring(wl.active()) .. ' '
+    .. tostring(aq.sent()))
+  local undoW, undoA = throwOnce(wl, 'update'), throwOnce(aq, 'update')
+  local warns1 = E.warns
+  W.setMode('manual')
+  W.onUpdate(0.05)
+  check(E.warns - warns1 >= 2, 'both parts threw in the first Off frame: ' .. (E.warns - warns1) .. ' warnings')
+  undoW(); undoA()
+  run(600, 0.1)
+  check(not wl.active(), 'Off after a wet look throw: the look wound down (wetlook.active false)')
+  check(not aq.sent(), 'Off after an aquaplane throw: the water cleared from the car (aquaplane.sent false)')
+  local w8 = window(2, 0.005)
+  check(w8.lookups == 0 and w8.allocNoCall == 0, 'then idle: ' .. w8.lookups .. ' lookups, ' .. w8.allocNoCall
+    .. ' allocating frames')
+end
+
+-- 9. the same for the storm (a flash held on: a fake storm part, its state `on`)
+do
+  local fake = { on = true, calls = 0, throw = false }
+  local oU, oA, oH, oL = sm.update, sm.active, sm.holdSpec, W.LIGHTNING
+  sm.update = function()
+    fake.calls = fake.calls + 1
+    if fake.throw then fake.throw = false; error('injected storm') end
+    return fake.on
+  end
+  sm.active = function() return fake.on end
+  sm.holdSpec, W.LIGHTNING = {}, true
+  W.setMode('preset')
+  run(1, 0.05)
+  W.setMode('manual')
+  fake.throw = true
+  W.onUpdate(0.05)
+  local c0 = fake.calls
+  run(1, 0.05)
+  check(fake.calls - c0 == 20, 'Off after a storm throw, a flash still shown: called every frame: ' .. (fake.calls - c0))
+  fake.on = false
+  run(1, 0.05)
+  c0 = fake.calls
+  run(1, 0.05)
+  check(fake.calls == c0, 'the flash gone: no more storm calls: ' .. (fake.calls - c0))
+  sm.update, sm.active, sm.holdSpec, W.LIGHTNING = oU, oA, oH, oL
 end
 
 T.done('test_weather_off')

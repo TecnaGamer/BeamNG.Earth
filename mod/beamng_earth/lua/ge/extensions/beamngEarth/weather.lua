@@ -1677,6 +1677,13 @@ M._wetInputs = wetInputs     -- (tests)
 function M.wetLookEnabled()
   return M.WET_LOOK and mode ~= 'manual' and not S.mission
 end
+-- A part's update threw: whether it still has something applied, read from its own state (a stored false stopped the
+-- calls in Off, a mission or with the part switched off, with the wet look, the aquaplaning water or a flash left on;
+-- now they go on, as with the weather on, until the part says nothing is left, tq265)
+local function stillOn(f)
+  local ok, on = pcall(f)
+  return ok and on == true
+end
 local function phaseB(e, dt)
   local rain = (M.rainNow or 0) * (S.shelter or 1)
   if (M.STREAKS and rain > 0) or streaks.shown() then
@@ -1693,7 +1700,7 @@ local function phaseB(e, dt)
     local ok, on = pcall(storm.update, dt, cls, { groundZ = S.groundZ, sheltered = S.sheltered, hold = held,
       visM = sig and sig > 0 and M.FOG_K / sig or nil,
       cloudAboveM = (S.cur and S.cur.cloudAboveKm or 1.5) * 1000 })
-    S.storming = ok and on or false
+    S.storming = ok and on == true or (not ok and stillOn(storm.active))
     if not ok then log('W', 'beamngEarth', 'weather storm: ' .. tostring(on)) end
   end
   local wetOn = M.WET_LOOK and mode ~= 'manual' and not S.mission
@@ -1703,7 +1710,7 @@ local function phaseB(e, dt)
   aquaplane.coverCheck = M.PUDDLE_LOOK
   if wetOn or gripOn or S.wetActive then
     local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, wetlook.v2 and wetInputs or nil, dryEnv)
-    S.wetActive = ok and on or false
+    S.wetActive = ok and on == true or (not ok and stillOn(wetlook.active))
     if not ok then log('W', 'beamngEarth', 'weather wet look: ' .. tostring(on)) end
     -- BeamMP 'real-host' on the host: a new seed of its wet state (a teleport, the first history) goes to the others at
     -- once, not with the next real message in 10 min
@@ -1719,7 +1726,7 @@ local function phaseB(e, dt)
   -- aquaplaning (the player's car over the puddles shown or the rain's film): only while there is water or it has sent
   if (gripOn and (rainMmH > 0 or wetlook.puddleRefShown() < 255)) or S.aquaActive then
     local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefShown(), rainMmH, gripOn)
-    S.aquaActive = ok and on or false
+    S.aquaActive = ok and on == true or (not ok and stillOn(aquaplane.sent))
     if not ok then log('W', 'beamngEarth', 'weather aquaplane: ' .. tostring(on)) end
   end
 end

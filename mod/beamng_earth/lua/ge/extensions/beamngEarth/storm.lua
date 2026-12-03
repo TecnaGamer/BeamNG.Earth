@@ -758,6 +758,13 @@ function M.update(dt, c, ctx)
   return true
 end
 
+-- Is a strike, a flash or a thunder still due or shown (update's answer with no thunder class, read from the state:
+-- weather.lua after an update that threw, tq265)?
+function M.active()
+  return (st ~= nil and (#st.upcoming > 0 or #st.flashes > 0 or #st.thunders > 0 or (st.shown ~= nil and next(st.shown) ~= nil)))
+    and true or false
+end
+
 -- The level goes, or the storm is switched off: everything hidden, the objects deleted.
 function M.reset()
   if st and st.objs then
