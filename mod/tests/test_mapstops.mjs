@@ -57,6 +57,10 @@ assert.deepEqual(st.legRows(legs, 2, 4000, 200)[0], { dist: 0, dur: 0 }, 'clampe
 assert.deepEqual(st.legRows(legs, 2, null, null)[0], { dist: null, dur: null }, 'no position yet')
 assert.equal(st.legRows(null, 2, 1, 1), null, 'no legs (still planning)')
 assert.equal(st.legRows(legs, 3, 1, 1), null, 'more stops than the plan has (a new list, not planned yet)')
+// tq266: the maps' queue: the plan goes to the next stop only, its row known, the rest empty, one per stop + destination
+assert.deepEqual(st.legRows([[1000, 60]], 2, 800, 50, true),
+  [{ dist: 800, dur: 50 }, { dist: null, dur: null }, { dist: null, dur: null }], 'a queue: the next stop only')
+assert.deepEqual(st.legRows(null, 1, null, null, true)[0], { dist: null, dur: null }, 'a queue, still planning')
 assert.deepEqual(st.legRows({ 1: { 1: 1000, 2: 60 }, 2: { 1: 2000, 2: 120 } }, 1, 2500, 150),
   [{ dist: 500, dur: 30 }, { dist: 2000, dur: 120 }], 'Lua tables keyed "1", "2"')
 

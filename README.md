@@ -345,8 +345,9 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
 - **Stops on a GPS route** (2D and 3D maps): right-click **Add stop here** (the 2D map also has a search result's
-  **+ Stop**) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven (the
-  2D map also shows each leg's distance and time), and can move, remove or clear them. A stop you pass leaves the list; a new destination keeps the stops.
+  **+ Stop**) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
+  can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
+  next stop; Autodrive stops at each one); a stop you arrive at leaves the list; a new destination keeps the stops.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).

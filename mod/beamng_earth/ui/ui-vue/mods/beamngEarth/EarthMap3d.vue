@@ -83,7 +83,8 @@
           <span>GPS: {{ ms.gps.name || fmt(ms.gps.lat, ms.gps.lon) }}</span>
           <span v-if="ms.gps.planning" class="gps-dist">planning route…</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
-            v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template></span>
+            v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
+            v-if="ms.gps.queue"> to the next stop</template></span>
           <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">no road route: heading straight there</span>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">Show</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">Teleport</button>
@@ -297,7 +298,7 @@ function setTarget(t) {
 const stops = computed(() => stp.toStops(ms.value.gps && ms.value.gps.waypoints))
 const stopRows = computed(() => {
   const g = ms.value.gps
-  return g && stops.value.length ? stp.legRows(g.legs, stops.value.length, g.remaining, g.eta) : null
+  return g && stops.value.length ? stp.legRows(g.legs, stops.value.length, g.remaining, g.eta, g.queue) : null
 })
 // Every GPS write (tq257; EarthMap.vue's sendGps): points, the stops and the destination last (one: a plain
 // destination; none: Clear), with the GPS state's revision the page has, through settings.uiMapRoute. Taken: the

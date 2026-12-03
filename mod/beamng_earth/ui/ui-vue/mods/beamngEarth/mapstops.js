@@ -1,5 +1,6 @@
 // The GPS route's stops on the maps (GitHub #935 / #886: a charging stop on the way, a route with several stops).
-// Pure: no timers or engine calls. The stops live in gps.lua (its waypoints still ahead, M.setRoute); the maps send
+// Pure: no timers or engine calls. The stops live in gps.lua (its waypoints still ahead, a queue: M.setQueue, driven to
+// one after another, tq266); the maps send
 // the whole list again on every change (settings.uiMapRoute), in the order of the list, the destination last, with
 // the revision of the GPS state it was made from (routeCall); a plain destination and Clear go the same way.
 
@@ -102,8 +103,13 @@ export function adoptPoll(next, prev, writesAtIssue, writes) {
 // The rows of the stops' list: { dist m, dur s } to each stop still ahead, then to the destination. legs: the planned
 // route's [[dist, dur]...] from where it was planned through each stop (gps.status().legs); the stops passed since
 // are its first legs; the current leg is what remains less the later legs (at least 0). null when the legs do not
-// fit the stops (still planning a new list).
-export function legRows(legs, stopsLeft, remaining, eta) {
+// fit the stops (still planning a new list). queue (gps.status().queue, the maps' stops): the plan goes to the next stop
+// only, so only its row is known (remaining, eta), the others empty.
+export function legRows(legs, stopsLeft, remaining, eta, queue) {
+  if (queue) {
+    return [{ dist: remaining == null ? null : remaining, dur: eta == null ? null : eta },
+      ...Array.from({ length: Math.max(0, stopsLeft) }, () => ({ dist: null, dur: null }))]
+  }
   const all = toArray(legs).map(g => { const a = toArray(g); return [Number(a[0]) || 0, Number(a[1]) || 0] })
   const passed = all.length - 1 - stopsLeft
   if (!all.length || stopsLeft < 1 || passed < 0) return null

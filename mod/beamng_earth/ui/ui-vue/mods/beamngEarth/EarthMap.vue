@@ -349,7 +349,8 @@
         <span>GPS: {{ state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }}</span>
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">planning route…</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
-          v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template></span>
+          v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
+          v-if="state.gps.queue"> to the next stop</template></span>
         <span v-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">no road route: heading straight there</span>
         <span v-else-if="state.gps.avoidHighways && state.gps.avoided === false && routePts.length" class="gps-warn"
               title="Only a motorway reaches this destination">no route without highways</span>
@@ -2021,7 +2022,7 @@ function ctxStop() {
 const stops = computed(() => st.toStops(state.value.gps && state.value.gps.waypoints))
 const stopRows = computed(() => {
   const g = state.value.gps
-  return g && stops.value.length ? st.legRows(g.legs, stops.value.length, g.remaining, g.eta) : null
+  return g && stops.value.length ? st.legRows(g.legs, stops.value.length, g.remaining, g.eta, g.queue) : null
 })
 const stopMarkers = computed(() => {
   view.value; w.value; h.value

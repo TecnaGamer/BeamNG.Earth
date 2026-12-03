@@ -7,9 +7,10 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Added
 - **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (or **+ Stop** on a
   search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
-  order (with each leg's distance and time on the 2D map), and you can reorder, remove or clear them; the route, the elevation profile,
-  Pre-cache route and Autodrive go through all of them. A stop picked a little off the road should now count as
-  passed when you drive by it on the road. The 3D map shows each stop as a numbered amber pin.
+  order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
+  to a destination: the route, distance, time, Pre-cache route and Autodrive cover the way to the next stop, and when
+  you arrive the next one is planned (Autodrive stops at each stop; turn it on again to go on). The 3D map shows each
+  stop as a numbered amber pin.
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
   (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
   where it would stop every car on your screen, and a game you had paused yourself stays paused.
