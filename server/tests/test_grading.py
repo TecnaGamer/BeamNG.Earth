@@ -591,9 +591,34 @@ class SharpCutTest(unittest.TestCase):
         wall, top, reach = p.cut[:, 0], p.cut[:, 1], p.cut[:, 2]
         self.assertTrue(np.isfinite(wall).all() and np.isfinite(top).all())
         np.testing.assert_allclose(wall, 8.0, atol=1.01)                # the half-way point of the climb
-        np.testing.assert_allclose(top, 10.0 + 4.5, atol=0.5)          # 90 % of it
+        mid = 0.5 * (xy[:-1] + xy[1:])
+        inner = (mid[:, 0] >= roads.WALL_TAPER_M) & (mid[:, 0] <= 80.0 - roads.WALL_TAPER_M)
+        np.testing.assert_allclose(top[inner], 10.0 + 4.5, atol=0.5)   # 90 % of it
         self.assertTrue((reach > wall).all())
         self.assertTrue(np.isnan(p.cut[:, 3:]).all(), "the open side: no cutting")
+
+    def test_cut_comes_down_with_the_walls_taper(self):
+        """The cutting's top comes down over the ends of its run as the wall's top does there (roads.wall_taper): the
+        earth behind a tapered wall end stood at the cut's full height over the wall's top, the bank through its soil
+        top in shards at Popoli (GitHub fork #265)."""
+        import types
+        xy = np.c_[np.arange(0.0, 81.0, 8.0), np.zeros(11)]
+        p = types.SimpleNamespace(xy=xy, z=np.full(11, 10.0), half=5.0, road_half=4.0, cut=None)
+
+        def elev(la, lo):
+            _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+            return 10.0 + 5.0 / (1.0 + np.exp(-(n - 8.0) / 0.8))
+        grading._add_cuts(FRAME, [p], elev)
+        top = p.cut[:, 1]
+        fv = roads.wall_taper(xy, np.ones(len(xy), bool))
+        f = 0.5 * (fv[:-1] + fv[1:])            # (the wall's factor along the segment, as the wall's samples have it)
+        low = 10.0 + roads.WALL_TAPER_LOW_M
+        full = 10.0 + 4.5
+        # (no higher than the wall's top over it, roads.retaining_walls: road + WALL_TAPER_LOW_M + the rest x taper)
+        self.assertTrue((top <= low + (full + 0.5 - low) * f + 1e-9).all(), top)
+        self.assertLess(top[0], full - 1.0)
+        self.assertLess(top[-1], full - 1.0)
+        self.assertGreaterEqual(top[0], 10.0)
 
     def test_a_low_bank_on_one_side_is_no_wall_but_a_trench_is(self):
         """A 2.5 m bank beside a road: a graded slope (US-163, Utah: a low rock bank was a concrete wall); the same depth
