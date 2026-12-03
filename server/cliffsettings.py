@@ -136,9 +136,13 @@ class CliffSettings:
 def capture_startup(settings=None):
     """Freeze the server's cliff choice before any worker process starts: from settings (earthd: the start's one read,
     the supervisor's snapshot or a hand start's own read), published in CHOICES_ENV for the workers whatever the restart
-    page's state, and into START_ENV's values for that page."""
+    page's state, and into START_ENV's values for that page. A supervised server honours its supervisor's publication
+    for this generation (CHOICES_ENV present: the choice its cliff preparation and the mod's texture plan took, "{}"
+    from a failed freeze included), never its own read over it (tq259 round 16, Codex r259t P3-3: with a failed
+    freeze the preparation took the bundled textures and the server republished the saved 4k to its workers and the
+    restart page); settings decide only a direct start (nothing published)."""
     global SETTINGS
-    SETTINGS = CliffSettings.from_env(settings=settings)
+    SETTINGS = CliffSettings.from_env(settings=None if os.environ.get(CHOICES_ENV) is not None else settings)
     if available():
         os.environ[CHOICES_ENV] = SETTINGS.published()
         try:

@@ -1708,6 +1708,94 @@ class Round9FailedFreezeTest(unittest.TestCase):
                         self.assert_defaults(start.install_env(off), "source installer, child without a choice")
 
 
+class Round16CliffPublicationTest(unittest.TestCase):
+    """tq259 round 16 (Codex r259t P3-3): a start's cliff choice is frozen once per server generation by its supervisor
+    and every consumer takes that publication: the supervised child (earthd's capture_startup) honours CHOICES_ENV as
+    published, "{}" (a failed freeze: the defaults) included, never its own settings read over it; the packaged
+    launcher's first generation freezes once (first_start) for the mod's texture plan, the cliff preparation and the
+    child. A direct earthd start (nothing published) still takes its own read."""
+
+    CHOICE = {"version": 4, "naturalCliffs": True, "cliffTextures": "4k"}
+    clean_env = Round8EnvTest.clean_env
+
+    def capture(self, env, settings):
+        import cliffsettings
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(cliffsettings, "SETTINGS", cliffsettings.SETTINGS):
+            cliffsettings.capture_startup(settings=settings)
+            return (cliffsettings.SETTINGS, cliffsettings.CliffSettings.from_env(dict(os.environ)),
+                    json.loads(os.environ.get(cliffsettings.START_ENV, "{}")).get("values", {}))
+
+    def test_child_honours_the_published_defaults(self):
+        import cliffsettings
+        four_k = json.loads(cliffsettings.CliffSettings(True, False, "normal", "4k").published())
+        env = {"BNE_CLIFFS": "on", cliffsettings.CHOICES_ENV: "{}",
+               cliffsettings.START_ENV: json.dumps({"values": four_k})}
+        own, workers, page = self.capture(env, dict(self.CHOICE))
+        self.assertEqual(own.textures, "bundled", "the server's own choice: the publication")
+        self.assertEqual(workers.textures, "bundled", "republished to the workers")
+        self.assertEqual(page.get("cliffTextures"), "bundled", "the restart page's value in force")
+        self.assertEqual(own, cliffsettings.CliffSettings.from_env({"BNE_CLIFFS": "on"}, {}), "choices({})")
+
+    def test_child_honours_a_published_choice(self):
+        import cliffsettings
+        published = cliffsettings.CliffSettings(True, False, "normal", "4k").published()
+        own, workers, _ = self.capture({"BNE_CLIFFS": "on", cliffsettings.CHOICES_ENV: published}, {})
+        self.assertEqual((own.textures, own.natural), ("4k", True))
+        self.assertEqual(workers, own)
+        own, _, _ = self.capture({"BNE_CLIFFS": "on", cliffsettings.CHOICES_ENV: "not json"}, dict(self.CHOICE))
+        self.assertEqual(own.textures, "bundled", "a publication that does not parse: the defaults, not the read")
+
+    def test_direct_start_takes_its_own_read(self):
+        own, workers, page = self.capture({"BNE_CLIFFS": "on"}, dict(self.CHOICE))
+        self.assertEqual((own.textures, own.natural), ("4k", True))
+        self.assertEqual(workers, own)
+        self.assertEqual(page.get("cliffTextures"), "4k")
+        own, _, _ = self.capture({}, dict(self.CHOICE))
+        self.assertEqual(own.textures, "bundled", "cliffs off: the defaults")
+
+    def launch_first(self, freeze_fails):
+        """launcher.first_start then the first start_server with its read; freeze_fails: the calls of
+        cliffsettings.frozen_env (1-based) that raise. (child env, preparation env, installer env, freezes)"""
+        import cliffsettings
+        import cliffstock
+        import launcher
+        real = cliffsettings.frozen_env
+        calls, seen = [], {}
+
+        def freeze(*a, **k):
+            calls.append(1)
+            if len(calls) in freeze_fails:
+                raise RuntimeError("freeze failed")
+            return real(*a, **k)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        write_settings(folder, self.CHOICE)
+        with mock.patch.dict(os.environ, dict(self.clean_env(), BNE_CLIFFS="on"), clear=True), \
+                mock.patch.object(cliffsettings, "frozen_env", side_effect=freeze), \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "telemetry_on", return_value=False), \
+                mock.patch.object(launcher, "app_settings", return_value={}), \
+                mock.patch.object(cliffstock, "prepare_enabled",
+                                  side_effect=lambda g, u, env=None, diagnostic=None: seen.update(env=dict(env))):
+            served = launcher.server_profile(folder, [])
+            read, installer = launcher.first_start(folder, served)
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"), read=read)
+        return popen.call_args.kwargs["env"], seen["env"], installer, len(calls)
+
+    def test_packaged_first_generation_freezes_once(self):
+        import cliffsettings
+        name = cliffsettings.CHOICES_ENV
+        for fails, want in (((), "4k"), ((1,), "bundled"), ((2,), "4k")):
+            with self.subTest(fails=fails):
+                child, prep, installer, freezes = self.launch_first(set(fails))
+                self.assertEqual(freezes, 1, "one freeze for the first generation")
+                self.assertEqual(child.get(name), installer.get(name))
+                self.assertEqual(prep.get(name), installer.get(name))
+                self.assertEqual(cliffsettings.CliffSettings.from_env(child).textures, want)
+
+
 class Round8UploadsTest(unittest.TestCase):
     """tq259 round 8, Codex r259j #8: earthd's rule for sending anything (earthargs.reports_allowed: --telemetry on,
     not --offline, no CI, BNE_TELEMETRY not off) is published to its workers (UPLOADS_ENV, start_cores) and gates the

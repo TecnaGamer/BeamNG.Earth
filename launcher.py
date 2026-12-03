@@ -939,6 +939,17 @@ def install_env(user_dir, settings, served):
     return env
 
 
+def first_start(user_dir, served):
+    """The first server generation's one settings read and its one cliff freeze (tq259 round 16, Codex r259t P3-3):
+    ((settings, ok, the frozen CHOICES_ENV value or None), the mod's texture plan environment (install_env)). The
+    first start_server takes this read and this choice for its preparation and its child, so the plan, the preparation
+    and the server cannot disagree when one of two freezes failed (read before install_mod: round 7, r259g F2)."""
+    import cliffsettings
+    settings, ok = start_settings(served.profile)
+    env = install_env(user_dir, settings, served)
+    return (settings, ok, env.get(cliffsettings.CHOICES_ENV)), env
+
+
 def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
     # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
     # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
@@ -963,7 +974,8 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
     # (one read of the settings file for all below, tq259; read: the first start's, made before install_mod so the
     # mod's texture plan had the same cliff choice, round 7 design review r259g F2)
-    settings, settings_ok = start_settings(user_dir) if read is None else read
+    settings, settings_ok, *frozen = start_settings(user_dir) if read is None else read
+    frozen = frozen[0] if frozen else None      # (first_start's cliff choice: the first generation's one freeze)
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
         sq = ground_square_setting(user_dir, settings)
         if sq:
@@ -987,9 +999,13 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     if not settings_ok:
         say("The settings file could not be read; the world server starts with the default settings.")
     restart_env(user_dir, env, restart_times, settings)
-    try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6)
+    try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6;
+        # the first generation's from first_start, frozen once with the mod's texture plan: round 16, r259t P3-3)
         import cliffsettings
-        env = cliffsettings.frozen_env(env, settings)
+        if frozen is not None:
+            childenv.put(env, cliffsettings.CHOICES_ENV, frozen)
+        else:
+            env = cliffsettings.frozen_env(env, settings)
     except Exception:           # (the defaults published, as install.freeze_cliff_choice: no consumer falls through
         # to an inherited choice, CHOICES_ENV or START_ENV's values; put: the canonical key, ASCII fold only, tq259
         # round 9, Codex r259n P3 #6)
@@ -3358,9 +3374,8 @@ def run(args):
     if not args.keep_mod:
         # (the first start's settings read, now: the mod's texture plan and that start share one cliff choice, the
         # served folder's, tq259 round 7, design review r259g F2)
-        first_read = start_settings(served.profile)
-        status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running,
-                                     env=install_env(user_dir, first_read[0], served))
+        first_read, plan_env = first_start(user_dir, served)     # (one cliff freeze with it: round 16, r259t P3-3)
+        status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running, env=plan_env)
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
         row("Mod", {"current": "up to date", "enabled": "turned back on", "updated": "updated",
