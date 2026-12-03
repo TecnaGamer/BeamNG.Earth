@@ -2377,13 +2377,17 @@ def _slabs_from_tops(P, T, UV, M, tops, side):
 
 
 def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=None, parapet_h=PARAPET_H,
-         low_parapet_decks=(), pads=()):
+         low_parapet_decks=(), pads=(), tunnel_floors=False):
     """The bridge decks of a tile as one colliding mesh: per "deck" chunk a slab of opaque concrete
     (DECK_SIDE) whose top is at the chunk's fixed heights (the road surface, drawn DECK_SKIN above it
     by build()), with sides and underside DECK_DEPTH below; the piers, and the truss beams (p, q, width, height:
     bridgetypes.truss_members) in painted steel (TRUSS_STEEL). (positions, tris, uvs, materials, tri
     material index) or None. ground: the tile's ground carriageways (roads.build_tile cover_out) for the parapet
-    test, drawn or not (with the roads painted into the ground the chunks have none). Pure."""
+    test, drawn or not (with the roads painted into the ground the chunks have none). A tunnel's floor (a "deck"
+    chunk that is a "tunnel" one) is the tube's, not a bridge's: tunnel() draws it into the tunnel mesh, its slab
+    alone (tunnel_floors: those floors only, tunnel()'s call). In the deck mesh, read as a bridge's, a tube's floor
+    under a bridge over it was taken for the bridge, cutting its own tube's walls (#269). Pure."""
+    chunks = [c for c in chunks if not c.get("deck") or bool(c.get("tunnel")) == bool(tunnel_floors)]
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
@@ -3724,7 +3728,38 @@ def _mouth_floor(P, T, UV, M, nv, p, zp, ul, outv, hw, rise, origin):
 
 
 def tunnel(chunks, origin, walls=()):
-    """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
+    """The tunnels of a tile as one colliding mesh: the tubes (_tubes) and their floors' slabs (deck(...,
+    tunnel_floors=True): a tube's floor is the tunnel's, #269). (positions, tris, uvs, materials, tri material index)
+    or None. Pure."""
+    return merged(_tubes(chunks, origin, walls), deck(chunks, origin, tunnel_floors=True))
+
+
+def merged(*meshes):
+    """One mesh (positions, tris, uvs, materials, tri material index) of the meshes given (None: none), their materials
+    one list (each used one once, in the order met). None when none has a triangle. Pure."""
+    got = [m for m in meshes if m is not None and len(m[1])]
+    if not got:
+        return None
+    if len(got) == 1:
+        return got[0]
+    P, T, UV, mats, M, nv = [], [], [], [], [], 0
+    for p, t, uv, ms, mi in got:
+        mi = np.asarray(mi, np.int64)
+        P.append(np.asarray(p, np.float64))
+        T.append(np.asarray(t, np.int64) + nv)
+        UV.append(np.asarray(uv, np.float64))
+        remap = np.full(len(ms), -1, np.int64)
+        for k in np.unique(mi):
+            if ms[k] not in mats:
+                mats.append(ms[k])
+            remap[k] = mats.index(ms[k])
+        M.append(remap[mi])
+        nv += len(p)
+    return np.concatenate(P), np.concatenate(T), np.concatenate(UV), mats, np.concatenate(M)
+
+
+def _tubes(chunks, origin, walls=()):
+    """The tunnels' tubes of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
     floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. A tube that
     joins others inside the hill (its "rooms", roads.tube_joins) is one room with them: none of its walls, vault,
