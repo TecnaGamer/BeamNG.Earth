@@ -1688,11 +1688,12 @@ def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):
     _far_tl.on = True
     _far_tl.share = share
     try:
-        rgb, used = render(imagery, frame, i * FAR_SQ_M, j * FAR_SQ_M, FAR_SQ_M, n, md, surface, widths, pend, veg,
-                           None, relight=False, canopy_out=cout)
+        with revisit.scope() as rb:     # (what it read short with no marker, mapdata's fallback: not a whole memo, rule K)
+            rgb, used = render(imagery, frame, i * FAR_SQ_M, j * FAR_SQ_M, FAR_SQ_M, n, md, surface, widths, pend, veg,
+                               None, relight=False, canopy_out=cout)
     finally:
         _far_tl.on = False
-    complete = GEN_PENDING not in pend
+    complete = GEN_PENDING not in pend and revisit.saveable(rb)
     pend.discard(GEN_PENDING)
     with _far_lock:
         while len(_far_sq) >= FAR_SQ_MAX:

@@ -7226,7 +7226,8 @@ class Server:
                 if got is not None:
                     done = (texture, got[0], got[1])
                     if fin_n and not later:     # (final as rendered: no analyses to come; the restore's texture)
-                        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, got[0], got[1], (), None)
+                        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, got[0], got[1], (),
+                                          revisitmod.received(built))   # (the worker's faults: rule K)
                 else:
                     later = []
             elif self.far_pool is not None:
@@ -7329,6 +7330,7 @@ class Server:
         geo_wait = 0.0
         material = texture = used = None
         tex_bytes = 0
+        tex_whole = False       # (the texture kept or rendered here with a complete fault record: the piece memo's, rule K)
         pending = set() if self.colormatch is not None or self.deshadow is not None else None
         part = self.piece_parts.get((anchor.id, node.key)) if node is not tile else None
         if done is not None:
@@ -7359,6 +7361,7 @@ class Server:
                                          os.path.join(self.out_dir, surfacemod.road_mask_name(texture)))
                     revisitmod.place(blobs["tex.dds"], os.path.join(self.out_dir, texture))
                     tex_bytes, used = int(extra["tex_bytes"]), extra["used"]
+                    tex_whole = True            # (kept: whole)
                     if pending is not None:     # (kept with corrections still to come: their regions, as rendered)
                         pending |= kept_pending(extra)
                 else:
@@ -7377,10 +7380,12 @@ class Server:
                         if geo is not None:
                             w0 = time.perf_counter()
                             built, geo = geo.result(), None
+                            revisitmod.received(built)      # (its grid's faults: the rock faces drawn from it)
                             geo_wait = time.perf_counter() - w0
                         tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, built.grid, texture, snow)
                     finally:
                         revisitmod.end(f0)
+                    tex_whole = revisitmod.saveable(f0)
                     self.keep_texture(tk, texture, tex_bytes, used, pending, f0)
                 material = self.matslots.take(ck)
                 self.degraded.discard(ck)
@@ -7408,7 +7413,7 @@ class Server:
         if node is not tile:            # a piece: its node cut to its global tile
             if part is None:
                 tex = None
-                if material is not None and ck not in self.degraded:
+                if material is not None and ck not in self.degraded and tex_whole:
                     with open(os.path.join(self.out_dir, texture), "rb") as fh:
                         tex = (fh.read(), tex_bytes, used, frozenset(pending or ()))
                 self.piece_parts[(anchor.id, node.key)] = {"built": built, "tex": tex}
@@ -7503,12 +7508,12 @@ class Server:
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region
-        still to come (pending), nothing it read failed (f0: its revisit.Build, the render's scope; None: not checked, a
-        render again for a region that came). One whose only corrections to come are colour-match / de-shadow regions
+        still to come (pending), nothing it read failed (f0: its revisit.Build, the render's scope or a far-tile
+        process's, revisit.received; None, no fault record: not kept, rule K). One whose only corrections to come are colour-match / de-shadow regions
         is kept with them (extra "pending": kept_pending gives them back; the tile is then rendered again when they
         are ready, as one rendered now): the global far tiles waited on regions that were still queued at every
         visit, and their textures were rendered twice each time (2026-11-12)."""
-        if not revisitmod.ON or (f0 is not None and not f0.complete):
+        if not revisitmod.ON or not revisitmod.saveable(f0):
             return
         regions = []
         for rk in pending or ():
@@ -7798,15 +7803,16 @@ class Server:
             if got is not None:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
                                cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False)
-        try:
-            rgb, used = self.render_tile(anchor, tile, px, pending)
-        except imagerymod.ImageryError as e:
-            log.debug("tile %s of anchor %d: texture not rendered again (%s)", tile.key, anchor.id, e)
-            return replace(prev, retex_repeat=prev.retex_repeat + 1)
-        ck = self.far_ck(anchor.id, tile.key)
-        texture = self.texture_name(*ck, prev.rev + 1)
-        tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, prev.grid, texture, snow)
-        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, tex_bytes, used, pending, None)
+        with revisitmod.scope() as f0:      # (this render's faults: kept only when whole, rule K)
+            try:
+                rgb, used = self.render_tile(anchor, tile, px, pending)
+            except imagerymod.ImageryError as e:
+                log.debug("tile %s of anchor %d: texture not rendered again (%s)", tile.key, anchor.id, e)
+                return replace(prev, retex_repeat=prev.retex_repeat + 1)
+            ck = self.far_ck(anchor.id, tile.key)
+            texture = self.texture_name(*ck, prev.rev + 1)
+            tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, prev.grid, texture, snow)
+        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, tex_bytes, used, pending, f0)
         sources = prev.credits
         if self.credits is not None:        # the new texture's sources (the corrected one names S2 too)
             frame, x0, y0, s = self.tile_where(anchor, tile)

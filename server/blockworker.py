@@ -4630,9 +4630,12 @@ def far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout):
     k = revisit.key("fargeo", *_far_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout))
     got = revisit.load(_s.cache_dir, "fargeo", k)
     if got is not None:
-        return _built_from(got[0]["built.npz"], got[1])
+        built = _built_from(got[0]["built.npz"], got[1])
+        built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
+        return built
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built = _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout)
+    built.revisit_faults = revisit.record(f0)   # (its rock faces in the server's texture: rule K)
     if revisit.ON and f0.complete:
         blob, meta = _built_blob(built)
         revisit.store(_s.cache_dir, "fargeo", k, {"built.npz": blob}, meta,
@@ -4649,12 +4652,14 @@ def far_global_geometry(z, x, y, zoom, ref_zoom, layout):
     if got is not None:
         built = _built_from(got[0]["built.npz"], got[1])
         built.fin_base_key = k
+        built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
         return built
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         base = _s.airports.wrap(_s.dem) if _s.airports is not None else _s.dem
         if _s.sea is not None:
             base = seacarvemod.SeaDem(base, None)       # (carving stops at seacarve.CARVE_MAX_LEVEL < the global levels)
         built = farfield.build_global(base, z, x, y, zoom, ref_zoom, layout)
+    built.revisit_faults = revisit.record(f0)
     if revisit.ON and f0.complete:
         built.fin_base_key = k
         blob, meta = _built_blob(built)
@@ -4722,7 +4727,17 @@ def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex):
     """far_global_geometry and its texture here (the 3D map's quick render of a global far tile: the Mercator square's
     photo from the imagery tiles on disk, raw, rock faces drawn), written to tex["path"]: (Built, (texture bytes,
     sources used)), or (Built, None) when a photo tile it needs is not on disk. In the server's own interpreter these
-    waited 26 s each at a fresh city, one at a time (2026-11-07)."""
+    waited 26 s each at a fresh city, one at a time (2026-11-07). Run in a scope of its own: the Built carries its
+    fault record (revisit_faults: revisit.record), read back by the server (revisit.received) before it keeps the
+    texture (rule K)."""
+    import revisit
+    with revisit.scope() as b:
+        built, got = _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b)
+    built.revisit_faults = revisit.record(b)
+    return built, got
+
+
+def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
     import geotiles
     import imagery as imagerymod
     import rockface as rockfacemod
@@ -4750,7 +4765,8 @@ def far_global_tile(z, x, y, zoom, ref_zoom, layout, tex):
     import snowcover
     n = photo.write(tex["path"], rock, imagerymod.FAR_SRGB,
                     snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock))
-    _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"])
+    if b.complete:      # (its shape tinted from this photo: kept only from a whole one, rule K)
+        _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"])
     return built, (n, used)
 
 

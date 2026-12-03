@@ -141,8 +141,33 @@ def scoped_call(fn, *a, **k):
 
 
 def all_complete(builds):
-    """Every Build of builds (None: not checked) complete."""
-    return all(b is None or b.complete for b in builds)
+    """Every Build of builds complete (saveable; None: no fault record, not complete)."""
+    return all(saveable(b) for b in builds)
+
+
+def saveable(b):
+    """Rule K (tq265): bytes a render made may be kept for reuse (a revisit item, a memo) only with its fault record,
+    complete: b its Build (scope / begin / received). None (not checked) is not saveable."""
+    return b is not None and b.complete
+
+
+def record(b):
+    """b's fault record as plain numbers (n, lidar, until), sent back with what a far-tile process rendered in it
+    (received): the faults of the process's uncovered threads meanwhile count (Build.complete)."""
+    return int(b.n + (_orphans[0] - b.orphans0)), int(b.lidar), b.until
+
+
+def received(obj):
+    """A Build of the render that made obj in another process (obj.revisit_faults: its record()), its faults also this
+    thread's open scopes' (take). obj without a record is short (not checked is not kept)."""
+    rec = getattr(obj, "revisit_faults", None)
+    n, lidar, until = (1, 0, None) if rec is None else rec
+    own = _Task()
+    own.n, own.lidar, own.until = int(n), int(lidar), until
+    take(own)
+    b = Build()
+    b.n, b.lidar, b.until = own.n, own.lidar, own.until
+    return b
 
 
 class scope:

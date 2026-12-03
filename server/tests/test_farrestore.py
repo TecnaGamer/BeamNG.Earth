@@ -178,9 +178,9 @@ class FarRestoreTest(unittest.TestCase):
         import imagery
         srv = types.SimpleNamespace(out_dir=self.root, cache_dir=self.cache)
         name = os.path.basename(self.tex_src)
-        earthd.Server.keep_texture(srv, "t1", name, 850, {"usgs": 2}, {(3, 4), (imagery.DS_PENDING, 1, 2)}, None)
-        earthd.Server.keep_texture(srv, "t2", name, 850, {}, {(imagery.IMG_PENDING, 7)}, None)
-        earthd.Server.keep_texture(srv, "t3", name, 850, {}, set(), None)
+        earthd.Server.keep_texture(srv, "t1", name, 850, {"usgs": 2}, {(3, 4), (imagery.DS_PENDING, 1, 2)}, revisit.Build())
+        earthd.Server.keep_texture(srv, "t2", name, 850, {}, {(imagery.IMG_PENDING, 7)}, revisit.Build())
+        earthd.Server.keep_texture(srv, "t3", name, 850, {}, set(), revisit.Build())
         revisitpack.reset()
         blobs, extra = revisit.load(self.cache, "fartex", "t1")
         self.assertEqual(earthd.kept_pending(extra), {(3, 4), (imagery.DS_PENDING, 1, 2)})
