@@ -429,7 +429,9 @@ end
 -- Do players a and b relay to each other (both share with the same plans code, within SHARE_NEAR_M)?
 function G.nearShare(a, b)
   local pa, pb, sa, sb = G.players[a], G.players[b], G.sh.seen[a], G.sh.seen[b]
-  if not (pa and pb and sa and sb and sa.codes and sb.codes) or sa.codes.plans ~= sb.codes.plans then return false end
+  -- (a plans code on both: a client that shares none, an endpoint session's (round 2 #16), relays nothing)
+  if not (pa and pb and sa and sb and sa.codes and sb.codes) or type(sa.codes.plans) ~= 'string'
+      or sa.codes.plans ~= sb.codes.plans then return false end
   return G.dist(pa.lat, pa.lon, pb.lat, pb.lon) <= G.SHARE_NEAR_M
 end
 

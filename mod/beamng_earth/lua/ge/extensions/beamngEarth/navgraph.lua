@@ -109,17 +109,27 @@ M.ONCOMING = true
 M.ONCOMING_M = { 230, 170, 290 }
 M.ONCOMING_SIDE_M = { 14, 20, 26, 34, 44, 56 }
 M.ONCOMING_ON_M = 6     -- the point that far from the road at most
--- A respawned traffic car is launched at LAUNCH_SHARE of its road's limit, its wheels spinning with it (PR #728 by
--- ProxyFirewall202: spawnVelocityCommand and the vehicle's beamngEarth_spawnMotion): it came at 0 mph, so on a highway the
--- cars round the player crawled up from a standstill after every respawn (every 5-30 s at 65 mph) and the autodrive
--- behind them did 40 (Tann2019, Huntley to Billings 2026-11-05). Not near a junction (LAUNCH_JUNCTION_M), not facing
--- off its road (LAUNCH_ALIGN) or against a one-way road; looked at every LAUNCH_SCAN_S, once the stock traffic has placed
--- it (LAUNCH_DELAY_S after it is active), given up after LAUNCH_TIMEOUT_S.
+-- Every traffic car the stock traffic places (its first spawn, a respawn, a teleport of ours) is settled once placed:
+-- looked at every LAUNCH_SCAN_S, LAUNCH_DELAY_S after it is active, given up after LAUNCH_TIMEOUT_S; a car not along a
+-- road (LAUNCH_ALIGN) is left alone.
+-- 1. Its lane (GitHub #256, "they spawn in wrong lane on left hand drive countries like japan or uk"). The stock
+--    placement (trafficUtils.finalizeSpawnPoint, multiSpawn's traffic formation) splits the road at its centre into a
+--    lane count it estimates from the nodes' radius; the AI drives by the edge's lanes string (M.lanes: the driving
+--    side orders it) over the edge's radii. Where the two differ (a road of 2 + 1 lanes, a junction node's radius
+--    the wide road's) the car stood in a lane of the other direction, facing oncoming traffic. A car not in a lane
+--    of its own direction (laneFix) is moved to the nearest one, once; then waits LAUNCH_DELAY_S again.
+-- 2. Its speed (#256: "car should spawn at a speed comparable with the normal road speed where they spawn, limited by
+--    some random factor + the presence of any vehicle ahead of them in same lane"; PR #728 by ProxyFirewall202 began
+--    it: spawnVelocityCommand and the vehicle's beamngEarth_spawnMotion spin the wheels with it). The stock gives a
+--    respawn 1.4-13.9 m/s and a first spawn none: the traffic round it came on at speed and hit it. The car is set to
+--    its edge's speed limit times a factor drawn in LAUNCH_SHARE, no faster than lets it slow to the speed of the
+--    nearest vehicle ahead in its lane (along its way; one coming at it: 0) LAUNCH_GAP_M short of it, nor than lets it
+--    stop at a signal or stop line ahead of it, braking at LAUNCH_DECEL (launchSpeed); a stop when that is ~0.
 M.LAUNCH = true
-M.LAUNCH_SHARE = 0.9
-M.LAUNCH_MIN_MS = 8
+M.LAUNCH_SHARE = { 0.8, 1.0 }
+M.LAUNCH_DECEL = 3.0      -- m/s^2 (a firm, ordinary braking)
+M.LAUNCH_GAP_M = 10       -- m centre to centre left to the vehicle ahead (two half lengths and a car's gap)
 M.LAUNCH_ALIGN = 0.94     -- (cos 20 degrees)
-M.LAUNCH_JUNCTION_M = 20
 M.LAUNCH_SCAN_S = 0.15
 M.LAUNCH_DELAY_S = 0.4      -- (0.12 in PR #728: a launch 0.12 s after a respawn once read 63,000 mph, the car teleported again under it)
 M.LAUNCH_TIMEOUT_S = 6
@@ -846,7 +856,8 @@ local function closestRoad(x, y, z)
     speedLimit = e.speedLimit, posted = e.posted, rough = e.rough == true, drivability = e.drivability,
     lateral = (ex * (y - qy) - ey * (x - qx)) / l, halfWidth = (e.inRadius or 3.5) +
       ((e.outRadius or e.inRadius or 3.5) - (e.inRadius or 3.5)) * t, rumble = e.rumble == true,
-    edgeKey = tostring(e.inNode or n1) .. ':' .. tostring(e.outNode or n2) }
+    edgeKey = tostring(e.inNode or n1) .. ':' .. tostring(e.outNode or n2),
+    lanes = e.lanes, z = i.pos.z + (o.pos.z - i.pos.z) * t }
 end
 
 -- Local road speed metadata for traffic drivers. The graph is the current streamed graph; a generous distance gate
@@ -1501,33 +1512,90 @@ local function room(gov)
   return false
 end
 
--- Pure (PR #728, ProxyFirewall202): the vehicle Lua that pushes a car standing (or slower than target - 1 m/s) on to
--- target m/s along its heading (thrusters.applyVelocity) and spins its wheels to match (beamngEarth_spawnMotion), or nil.
+-- Pure (PR #728, ProxyFirewall202; #256): the vehicle Lua that sets a car's speed along its heading to target m/s
+-- (thrusters.applyVelocity sets the body's velocity, up or down) when it is more than 1 m/s off it and the car is not
+-- reversing, and spins its wheels to match (beamngEarth_spawnMotion) unless the target is a stop; or nil.
 function M.spawnVelocityCommand(target)
   target = tonumber(target)
-  if not target or target ~= target or target <= 1 or target == math.huge or target > 80 then return nil end
-  local threshold = math.max(0, target - 1)
+  if not target or target ~= target or target < 0 or target > 80 then return nil end
   return string.format('local _d=obj:getDirectionVector(); local _v=obj:getVelocity(); local _f=_v:dot(_d); '
-    .. 'if _f>=-1 and _f<%.3f and thrusters and type(thrusters.applyVelocity)=="function" then '
-    .. 'local _ok=pcall(thrusters.applyVelocity,_d*%.3f); if _ok then pcall(function() '
+    .. 'if _f>=-1 and math.abs(_f-%.3f)>1 and thrusters and type(thrusters.applyVelocity)=="function" then '
+    .. 'local _ok=pcall(thrusters.applyVelocity,_d*%.3f); if _ok and %.3f>=1 then pcall(function() '
     .. 'if not beamngEarth_spawnMotion then extensions.load("beamngEarth_spawnMotion") end; '
     .. 'if beamngEarth_spawnMotion then beamngEarth_spawnMotion.applyRollingSpeed(%.3f) end end) end end',
-    threshold, target, target)
+    target, target, target, target)
 end
 
--- Pure: the speed (m/s) a respawned car is launched at on an edge with this limit (m/s), its heading's cosine with the
--- edge's direction (in -> out; negative: against it), the edge one-way, a junction within LAUNCH_JUNCTION_M; or nil.
-function M.launchSpeed(limit, cosine, oneWay, nearJunction)
-  limit, cosine = tonumber(limit), tonumber(cosine)
-  if not limit or not cosine or nearJunction then return nil end
-  if (oneWay and cosine or math.abs(cosine)) < M.LAUNCH_ALIGN then return nil end
-  local v = limit * M.LAUNCH_SHARE
-  if v < M.LAUNCH_MIN_MS then return nil end
+-- Pure: the lane of a car on an edge (lanes: the edge's lanes string, one char per lane from the left looking in ->
+-- out, '+' along in -> out, '-' against, as the vehicle AI reads it; half: the edge's half width there; lat: the car
+-- m left of the edge's line; along: the car heading in -> out). Returns nil, lane when it stands in a lane of its own
+-- direction; else the lateral (m left of the line) of the centre of the nearest lane of its direction, flip (false),
+-- that lane; on a road with no lane its way (a one-way road, the car facing against it): the nearest lane's centre
+-- and flip true (the car turned round to the road's way).
+function M.laneFix(lanes, half, lat, along)
+  if type(lanes) ~= 'string' or #lanes == 0 or not half or half <= 0 or not lat then return nil end
+  local n = #lanes
+  local w = 2 * half / n
+  local i = math.max(1, math.min(n, math.floor((half - lat) / w) + 1))
+  local want = along and '+' or '-'
+  if lanes:sub(i, i) == want then return nil, i end
+  local flip = not lanes:find(want, 1, true)
+  if flip then want = along and '-' or '+' end
+  local best
+  for j = 1, n do
+    if lanes:sub(j, j) == want and (not best or math.abs(j - i) < math.abs(best - i)) then best = j end
+  end
+  return half - (best - 0.5) * w, flip, best
+end
+
+-- Pure: the speed (m/s) a placed car is set to on an edge whose limit is limit m/s: limit times factor (drawn in
+-- LAUNCH_SHARE), no faster than lets it slow, braking at LAUNCH_DECEL, to each obstacle's speed u (m/s, along its way;
+-- none or less: 0) LAUNCH_GAP_M short of it, gap m ahead (obstacles: {gap, u}: the vehicles ahead in its lane, the
+-- stop lines ahead of it); at most 80. nil without a limit.
+function M.launchSpeed(limit, factor, obstacles)
+  limit, factor = tonumber(limit), tonumber(factor)
+  if not limit or limit <= 0 or not factor or factor <= 0 then return nil end
+  local v = limit * factor
+  for _, ob in ipairs(obstacles or {}) do
+    local u = math.max(0, tonumber(ob.u) or 0)
+    local room = math.max(0, ob.gap - M.LAUNCH_GAP_M)
+    v = math.min(v, math.sqrt(u * u + 2 * M.LAUNCH_DECEL * room))
+  end
   return math.min(v, 80)
+end
+
+-- Pure: how far (m) a car going v m/s looks ahead for obstacles: what it needs to stop at LAUNCH_DECEL, LAUNCH_GAP_M
+-- more (an obstacle farther does not lower launchSpeed).
+function M.launchLook(v)
+  return v * v / (2 * M.LAUNCH_DECEL) + M.LAUNCH_GAP_M
+end
+
+-- Pure: the obstacles (launchSpeed) of a car at (x, y) heading (hx, hy) (unit) within look m: each vehicle of others
+-- ({x, y, vx, vy}) ahead of it within tol m sideways of its line (its lane), u its speed along the car's way; each
+-- stop line of stops ({x, y, dx, dy}: a controlled junction's approach, its stop point and travel direction) of the
+-- car's way (within LAUNCH_ALIGN) ahead of it within side m sideways of its line, u 0.
+function M.obstaclesAhead(x, y, hx, hy, look, others, tol, stops, side)
+  local out = {}
+  for _, o in ipairs(others or {}) do
+    local dx, dy = o.x - x, o.y - y
+    local a, s = dx * hx + dy * hy, dx * hy - dy * hx
+    if a > 0 and a <= look and math.abs(s) <= tol then
+      out[#out + 1] = { gap = a, u = (o.vx or 0) * hx + (o.vy or 0) * hy }
+    end
+  end
+  for _, st in ipairs(stops or {}) do
+    local dx, dy = st.x - x, st.y - y
+    local a, s = dx * hx + dy * hy, dx * hy - dy * hx
+    if a > 0 and a <= look and math.abs(s) <= side and st.dx * hx + st.dy * hy >= M.LAUNCH_ALIGN then
+      out[#out + 1] = { gap = a, u = 0 }
+    end
+  end
+  return out
 end
 
 local launchCount, launchWait, lastLaunchScan = {}, {}, -math.huge
 local junctionNodes, junctionOf = nil, nil   -- (the graph's nodes where 3+ roads meet: positions, per graph table)
+local stopLines, stopsOf = nil, nil          -- (the graph's controlled approaches: stop points, per graph table)
 
 local function nearJunction(x, y, radius)
   if not graph then return false end
@@ -1539,45 +1607,91 @@ local function nearJunction(x, y, radius)
       if (deg[name] or 0) > 2 then junctionNodes[#junctionNodes + 1] = n end
     end
   end
-  local r2 = (radius or M.LAUNCH_JUNCTION_M) ^ 2
+  local r2 = radius ^ 2
   for _, n in ipairs(junctionNodes) do
     if (x - n[1]) ^ 2 + (y - n[2]) ^ 2 < r2 then return true end
   end
   return false
 end
 
-local function launch(id)
-  local o = getObjectByID(id)
-  if not o or not o:getActive() or localplayers.controlled(id, o, controlled) then return end
-  local m = map and map.getMap and map.getMap()
-  local p = o:getPosition()
-  local n1, n2 = map.findClosestRoad(p)
-  local a, c = m and n1 and m.nodes[n1], m and n2 and m.nodes[n2]
-  local e = a and c and (a.links[n2] or c.links[n1])
-  if not e then return end
-  local inN, outN = m.nodes[e.inNode or n1], m.nodes[e.outNode or n2]
-  if not inN or not outN then return end
-  local d = outN.pos - inN.pos
-  d.z = 0
-  local f = o:getDirectionVector()
-  f.z = 0
-  if d:length() < 0.1 or f:length() < 0.1 then return end
-  local v = M.launchSpeed(e.speedLimit, d:normalized():dot(f:normalized()), e.oneWay, nearJunction(p.x, p.y))
-  -- (winter, winter.lua: a car launched at 90 % of the limit onto ice could not stop for what lay ahead; the AI's own
-  -- winter speed instead, which may leave it under the launch floor: not launched then)
-  local w = package.loaded['beamngEarth/winter']
-  if v and w and w.speedFactor then
-    v = v * w.speedFactor()
-    if v < M.LAUNCH_MIN_MS then v = nil end
+-- The graph's signal and stop approaches (graph.signals: app = {node, x, y, z, dx, dy, ...}) as stop lines.
+local function graphStops()
+  if not graph then return {} end
+  if stopsOf ~= graph then
+    stopLines, stopsOf = {}, graph
+    for _, j in ipairs(graph.signals or {}) do
+      for _, a in ipairs(type(j.app) == 'table' and j.app or {}) do
+        if tonumber(a[2]) and tonumber(a[3]) and tonumber(a[5]) and tonumber(a[6]) then
+          stopLines[#stopLines + 1] = { x = a[2], y = a[3], dx = a[5], dy = a[6] }
+        end
+      end
+    end
   end
-  local cmd = v and M.spawnVelocityCommand(v)
+  return stopLines
+end
+
+-- The other vehicles (any: traffic, parked, players) as {x, y, vx, vy}.
+local function otherVehicles(self)
+  local out = {}
+  for _, v in ipairs(getAllVehicles and getAllVehicles() or {}) do
+    if v:getId() ~= self and v:getActive() then
+      local q, u = v:getPosition(), v:getVelocity()
+      out[#out + 1] = { x = q.x, y = q.y, vx = u.x, vy = u.y }
+    end
+  end
+  return out
+end
+
+-- A placed traffic car settled (M.LAUNCH above): w its wait record. 'moved' when it was put in its lane (settled again
+-- LAUNCH_DELAY_S on), else 'done'.
+local function settle(id, w)
+  local o = getObjectByID(id)
+  if not o or not o:getActive() or localplayers.controlled(id, o, controlled) then return 'done' end
+  local p = o:getPosition()
+  local f = o:getDirectionVector()
+  local fl = math.sqrt(f.x * f.x + f.y * f.y)
+  if fl < 0.1 then return 'done' end
+  local fx, fy = f.x / fl, f.y / fl
+  local r = closestRoad(p.x, p.y, p.z)
+  if not r or math.abs(r.lateral) > r.halfWidth + 1 then return 'done' end      -- (not on a road)
+  local cosine = fx * r.dx + fy * r.dy
+  if math.abs(cosine) < M.LAUNCH_ALIGN then return 'done' end                   -- (not along its road)
+  local along = cosine > 0
+  if not w.laned then
+    w.laned = true
+    local lat, flip = M.laneFix(r.lanes, r.halfWidth, r.lateral, along)
+    if lat then
+      local shift = lat - r.lateral
+      local way = along ~= flip
+      local hx, hy = way and r.dx or -r.dx, way and r.dy or -r.dy
+      spawn.safeTeleport(o, vec3(p.x - r.dy * shift, p.y + r.dx * shift, r.z),
+        quatFromDir(vec3(hx, hy, 0), vec3(0, 0, 1)), true, nil, false)
+      stats.laneFixes = (stats.laneFixes or 0) + 1
+      return 'moved'
+    end
+  end
+  local hx, hy = along and r.dx or -r.dx, along and r.dy or -r.dy
+  local s = M.LAUNCH_SHARE
+  local factor = s[1] + (s[2] - s[1]) * math.random()
+  local v0 = M.launchSpeed(r.speedLimit, factor)
+  if not v0 then return 'done' end
+  local lanes = type(r.lanes) == 'string' and #r.lanes > 0 and #r.lanes or 1
+  local obstacles = M.obstaclesAhead(p.x, p.y, hx, hy, M.launchLook(v0), otherVehicles(id),
+    math.min(overtake.LANE_TOL_M, r.halfWidth / lanes), graphStops(), r.halfWidth)
+  local v = M.launchSpeed(r.speedLimit, factor, obstacles)
+  -- (winter, winter.lua: a car set at the limit onto ice could not stop for what lay ahead: the AI's winter speed)
+  local wt = package.loaded['beamngEarth/winter']
+  if wt and wt.speedFactor then v = v * wt.speedFactor() end
+  local cmd = M.spawnVelocityCommand(v)
   if cmd then
     o:queueLuaCommand(cmd)
     stats.launches = (stats.launches or 0) + 1
   end
+  return 'done'
 end
 
--- Every LAUNCH_SCAN_S: the traffic cars whose respawn count went up are launched once placed (M.LAUNCH above).
+-- Every LAUNCH_SCAN_S: the traffic cars just placed (a first spawn: seen for the first time, never respawned; a
+-- respawn: their respawn count went up) are settled once in place (M.LAUNCH above).
 local function launchRespawned(now)
   local gt = gameplay_traffic
   if not M.LAUNCH or not gt or not gt.getState or gt.getState() ~= 'on' or now - lastLaunchScan < M.LAUNCH_SCAN_S then
@@ -1590,7 +1704,7 @@ local function launchRespawned(now)
   for id, t in pairs(data) do
     if type(t) == 'table' and t.isAi ~= false then
       local rc = tonumber(t.respawnCount)
-      if rc and launchCount[id] and rc > launchCount[id] then
+      if rc and ((launchCount[id] and rc > launchCount[id]) or (launchCount[id] == nil and rc == 0)) then
         launchWait[id] = { readyAt = nil, expires = now + M.LAUNCH_TIMEOUT_S }
       end
       launchCount[id] = rc
@@ -1599,9 +1713,13 @@ local function launchRespawned(now)
         if t.state == 'fadeIn' or (t.state == 'active' and t.respawnActive ~= true) then
           w.readyAt = w.readyAt or (now + M.LAUNCH_DELAY_S)
           if now >= w.readyAt then
-            launchWait[id] = nil
-            local ok, err = pcall(launch, id)
-            if not ok then log('W', 'beamngEarth', 'navgraph launch: ' .. tostring(err)) end
+            local ok, res = pcall(settle, id, w)
+            if not ok then log('W', 'beamngEarth', 'navgraph launch: ' .. tostring(res)) end
+            if ok and res == 'moved' then
+              w.readyAt, w.expires = now + M.LAUNCH_DELAY_S, now + M.LAUNCH_TIMEOUT_S
+            else
+              launchWait[id] = nil
+            end
           end
         elseif now >= w.expires then
           launchWait[id] = nil
@@ -1747,7 +1865,8 @@ function M.status()
            nodes = stats.nodes, edges = stats.edges, junctions = stats.junctions, started = started,
            cuts = stats.cuts, cutRespawns = stats.cutRespawns, cutStopRespawns = stats.cutStopRespawns,
            aheadRespawns = stats.aheadRespawns,
-           launches = stats.launches, oncomingRespawns = stats.oncomingRespawns, overtake = overtake.status(),
+           launches = stats.launches, laneFixes = stats.laneFixes, oncomingRespawns = stats.oncomingRespawns,
+           overtake = overtake.status(),
            resetMs = stats.resetMs, signalsMs = stats.signalsMs, nodesMs = stats.nodesMs, gpsMs = stats.gpsMs,
            applyMs = stats.applyMs, guardMs = stats.guardMs, guardMaxMs = stats.guardMaxMs,
            skips = stats.skips or 0, compareMs = stats.compareMs, compare = stats.compare, snapMs = stats.snapMs,
@@ -1776,6 +1895,7 @@ function M.reset()
   started, respawnAll, lastGuard, heldActive = false, false, -math.huge, nil
   adaptive = newAdaptive()
   launchCount, launchWait, lastLaunchScan, junctionNodes, junctionOf = {}, {}, -math.huge, nil, nil
+  stopLines, stopsOf = nil, nil
   overtake.reset()
   pendingSignals = nil
   snap = nil
