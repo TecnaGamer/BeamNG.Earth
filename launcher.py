@@ -782,7 +782,9 @@ def proton_game_dir():
     Flatpak, Snap) holds that manifest. Two manifests (two Steam installs with the game, a stale one in another
     library), a manifest without an installdir, or not the Windows build there: nothing is patched - which Steam
     starts the game, and from where, is not guessed (Codex r249a, r249b, r249c). The manifest is read bounded and
-    only as a regular file (never a FIFO: skypatch._read_regular)."""
+    only as a regular file (never a FIFO: skypatch._read_regular); only a missing one is "not in this library": one
+    that cannot be read (permissions, a folder in the way) or fills the bound (cut short) is not guessed either
+    (Codex r259-skypatch #6)."""
     import re
     import gameinstall
     import install
@@ -791,10 +793,12 @@ def proton_game_dir():
     for lib in install._steam_roots():
         try:
             got = skypatch._read_regular(os.path.join(lib, "steamapps", f"appmanifest_{APP_ID}.acf"), 1 << 16)
-        except OSError:
+        except FileNotFoundError:
             continue
-        if got is None:
-            return None                         # (something that is not a file where the manifest is: not guessed)
+        except OSError:
+            return None
+        if got is None or len(got[0]) >= 1 << 16:
+            return None                         # (not a file, or cut short where the manifest is: not guessed)
         m = re.search(rb'"installdir"[ \t]+"([^"\\/\r\n]{1,200})"', got[0])
         found.append(os.path.join(lib, "steamapps", "common", m.group(1).decode("utf-8", "replace")) if m else None)
     if len(found) != 1 or found[0] is None:
@@ -1528,8 +1532,7 @@ def steam_launch_options(roots=None):
     for root in roots if roots is not None else install._steam_roots():
         for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
             try:
-                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
-                    tree = _vdf(f.read())
+                tree = _vdf(install.read_text(os.path.join(root, name), install.VDF_MAX))   # (bounded, never a FIFO)
             except OSError:
                 continue
             seen = True
@@ -2103,8 +2106,7 @@ def steam_compat_tool():
     import re
     for root in install._steam_roots():
         try:
-            with open(os.path.join(root, "config", "config.vdf"), encoding="utf-8", errors="replace") as f:
-                text = f.read()
+            text = install.read_text(os.path.join(root, "config", "config.vdf"), install.VDF_MAX)
         except OSError:
             continue
         m = re.search(r'"CompatToolMapping"\s*\{(.*?)\n\t{4}\}', text, re.S)
