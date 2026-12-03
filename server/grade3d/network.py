@@ -47,7 +47,7 @@ class Network:
     (in order of their first member's key); at: {member: (path, part index)}; joins: [(member a, s on a, member b, s on
     b)] each once, a < b, those inside a path left out; crossings: [(member a, s on a, member b, s on b, q (2,))] each
     once, a < b; open_ends: {path: (arc length, ...)}, open_ends' (where a road ends that the map joins to nothing
-    driven)."""
+    driven); cities: laws.cities' answer (where its tracks are in a city), read once for the laws and layers' Reach."""
     members: list
     net: object
     paths: list
@@ -55,6 +55,7 @@ class Network:
     joins: list = field(default_factory=list)
     crossings: list = field(default_factory=list)
     open_ends: dict = field(default_factory=dict)
+    cities: dict = None
 
     def path_s(self, i, s):
         """(path, arc length along it) of member i's arc length s."""

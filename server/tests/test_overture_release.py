@@ -145,9 +145,10 @@ class PickTest(unittest.TestCase):
 
     def test_cache_dir_by_the_server_s_rules(self):
         """Codex round 2: the pick's cache folder is the server's (the last --cache-dir, relative to its folder)."""
-        self.assertEqual(op.cache_dir_of(["--cache-dir", "a", "--cache-dir=b"], "/d", "/root"), "/root/b")
-        self.assertEqual(op.cache_dir_of([], "/d", "/root"), "/d")
-        self.assertEqual(op.cache_dir_of(["--cache-dir", "~/c"], "/d", "/root"), os.path.expanduser("~/c"))
+        a = os.path.abspath     # (absolute, as earthd makes it: on Windows on the current drive)
+        self.assertEqual(op.cache_dir_of(["--cache-dir", "a", "--cache-dir=b"], "/d", "/root"), a("/root/b"))
+        self.assertEqual(op.cache_dir_of([], "/d", "/root"), a("/d"))
+        self.assertEqual(op.cache_dir_of(["--cache-dir", "~/c"], "/d", "/root"), a(os.path.expanduser("~/c")))
 
     def test_rejection_then_offline_never_takes_it(self):
         """Codex round 1: an answer that says no forgets the release as a fallback at once (not when a server later
@@ -308,11 +309,12 @@ class PickTest(unittest.TestCase):
     def test_launcher_cache_dir_without_saving(self):
         import launcher
         with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x"]), "/x")
-            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x", "--cache-dir=/y"]), "/y")
+            a = os.path.abspath     # (absolute, by the server's rules: overturepick.cache_dir_of)
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x"]), a("/x"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "/x", "--cache-dir=/y"]), a("/y"))
             self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir", "rel"]),
                              os.path.join(launcher.ROOT, "rel"))
-            self.assertEqual(launcher.pick_cache_dir(None, []), "/saved")
+            self.assertEqual(launcher.pick_cache_dir(None, []), a("/saved"))
             self.assertEqual(launcher.pick_cache_dir("default", []), launcher.apppaths.default_cache_dir())
 
     def test_constants_agree(self):

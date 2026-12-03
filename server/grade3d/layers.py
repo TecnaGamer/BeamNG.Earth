@@ -72,17 +72,22 @@ def _near_open_end(network, i, s):
 
 
 def _grade(m):
-    """The steepest grade member m may take (a track's in a city or out of one, whichever is steeper)."""
+    """(out of a city, in one): the steepest grade the laws hold member m to (a track's by its city, laws.cities; a
+    road's either way)."""
     from . import laws
-    return max(laws.member_law(m, False)[0], laws.member_law(m, True)[0])
+    return laws.law_of(m, False)[0], laws.law_of(m, True)[0]
 
 
 class Reach:
     """The network's paths and joins as a graph of how far apart in height two of its places can be: along a path a
     stretch's length times its steepest member's grade (no vertical curve: at most that), across a join nothing (one
-    height). A path's joins with itself count (a loop coming back onto the path: Perth's Tonkin Highway, one path out
-    over its deck carriageway and back 4.6 km later on its ground one, the two ending on one node, crossing 7 m before
-    it)."""
+    height). A track's grade is the one the laws hold it to where it runs (laws.cities): the steeper city grade of
+    every track read here once held its clearances where the laws could not part them (#267, Shanghai: a street mapped
+    under one track 8 m before crossing three it is joined to at grade, held 5.15 m under it where those joins allowed
+    4.7 m at the tracks' 2.5 %; a rail deck branching off another, held 7.83 m under it from 112 m past their switch,
+    where they part that far from 157 m). A path's joins with itself count (a loop coming back onto the path: Perth's
+    Tonkin Highway, one path out over its deck carriageway and back 4.6 km later on its ground one, the two ending on
+    one node, crossing 7 m before it)."""
 
     def __init__(self, network):
         self.net = network
@@ -113,13 +118,18 @@ class Reach:
         """The most path p can climb or fall between arc lengths s0 and s1: their distance times the steepest grade of
         the members it runs along there, not of one only touching it at an end (#155: Bologna's trench, read at the 11 %
         of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node where the laws
-        allow 5.02, and a 5.15 m clearance there had no answer)."""
+        allow 5.02, and a 5.15 m clearance there had no answer). A track's member at its city grade where any of its
+        places there is in a city (laws.city_in), else at its grade outside one."""
+        from . import laws
         path = self.net.paths[p]
         lo, hi = min(s0, s1), max(s0, s1)
         if hi - lo <= 2 * CLIMB_TOL_M:
             return 0.0
         ends = list(path.start[1:]) + [path.length]
-        g = max(g for g, a, b in zip(self.grades[p], path.start, ends) if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M)
+        g = 0.0
+        for (out, city), a, b in zip(self.grades[p], path.start, ends):
+            if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M:
+                g = max(g, city if city != out and laws.city_in(self.net, p, max(a, lo), min(b, hi)) else out)
         return (hi - lo) * g
 
     def apart(self, p, s, r, t, need):
