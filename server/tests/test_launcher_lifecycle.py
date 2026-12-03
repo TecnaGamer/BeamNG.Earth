@@ -952,7 +952,7 @@ class StartOrderTest(unittest.TestCase):
     before the game; a game already running waits for the server first."""
 
     def run_launcher(self, running=False, server_ok=True, game_first=True, watched=False, extra=(), clear=False,
-                     cleared=None):
+                     cleared=None, rows=None, telemetry=False):
         order = []
         args = argparse.Namespace(user_dir="/u", build="native", keep_mod=True, game_dir=None, no_game=False,
                                   extra=list(extra), cache_dir=None, clear_cache=clear, no_gcpatch=True, gfx="", gpu="off",
@@ -965,7 +965,11 @@ class StartOrderTest(unittest.TestCase):
             p("GAME_FIRST", new=game_first)
             for name in ("title", "support_notice", "memory_notice", "row", "say", "watch_game_log",
                          "clear_level_flag", "problem"):
-                p(name)
+                if name == "row" and rows is not None:
+                    p(name, side_effect=lambda *a, **k: rows.append(a))
+                else:
+                    p(name)
+            p("telemetry_on", return_value=telemetry)
             p("update_at_start", return_value=False)
             p("under_wine", return_value=False)
             p("steam_compat_tool", return_value=None)
@@ -1001,6 +1005,22 @@ class StartOrderTest(unittest.TestCase):
 
     def test_game_first(self):
         self.assertEqual(self.run_launcher(), ["server spawned", "beammp", "game", "server waited", "follow"])
+
+    def test_telemetry_line_says_what_the_server_gets(self):
+        """tq259 round 7 own pass: the Telemetry line said on whenever BNE_TELEMETRY allowed it, also when the player's
+        own "--telemetry off" (or "--offline") turned the server's reports off (the line now follows earthd's parse of
+        the final argv, as the server does)."""
+        for extra, telemetry, want in (([], True, "anonymous"), (["--telemetry", "off"], True, "off"),
+                                       (["--tel", "off"], True, "off"), (["--offline"], True, "off"),
+                                       ([], False, "off"), (["--telemetry", "on"], False, "anonymous")):
+            rows = []
+            self.run_launcher(extra=extra, rows=rows, telemetry=telemetry)
+            line = [r[1] for r in rows if r and r[0] == "Telemetry"]
+            self.assertEqual(len(line), 1, rows)
+            self.assertTrue(line[0].startswith(want), (extra, telemetry, line))
+        import start
+        import inspect
+        self.assertIn("reports_on(", inspect.getsource(start.main), "start.py's line from the same parse")
 
     def test_clear_cache_clears_the_folder_earthd_parses(self):
         """tq259 round 7 own pass: --clear-cache cleared the folder a scan of the options' text found ("--cache-dir"

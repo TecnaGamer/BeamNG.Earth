@@ -593,6 +593,14 @@ def server_profile(user_dir, options, root=None):
     return ServerArgs((own, served, args, None, None))
 
 
+def reports_on(parsed):
+    """Whether a server started with these parsed options (ServerArgs.args) sends usage reports at all: earthd's own
+    rule (--telemetry on and not --offline); the welcome page's choice still gates every report (telemetry.choices).
+    The startup lines say this, not BNE_TELEMETRY alone (tq259 round 7 own pass: a player's "--telemetry off" was
+    shown as on)."""
+    return parsed is not None and getattr(parsed, "telemetry", None) == "on" and not getattr(parsed, "offline", False)
+
+
 def server_options(user_dir, extra, telemetry=None):
     """(ServerArgs, options): the server's options after its --user-dir for this start (RECOMMENDED, then the
     player's extra, then "--telemetry on" when telemetry (default telemetry_on()) and the parsed options neither
@@ -3206,7 +3214,7 @@ def run(args):
         row("World server", "starting")
         row("Server log", log_path)
         row("Telemetry", "anonymous, no location: as chosen on the game's welcome page, nothing before that "
-            "(BNE_TELEMETRY=off turns it off)" if telemetry_on() else "off")
+            "(BNE_TELEMETRY=off turns it off)" if reports_on(served.args) else "off")
         # The game starts as early as it can (GAME_FIRST): the world server starts beside it, while BeamMP and the game
         # start (the mod connects to it when it listens, and retries until then; the game takes far longer to reach its
         # menu). Waited for in turn, the server's start, BeamMP's and the game's added up to ten seconds of a start on a
