@@ -436,7 +436,8 @@ def source_closure(here):
                 if n in srcs and n not in seen and n not in STORAGE_ONLY:
                     todo.append(n)
     seen.add("revisit")
-    return sorted(name for m in seen for name, _path in files[m])
+    # (revisit itself where the folder has no revisit.py names nothing: source_id hashes the files that are there)
+    return sorted(name for m in seen for name, _path in files.get(m, ()))
 
 
 def source_id(here):

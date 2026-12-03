@@ -134,8 +134,9 @@ class DecodeTest(unittest.TestCase):
         """A tiny deflated tile claiming tens of millions of rows (Codex review: 62 KB for 32 M one-byte rows, ~300 MB
         of keys and years asked for) is refused before its rows are allocated; a count past MAX_ROWS (2 M; the
         published build's largest tile has 105,421) too."""
-        import resource
         import zlib
+
+        import budget
         c = zlib.compressobj(9, zlib.DEFLATED, -15)
         n = (32 << 20) - 8                  # (one-byte deltas and years: 2 n bytes, inside the old 64 MiB cap; the old
         z = [c.compress(b"OBY1" + by.ots.uv1(n))]     # decoder took 33.5 M rows from these 65 KB, +416 MB)
@@ -143,13 +144,13 @@ class DecodeTest(unittest.TestCase):
         z += [c.compress(chunk) for _ in range(63)] + [c.compress(chunk[:2 * n - (63 << 20)])]
         z = b"".join(z) + c.flush()
         self.assertLess(len(z), 200_000)
-        rss0 = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        peak0 = budget.peak_mb()
         with self.assertRaisesRegex(ValueError, "inflates past"):
             fast._ef.oby_decode(z)
         n = 2_000_001
         with self.assertRaisesRegex(ValueError, "rows, past"):
             fast._ef.oby_decode(by.ots.deflate(b"OBY1" + by.ots.uv1(n) + b"\x01" * (2 * n)))
-        grown_mb = (resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - rss0) / 1024
+        grown_mb = budget.peak_mb() - peak0
         self.assertLess(grown_mb, 64, "no rows allocated")
         k, y = fast._ef.oby_decode(by.ots.deflate(b"OBY1" + by.ots.uv1(n - 1) + b"\x01" * (2 * (n - 1))))
         self.assertEqual(len(k), n - 1, "MAX_ROWS itself decodes")

@@ -307,6 +307,62 @@ class CutWallBuilderTest(unittest.TestCase):
                     self.assertTrue(np.all(back >= h + band - 0.02), "the body's back past the teeth's reach")
 
 
+class WallTopOverGroundTest(unittest.TestCase):
+    """A cutting's wall's top, the straight line across its body from the coping to its back edge, stands over the graded
+    ground all through the body, its tapered ends too: the bank behind a 14 m wall at Popoli climbed steeply and eased
+    (the blend, no cutting), and the earth stood up to 0.8 m through its soil top in shards (GitHub fork #265)."""
+
+    @staticmethod
+    def bank(o, ease=2.0):
+        """The graded ground at offset o (m) left of a street along x at Z0: its level, then a bank climbing 7.5 m, steep
+        at its foot (off the lattice's samples) and easing over ease m."""
+        o = np.asarray(o, np.float64)
+        return Z0 + 7.5 * (1.0 - np.exp(-np.clip(o - 6.3, 0.0, None) / ease))
+
+    @classmethod
+    def drawn(cls, o, ease):
+        """The bank as the terrain's lattice draws it (its samples GRID_M apart, the plane between them: the bank is the
+        same along x, so its squares are planar along it)."""
+        nodes = np.arange(-2.0, 30.0, G)
+        return np.interp(o, nodes, cls.bank(nodes, ease))
+
+    def test_the_coping_is_raised_as_far_as_the_line_must_to_pass_over_the_ground(self):
+        steps = np.arange(4.5, 12.01, 1.0)
+        face, thick = np.array([6.0]), np.array([3.0])
+        gs = self.bank(steps)[None, :]
+        back_top = self.bank(face + thick)
+        top = roads.wall_top_over(np.array([Z0 + 0.6]), back_top, face, thick, steps, gs)
+        cop = roadmesh.WALL_COPING_M
+        for d, g in zip(steps, gs[0]):
+            t = (d - face[0] - cop) / (thick[0] - cop)
+            if 0.0 <= t <= roads.WALL_LINE_T_MAX:
+                self.assertGreaterEqual(top[0] + (back_top[0] - top[0]) * t, g + roads.WALL_TOP_M - 1e-9, d)
+        self.assertEqual(roads.wall_top_over(np.array([Z0 + 9.0]), back_top, face, thick, steps, gs)[0], Z0 + 9.0,
+                         "never lowered")
+
+    def test_a_short_walls_top_stands_over_the_bank_as_the_lattice_draws_it(self):
+        spec = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["residential"]), None)[0]
+        xs = np.arange(-7.0, 7.01, 1.0)
+        pts = np.c_[xs, np.zeros(len(xs)), np.full(len(xs), Z0)]
+        cop = roadmesh.WALL_COPING_M
+        for ease in (1.5, 2.0, 3.0):
+            with self.subTest(ease=ease):
+                def elev(la, lo, ease=ease):
+                    _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+                    return self.bank(n, ease)
+                ws = [w for w in roads.retaining_walls(FRAME, [("r", spec, pts, LON)], elev,
+                                                       (-128.0, -128.0, 128.0, 128.0)) if not w.get("parapet")]
+                self.assertTrue(ws, "a wall on the bank's side")
+                for w in ws:
+                    face = np.asarray(w["base"])[:, 1]
+                    th, top, bt = (np.asarray(w[k], np.float64) for k in ("thick", "top", "back_top"))
+                    for d in np.arange(0.0, 1.0001, 0.05):        # (along the soil's line, coping to back edge)
+                        o = face + np.minimum(cop, th) + d * (th - np.minimum(cop, th))
+                        line = top + (bt - top) * d
+                        low = line - self.drawn(o, ease)
+                        self.assertTrue(np.all(low >= 0.0), (d, np.round(low, 2)))
+
+
 class CutWallSelectionTest(unittest.TestCase):
     """grading.fill_walls on a cutting: the natural ground behind the strip over the road along a run."""
 
