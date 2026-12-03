@@ -614,7 +614,12 @@ class DeshadowObjectTest(unittest.TestCase):
             shutil.rmtree(f)        # (the finished pyramid's relit tiles too)
         d = ds.Deshadow(root, FakeDem(block=gate), "full", wait_s=0)
         heard, done = [], threading.Event()
-        d.add_listener(lambda rk, changed: (heard.append((rk, changed, threading.current_thread().name)), done.set()))
+
+        def listener(rk, changed):
+            heard.append((rk, changed, threading.current_thread().name))
+            if rk == RK:
+                done.set()
+        d.add_listener(listener)
         im = RegionImagery(os.path.join(root, "imagery"), deshadow=d, tone=0.0)
         d.prepare(*region_xy(1800, -4000))
         pending = set()
@@ -624,7 +629,10 @@ class DeshadowObjectTest(unittest.TestCase):
         self.assertIsNone(d.status(RK))
         gate.set()
         self.assertTrue(done.wait(120))
-        self.assertEqual(heard, [(RK, True, "deshadow")])
+        # (the worker goes on with the queued neighbours meanwhile: one already on disk, from setUpClass's worker, is
+        # reported at once, deshadow._report; so only the region under test is checked here. The neighbour report:
+        # test_region_on_disk_reported_once)
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, True, "deshadow")])
         self.assertIs(d.status(RK), True)
         pending = set()
         rgb, used = im.render(self.frame, *self.square, pending=pending)
@@ -633,11 +641,36 @@ class DeshadowObjectTest(unittest.TestCase):
         self.assertTrue((rgb == self.relit).all())
         # without pending= (or beyond REQUEST_M) nothing is reported
         self.assertIsNone(d.pending_region((im.chain[0], 9, 0, 0), None))
-        far = ds.Deshadow(root, FakeDem(fail=True), "full", wait_s=0)
+        d.close()
+        d._thread.join(60)              # (every report the worker made is in heard)
+        self.assertFalse(d._thread.is_alive())
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, True, "deshadow")], "the region reported once")
+        self.assertEqual({h[2] for h in heard}, {"deshadow"}, "listeners are called on the worker thread")
+        far =ds.Deshadow(root, FakeDem(fail=True), "full", wait_s=0)
         far._center = (0.0, 0.0)            # an anchor far away: the test region is beyond REQUEST_M
         key = (im.chain[0], 14, RK[0] * 4, RK[1] * 4)
         self.assertIsNone(far.pending_region(key, imagery.as_tile(np.zeros((256, 256, 3), np.uint8) + 7)))
         far.close()
+
+    def test_region_on_disk_reported_once(self):
+        """A queued region whose parameters are already on disk (an earlier session) is reported to the listeners
+        once, from the worker, as a computed one is (deshadow._report: a texture rendered while it was queued waits
+        for that report, earthd cm_waiting); queued twice before the worker gets to it, still once."""
+        root = self.copy_cache()            # (setUpClass computed RK: on disk, relights)
+        dem = FakeDem(fail=True)            # (a recompute would fail: no report, and RK would not say True)
+        d = ds.Deshadow(root, dem, "full", wait_s=0)
+        heard, done = [], threading.Event()
+        d.add_listener(lambda rk, changed: (heard.append((rk, changed, threading.current_thread().name)), done.set()))
+        with d._lock:
+            d._enqueue(RK)
+            d._enqueue(RK)
+        self.assertTrue(done.wait(30))
+        d.close()
+        d._thread.join(30)                  # (the worker exits only between regions: no report still to come)
+        self.assertFalse(d._thread.is_alive())
+        self.assertEqual(heard, [(RK, True, "deshadow")])
+        self.assertEqual(dem.calls, 0, "loaded from disk, not computed")
+        self.assertIs(d.status(RK), True)
 
     def test_gated_region_unchanged_status(self):
         root = tempfile.mkdtemp(dir=self.tmp.name)
