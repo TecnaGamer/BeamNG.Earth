@@ -13216,8 +13216,8 @@ def twin_tunnels(parts, rec=None):
     """Pairs of tunnel parts ([(fid, spec, xy, z, lon)]) side by side: [(i, j, midline (k, 3), width)] with i < j their
     indices, the midline along part i (each point halfway to j's line, the floors' mean) and the width of a road
     surface covering both carriageways (the tube round both: roadmesh.tunnel). Each part in one pair at most. rec (T1):
-    the fids of the road system's record (TunnelProfiles.holes); a pair of two of them is paired by the record's rule.
-    Pure."""
+    the fids of the road system's record (TunnelProfiles.holes); a record part is never paired (round 13: with the
+    tunnels switch on only; rec None or empty, every caller with the switch off: as before). Pure."""
     import roadmesh
     taken, out = set(), []
     for i, (fa, sa, xa, za, _) in enumerate(parts):
@@ -13241,21 +13241,19 @@ def twin_tunnels(parts, rec=None):
             # it: its floor in the open inside the mountain (2026-11-09)
             if _tunnel_road(fa) == _tunnel_road(fb) or _goes_on(xa, xb):
                 continue
+            if roadsys.TUNNELS and rec is not None and (fa in rec or fb in rec):
+                # (tq259 round 13, Codex r259f-roadfix F3: a record part is never paired. The record builds only a
+                # lone bore (tunnelrec._alone: no other tunnel part within this reach + 1 m of its line, read from the
+                # map itself), so no such pair exists; were one found all the same, the record part keeps its own tube
+                # and so does the other: a 12 m record part paired with a 100 m legacy bore left 88 m of that bore a
+                # floor without a tube. The reciprocal test two record parts had (Moscow's Garden Ring) went with it.)
+                continue
             reach = (sa.width + sb.width) / 2 + 2 * roadmesh.TUNNEL_SHOULDER + 1.0      # their tubes would overlap
             d, q = _line_near(P, xb)
             near = d < reach
             if near.mean() < TWIN_SHARE:
                 continue
             tb = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xb, axis=0).T))]
-            if roadsys.TUNNELS and rec is not None and fa in rec and fb in rec:
-                # (T1: and b beside a for that share of b's length too (two parts of the record; a network left on the
-                # old solve, under water, paired as before: Tromsoysund's twin bores lost their floor at the mouth): the tube round both runs along a only, and a
-                # short section of one carriageway paired with the other's long one left the long one without a tube
-                # (Moscow's Garden Ring, its twin floors held together by the record))
-                sb_ = np.linspace(0.0, tb[-1], max(2, int(tb[-1] / TWIN_STEP_M) + 1))
-                Pb = np.c_[dnp.interp(sb_, tb, xb[:, 0]), dnp.interp(sb_, tb, xb[:, 1])]
-                if (_line_near(Pb, xa)[0] < reach).mean() < TWIN_SHARE:
-                    continue
             _, qb = _line_near(q, xb)           # (q on xb: its floor by the arc to it)
             sb_at = np.array([tb[k] + dnp.hypot(*(qb[n] - xb[k])) for n, k in enumerate(
                 [int(np.argmin(dnp.hypot(*(xb[:-1] - p).T) + dnp.hypot(*(xb[1:] - p).T))) for p in qb])])
@@ -13458,14 +13456,28 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 guard = {"id": f"{fid}:{identity}", "r": w / 2 + roadmesh.TUNNEL_SHOULDER + 1.,
                          "h": height, "nodes": nodes}
             fit_shoulders = look.get("_fit_shoulders")
-            for piece in clip_polyline(line, *exact):
+            pieces = clip_polyline(line, *exact)
+            # (tq259 round 13, Codex r259f-roadfix F4: a record section's portal by PROVENANCE, not by distance. Its
+            # start is the first chunk's first point of the first piece cut from it, when that IS the section's first
+            # point (the clip leaves a point inside the box as it is: p + d * 0); its end the last chunk's last point
+            # of the last piece, when that is the clip's own copy of the last point (p + d * 1: not always the point's
+            # bits). simplify, densify and split keep a piece's first and last rows bit for bit. A chunk of one place
+            # (the section's end ON a tile's edge gives the tile beyond it a piece of no length) takes none.)
+            line_ = np.asarray(line, np.float64)
+            rec_ends = None
+            if look.get("rec") and look.get("tunnel") and len(line_) >= 2:
+                rec_ends = (line_[0, :2] if np.array_equal(line_[0, :2], ends[0]) else None,
+                            line_[-2, :2] + (line_[-1, :2] - line_[-2, :2]) * 1.0
+                            if np.array_equal(line_[-1, :2], ends[1]) else None)
+            for pi, piece in enumerate(pieces):
                 # (UNDERWATER_BOX, t1g: side-by-side floors held at one floor and their row's tube kept to TWIN_FLOOR_ZTOL_M:
                 # each simplified to SIMPLIFY_Z_M on its own came 1-6 cm apart, lips between them and the tube's shoulders)
                 ztol = TWIN_FLOOR_ZTOL_M if fit_shoulders or look.get("twin_floor") or look.get("row") else SIMPLIFY_Z_M
                 # The shared axis can be straight through a change of grade in one bore.
                 # Sample its shoulders at ribbon spacing to keep that bore's grade.
                 spacing = roadmesh.DRAPE_STEP if fit_shoulders else MAX_SPACING
-                for c in split(densify(simplify(piece, ztol=ztol), spacing)):
+                chunks = [c for c in split(densify(simplify(piece, ztol=ztol), spacing)) if len(c) >= 2]
+                for qi, c in enumerate(chunks):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
@@ -13510,20 +13522,38 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                     ch[flag] = True
                             if getattr(tunnels, "height", None) is not None:
                                 ch["tunnel_h"] = tunnels.height(fid)
+                            # (which of the section's ends a chunk end is: a record's by provenance (rec_ends
+                            # above); the legacy solve's by "within 0.5 m of the end", as on dev: a chunk under 0.5 m
+                            # at a cut, or a section whose ends are that near, takes the other end's flag there)
+                            if rec_ends is not None:
+                                long_ = not np.array_equal(c[0, :2], c[-1, :2])
+                                is0 = bool(long_ and pi == 0 and qi == 0 and rec_ends[0] is not None
+                                           and np.array_equal(c[0, :2], rec_ends[0]))
+                                is1 = bool(long_ and pi == len(pieces) - 1 and qi == len(chunks) - 1
+                                           and rec_ends[1] is not None and np.array_equal(c[-1, :2], rec_ends[1]))
                             if getattr(tunnels, "portal_ups", None) is not None:
                                 u0, u1 = tunnels.portal_ups(fid)
-                                at = lambda p: u0 if dnp.hypot(*(p - ends[0])) < 0.5 else u1    # noqa: E731
-                                ch["portal_up"] = [at(c[0, :2]), at(c[-1, :2])]
+                                if rec_ends is not None:
+                                    ch["portal_up"] = [u0 if is0 else u1, u1]
+                                else:
+                                    at = lambda p: u0 if dnp.hypot(*(p - ends[0])) < 0.5 else u1    # noqa: E731
+                                    ch["portal_up"] = [at(c[0, :2]), at(c[-1, :2])]
                             if getattr(tunnels, "cap_m", None) is not None:
                                 c0, c1 = tunnels.cap_m(fid)
                                 if c0 is not None or c1 is not None:
-                                    atc = lambda p: c0 if dnp.hypot(*(p - ends[0])) < 0.5 else c1    # noqa: E731
-                                    ch["cap_m"] = [atc(c[0, :2]), atc(c[-1, :2])]
+                                    if rec_ends is not None:
+                                        ch["cap_m"] = [c0 if is0 else c1, c1]
+                                    else:
+                                        atc = lambda p: c0 if dnp.hypot(*(p - ends[0])) < 0.5 else c1    # noqa: E731
+                                        ch["cap_m"] = [atc(c[0, :2]), atc(c[-1, :2])]
                             m0, m1 = tunnels.mouth(fid) if getattr(tunnels, "mouth", None) is not None else (True, True)
-                            isp = lambda p: bool((dnp.hypot(*(p - ends[0])) < 0.5 and m0) or      # noqa: E731
-                                                 (dnp.hypot(*(p - ends[1])) < 0.5 and m1))
-                            ch["portal"] = [isp(c[at, :2]) and not stopped for at, stopped
-                                            in zip((0, -1), ch.get("shell_stop", (False, False)))]
+                            stops = ch.get("shell_stop", (False, False))
+                            if rec_ends is not None:
+                                ch["portal"] = [bool(is0 and m0 and not stops[0]), bool(is1 and m1 and not stops[1])]
+                            else:
+                                isp = lambda p: bool((dnp.hypot(*(p - ends[0])) < 0.5 and m0) or      # noqa: E731
+                                                     (dnp.hypot(*(p - ends[1])) < 0.5 and m1))
+                                ch["portal"] = [isp(c[at, :2]) and not stopped for at, stopped in zip((0, -1), stops)]
                         out.append(ch)
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
     import portals                  # (the ground round each mouth: its headwall, wing walls and the tube's cover)

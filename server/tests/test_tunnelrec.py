@@ -722,7 +722,8 @@ class LoneBore(unittest.TestCase):
         return out
 
     def check_portals(self, sec, mouth, chunks, note):
-        ends = (sec[0], sec[-1])
+        # (a chunk's nodes are the mesh's: millimetres, roads._chunk)
+        ends = tuple(np.array([round(float(v), 3) for v in p[:2]]) for p in (sec[0], sec[-1]))
         got = [[], []]
         for c in chunks:
             n = np.asarray(c["n"], np.float64)
@@ -743,7 +744,8 @@ class LoneBore(unittest.TestCase):
         big = 1e4
         # Codex r259f F4: a tile cut 0.2 m before the section's sole portal (three ends were fitted)
         sec = L([0, 0], [60, 0])
-        for cut in (59.8, 59.6, 0.2, 0.45, 30.0):
+        # (60.0 / 0.0: the cut ON an end: the tile beyond it gets a piece of no length, which takes no portal)
+        for cut in (59.8, 59.6, 0.2, 0.45, 30.0, 60.0, 0.0):
             ch = self.tiles(sec, (False, True), [(-big, -big, cut, big), (cut, -big, big, big)])
             self.check_portals(sec, (False, True), ch, ("cut", cut))
             ch = self.tiles(sec, (True, True), [(-big, -big, cut, big), (cut, -big, big, big)])
@@ -758,6 +760,12 @@ class LoneBore(unittest.TestCase):
         tiny = L([0, 0], [0.3, 0])
         for m in ((True, False), (False, True), (True, True)):
             self.check_portals(tiny, m, self.tiles(tiny, m, [(-big, -big, big, big)]), ("tiny", m))
+        # a section whose clipped end is not its last point's bits (the clip gives p + (q - p) * 1): its end portal all
+        # the same, whole and cut
+        odd = L([28.149, -46.359], [-13.053, 2.009])
+        self.assertFalse(np.array_equal(odd[0] + (odd[1] - odd[0]) * 1.0, odd[1]))
+        for boxes in ([(-big, -big, big, big)], [(-big, -big, 0.0, big), (0.0, -big, big, big)]):
+            self.check_portals(odd, (True, True), self.tiles(odd, (True, True), boxes), ("odd bits", boxes))
         # random sections on random tile grids
         rng = np.random.default_rng(25914)
         for trial in range(120):
