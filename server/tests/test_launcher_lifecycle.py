@@ -702,10 +702,32 @@ class Round9RestartClaimTest(unittest.TestCase):
         ts, out = self.observe(rs, threading, [lambda r: r.poll(), lambda r: r.poll()])
         for t in ts:
             t.join(5)
-        self.assertEqual(sorted(out), [3, 3])
+        self.assertTrue(set(out) <= {3, None}, out)   # (None: a poll while the other observer decided: not ended yet)
+        self.assertEqual(rs.poll(), 3, "the end, decided once")
         self.assertEqual(len(made), 1)
         self.assertEqual(self.mocks[2].call_count, 1, "the refusal said once for one exit")
         self.assertEqual(rs.limiter.allow.call_count, 1, "the budget asked once for one exit")
+
+    def test_poll_during_another_observers_restart_returns_at_once(self):
+        # (own pass, round 9: a poll from the game loop or wait_server_ready while another thread restarts this
+        # generation waited for the claim: the port wait PORT_FREE_S and the whole start_server; a restart in progress
+        # is a server not ended: None at once, nothing started)
+        import threading as th
+        gate = th.Event()
+        rs, made, threading = self.server(start_gate=gate)
+        first, _ = self.observe(rs, threading, [lambda r: r.poll()])
+        import time as _t
+        _t.sleep(0.2)               # (the first observer is inside start())
+        second, out = self.observe(rs, threading, [lambda r: r.poll()])
+        second[0].join(2)
+        alive = second[0].is_alive()
+        gate.set()
+        for t in first + second:
+            t.join(5)
+        self.assertFalse(alive, "the second poll waited for the first observer's restart")
+        self.assertEqual(out, [None])
+        self.assertEqual(len(made), 2, "one replacement")
+        self.assertEqual(rs.poll(), None, "the successor runs")
 
 
 class Round9WatcherNoThreadTest(unittest.TestCase):

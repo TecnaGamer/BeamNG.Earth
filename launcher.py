@@ -797,7 +797,7 @@ class RestartingServer:
     def poll(self):
         proc = self.proc
         code = proc.poll()
-        if code is None or self._again(code, proc):
+        if code is None or self._again(code, proc, block=False):
             return None
         return code
 
@@ -808,14 +808,18 @@ class RestartingServer:
             if not self._again(code, proc):
                 return code
 
-    def _again(self, code, proc=None):
+    def _again(self, code, proc=None, block=True):
         """The server generation proc (default the published one) exited with code: started again when it asked
         (True), else False. Decided once per generation, under the claim lock, by the first observer (poll or wait on
         any thread, tq259 round 9, Codex r259n P3 #4: two observers of one exit both started a server, the second
         published over the first, which then ran unowned): a later observer of the same generation gets the decision
-        (True: its successor is published; False: the end), never a second start or notice."""
+        (True: its successor is published; False: the end), never a second start or notice. block=False (poll): while
+        another thread decides it (the port wait PORT_FREE_S, the whole start_server) True at once, a server not
+        ended yet: the game loop's or wait_server_ready's poll never waits for another observer's restart (own pass)."""
         proc = self.proc if proc is None else proc
-        with self._claim:
+        if not self._claim.acquire(blocking=block):
+            return True
+        try:
             if self.proc is not proc:       # (another observer restarted this generation: its successor runs)
                 return True
             if self._ended is proc:         # (another observer decided it is the end)
@@ -824,6 +828,8 @@ class RestartingServer:
             if not again:
                 self._ended = self.proc     # (the end of this generation, or of a successor stopped as published)
             return again
+        finally:
+            self._claim.release()
 
     def _restart(self, code):
         sr = _srvrestart()
