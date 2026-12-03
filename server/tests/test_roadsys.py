@@ -3390,5 +3390,435 @@ class PinTaperVersionTest(unittest.TestCase):
         import roadsys
         self.assertEqual((grading.PIN_TAPER_KERNEL, roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (694, 694, 694))
 
+
+# ------------------------------------------------------------------ tq259 round 12 (Codex r259e): the three invariants
+
+def _pins_bytes(pins):
+    """A pins list as bytes (every field of every member, in order): equal bytes, equal fields."""
+    out = [np.int64(len(pins)).tobytes()]
+    for p in pins:
+        out.append(np.int64(len(p)).tobytes())
+        for v in p:
+            out.append(np.ascontiguousarray(np.asarray(v, np.float64)).tobytes())
+    return b"".join(out)
+
+
+class CopyProvenanceTest(unittest.TestCase):
+    """(tq259 r12, Codex r259e P2 1; I1) Which record's copy of a pin member is used is a pure function of canonical
+    source provenance: the owner is the record's canonical keys and a digest of its WHOLE solve (approach geometry,
+    offsets, approach meta, half widths, heights), and copies of one owner merge station by station (a station present in
+    any copy is present), so a hole changes only a station missing in every copy, in every record order. 8802dd9cf ranked
+    equal owners by packet: one copy's hole at one station and a single failed read 19.75 m away in the other flipped
+    the whole copy (-2.188 vs -2.203 m). blockworker._profile_pins passes every store's record (it kept the first)."""
+
+    def _built(self, ground_bad=()):
+        """One approach (60 knots 2 m apart) whose solve falls 4 cm a knot (the field differs station to station),
+        today 7 m, the ground NaN at the stations ground_bad (northings)."""
+        import roadshape
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        nk = 60
+        xy = np.ascontiguousarray(np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1))
+        st = {}
+
+        def ground(q):
+            q = np.asarray(q, np.float64)
+            st["q"] = q
+            g = np.full(len(q), 7.0)
+            for y in ground_bad:
+                g[np.abs(q[:, 1] - y) < 1e-9] = np.nan
+            return g
+        got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, 6.0 - 0.04 * np.arange(nk), [4.0],
+                               frame, ground, None)
+        return got, st["q"], frame
+
+    def test_equal_owner_copies_merge_station_by_station_in_every_order(self):
+        import itertools
+        import roadshape
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        ref, q, frame = self._built()
+        holes = [float(q[i, 1]) for i in (40, 60, 80)]
+        for y in holes:              # (each hole takes out a packed station)
+            got = self._built(ground_bad=(y,))[0]
+            self.assertTrue(np.isnan(np.asarray(got["pins"][0][2])).any(), y)
+            self.assertEqual(got["pin_owner"], ref["pin_owner"])
+        la, lo, _ = frame.enu_to_geodetic(np.array([100.0]), np.array([float(q[60, 1])]), 0.0)
+        la, lo = float(np.asarray(la)[0]), float(np.asarray(lo)[0])
+        subsets = [s for r in range(len(holes) + 1) for s in itertools.combinations(holes, r)]
+        built = {s: self._built(ground_bad=s)[0] for s in subsets}
+        for sa, sb in itertools.product(subsets, repeat=2):
+            want = _pins_bytes(roadshape.pins_near([built[tuple(y for y in sa if y in sb)]], la, lo, la, lo, 50.0))
+            for perm in ([built[sa], built[sb]], [built[sb], built[sa]]):
+                with self.subTest(a=sa, b=sb):
+                    self.assertEqual(_pins_bytes(roadshape.pins_near(perm, la, lo, la, lo, 50.0)), want)
+
+    def test_codex_case_the_field_at_a_station_held_by_either_copy(self):
+        """Codex r259e: one copy's hole at one station, the other's a single failed read 19.75 m away: the field at
+        each station is the field without either hole (both copies hold every station between them)."""
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        ref, q, frame = self._built()
+        ya, yb = float(q[60, 1]), float(q[68, 1])
+        a = self._built(ground_bad=(ya,))[0]
+        b = self._built(ground_bad=(yb,))[0]
+        pe = np.array([101.5, 101.5, 101.5])
+        pn = np.array([ya, yb, float(q[100, 1])])
+        want = PinIdentityTest._field(self, [ref], frame, pe, pn)
+        for recs in ([a, b], [b, a]):
+            self.assertEqual(PinIdentityTest._field(self, recs, frame, pe, pn).tobytes(), want.tobytes())
+
+    def test_owner_is_the_whole_solve(self):
+        """The owner digest covers the canonical keys, approach geometry (allxy), offsets (koff), approach meta,
+        half widths and solved heights; a station's read (the ground) is no part of it."""
+        import roadshape
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        nk = 60
+
+        def owner(e0=100.0, half=4.0, meta=(0, 0, -1, 1), zs=6.0, gbad=None):
+            xy = np.ascontiguousarray(np.stack([np.full(nk, e0), 100.0 + 2.0 * np.arange(nk)], axis=1))
+
+            def ground(qq):
+                g = np.full(len(qq), 7.0)
+                if gbad is not None:
+                    g[gbad] = np.nan
+                return g
+            return roadshape._built([], {}, [], [], [0, nk], 0, [meta], xy, np.full(nk, zs), [half], frame, ground,
+                                    None)["pin_owner"]
+        base = owner()
+        self.assertEqual(owner(gbad=5), base)
+        self.assertNotEqual(owner(e0=100.5), base)
+        self.assertNotEqual(owner(half=5.0), base)
+        self.assertNotEqual(owner(meta=(0, 1, -1, 1)), base)
+        self.assertNotEqual(owner(zs=6.5), base)
+
+    def test_blockworker_passes_every_stores_record(self):
+        """Two stores each holding a record of one chain key: both reach roadshape.pins_near, whichever store's
+        part comes first (8802dd9cf: setdefault by str(ck), the first store's record alone)."""
+        import threading
+        import blockworker
+        import mapcells
+        import roadshape
+        import roadsys
+        r1, r2 = {"pins": [], "tag": 1}, {"pins": [], "tag": 2}
+
+        def store(reg, rec):
+            s = types.SimpleNamespace(region=reg, lock=threading.Lock(), profile_of={}, profiles={})
+            s.parts_todo = lambda todo: s.profile_of.update({k: "ck" for k, _f, _i in todo}) or s.profiles.update(
+                {"ck": rec})
+            return s
+        for order in ((1, 2), (2, 1)):
+            sts = {1: store(1, r1), 2: store(2, r2)}
+            parts = [("p%d" % i, None, i, (10.0, 20.0 + 0.0001 * i), (9.999, 19.999, 10.001, 20.001)) for i in order]
+            got = []
+            with mock.patch.object(roadsys, "HEIGHTS", False), \
+                    mock.patch.object(blockworker, "_chain_store", lambda *a: types.SimpleNamespace(
+                        store_at=lambda la, lo: sts[1 if lo < 20.00015 else 2])), \
+                    mock.patch.object(blockworker, "_cell_bridge_parts", lambda key: list(parts)), \
+                    mock.patch.object(mapcells, "cells_for_bbox", lambda *a, **k: ["k"]), \
+                    mock.patch.object(roadshape, "pins_near", lambda recs, *a: got.extend(recs) or []):
+                blockworker._profile_pins(None, 10.0, 20.0, 10.0, 20.0, 28.0)
+            with self.subTest(order=order):
+                self.assertEqual(sorted(r["tag"] for r in got), [1, 2])
+
+
+class FaultNeverCachedTest(unittest.TestCase):
+    """(tq259 r12, Codex r259e P2 2; I2) A faulted or unavailable read is never cached as a complete result and degrades
+    only its own station (end, range), with the same answer whether the read raised or returned NaN / None: chain_heights'
+    end ground (8802dd9cf: a raise at one end discarded the chain's profile, NaN kept the other end's), _run_lines (a
+    stand-in or faulted layer memoised: the next call read nothing, complete), _legacy_asked (a raise answered the
+    record's own, a None square legacy)."""
+
+    def _end_fixture(self):
+        import geotiles
+        import mapcells
+        import roadsys
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        rows = bridge_network()
+        cc = roadsys._Cells(cell_fn=lambda k: None)
+        tab = None
+
+        def fake_table(key):
+            return dict(tab, cell=str(key))
+        home = mapcells.cell_of(lat0, lon0)
+        cc.table = fake_table
+        ids, texts, nums, ints, lls, cons, rng = [], [], [], [], [], [], []
+        for fid_, _cell, t, n, i, p, c, r in rows:
+            la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+            ids.append(fid_); texts.append(t); nums.append(n); ints.append(i)
+            lls.append(np.column_stack((np.asarray(lo), np.asarray(la)))); cons.append(list(c)); rng.append(list(r))
+        tab = dict(ids=ids, texts=texts, nums=nums, ints=ints, ll=lls, cons=cons, rng=rng, cell=str(home))
+        roadsys._cells_of[roadsys._reads_of(fake_table)[0]] = (roadsys._reads_of(fake_table)[1], cc)
+        self.addCleanup(roadsys._cells_of.pop, id(fake_table), None)
+        self.addCleanup(roadsys._squares.clear)
+        store = type("S", (), {})()
+        store.frame = geotiles.WorldFrame(lat0, lon0)
+        store.cell_fn = fake_table
+
+        def g_ll(la, lo):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return ground(e, n)
+        ys = np.linspace(-36.0, 36.0, 7)
+        la, lo, _ = frame.enu_to_geodetic(np.full(7, -300.0), ys, 0.0)
+        e, n, _ = store.frame.geodetic_to_enu(la, lo, 0.0)
+        deck = np.column_stack((e, n))
+        d = deck[0] - deck[1]
+        p0 = deck[0] + d / np.hypot(d[0], d[1]) * roadsys.END_PAST_M
+        la0 = float(np.asarray(store.frame.enu_to_geodetic(np.array([p0[0]]), np.array([p0[1]]), 0.0)[0])[0])
+        return store, deck, g_ll, la0
+
+    def test_chain_end_ground_raise_is_the_nan_answer(self):
+        import dem
+        import roadsys
+        if not (fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 689):
+            self.skipTest("earthfast 689")
+        store, deck, g_ll, la0 = self._end_fixture()
+        real = fast._ef.roadsys_end_lifts
+        out = {}
+        for how in ("nan", "raise"):
+            def elev(la, lo, how=how):
+                la = np.asarray(la, np.float64)
+                hit = np.abs(la - la0) < 1e-12
+                if hit.any() and how == "raise":
+                    raise dem.DemUnavailable("end 0 not at hand")
+                return np.where(hit, np.nan, 30.0)
+            store.elev = elev
+            seen = []
+
+            def spy(plist, ends, *a, **kw):
+                seen.append(repr(list(ends)))
+                return real(plist, ends, *a, **kw)
+            roadsys._squares.clear()
+            with mock.patch.object(fast._ef, "roadsys_end_lifts", spy), mock.patch.object(roadsys, "KEEP_ON", False), \
+                    revisit.scope() as b:
+                got = roadsys.chain_heights(store, [("m", 0)], {("m", 0): (None, deck, np.zeros(7), None)}, g_ll)
+            self.assertIsNotNone(got, how)
+            out[how] = (seen, got["deck_z"][("m", 0)].tobytes(), b.complete)
+        self.assertIn("nan", out["nan"][0][0])
+        self.assertEqual(out["raise"][:2], out["nan"][:2])
+        self.assertFalse(out["raise"][2], "a raise at the end ground must fault the build")
+
+    def test_run_lines_never_memoises_a_stand_in_or_faulted_read(self):
+        import copy
+        import mapcells
+        import mapgeom
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        home = mapcells.cell_of(40.0, -74.0)
+        roadsys._run_memo.clear()
+        self.addCleanup(roadsys._run_memo.clear)
+
+        def stand_in(k):
+            f = copy.copy(mapgeom.empty("roads"))
+            f._bnge_fallback = 1.0
+            return f
+
+        def faulted(k):
+            revisit.fault(here=True)
+            return mapgeom.empty("roads")
+        for bad in (stand_in, faulted):
+            roadsys._run_memo.clear()
+            with revisit.scope():
+                roadsys._run_lines(bad, home, frame)
+            n = []
+            with revisit.scope() as b:
+                roadsys._run_lines(lambda k: n.append(k) or mapgeom.empty("roads"), home, frame)
+            with self.subTest(bad=bad.__name__):
+                self.assertEqual(len(n), 9, "the next call read nothing: a faulted read was memoised")
+                self.assertTrue(b.complete)
+        # (a complete read is memoised: the next call reads nothing)
+        roadsys._run_memo.clear()
+        roadsys._run_lines(lambda k: mapgeom.empty("roads"), home, frame)
+        n = []
+        roadsys._run_lines(lambda k: n.append(k) or mapgeom.empty("roads"), home, frame)
+        self.assertEqual(n, [])
+
+    def test_legacy_asked_raise_is_legacy_as_an_unavailable_square(self):
+        import dem
+        import netfetch
+        import roadsys
+        for ex in (dem.DemUnavailable("x"), netfetch.FetchError("x")):
+            def bad(*a, ex=ex):
+                raise ex
+            with revisit.scope() as b:
+                got = roadsys._legacy_asked(bad, "f", 10.0, 20.0)
+            self.assertIs(got, roadsys._legacy_asked(lambda *a: True, "f", 10.0, 20.0))   # (the None square's)
+            self.assertFalse(b.complete)
+
+        def boom(*a):
+            raise ValueError("not data")
+        with self.assertRaises(ValueError):
+            roadsys._legacy_asked(boom, "f", 10.0, 20.0)
+
+
+class LonSpanTest(unittest.TestCase):
+    """(tq259 r12, Codex r259e P2 3; I3) ONE longitude unwrap at query entry, before any bounds: mapcells.lon_span(lon)
+    -> (west, east), east may pass 180; every bounds site takes it (grading._pin_field's box, cells_for_coords /
+    cells_for_points, roads._waterways, blockworker navgraph, roadshape._cells and its box overlaps). Off the seam the
+    same bits as the raw min / max."""
+
+    def test_lon_span(self):
+        import mapcells
+        w, e = mapcells.lon_span(np.array([179.9, -179.9, 179.95]))
+        self.assertEqual(w, 179.9)
+        self.assertAlmostEqual(e, 180.1, places=9)
+        self.assertEqual(mapcells.lon_span(np.array([-170.0, -10.0, 100.0])), (-170.0, 100.0))   # (world: raw)
+        self.assertEqual(mapcells.lon_span(np.array([5.0])), (5.0, 5.0))
+        rng = np.random.default_rng(12)
+        for _ in range(500):
+            c = rng.uniform(-179.0, 179.0)
+            lo = np.clip(c + rng.uniform(-0.5, 0.5, rng.integers(1, 9)), -180.0, 180.0)
+            w, e = mapcells.lon_span(lo)
+            self.assertEqual((np.float64(w).tobytes(), np.float64(e).tobytes()),
+                             (np.float64(lo.min()).tobytes(), np.float64(lo.max()).tobytes()))
+
+    def test_cells_for_coords_and_points_across_the_seam(self):
+        import mapcells
+        la = np.array([10.0, 10.0001])
+        lo = np.array([179.99995, -179.99995])
+        for got in (mapcells.cells_for_coords(la, lo), mapcells.cells_for_points(la, lo)):
+            self.assertTrue(0 < len(got) <= 4, got)
+            self.assertEqual({k.x for k in got}, {0, (1 << got[0].z) - 1})
+        rng = np.random.default_rng(5)
+        for _ in range(200):
+            c = rng.uniform([-60.0, -179.0], [60.0, 179.0])
+            ll = c + rng.uniform(-0.01, 0.01, (4, 2))
+            raw = mapcells.cells_for_bbox(float(ll[:, 0].min()) - 1e-4, float(ll[:, 1].min()) - 2e-4,
+                                          float(ll[:, 0].max()) + 1e-4, float(ll[:, 1].max()) + 2e-4)
+            self.assertEqual(mapcells.cells_for_coords(ll[:, 0], ll[:, 1], pad_lat=1e-4, pad_lon=2e-4), raw)
+            self.assertEqual(mapcells.cells_for_points(ll[:, 0], ll[:, 1], 1e-4, 2e-4), raw)
+
+    def _seam(self):
+        import roadsys
+        frame = roadsys.region(10.0, 179.9999)[1]
+        x, y, _ = frame.geodetic_to_enu(np.array([10.0]), np.array([179.99995]), 0.0)
+        e = np.array([float(x[0]), float(x[0]) + 10.0])
+        n = np.array([float(y[0]), float(y[0])])
+        la, lo, _ = frame.enu_to_geodetic(e, n, 0.0)
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        self.assertTrue(lo[0] > 179.9 and lo[1] < -179.9, lo)
+        return frame, la, lo, e, n
+
+    def test_pin_field_box_is_unwrapped(self):
+        import grading
+        from types import SimpleNamespace
+        frame, la, lo, e, n = self._seam()
+        got = []
+        with mock.patch.object(grading, "PROFILE_PINS", lambda pl, a, b, c, d, pad: got.append((b, d)) or []):
+            grading._Planner._pin_field(SimpleNamespace(frame=frame), la, lo, e, n, np.full(2, 7.0))
+        (w, ea), = got
+        self.assertTrue(0.0 <= ea - w < 0.001, (w, ea))
+        self.assertAlmostEqual(w, float(lo[0]), places=9)
+
+    def test_profile_pins_cells_at_the_seam(self):
+        import grading
+        import blockworker
+        import roadsys
+        from types import SimpleNamespace
+        frame, la, lo, e, n = self._seam()
+        asked, faults = [], []
+        with mock.patch.object(roadsys, "HEIGHTS", False), \
+                mock.patch.object(blockworker, "_chain_store", lambda *a: SimpleNamespace(store_at=lambda a, b: None)), \
+                mock.patch.object(blockworker, "_cell_bridge_parts", lambda key: asked.append(key) or []), \
+                mock.patch.object(grading, "_pin_fault", lambda ex: faults.append(ex)), \
+                mock.patch.object(grading, "PROFILE_PINS", blockworker._profile_pins):
+            grading._Planner._pin_field(SimpleNamespace(frame=frame), la, lo, e, n, np.full(2, 7.0))
+        self.assertEqual(faults, [])
+        self.assertTrue(0 < len(asked) <= 64, len(asked))
+
+    def test_kept_near_frame_at_the_seam(self):
+        import grading
+        import roadsys
+        from types import SimpleNamespace
+        frame, la, lo, e, n = self._seam()
+        frames = []
+        today = lambda a, b: np.full(len(a), 7.0)
+        roadsys._kept_memo.clear()
+        self.addCleanup(roadsys._kept_memo.clear)
+        with mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(roadsys, "KEEP_ON", True), \
+                mock.patch.object(roadsys, "_square_pins", lambda *a: []), \
+                mock.patch.object(roadsys, "_decks_view", lambda fr: frames.append(fr) or None), \
+                mock.patch.object(grading, "PROFILE_PINS",
+                                  lambda pl, a, b, c, d, pad: roadsys.pins_near(a, b, c, d, pad, None, today)):
+            grading._Planner._pin_field(SimpleNamespace(frame=frame), la, lo, e, n, np.full(2, 7.0))
+        self.assertTrue(frames)
+        for fr in frames:
+            self.assertGreater(abs(float(fr.lon0)), 179.0, fr.lon0)
+
+    def test_waterways_at_the_seam(self):
+        import threading
+        import roads
+        import roadsys
+        from types import SimpleNamespace
+        fr = roadsys.region(10.0, 179.9995)[1]
+        x, y, _ = fr.geodetic_to_enu(10.0, 180.0, 0.0)
+        x, y = float(x), float(y)
+        asked = []
+        obj = SimpleNamespace(water_fn=lambda k: asked.append(k) or None, frame=fr, lock=threading.Lock())
+        pool = {("d", 0): (None, np.array([[x - 40.0, y], [x - 5.0, y]]))}
+        got = roads.BridgeProfiles._waterways(obj, [("d", 0)], pool)
+        self.assertEqual(got, [])
+        self.assertTrue(0 < len(asked) <= 16, len(asked))
+        self.assertEqual(len({k.x for k in asked} & {0, (1 << asked[0].z) - 1}), 2)
+
+    def test_navgraph_cells_at_the_seam(self):
+        import blockworker
+        import geodesy
+        import mapcells
+        import navgraph
+        w = navgraph.WINDOW_M + 200.0
+        got = blockworker._nav_cells(geodesy.EnuFrame(10.0, 179.999), 0.0, 0.0, w)
+        self.assertTrue(0 < len(got) <= 1024, len(got))
+        self.assertEqual(len({k.x for k in got} & {0, (1 << got[0].z) - 1}), 2)
+        fr = geodesy.EnuFrame(40.0, -74.0)
+        la, lo, _ = fr.enu_to_geodetic(np.array([-w, w]), np.array([-w, w]), 0.0)
+        self.assertEqual(blockworker._nav_cells(fr, 0.0, 0.0, w),
+                         mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max())))
+
+    def _decks(self, rings):
+        """roadshape.cell_decks stand-in: every cell holds every deck (raw boxes, as cell_decks makes them)."""
+        spec = types.SimpleNamespace(width=8.0)
+        return {k: (np.asarray(r, np.float64), spec, 1.0, np.r_[np.min(r, 0), np.max(r, 0)]) for k, r in rings.items()}
+
+    def _simple(self, decks, key, end, ll):
+        import roadshape
+        import structures
+        sizes = []
+
+        def groups(members):
+            sizes.append(len(members))
+            return {"root": [0] * len(members), "dup": [-1] * len(members)}
+        with mock.patch.object(roadshape, "cell_decks", lambda f: f), \
+                mock.patch.object(structures, "_member", lambda k, spec, xy, *a: {"xy": xy, "k": k}), \
+                mock.patch.object(structures, "groups", groups), \
+                mock.patch.object(roadshape, "simple_members", lambda m, g: [True] * len(m)):
+            got = roadshape.end_simple(lambda c: decks, key, end, ll)
+        return got, max(sizes, default=0)
+
+    def test_end_simple_groups_across_the_seam(self):
+        d = 0.0003
+        west = [[180.0 - 2 * d, 10.0], [180.0 - d / 10, 10.0]]
+        east = [[-180.0 + d / 10, 10.00001], [-180.0 + 2 * d, 10.00001]]
+        decks = self._decks({("a", 0): west, ("b", 0): east})
+        got, n = self._simple(decks, ("a", 0), 1, west[1])
+        self.assertEqual(n, 2, "the neighbour across +-180 is a member")
+        across = self._decks({("c", 0): [[180.0 - d, 10.0], [-180.0 + d, 10.0]]})
+        self.assertTrue(self._simple(across, ("c", 0), 0, across[("c", 0)][0][0])[0], "a deck across +-180: its cells")
+
+    def test_deck_end_at_across_the_seam(self):
+        import roadshape
+        import roadsys
+        fr = roadsys.region(10.0, 179.9999)[1]
+        d = 0.0003
+        decks = self._decks({("a", 0): [[180.0 - 2 * d, 10.0], [180.0 - d / 30, 10.0]]})
+        x, y, _ = fr.geodetic_to_enu(np.array([10.0]), np.array([-180.0 + d / 30]), 0.0)
+        with mock.patch.object(roadshape, "cell_decks", lambda f: f):
+            got = roadshape.deck_end_at(lambda c: decks, fr, (float(x[0]), float(y[0])), 5.0)
+        self.assertIsNotNone(got)
+        self.assertEqual(got[:2], (("a", 0), 1))
+
+
 if __name__ == "__main__":
     unittest.main()
