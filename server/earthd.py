@@ -11122,7 +11122,7 @@ class Connection:
     async def prepare_anchor(self, msg):
         """Every first-ground preparation has progress and a terminal reply, including setup/finalization errors."""
         req = msg.get("requestId")
-        progress = {"stage": "preparing", "done": False, "seq": self._prep_begin()}
+        progress = {"stage": "preparing", "done": False}
         started = time.monotonic()
 
         def report():
@@ -11136,6 +11136,9 @@ class Connection:
 
         report()
         tick = asyncio.create_task(heartbeat())
+        # (taken right before the try: its _prep_end in the finally then runs on every exit; a raise from report() or
+        # create_task above left a running seq behind)
+        progress["seq"] = self._prep_begin()
         try:
             await self._prepare_anchor(msg, progress)
         except asyncio.CancelledError:
