@@ -14,6 +14,8 @@
 --   onBeamNGEarthTeleported(info)     a teleport finished: info.lat / lon where the player is now
 --   onBeamNGEarthRouteArrived(info)   the GPS destination reached: info.lat / lon / name
 --   onBeamNGEarthWaypointReached(info) a GPS waypoint passed (1.2, has('gpsRoute')): info.lat / lon / name / left
+--                                     (both GPS events fire after the GPS's check finished, routeArrived after the
+--                                     GPS cleared: a handler may call gpsSet / gpsSetRoute / gpsClear, and that stays)
 --   onBeamNGEarthAddonOptions(info)   an add-on's options were saved on its Options tab: info.id, info.values
 --   onBeamNGEarthRebased(info)        the world's origin moved (1.7, has('rebase')): info.lat / lon the new origin,
 --                                     oldLat / oldLon the one before (nil at the first), anchorId, purpose, distance
@@ -266,15 +268,18 @@ local function copyLegs(legs)
   return out
 end
 
--- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs }, or
--- nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
--- dur s }... } from the start through each waypoint, with waypoints only).
+-- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs, queue },
+-- or nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
+-- dur s }... } from the start through each waypoint, with waypoints only). queue: true when the stops are the maps'
+-- (driven to one after another, tq266): then remaining, eta, off and gpsRoute() are to waypoints[1], the next stop,
+-- not to lat, lon (the last one); with a route through waypoints (gpsSetRoute) it is false.
 function M.gps()
   local gps = mod('gps')
   local s = gps and gps.status and gps.status()
   if type(s) ~= 'table' then return nil end
   return { lat = s.lat, lon = s.lon, name = s.name, remaining = s.remaining, eta = s.eta, planning = s.planning == true,
-           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion }
+           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion,
+           queue = s.queue == true }
 end
 
 local function copyRouteValue(value)

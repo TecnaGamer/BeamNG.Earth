@@ -4243,10 +4243,11 @@ function M.requestRoutePlan(id, half, mode)
   net.send({ type = 'area_plan', id = id, route = 'current', half = half, mode = mode })
   return true
 end
-function M.routeAdd(id, half, name, mode, fastOn)
+-- routeVer: the estimate's (area_plan_result.routeVer): the server refuses it for another route (stale)
+function M.routeAdd(id, half, name, mode, fastOn, routeVer)
   if not net.isConnected() then return false end
   net.send({ type = 'area_add', id = id, route = 'current', half = half, name = name, mode = mode,
-             fast = fastOn == true })
+             fast = fastOn == true, routeVer = tonumber(routeVer) })
   return true
 end
 function M.takeAreaPlan(id)

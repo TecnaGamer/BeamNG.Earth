@@ -364,6 +364,19 @@ ROUTE_429_MAX_WAIT_S = 20.0      # ... at most this
 ROUTE_SAME_DEST_DEG = 1e-5       # destinations this close (about a metre) are the same route planned again: the mod
                                  # re-sends its destination unchanged and a re-plan moves only the start
 ROUTE_WHOLE_MAX_M = 500000.0
+# A planned route's identity (Connection.route_points_ver: pre-cache's estimate and its confirmation must be of one
+# route): drawn from this process-wide counter, never reset per connection, so a confirmation sent before a reconnect
+# cannot match the new connection's route. Its start is random per process (a server restart starts elsewhere), under
+# 2^40 so the Lua JSON (%.14g) carries it to the page and back exactly.
+_ROUTE_VER_LOCK = threading.Lock()
+_ROUTE_VER = itertools.count(1 + secrets.randbelow(1 << 40))
+
+
+def next_route_ver():
+    with _ROUTE_VER_LOCK:
+        return next(_ROUTE_VER)
+
+
 ROUTE_IMG_TRIES = 5               # a route download's ground-photo tile the limiter deferred: asked this often
 ROUTE_RETRY_S = 2.0               # a deferred tile/cell backs off this long before the next one in the corridor
 # (70 m/s until 2026-10-31: at 130-157 mph each block waited 2.5 s for its photo, then its stand-in, the edge guard
@@ -9145,6 +9158,9 @@ class Connection:
         self.route_points = []                  # the last planned route's points ([lat, lon]: a saved route's)
         self.route_dest = None                  # that route's asked destination (lat, lon): a failed re-plan toward
                                                 # it keeps route_points (the mod keeps drawing the route it has)
+        self.route_points_ver = 0               # the next_route_ver() of the route() that set route_points (pre-cache's
+                                                # estimate and its confirmation must be of one route: area_plan /
+                                                # area_add); 0: none on this connection
         self.sea_busy = False                   # a water-tile plan is running (sea_tiles)
         self.sea_checked = None                 # (anchor id, 512 m square, monotonic, complete) of the last plan
         self.sea_sent = None                    # (anchor id, tiles) of the last "sea" message
@@ -9213,7 +9229,7 @@ class Connection:
         whole route, up to ROUTE_WHOLE_MAX_M)). A failed plan toward the saved route's destination (a re-plan)
         keeps the saved points; toward a new destination it drops them (same_route_dest)."""
         self.route_dl_version += 1
-        version = self.route_dl_version
+        version, route_ver = self.route_dl_version, next_route_ver()
         out = {"type": "route_result", "id": msg.get("id"), "points": [], "dist": 0.0, "dur": 0.0}
         for attempt in range(ROUTE_429_TRIES):
             try:
@@ -9246,6 +9262,10 @@ class Connection:
                  {True: ", highways avoided", False: ", highways not avoided"}.get(out.get("avoided"), ""),
                  (" (" + out["error"] + ")") if "error" in out else "")
         self.send(out)
+        if version != self.route_dl_version:
+            return                      # (a newer route() came meanwhile: a late answer does not replace its route)
+        if "error" not in out or not same_route_dest(self.route_dest, msg):
+            self.route_points_ver = route_ver   # (a failed re-plan keeps the points, and with them their identity)
         if "error" not in out:
             self.route_points, self.route_dest = out["points"], (float(msg["lat1"]), float(msg["lon1"]))
         elif not same_route_dest(self.route_dest, msg):
@@ -10101,7 +10121,7 @@ class Connection:
 
     def _area_route(self, msg):
         """A saved route's points (area_plan / area_add with "route": "current": the last planned GPS route) as
-        (lats, lons), or None (a box)."""
+        (lats, lons), or None (a box). Its identity: route_points_ver (area_plan's routeVer, area_add's to match)."""
         if msg.get("route") != "current":
             return None
         pts = self.route_points or []
@@ -10120,6 +10140,7 @@ class Connection:
                 route = self._area_route(msg)
                 mode = msg.get("mode") if isinstance(msg.get("mode"), str) else areasmod.DEFAULT_MODE
                 if route is not None:
+                    out["routeVer"] = getattr(self, "route_points_ver", 0)    # (area_add sends it back)
                     out.update(await asyncio.get_running_loop().run_in_executor(
                         None, self.s.areas.plan_route, route[0], route[1], msg.get("half"), mode))
                 else:
@@ -10141,6 +10162,12 @@ class Connection:
         mode = msg.get("mode") if isinstance(msg.get("mode"), str) else areasmod.DEFAULT_MODE
         fast = msg.get("fast") is True      # (fast mode: areas.py; the mod pauses the game while it runs)
         route = self._area_route(msg)
+        ver = msg.get("routeVer")
+        if route is not None and ver is not None and ver != getattr(self, "route_points_ver", 0):
+            # (the GPS planned another route since the estimate, the next stop's leg say: not saved under it)
+            self.send(self.s.areas_message({"id": msg.get("id"), "ok": False, "stale": True,
+                                            "error": "The route changed since the estimate: estimate again"}))
+            return
         if route is not None:
             ok, info = await asyncio.get_running_loop().run_in_executor(
                 None, self.s.areas.add_route, route[0], route[1], msg.get("half"), name, mode, fast)

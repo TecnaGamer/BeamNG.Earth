@@ -1225,6 +1225,7 @@ function M.uiMapState()
     attribution = core and core.attribution and core.attribution() or '',
     creditsByArea = core and core.creditsByArea and core.creditsByArea() or nil,
     gps = require('beamngEarth/gps').status(),
+    gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
     weather = localWeatherBadge(),
   }
@@ -1244,11 +1245,23 @@ function M.uiMapTeleport(lat, lon, name)
   return { ok = ok and true or false, error = (not ok) and why or nil }
 end
 
--- The map's right-click "Set GPS destination" / "Clear GPS" (gps.lua: the game's own route arrows).
-function M.uiMapGps(lat, lon, name)
+-- The maps' ONE GPS write (tq250/tq257, GitHub #935 / #886): set the destination, the stops, or Clear. points
+-- { {lat, lon, name}... }: the stops in order, the destination last (gps.setQueue: driven to one after another, tq266;
+-- one point: a plain destination; none: Clear). rev: the GPS state's revision the edit was made from (gps.stopsRev, uiMapState's gpsRev), required: a write
+-- from any other (a stop passed, arrived, another edit taken first, a reload, none given) is refused (stale), never
+-- written over the GPS (tq255/tq257, Codex r250a/r250b). { ok, error, stale, rev: the revision now }.
+function M.uiMapRoute(points, rev)
   local gps = require('beamngEarth/gps')
-  if lat == nil then gps.clear() return { ok = true } end
-  return { ok = gps.setDestination(lat, lon, name) }
+  local now = gps.stopsRev()
+  if type(rev) ~= 'number' or rev ~= now then
+    return { ok = false, stale = true, error = 'The GPS changed meanwhile: try again', rev = now }
+  end
+  if type(points) == 'table' and next(points) == nil then
+    gps.clear()
+    return { ok = true, rev = gps.stopsRev() }
+  end
+  local ok, why = gps.setQueue(points)
+  return { ok = ok == true, error = (not ok) and why or nil, rev = gps.stopsRev() }
 end
 
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.
@@ -1398,11 +1411,22 @@ function M.uiAreaAdd(s, w, n, e, name, mode, fast)
     fast == true)
 end
 -- A saved route: the GPS's planned route with half m each side (the estimate, then the download, as an area's).
+-- routeVer: the estimate's (its plan's routeVer): a route planned since (the next stop's leg) is refused, stale.
+-- gpsRev: the GPS state's revision the estimate was made for (uiRoutePlan's): a confirmation from another (Clear, a stop
+-- reached, an edit) is refused, stale, before the server is asked; no estimate while the GPS has no planned route
+-- (cleared, or the next leg still planning: the server still holds the last one).
 function M.uiRoutePlan(half, mode)
-  return areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
+  local gps = require('beamngEarth/gps')
+  if not gps.route() then return { error = 'The GPS has no planned route yet' } end
+  local r = areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
+  r.gpsRev = gps.stopsRev()
+  return r
 end
-function M.uiRouteAdd(half, name, mode, fast)
-  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true)
+function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev)
+  if gpsRev ~= require('beamngEarth/gps').stopsRev() then
+    return { error = 'The GPS changed meanwhile: estimate again', stale = true }
+  end
+  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer))
 end
 function M.uiAreaCmd(area, op)
   return areaSend('areaCmd', tostring(area or ''), tostring(op or ''))
