@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import railways  # noqa: E402
 import roads  # noqa: E402
+import roadmesh  # noqa: E402
 from test_roads import FRAME, features  # noqa: E402
 
 
@@ -741,6 +742,27 @@ class RailwayTest(unittest.TestCase):
         clear = street + railways.PIER_ROAD_M
         self.assertFalse((np.abs(feet[:, 0] - 100.0) < clear).any(), "none on the street or its kerb")
         self.assertFalse((np.abs(feet[:, 0] - 108.0) < 1.0 + railways.PIER_ROAD_M).any(), "none on the footway")
+
+    def test_no_pier_stands_on_a_tube_under_the_bridge(self):
+        """A road in its tunnel under a rail bridge (Wien Hauptbahnhof's tracks over its car parks' service tunnels,
+        #269): its tube's width is an obstacle as a road on the ground is, and the pier that fell on it moves off it."""
+        f = features([[(-300.0, 100.0), (0.0, 100.0)], [(0.0, 100.0), (300.0, 100.0)],
+                      [(100.0, -100.0), (100.0, 300.0)]],
+                     ["standard_gauge", "standard_gauge", "service"], subtypes=["rail", "rail", "road"],
+                     flags=[(1, "is_bridge"), (2, "is_tunnel", 0.0, 1.0)])
+
+        def valley(xy):              # the deck 6 m over the ground under it
+            return 10.0 - 6.0 * np.clip(1.0 - np.abs(xy[:, 0] - 100.0) / 60.0, 0.0, 1.0)
+        oa, ob, half = railways.pier_obstacles(FRAME, [f], roads.tile_bbox(0, 0))
+        tube = roads.tunnel_specs(f)[2].width / 2 + roadmesh.TUNNEL_SHOULDER
+        on = (np.abs(oa[:, 0] - 100.0) < 0.5) & (np.abs(ob[:, 0] - 100.0) < 0.5)
+        self.assertTrue(on.any(), "the tunnel's road is an obstacle")
+        self.assertAlmostEqual(float(half[on].max()), tube, 6, "its tube's width")
+        P, T, UV, mats, M = railways.tile_mesh(FRAME, 0, 0, [f], valley)
+        con = P[np.unique(T[M == 1])]
+        feet = con[con[:, 2] < 4.5]
+        self.assertTrue(len(feet), "the pier is moved, not left out")
+        self.assertFalse((np.abs(feet[:, 0] - 100.0) < tube + railways.PIER_ROAD_M).any(), "none over the tube")
 
     def test_ground_through_a_deck_raises_it_on_gentle_ramps(self):
         """Ground under a bridge's middle higher than its ends (bad data, or a ridge): the deck over it, the line

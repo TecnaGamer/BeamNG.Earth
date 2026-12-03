@@ -543,13 +543,11 @@ class PinBatch(unittest.TestCase):
         grading._ACTIVE_STORE = self._store     # (the Grader made here: no later test's tracks read from its solve)
 
     def grader(self):
-        from types import SimpleNamespace
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import drivability as dv
         import interchanges
         site = interchanges.load(self.SITE, "interchange", keep_m=dv.KEEP_M_SITE.get(self.SITE, dv.KEEP_M))
-        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": site.cells.get(str(key))}),
-                             dem=SimpleNamespace(sample=site.sample))
+        md = site.md
         dv._hook_cells(site, md, self.SITE)
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
