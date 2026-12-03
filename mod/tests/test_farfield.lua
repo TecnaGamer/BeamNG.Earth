@@ -581,6 +581,23 @@ do
   end
   T.check(order('mesh') == '2,9,40', 'mesh: nearest queued tile imported first (' .. order('mesh') .. ')')
   T.check(order('terrain') == '40,2,9', 'terrain: server order (' .. order('terrain') .. ')')
+  -- several imports in ONE frame come from the same single camera-order scan of the frame, best first
+  -- (the candidate list is built once per update, not rescanned per import)
+  farfield.setNearVisual('mesh')
+  farfield.switchAnchor(52, false, { cx = 100000, cy = 0 })
+  for _, i in ipairs({ 40, 2, 9 }) do farfield.onTile(tile(52, -2, i, 0)) end -- server order
+  local twoImports = { clock = clock, n = 0 }
+  function twoImports:try(kind) if kind ~= 'cdae' then return true end; self.n = self.n + 1; return self.n <= 2 end
+  function twoImports:charge() end
+  function twoImports:chargeMotion() end
+  local camN = { x = 0, y = 0, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 }
+  farfield.update(twoImports, DT, camN)
+  T.check(farfield._pending(key(-2, 2, 0)).loaded and farfield._pending(key(-2, 9, 0)).loaded
+    and not farfield._pending(key(-2, 40, 0)).loaded,
+    'mesh: two imports in one frame take the two nearest, from one scan of the queue')
+  twoImports.n = 0
+  farfield.update(twoImports, DT, camN)
+  T.check(farfield._pending(key(-2, 40, 0)).loaded, 'mesh: the farthest tile imports in the next frame')
   -- ... and what is on screen first: behind the camera a tile counts VIEW_PENALTY times as far
   farfield.setNearVisual('mesh')
   farfield.switchAnchor(51, false, { cx = 100000, cy = 0 })
