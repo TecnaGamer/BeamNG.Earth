@@ -220,10 +220,10 @@ def _disk_store(md, key, want, got, reads):
 
 def _cells_of(frame, box):
     import mapcells
-    # (tq259 r13, Codex r259f P2 I3: the box's corners by mapcells.cells_for_frame_box, the one wrap-correct discovery
-    # (lon_span and the corners' own cells): across +-180 its few cells, where the raw min / max asked 32768 and raised;
-    # elsewhere the same cells_for_bbox call of the same four corners)
-    return sorted(mapcells.cells_for_frame_box(frame, box), key=str)
+    x0, y0, x1, y1 = box
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), 0.0)
+    return sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+                  key=str)
 
 
 def _to_frame(frame, rec_frame, mm):

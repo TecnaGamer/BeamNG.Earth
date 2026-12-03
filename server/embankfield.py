@@ -85,7 +85,6 @@ class Field:
     def apply(self, la, lo, z):
         import fast
         import mapcells
-        import roadsys
         la = np.asarray(la, np.float64)
         lo = np.asarray(lo, np.float64)
         z = np.asarray(z, np.float64)
@@ -117,24 +116,15 @@ class Field:
             pxy = np.ascontiguousarray(np.column_stack((np.asarray(e, np.float64), np.asarray(nn, np.float64))))
             qxy, qoff, dz, halves = [], [0], [], []
             for lla, llo, lift, half in lines:
-                # (tq259: a half width that places nothing is no line (profile_pin_field raises for one: configuration);
-                # a non-finite lift is a missing knot there, its two segments out. The embankment's own detector
-                # (embank_lift: an unmeasurable DEM sample is no lift; embank_along bridges short gaps) is upstream of
-                # the field's missing-knot rule, which starts at the published lift)
-                if not roadsys.half_ok(half):
-                    continue
                 qe, qn, _u = fr.geodetic_to_enu(lla, llo, 0.0)
                 qxy.append(np.column_stack((np.asarray(qe, np.float64), np.asarray(qn, np.float64))))
                 qoff.append(qoff[-1] + len(lla))
                 dz.append(lift)
                 halves.append(float(half))
-            if not halves:
-                continue
             q = np.ascontiguousarray(np.concatenate(qxy))
             d = np.ascontiguousarray(np.concatenate(dz), np.float64)
             one = np.ones(len(d))
-            import grading          # (tq259, Codex r259 P2: every caller requires the field's missing-knot semantics)
-            grading.require_pin_field(EMBANK_KERNEL)
+            fast.require(EMBANK_KERNEL, "profile_pin_field")
             got = np.asarray(fast._ef.profile_pin_field(pxy, np.ascontiguousarray(fz[idx]), q, qoff, d,
                                                         np.ascontiguousarray(np.zeros(len(d))), one, one, halves,
                                                         [EMBANK_TAPER_M, 1e9, 2e9]), np.float64)
@@ -252,9 +242,7 @@ class Field:
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
         pad = (EMBANK_BUILDING_M + 5.0) / 111320.0
         padlo = pad / max(0.05, dmath.cos(math.radians(float(np.max(np.abs(la))))))
-        # (tq259 r259d sweep, Codex P2 3's pattern: longitudes round the frame's origin, roadsys._cells_round)
-        import roadsys
-        for key in sorted(set(roadsys._cells_round(fr, la, lo, pad, padlo)), key=str):
+        for key in sorted(set(mapcells.cells_for_points(la, lo, pad, padlo)), key=str):
             frame_c, walls = w._walls(key)
             if getattr(walls, "stand_in", False):
                 import revisit

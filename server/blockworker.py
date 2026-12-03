@@ -1217,7 +1217,6 @@ def _cell_bridge_parts(key):
 
 
 def _bridge_parts_of(feats):
-    import mapcells
     import roads as roadsmod
     out = []
     if len(feats):
@@ -1232,10 +1231,8 @@ def _bridge_parts_of(feats):
                 # roadshape.PIN_REACH_M of one; a long viaduct passing near a block with both ends far brings none.
                 # A copy clipped by its cell ends at the cell's edge: its real end is another cell's copy's end)
                 e = ring[[0, -1]]
-                # (tq259 r13 own pass: the ends' longitudes by mapcells.lon_span: across +-180 the arc; off: raw)
-                ew, ee = mapcells.lon_span(e[:, 0])
                 out.append(((str(feats.ids[i]), j), feats, i, (float(ring[0, 1]), float(ring[0, 0])),
-                            (float(e[:, 1].min()), ew, float(e[:, 1].max()), ee)))
+                            (float(e[:, 1].min()), float(e[:, 0].min()), float(e[:, 1].max()), float(e[:, 0].max()))))
     return out
 
 
@@ -1269,8 +1266,7 @@ def _pins_legacy(planner):
 def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     """grading.PROFILE_PINS (BNE_ROADSHAPE=profile, P3b; BNE_ROADSYS=heights, M2): the approach pins of the bridge
     chains whose parts come within pad + roadshape.PIN_REACH_M of the box (heights: roadsys.pins_near), each chain solved (or taken) in this process's bridge
-    store on the plans' first stage, the pins within pad of the box (roadshape.pins_near: each member once, in the order
-    of the members' source identities, _built's pin_ids)."""
+    store on the plans' first stage, the pins within pad of the box (roadshape.pins_near: sorted by content)."""
     import mapcells
     import roads as roadsmod
     import roadshape
@@ -1292,17 +1288,11 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     seen = set()
     for key in sorted(keys, key=str):
         for k, feats, i, first, bb in _cell_bridge_parts(key):
-            # (tq259 r259c, Codex P2 3: longitude by roadsys.lon_overlap: a part across +-180 from the box is near it)
-            if k in seen or bb[2] < la0 - dla or bb[0] > la1 + dla or not roadsys.lon_overlap(bb[1], bb[3], lo0 - dlo,
-                                                                                               lo1 + dlo):
+            if k in seen or bb[2] < la0 - dla or bb[0] > la1 + dla or bb[3] < lo0 - dlo or bb[1] > lo1 + dlo:
                 continue
             seen.add(k)
             st = cs.store_at(first[0], first[1])
             by.setdefault(st.region, (st, []))[1].append((k, feats, i))
-    # (tq259 r12, Codex r259e P2 1, I1: every store's record of a chain reaches roadshape.pins_near, which decides
-    # between them by source (owner, then station by station); 8802dd9cf kept the first store's by str(ck). One record
-    # object adopted by several stores (_adopt_take) is passed once; the order is by (chain key, region), though
-    # pins_near's answer is the same in every order)
     recs = {}
     for _r, (st, todo) in sorted(by.items()):
         try:
@@ -1316,11 +1306,8 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
             for k, _f, _i in todo:
                 ck = of.get(k)
                 if ck is not None and ck in profs:
-                    rec = profs[ck]
-                    sk = (str(ck), str(_r))
-                    if id(rec) not in recs or sk < recs[id(rec)][0]:
-                        recs[id(rec)] = (sk, rec)
-    return roadshape.pins_near([v[1] for v in sorted(recs.values(), key=lambda v: v[0])], la0, lo0, la1, lo1, pad)
+                    recs.setdefault(str(ck), profs[ck])
+    return roadshape.pins_near([recs[k] for k in sorted(recs)], la0, lo0, la1, lo1, pad)
 
 
 def _bridge_setup(p):
@@ -1378,15 +1365,6 @@ class _NavBand:
         return out
 
 
-def _nav_cells(frame, x, y, w):
-    """The cells under navgraph's window (frame point (x, y), w m each way): its two corners' box, by
-    mapcells.cells_for_coords (tq259 r12, Codex r259e P2 3: one longitude unwrap, lon_span; across +-180 its few cells,
-    never a box round the world; elsewhere the same cells_for_bbox call of the raw min / max)."""
-    import mapcells
-    la, lo, _ = frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
-    return mapcells.cells_for_coords(np.asarray(la, np.float64), np.asarray(lo, np.float64))
-
-
 def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph, rules):
     """earthd.Server.build_navgraph here (a road-tile process): the AI road graph around (x, y) written to out_dir;
     returns (vfs path, nodes, edges), in a road process (in the server's interpreter it cost 13 s of its CPU in a
@@ -1397,7 +1375,8 @@ def navgraph(aid, lat, lon, zoom, x, y, out_dir, vfs_dir, serial, left_hand, mph
     g, _ = _s.anchor(aid, lat, lon)
     frame = geodesy.EnuFrame(lat, lon)
     w = navgraphmod.WINDOW_M + 200.0
-    keys = _nav_cells(frame, x, y, w)
+    la, lo, _ = frame.enu_to_geodetic(np.array([x - w, x + w]), np.array([y - w, y + w]), 0.0)
+    keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
     feats = [cd.layers.get("roads") for cd in mapcells.load_cells(_s.md, keys, ("roads",))]
 
     def elev(la_, lo_):         # the physics ground, lifted under roads (as the road tiles'); past their reach
@@ -3188,7 +3167,7 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
     la, lo, _ = frame.enu_to_geodetic(gx, gy, np.zeros(4))
     la, lo = np.asarray(la), np.asarray(lo)
     feats = []
-    for key in mapcells.cells_for_coords(la, lo):
+    for key in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max())):
         try:
             f = _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
         except Exception:

@@ -7517,7 +7517,7 @@ def cells_of_tile(frame, tx, ty, margin=OVERLAP):
     x0, y0, x1, y1 = tile_bbox(tx, ty)
     lat, lon, _ = frame.enu_to_geodetic(np.array([x0 - margin, x1 + margin, x0 - margin, x1 + margin]),
                                         np.array([y0 - margin, y0 - margin, y1 + margin, y1 + margin]), 0.0)
-    return mapcells.cells_for_coords(lat, lon)
+    return mapcells.cells_for_bbox(float(np.min(lat)), float(np.min(lon)), float(np.max(lat)), float(np.max(lon)))
 
 
 TILE_BUILDING_LAYERS = ("buildings", "building_parts", "water")   # a road tile's own cells, with its buildings
@@ -8317,8 +8317,7 @@ class BridgeProfiles:
             return memo.setdefault(str(key), out)
 
     def _read_limits(self, key):
-        import roadsys
-        feats = roadsys.road_layer(self.cell_fn, key)      # (r13 I2: one record; a short one is never memoised)
+        feats = self.cell_fn(key)
         out = []
         if feats is None or not len(feats) or getattr(feats, "rules", None) is None:
             return out
@@ -8354,12 +8353,9 @@ class BridgeProfiles:
         parts, roads_ = [], []
         # (the read AND everything made from it in a revisit scope of its own: the pool workers' faults it took,
         # a spec rule's lookup that fell back (germanroads.adjust_specs in specs_of / road_specs) count too)
-        import roadsys
         with revisit.scope() as read:
-            # (r13 I2: road_layer: a None or raised cell is the empty unavailable record, faulted like a stand-in, so
-            # its empty entries are never cached; f05af7158 cached a None cell's empty entries complete)
-            feats = roadsys.road_layer(self.cell_fn, key)
-            if len(feats):
+            feats = self.cell_fn(key)
+            if feats is not None and len(feats):
                 bs = self.specs_of(feats)
                 rs = road_specs(feats)
                 names = feats.attrs.get("name")
@@ -9640,10 +9636,9 @@ class BridgeProfiles:
         """The ground road lines (k, 2) of the map cells around the points xy (n, 2) (an anchor pier's site)."""
         la, lo, _ = self.frame.enu_to_geodetic(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1], 0.0)
         out = []
-        import roadsys
         for key in {mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}:
-            feats = roadsys.road_layer(self.cell_fn, key)      # (r13 I2: one record)
-            if len(feats) == 0:
+            feats = self.cell_fn(key)
+            if feats is None or len(feats) == 0:
                 continue
             rs = road_specs(feats)
             for i in range(len(feats)):
@@ -9665,7 +9660,7 @@ class BridgeProfiles:
         pts = np.concatenate([np.asarray(pool[k][1], np.float64)[:, :2] for k in comp])
         lo, hi = pts.min(0) - roadshape.NEAR_M, pts.max(0) + roadshape.NEAR_M
         la, lon, _ = self.frame.enu_to_geodetic(np.array([lo[0], hi[0]]), np.array([lo[1], hi[1]]), np.zeros(2))
-        keys = mapcells.cells_for_coords(la, lon)     # (tq259 r12: lon_span; off +-180 the raw min / max box)
+        keys = mapcells.cells_for_bbox(float(la.min()), float(lon.min()), float(la.max()), float(lon.max()))
         memo = self.__dict__.setdefault("_wlines", {})
         out = []
         for key in sorted(keys, key=str):
@@ -10278,9 +10273,6 @@ class TunnelProfiles(BridgeProfiles):
             with self.lock:
                 self._feat_legacy[mk] = legacy
         else:
-            # (r13, Codex r259f I2: a short read is the unavailable record: legacy, the floor the build draws, as
-            # roadsys._legacy_asked answers a raise; f05af7158 answered a faulted empty mouth False)
-            legacy = True
             revisit.fault(here=True)    # (a short read: the answer is this query's alone, never kept)
         return legacy
 
@@ -11050,10 +11042,9 @@ class TunnelProfiles(BridgeProfiles):
             return
         import revisit
         hw, cls = {}, {}
-        import roadsys
         with revisit.scope() as read:   # (the read and its specs: a spec rule's lookup that fell back counts too)
-            feats = roadsys.road_layer(self.cell_fn, key)      # (r13 I2: one record)
-            if len(feats):
+            feats = self.cell_fn(key)
+            if feats is not None and len(feats):
                 rs = road_specs(feats)
                 for i in range(len(feats)):
                     if rs[i] is not None:
@@ -11415,17 +11406,6 @@ class _Mapper:
         return (a[0].copy(), a[1].copy()) + tuple(b[2:])
 
 
-def lonlat_len_m(ll):
-    """m: a ring's [(lon, lat)] length as ChainView.parts_published_short measures it (equirectangular at its first
-    vertex). (tq259 r259d, Codex P2 3) Each longitude step wrapped the short way round: a 21.93 m deck across +-180
-    measured ~40000 km and was never short (its kept ends no ramps); |step| <= 180 (everywhere else): the same bits."""
-    ll = np.asarray(ll, np.float64)
-    c = dmath.cos(math.radians(float(ll[0, 1])))
-    dlon = np.diff(ll[:, 0])
-    dlon = np.where(np.abs(dlon) > 180.0, dlon - 360.0 * np.sign(dlon), dlon)
-    return float(np.sum(dnp.hypot(dlon * c, np.diff(ll[:, 1])) * 111320.0))
-
-
 class ChainView:
     """An anchor's view of a ChainStore, with BridgeProfiles' / TunnelProfiles' read side (parts, open_parts,
     piers_in, beams_in, depth_of, _ground, heights, mouths, height, portal_ups, cap_m, mouth): the parts asked for in
@@ -11548,7 +11528,9 @@ class ChainView:
                     ll = np.asarray(ring, np.float64)
                     if len(ll) < 2:
                         continue
-                    if lonlat_len_m(ll) <= max_m:
+                    c = dmath.cos(math.radians(float(ll[0, 1])))
+                    seg = dnp.hypot(np.diff(ll[:, 0]) * c, np.diff(ll[:, 1])) * 111320.0
+                    if float(np.sum(seg)) <= max_m:
                         cand.append((fid, j, ring, i))
             if not cand:
                 continue
@@ -11963,7 +11945,7 @@ def mouth_ends(tunnels, cell_fn, frame, box):
     reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
     la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
                                       np.zeros(4))
-    keys = sorted(mapcells.cells_for_coords(la, lo),
+    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
                   key=str)
     cells = [cell_fn(k) for k in keys]
     parts = tunnels.parts(cells, reg)
@@ -12042,7 +12024,7 @@ def mouth_tops(tunnels, cell_fn, frame, box):
     reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
     la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
                                       np.zeros(4))
-    keys = sorted(mapcells.cells_for_coords(la, lo),
+    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
                   key=str)
     parts = tunnels.parts([cell_fn(k) for k in keys], reg)
     subsea = _subsea_of(tunnels)
@@ -13614,7 +13596,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                 # so a fork just across a source-cell boundary would still be missing from one tile's surface.
                 la, lo, _ = frame.enu_to_geodetic(np.array([x0-reach, x1+reach, x0-reach, x1+reach]),
                                                   np.array([y0-reach, y0-reach, y1+reach, y1+reach]), 0.0)
-                keys = mapcells.cells_for_coords(la, lo)
+                keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
                 cells = list(cells or ())
                 known = {str(meta[0]) for f in cells if f is not None
                          for meta in [getattr(f, '_bnge_cell', None)] if meta}
@@ -14397,7 +14379,7 @@ def _sheet_window_parts(bridges, frame, cells, exact, reader=None):
     if cell_fn is not None:
         la, lo, _ = frame.enu_to_geodetic(np.array([x0 - reach, x1 + reach, x0 - reach, x1 + reach]),
                                           np.array([y0 - reach, y0 - reach, y1 + reach, y1 + reach]), 0.0)
-        keys = mapcells.cells_for_coords(la, lo)
+        keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
         known = {str(meta[0]) for f in cells if f is not None for meta in [getattr(f, '_bnge_cell', None)] if meta}
         for key in keys:
             if str(key) not in known:

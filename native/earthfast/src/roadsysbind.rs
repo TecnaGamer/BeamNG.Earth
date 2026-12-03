@@ -347,16 +347,6 @@ pub fn roadsys_square_window(sq: (i64, i64)) -> [f64; 4] { roadsys::square::wind
 #[pyfunction]
 pub fn roadsys_squares_of_box(bbox: [f64; 4]) -> Vec<(i64, i64)> { roadsys::square::squares_of_box(bbox) }
 
-/// (tq259 r259d) Per point (n, 2) the squares square.rs blend reads there (weights(q): weight > 0, in its order): a
-/// point's blended height depends on these squares and on no other. squares_of_box of the point's own box is a
-/// superset (it takes a square whose weight is exactly 0 at a band's edge, x = 1750 m reads no square (1, 0)).
-#[pyfunction]
-pub fn roadsys_blend_squares(pts: PyReadonlyArray2<'_, f64>) -> PyResult<Vec<Vec<(i64, i64)>>> {
-    let p = pts.as_array();
-    if p.ncols() != 2 { return Err(PyValueError::new_err("roadsys_blend_squares: points must be (n, 2)")); }
-    Ok((0..p.nrows()).map(|i| roadsys::square::weights([p[[i, 0]], p[[i, 1]]]).into_iter().map(|(k, _w)| k).collect()).collect())
-}
-
 /// A square solved from its window's segments: ground(e, n) -> heights (float64, the frame) is called once with every
 /// knot point. boxes: only the segments meeting one are built (default: the window).
 #[pyfunction]
@@ -910,7 +900,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RoadsysSquare>()?;
     m.add_function(wrap_pyfunction!(roadsys_square_window, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_squares_of_box, m)?)?;
-    m.add_function(wrap_pyfunction!(roadsys_blend_squares, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_pins_legacy, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_square, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;

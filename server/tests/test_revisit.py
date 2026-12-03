@@ -222,31 +222,6 @@ class RevisitTest(unittest.TestCase):
         self.assertIn(revisit.format_marker("plans", plancache.plans_format()), codes)
 
 
-class RoadshapeSwitchVersionsTest(unittest.TestCase):
-    """(tq259 r259b, Codex P2) BNE_ROADSHAPE=profile is keyed three ways: the table's version (plain P3b) and two
-    overrides under BNE_ROADSURF_V3=surface (robust, BNE_PROFILE_ROBUST=0). Stale eligibility compares the text, so a
-    change of P3b's pins bumps ALL THREE (the merge of tq259: 11 -> 12, 10 -> 12, 11 -> 13); bumping the table alone left
-    both surface modes on their old generations. This names the three: a bump edits it and sees every one."""
-
-    def _keys(self):
-        out = []
-        for env in ({}, {"BNE_ROADSURF_V3": "surface", "BNE_PROFILE_ROBUST": "0"}, {"BNE_ROADSURF_V3": "surface"}):
-            with mock.patch.dict(os.environ, env, clear=True):
-                out.append(revisit.keyed_value("BNE_ROADSHAPE", "profile"))
-        return out
-
-    def test_the_three_profile_keys(self):
-        self.assertEqual(self._keys(), ["BNE_ROADSHAPE=profile@v11", "BNE_ROADSHAPE=profile@v10",
-                                        "BNE_ROADSHAPE=profile@v11"])
-
-    def test_a_table_bump_alone_moves_only_plain_p3b(self):
-        """(the trap itself, kept as a fact: the overrides do not follow the table)"""
-        old = self._keys()
-        with mock.patch.dict(revisit.SWITCH_VERSIONS, {"BNE_ROADSHAPE": revisit.SWITCH_VERSIONS["BNE_ROADSHAPE"] + 1}):
-            new = self._keys()
-        self.assertEqual([a != b for a, b in zip(old, new)], [True, False, False])
-
-
 class FrameKeyTest(unittest.TestCase):
     """An item built in an anchor's frame is keyed by that frame exactly (revisit.frame_parts). MeshDrive64Test l2_bad
     in the gates (2026-11-07 to 11-26): the drive's rebase anchor, the car's spot, lands a few 1e-7 degrees from the

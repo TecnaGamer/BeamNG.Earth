@@ -743,9 +743,6 @@ def keyed_value(k, v):
         n = f"{n}s{ROADSYS_STRUCTURES_VERSION}u{ROADSYS_SURFACE_VERSION}"   # (structures' and its own)
     if k in ("BNE_SIDEWALK_V2", "BNE_SURFACE_V2") and v.strip().lower() in ("on", "1", "yes", "true"):
         n = 2
-    # (tq259 r259b, Codex P2: these two OVERRIDE the table's BNE_ROADSHAPE for the surface's P3b, and stale eligibility
-    # compares the resulting text: a change of P3b's pins moves all three together (test_revisit
-    # RoadshapeSwitchVersionsTest names them), never the table's alone)
     if (k, v) == ("BNE_ROADSHAPE", "profile") and os.environ.get("BNE_ROADSURF_V3") == "surface":
         n = 10 if os.environ.get("BNE_PROFILE_ROBUST") == "0" else 11
     return f"{k}={v}" if n is None else f"{k}={v}@v{n}"
