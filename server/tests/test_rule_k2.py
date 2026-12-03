@@ -280,6 +280,147 @@ class ImageryFallbackTest(_Cache):
         self.assertFalse(b.complete, "filled from the next source: not kept under the chain's key")
 
 
+class Round3Test(unittest.TestCase):
+    """Rule K round 3 (tq265): single catch / return sites that went on with data in place of what failed and recorded
+    nothing; each now records a fault where it substitutes (or carries a flag to the render scope that does)."""
+
+    def setUp(self):
+        gg._retries.clear()
+        gg._fits.clear()
+        self.addCleanup(gg._retries.clear)
+        self.addCleanup(gg._fits.clear)
+
+    def test_cliff_colours_fallback(self):     # C1
+        import tempfile
+        import farcliffs
+        d = tempfile.mkdtemp()
+        bad = os.path.join(d, "t.dds")
+        with open(bad, "wb") as f:
+            f.write(b"not a dds")
+        with revisit.scope() as b:
+            got = farcliffs.terrain_colors(bad, np.zeros((1, 2)), 64.0)
+        self.assertIsNone(got)
+        self.assertFalse(b.complete, "the reference colours under the DDS digest: not kept")
+
+    def _finished(self, ds_state, cm_info):
+        tile = types.SimpleNamespace(rgb=np.full((4, 4, 3), 90, np.uint8), uniform=False)
+        ds = types.SimpleNamespace(relight_final=lambda key, t, im: (None, ds_state))
+        cm = types.SimpleNamespace(PENDING=object(), handles=lambda key: True,
+                                   apply=lambda key, rgb, im: (rgb, cm_info))
+        lut = np.arange(256, dtype=np.uint8)
+        stub = types.SimpleNamespace(deshadow=ds, colormatch=cm, lut=lut, lut_ds=lut, _count=lambda *a: None)
+        with revisit.scope() as b:
+            _f, keep = imagery.Imagery._make_finished(stub, ("src", 1, 0, 0), tile, None)
+        return b, keep
+
+    def test_corrections_fallback(self):       # C2
+        b, keep = self._finished("final", True)
+        self.assertTrue(keep and b.complete, "control")
+        b, keep = self._finished("error", True)
+        self.assertFalse(keep or b.complete, "de-shadow error: the raw tile given on")
+        b, keep = self._finished("final", False)
+        self.assertFalse(keep or b.complete, "colour match from edge-replicated neighbours")
+
+    def test_coverage_unknown(self):           # C3
+        import threading
+        from concurrent.futures import Future
+        stub = types.SimpleNamespace(_lock=threading.Lock(), _inflight={}, _lru={}, mem_tiles=8,
+                                     _cov_unknown={("s", 1, 0, 0)})
+        fut = Future()
+        fut.set_result(None)
+        imagery.Imagery._finish(stub, ("s", 1, 0, 0), fut)
+        self.assertNotIn(("s", 1, 0, 0), stub._lru, "an unknown coverage answer is not remembered as no tile")
+        with revisit.scope() as b:
+            self.assertIsNone(imagery.Imagery._result(stub, ("s", 1, 0, 0), fut, "demand"))
+        self.assertFalse(b.complete, "the next source fills it: not kept")
+        with revisit.scope() as b:
+            imagery.Imagery._result(stub, ("s", 1, 0, 1), fut, "demand")
+        self.assertTrue(b.complete, "a known miss")
+
+    def test_lazy_not_fetched(self):           # C3
+        import dataclasses
+        import tempfile
+        im = test_server.FakeImagery(tempfile.mkdtemp())
+        self.addCleanup(im.close)
+        src = dataclasses.replace(im.chain[0], lazy=True, bounds=None, probe_source=None, probe_zooms=())
+        im.chain = (src,) + tuple(im.chain[1:])
+        with mock.patch.object(im, "_probe_key", lambda k: None):
+            with revisit.scope() as b:
+                got = im.tiles([(src, 17, 38600, 49250)])
+        self.assertEqual(list(got.values()), [None])
+        self.assertFalse(b.complete, "a lazy tile not fetched yet: the next source now, not kept")
+
+    def test_tree_floor_given_up(self):        # C4
+        import geodesy
+        veg = types.SimpleNamespace(ready=lambda k: False)
+        with mock.patch.object(gg, "gave_up", lambda k, layer: True):
+            with revisit.scope() as b:
+                floor, mode = gg.tree_floor(geodesy.EnuFrame(40.758, -73.985), 0.0, 0.0, 64.0, 8, veg, [])
+        self.assertEqual(mode, 2)
+        self.assertFalse(b.complete, "the floor without the given-up cell's trees: not kept")
+
+    def test_fit_recovers(self):               # C5
+        t = [1000.0]
+        with mock.patch.object(gg, "_now", lambda: t[0]):
+            self.assertFalse(FitMemoTest.fit(self, True).complete)
+            self.assertFalse(FitMemoTest.fit(self, False).complete, "within FIT_PARTIAL_S: the memo")
+            t[0] += gg.FIT_PARTIAL_S + 1
+            self.assertTrue(FitMemoTest.fit(self, False).complete, "made again once the cause cleared")
+
+    def _pads_stub(self):
+        import surface as surfacemod
+        stub = types.SimpleNamespace(gas_pads=False, bus_pads=False, fuel_pad_items=lambda la, lo: [],
+                                     extra_pads=mock.Mock(side_effect=RuntimeError("runways")))
+        stub.fuel_pads = lambda *a, **k: surfacemod.Surface.fuel_pads(stub, *a, **k)
+        return stub
+
+    def test_extra_pads_raise(self):           # C6
+        import geodesy
+        import roads as roadsmod
+        import surface as surfacemod
+        stub = self._pads_stub()
+        with revisit.scope() as b:
+            self.assertEqual(surfacemod.Surface.fuel_pads(stub, np.zeros(2), np.zeros(2)), [])
+        self.assertFalse(b.complete, "painted without the runways: not kept")
+        server = types.SimpleNamespace(surface=stub)
+        anchor = types.SimpleNamespace(frame=geodesy.EnuFrame(test_server.LAT, test_server.LON))
+        with mock.patch.object(roadsmod, "ROADS_IN_GROUND", True), \
+                mock.patch.object(surfacemod, "PHOTO_ROADS_MAX_TEXEL", 1e12):
+            got = earthd.Server.tile_pads(server, anchor, ff.tile_of(NODE), 8)
+        self.assertEqual(got, blockworker.PADS_SHORT, "the far-tile process told")
+
+    def test_winter_pack_short(self):          # C7
+        import geodesy
+        import snowcover
+        packs = types.SimpleNamespace(leaf_grid=mock.Mock(side_effect=OSError("trees")), water_grid=lambda *a: None,
+                                      versions=lambda: {})
+        with mock.patch.object(snowcover, "_packs", packs):
+            got = snowcover._pack_grids(40.0, -74.0, 40.1, -73.9)
+        self.assertTrue(got[5], "a pack read failed")
+        spec = snowcover.Spec(("snow", "x"), None, False, short=True)
+        with revisit.scope() as b:
+            snowcover.look(spec, geodesy.EnuFrame(40.0, -74.0), 0.0, 0.0, 64.0, None, 0.0, 0.0, 1.0)
+        self.assertFalse(b.complete, "made without a pack it should have had: not kept")
+
+    def test_sea_water_reads(self):            # C8
+        import seacarve
+        md = types.SimpleNamespace(cell=mock.Mock(side_effect=OSError("offline")))
+        stub = types.SimpleNamespace(md=md)
+        with revisit.scope() as b:
+            self.assertIsNone(seacarve.SeaCarver._water(stub, (16, 1, 1)))
+        self.assertFalse(b.complete, "no water read as dry: not kept")
+
+        def water(key):
+            if key[1] == 2:
+                revisit.fault()         # (MapData's fallback in the executor's thread)
+            return None
+        stub = types.SimpleNamespace(_water=water)
+        with revisit.scope() as b:
+            got = seacarve.SeaCarver._waters(stub, [(16, 1, 1), (16, 2, 1)])
+        self.assertEqual(got, [None, None])
+        self.assertFalse(b.complete, "a neighbour's fault reaches the cell's build")
+
+
 # R2: functions whose output is kept (fartex, far, basephoto, the genground memos and FIT): each except handler raises,
 # records a fault (revisit.fault / revisitmod.fault) or is listed here with why it puts no data in place of what failed.
 LINTED = {
