@@ -1217,6 +1217,7 @@ def _cell_bridge_parts(key):
 
 
 def _bridge_parts_of(feats):
+    import mapcells
     import roads as roadsmod
     out = []
     if len(feats):
@@ -1231,8 +1232,10 @@ def _bridge_parts_of(feats):
                 # roadshape.PIN_REACH_M of one; a long viaduct passing near a block with both ends far brings none.
                 # A copy clipped by its cell ends at the cell's edge: its real end is another cell's copy's end)
                 e = ring[[0, -1]]
+                # (tq259 r13 own pass: the ends' longitudes by mapcells.lon_span: across +-180 the arc; off: raw)
+                ew, ee = mapcells.lon_span(e[:, 0])
                 out.append(((str(feats.ids[i]), j), feats, i, (float(ring[0, 1]), float(ring[0, 0])),
-                            (float(e[:, 1].min()), float(e[:, 0].min()), float(e[:, 1].max()), float(e[:, 0].max()))))
+                            (float(e[:, 1].min()), ew, float(e[:, 1].max()), ee)))
     return out
 
 

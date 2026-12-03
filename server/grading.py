@@ -8036,6 +8036,7 @@ class _Planner:
         lon = np.asarray(lon, np.float64)
         if lat.size == 0:
             return []
+        import roadsys
         keys = sorted(set(mapcells.cells_for_points(lat, lon)))
         for key in keys:
             self._cell_plans(key)
@@ -8049,8 +8050,12 @@ class _Planner:
             seen.add(k)
             la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             la, lo = np.asarray(la), np.asarray(lo)
+            # (tq259 r13 own pass: longitudes by mapcells.lon_span and roadsys.lon_overlap (a NaN bound never outside,
+            # as the raw compares): a section across +-180 from the points was dropped; off the seam the same compares)
+            pw, pe = mapcells.lon_span(lon)
+            sw, se = mapcells.lon_span(lo)
             if la.max() < lat.min() - 0.001 or la.min() > lat.max() + 0.001 or \
-                    lo.max() < lon.min() - 0.0015 or lo.min() > lon.max() + 0.0015:
+                    not roadsys.lon_overlap(sw, se, pw - 0.0015, pe + 0.0015):
                 continue
             out.append((la, lo, spec))
         return out

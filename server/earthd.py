@@ -5060,8 +5060,9 @@ class Server:
         try:
             r = TUNNEL_NEAR_M
             la, lo, _ = anchor.frame.enu_to_geodetic(np.array([e - r, e + r]), np.array([n - r, n + r]), np.zeros(2))
-            cells = [cell_fn(k) for k in mapcells.cells_for_bbox(float(la.min()), float(lo.min()),
-                                                                float(la.max()), float(lo.max()))]
+            # (tq259 r13 own pass: mapcells.cells_for_coords, the one unwrap: a teleport within TUNNEL_NEAR_M of +-180
+            # asked the raw min / max, the world's width of cells (CellBudgetExceeded); off the seam the same cells)
+            cells = [cell_fn(k) for k in mapcells.cells_for_coords(la, lo)]
             if not any(c is not None and any(s is not None for s in roadsmod.tunnel_specs(c)) for c in cells):
                 return None
             g = self.grader_for(anchor)
@@ -6278,7 +6279,7 @@ class Server:
         if self.mapdata is None:
             return True
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([x0, x0 + size]), np.array([y0, y0 + size]), 0.0)
-        keys = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+        keys = mapcells.cells_for_coords(la, lo)        # (tq259 r13 own pass: lon_span, across +-180 too)
         return all(self.mapdata.has(k, "buildings") and self.mapdata.has(k, "roads") for k in keys)
 
     def base_ready(self, anchor, cx, cy):
@@ -8411,8 +8412,7 @@ def provisional_cells_ready(s, anchor, key):
     half = s.layout.block * heightmap.SQUARE / 2
     la, lo, _ = anchor.frame.enu_to_geodetic(np.array([key[1] - half, key[1] + half]),
                                              np.array([key[2] - half, key[2] + half]), 0.0)
-    cells = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
-                                    float(np.max(lo)))
+    cells = mapcells.cells_for_coords(la, lo)           # (tq259 r13 own pass: lon_span, across +-180 too)
     return all(s.mapdata.has(k, "roads") and (s.surface is None or s.mapdata.has(k, "landcover"))
                for k in cells)
 
@@ -11931,7 +11931,7 @@ class Connection:
         half = s.layout.block * heightmap.SQUARE / 2
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([key[1] - half, key[1] + half]),
                                                  np.array([key[2] - half, key[2] + half]), 0.0)
-        cells = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+        cells = mapcells.cells_for_coords(la, lo)       # (tq259 r13 own pass: lon_span, across +-180 too)
         if (not Server.repaint_due(s, key) or Server.repainting(s, key)
                 or (getattr(self, "pads_busy", False) and getattr(self, "pads_key", None) == key)):
             return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)

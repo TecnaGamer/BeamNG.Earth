@@ -869,7 +869,9 @@ def finite_box(la, lo):
     m = np.isfinite(la) & np.isfinite(lo)
     if not m.any():
         return None
-    return float(la[m].min()), float(la[m].max()), float(lo[m].min()), float(lo[m].max())
+    import mapcells
+    w, e = mapcells.lon_span(lo[m])     # (tq259 r13 own pass: a line across +-180 is its arc, not the world; off: raw)
+    return float(la[m].min()), float(la[m].max()), w, e
 
 
 def dig_taper(dz):
