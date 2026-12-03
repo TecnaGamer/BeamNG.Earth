@@ -7918,29 +7918,33 @@ def _lane_pick(px, py, segs, lift, decks=None):
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S])
     past = np.flatnonzero(ended) if decks is not None else ()
+    decked = np.zeros(len(P), bool)
     if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
         k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
         end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
-        z[past] = np.minimum(z[past], joined_tops(px[P[past]], py[P[past]], end, decks))
+        tops = joined_tops(px[P[past]], py[P[past]], end, decks)
+        z[past] = np.minimum(z[past], tops)
+        decked[past] = np.isfinite(tops)
     z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held, beside = (P[order], z[order], d[order], S[order], r[order], hs[order], rs[order],
-                                           held[order], beside[order])
+    P, z, d, S, r, hs, rs, held, beside, decked = (P[order], z[order], d[order], S[order], r[order], hs[order],
+                                                   rs[order], held[order], beside[order], decked[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
     # (a trench's floor beside its line only, by its segment nearest the point, never round past its ends: it ends at
     # a portal, at the deck its road comes off or at its road on the ground, each holding the ground past it. Past its
     # end, its segment before the last (a segment after it, so "beside" on a bend's outside) held the points 6 m on:
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
-    P, z, S, deep, hs, rs, held, beside = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
-                                           held[first], beside[first])
-    # (on a road's carriageway: its own, whatever another core's depth there, #317. Beside its line only: round past
-    # its plan's end is no carriageway, as a trench's floor and a road's line above (#173), where its plan stops at a
-    # bridge's abutment and the deck goes on over a road 6 m lower: the A61's motorway, its ground 2 m further under its
-    # deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321)
-    carr = (hs - deep <= rs) & beside
+    P, z, S, deep, hs, rs, held, decked = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                           held[first], decked[first])
+    # (on a road's carriageway: its own, whatever another core's depth there, #317. Not round past its plan's end under
+    # the deck it goes on into: the deck carries the road there, and the ground under it is the road's below. The A61's
+    # motorway, its plan stopped at its deck's abutment over a road 6 m lower: its round end held the ground at its
+    # level 2 m further under the deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321. Round past an end
+    # where the ways split at a junction its carriageway goes on: beside its line only, two cores' depths stepped there)
+    carr = (hs - deep <= rs) & ~decked
     # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
     # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
     # line holds them for, #173)
