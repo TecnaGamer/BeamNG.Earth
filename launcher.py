@@ -527,6 +527,11 @@ def server_profile(user_dir, extra):
     return (os.path.abspath(profile) if profile else profile), out
 
 
+def served_folder(user_dir, extra):
+    """The folder a server started with these options serves (server_profile's)."""
+    return server_profile(user_dir, list(extra))[0]
+
+
 def start_settings(user_dir):
     """(settings, ok): the settings file read once for a server start (experimental.read_settings: {} when absent or
     unreadable), the one dict the ground grid, the Experimental switches, the Ground's source and the restart page's
@@ -722,7 +727,7 @@ def restart_extra(own, first):
     return (["--cache-dir", cache] if cache else []) + list(own)
 
 
-def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None):
+def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
     # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
     # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
     mod_dir = user_dir
@@ -743,7 +748,9 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         pass
     if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
-    settings, settings_ok = start_settings(user_dir)    # (one read of the settings file for all below, tq259)
+    # (one read of the settings file for all below, tq259; read: the first start's, made before install_mod so the
+    # mod's texture plan had the same cliff choice, round 7 design review r259g F2)
+    settings, settings_ok = start_settings(user_dir) if read is None else read
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
         sq = ground_square_setting(user_dir, settings)
         if sq:
@@ -3045,8 +3052,13 @@ def run(args):
     if not running:
         install.clear_reload_files(user_dir)
     reload_game = False
+    first_read = None
     if not args.keep_mod:
-        status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running)
+        # (the first start's settings read, now: the mod's texture plan and that start share one cliff choice, the
+        # served folder's, tq259 round 7, design review r259g F2)
+        first_read = start_settings(served_folder(user_dir, args.extra[1:] if args.extra[:1] == ["--"] else args.extra))
+        status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running,
+                                     env=install.freeze_cliff_choice(user_dir, first_read[0]))
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
         row("Mod", {"current": "up to date", "enabled": "turned back on", "updated": "updated",
@@ -3094,7 +3106,7 @@ def run(args):
             if rel:
                 row("Map data", f"Overture {rel} ({pick.why})")
             return start_server(user_dir, extra, log_path, game_running=bool(running), restart_times=limiter.times,
-                                overture_release=rel)
+                                overture_release=rel, read=first_read)
         return start_server(user_dir, restart_extra(own_extra, extra), log_path, game_running=True,
                             restart_times=limiter.times, overture_release=rel)
     server = RestartingServer(start, port, log_path, limiter=limiter)

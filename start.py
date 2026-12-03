@@ -61,10 +61,7 @@ def main():
     if not user_dir:
         install.fail("no BeamNG.drive user folder known. Run the installer first: python install.py")
 
-    # a new version unzipped over (or next to) the old one: the game gets this folder's mod, the server this
-    # folder's packages, without running the installer again (2026-10-15: easy setup)
-    if not args.keep_mod:
-        install.install_mod(user_dir, True, dry_run=False)
+    install_now = not args.keep_mod     # (after the first start's settings read below: one cliff choice, round 7)
 
     py = install.venv_python()
     if not os.path.isfile(py):
@@ -89,7 +86,14 @@ def main():
 
     base_env = dict(os.environ)
     pick = overture_pick(extra)     # (the map data's release: decided once, while the start goes on)
-    experimental = experimental_env(user_dir, dict(base_env))   # (for the lines below; run_restarting applies them)
+    # the first start's environment, its one settings read: the lines below, the mod's texture plan and that start
+    # (run_restarting) all use it, no separate banner read (tq259 round 7, design review r259g F2)
+    first = server_env(user_dir, base_env, ())     # (the map release added at the start: run_restarting waits for it)
+    experimental = first[1]
+    # a new version unzipped over (or next to) the old one: the game gets this folder's mod, the server this
+    # folder's packages, without running the installer again (2026-10-15: easy setup)
+    if install_now:
+        install.install_mod(mod_dir, True, dry_run=False, env=install_env(first[0]))
 
     install.say(f"BeamNG.Earth {install.version()}: starting the world server")
     install.say(f"  BeamNG.drive user folder: {user_dir}")
@@ -106,7 +110,7 @@ def main():
         install.say(f"  Server log: {log_path}")
     install.say("")
     try:
-        sys.exit(run_restarting(cmd, user_dir, base_env, pick=pick, mod_dir=mod_dir))
+        sys.exit(run_restarting(cmd, user_dir, base_env, pick=pick, mod_dir=mod_dir, first_env=first))
     except KeyboardInterrupt:
         sys.exit(0)
 
@@ -129,13 +133,24 @@ def server_command(py, user_dir, args_extra, help_text):
     return cmd + extra, profile, extra, skipped
 
 
-def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, mod_dir=None):
+def install_env(server_env_):
+    """This process's environment with the first start's frozen cliff choice (cliffsettings.CHOICES_ENV) when it has
+    one: the mod's texture plan takes that choice, never a read of its own (round 7, design review r259g F2)."""
+    env = dict(os.environ)
+    name = "BNGEARTH_CLIFF_CHOICES"
+    if name in server_env_:
+        env[name] = server_env_[name]
+    return env
+
+
+def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, mod_dir=None, first_env=None):
     """Run the server (run_logged), and again with the same options when it exits asking for it (srvrestart.EXIT_CODE:
     the settings page's "Restart world server"), each time in an environment made anew from base_env with the settings
     read again (server_env: the Experimental switches, the ground grid), at most srvrestart.MAX_RESTARTS in WINDOW_S
     (the server is told its restarts so far and refuses one past it). Any other exit code is returned. pick: the map
     data's release (overturepick.Pick), the same for every start of this run (server_env). user_dir: the folder the
-    server serves (its settings); mod_dir: the game's, where the mod is (the cliff preparation; default user_dir)."""
+    server serves (its settings); mod_dir: the game's, where the mod is (the cliff preparation; default user_dir).
+    first_env: the first start's (env, ids) when main made it already (its one read; the banner and the mod's plan)."""
     import time
     import cliffstock
     from launcher import game_install_dir
@@ -144,7 +159,14 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, m
     limiter = limiter or sr.Limiter()
     first = True
     while True:
-        env, ids = server_env(user_dir, base_env, limiter.times, pick.release() if pick is not None else None)
+        if first_env is not None:
+            env, ids = dict(first_env[0]), first_env[1]
+            first_env = None
+            if pick is not None and pick.release():
+                import childenv
+                childenv.put(env, "BNGE_OVERTURE_RELEASE", pick.release())
+        else:
+            env, ids = server_env(user_dir, base_env, limiter.times, pick.release() if pick is not None else None)
         if first and pick is not None:
             install.say(f"  Map data: Overture {pick.release()} ({pick.why})")
         # Use the same lazy game lookup and private cache as the app launcher.

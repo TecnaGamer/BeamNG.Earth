@@ -1305,5 +1305,43 @@ class Round7WorkerProfileTest(unittest.TestCase):
 
 
 
+class Round7FirstReadTest(unittest.TestCase):
+    """design review r259g F2: a supervisor's first start has one settings read, made before the mod's install, used
+    by the texture plan (its frozen cliff choice), the banner and that start; restarts read anew."""
+
+    def test_launcher_start_server_takes_the_first_read(self):
+        import launcher
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "start_settings", side_effect=AssertionError("read again")):
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"),
+                                  read=({"version": 4, "expAiTunnels": True}, True))
+        env = popen.call_args.kwargs["env"]
+        self.assertTrue(json.loads(env[srvrestart.START_ENV])["values"]["expAiTunnels"])
+        self.assertEqual(launcher.served_folder("/a", ["--user-dir", "/b"]), launcher.server_profile("/a",
+                                                                                                    ["--user-dir", "/b"])[0])
+
+    def test_start_py_first_env_used_once(self):
+        import start
+        reads = []
+        with tempfile.TemporaryDirectory() as folder:
+            first = start.server_env(folder, {"PATH": "x"}, ())
+            pick = types.SimpleNamespace(release=lambda: "r9", cache_dir="/c", why="test")
+            envs = []
+            with mock.patch.object(start, "server_env", side_effect=lambda *a, **k: reads.append(1) or first):
+                start.run_restarting(["x"], folder, {"PATH": "x"}, run=lambda c, p, e: envs.append(e) or 0,
+                                     pick=pick, first_env=first)
+        self.assertEqual(reads, [], "the first start is main's read")
+        self.assertEqual(envs[0]["BNGE_OVERTURE_RELEASE"], "r9")
+        self.assertNotIn("BNGE_OVERTURE_RELEASE", first[0], "main's env not changed")
+
+    def test_install_env_carries_the_frozen_choice_only(self):
+        import start
+        env = start.install_env({"BNGEARTH_CLIFF_CHOICES": "{}", "BNE_AI_TUNNELS": "on"})
+        self.assertEqual(env.get("BNGEARTH_CLIFF_CHOICES"), "{}")
+        self.assertEqual(env.get("BNE_AI_TUNNELS"), os.environ.get("BNE_AI_TUNNELS"))
+
+
 if __name__ == "__main__":
     unittest.main()

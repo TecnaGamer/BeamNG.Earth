@@ -95,8 +95,10 @@ class PlanReadsOnceTest(unittest.TestCase):
                 mock.patch.object(modtextures, "_sha256_file", return_value="h"), \
                 mock.patch.object(experimental, "read_settings",
                                   side_effect=lambda u: reads.append(u) or {"naturalCliffs": True}):
-            todo = modtextures.plan(entries=entries, env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"})
-        self.assertEqual(reads, ["/u"])
+            import cliffsettings
+            env = cliffsettings.frozen_env({"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"})   # (the start point's read)
+            todo = modtextures.plan(entries=entries, env=env)
+        self.assertEqual(reads, ["/u"], "the start point's one read; the plan reads nothing (round 7)")
         self.assertEqual(set(todo), {"art/cliff/a.dds"})
 
 
@@ -138,7 +140,7 @@ class Round7NoImportReadTest(unittest.TestCase):
         self.assertEqual(self.reads, [], "no read at import")
         self.assertEqual(cs.SETTINGS, cs.CliffSettings.from_env({"BNE_CLIFFS": "1"}, {}), "the defaults")
 
-    def test_cold_plan_reads_the_explicit_folder_only(self):
+    def test_cold_plan_reads_nothing(self):
         import types
         from unittest import mock
         import modtextures
@@ -147,8 +149,21 @@ class Round7NoImportReadTest(unittest.TestCase):
         with mock.patch.object(modtextures, "native", return_value=types.SimpleNamespace(TEXDDS_ID="t")), \
                 mock.patch.object(modtextures, "_sha256_file", return_value="h"):
             todo = modtextures.plan(entries=entries, env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/installer"})
-        self.assertEqual(self.reads, ["/installer"], "the process's inherited folder never opened")
-        self.assertEqual(set(todo), {"art/cliff/a.dds"})
+        self.assertEqual(self.reads, [], "no folder opened: the plan takes its caller's frozen choice (r259g F2)")
+        self.assertEqual(set(todo), {"art/cliff/a.dds"}, "nothing frozen: the defaults (natural cliffs on)")
+
+    def test_cliff_preparation_reads_nothing(self):
+        from unittest import mock
+        import cliffstock
+        import clifftextures
+        import modtextures
+        self.cold()
+        with mock.patch.object(modtextures, "native"), mock.patch.object(clifftextures, "prepare") as prep, \
+                mock.patch.object(cliffstock, "prepare", return_value=None), \
+                mock.patch.object(cliffstock, "prepare_ground"), mock.patch.object(cliffstock, "prepare_models"):
+            cliffstock.prepare_enabled(None, "/u", env={"BNE_CLIFFS": "1"}, diagnostic=lambda t: None)
+        self.assertEqual(self.reads, [])
+        self.assertTrue(prep.called, "the defaults: enabled")
 
     def test_first_uses_read_nothing(self):
         import clifftextures
@@ -184,13 +199,11 @@ class Round7NoImportReadTest(unittest.TestCase):
         cs = self.cold()
         seen = []
 
-        def plan_like(user_dir, yes, dry):           # (install_mod's modtextures.plan: frozen_env of this env)
-            seen.append(os.environ.get(cs.CHOICES_ENV))
-            cs.frozen_env(dict(os.environ, BNGE_USER_DIR=user_dir))
+        def plan_like(user_dir, yes, dry, env=None):     # (install_mod: the env it is handed)
+            seen.append((env or {}).get(cs.CHOICES_ENV))
 
-        def prep_like(game_dir, user_dir, env=None, diagnostic=None):     # (cliffstock's frozen_env)
-            seen.append(os.environ.get(cs.CHOICES_ENV))
-            cs.frozen_env(dict(os.environ if env is None else env, BNGE_USER_DIR=str(user_dir)))
+        def prep_like(game_dir, user_dir, env=None, diagnostic=None):
+            seen.append((env or {}).get(cs.CHOICES_ENV))
         with mock.patch.object(sys, "argv", ["install.py", "--no-venv"]), \
                 mock.patch.object(install, "choose_user_dir", return_value="/installer"), \
                 mock.patch.object(install, "install_mod", side_effect=plan_like), \
@@ -198,5 +211,6 @@ class Round7NoImportReadTest(unittest.TestCase):
                 mock.patch.object(install, "save_config"), mock.patch.object(install, "say"):
             install.main()
         self.assertEqual(self.reads, ["/installer"], "one read per installer run, of its folder")
-        self.assertTrue(seen and all(seen), "both steps see the frozen choice")
+        self.assertTrue(len(seen) == 2 and all(seen), "both steps are handed the frozen choice")
         self.assertEqual(len(set(seen)), 1)
+        self.assertNotIn(cs.CHOICES_ENV, os.environ, "explicit, not this process's environment (r259g F2)")
