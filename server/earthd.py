@@ -1065,6 +1065,8 @@ class TileInfo:
     grid_faults: tuple | None = None    # grid's fault record (revisit.record; None: none): a retexture takes it (rule K)
     # (the bulk restore's tiles, native restore_tiles.rs, have none: their grids are kept whole, but a retexture of one
     # is not kept, rendered once more next visit: speed only)
+    tex_faults: tuple | None = None     # its texture's fault record (revisit.record) when a retexture made it (_retexture):
+    # retexture keeps the cliff shape tinted from that texture only with it, whole (rule K; None: none, not kept)
 
 
 def warm_cell_key(frame, key, x, y, vx, vy):
@@ -7208,7 +7210,9 @@ class Server:
             built, got = self.far_pool.submit(*args).result()
         if got is None:
             return None
-        return built, (texture, got[0], got[1])
+        done = revisitmod.Stamped((texture, got[0], got[1]))
+        done.revisit_faults = getattr(got, "revisit_faults", None)     # (the worker's record: rule K)
+        return built, done
 
     def _make_tile(self, anchor, tile, prev=None):
         """Worker thread: build and write one far tile (and its texture). Returns its TileInfo.
@@ -7237,6 +7241,8 @@ class Server:
         done = None             # (texture file, bytes, sources used) when the worker rendered it (blockworker.far_tile)
         geo = None              # the geometry's future while this thread renders the texture
         coarse = None           # (Built, done) of a coarse cover's tile (coarse_texture)
+        tex_b = None            # the texture's fault record (revisit.Build; None: none): a cliff shape tinted from it
+        #                         is kept only with it whole (farrestore.keep's texture_faults, rule K)
         if is_global:
             zoom = farfield.global_dem_zoom(tile.z, self.layout.cells)
             gref = farfield.global_dem_zoom(tile.z + 1, self.layout.cells)
@@ -7245,6 +7251,7 @@ class Server:
                 coarse = self.coarse_texture(anchor, tile, ck, zoom, gref, px_t)
             if coarse is not None:
                 built, done = coarse
+                tex_b = revisitmod.received(done)       # (the worker's faults: rule K)
             elif self.far_pool is not None and self.imagery is not None:
                 # the 3D map: the quick texture in the far-tile process too (raw, what is on disk; the rest downloads
                 # meanwhile and re-renders it): the global tiles are most of a map view (2026-11-07, Spokane: 26 s each
@@ -7270,9 +7277,9 @@ class Server:
                     built, got = self.far_pool.submit(*args).result()
                 if got is not None:
                     done = (texture, got[0], got[1])
+                    tex_b = revisitmod.received(got)    # (the worker's faults: rule K)
                     if fin_n and not later:     # (final as rendered: no analyses to come; the restore's texture)
-                        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, got[0], got[1], (),
-                                          revisitmod.received(got))     # (the worker's faults: rule K)
+                        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, got[0], got[1], (), tex_b)
                 else:
                     later = []
             elif self.far_pool is not None:
@@ -7407,6 +7414,7 @@ class Server:
                     revisitmod.place(blobs["tex.dds"], os.path.join(self.out_dir, texture))
                     tex_bytes, used = int(extra["tex_bytes"]), extra["used"]
                     tex_whole = True            # (kept: whole)
+                    tex_b = revisitmod.taken((0, 0, None))
                     if pending is not None:     # (kept with corrections still to come: their regions, as rendered)
                         pending |= kept_pending(extra)
                 else:
@@ -7432,6 +7440,7 @@ class Server:
                     finally:
                         revisitmod.end(f0)
                     tex_whole = revisitmod.saveable(f0)
+                    tex_b = f0
                     self.keep_texture(tk, texture, tex_bytes, used, pending, f0)
                 material = self.matslots.take(ck)
                 self.degraded.discard(ck)
@@ -7481,7 +7490,7 @@ class Server:
             if is_global and base_key is not None and material is not None and self.fin_name_len() and \
                     getattr(built, "shape_photo", None) != photo:
                 farrestoremod.keep(self.cache_dir, farrestoremod.key(base_key, px_t, len(material), photo),
-                                   built, px_t, len(material), **cliff_context)
+                                   built, px_t, len(material), texture_faults=tex_b, **cliff_context)
         t2 = time.perf_counter()
         sp = getattr(built, "shape_plain", None) if node is tile else None
         if cliff_settings.natural and getattr(built, "shape_photo", None) != photo:
@@ -7823,7 +7832,8 @@ class Server:
         if isinstance(tile, farfield.GTile) and base_key is not None and self.fin_name_len():
             photo = farrestoremod.photo_identity(texture)
             farrestoremod.keep(self.cache_dir, farrestoremod.key(base_key, info.tex_px, len(info.material), photo),
-                               built, info.tex_px, len(info.material), **context)
+                               built, info.tex_px, len(info.material),
+                               texture_faults=revisitmod.taken(info.tex_faults), **context)   # (rule K)
         plain = getattr(built, "shape_plain", None)
         path = os.path.join(self.out_dir, name)
         if plain is not None and cdae.PACKED:
@@ -7869,7 +7879,8 @@ class Server:
                     got = self.far_pool.submit(*args).result()[1]
             if got is not None:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
-                               cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False)
+                               cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False,
+                               tex_faults=getattr(got, "revisit_faults", None))     # (the worker's record)
         if self.worker_retex() and self.far_pool is not None and self.imagery is not None and \
                 type(tile) is farfield.Tile and tile.level > 0:
             # the 3D map: the sharper texture (its photos in now) from the raw photos in a far-tile process, many at
@@ -7890,7 +7901,8 @@ class Server:
                                        self.layout, tex).result()[1]
             if got is not None:
                 return replace(prev, texture=texture, tex_bytes=got[0], tex_seconds=time.perf_counter() - t0,
-                               cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False)
+                               cm_pending=frozenset(), stale=False, rev=prev.rev + 1, tex_px=px, coarse=False,
+                               tex_faults=None)     # (no record carried back: none, not prev's)
         with revisitmod.scope() as f0:      # (this render's faults: kept only when whole, rule K)
             try:
                 rgb, used = self.render_tile(anchor, tile, px, pending)
@@ -7911,7 +7923,7 @@ class Server:
                 | snowcovermod.credit_ids(snow)
         return replace(prev, texture=texture, tex_bytes=tex_bytes, tex_seconds=time.perf_counter() - t0,
                        cm_pending=frozenset(pending), stale=False, rev=prev.rev + 1, credits=sources, tex_px=px,
-                       coarse=False)
+                       coarse=False, tex_faults=revisitmod.record(f0))
 
     def start_world_warm(self, anchor):
         """The rough earth (the user, 2026-11-07: "keep a very rough version of earth that we can easaly load at all times

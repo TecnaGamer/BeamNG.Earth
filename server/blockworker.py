@@ -4766,7 +4766,7 @@ def _far_global_tile(z, x, y, zoom, ref_zoom, layout, tex, b):
     n = photo.write(tex["path"], rock, imagerymod.FAR_SRGB,
                     snow=snowcover.look_from_rock(tex.get("snow"), geotiles.frame(x, y, z), rock))
     if b.complete:      # (its shape tinted from this photo: kept only from a whole one, rule K)
-        _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"])
+        _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, tex.get("keep_fin"), tex["path"], b)
     return built, (n, used)
 
 
@@ -4973,7 +4973,7 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
         if not quick:
-            _keep_fin(k, built, tex, mask, got, lat, lon)
+            _keep_fin(k, built, tex, mask, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
@@ -4989,7 +4989,7 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                                            chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
                                            season_mode=tex["season_mode"],
                                            **({"winter": True} if snowcover.ON else {})))
-            _keep_fin(k, built, tex, mask, got, lat, lon)
+            _keep_fin(k, built, tex, mask, got, lat, lon, f0)
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: far tile %s not kept: %s: %s", (tile.level, tile.i, tile.j), type(e).__name__, e)
     return built, got
@@ -5018,9 +5018,10 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        *((tuple(sorted(tex["fin"].items())),) if tex.get("fin") else ()), *surf)
 
 
-def _keep_fin(k, built, tex, mask, got, lat, lon):
+def _keep_fin(k, built, tex, mask, got, lat, lon, faults=None):
     """The far tile's finished shape kept for the bulk restore (farrestore.py) when the server asked for it
-    (tex["keep_fin"]: its pooled names' length, given only when the texture is final) and none is kept yet."""
+    (tex["keep_fin"]: its pooled names' length, given only when the texture is final) and none is kept yet.
+    faults: the texture's fault record (revisit.Build): a shape tinted from it is kept only with it whole (rule K)."""
     n = tex.get("keep_fin")
     if not n or got is None:
         return
@@ -5038,15 +5039,16 @@ def _keep_fin(k, built, tex, mask, got, lat, lon):
     context = {}
     if cliff_settings.natural:
         context = dict(cliff_frame=geodesy.EnuFrame(lat, lon), cliff_surface=_s.surface,
-                       cliff_texture=tex["path"])
+                       cliff_texture=tex["path"], texture_faults=faults)
     farrestore.keep(_s.cache_dir, fk, built, tex["px"], n, sides,
                     {"tex_bytes": int(got[0]), "used": {str(a): int(c) for a, c in (got[1] or {}).items()}},
                     **context)
 
 
-def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None):
+def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None, faults=None):
     """A global far tile's shape kept for the bulk restore (its texture is the server's "fartex"): when its geometry
-    is kept (complete) and the server asked (n: its pooled names' length)."""
+    is kept (complete) and the server asked (n: its pooled names' length). faults: the texture's fault record
+    (revisit.Build): a shape tinted from it is kept only with it whole (rule K)."""
     if not n:
         return
     import farrestore
@@ -5063,7 +5065,8 @@ def _keep_fin_global(z, x, y, zoom, ref_zoom, layout, built, px, n, texture=None
         if texture is None:
             return
         photo = farrestore.photo_identity(texture)
-        context = dict(cliff_frame=geotiles.frame(x, y, z), cliff_surface=_s.surface, cliff_texture=texture)
+        context = dict(cliff_frame=geotiles.frame(x, y, z), cliff_surface=_s.surface, cliff_texture=texture,
+                       texture_faults=faults)
     fk = farrestore.key(kg, px, n, photo)
     if farrestore.has(_s.cache_dir, fk):
         return
