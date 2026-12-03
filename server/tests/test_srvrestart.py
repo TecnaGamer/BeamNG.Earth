@@ -1425,5 +1425,83 @@ class Round7ArgvTest(unittest.TestCase):
         self.assertEqual(profile, os.path.join(start.ROOT, "B"))
 
 
+
+class Round8RefusalTest(unittest.TestCase):
+    """tq259 round 8, Codex r259j #3a/b and #5: a command earthd refuses at run time (a drive-relative --cache-dir, the
+    mesh-layout options in terrain mode) is refused by the supervisors' parse with earthd's text, before any Overture
+    Pick, cache clear or install; the Windows drive-relative --user-dir is judged on the raw token, on any drive."""
+
+    def sp(self, extra, user_dir="A"):
+        import launcher
+        return launcher.server_profile(user_dir, extra)
+
+    def test_layout_refused_with_earthds_text(self):
+        cases = {("--near-visual", "terrain", "--cells", "64"): "--cells 64 needs --near-visual mesh",
+                 ("--near-visual", "terrain", "--block", "1024"): "--block 1024 needs --near-visual mesh",
+                 ("--near-visual", "terrain", "--horizon"): "--horizon needs --near-visual mesh"}
+        for extra, text in cases.items():
+            with self.subTest(extra=extra):
+                got = self.sp(list(extra))
+                self.assertEqual((got.status, got.args), (2, None))
+                self.assertIn(f"earthd: error: {text}", got.refused)
+        for extra in (["--near-visual", "terrain", "--cells", "32", "--block", "2048", "--no-horizon"],
+                      ["--near-visual", "mesh", "--cells", "64", "--horizon"], ["--cells", "64"]):
+            with self.subTest(extra=extra):
+                self.assertIsNone(self.sp(extra).refused)
+
+    def test_drive_relative_cache_dir_refused(self):
+        got = self.sp(["--cache-dir", "D:games"])
+        self.assertEqual(got.status, 2)
+        self.assertIn("earthd: error: --cache-dir: D:games has no \\ or / after the drive letter", got.refused)
+        self.assertIsNone(self.sp(["--cache-dir", "D:/games"]).refused)
+
+    def test_windows_drive_relative_on_the_same_drive_refused(self):
+        import ntpath
+        import launcher
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "ROOT", "C:\\root"), \
+                mock.patch.object(launcher.os, "getcwd", lambda: "C:\\cwd"), \
+                mock.patch.object(launcher.os.path, "join", ntpath.join):
+            self.assertEqual(self.sp(["--user-dir", "C:profile"], "C:\\a").status, 2, "same drive as ROOT")
+            self.assertEqual(self.sp([], "C:profile").status, 2, "the supervisor's own folder")
+            self.assertIn("--user-dir C:profile", self.sp([], "C:profile").refused)
+            self.assertEqual(self.sp(["--user-dir", "\\profile"], "C:\\a").profile, "C:\\profile",
+                             "rooted, no drive: not refused, on the child's (ROOT's) drive")
+            self.assertEqual(self.sp(["--user-dir", "\\\\srv\\share\\x"], "C:\\a").profile,
+                             "\\\\srv\\share\\x", "UNC kept")
+            self.assertIsNone(self.sp(["--user-dir", "C:profile", "--user-dir", "C:\\x"], "C:\\a").refused,
+                              "only the folder earthd serves (the last) counts")
+
+    def test_refused_command_starts_no_pick(self):
+        import launcher
+        import overturepick
+        import start
+        refused = (["--", "--help"], ["--port", "bad", "--offline"], ["--near-visual", "terrain", "--cells", "64"],
+                   ["--cache-dir", "D:games"])
+        with mock.patch.object(overturepick, "Pick", side_effect=AssertionError("Pick made")) as made:
+            for extra in refused:
+                with self.subTest(extra=extra):
+                    self.assertIsNone(launcher.overture_pick(types.SimpleNamespace(extra=list(extra),
+                                                                                    cache_dir=None)))
+                    self.assertIsNone(start.overture_pick(extra[1:] if extra[0] == "--" else list(extra)))
+        made.assert_not_called()
+
+    def test_refused_options_cache_is_offline(self):
+        import launcher
+        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), (os.path.abspath("/d"), True))
+        self.assertFalse(launcher.options_cache(["--port", "1"], "/d")[1])
+
+    def test_earthd_run_checks_layout_through_earthargs_first(self):
+        import inspect
+        argv, sys.argv = sys.argv, ["earthd"]
+        try:
+            import earthd
+        finally:
+            sys.argv = argv
+        src = inspect.getsource(earthd.run)
+        self.assertIn("earthargs.layout_problem(args", src)
+        self.assertNotIn("needs --near-visual mesh", src, "one copy of the layout rule")
+        self.assertLess(src.index("layout_problem"), src.index("cdnmod.chain"), "refused before any fetch")
+
+
 if __name__ == "__main__":
     unittest.main()

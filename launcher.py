@@ -202,11 +202,12 @@ def options_cache(extra, default):
     """(the download cache a server started with options extra uses, whether they say --offline), from earthd's own
     parse of them (server_profile; tq259 round 7 own pass: a scan of their text missed "--cache-d X" and "--off"):
     their --cache-dir in any form earthd takes, home expanded, relative to its folder ROOT, else default. Options earthd
-    refuses: (default, False) (no server starts with them: both supervisors exit on the refusal)."""
+    refuses: (default, True): offline, nothing is fetched for a command that never serves (both supervisors exit on the
+    refusal; tq259 round 8, Codex r259j #3)."""
     import overturepick
     parsed = server_profile("", [str(x) for x in extra])
     if parsed.refused is not None or parsed.args.cache_dir is None:
-        return overturepick.cache_dir_of([], default, ROOT), parsed.refused is None and bool(parsed.args.offline)
+        return overturepick.cache_dir_of([], default, ROOT), parsed.refused is not None or bool(parsed.args.offline)
     return os.path.abspath(os.path.join(ROOT, os.path.expanduser(parsed.args.cache_dir))), bool(parsed.args.offline)
 
 
@@ -227,11 +228,14 @@ def pick_cache_dir(given, extra, dd=None):
 def overture_pick(args):
     """The map data's Overture release for this app session (server/overturepick.py), decided once: started now, in a
     thread of its own, while the start goes on; the first server start takes it (waiting overturepick.PICK_S from now
-    at most) and every restart gets the same. None when it cannot be made (the server's own default then)."""
+    at most) and every restart gets the same. None when it cannot be made (the server's own default then) or for a
+    command earthd refuses (tq259 round 8, Codex r259j #3: "-- --help" started a Pick that fetched the switch file)."""
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
         import overturepick
         extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+        if server_profile("", RECOMMENDED + list(extra)).refused is not None:
+            return None     # (a command earthd refuses or answers with --help never serves: no Pick, nothing fetched)
         return overturepick.Pick(pick_cache_dir(getattr(args, "cache_dir", None), extra),
                                  offline=options_cache(extra, None)[1])     # (earthd's parse: "--off" too)
     except Exception as e:              # (never in the way of a start)
@@ -582,18 +586,28 @@ def server_profile(user_dir, options, root=None):
     ap.set_defaults(cache_dir=None, telemetry=None)     # (given or not: the supervisors' decisions on them)
     try:
         args = ap.parse_args(["--user-dir", own] + [str(x) for x in options])
+        try:                    # (earthd.run's own refusals, before it fetches anything: the same text and status)
+            bad = apppaths.drive_relative_problem(args.cache_dir) if args.cache_dir is not None else None
+        except Exception:
+            bad = None
+        if bad:
+            ap.error(f"--cache-dir: {bad}")
+        lay = earthargs.layout_problem(args, earthargs.LIGHT)
+        if lay:
+            ap.error(lay)
     except _Refused as e:
         return ServerArgs((own, None, None, e.args[0], e.args[1]))
     except Exception as e:      # (a converter failing otherwise: earthd's start would end in the same exception)
         return ServerArgs((own, None, None, f"earthd: error: {type(e).__name__}: {e}\n", 1))
     served = args.user_dir
+    if IS_WIN:      # (the raw tokens, before any join, on any drive: tq259 round 8, Codex r259j #5: the old check of
+        import ntpath   # the joined folder passed "C:profile" when ROOT was on C:, the join having made it absolute)
+        for raw in (user_dir, served):
+            if raw and ntpath.splitdrive(raw)[0] and not ntpath.isabs(raw):
+                return ServerArgs((own, None, None, f"earthd: error: --user-dir {raw}: a folder relative to "
+                                   "a drive's current folder; give the full path\n", 2))
     if served:
         served = os.path.join(ROOT if root is None else root, served)
-        if IS_WIN:
-            import ntpath
-            if not ntpath.isabs(served):
-                return ServerArgs((own, None, None, f"earthd: error: --user-dir {args.user_dir}: a folder relative to "
-                                   "a drive's current folder; give the full path\n", 2))
     return ServerArgs((own, served, args, None, None))
 
 

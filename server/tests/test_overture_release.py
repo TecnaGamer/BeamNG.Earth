@@ -325,7 +325,8 @@ class PickTest(unittest.TestCase):
             self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), os.path.expanduser("~/c"))
             self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), "/saved")
         self.assertEqual(launcher.options_cache(["--off"], "/d"), ("/d", True))
-        self.assertEqual(launcher.options_cache(["--offline", "--port", "bad"], "/d"), ("/d", False))
+        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), ("/d", True),
+                         "a refused command is offline: nothing fetched for it (round 8, Codex r259j #3)")
         self.assertEqual(launcher.options_cache([], "/d"), ("/d", False))
         seen = []
         with mock.patch.object(op, "Pick", side_effect=lambda cache, offline=False: seen.append((cache, offline))):

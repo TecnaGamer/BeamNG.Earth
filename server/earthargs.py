@@ -73,10 +73,27 @@ LIGHT = SimpleNamespace(
     cell_counts=(32, 64), far_formats=("cdae", "dae"), near_visuals=("mesh", "terrain", "detail"),
     detail_ring_m=128.0, hysteresis=0.25, radius=80000.0, sse_tau_px=0.0, default_chain=None, nice=10,
     cli_duty=0.25, retex_rate=8.0, road_processes=2, route_ahead_max_m=3000.0, cache_dir=None, status_interval=0.0,
-    tex_far=256, tex_near=256, workers=3, default_cap_gb=20.0,
+    tex_far=256, tex_near=256, workers=3, default_cap_gb=20.0, mesh_layout=("mesh", "detail"), terrain_block=2048,
     parse_chain=light_parse_chain, parse_cache_cap=light_parse_cache_cap)
 # (default_chain and cache_dir: earthd's depend on its environment and the settings page; a supervisor's parse never
 # uses either default, and argparse converts only string defaults)
+
+
+def layout_problem(args, spec):
+    """earthd's refusal text for options the terrain layout cannot take (--cells 64, a --block other than its frozen
+    one, --horizon without --near-visual mesh/detail), else None. Pure, on earthd's parsed options raw (None = not
+    given) or resolved (earthd.resolve_*: terrain mode resolves to 32 cells, its block, no horizon), so earthd.run and
+    the supervisors' parse (launcher.server_profile) refuse the same commands with the same text before anything is
+    fetched, cleared or installed (tq259 round 8, Codex r259j #3)."""
+    if args.near_visual in spec.mesh_layout:
+        return None
+    if args.cells is not None and args.cells != 32:
+        return "--cells 64 needs --near-visual mesh (terrain mode is frozen at the v1.3.1 layout)"
+    if args.block is not None and args.block != spec.terrain_block:
+        return f"--block {args.block} needs --near-visual mesh (terrain mode is frozen at its layout)"
+    if args.horizon:
+        return "--horizon needs --near-visual mesh (terrain mode is frozen at the v1.3.1 layout)"
+    return None
 
 
 def build_parser(spec, home=None, parser_class=argparse.ArgumentParser):

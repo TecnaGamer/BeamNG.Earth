@@ -13272,7 +13272,8 @@ def parser_spec():
         sse_tau_px=farfield.SSE_TAU_PX, default_chain=imagerymod.DEFAULT_CHAIN, nice=NICE, cli_duty=pacer.CLI_DUTY,
         retex_rate=RETEX_RATE, road_processes=ROAD_PROCESSES, route_ahead_max_m=ROUTE_AHEAD_MAX_M,
         cache_dir=saved_cache_dir(), status_interval=STATUS_INTERVAL, tex_far=TEX_FAR, tex_near=TEX_NEAR,
-        workers=WORKERS, default_cap_gb=cachemod.DEFAULT_CAP_GB, parse_chain=imagerymod.parse_chain,
+        workers=WORKERS, default_cap_gb=cachemod.DEFAULT_CAP_GB, mesh_layout=MESH_LAYOUT, terrain_block=TERRAIN_BLOCK,
+        parse_chain=imagerymod.parse_chain,
         parse_cache_cap=parse_cache_cap)
 
 
@@ -13613,6 +13614,10 @@ def run(ap, args):
         bad = None
     if bad:                     # (GitHub #895: c:\games\x with its backslashes dropped went to the current folder;
         ap.error(f"--cache-dir: {bad}")     # checked before anything writes there: cdn.chain's cdn.json)
+    lay = earthargs.layout_problem(args, earthargs.SimpleNamespace(mesh_layout=MESH_LAYOUT,
+                                                                   terrain_block=TERRAIN_BLOCK))
+    if lay:             # (before any fetch; raw options: the supervisors' parse refuses the same with this text)
+        ap.error(lay)
     args.cache_dir = os.path.abspath(os.path.expanduser(args.cache_dir))
     os.environ["BNE_BRIDGE_PROFILE"] = args.bridge_profile     # read by roads.py here and in the block workers
     args.cells = resolve_cells(args.cells, args.near_visual)
@@ -13682,12 +13687,6 @@ def run(ap, args):
             log.warning("cdn: %s: %s", type(e).__name__, e)
             on = False
         os.environ["BNGE_LIDARZ"] = "on" if on else "off"       # (before the workers start: they inherit it)
-    if args.cells != 32 and args.near_visual not in MESH_LAYOUT:
-        ap.error("--cells 64 needs --near-visual mesh (terrain mode is frozen at the v1.3.1 layout)")
-    if args.block != TERRAIN_BLOCK and args.near_visual not in MESH_LAYOUT:
-        ap.error(f"--block {args.block} needs --near-visual mesh (terrain mode is frozen at its layout)")
-    if args.horizon and args.near_visual not in MESH_LAYOUT:
-        ap.error("--horizon needs --near-visual mesh (terrain mode is frozen at the v1.3.1 layout)")
     log.info("download cache: %s", args.cache_dir)
     import overture as overturemod     # (frozen here, before any worker starts: every process of this start reads it)
     log.info("Overture release %s (this build's own: %s)", overturemod.effective(), overturemod.RELEASE)
