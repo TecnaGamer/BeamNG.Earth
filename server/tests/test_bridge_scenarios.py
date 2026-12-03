@@ -122,12 +122,13 @@ class LaneTaperScenarios(unittest.TestCase):
         f = chain([10.0, 16.0])
         self.assertAlmostEqual(width_at(f, 0, 0.0), 13.0, delta=0.05, msg="the narrow one widens to half way")
         self.assertAlmostEqual(width_at(f, 1, 0.0), 13.0, delta=0.05, msg="the wide one narrows to half way")
-        span = float(np.clip(6.0 * roads.TAPER_M_PER_M, *roads.TAPER_M))
+        span = roads.road_tapers(f)[0][0][3]        # (its speed's length: test_speed_tapers)
         self.assertAlmostEqual(width_at(f, 0, -span - 1), 10.0, delta=0.01, msg="its own width past the taper")
         self.assertAlmostEqual(width_at(f, 1, span + 1), 16.0, delta=0.01)
         ws = [width_at(f, 0, x) for x in np.linspace(-span, 0.0, 30)]
         self.assertTrue(np.all(np.diff(ws) >= -1e-9), "widening steadily")
-        self.assertLess(float(np.abs(np.diff(ws)).max()), 6.0 / 2 / 30 * 2.0, "no step (smoothstep: at most 1.5x the mean rate)")
+        self.assertLess(float(np.abs(np.diff(ws)).max()), 6.0 / 2 / 29 * 1.9,
+                        "no step (the quintic: at most 1.875x the mean rate)")
 
     def test_ground_road_meets_a_wider_deck_at_its_width(self):
         """The deck keeps its width (its parapets and collision): the road onto it takes all of the change."""
