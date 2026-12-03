@@ -892,3 +892,167 @@ class WindowsRoutesUnflaggedTest(unittest.TestCase):
                 for link in spy.links:
                     self.assertNotIn(F, link)
                 self.assertFalse(launcher.started_with_shader_flag(proc))
+
+
+class LaunchQuotingTest(unittest.TestCase):
+    """tq262 step B (Codex d262 1): one tokenizer for Steam's line and BNGE_GAME_ARGS on Linux (shell quoting:
+    ASSUMPTION Steam runs the line through a shell), the same words for the profile (steam_user_path) and the argv;
+    Windows keeps whitespace splitting (backslashes)."""
+
+    def test_quoted_words(self):
+        self.assertEqual(launcher.split_launch_options('%command% -userpath "/a b/c" -gfx vk', posix=True),
+                         ({}, [], ["-userpath", "/a b/c", "-gfx", "vk"]))
+        self.assertEqual(launcher.split_launch_options('FOO="x y" gamemoderun %command%', posix=True),
+                         ({"FOO": "x y"}, ["gamemoderun"], []))
+        # a NAME=VALUE after the wrapper's first word is the wrapper's argument, not the game's variable (a shell)
+        self.assertEqual(launcher.split_launch_options("mangohud BAR=1 %command%", posix=True),
+                         ({}, ["mangohud", "BAR=1"], []))
+
+    def test_quoted_duplicate_flag_is_one_flag(self):
+        opts = launcher.split_launch_options(f'%command% "{F}" \'{F}\'', posix=True)[2]
+        self.assertEqual(opts, [F, F])
+        argv = launcher.native_game_argv([], EXE, opts)
+        self.assertEqual(argv, [EXE, F])
+
+    def test_unclosed_quote_splits_at_whitespace(self):
+        self.assertEqual(launcher.split_launch_options('%command% -userpath "/a b', posix=True),
+                         ({}, [], ["-userpath", '"/a', "b"]))
+        self.assertEqual(launcher.launch_words("-x 'y", posix=True), ["-x", "'y"])
+
+    def test_windows_keeps_backslashes(self):
+        self.assertEqual(launcher.split_launch_options(r"%command% -userpath C:\Games\BeamNG", posix=False),
+                         ({}, [], ["-userpath", r"C:\Games\BeamNG"]))
+        self.assertEqual(launcher.launch_words(r"-userpath C:\a\b", posix=False), ["-userpath", r"C:\a\b"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX paths")
+    def test_user_path_same_words_as_the_argv(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "My Games", "BeamNG.drive")
+            os.makedirs(os.path.join(base, "current"))
+            want = os.path.join(base, "current")
+            self.assertEqual(launcher.steam_user_path(f'%command% -userpath "{base}"', posix=True), want)
+            self.assertEqual(launcher.steam_user_path(f'-gfx vk -userpath "{base}"', posix=True), want)
+            # before %command%: the wrapper's word, not the game's option
+            self.assertIsNone(launcher.steam_user_path(f'-userpath "{base}" %command% -gfx vk', posix=True))
+            # another option's value is never a -userpath
+            self.assertIsNone(launcher.steam_user_path(f'%command% -lua -userpath "{base}"', posix=True))
+            # unclosed quote: whitespace words, a folder that is not there
+            self.assertIsNone(launcher.steam_user_path(f'%command% -userpath "{base}', posix=True))
+            # Windows: the old rule (anywhere in the line, quoted or not)
+            self.assertEqual(launcher.steam_user_path(f'-userpath "{base}" -gfx dx11', posix=False), want)
+
+    @unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")
+    def test_game_args_quoted_on_linux(self):
+        spy = StartSpy()
+        ShaderFlagRoutesTest().start(spy, game_args=f'-bngetest "car, damage" "{F}"')
+        self.assertEqual(spy.popens[0], [EXE, F, "-userpath", "/u/BeamNG.drive", "-bngetest", "car, damage"])
+
+    def test_summary_never_says_the_line(self):
+        line = 'SECRET=hunter2 mangohud %command% -userpath "/home/x/private"'
+        text = launcher.options_summary(launcher.split_launch_options(line, posix=True))
+        for word in ("hunter2", "SECRET", "mangohud", "private", "-userpath"):
+            self.assertNotIn(word, text)
+        self.assertIn("1 variable", text)
+
+
+class LocalConfigTest(unittest.TestCase):
+    """tq262 step B (Codex d262 5): the active account's userdata/<id>/config/localconfig.vdf first (MostRecent "1"
+    in config/loginusers.vdf, exactly one), a set empty line there honoured; bounded regular-file reads; braces that
+    do not match are no config (never an exception). Never the real ~/.local/share/Steam: each test its own folder."""
+    SID = "76561198000000042"
+    ACCT = str(int(SID) - launcher.STEAMID64_BASE)
+
+    def login(self, d, users):
+        os.makedirs(os.path.join(d, "config"), exist_ok=True)
+        body = "".join(f'\t"{sid}"\n\t{{\n\t\t"AccountName" "a{sid[-2:]}"\n\t\t"MostRecent" "{mr}"\n\t}}\n'
+                       for sid, mr in users)
+        with open(os.path.join(d, "config", "loginusers.vdf"), "w") as f:
+            f.write('"users"\n{\n' + body + '}\n')
+
+    def local(self, d, acct, options=None, raw=None):
+        p = os.path.join(d, "userdata", acct, "config")
+        os.makedirs(p, exist_ok=True)
+        app = "" if options is None else f'\t\t\t\t\t"{launcher.APP_ID}"\n\t\t\t\t\t{{\n\t\t\t\t\t\t"LaunchOptions" "{options}"\n\t\t\t\t\t}}\n'
+        with open(os.path.join(p, "localconfig.vdf"), "w") as f:
+            f.write(raw if raw is not None else
+                    '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                    '\t\t\t\t"apps"\n\t\t\t\t{\n' + app + '\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
+
+    def registry(self, d, line="-gfx dx11"):
+        with open(os.path.join(d, "registry.vdf"), "w") as f:
+            f.write(SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
+
+    def test_active_account(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(launcher.steam_active_account(d))
+            self.login(d, [(self.SID, "1"), ("76561198000000043", "0")])
+            self.assertEqual(launcher.steam_active_account(d), self.ACCT)
+            self.login(d, [(self.SID, "1"), ("76561198000000043", "1")])
+            self.assertIsNone(launcher.steam_active_account(d), "several most recent: none")
+            self.login(d, [(self.SID, "0")])
+            self.assertIsNone(launcher.steam_active_account(d), "none most recent")
+            self.login(d, [("123", "1")])
+            self.assertIsNone(launcher.steam_active_account(d), "not a steamid64")
+            with open(os.path.join(d, "config", "loginusers.vdf"), "w") as f:
+                f.write('"users"\n{\n}\n}\n}')
+            self.assertIsNone(launcher.steam_active_account(d), "unmatched braces")
+            with open(os.path.join(d, "config", "loginusers.vdf"), "w") as f:
+                f.write('"Users"\n{\n\t"' + self.SID + '"\n\t{\n\t\t"mostrecent" "1"\n\t}\n}\n')
+            self.assertEqual(launcher.steam_active_account(d), self.ACCT, "keys in any case")
+
+    def test_localconfig_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "1")])
+            self.local(d, self.ACCT, "mangohud %command% -console")
+            self.registry(d)
+            self.assertEqual(launcher.steam_launch_options([d]), "mangohud %command% -console")
+
+    def test_explicit_empty_honoured(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "1")])
+            self.local(d, self.ACCT, "")
+            self.registry(d)
+            self.assertEqual(launcher.steam_launch_options([d]), "", "the player cleared it")
+
+    def test_absent_app_falls_through(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "1")])
+            self.local(d, self.ACCT, None)
+            self.registry(d)
+            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11")
+
+    def test_other_account_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "0"), ("76561198000000043", "1")])
+            self.local(d, self.ACCT, "-console")
+            self.assertEqual(launcher.steam_launch_options([d]), None, "only the active account's file")
+            self.registry(d)
+            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11")
+
+    def test_bad_files_are_no_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "1")])
+            self.local(d, self.ACCT, raw='"UserLocalConfigStore"\n{\n}\n}\n')
+            self.registry(d)
+            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11", "unmatched braces: skipped")
+            with open(os.path.join(d, "registry.vdf"), "w") as f:
+                f.write("}")
+            self.assertIsNone(launcher.steam_launch_options([d]))
+            p = os.path.join(d, "userdata", self.ACCT, "config", "localconfig.vdf")
+            os.remove(p)
+            os.mkdir(p)
+            self.assertIsNone(launcher.steam_launch_options([d]), "a folder in its place")
+
+    @unittest.skipIf(os.name == "nt", "FIFOs")
+    def test_fifo_and_oversize_never_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.login(d, [(self.SID, "1")])
+            p = os.path.join(d, "userdata", self.ACCT, "config")
+            os.makedirs(p)
+            os.mkfifo(os.path.join(p, "localconfig.vdf"))
+            self.registry(d)
+            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11", "a FIFO: never waited on")
+            os.remove(os.path.join(p, "localconfig.vdf"))
+            self.local(d, self.ACCT, "-console")
+            with mock.patch.object(install, "VDF_MAX", 16):
+                self.assertIsNone(launcher.steam_launch_options([d]), "over the bound: none read")

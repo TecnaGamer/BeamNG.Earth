@@ -1507,7 +1507,8 @@ def _vdf(text):
 
 def _vdf_apps_options(tree, appid):
     """LaunchOptions of appid in a parsed VDF tree: the value under the appid key's dict, wherever it nests
-    (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps)."""
+    (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps, localconfig.vdf's
+    UserLocalConfigStore/Software/Valve/Steam/apps); None when no appid dict has the key ("" is a set, empty line)."""
     found = []
 
     def walk(node):
@@ -1515,25 +1516,72 @@ def _vdf_apps_options(tree, appid):
             return
         for k, v in node.items():
             if k == appid and isinstance(v, dict) and "LaunchOptions" in v:
-                found.append(str(v["LaunchOptions"] or ""))
+                found.append(v["LaunchOptions"] if isinstance(v["LaunchOptions"], str) else "")
             walk(v)
 
     walk(tree)
-    return found[0] if found else ""
+    return found[0] if found else None
+
+
+STEAMID64_BASE = 76561197960265728      # a steamid64 minus this is the account id (userdata/<id>)
+
+
+def _ikey(node, name):
+    """node[name] matched in any case (Steam's files spell some keys differently by client version), else None."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k.lower() == name.lower():
+                return v
+    return None
+
+
+def _read_vdf(path):
+    """A Steam VDF file as a tree (install.read_text: a regular file under install.VDF_MAX, never a FIFO), or None:
+    unreadable, not a regular file, too big, or braces that do not match. Its values are never said or logged."""
+    import install
+    try:
+        return _vdf(install.read_text(path, install.VDF_MAX))
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def steam_active_account(root):
+    """The account id (the userdata/<id> folder name) of the one account root's config/loginusers.vdf marks
+    MostRecent "1", or None: no such file, none or several marked, an id that is not a steamid64."""
+    users = _ikey(_read_vdf(os.path.join(root, "config", "loginusers.vdf")), "users")
+    if not isinstance(users, dict):
+        return None
+    recent = [k for k, v in users.items() if isinstance(v, dict) and _ikey(v, "MostRecent") == "1"]
+    if len(recent) != 1 or not re.fullmatch(r"[0-9]{17}", recent[0]):
+        return None
+    acct = int(recent[0]) - STEAMID64_BASE
+    return str(acct) if 0 < acct < 1 << 32 else None
 
 
 def steam_launch_options(roots=None):
-    """The game's launch options line from Steam's config: config.vdf's apps (this client's per-game settings) and
-    registry.vdf's apps (an older client's, this machine's ~/.steam one too), "" for none, None when there is no
-    Steam config here. Steam writes the file when it saves the setting (a start through Steam applies the options
-    itself, so only the direct start adopts them; the Windows game always starts through Steam)."""
+    """The game's launch options line from Steam's config, "" for none, None when there is no Steam config here. In
+    each Steam root in turn: first the active account's userdata/<id>/config/localconfig.vdf (where a current client
+    keeps a player's per-game launch options; steam_active_account: only when exactly one account is the most recent
+    one); a set empty line there is the answer (the player cleared it); then config.vdf's apps (an older client's
+    per-game settings) and registry.vdf's apps (an older client's, this machine's ~/.steam one too), as before: an
+    empty line there is no answer. Read only, each file bounded and never a FIFO (_read_vdf); the line is never said
+    or logged (run says how many words it adopted). Steam writes the files when it saves the setting (a start through
+    Steam applies the options itself, so only the direct start adopts them; the Windows game always starts through
+    Steam). Which root's client the player uses is not known: the first root (install._steam_roots order) wins."""
     import install
     seen = False
     for root in roots if roots is not None else install._steam_roots():
+        acct = steam_active_account(root)
+        if acct is not None:
+            tree = _read_vdf(os.path.join(root, "userdata", acct, "config", "localconfig.vdf"))
+            if tree is not None:
+                seen = True
+                line = _vdf_apps_options(tree, APP_ID)
+                if line is not None:
+                    return line
         for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
-            try:
-                tree = _vdf(install.read_text(os.path.join(root, name), install.VDF_MAX))   # (bounded, never a FIFO)
-            except OSError:
+            tree = _read_vdf(os.path.join(root, name))
+            if tree is None:
                 continue
             seen = True
             line = _vdf_apps_options(tree, APP_ID)
@@ -1542,37 +1590,83 @@ def steam_launch_options(roots=None):
     return "" if seen else None
 
 
-def steam_user_path(line):
-    """The version folder of a -userpath in Steam's launch options line (quoted or not), or None: -userpath names the
-    folder the game puts its version folder in ("current"; a folder without one as it is)."""
-    import re
-    m = re.search(r'(?:^|\s)-userpath\s+(?:"([^"]+)"|(\S+))', line or "")
-    if not m:
+def launch_words(text, posix=None):
+    """The words of a launch options text (Steam's line, BNGE_GAME_ARGS). Linux (posix): as a POSIX shell splits
+    them, quotes and backslashes taken off (shlex; ASSUMPTION: Steam on Linux runs the line through a shell, so
+    `-userpath "/a b"` is one folder with a space); a quote that is never closed: split at whitespace as before.
+    Windows: split at whitespace (a shell's backslash rules would eat a path's backslashes)."""
+    if posix is None:
+        posix = not IS_WIN
+    if posix:
+        import shlex
+        try:
+            return shlex.split(text or "")
+        except ValueError:      # (an unclosed quote)
+            pass
+    return (text or "").split()
+
+
+def option_value(options, name):
+    """The value of the first `name` option (exact spelling) in a game's options list, or None; a word that is
+    another VALUE_OPTIONS option's value is never taken for it (as native_game_argv reads the list)."""
+    value = False
+    for i, t in enumerate(options):
+        if value:
+            value = False
+            continue
+        if t == name:
+            return options[i + 1] if i + 1 < len(options) else None
+        value = t.lower() in VALUE_OPTIONS
+    return None
+
+
+def steam_user_path(line, posix=None):
+    """The version folder of a -userpath in Steam's launch options line, or None: -userpath names the folder the game
+    puts its version folder in ("current"; a folder without one as it is). Linux: the game's own options after
+    %command% as split_launch_options splits them (the same words the direct start passes: a quoted folder with a
+    space is one word; a -userpath before %command% is the wrapper's, not the game's). Windows: the line's first
+    -userpath, quoted or not, as before."""
+    if posix is None:
+        posix = not IS_WIN
+    if posix:
+        p = option_value(split_launch_options(line or "", posix=True)[2], "-userpath")
+    else:
+        m = re.search(r'(?:^|\s)-userpath\s+(?:"([^"]+)"|(\S+))', line or "")
+        p = (m.group(1) or m.group(2)) if m else None
+    if not p:
         return None
-    p = apppaths.clean(m.group(1) or m.group(2))
+    p = apppaths.clean(p)
     if not p or not os.path.isdir(p):
         return None
     cur = os.path.join(p, "current")
     return cur if os.path.isdir(cur) else p
 
 
-def split_launch_options(line):
-    """(env, wrapper, options) of Steam's launch options line: NAME=VALUE tokens before %command% are variables for
-    the game's environment, other tokens before it are a command that wraps it (gamemoderun, mangohud), the tokens
+def options_summary(steam_args):
+    """What was adopted from Steam's launch options, in counts only: the line itself (folders, variables' values) is
+    never said or logged."""
+    env, wrapper, opts = steam_args
+    parts = [f"{n} {what}{'s' if n != 1 else ''}" for n, what in ((len(env), "variable"), (len(wrapper), "wrapper word"),
+                                                                  (len(opts), "game option")) if n]
+    return (", ".join(parts) or "none") + "  (the line itself is not shown)"
+
+
+def split_launch_options(line, posix=None):
+    """(env, wrapper, options) of Steam's launch options line: NAME=VALUE words before %command% are variables for
+    the game's environment, other words before it are a command that wraps it (gamemoderun, mangohud), the words
     after it are the game's own options. Without %command% the whole line is the game's options (Steam needs
-    %command% to export variables too, so none was meant)."""
-    import re
-    pre, have_cmd, post = line.partition("%command%")
+    %command% to export variables too, so none was meant). Each side split by launch_words (Linux: shell quoting)."""
+    pre, have_cmd, post = (line or "").partition("%command%")
     if not have_cmd:
-        return {}, [], pre.split()
+        return {}, [], launch_words(pre, posix)
     env, wrapper = {}, []
-    for t in pre.split():
+    for t in launch_words(pre, posix):
         name, eq, value = t.partition("=")
-        if eq and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+        if eq and not wrapper and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             env[name] = value
         else:
             wrapper.append(t)
-    return env, wrapper, post.split()
+    return env, wrapper, launch_words(post, posix)
 
 
 # The game's compiled-shader cache (tq262, Codex d262). BeamNG keys temp/shaders/shaders.vk.db by shader path, stage and
@@ -1640,7 +1734,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
     # (dev: BNGE_GAME_WRAPPER="perf record ... --" profiles the game alone, Linux direct start)
     wrapper = os.environ.get("BNGE_GAME_WRAPPER", "").split() + list(wrapper or [])
     win_args = ["-gfx", GFX_ARG.get(gfx, gfx)] if gfx else []
-    extra = os.environ.get("BNGE_GAME_ARGS", "").split()     # (tests: e.g. "-bngetest car,damage")
+    extra = launch_words(os.environ.get("BNGE_GAME_ARGS", ""))     # (tests: e.g. "-bngetest car,damage")
     win_args += extra
     if launch is not None and launch.mode == "direct":
         return direct_start(launch, use_gcpatch, win_args if IS_WIN else extra, user_dir, steam_args, wrapper,
@@ -1696,7 +1790,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             env.update(steam_env)       # the launch options' variables (after the patch's: the player's win)
             row("Game", "starting" + ("  (with the grass patch)" if lib else ""))
             if wrapper or steam_opts:
-                row("Steam options", " ".join(wrapper + ["%command%"] + steam_opts))
+                row("Steam options", options_summary(steam_args))
             # -userpath is the folder the game puts its version folder in ("current"): the launcher's user folder is
             # that version folder, so the game gets its parent (a Flatpak Steam's folder, the user's report
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
@@ -2885,7 +2979,7 @@ def run(args):
         if line:
             steam_args = split_launch_options(line)
             if any(steam_args):
-                row("Steam options", line)
+                row("Steam options", options_summary(steam_args))
         gpu_env, gpu_note = gpu_plan(args.gpu, environ=dict(os.environ, **steam_args[0]))
         if gpu_env:
             os.environ.update(gpu_env)      # the server inherits them too (its own GPU work: earthfast's compute)
