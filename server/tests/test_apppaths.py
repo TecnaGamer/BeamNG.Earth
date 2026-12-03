@@ -130,7 +130,7 @@ class AskPathTest(unittest.TestCase):
     def test_window_then_text_when_there_is_none(self):
         with mock.patch.object(apppaths, "pick", return_value=("none", None)):
             got = apppaths.ask_path("Where?", "folder", lambda p: p, ask=self.answers("", "/typed"), say=lambda m: None)
-        self.assertEqual(got, apppaths.clean("/typed"))
+        self.assertEqual(got, "/typed")      # (accept gets the answer as typed, as in test_typed: accept cleans it)
 
     def test_window_choice(self):
         with mock.patch.object(apppaths, "pick", return_value=("ok", "/picked")):
