@@ -1824,7 +1824,9 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
     la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
     pad = (roads_near_m() + 1.0) / 110574.0
     padlo = pad / max(0.05, dmath.cos(math.radians(float(np.max(np.abs(la))))))
-    keys = sorted(set(mapcells.cells_for_points(la, lo, pad, padlo)), key=str)
+    # (tq259 r259d, Codex P2 3: the corners' longitudes unwrapped round the frame's origin (cells_for_coords, padded):
+    # a box across +-180 was the world's cells; off the seam cells_for_points' same first call)
+    keys = sorted(set(_cells_round(fr, la, lo, pad, padlo)), key=str)
     out = {}
     with revisit.scope() as rd:
         try:
@@ -1843,6 +1845,17 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
                 _kept_memo.clear()
             _kept_memo[mk] = got
     return got
+
+
+def _cells_round(fr, la, lo, pad, padlo):
+    """(tq259 r259d) mapcells.cells_for_points of a local footprint (la, lo, padded) with its longitudes measured round
+    the frame's origin (cells_for_coords): across +-180 its few cells; elsewhere the same cells_for_bbox call, and
+    cells_near_points beyond the cell budget as cells_for_points."""
+    import mapcells
+    try:
+        return mapcells.cells_for_coords(la, lo, float(fr.lon0), pad_lat=pad, pad_lon=padlo)
+    except ValueError:
+        return mapcells.cells_for_points(la, lo, pad, padlo)
 
 
 def roads_near_m():

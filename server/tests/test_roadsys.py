@@ -3245,6 +3245,54 @@ class NativePinMissingTest(unittest.TestCase):
                 self._field(self.cols, qtaper=tp)
 
 
+class AntimeridianCellsTest(unittest.TestCase):
+    """(tq259 r259d, Codex P2 3, pre-existing) Longitudes are unwrapped round the frame's origin before any bound is
+    taken: roadshape._ground_lines (an 11 m deck west of +180: CellBudgetExceeded, 16384 vs 4096 cells), roads
+    lonlat_len_m (parts_published_short: a 21.93 m deck across +-180 measured ~40000 km), the same bits off the seam."""
+
+    def test_ground_lines_of_a_deck_at_the_seam_read_its_few_cells(self):
+        import roadshape
+        import roadsys
+        from types import SimpleNamespace
+        fr = roadsys.region(10.0, 179.9995)[1]
+        x, y, _ = fr.geodetic_to_enu(10.0, 180.0, 0.0)
+        x, y = float(x), float(y)
+        deck = np.array([[x - 111.0, y], [x - 11.0, y]])
+        asked = []
+        with mock.patch.object(roadshape, "_cell_ground", lambda st, key: asked.append(key) or []):
+            got = roadshape._ground_lines(SimpleNamespace(frame=fr), [deck])
+        self.assertEqual(got, [])
+        self.assertTrue(0 < len(asked) <= 16, len(asked))
+        self.assertEqual(len({k.x for k in asked} & {0, (1 << asked[0].z) - 1}), 2)   # (both sides of the seam)
+        # (off the seam: the cells_for_bbox call of round 694, the same cells)
+        import mapcells
+        fr2 = roadsys.region(40.0, -74.0)[1]
+        deck2 = np.array([[100.0, 100.0], [200.0, 130.0]])
+        seen = []
+        with mock.patch.object(roadshape, "_cell_ground", lambda st, key: seen.append(key) or []):
+            roadshape._ground_lines(SimpleNamespace(frame=fr2), [deck2])
+        reach = roadshape.ANCHOR_MAX_M + roadshape.ANCHOR_PAD_M
+        la, lo, _ = fr2.enu_to_geodetic(np.array([100.0 - reach, 200.0 + reach]), np.array([100.0 - reach, 130.0 + reach]), 0.0)
+        old = mapcells.cells_for_bbox(float(min(la)), float(min(lo)), float(max(la)), float(max(lo)))
+        self.assertEqual(sorted(map(str, seen)), sorted(map(str, old)))
+
+    def test_a_short_deck_across_the_seam_is_short(self):
+        import roads
+        import dmath
+        import math
+        import dnp
+        d = 21.93 / (111320.0 * math.cos(math.radians(10.0)))
+        ring = np.array([[180.0 - d / 2, 10.0], [-180.0 + d / 2, 10.0]])
+        self.assertAlmostEqual(roads.lonlat_len_m(ring), 21.93, places=3)
+        self.assertAlmostEqual(roads.lonlat_len_m(ring[::-1]), 21.93, places=3)
+        rng = np.random.default_rng(7)
+        for _ in range(200):
+            ll = np.cumsum(rng.normal(0, 1e-4, (6, 2)), axis=0) + rng.uniform([-179, -60], [179, 60])
+            c = dmath.cos(math.radians(float(ll[0, 1])))
+            old = float(np.sum(dnp.hypot(np.diff(ll[:, 0]) * c, np.diff(ll[:, 1])) * 111320.0))
+            self.assertEqual(np.float64(roads.lonlat_len_m(ll)).tobytes(), np.float64(old).tobytes())
+
+
 class PinTaperVersionTest(unittest.TestCase):
     """(694, Codex r252r P2) a dig pin's own taper (qtaper) needs a native module that has it: an R1-only build claimed
     690 too and passed the check, then rejected qtaper. Every distinct native behaviour its own version."""

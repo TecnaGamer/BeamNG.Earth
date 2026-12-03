@@ -252,7 +252,9 @@ class Field:
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
         pad = (EMBANK_BUILDING_M + 5.0) / 111320.0
         padlo = pad / max(0.05, dmath.cos(math.radians(float(np.max(np.abs(la))))))
-        for key in sorted(set(mapcells.cells_for_points(la, lo, pad, padlo)), key=str):
+        # (tq259 r259d sweep, Codex P2 3's pattern: longitudes round the frame's origin, roadsys._cells_round)
+        import roadsys
+        for key in sorted(set(roadsys._cells_round(fr, la, lo, pad, padlo)), key=str):
             frame_c, walls = w._walls(key)
             if getattr(walls, "stand_in", False):
                 import revisit

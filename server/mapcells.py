@@ -193,16 +193,18 @@ def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     return [CellKey(z, ix % n, iy) for iy in range(iy0, iy1 + 1) for ix in range(ix0, ix1 + 1)]
 
 
-def cells_for_coords(lat, lon, origin_lon, max_cells=4096):
-    """Cells under a local footprint, with west and east measured around its frame origin."""
+def cells_for_coords(lat, lon, origin_lon, max_cells=4096, pad_lat=0.0, pad_lon=0.0):
+    """Cells under a local footprint, with west and east measured around its frame origin (longitudes unwrapped
+    within a half turn of origin_lon, so a footprint across +-180 is its few cells, never the world's); pad_lat /
+    pad_lon (degrees) grow it (tq259 r259d: cells_for_points' pads; away from +-180 the same cells_for_bbox call)."""
     lon = np.asarray(lon)
     local = np.where(lon < origin_lon - 180., lon + 360., np.where(lon > origin_lon + 180., lon - 360., lon))
-    west, east = float(local.min()), float(local.max())
+    west, east = float(local.min()) - pad_lon, float(local.max()) + pad_lon
     if west < -180.:
         west += 360.
     if east > 180.:
         east -= 360.
-    return cells_for_bbox(float(np.min(lat)), west, float(np.max(lat)), east, max_cells=max_cells)
+    return cells_for_bbox(float(np.min(lat)) - pad_lat, west, float(np.max(lat)) + pad_lat, east, max_cells=max_cells)
 
 
 def cells_for_frame_box(frame, box, pad=0., max_cells=4096):

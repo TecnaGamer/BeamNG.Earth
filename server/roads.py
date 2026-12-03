@@ -11406,6 +11406,17 @@ class _Mapper:
         return (a[0].copy(), a[1].copy()) + tuple(b[2:])
 
 
+def lonlat_len_m(ll):
+    """m: a ring's [(lon, lat)] length as ChainView.parts_published_short measures it (equirectangular at its first
+    vertex). (tq259 r259d, Codex P2 3) Each longitude step wrapped the short way round: a 21.93 m deck across +-180
+    measured ~40000 km and was never short (its kept ends no ramps); |step| <= 180 (everywhere else): the same bits."""
+    ll = np.asarray(ll, np.float64)
+    c = dmath.cos(math.radians(float(ll[0, 1])))
+    dlon = np.diff(ll[:, 0])
+    dlon = np.where(np.abs(dlon) > 180.0, dlon - 360.0 * np.sign(dlon), dlon)
+    return float(np.sum(dnp.hypot(dlon * c, np.diff(ll[:, 1])) * 111320.0))
+
+
 class ChainView:
     """An anchor's view of a ChainStore, with BridgeProfiles' / TunnelProfiles' read side (parts, open_parts,
     piers_in, beams_in, depth_of, _ground, heights, mouths, height, portal_ups, cap_m, mouth): the parts asked for in
@@ -11528,9 +11539,7 @@ class ChainView:
                     ll = np.asarray(ring, np.float64)
                     if len(ll) < 2:
                         continue
-                    c = dmath.cos(math.radians(float(ll[0, 1])))
-                    seg = dnp.hypot(np.diff(ll[:, 0]) * c, np.diff(ll[:, 1])) * 111320.0
-                    if float(np.sum(seg)) <= max_m:
+                    if lonlat_len_m(ll) <= max_m:
                         cand.append((fid, j, ring, i))
             if not cand:
                 continue
