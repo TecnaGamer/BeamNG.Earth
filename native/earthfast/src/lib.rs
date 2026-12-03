@@ -6789,7 +6789,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decks::deck_end_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::road_tapers, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::taper_widths_along, m)?)?;
-    m.add_function(wrap_pyfunction!(tapers::speed_taper, m)?)?;
+    m.add_function(wrap_pyfunction!(tapers::taper_limits, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::lane_flow, m)?)?;
     m.add_function(wrap_pyfunction!(roadlanes::generated_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(roadlanes::lane_flow_cells, m)?)?;
@@ -8108,8 +8108,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 684: road_tapers' lanes (GitHub fork #282): attrs (n, 12) with each road's lanes, lanes on the left and lane
     // width; a road with lanes the one it meets has not tapers even at one width, as long as its added lanes ask; rows
     // (T, 7) with the road met and its end
-    // 685: tapers::speed_taper, a lateral change's taper length for the 3D solve's plan step (fork #319: a road on the
-    // ground pushed aside eases as a lane's taper does)
+    // 685: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
+    // road on the ground pushed aside eases as a lane's taper does)
     m.add("VERSION", 685)?;
     Ok(())
 }

@@ -2565,7 +2565,7 @@ def _frame_grader(frame):
         got = _geo_graders.get(k)
         if got is not None:
             return got
-    _s.store()                                      # (one store for every frame: _State.anchor's)
+    _State.store(_s)                                # (one store for every frame: _State.anchor's)
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
     gr.water = _s.sea.water if getattr(_s, "sea", None) is not None else None

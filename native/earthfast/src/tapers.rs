@@ -31,11 +31,15 @@ pub(crate) fn speed_taper_m(w: f64, v_kmh: f64) -> f64 {
     l_std.max(l_acc).clamp(20.0, 400.0)
 }
 
-/// speed_taper_m for Python: the length (m) a lateral change of w m eases over at v km/h, the quintic smootherstep's
-/// (grade3d.plan: a road on the ground the 3D solve pushes aside eases out to its move and back as a lane's taper does).
+/// speed_taper_m's two terms as limits on a lateral move d(s) along a road at v km/h, for a linear program (grade3d.plan:
+/// a road on the ground the 3D solve pushes aside eases out to its move as a lane's taper does, fork #319). The quintic
+/// smootherstep over L for a change of w rises at 15/8 w / L at most and bends at 10 / sqrt(3) w / L^2 at most (the
+/// 5.77 above); at speed_taper_m's L (its clamp to 20-400 m aside) the first is at most 1.875 / (V min(V / 155, 0.62))
+/// (MUTCD's L_std), the second at most 0.5 m/s^2 / v^2 (L_acc). Returns (|d'| at most, |d''| at most (1/m)).
 #[pyfunction]
-pub fn speed_taper(w: f64, v_kmh: f64) -> f64 {
-    speed_taper_m(w, v_kmh)
+pub fn taper_limits(v_kmh: f64) -> (f64, f64) {
+    let v = v_kmh / 3.6;
+    (1.875 / (v_kmh * (v_kmh / 155.0).min(0.62)), 0.5 / (v * v))
 }
 
 /// Lanes road i has that road j, meeting it end to end (ei, ej: their ends at the joint), has not, on each side
