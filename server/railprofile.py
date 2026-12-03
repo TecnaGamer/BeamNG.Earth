@@ -278,19 +278,15 @@ def _cm(xy):
     return np.round(np.asarray(xy, np.float64).reshape(-1, 2) * 100.0).astype(np.int64)
 
 
-def _end_id(end):
-    """A portal's identity for _TUNNELS' key (_walk's (part, its point at the join), or None: a loose end)."""
-    if end is None:
-        return None
-    q, pt = end
-    return (str(q[0]), q[2], tuple(_cm(pt)[0].tolist()))
-
-
 def _tunnel(frame, akey, load, ground, part):
     """(cm keys (n, 2), z (n,)) of the whole tunnel holding part, laid once and kept; None if it cannot be. The map reads
-    that find the chain and its portals are in the scope that decides the keeping, and the key holds the portals found:
-    a portal missed on a short read (its ground part's cell not there yet) laid the tunnel without it and kept that bed,
-    and the same chain read whole later took it from _TUNNELS, a complete build on a wrong bed (8 m off; Codex r263b 1)."""
+    that find the chain and its portals are in the scope that decides the keeping: a portal missed on a short read (its
+    ground part's cell not there yet) laid the tunnel without it and kept that bed, and the same chain read whole later
+    took it from _TUNNELS, a complete build on a wrong bed (8 m off; Codex r263b 1). The key is the chain's ends and
+    count alone, not its portals: the walks from two parts of one tunnel can read another cell's copy of a part (copies
+    2 mm apart), one finding a portal 0.5 m off and the other not, and a key with the portals laid two beds 8.3 m apart
+    for one tunnel in one run (Codex r265b P1). Which copy is laid first still decides the bed (as before 5b9f57727):
+    one canonical copy per part is the full fix, not made here (tq265-roadnext-r2-design.md)."""
     with revisit.scope() as b:
         got = _tunnel_in(frame, akey, load, ground, part)
     if got is None:
@@ -322,7 +318,7 @@ def _tunnel_in(frame, akey, load, ground, part):
     a0, a1 = tuple(_cm(xy[0])[0]), tuple(_cm(xy[-1])[0])
     if a1 < a0:
         xy, end_a, end_b = xy[::-1], end_b, end_a
-    key = (akey, tuple(_cm(xy[0])[0]), tuple(_cm(xy[-1])[0]), len(xy), _end_id(end_a), _end_id(end_b))
+    key = (akey, tuple(_cm(xy[0])[0]), tuple(_cm(xy[-1])[0]), len(xy))
     with _TUNNELS_LOCK:
         if key in _TUNNELS:
             _TUNNELS.move_to_end(key)
