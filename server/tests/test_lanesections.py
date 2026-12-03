@@ -383,6 +383,40 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def divided(beside=True):
+    """A one-way motorway's carriageway (id000, east along y = 0) of 2 lanes with a 3-lane merge section on its first
+    150 m (merge_to_left), and, beside that section only, 8.5 m north, the other carriageway of the same name running
+    west (id001): the layer of the cell holding both (the A25 at the Bussi-Popoli exit, #275), beside=False the layer of
+    a cell the other carriageway does not reach."""
+    lines = [[(0, 0), (1000, 0)]] + ([[(200, 8.5), (-50, 8.5)]] if beside else [])
+    f = highway(lines)
+    f.attrs["name"] = np.array(["A1"] * len(lines), dtype=object)
+    osmtags.join(f, {1: {"lanes": 2}, 2: {"lanes": 2}})
+    a = np.empty(len(lines), object)
+    a[0] = [(0., .15, "1", {"lanes": "3", "turn:lanes": "through|through|merge_to_left"}), (.15, 1., "3", {"lanes": "2"})]
+    f.attrs[railtags.LANE_PARTS] = a
+    return f
+
+
+class SectionsAcrossCells(unittest.TestCase):
+    def test_a_section_is_as_wide_in_every_cell(self):
+        """Two cells' copies of one road split into its lane sections: the home cell's (the cell of the section's first
+        point) holds the other carriageway beside the merge section, the other cell's does not. Each copy of the
+        section pairs as its home copy does (roads._home_pairing): one width, one median."""
+        home, other = lanesections.split(divided(True), FRAME), lanesections.split(divided(False), FRAME)
+        key = str(roads._home_cells(home)[0])
+        home.__dict__.update(_bnge_cell=(key, "roads", "{}"), _bnge_neighbours=lambda o=other: [o])
+        other.__dict__.update(_bnge_cell=("14/0/0", "roads", "{}"), _bnge_neighbours=lambda h=home: [h])
+        sec = "id000~lanes000000000-150000000"
+        a, b = roads.road_specs(home)[home.index(sec)], roads.road_specs(other)[other.index(sec)]
+        self.assertEqual(a.lanes, 3)
+        self.assertAlmostEqual(a.median, 8.5, delta=.1, msg="paired with the carriageway beside it")
+        self.assertEqual((b.width, b.median, b.oneway, b.dir), (a.width, a.median, a.oneway, a.dir))
+        # (alone, the other cell's copy knows no carriageway beside it)
+        alone = lanesections.split(divided(False), FRAME)
+        self.assertIsNone(roads.road_specs(alone)[alone.index(sec)].median)
+
+
 def deck_fork(ramp_bridge=True):
     """The A7's southbound junction with the B 286 at Schweinfurt (2026-11-16): a motorway whose last section carries
     an exit lane (placed right of the through lanes) up to the joint at (0, 0), where the motorway goes on as a deck
