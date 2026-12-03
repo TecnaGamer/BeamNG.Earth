@@ -12,8 +12,10 @@
 The earthwork is linear in depth: a sample's |z - t| times its w (laws: length x width x speed^2), so a conflict goes
 whole to where it costs least, not shared out as a squared pull shares it. Known and never bent: the joins (one
 height), the clearances (the upper over the lower by its need at least), each path's grade (per segment, laws.glim),
-vertical curve (its change of grade between two segments at most their mean length over R) and a major road's drive
-law as the drivability measure reads it (chords: every chord of the line straight between its samples). Among answers
+vertical curve (its change of grade between two segments at most their mean length over R), a major road's drive
+law as the drivability measure reads it (chords: every chord of the line straight between its samples) and the
+junctions' ground (two roads' overlapping carriageways one pavement, leaning JUNCTION_GRADE at most between their
+lines: problem.shared, "lean"). Among answers
 of one earthwork, the one whose grades change least (TIE of the median sample's cost per m of path and unit of grade change).
 Among those, a free piece (_free: paths the map's joins hold together, all decks and tunnels, which cost no
 earthwork) sits with its mean height nearest its ground's (TIE_FREE per m): nothing else puts it at a height, and
@@ -170,8 +172,8 @@ def chords(c):
 def program(chains, couplings, why):
     """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
     (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
-    curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|), e (a "near"
-    coupling's metres past its value: the junctions' ground, problem.shared)]; groups one per A_ub row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
+    curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|)]; groups one per
+    A_ub row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
     a row each, and Yokohama's block of 4,142 members took 25.4 s on 330,912 rows with them as two rows each, 3.3 s on
     126,816 and 85,281 equalities as parts (#216). The same cost: the least sum of two parts is the |.|."""
     off, ab = _flat(chains, couplings)
@@ -208,9 +210,8 @@ def program(chains, couplings, why):
     F0 = n + 2 * m + 2 * kv
     eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
-    near = [k for k, c in enumerate(couplings) if c[4] == "near"]
-    E0 = F0 + len(free)
-    ncol = E0 + len(near)
+    lean = [k for k, c in enumerate(couplings) if c[4] == "lean"]
+    ncol = F0 + len(free)
     rows, eqs = _Rows(), _Rows()
     if eq:
         e = np.asarray(eq)
@@ -247,22 +248,21 @@ def program(chains, couplings, why):
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
-    if near:
-        # (|z_a - ((1 - t) z_j + t z_j+1)| - e <= its value, e >= 0 costing its weight: no row of it can contradict)
-        g = np.asarray(near)
-        tt = np.array([float(couplings[k][7]) for k in near])
+    if lean:
+        # (|z_a - ((1 - t) z_j + t z_j+1)| <= its value: the junctions' ground, problem.shared)
+        g = np.asarray(lean)
+        tt = np.array([float(couplings[k][6]) for k in lean])
         j0 = ab[g, 1]
         j1 = j0 + (tt > 0)
-        E = E0 + np.arange(len(near))
-        allow = np.array([float(couplings[k][5]) for k in near])
-        rows.add([ab[g, 0], j0, j1, E], [1.0, -(1.0 - tt), -tt, -1.0], allow, ("earth",))
-        rows.add([ab[g, 0], j0, j1, E], [-1.0, 1.0 - tt, tt, -1.0], allow, ("earth",))
+        allow = np.array([float(couplings[k][5]) for k in lean])
+        grp = [why[k] for k in lean]
+        rows.add([ab[g, 0], j0, j1], [1.0, -(1.0 - tt), -tt], allow, grp)
+        rows.add([ab[g, 0], j0, j1], [-1.0, 1.0 - tt, tt], allow, grp)
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
     tie = TIE * unit * (a_ds + b_ds) / 2.0
-    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
-              [float(couplings[k][6]) for k in near]]
+    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit)]
     bounds = [(None, None)] * n + [(0.0, None)] * (ncol - n)
     return c, A, b, A_eq, b_eq, bounds, rows.g, n
 
@@ -380,6 +380,13 @@ def _named(chains, couplings, why, names, core):
             pa, ia, pb, ib, _kind, need = couplings[k][:6]
             q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
             out.append("clearance %.2f m at (%.1f, %.1f): [%s] over [%s]" % (need, q[0], q[1], names[pa], names[pb]))
+        elif g[0] == "ground":
+            ks = [j for j, w in enumerate(why) if w == g]
+            pa, ia, pb = couplings[ks[0]][:3]
+            q = np.asarray(chains[pa]["xy"])[[couplings[k][1] % len(chains[pa]["t"]) for k in ks]]
+            from . import problem as _problem
+            out.append("junction ground (one pavement, lean %.2f at most) (%.1f, %.1f) to (%.1f, %.1f): [%s] with [%s]"
+                       % (_problem.JUNCTION_GRADE, q[0, 0], q[0, 1], q[-1, 0], q[-1, 1], names[pa], names[pb]))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
@@ -440,16 +447,19 @@ def conflict(problem, block=None):
 
 
 def _value(z, off, c):
-    """The coupled quantity z_a - z_b."""
+    """The coupled quantity z_a - z_b (a "lean": z_b between its samples j and j + 1 at t of the way)."""
     def at(p, i):
         return z[off[p] + (i % (off[p + 1] - off[p]))]
+    if c[4] == "lean" and c[6] > 0:
+        return at(c[0], c[1]) - ((1.0 - c[6]) * at(c[2], c[3]) + c[6] * at(c[2], c[3] + 1))
     return at(c[0], c[1]) - at(c[2], c[3])
 
 
 def measure(problem, z):
     """{earthwork (the cost), moved_mean, moved_p99, moved_max (m off the terrain where that costs), grade_excess_max,
     curve_excess_max, drive_excess_max (past the laws; the drive law's in m of the chord's second difference),
-    join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m)}."""
+    lean_excess_max (m past the junctions' ground's lean), join_gap_max (m), clear_short_max (m), clear_short_count
+    (more than 0.05 m)}."""
     off = np.r_[0, np.cumsum([len(c["t"]) for c in problem.chains])].astype(np.int64)
     moved, gx, cx, dx, work = [], [0.0], [0.0], [0.0], 0.0
     for p, c in enumerate(problem.chains):
@@ -470,18 +480,20 @@ def measure(problem, z):
             if len(bound):
                 dx.append(float(max(0.0, (np.abs((coef * zp[cols]).sum(1)) - bound).max())))
     moved = np.concatenate(moved) if moved else np.zeros(1)
-    gap, short, n_short = 0.0, 0.0, 0
+    gap, short, n_short, lean = 0.0, 0.0, 0, 0.0
     for c, (what, _k) in zip(problem.couplings, problem.why):
         v = float(_value(z, off, c))
         if c[4] == "eq":
             gap = max(gap, abs(v - c[5]))
+        elif c[4] == "lean":
+            lean = max(lean, abs(v) - c[5])
         elif what == "clear":
             s = max(0.0, c[5] - v)
             short = max(short, s)
             n_short += s > 0.05
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
-                drive_excess_max=max(dx), join_gap_max=gap,
+                drive_excess_max=max(dx), lean_excess_max=lean, join_gap_max=gap,
                 clear_short_max=short, clear_short_count=n_short)
 
 
@@ -541,7 +553,7 @@ def block_of(problem, samples, c0, c1, reach, path_of=None):
         fa, fb = samples.off[c[0]] + c[1] % n_a, samples.off[c[2]] + c[3] % n_b
         if run_of[fa] < 0 or run_of[fb] < 0:
             continue
-        if c[4] == "near" and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
+        if c[4] == "lean" and c[6] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
             continue                    # (its other side's two samples are one run's)
         cps.append((int(run_of[fa]), int(pos_in[fa]), int(run_of[fb]), int(pos_in[fb])) + tuple(c[4:]))
         why.append(w)

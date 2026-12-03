@@ -48,7 +48,7 @@ def _z(net, sm, sol, key, x=None, y=None):
 def _held(got):
     assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
     assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6, got
-    assert got["drive_excess_max"] < 1e-6, got
+    assert got["drive_excess_max"] < 1e-6 and got["lean_excess_max"] < 1e-6, got
 
 
 def _measured_lift(net, sm, sol, key, cls):
@@ -240,7 +240,7 @@ def test_problem_holds_joins_equal_and_clearances_over():
     # ("ground": t and u leave a's end side by side, one ground with each other while their lines overlap, #230)
     assert {w for w, _k in pr.why} == {"join", "clear", "ground"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] == {"join": "eq", "clear": "ge", "ground": "near"}[what]
+        assert c[4] == {"join": "eq", "clear": "ge", "ground": "lean"}[what]
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -476,6 +476,17 @@ def test_the_junction_s_ground_ends_where_the_travel_lanes_part_whatever_width_t
     assert max(c[5] for c in rows) < problem.JUNCTION_GRADE * 4.8
 
 
+def test_the_junction_s_ground_is_where_the_painted_carriageways_overlap():
+    # (#321: the build lays a road's painted carriageway as one surface, edge strips and parking lanes too, not its
+    # travel lanes alone: two roads 2.4 m of lanes wide, carriageways 3.5 m, 5 m apart, share 2 m of pavement)
+    def rows(pave):
+        ms = [m._replace(lane=1.2, pave=pave) for m in _slip_road()]
+        return _ground_rows(_pose(ms, _hillside)[3])
+    narrow, wide = rows(None), rows(3.5)
+    assert len(wide) > len(narrow)
+    assert max(c[5] for c in wide) > problem.JUNCTION_GRADE * 2.4
+
+
 def _twin_approaches(kind):
     """Two roads side by side 4 m apart, each over a 40 m part of kind, into one node at (0, 0), and a road on."""
     return [_m("a", _line(-200, 2, -40, 2, 41)), _m("a2", _line(-40, 2, 0, 0, 11), kind, level=float(kind == "deck")),
@@ -493,29 +504,33 @@ def test_the_ground_past_a_deck_is_not_its_node_s_ground():
     assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
 
 
-def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():
-    # (held 5 m over the road by its clearance and "near" it at once: the clearance holds, the rest is earth moved)
+def test_the_junction_s_ground_is_a_law_named_by_its_two_roads_when_it_cannot_hold():
+    # (#321: where two carriageways overlap the build lays one surface, so the solve gives it one; held there only by
+    # earthwork, Tamar's service road was left 0.45 m off the residential road on 1.3 m of shared pavement. Held 5 m
+    # over the road by its clearance and on one pavement with it at once: no answer, the two named)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
     _net, _sm, _lw, pr = _pose(ms)
     pu, iu, pl, il = next(c[:4] for c in pr.couplings if c[4] == "ge")
-    pr.couplings.append((pu, iu, pl, il, "near", 0.0, 1000.0, 0.0))
+    pr.couplings.append((pu, iu, pl, il, "lean", 0.0, 0.0))
     pr.why.append(("ground", 0))
-    sol = solve.solve(pr)
-    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    _held(solve.measure(pr, sol.z))
+    with pytest.raises(solve.NotSolved):
+        solve.solve(pr)
+    named = solve.conflict(pr)
+    ground = [ln for ln in named if ln.startswith("junction ground")]
+    assert ground and pr.names[pu] in ground[0] and pr.names[pl] in ground[0], named
 
 
 def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
-    # (a "near" coupling reads the other path's sample and the next: a block takes it where it has both)
+    # (a "lean" coupling reads the other path's sample and the next: a block takes it where it has both)
     _net, sm, _lw, pr, whole, _got = _run(_slip_road(), _hillside)
     bl = solve.blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0)
-    near = [c for b in bl for c in b.couplings if c[4] == "near"]
-    assert near and all(len(c) == 8 for c in near)
+    lean = [c for b in bl for c in b.couplings if c[4] == "lean"]
+    assert lean and all(len(c) == 7 for c in lean)
     for b in bl:
         for pa, ia, pb, jb, kind, *_r in b.couplings:
-            if kind == "near":
-                assert jb + (_r[2] > 0) <= b.runs[pb][2] - b.runs[pb][1]
+            if kind == "lean":
+                assert jb + (_r[1] > 0) <= b.runs[pb][2] - b.runs[pb][1]
     sol = solve.solve_blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0, workers=1)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     slip = sm.of(1)
