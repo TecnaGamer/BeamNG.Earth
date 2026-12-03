@@ -878,7 +878,7 @@ class FakeProcess:
         # "first": the first only; later: what the CPU set reads as after the first read (a cpuset changed meanwhile)
         self.cores, self.tasks, self.readback, self.fail, self.sticky = cores, tasks, readback, fail, sticky
         self.cur = frozenset(start if start is not None else (c for _, cs in cores for c in cs))
-        self.calls, self.reads, self.later = [], 0, later
+        self.calls, self.reads, self.later, self.topology = [], 0, later, True
 
     def get(self, pid=0):
         self.reads += 1
@@ -909,7 +909,8 @@ class FakeProcess:
         ps = [mock.patch.object(cpupin, "WIN", win),
               mock.patch.object(cpupin, "_siblings", side_effect=self.siblings),
               mock.patch.object(cpupin, "_read_sys", side_effect=read),
-              mock.patch.object(cpupin, "_tasks", return_value=self.tasks)]
+              mock.patch.object(cpupin, "_tasks", return_value=self.tasks),
+              mock.patch.object(cpupin, "_topology_known", return_value=self.topology)]
         if win:
             ps += [mock.patch.object(cpupin, "_win_own_mask", side_effect=lambda: frozenset(self.get())),
                    mock.patch.object(cpupin, "_win_cpu_sets_clear", return_value=cpu_sets),
@@ -1310,6 +1311,18 @@ class StartInvariantTest(unittest.TestCase):
                 else:
                     self.assertIsNone(s.server)
                     self.assertIn("not confirmed back", str(s.error))
+
+    def test_topology_unreadable_is_the_split_of_one_class(self):
+        # (own adversarial pass, Codex r259 #7: _siblings' guessed key can merge CPUs of different cores)
+        cores, files = hybrid(6, 8)
+        proc = FakeProcess(cores)
+        proc.topology = False
+        s, _ = self.start(proc, dict(files, **pmu_files(cores, set(range(12)))))
+        self.assertEqual((s.server, s.game), old_split(cores))
+        self.assertEqual(proc.calls, [frozenset(s.server)])
+        self.assertFalse(cpupin.FAST)
+        self.assertIn("core topology unreadable", cpupin.describe())
+        self.assertTrue(cpupin._topology_known([0]) in (True, False))      # (the real reader runs)
 
     def test_one_snapshot_feeds_plan_cap_rollback_and_read_back(self):
         # the CPU set reads differently after the first read (a cpuset changed during the start): every use is the

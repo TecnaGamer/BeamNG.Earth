@@ -576,6 +576,19 @@ Split = namedtuple("Split", "server game cap error")    # the CPU sets (None, No
 NO_SPLIT = Split(None, None, None, None)
 
 
+def _topology_known(cpus):
+    """Every CPU's core_id and physical_package_id readable (Linux): else _siblings guesses a core per CPU, and its
+    guess's key (0, cpu) can fall on a real core's, merging CPUs of different cores (Codex r259 #7)."""
+    for cpu in cpus:
+        base = f"/sys/devices/system/cpu/cpu{cpu}/topology/"
+        try:
+            int(open(base + "core_id").read())
+            int(open(base + "physical_package_id").read())
+        except (OSError, ValueError):
+            return False
+    return True
+
+
 def _tasks():
     """The number of threads of this process (Linux), None when it cannot be told."""
     try:
@@ -653,6 +666,8 @@ def start_split(share=SERVER_SHARE, read=None):
     else:
         n = _tasks()
         why = "" if n == 1 else f"{n} threads: one class" if n else "threads unreadable: one class"
+        if not why and not _topology_known(start):
+            why = "core topology unreadable: one class"
     error = None
     try:
         cores = _siblings(sorted(start)) if start else None     # (None: dev's own read, start unknown)
