@@ -1796,6 +1796,38 @@ class Round16CliffPublicationTest(unittest.TestCase):
                 self.assertEqual(cliffsettings.CliffSettings.from_env(child).textures, want)
 
 
+class Round16OwnPassTest(unittest.TestCase):
+    """tq259 round 16 own pass: a restart generation (no first read) freezes anew from the file as saved then, and
+    its child honours that generation's publication, not the first's; the launcher's own environment never holds a
+    publication (it would make every later freeze and a direct earthd start from it take a stale choice)."""
+
+    def test_restart_generation_freezes_anew(self):
+        import cliffsettings
+        import cliffstock
+        import launcher
+        name = cliffsettings.CHOICES_ENV
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        with mock.patch.dict(os.environ, dict(Round8EnvTest.clean_env(self), BNE_CLIFFS="on"), clear=True), \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "telemetry_on", return_value=False), \
+                mock.patch.object(launcher, "app_settings", return_value={}), \
+                mock.patch.object(cliffstock, "prepare_enabled"):
+            write_settings(folder, {"version": 4, "cliffTextures": "4k"})
+            read, _plan = launcher.first_start(folder, launcher.server_profile(folder, []))
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"), read=read)
+            first = popen.call_args.kwargs["env"]
+            write_settings(folder, {"version": 4, "cliffTextures": "bundled"})     # (changed on the page)
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"))  # (the restart: read anew)
+            second = popen.call_args.kwargs["env"]
+            self.assertNotIn(name, os.environ, "no publication in the launcher's own environment")
+        self.assertEqual(cliffsettings.CliffSettings.from_env(first).textures, "4k")
+        self.assertEqual(cliffsettings.CliffSettings.from_env(second).textures, "bundled")
+        own = Round16CliffPublicationTest.capture(self, second, {"version": 4, "cliffTextures": "4k"})[0]
+        self.assertEqual(own.textures, "bundled", "the restarted child: its generation's publication")
+
+
 class Round8UploadsTest(unittest.TestCase):
     """tq259 round 8, Codex r259j #8: earthd's rule for sending anything (earthargs.reports_allowed: --telemetry on,
     not --offline, no CI, BNE_TELEMETRY not off) is published to its workers (UPLOADS_ENV, start_cores) and gates the
