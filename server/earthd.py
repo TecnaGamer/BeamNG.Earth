@@ -82,7 +82,7 @@ from collections import OrderedDict, deque  # noqa: E402
 import concurrent.futures  # noqa: E402
 import multiprocessing  # noqa: E402
 from runtimeprofiler import ThreadPoolExecutor  # noqa: E402
-from dataclasses import dataclass, field, replace  # noqa: E402
+from dataclasses import dataclass, field, fields, replace  # noqa: E402
 
 import numpy as np  # noqa: E402
 import dmath
@@ -8218,14 +8218,28 @@ class Server:
         fut = farowner.join(self, ck)
         return asyncio.shield(fut) if fut is not None else self.tile(anchor, tile)
 
+    @staticmethod
+    def _restamped(live, snap, renewed):
+        """The renewal's record to publish: live (the slot's record as it is now) with the fields the restamp wrote
+        (renewed's that are not snap's, the copy it was given: material and shape). A restamped record carries every
+        field the old record has at publication (Codex r259u S3: the worker's older copy republished a region wait the
+        loop had settled meanwhile, its waiter gone)."""
+        wrote = {f.name: getattr(renewed, f.name) for f in fields(renewed)
+                 if getattr(renewed, f.name) is not getattr(snap, f.name)}
+        return replace(live, **wrote)
+
     async def _renew_slot(self, loop, lease, info, anchor, tile):
         """The renewal under lease (start_renewal admitted it): restamp, or rebuild as a new attempt of the same lease.
         It publishes only while it holds the slot and releases only its own lease (a re-render its rebuild's record
         queued keeps its own: farowner O2); a running write keeps the lease until it is done, even if this task is
         cancelled."""
         ck = lease.ck
+        # The worker restamps a frozen copy (snap), never the live record: the loop changes info meanwhile (a region's
+        # report settles cm_pending and drops its waiter, a stale mark, the repeat count), and the restamp's result
+        # is merged onto info as it is at publication (_restamped; Codex r259u S3).
+        snap = replace(info)
         try:
-            work = farowner.dispatch(loop, self.tile_pool, self._write_reslot, ck, info)
+            work = farowner.dispatch(loop, self.tile_pool, self._write_reslot, ck, snap)
         except Exception as exc:        # (refused: it never runs, the lease goes)
             farowner.release(self, lease)
             return await self._renew_refused(ck, exc)
@@ -8244,11 +8258,9 @@ class Server:
                 return await asyncio.shield(work)
             if not farowner.holds(self, lease):
                 return self.tiles.get(ck, renewed)
-            out = matslotsmod.finish_renewal(self, ck, info, renewed)
-            if info.stale and not out.stale:
-                # marked stale during the restamp (a region's correction, best photos, snow) after the worker's copy
-                # read the flag: kept
-                out.stale, out.retex_repeat = True, info.retex_repeat
+            # (marked stale during the restamp (a region's correction, best photos, snow) after the worker's copy:
+            # kept, as every other field the loop changed meanwhile)
+            out = matslotsmod.finish_renewal(self, ck, info, self._restamped(info, snap, renewed))
             if out.stale:
                 # a stale record's re-render request made before or while the renewal held the slot was passed over
                 # (_retex_pick: busy): asked again once the lease is released (farowner O6, _far_redo below)

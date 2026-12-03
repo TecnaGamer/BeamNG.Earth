@@ -668,6 +668,70 @@ class WholeInvariant(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(h.violations, [])
 
+    def test_s3_r16_restamp_carries_every_field_the_loop_changed_meanwhile(self):
+        """Codex r259u S3 (invariant: a restamped record carries every field the old record has at publication, only
+        the material and its shape written by the restamp). The worker's copy is taken before a region's report
+        settles the live record's wait (cm_pending less R, the waiter dropped); finish_renewal published the older
+        copy, still waiting for R that no report will name again. Every TileInfo field: the loop changes the live
+        record while the restamp runs (R settled through _cm_ready, the rest set in place), and the published record
+        holds each live value, material and shape the restamp's. Bounded: no re-render starts (nothing went stale)."""
+        import numpy as np
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 1, 3)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+        R, R2 = (911, 1600), (912, 1600)
+        s.colormatch = SimpleNamespace(status=lambda r: None if r == R2 else True)
+
+        def reslot(ck_, info_):
+            # the worker's copy first, then the window before the loop publishes it (production: write_renewal's
+            # replace() on the tile worker, the loop running reports until the future's result is read)
+            copy = dataclasses.replace(info_, material="bngEarthFar_new", shape="slot_new.cdae")
+            wid, gate = h._enter("reslot", ck_)
+            try:
+                if not gate.wait(WAIT_S):
+                    raise AssertionError("reslot gate not opened")
+                return copy
+            finally:
+                h._leave(ck_, wid)
+        s._write_reslot = reslot
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            info.cm_pending = frozenset({R, R2})
+            s.cm_waiting = {R: {ck}, R2: {ck}}
+            req = s.renew_slot(ck, info, h.anchor, tile)
+            w = await h.entered_n("reslot", ck, 1)
+            s._cm_ready(R, False)                       # (settled: R reported, unchanged)
+            # every other field changed in place by the loop (a sentinel per field; grid an array of its own)
+            skip = {"material", "shape", "cm_pending", "stale", "tile"}
+            for n, f in enumerate(dataclasses.fields(earthd.TileInfo)):
+                if f.name in skip:
+                    continue
+                old = getattr(info, f.name)
+                new = (np.zeros(2, np.float32) if f.name == "grid" else frozenset({f"src{n}"}) if f.name == "credits"
+                       else (n, n) if f.name == "frame" else [n, n, n] if f.name == "pos"
+                       else f"v{n}" if isinstance(old, str) or old is None else type(old)(n + 7))
+                setattr(info, f.name, new)
+            live = dataclasses.replace(info)
+            h.open(w)
+            await asyncio.wait_for(req, WAIT_S)
+            out = s.tiles[ck]
+            for f in dataclasses.fields(earthd.TileInfo):
+                if f.name in ("material", "shape"):
+                    continue
+                self.assertIs(getattr(out, f.name), getattr(live, f.name), f.name)
+            self.assertEqual((out.material, out.shape), ("bngEarthFar_new", "slot_new.cdae"))
+            self.assertEqual(out.cm_pending, frozenset({R2}))
+            self.assertEqual(s.cm_waiting, {R2: {ck}})
+            h.open_all()
+            await h.until(lambda: not s.far_owner and not s.retex_busy, "the slot idle")
+            self.assertEqual([e for e in h.entered if e[0] in ("build", "retex")], [])    # (no re-render: bounded)
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+
     def test_every_writer_pair_in_every_order(self):
         asked = {}
         for i, (a, b, b_first) in enumerate(itertools.product(self.KINDS, self.KINDS, (False, True))):
