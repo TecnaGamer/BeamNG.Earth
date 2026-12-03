@@ -889,6 +889,8 @@ local clock = 0
 -- miles up): off above SHADOW_EYE_M while the map is open, the sky's own setting back otherwise.
 M.SHADOW_EYE_M = 1600
 local shadowSaved = nil         -- the sky's castShadows while the map holds it off
+local previewSent = true        -- farfield.setPreview(true) may be on: sent since the map last closed (tq263; true at
+                                -- load, so a reloaded map3d still turns a preview left on off once)
 local function holdShadows(off)
   local sky = scenetree.findObject('sunsky')
   if not sky then shadowSaved = nil return end
@@ -905,8 +907,13 @@ end
 
 function M.onUpdate(dtReal)
   if not active then
-    holdShadows(false)
-    pcall(function() require('beamngEarth/farfield').setPreview(false) end)
+    -- (closed, the default in every level: nothing to restore makes holdShadows(false) a no-op, and setPreview(false)
+    -- once is enough as only this file turns the preview on: no engine lookup or closure a frame, tq263)
+    if shadowSaved ~= nil then holdShadows(false) end
+    if previewSent then
+      previewSent = false
+      pcall(function() require('beamngEarth/farfield').setPreview(false) end)
+    end
     if labels.sent ~= -1 then       -- (the map closed: the screen's labels go)
       labels.sent = -1
       hook('BngEarthMap3dLabels', {v = -1, items = {}})
@@ -919,6 +926,7 @@ function M.onUpdate(dtReal)
       local eye = gc.dist * math.sin(gc.pitch)
       holdShadows(eye > M.SHADOW_EYE_M)
       -- (each new far tile shown as it loads, not when its whole swap group has: farfield.setPreview)
+      previewSent = true
       pcall(function() require('beamngEarth/farfield').setPreview(true, eye) end)
     end
   end

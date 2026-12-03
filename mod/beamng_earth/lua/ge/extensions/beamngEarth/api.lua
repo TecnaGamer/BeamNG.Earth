@@ -97,14 +97,16 @@ function M.inWorld()
 end
 -- The world loaded round the player and nothing on its way (not teleporting, not being set down): the time to read
 -- a position that means something, or to start a job.
-function M.ready()
-  local st, c = state(), core()
+-- (readyOf: M.ready for a core state already read; onUpdate passes its own, read once a frame, tq263)
+local function readyOf(st)
+  local c = core()
   -- (a rebase moves the origin under the player without a stop: still ready; a teleport is not)
   local tp = st and st.pending and st.pending.purpose == 'teleport'
   if not (st and st.inOurLevel and st.anchor and st.player and not tp and M.connected()) then return false end
   local ok, ground = pcall(c.groundReady)
   return ok and ground == true
 end
+function M.ready() return readyOf(state()) end
 
 ------------------------------------------------------------------------------------------
 -- where the player is
@@ -672,12 +674,17 @@ function M.onUpdate(dtReal)
   if next(placeReqs) then placesTimeouts() end
   local st = state()
   if not st then wasReady, teleporting = false, false return end
+  local fired = false
   if content.kinds then
     if not st.inOurLevel then content.kinds, content.box, content.n = nil, nil, 0
-    elseif clock - content.lastAt >= M.CONTENT_GAP_S then fireContent() end
+    elseif clock - content.lastAt >= M.CONTENT_GAP_S then fireContent(); fired = true end
   end
   if st.pending and st.pending.purpose == 'teleport' then teleporting = true end
-  local ready = M.ready()
+  -- (core's state read once a frame: c._state() returns its st table; read again only after add-on listeners ran,
+  -- one of which could have reloaded the level, which makes a new st)
+  local rst = st
+  if fired then rst = state() end
+  local ready = readyOf(rst)
   if ready and not wasReady then
     local lat, lon = M.position()
     if teleporting then M._event('teleported', { lat = lat, lon = lon }) end

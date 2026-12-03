@@ -1554,10 +1554,21 @@ end
 
 -- The shown tile containing (x, y) in `set` (live, or old with anchor a: keys 'a/L_i_j'), finest
 -- level first, from the exact level up: at most MAX_LEVEL - exactLevel + 1 table lookups.
+-- (the live set's key of each level kept while the player stays in its cell: no number formatting a frame for the
+-- exactMiss metric, tq263. Cells 0 are not kept: floor can give -0, which formats as '-0' but compares equal to 0.)
+local liveKeys = {}            -- level -> { ix, iy, key }
 local function shownAt(set, sess, a, x, y)
   for l = exactLevel, M.MAX_LEVEL do
     local s = lattice.L0 * 2 ^ l
-    local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)
+    local ix, iy = floor(x / s), floor(y / s)
+    local k
+    local c = a == nil and ix ~= 0 and iy ~= 0 and liveKeys[l]
+    if c and c[1] == ix and c[2] == iy then
+      k = c[3]
+    else
+      k = l .. '_' .. ix .. '_' .. iy
+      if a == nil and ix ~= 0 and iy ~= 0 then liveKeys[l] = { ix, iy, k } end
+    end
     local inst = set[a ~= nil and oldKey(sess, a, k) or k]
     if inst and inst.shown and not inst.failed and not inst.doomed then return inst end
   end
