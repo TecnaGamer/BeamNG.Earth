@@ -2501,10 +2501,6 @@ def main():
                          "Input, play time), direct (the game's own program with -nosteam: no Steam client needed), "
                          "auto (the default: a Steam copy through Steam, an Epic Games copy directly)")
     ap.add_argument("--user-dir", help="BeamNG.drive user folder (default: found)")
-    ap.add_argument("--reset-shader-cache", action="store_true",
-                    help="move the game's compiled shaders aside before this start (Linux and Proton; only with "
-                         "BeamNG.drive closed), when cars or the ground are black from orbit; the start after it "
-                         "takes longer while the game builds them again")
     ap.add_argument("--proton", dest="build", action="store_const", const="proton",
                     help="Linux: the game is the Windows build under Proton")
     ap.add_argument("--native", dest="build", action="store_const", const="native",
@@ -2871,36 +2867,27 @@ def run(args):
             sky = skypatch.apply(gdir, os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
                                  os.path.join(apppaths.data_dir(), "skypatch"))
             if sky == "patched":
-                row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept)")
-            # the game's compiled-shader caches are never moved by the launcher itself (tq259 C0, Codex d258: no
-            # check here can keep a game from using them meanwhile); a cache that may still hold the old sky is told,
-            # read only (a stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249), and the
-            # player moves it with --reset-shader-cache. Windows: the manual step, on a start that wrote a shader.
+                row("Sky", "sky shader files patched (two lines of the game's sky shader; original kept)")
+            # the game's compiled-shader caches are never moved, renamed or deleted by the launcher (tq259 C0-minus,
+            # Codex d258 and r259-skypatch: no check here can keep a game from using them, and the folder found may
+            # not be the one the game opens); a cache that may still hold the old sky is only told, read only (a
+            # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249), with the manual step
             stale = {}
             if sky in ("patched", "current"):
                 stale = skypatch.stale_caches(gdir, user_dir, sky == "patched")
                 line = skypatch.stale_line(stale)
-                if line and not getattr(args, "reset_shader_cache", False) and \
-                        (stale.get("state") != "unsupported" or sky == "patched"):
+                if line:
                     row("Sky", line)
             if build == "proton" and gdir is None:
                 row("Sky", "not patched: the game's Steam copy could not be told apart (its app manifest in none or "
                            "in more than one Steam library)")
             # diagnostics for reports (a log line only, nothing sent): the game's build, its renderer, the patch
-            row("Sky shader", f"{sky}, caches {stale.get('state', 'not looked at')}; game "
+            newer = f" ({len(stale['newer'])} newer than the patch)" if stale.get("newer") else ""
+            row("Sky shader", f"{sky}, caches {stale.get('state', 'not looked at')}{newer}; game "
                               f"{skypatch.game_build(gdir) or '?'}; "
                               f"graphics API {skypatch.graphics_api(user_dir, getattr(args, 'gfx', ''))}")
         except Exception as e:      # (never in the way of a start)
             row("Sky", f"not patched ({type(e).__name__}: {e})")
-    if getattr(args, "reset_shader_cache", False):
-        # the player's own reset (skypatch.reset_cache): refused unless the start's check and a fresh process query
-        # both say the game is closed; it only renames the cache files inside temp/shaders (never a link, a FIFO or a
-        # hard link) and certifies nothing
-        try:
-            import skypatch
-            row("Sky", skypatch.reset_line(skypatch.reset_cache(user_dir, lambda: True if running else game_alive())))
-        except Exception as e:      # (never in the way of a start)
-            row("Sky", f"shader caches not moved ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
     port_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     port_parser.add_argument("--port", type=int, default=SERVER_PORT)

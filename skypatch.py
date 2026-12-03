@@ -108,7 +108,7 @@ def _read_text(path):
 
 
 _FD_OK = (os.rename in os.supports_dir_fd and os.stat in os.supports_dir_fd and os.unlink in os.supports_dir_fd
-          and os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+          and os.open in os.supports_dir_fd
           and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"))
 
 
@@ -125,9 +125,8 @@ def _write(path, text):
     """path's new text, atomically: a new temporary file of our own beside it (O_CREAT | O_EXCL: never an existing
     file or a link opened and truncated) renamed over it (a rename replaces a link at path, never writes through it);
     the file's permissions kept, set through the temporary file's descriptor (never a chmod by name). POSIX: the
-    folder opened once, the create, the rename and the check relative to it (_write_at). Windows (no dir_fd; not
-    where reset_cache is 'unsupported'): mkstemp, os.replace by name, as the launcher did before (Windows modes are only
-    the read-only bit: left as created)."""
+    folder opened once, the create, the rename and the check relative to it (_write_at). Windows (no dir_fd):
+    mkstemp, os.replace by name, as the launcher did before (Windows modes are only the read-only bit: left as created)."""
     folder, base = os.path.split(path)
     data = text.encode("utf-8")
     if _fd_ok():
@@ -289,7 +288,7 @@ def apply(game_dir, mod_dir, backup_dir):
     """Patch the game's shaders in place (originals kept in backup_dir) and set our mod's flag: 'patched' (a game
     file written this start), 'current' (patched already), 'skipped' (no game folder or file, or code we do not
     know: the flag removed) or 'failed' (a game file could not be written). The game's shader caches are never
-    touched here (tq259 C0: stale_caches tells, reset_cache moves them only when the player asks). (The shader files
+    touched here or anywhere else (tq259 C0-minus: stale_caches only tells; the player deletes them). (The shader files
     are written while a game runs too, as before: each a whole-file rename, so the game reads the old text or the
     new.)"""
     return _apply(game_dir, mod_dir, backup_dir)
@@ -354,7 +353,7 @@ def _apply(game_dir, mod_dir, backup_dir):
 
 def restore(game_dir, mod_dir=None):
     """The game's original shaders back (our lines undone) and our flag removed: 'restored', 'original' (not
-    patched) or 'failed'. The caches are not touched (stale_caches / reset_cache, as after a patch)."""
+    patched) or 'failed'. The caches are not touched (stale_caches only tells, as after a patch)."""
     if mod_dir:
         _flag(mod_dir, False)
     changed = False
@@ -389,7 +388,7 @@ def restore(game_dir, mod_dir=None):
 # The game's compiled-shader caches in the user folder's temp/shaders, one set per graphics API (listed on a Windows test
 # PC and on Linux, 2026-12-02): it keeps serving the old build of the camera volume from them after the patch (tq249: a
 # shaders.d3d12.db written days after the patch still drew objects black above the atmosphere on D3D12; moving it aside
-# fixed it). Exactly these names (in any case: Wine's lookups ignore it) are looked at, and moved only by reset_cache.
+# fixed it). Exactly these names (in any case: Wine's lookups ignore it) are looked at; nothing here moves them.
 CACHE_DIR = "temp/shaders"
 CACHE_FILES = ("shaders.db",                                    # DirectX 11
                "shaders.d3d12.db", "pipelinecache.d3d12.db",    # DirectX 12
@@ -473,143 +472,89 @@ def _gfx_device(line):
     return None
 
 
-class Refused(Exception):
-    """Something in temp/shaders that is not left to us (a link, a folder where a file should be, a FIFO, a hard
-    link, two names differing in case, too many entries): nothing moved."""
-
-
+# The hint (tq259 C0-minus, Codex r259-skypatch): READ ONLY. Nothing here creates, opens, writes, renames or removes
+# anything in the user folder; the caches are found by listing their folders and looked at with lstat, and what
+# that finds changes only the text the launcher prints. Races (the game or the player changing temp/shaders while
+# it is listed) change only the hint. The player deletes the files by hand (the launcher's line says which).
 ENTRY_MAX = 4096                    # entries listed in one folder at most (temp/shaders holds a handful)
-_DIR = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NONBLOCK", 0) | _CLOEXEC
 
 
-def _names(fd):
-    """The entry names of the open folder fd, at most ENTRY_MAX (more: Refused, never an unbounded listing)."""
-    out = []
-    with os.scandir(fd) as it:
+class _Odd(Exception):
+    """Something where temp/shaders or a cache file should be that the hint does not look into (a link, a file or
+    FIFO for a folder, a cache name that is not a plain file, two names differing only in case, too many
+    entries): stale_caches says 'unknown' with it."""
+
+
+def _entries(path):
+    """{lower-case name: [DirEntry, ...]} of the folder at path, at most ENTRY_MAX entries (more: _Odd, never an
+    unbounded listing). One opendir (O_DIRECTORY: a FIFO or a file fails ENOTDIR, it never waits); nothing inside
+    is opened."""
+    out, n = {}, 0
+    with os.scandir(path) as it:
         for e in it:
-            out.append(e.name)
-            if len(out) > ENTRY_MAX:
-                raise Refused(f"more than {ENTRY_MAX} entries in a folder: left alone")
+            n += 1
+            if n > ENTRY_MAX:
+                raise _Odd(f"more than {ENTRY_MAX} entries in {os.path.basename(path) or path}")
+            out.setdefault(e.name.lower(), []).append(e)
     return out
 
 
-def _child(fd, part):
-    """The folder named part (in any case) inside the open folder fd, opened itself (O_NOFOLLOW | O_DIRECTORY: never
-    through a link; a FIFO fails ENOTDIR before any wait), or None when there is none. Refused for a link, for
-    anything that is not a folder and for two entries of that name. Never creates anything."""
-    names = [n for n in _names(fd) if n.lower() == part]
-    if len(names) > 1:
-        raise Refused(f"{len(names)} entries named {part} (differing in case): left alone")
-    if not names:
+def _subfolder(path, part):
+    """The folder named part (in any case: Wine's lookups ignore it) in the folder at path, or None when there is
+    none; _Odd for a link, anything that is not a folder, or two entries of that name (never descended into)."""
+    found = _entries(path).get(part, [])
+    if len(found) > 1:
+        raise _Odd(f"{len(found)} entries named {part} (differing in case)")
+    if not found:
         return None
-    try:
-        return os.open(names[0], _DIR | os.O_NOFOLLOW, dir_fd=fd)
-    except OSError as e:
-        if e.errno in (errno.ELOOP, errno.ENOTDIR, errno.EMLINK):
-            raise Refused(f"{names[0]} is a link or not a folder: left alone") from None
-        raise
-
-
-class _Shaders:
-    """One user folder's temp/shaders held open: the user folder opened once (the configured path, its own links
-    followed: the player's folder may live on another drive), temp and shaders each opened inside the descriptor
-    above; fd is the shaders folder (None: not there). Every later call - the listing, the lstat checks, the renames
-    - is relative to fd: no path is resolved again, nothing leaves the folder, nothing is opened inside it."""
-
-    def __init__(self, user_dir):
-        self.fds, self.fd = [], None
-        try:
-            fd = os.open(user_dir, _DIR)
-            self.fds.append(fd)
-            for part in CACHE_DIR.split("/"):
-                fd = _child(fd, part)
-                if fd is None:
-                    return
-                self.fds.append(fd)
-            self.fd = fd
-        except BaseException:
-            self.close()
-            raise
-
-    def close(self):
-        for fd in reversed(self.fds):
-            os.close(fd)
-        self.fds, self.fd = [], None
-
-    def known(self):
-        """The entries with a cache file's name, sorted; Refused for two of one name (differing in case)."""
-        names = sorted(n for n in _names(self.fd) if n.lower() in CACHE_FILES)
-        lower = [n.lower() for n in names]
-        dup = sorted({n for n in lower if lower.count(n) > 1})
-        if dup:
-            raise Refused(f"two entries named {dup[0]} (differing in case): left alone")
-        return names
-
-    def lstat(self, name):
-        return os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+    e = found[0]
+    if e.is_symlink() or not e.is_dir(follow_symlinks=False):
+        raise _Odd(f"{e.name} is a link or not a folder")
+    return e.path
 
 
 def _err(e):
     return e.strerror or type(e).__name__
 
 
-def _alive(alive):
-    """The game may be running: anything but a plain False from alive() (no way to ask, an answer of None for a
-    process query that failed, an exception)."""
-    if alive is None:
-        return True
-    try:
-        return alive() is not False
-    except Exception:
-        return True
-
-
-def _open_shaders(user_dir, out):
-    """_Shaders for user_dir, or None with out['state'] set ('none': no user folder or no temp/shaders; 'refused' /
-    'failed' with the reason in out['failed'])."""
-    try:
-        tree = _Shaders(user_dir)
-    except FileNotFoundError:
-        return None
-    except Refused as e:
-        out["state"], out["failed"] = "refused", [(CACHE_DIR, str(e))]
-        return None
-    except OSError as e:
-        out["state"], out["failed"] = "failed", [(CACHE_DIR, _err(e))]
-        return None
-    if tree.fd is None:
-        tree.close()
-        return None
-    return tree
-
-
 def stale_caches(game_dir, user_dir, patched_now):
-    """Whether the game's shader caches MAY still hold the unpatched sky (tq259 C0: told, never moved by itself).
-    READ ONLY: nothing is created, opened, written or renamed in the user folder; folders opened as in _Shaders,
-    the listing bounded, cache entries only lstat'ed. {'state': ..., 'names': [...]}: 'may' (cache files there and a
-    game shader written this start, or a cache file older than the newest of the three patched shader files), 'none'
-    (no cache, or every cache file newer), 'unknown' (temp/shaders or the game files could not be looked at: reason
-    in 'why'), 'unsupported' (no descriptor-relative calls: Windows). A hint, never proof either way: a cache
-    rewritten after the patch can still hold the old build (a renderer that does not key on the compute shader's
-    text), and an old file can hold only other shaders."""
-    out = {"state": "none", "names": [], "failed": []}
+    """Whether the game's shader caches in user_dir MAY still hold the unpatched sky: a hint for the launcher's line,
+    never proof either way, never a reason to change anything (see above). {'state', 'names', 'newer', 'folder',
+    'why'}: 'may' (cache files there - names - and a game shader written this start, or a cache file older than
+    the newest of the three patched shader files), 'none' (no cache file; or every one newer than the patch, those
+    in 'newer': a cache rewritten after the patch can still hold the old build, which is why the README keeps the
+    manual step), 'unknown' (temp/shaders or the game's files could not be looked at: the reason in 'why').
+    'folder' is the temp/shaders path looked at (the user folder the launcher found; it is named, not trusted to be
+    the one the game opens)."""
+    out = {"state": "none", "names": [], "newer": [], "folder": None, "why": ""}
     if not user_dir:
         return out
-    if not _fd_ok():
-        out["state"] = "unsupported"
-        return out
-    tree = _open_shaders(user_dir, out)
-    if tree is None:
-        if out["state"] != "none":
-            out["state"] = "unknown"
-        return out
+    out["folder"] = os.path.join(user_dir, *CACHE_DIR.split("/"))
     try:
-        found = [(n, tree.lstat(n).st_mtime) for n in tree.known()]
-    except (Refused, OSError) as e:
-        out["state"], out["failed"] = "unknown", [(CACHE_DIR, str(e) if isinstance(e, Refused) else _err(e))]
+        path = user_dir
+        for part in CACHE_DIR.split("/"):
+            path = _subfolder(path, part)
+            if path is None:
+                return out
+        out["folder"] = path
+        found = []
+        for key, es in sorted(_entries(path).items()):
+            if key not in CACHE_FILES:
+                continue
+            if len(es) > 1:
+                raise _Odd(f"two entries named {key} (differing in case)")
+            st = es[0].stat(follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode):
+                raise _Odd(f"{es[0].name} is not a plain file")
+            found.append((es[0].name, st.st_mtime))
+    except FileNotFoundError:
         return out
-    finally:
-        tree.close()
+    except _Odd as e:
+        out["state"], out["why"] = "unknown", str(e)
+        return out
+    except OSError as e:
+        out["state"], out["why"] = "unknown", _err(e)
+        return out
     if not found:
         return out
     if patched_now:
@@ -619,137 +564,38 @@ def stale_caches(game_dir, user_dir, patched_now):
     for rel in (SHADER, MAIN, SKY):
         try:
             m = os.stat(_game_path(game_dir, rel)).st_mtime
-        except (OSError, TypeError):
+        except (OSError, TypeError, ValueError):
             continue
         newest = m if newest is None else max(newest, m)
     if newest is None:
-        out["state"], out["failed"] = "unknown", [("game", "its shader files could not be looked at")]
+        out["state"], out["why"] = "unknown", "the game's shader files could not be looked at"
         return out
-    old = [n for n, m in found if m < newest]
-    if old:
-        out["state"], out["names"] = "may", old
+    out["names"] = [n for n, m in found if m < newest]
+    out["newer"] = [n for n, m in found if m >= newest]
+    if out["names"]:
+        out["state"] = "may"
     return out
 
 
-ASIDE_MARK = ".bnge-old-"           # a moved cache: <name>.bnge-old-<random hex> (dev's set-aside was <name>.bnge-old)
-
-
-def reset_cache(user_dir, alive):
-    """The player's explicit reset (the launcher's --reset-shader-cache): the game's compiled shaders of every
-    graphics API moved aside inside temp/shaders, so the game builds them again from the shader files.
-    {'state': ..., 'moved': [(name, new name)], 'failed': [(name, why)]}; state 'reset' (every cache file seen was
-    moved; also with none there), 'none' (no user folder or no temp/shaders), 'running' (alive() did not answer a
-    plain False: nothing moved), 'refused' (a link, FIFO, folder, hard link or two names differing in case where a
-    cache file or its folders should be: nothing moved), 'failed' (an error: what was moved is listed) or
-    'unsupported' (no descriptor-relative calls: Windows, nothing touched).
-
-    What it does and nothing else: opens the folders (_Shaders), lists temp/shaders once (bounded), lstat's every
-    cache-named entry and refuses unless ALL are plain files with one link, asks alive() once, then per file
-    renameat(name, name + ASIDE_MARK + random) relative to the held shaders descriptor, the new name checked free
-    first (a fresh random name: never replaces an entry, and a rename onto a hard link of the same file cannot
-    happen). It never opens, writes, truncates or removes a file, never creates a folder, never leaves temp/shaders.
-    It certifies nothing: alive() is a reason to refuse, not a lock (a game started by Steam between the question
-    and the renames keeps its open files; what it writes back is a cache the player can reset again). After a
-    rename the old name is looked at again: an entry there (written meanwhile) is reported, not hidden."""
-    out = {"state": "none", "moved": [], "failed": []}
-    if not user_dir:
-        return out
-    if not _fd_ok():
-        out["state"] = "unsupported"
-        return out
-    tree = _open_shaders(user_dir, out)
-    if tree is None:
-        return out
-    try:
-        out["state"] = _reset(tree, alive, out["moved"], out["failed"])
-    except Refused as e:
-        out["failed"].append((CACHE_DIR, str(e)))
-        out["state"] = "refused" if not out["moved"] else "failed"
-    except OSError as e:                        # (a listing or a check failed: reported, never "no caches")
-        out["failed"].append((CACHE_DIR, _err(e)))
-        out["state"] = "failed"
-    finally:
-        tree.close()
-    return out
-
-
-def _reset(tree, alive, moved, failed):
-    names = tree.known()
-    for name in names:
-        try:
-            st = tree.lstat(name)
-        except FileNotFoundError:
-            continue
-        if not stat.S_ISREG(st.st_mode):
-            failed.append((name, "not a plain file: left alone"))
-        elif st.st_nlink != 1:
-            failed.append((name, f"a hard link ({st.st_nlink} names): left alone"))
-    if failed:
-        return "refused"
-    if _alive(alive):
-        return "running"
-    for name in names:
-        for _ in range(100):
-            dst = f"{name}{ASIDE_MARK}{secrets.token_hex(6)}"
-            try:
-                tree.lstat(dst)
-            except FileNotFoundError:
-                break
-        else:
-            failed.append((name, "no free name to move it to"))
-            continue
-        try:
-            os.rename(name, dst, src_dir_fd=tree.fd, dst_dir_fd=tree.fd)
-        except FileNotFoundError:
-            continue
-        except OSError as e:
-            failed.append((name, _err(e)))
-            continue
-        moved.append((name, dst))
-        try:
-            tree.lstat(name)
-            failed.append((name, "there again right after the move (BeamNG.drive running?)"))
-        except FileNotFoundError:
-            pass
-    return "failed" if failed else "reset"
-
-
-RESET_FLAG = "--reset-shader-cache"
-WINDOWS_HINT = ("if cars or the ground are black from above the atmosphere: close BeamNG.drive and delete the .db "
-                "files in temp/shaders of its user folder (the game builds them again; the launcher does not move "
-                "them on Windows)")
+def _and(names):
+    names = list(names)
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def stale_line(stale):
-    """The launcher's line for stale_caches (names only), or '' when there is nothing to say."""
-    st = (stale or {}).get("state")
+    """The launcher's 'Sky' line for stale_caches, '' when there is nothing to say: the manual step in plain words
+    (game closed; which files; which folder). The launcher never deletes them."""
+    stale = stale or {}
+    st = stale.get("state")
+    if st not in ("may", "unknown"):
+        return ""
+    folder = stale.get("folder") or "temp/shaders in BeamNG.drive's user folder"
+    tail = (f" in {folder} (if BeamNG.drive uses another user folder: the same files in its temp/shaders). The game "
+            "builds them again, so its next start takes longer once. The launcher never deletes them itself.")
     if st == "may":
-        return (f"old shader caches may still hold the unpatched sky ({', '.join(stale['names'])}): if cars or the "
-                f"ground are black from orbit, close BeamNG.drive and start the launcher once with {RESET_FLAG}")
-    if st == "unknown":         # (an odd temp/shaders is never passed over in silence: own adversarial pass)
-        bad = ", ".join(f"{n} ({e})" for n, e in stale.get("failed") or [])
-        return (f"could not look at the old shader caches ({bad}): if cars or the ground are black from orbit, "
-                "close BeamNG.drive and delete the .db files in temp/shaders of its user folder")
-    if st == "unsupported":
-        return WINDOWS_HINT
-    return ""
-
-
-def reset_line(reset):
-    """The launcher's line for reset_cache (names only)."""
-    st = (reset or {}).get("state")
-    moved = ", ".join(n for n, _ in reset.get("moved") or []) if reset else ""
-    bad = ", ".join(f"{n} ({e})" for n, e in (reset or {}).get("failed") or [])
-    if st == "reset":
-        return ((f"shader caches moved aside: {moved}" if moved else "no shader caches to move") +
-                f" (the next start builds them again and may take a minute longer; the old copies, *{ASIDE_MARK}*, "
-                "can be deleted)")
-    if st == "running":
-        return "shader caches not moved: BeamNG.drive is or may be running (close it, then try again)"
-    if st == "refused":
-        return f"shader caches not moved, left alone: {bad}"
-    if st == "failed":
-        return f"shader caches: could not move {bad}" + (f" (moved: {moved})" if moved else "")
-    if st == "unsupported":
-        return WINDOWS_HINT
-    return "no shader cache folder found (nothing to move)"
+        names = stale.get("names") or list(CACHE_FILES)
+        return ("the game's old shader caches may still hold the sky from before the patch. If cars or the ground "
+                f"are black from orbit: close BeamNG.drive, then delete {_and(names)}" + tail)
+    return (f"could not look at the game's shader caches ({stale.get('why') or 'unknown reason'}). If cars or the "
+            "ground are black from orbit: close BeamNG.drive, then delete the files named "
+            f"{_and(CACHE_FILES)} (only plain files with those names)" + tail)
