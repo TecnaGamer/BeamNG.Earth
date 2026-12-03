@@ -207,6 +207,7 @@ def end_simple(cell_fn, key, end, ll):
     import geodesy
     import mapcells
     import roads as roadsmod
+    import roadsys
     import structures
     cells = {}                  # str(cell) -> cell_decks
     decks = {}                  # key -> its best copy over the cells read
@@ -216,7 +217,7 @@ def end_simple(cell_fn, key, end, ll):
         for s in sorted(need):
             if s in cells:
                 continue
-            got = cell_decks(cell_fn(need[s]))
+            got = cell_decks(roadsys.road_layer(cell_fn, need[s]))     # (r13 I2: one record)
             cells[s] = got
             for k, v in got.items():
                 if _better(v, decks.get(k)):
@@ -307,6 +308,7 @@ def deck_end_at(cell_fn, frame, xy, touch):
     """((fid, part key), end) of the road deck end nearest frame point xy within touch m (every deck near it read whole:
     each cell of its ring, COPY_PAD_M round it), its ring's ends ((lon, lat) x 2), or None. Ties: the least key."""
     import mapcells
+    import roadsys
     la, lo, _ = frame.enu_to_geodetic(float(xy[0]), float(xy[1]), 0.0)
     q = np.array([float(lo), float(la), float(lo), float(la)])
     pl, po = _pads(q, touch)
@@ -316,7 +318,7 @@ def deck_end_at(cell_fn, frame, xy, touch):
     for _ in range(END_CELLS_MAX + 1):
         for s in sorted(need):
             if s not in cells:
-                cells[s] = cell_decks(cell_fn(need[s]))
+                cells[s] = cell_decks(roadsys.road_layer(cell_fn, need[s]))   # (r13 I2: one record)
                 for k, v in cells[s].items():
                     if _better(v, decks.get(k)):
                         decks[k] = v
@@ -648,7 +650,8 @@ def _cell_segments(key, cell_fn, memo, reader=None):
     got = memo.get(k)
     if got is None:
         import roads as roadsmod
-        feats = cell_fn(key)
+        import roadsys
+        feats = roadsys.road_layer(cell_fn, key)       # (r13 I2: None / a raise / a stand-in: one record, faulted)
         got = {}
         if feats is not None and len(feats):
             # (a bridge has no road spec, road_specs leaves it out: its deck's, as the bridge chains read it)
@@ -784,7 +787,11 @@ def shadow_forks(cell_keys, cell_fn, cache_dir):
         path = os.path.join(d, f"{key.z}_{key.x}_{key.y}.json")
         try:
             import overture
-            recs = cell_forks(key, cell_fn)
+            import revisit
+            with revisit.scope() as rd:
+                recs = cell_forks(key, cell_fn)
+            if not rd.complete:
+                continue            # (r13 I2: a short read never written: the next tile asks again)
             os.makedirs(d, exist_ok=True)
             tmp = f"{path}.{os.getpid()}.part"
             with open(tmp, "w") as fh:      # (who made it from what: a reader can tell an older file)
@@ -1442,10 +1449,10 @@ def _cell_ground(store, key):
     reads it). A lane section's line is the map's (lanesections.unplaced, memoised on the features as the store does)."""
     import lanesections
     import roads as roadsmod
-    feats = store.cell_fn(key)
-    if feats is None and PROFILE_BUILT:
-        import revisit
-        revisit.fault(here=True)        # (P3b: a profile without that cell's roads, built: not kept)
+    import roadsys
+    # (r13 I2: built (P3b), road_layer's one record: None, a raise or a stand-in faults here, a profile without that
+    # cell's roads never kept; P3a's shadow (nothing built) reads it as before)
+    feats = roadsys.road_layer(store.cell_fn, key) if PROFILE_BUILT else store.cell_fn(key)
     if feats is None or not len(feats):
         return []
     rs = roadsmod.road_specs(feats)

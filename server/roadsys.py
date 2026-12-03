@@ -160,18 +160,47 @@ def region(lat, lon):
 
 # ------------------------------------------------------------------------------------------ the cells' segments
 
+def road_layer(cell_fn, key):
+    """(tq259 r13, Codex r259f P2 I2) THE read of one map cell's road layer: cell_fn(key) as ONE record, never None.
+    complete: the layer as read. short: the read faulted (incomplete inputs) or handed a stand-in (_bnge_fallback):
+    the layer (a stand-in copy), revisit.fault(here=True). unavailable: cell_fn answered None or raised
+    dem.DemUnavailable / netfetch.FetchError: an empty roads layer marked _bnge_fallback and _bnge_unavailable,
+    revisit.fault(here=True). None and the two raises give the same answer and the same status, so a memo keyed on its
+    scope's completeness never keeps a short or unavailable answer. Any other exception is not data: raised. A complete
+    read: the object cell_fn returned (the same bits)."""
+    import dem
+    import mapgeom
+    import netfetch
+    import revisit
+    with revisit.scope() as reads:
+        try:
+            feats = cell_fn(key)
+        except (dem.DemUnavailable, netfetch.FetchError):
+            feats = None
+    if feats is None:
+        feats = mapgeom.empty("roads")
+        feats._bnge_fallback = time.monotonic()
+        feats._bnge_unavailable = True
+    elif not reads.inputs_complete and "_bnge_fallback" not in getattr(feats, "__dict__", {}):
+        import copy
+        feats = copy.copy(feats) if hasattr(feats, "__dict__") else mapgeom.empty("roads")
+        feats._bnge_fallback = time.monotonic()
+    if "_bnge_fallback" in getattr(feats, "__dict__", {}):
+        revisit.fault(here=True)
+    return feats
+
+
+def layer_unavailable(feats):
+    """road_layer's unavailable record (None or a raised read: an empty stand-in), or None itself."""
+    return feats is None or bool(getattr(feats, "__dict__", {}).get("_bnge_unavailable"))
+
+
 def _road_layer(cell_fn, key, snapshot):
-    """Read once per job. Keep provenance when a later callback uses the same layer."""
+    """Read once per job (road_layer's record, snapshot per key). Keep provenance when a later callback uses the same
+    layer: a short or unavailable layer faults again at every use."""
     import revisit
     if key not in snapshot:
-        with revisit.scope() as reads:
-            feats = cell_fn(key)
-        if feats is not None and not reads.inputs_complete and "_bnge_fallback" not in getattr(feats, "__dict__", {}):
-            import copy
-            import mapgeom
-            feats = copy.copy(feats) if hasattr(feats, "__dict__") else mapgeom.empty("roads")
-            feats._bnge_fallback = time.monotonic()
-        snapshot[key] = feats
+        snapshot[key] = road_layer(cell_fn, key)
     feats = snapshot[key]
     if feats is None or "_bnge_fallback" in getattr(feats, "__dict__", {}):
         revisit.fault()
@@ -202,7 +231,7 @@ class _Cells:
         import revisit
         with revisit.scope() as layer:
             feats = _road_layer(self.cell_fn, key, {} if snapshot is None else snapshot)
-            if feats is None:
+            if layer_unavailable(feats):
                 return None
         stamp = (str(key), getattr(feats, "_road_revision", 0))
         with self.lock:
@@ -779,16 +808,23 @@ def station_reads(read, cols, offs):
     run that fails, a failing station NaN (a missing knot: its two segments out, its vote by its own membership inputs
     kept). Round 4 recovered so at P3b alone: one failing station in the square or ramp batch raised to
     blockworker._profile_pins, which dropped every pin of the query (an unrelated -5 m cut became 0 m). Any other
-    exception is not data: raised. Every read at hand: the one call, the same bits (the providers are per point)."""
+    exception is not data: raised. Every read at hand: the one call, the same bits (the providers are per point).
+    (tq259 r13, Codex r259f P2 I2) A read that returns a non-finite height (NaN / inf) is the same record as one that
+    raised there: the value stays as read (knots(): a non-finite knot is missing, as the raise's NaN) and
+    revisit.fault(here=True), so the build is short (never kept) either way."""
     import dem
     import netfetch
     import revisit
     miss = (dem.DemUnavailable, netfetch.FetchError)
     n = int(offs[-1])
     try:
-        return np.asarray(read(*cols), np.float64).reshape(n)
+        got = np.asarray(read(*cols), np.float64).reshape(n)
     except miss:
-        pass
+        got = None
+    if got is not None:
+        if not np.isfinite(got).all():
+            revisit.fault(here=True)        # (r13 I2: a non-finite station is the raised station's record)
+        return got
     revisit.fault(here=True)
     out = np.full(n, np.nan)
     for a, b in zip(offs[:-1], offs[1:]):
@@ -1138,7 +1174,8 @@ def _run_lines(cell_fn, home, frame):
     round it (each feature once: home's copy first, then the cells as str() sorts them; single-part lines only).
     Memoised per frame and cell only when complete (tq259 r12, Codex r259e P2 2, I2: a read that faulted, or a cell's
     stand-in layer (_bnge_fallback), is answered this once, revisit.fault(here=True), and read again by the next call:
-    never cached as a complete result); None when a cell cannot be read."""
+    never cached as a complete result). r13 (Codex r259f I2): every cell through road_layer: a None or raised cell is
+    its empty unavailable record (the same answer and status as a stand-in empty layer), no longer None / a raise."""
     import dnp
     import mapcells
     import roads
@@ -1153,12 +1190,7 @@ def _run_lines(cell_fn, home, frame):
             if 0 <= home.y + dy < n]
     keys = [home] + sorted((k for k in keys if str(k) != str(home)), key=str)
     with revisit.scope() as rd:
-        feats_of = []
-        for k in keys:
-            feats = cell_fn(k)
-            if feats is None:
-                return None
-            feats_of.append(feats)
+        feats_of = [road_layer(cell_fn, k) for k in keys]     # (r13 I2: None / a raise / a stand-in: one record)
     stand = any("_bnge_fallback" in getattr(f, "__dict__", {}) for f in feats_of)
     if stand:
         revisit.fault(here=True)
@@ -1847,7 +1879,7 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
     out = {}
     with revisit.scope() as rd:
         try:
-            cells = [cell_fn(k) for k in keys]
+            cells = [road_layer(cell_fn, k) for k in keys]     # (r13 I2: one record; a short one faults)
             for key, _spec, _xy, _z, _lon in view.parts_published_short(cells, reg, KEEP_SHORT_M + 10.0):
                 for e, ll, arc, dz0, ramp, half in view.kept_of_part(key):
                     out.setdefault((str(key), int(e)), (ll, arc, float(dz0), float(ramp), float(half), str(key), int(e)))
@@ -2000,10 +2032,8 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None, snapshot=None):
             import revisit
             revisit.fault()
             return None
-        if feats is None:
-            import revisit
-            revisit.fault()
-            return None
+        if layer_unavailable(feats):
+            return None             # (road_layer faulted it)
         if not len(feats):
             continue
         try:
@@ -2304,11 +2334,9 @@ def _ceil_inputs(frame, cell_fn, keys, reg, view):
     cells = []
     for k in keys:
         try:
-            cell = cell_fn(k)
-            if cell is None:
-                import revisit
-                revisit.fault()
-                return None
+            cell = road_layer(cell_fn, k)
+            if layer_unavailable(cell):
+                return None         # (road_layer faulted it)
             cells.append(cell)
         except Exception as ex:             # (no ceiling rather than no ground: nothing built with it kept)
             log.debug("roadsys ceiling: cell %s: %s: %s", k, type(ex).__name__, ex)
@@ -2396,8 +2424,8 @@ def _ceil_discovery(frame, cell_fn, box):
         return keys, box
     bounds = []
     for k in direct:
-        feats = cell_fn(k)
-        if feats is None:
+        feats = road_layer(cell_fn, k)
+        if layer_unavailable(feats):
             raise OSError(f"ceiling footprint inputs unavailable for {k}")
         if len(feats):
             rings = [ring for i, spec in enumerate(roads.bridge_specs(feats)) if spec is not None
@@ -2417,8 +2445,8 @@ def ceil_reach(cell_fn, keys):
     import roads
     hw = 0.0
     for k in keys:
-        feats = cell_fn(k)
-        if feats is None:
+        feats = road_layer(cell_fn, k)
+        if layer_unavailable(feats):
             raise OSError(f"ceiling width inputs unavailable for {k}")
         if not len(feats):
             continue
@@ -2631,7 +2659,7 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=
     seen = set()
     for _r in range(MAX_ROUNDS):
         for k in sorted(cells - seen, key=str):
-            if _road_layer(cell_fn, k, layers) is None:
+            if layer_unavailable(_road_layer(cell_fn, k, layers)):
                 revisit.fault()
                 with _memo_lock:
                     DECK_STATS["short_cell"] += 1

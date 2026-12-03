@@ -8317,7 +8317,8 @@ class BridgeProfiles:
             return memo.setdefault(str(key), out)
 
     def _read_limits(self, key):
-        feats = self.cell_fn(key)
+        import roadsys
+        feats = roadsys.road_layer(self.cell_fn, key)      # (r13 I2: one record; a short one is never memoised)
         out = []
         if feats is None or not len(feats) or getattr(feats, "rules", None) is None:
             return out
@@ -8353,9 +8354,12 @@ class BridgeProfiles:
         parts, roads_ = [], []
         # (the read AND everything made from it in a revisit scope of its own: the pool workers' faults it took,
         # a spec rule's lookup that fell back (germanroads.adjust_specs in specs_of / road_specs) count too)
+        import roadsys
         with revisit.scope() as read:
-            feats = self.cell_fn(key)
-            if feats is not None and len(feats):
+            # (r13 I2: road_layer: a None or raised cell is the empty unavailable record, faulted like a stand-in, so
+            # its empty entries are never cached; f05af7158 cached a None cell's empty entries complete)
+            feats = roadsys.road_layer(self.cell_fn, key)
+            if len(feats):
                 bs = self.specs_of(feats)
                 rs = road_specs(feats)
                 names = feats.attrs.get("name")
@@ -9636,9 +9640,10 @@ class BridgeProfiles:
         """The ground road lines (k, 2) of the map cells around the points xy (n, 2) (an anchor pier's site)."""
         la, lo, _ = self.frame.enu_to_geodetic(np.asarray(xy)[:, 0], np.asarray(xy)[:, 1], 0.0)
         out = []
+        import roadsys
         for key in {mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}:
-            feats = self.cell_fn(key)
-            if feats is None or len(feats) == 0:
+            feats = roadsys.road_layer(self.cell_fn, key)      # (r13 I2: one record)
+            if len(feats) == 0:
                 continue
             rs = road_specs(feats)
             for i in range(len(feats)):
@@ -10273,6 +10278,9 @@ class TunnelProfiles(BridgeProfiles):
             with self.lock:
                 self._feat_legacy[mk] = legacy
         else:
+            # (r13, Codex r259f I2: a short read is the unavailable record: legacy, the floor the build draws, as
+            # roadsys._legacy_asked answers a raise; f05af7158 answered a faulted empty mouth False)
+            legacy = True
             revisit.fault(here=True)    # (a short read: the answer is this query's alone, never kept)
         return legacy
 
@@ -11042,9 +11050,10 @@ class TunnelProfiles(BridgeProfiles):
             return
         import revisit
         hw, cls = {}, {}
+        import roadsys
         with revisit.scope() as read:   # (the read and its specs: a spec rule's lookup that fell back counts too)
-            feats = self.cell_fn(key)
-            if feats is not None and len(feats):
+            feats = roadsys.road_layer(self.cell_fn, key)      # (r13 I2: one record)
+            if len(feats):
                 rs = road_specs(feats)
                 for i in range(len(feats)):
                     if rs[i] is not None:
