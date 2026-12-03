@@ -1172,5 +1172,246 @@ class LeaseInterface(unittest.TestCase):
         self.assertEqual((s.far_owner, s.restore_tried, s.restoring), ({}, set(), set()))
 
 
+class RaisingPool(concurrent.futures.Executor):
+    """An executor whose submit can raise AFTER queuing the callable, as ThreadPoolExecutor.submit does when it queued
+    the work item and then could not start a thread (_adjust_thread_count): the caller sees an error, but a worker may
+    still run the callable later (run_queued()). mode "before": refused before queuing (a shut pool); "after": queued,
+    then the raise, nothing running yet; "started": queued, a worker already inside the callable (started_when()
+    true), then the raise. fail_at: the n-th submit is the raising one, the earlier ones go to `inner`."""
+
+    def __init__(self, mode, started_when=None, fail_at=1, inner=None):
+        self.mode, self.started_when, self.fail_at, self.inner = mode, started_when, fail_at, inner
+        self.queued, self.n = [], 0
+
+    def submit(self, fn, *args, **kwargs):
+        self.n += 1
+        if self.n < self.fail_at:
+            return self.inner.submit(fn, *args, **kwargs)
+        if self.n > self.fail_at:
+            return (self.inner or concurrent.futures.ThreadPoolExecutor(1)).submit(fn, *args, **kwargs)
+        if self.mode == "before":
+            raise RuntimeError("cannot schedule new futures after shutdown")
+        item = [fn, args, kwargs, False]
+        self.queued.append(item)
+        if self.mode == "started":
+            item[3] = True
+            threading.Thread(target=fn, args=args, kwargs=kwargs, daemon=True).start()
+            t0 = time.monotonic()
+            while not self.started_when():
+                if time.monotonic() - t0 > WAIT_S:
+                    raise AssertionError("the worker did not start")
+                time.sleep(0.001)
+        raise RuntimeError("can't start new thread")
+
+    def run_queued(self):
+        """What a worker does with the queued callables later (the ones not started already)."""
+        for item in self.queued:
+            if not item[3]:
+                item[3] = True
+                fn, args, kwargs, _ = item
+                try:
+                    fn(*args, **kwargs)
+                except Exception:
+                    pass
+
+
+class DispatchGuard(unittest.TestCase):
+    """farowner.dispatch (Codex r259b #1): a callable handed to an executor reaches its file I/O exactly once or never.
+    A submit that raises AFTER queuing (a worker may still run it) is cancelled before it can run, so the lease the
+    caller then releases, or the inline delete fallback, is the only thing that happens; one a worker already took is
+    the accepted work (the lease stays until it is done). Every far slot submit site: an ordinary build, a live
+    re-render, the bulk restore, a renewal's restamp, its rebuild (native rebuild_renewal), the eviction's delete."""
+    harness = WholeInvariant.harness
+    cache = WholeInvariant.cache
+
+    def setUp(self):
+        fast.require_far_lease("far owner tests")
+        self.h = None
+
+    def tearDown(self):
+        if self.h is not None:
+            self.h.close()
+
+    def start_site(self, site, h, ck, tile, pool):
+        """Ask writer `site` of ck with `pool` in place of its executor: the request (a future, or None when it raised
+        or has nothing to await)."""
+        s = h.s
+        if site in ("build", "retex", "renew", "rebuild"):
+            real, s.tile_pool = s.tile_pool, pool
+            if pool.inner is None:
+                pool.inner = real
+            h.real_pool = real
+        if site == "build":
+            return s.tile(h.anchor, tile)
+        if site == "retex":
+            self.cache(ck, tile).stale = True
+            s.retex_request(ck)
+            return None
+        if site in ("renew", "rebuild"):
+            h.reslot_fails = site == "rebuild"
+            info = self.cache(ck, tile)
+            return s.renew_slot(ck, info, h.anchor, tile)
+        assert site == "restore"
+        real, s.restore_pool = s.restore_pool, pool
+        h.real_pool = real
+        s.maybe_restore(h.conn, h.anchor)
+        return None
+
+    SITES = ("build", "retex", "restore", "renew", "rebuild")
+    HOLD = {"build": "build", "retex": "build", "restore": "restore", "renew": "reslot", "rebuild": "build"}
+
+    def one(self, site, mode):
+        h = self.harness()
+        s = h.s
+        tiles = [ff.Tile(1, i, 0) for i in range(3)]
+        tile = tiles[0]
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck], queue=tiles if site == "restore" else ())
+        hold = self.HOLD[site]
+        writers = lambda: [w for k, c, w in h.entered if k == hold and c == ck]     # noqa: E731
+        fail_at = 2 if site == "rebuild" else 1          # (the restamp's submit goes; the rebuild's raises)
+        pool = RaisingPool(mode, started_when=lambda: bool(writers()), fail_at=fail_at)
+        if site == "restore":
+            h.auto.add("post")
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            if site == "rebuild":
+                h.auto.add("reslot")
+            try:
+                req = self.start_site(site, h, ck, tile, pool)
+            except RuntimeError:
+                req = None
+            if req is not None:
+                try:
+                    await asyncio.wait_for(asyncio.shield(req), 0.05)
+                except (RuntimeError, asyncio.TimeoutError):
+                    pass
+            await asyncio.sleep(0.01)
+            if mode == "started":
+                # the worker took it: the accepted work, its lease held until it is done
+                self.assertIn(ck, s.far_owner, "a running writer's lease was released")
+                self.assertEqual(len(writers()), 1)
+                second = s.tile(h.anchor, tile)         # joins it (or waits for the restore), never a second writer
+                await asyncio.sleep(0.02)
+                h.open_all()
+                await asyncio.wait_for(second, WAIT_S)
+            else:
+                # refused: nothing runs and the slot is free; a later writer of the slot runs alone even when a worker
+                # gets to the queued callable after all
+                self.assertEqual(writers(), [])
+                await h.until(lambda: ck not in s.far_owner, "the refused writer's lease released")
+                if site in ("build", "retex", "renew", "rebuild"):
+                    s.tile_pool = h.real_pool
+                else:
+                    s.restore_pool = h.real_pool
+                s.tiles.pop(ck, None)
+                second = s.tile(h.anchor, tile)
+                w = await h.entered_n("build", ck, 1 if site != "rebuild" else 1)
+                await asyncio.get_running_loop().run_in_executor(None, pool.run_queued)
+                h.open(w)
+                h.open_all()
+                await asyncio.wait_for(second, WAIT_S)
+            await h.until(lambda: not s.far_owner and not s.tile_inflight, "the slot idle")
+        with mock.patch.object(fast._ef, "restore_batches", h.restore_batches):
+            asyncio.run(run())
+        self.assertEqual(h.violations, [], f"{site} {mode}")
+        if mode != "started":
+            self.assertEqual([k for k, c, _ in h.entered if c == ck and k != "delete"].count(hold),
+                             1 if hold == "build" else 0, f"{site} {mode}: {h.entered}")
+
+    def test_every_writer_submit_site_accepted_once_or_never(self):
+        for site in self.SITES:
+            for mode in ("before", "after", "started"):
+                if site == "rebuild" and mode == "started":
+                    continue        # (the rebuild's worker already writing: as "started" for build)
+                with self.subTest(site=site, mode=mode):
+                    if self.h is not None:
+                        self.h.close()
+                    self.one(site, mode)
+
+    def test_delete_submit_raising_after_queue_unlinks_once(self):
+        """The eviction's delete: a submit that raised after queuing ran the work inline AND left it queued (two
+        unlinks, deleted() twice: a writer admitted after the first could lose its new file to the second)."""
+        for mode in ("before", "after", "started"):
+            with self.subTest(mode=mode):
+                if self.h is not None:
+                    self.h.close()
+                h = self.harness()
+                s = h.s
+                tile = ff.Tile(1, 3, 0)
+                ck = h.ck = s.far_ck(1, tile.key)
+                removed, done = [], []
+                s._remove = lambda path: removed.append(path) or True
+                real_deleted = farowner.deleted
+
+                async def run():
+                    s.loop = asyncio.get_running_loop()
+                    self.cache(ck, tile)
+                    pool = s._delete_pool = RaisingPool(mode, started_when=lambda: bool(removed))
+                    with mock.patch.object(farowner, "deleted",
+                                           lambda srv, k: (done.append(k), real_deleted(srv, k))):
+                        s._evict_tile(ck)
+                        await h.until(lambda: not s.delete_queue and not s._deleting, "the queue drained")
+                        await asyncio.sleep(0.01)
+                        n = len(removed)
+                        await asyncio.get_running_loop().run_in_executor(None, pool.run_queued)
+                        await asyncio.sleep(0.01)
+                    self.assertGreater(n, 0)
+                    self.assertEqual(len(removed), len(set(removed)), f"{mode}: unlinked twice: {removed}")
+                    self.assertEqual(len(done), len(removed), f"{mode}: deleted() {len(done)} for {removed}")
+                    self.assertEqual(s.far_deleting, {})
+                asyncio.run(run())
+                s._delete_pool = None
+
+    def test_dispatch_contract(self):
+        """farowner.dispatch itself: refused (raise) means the callable never runs, whatever the worker does later;
+        accepted means its future carries the callable's one result or error; cancelling the future before a worker
+        takes it means it never runs."""
+        ran = []
+
+        async def run():
+            loop = asyncio.get_running_loop()
+            for mode in ("before", "after"):
+                pool = RaisingPool(mode)
+                with self.assertRaises(RuntimeError):
+                    farowner.dispatch(loop, pool, ran.append, mode)
+                pool.run_queued()
+            pool = RaisingPool("started", started_when=lambda: bool(ran))
+            fut = farowner.dispatch(loop, pool, ran.append, "started")
+            self.assertIsNone(await asyncio.wait_for(fut, WAIT_S))
+            gate = threading.Event()
+            with concurrent.futures.ThreadPoolExecutor(1) as tp:
+                tp.submit(gate.wait, WAIT_S)                # (the one worker busy: the next one waits in the queue)
+                fut = farowner.dispatch(loop, tp, ran.append, "cancelled")
+                fut.cancel()
+                gate.set()
+            with concurrent.futures.ThreadPoolExecutor(1) as tp:
+                fut = farowner.dispatch(loop, tp, lambda: 1 / 0)
+                with self.assertRaises(ZeroDivisionError):
+                    await fut
+                self.assertEqual(await farowner.dispatch(loop, tp, lambda a, b: a + b, 2, 3), 5)
+        asyncio.run(run())
+        self.assertEqual(ran, ["started"])
+
+    def test_every_far_submit_goes_through_dispatch(self):
+        """No far slot writer is handed to an executor any other way (AST: run_in_executor / submit of tile_pool,
+        restore_pool or _delete_pool in earthd.py; the native rebuild by Server._far_dispatch)."""
+        import ast
+        src = open(earthd.__file__).read()
+        bad = []
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
+                    node.func.attr in ("run_in_executor", "submit") and node.args:
+                pool = ast.unparse(node.args[0] if node.func.attr == "run_in_executor" else node.func.value)
+                if any(p in pool for p in ("tile_pool", "restore_pool", "_delete_pool")):
+                    bad.append(f"line {node.lineno}: {ast.unparse(node)[:80]}")
+        self.assertEqual(bad, [])
+        rs = open(os.path.join(os.path.dirname(earthd.__file__), "..", "native", "earthfast", "src", "host",
+                               "renewal.rs")).read()
+        self.assertNotIn('"run_in_executor"', rs)
+        self.assertIn('"_far_dispatch"', rs)
+
+
 if __name__ == "__main__":
     unittest.main()
