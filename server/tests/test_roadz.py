@@ -622,95 +622,271 @@ class TunnelOverrideTest(unittest.TestCase):
 
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")
-class MeasuredFloorPortalTest(unittest.TestCase):
-    """INVARIANT (tq259 round 16, Codex r259s): with the road system on (BNE_ROADSYS heights / structures / surface) a
-    covered section's end keeps the hull's floor (a portal) unless it is the part's first / last SECTION (n, never the
-    vertex index) at a joint, or another covered section adjoins it; off / shadow keep dev's vertex-index rule byte for
-    byte. section_runs makes the section after a one-sample open section 0 start at vertex 0, which dev read as the
-    part's start: the mouth flagged a portal, the floor dropped to the measurement there, a 6 m floor step."""
+class JointFloorTest(unittest.TestCase):
+    """INVARIANT (tq259 round 17, Codex round 16 P1 + P3 #2): with the road system on (BNE_ROADSYS heights / structures
+    / surface) every point where measured tunnel-floor sections meet (a part's end at a network node, or the sample two
+    sections of one part share) gets ONE floor value every section there eases to, the class decided once from every
+    side: a CONTINUATION (the node pinned inside the hill and every part's end vertex reached by a measured section of
+    it; an inner sample between two measured sections) at the lowest of the sides' measurements and hulls, anything
+    else a PORTAL at the hull. off / shadow / empty keep dev's rule (_observed_floor) byte for byte."""
 
-    HULL, MEASURED = 10.0, 4.0
+    MEASURED = 4.0
 
-    def solve(self, kinds, joints, heights):
+    # ---- end to end: two tunnel ways meeting at (0, 0) inside a hill, through TunnelProfiles -> _tunnel_chunks ----
+    def e2e(self, heights, rev_a=False, rev_b=False, open_a=False, open_b=False, approach=False):
+        """{(x, y): sorted z of every chunk vertex there} at the joint (0, 0) and the outer portals; open_*: that part's
+        joint vertex made open (a one-sample open section at the part's start or end, whichever the joint is)."""
         from unittest import mock
         import roadsys
-        n = len(kinds)
-        tp = object.__new__(roads.TunnelProfiles)
-        tp.frame = FRAME
-        xy = np.c_[np.arange(0.0, 4.0 * n, 4.0), np.zeros(n)]
-        s = xy[:, 0].copy()
-        floor = np.full(n, self.HULL)
-        secs = roads.section_runs(np.asarray(kinds, np.int64))
-        pool = {("t", 0): (roads.road_specs(overpass())[0], xy, 0.0, -1.0, n, "")}
+        from test_roads import features, LON, M_LON
+        a, b = [(-300, 0), (0, 0)], [(0, 0), (300, 0)]
+        a, b = (a[::-1] if rev_a else a), (b[::-1] if rev_b else b)
+        lines, cls = [a, b, [(-360, 0), (-300, 0)], [(300, 0), (360, 0)]], ["trunk"] * 4
+        if approach:                        # (a ground road at the joint: the network leaves its pin NaN there)
+            lines.append([(0, 0), (0, 80)])
+            cls.append("residential")
+        f = features(lines, cls, flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+
+        def elev(la, lo):
+            return 10.0 + np.maximum(0.0, 60.0 - np.abs((np.asarray(lo) - LON) * M_LON) * 0.25)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, elev)
+        orig = roads.TunnelProfiles._cover_roads
+        opened = {300.0: open_b, -300.0: open_a}    # (by the part's far end: which part this is)
+
+        def cover(self_, xy, s, kinds, ground, cover=None):
+            k = np.array(orig(self_, xy, s, kinds, ground, cover))
+            if approach:                    # (covered near the joint, else the hill's top leaves it open)
+                k[np.hypot(xy[:, 0], xy[:, 1]) < 60.0] = 2
+            j = 0 if np.hypot(*xy[0, :2]) < 1e-3 else len(k) - 1
+            far = round(float(xy[-1 if j == 0 else 0, 0]))
+            if opened.get(far) and k.any():
+                k[j] = 0
+            return k
         old = roadz.PROVIDER
+        roadz.PROVIDER = StubProvider(lambda xy_, s_: np.full(len(xy_), self.MEASURED), level=-1)
         try:
-            roadz.PROVIDER = StubProvider(lambda xy_, s_: np.full(len(xy_), self.MEASURED), level=-1)
-            with mock.patch.object(roadsys, "HEIGHTS", heights):
-                return secs, tp._observed_floor(("t", 0), pool, xy, s, floor, secs, joints)
+            with mock.patch.object(roadsys, "HEIGHTS", heights), \
+                    mock.patch.object(roads.TunnelProfiles, "_cover_roads", cover):
+                chunks = roads._tunnel_chunks(tp, [f], (-400.0, -400.0, 400.0, 400.0))
         finally:
             roadz.PROVIDER = old
+        got, far = {}, []
+        mouth = min((float(np.abs(np.asarray(c["n"], np.float64)[:, 0]).max()) for c in chunks if c.get("tunnel")),
+                    default=0.0)
+        for c in chunks:
+            nv = np.asarray(c["n"], np.float64)
+            for i in np.flatnonzero(np.hypot(nv[:, 0], nv[:, 1]) < 0.01):
+                got.setdefault((0.0, 0.0), set()).add(float(nv[i, 2]))
+            far += [tuple(v) for v in nv[np.abs(nv[:, 0]) >= mouth - 0.01].tolist()]
+        out = {p: sorted(v) for p, v in got.items()}
+        out["far"] = sorted(far)        # (the outer mouths and the open road past them)
+        return out
 
-    def ends(self, secs, joints, n_rule):
-        """{vertex: True for a portal (the hull's), False for as measured} at each blended covered section's ends."""
-        want, last = {}, secs[-1][1]
-        for n, (a, b, kd) in enumerate(secs):
-            if not kd or b - a < 2:
-                continue
-            first = n == 0 if n_rule else a == 0
-            in0 = (first and joints[0]) or (n > 0 and bool(secs[n - 1][2]))
-            in1 = (b == last and joints[1]) or (n + 1 < len(secs) and bool(secs[n + 1][2]))
-            want[a] = want.get(a, True) and not in0
-            want[b] = want.get(b, True) and not in1
-        return want
+    def joint(self, got, msg):
+        zs = got.get((0.0, 0.0))
+        self.assertTrue(zs, ("no chunk at the joint",) + msg)
+        self.assertEqual(len(zs), 1, ("the two sides of the joint differ",) + msg + (zs,))
+        return zs[0]
 
-    def check(self, kinds, joints, heights):
-        secs, out = self.solve(kinds, joints, heights)
-        for v, portal in self.ends(secs, joints, heights).items():
+    def test_pinned_joint_both_sides_one_floor(self):
+        # Codex round 16 P1: the outgoing part's one-sample open section 0 at a pinned joint (4 m against 10 m), and
+        # every orientation of both parts, open at either side's joint vertex or neither
+        import itertools
+        for rev_a, rev_b, open_a, open_b in itertools.product((False, True), repeat=4):
+            msg = (rev_a, rev_b, open_a, open_b)
+            z = self.joint(self.e2e(True, rev_a, rev_b, open_a, open_b), msg)
+            # (a one-sample open section at a part's START still lets the covered one reach vertex 0 (section_runs):
+            # a continuation; at its END the covered section stops a segment short: a portal for the whole node)
+            portal = (open_a and not rev_a) or (open_b and rev_b)
             if portal:
-                self.assertAlmostEqual(out[v], self.HULL, places=6, msg=(kinds, joints, heights, secs, v))
+                self.assertGreater(z, self.MEASURED + 1.0, msg)
             else:
-                self.assertLess(out[v], self.MEASURED + 0.2, (kinds, joints, heights, secs, v))
-        return secs, out
+                self.assertEqual(z, self.MEASURED, msg)
 
-    def test_one_sample_open_section_before_the_tunnel_is_a_portal(self):
-        kinds = [0] + [2] * 45 + [0] * 5
-        secs, out = self.check(kinds, (True, True), True)
-        self.assertEqual(secs[:2], [(0, 0, 0), (0, 45, 2)], "section 1 starts at vertex 0 (section_runs)")
-        self.assertAlmostEqual(out[0], self.HULL, places=6, msg="the mouth at the hull's floor: no 6 m step")
-        # dev's rule with the road system off: as measured there, byte for byte as dev (the default key is dev's)
-        _secs, dev = self.check(kinds, (True, True), False)
-        self.assertLess(dev[0], self.MEASURED + 0.2)
+    def test_p1_and_reversed_outgoing_part(self):
+        self.assertEqual(self.joint(self.e2e(True, open_b=True), ("P1",)), self.MEASURED)
+        hull = self.joint(self.e2e(True, rev_b=True, open_b=True), ("reversed part 10",))
+        self.assertAlmostEqual(hull, 9.993, places=2)   # (the hull's floor there: no 6 m step either way)
 
-    def test_both_directions_of_travel(self):
-        fwd = [0] + [2] * 45 + [0] * 5
-        for kinds in (fwd, fwd[::-1]):
-            for joints in ((True, True), (True, False), (False, True)):
-                secs, out = self.check(kinds, joints, True)
-                cov = [(a, b) for a, b, kd in secs if kd]
-                self.assertAlmostEqual(out[cov[0][0]], self.HULL, places=6, msg=(kinds[:3], joints, "mouth a"))
-                self.assertAlmostEqual(out[cov[0][1]], self.HULL, places=6, msg=(kinds[:3], joints, "mouth b"))
+    def test_approach_road_at_the_joint_is_a_portal(self):
+        # Codex round 16 P3 #2: the pin NaN, the mouth flagged a portal: the floor at the hull's there, both sides
+        for rev_a in (False, True):
+            for rev_b in (False, True):
+                z = self.joint(self.e2e(True, rev_a, rev_b, approach=True), ("approach", rev_a, rev_b))
+                self.assertGreater(z, self.MEASURED + 1.0, (rev_a, rev_b))
 
-    def test_two_sample_and_first_section_coincidences(self):
-        for heights in (True, False):
-            # two-sample open section 0: section 1 starts at vertex 1, both rules agree (a portal)
-            self.check([0, 0] + [2] * 44 + [0] * 5, (True, True), heights)
-            # covered section 0 (a == 0 and n == 0): a joint at the part's start is as measured, else the hull's
-            secs, out = self.check([2] * 46 + [0] * 5, (True, False), heights)
-            self.assertLess(out[0], self.MEASURED + 0.2)
-            secs, out = self.check([2] * 46 + [0] * 5, (False, False), heights)
-            self.assertAlmostEqual(out[0], self.HULL, places=6)
-            # one-sample covered section 0 (zero length, left as is) before a covered section of another kind
-            self.check([1] + [2] * 45 + [0] * 5, (True, True), heights)
-            # a covered last section at a joint: as measured at the end (b == last only for the last section)
-            secs, out = self.check([0] * 5 + [2] * 46, (False, True), heights)
-            self.assertLess(out[-1], self.MEASURED + 0.2)
-            # one-sample open last section: a segment long (shared sample), the covered end a portal
-            secs, out = self.check([0] * 5 + [2] * 45 + [0], (True, True), heights)
-            self.assertAlmostEqual(out[secs[-2][1]], self.HULL, places=6)
+    def test_outer_portals_keep_the_hull(self):
+        # (a real portal is no continuation: the outer mouths at the hull's as with the road system off, whatever the
+        # joint took (forward: 4 m both; reversed: the hull's on, dev's step off))
+        for rev_b in (False, True):
+            on, off = self.e2e(True, rev_b=rev_b, open_b=True), self.e2e(False, rev_b=rev_b, open_b=True)
+            self.assertTrue(on["far"])
+            self.assertEqual(on["far"], off["far"], rev_b)
+
+    def test_off_never_reaches_the_classification(self):
+        # off / shadow / empty: dev's per-part order and rule, the round 17 helpers never called
+        from unittest import mock
+
+        def boom(*_a, **_k):
+            raise AssertionError("round 17 path with the road system off")
+        with mock.patch.object(roads, "observed_targets", boom), mock.patch.object(roads, "observed_apply", boom), \
+                mock.patch.object(roads.TunnelProfiles, "_joint_targets", boom):
+            got = self.e2e(False, open_b=True)
+        self.assertTrue(got.get((0.0, 0.0)))
+
+    # ---- the classifier over random networks ----
+    def network(self, rng, n_nodes):
+        """parts {key: (secs, floor, filled, pinned)}, nodes {key: (start node, end node)}, s {key: arc lengths}: random
+        parts between random nodes (2-4 ends a node, some a lone end), random kinds (one- / two-sample and zero-length
+        sections), the hull the same at every end of a node (the network's pin, or the portal's ground)."""
+        pz = {nd: float(rng.uniform(5.0, 15.0)) for nd in range(n_nodes)}
+        pinned_node = {nd: bool(rng.integers(0, 4)) for nd in range(n_nodes)}
+        parts, nodes, ss = {}, {}, {}
+        for i in range(int(rng.integers(2, 7))):
+            ea, eb = int(rng.integers(0, n_nodes)), int(rng.integers(0, n_nodes))
+            kinds = []
+            want = int(rng.integers(3, 31))
+            while len(kinds) < want:
+                kinds += [int(rng.integers(0, 3))] * int(rng.integers(1, 7))
+            kinds = np.asarray(kinds[:want], np.int64)
+            secs = roads.section_runs(kinds)
+            n = len(kinds)
+            s = np.cumsum(np.r_[0.0, rng.uniform(0.5, 6.0, n - 1)])
+            floor = rng.uniform(6.0, 20.0, n)
+            floor[0], floor[-1] = pz[ea], pz[eb]
+            filled = {}
+            for m, (a, b, kd) in enumerate(secs):
+                if kd and b - a >= 2 and rng.integers(0, 5):        # (the gate: else its hull)
+                    v = rng.uniform(2.0, 18.0, b - a + 1)
+                    if rng.integers(0, 3) == 0:
+                        v[:] = v[0]
+                    filled[m] = v
+            k = ("t", i)
+            parts[k] = (secs, floor, filled, (pinned_node[ea], pinned_node[eb]))
+            nodes[k] = (ea, eb)
+            ss[k] = s
+        return parts, nodes, ss, pz, pinned_node
+
+    def classify(self, parts, nodes, ss):
+        targets = roads.observed_targets(parts, nodes)
+        return {k: roads.observed_apply(ss[k], fl, secs, filled, targets[k])
+                for k, (secs, fl, filled, _p) in parts.items()}
+
+    def check_network(self, parts, nodes, ss, pz, pinned_node, msg):
+        out = self.classify(parts, nodes, ss)
+        ends = {}
+        for k, (a_, b_) in nodes.items():
+            ends.setdefault(a_, []).append((k, 0))
+            ends.setdefault(b_, []).append((k, 1))
+        for nd, es in ends.items():
+            sides, cont = [], len(es) > 1 and pinned_node[nd]
+            for k, e in es:
+                secs, floor, filled, _p = parts[k]
+                at = 0 if e == 0 else len(floor) - 1
+                ns = [m for m in filled if (secs[m][0] if e == 0 else secs[m][1]) == at]
+                cont = cont and bool(ns)
+                sides += [float(filled[m][0 if e == 0 else -1]) for m in ns]
+            vals = {float(out[k][0 if e == 0 else -1]) for k, e in es}
+            self.assertEqual(len(vals), 1, msg + (nd, es, vals))
+            want = min(sides + [pz[nd]]) if cont else pz[nd]
+            self.assertAlmostEqual(vals.pop(), want, places=9, msg=msg + (nd, es, cont))
+        for k, (secs, floor, filled, _p) in parts.items():
+            for m in range(1, len(secs)):
+                p = secs[m][0]
+                if p == 0 or p != secs[m - 1][1]:
+                    continue
+                both = m in filled and m - 1 in filled
+                want = min(filled[m - 1][-1], filled[m][0], floor[p]) if both else floor[p]
+                self.assertAlmostEqual(out[k][p], want, places=9, msg=msg + (k, m, p, both))
+        return out
+
+    def test_random_networks_one_class_per_point_both_directions(self):
+        rng = np.random.default_rng(259017)
+        for it in range(300):
+            parts, nodes, ss, pz, pinned_node = self.network(rng, int(rng.integers(1, 5)))
+            out = self.check_network(parts, nodes, ss, pz, pinned_node, (it,))
+            # every part driven the other way: the same floor, mirrored
+            rp, rn, rs = {}, {}, {}
+            for k, (secs, floor, filled, pinned) in parts.items():
+                kinds = np.empty(len(floor), np.int64)
+                for a, b, kd in secs:
+                    kinds[a:b + 1] = kd
+                last = len(floor) - 1
+                rsecs = roads.section_runs(kinds[::-1])
+                # (a section's samples reversed; section_runs's shared sample moves with it, so map by vertex span)
+                rfill = {}
+                for m, (a, b, _kd) in enumerate(secs):
+                    if m in filled:
+                        mm = [j for j, (ra, rb, _rk) in enumerate(rsecs) if (ra, rb) == (last - b, last - a)]
+                        if not mm:
+                            break
+                        rfill[mm[0]] = filled[m][::-1]
+                else:
+                    rp[k] = (rsecs, floor[::-1].copy(), rfill, pinned[::-1])
+                    rn[k] = nodes[k][::-1]
+                    rs[k] = ss[k][-1] - ss[k][::-1]
+                    continue
+                break
+            if len(rp) == len(parts):
+                back = self.check_network(rp, rn, rs, pz, pinned_node, (it, "reversed"))
+                for k in parts:
+                    nodes_out = (out[k][0], out[k][-1])
+                    self.assertEqual(nodes_out, (back[k][-1], back[k][0]), (it, k))
+
+    def test_one_two_sample_and_zero_length_sections(self):
+        # (the coincidences of section_runs, each at a pinned two-part node with the other side measured to its end)
+        other = (np.asarray([2] * 10), )
+        for kinds in ([0] + [2] * 9, [0, 0] + [2] * 8, [2] * 9 + [0], [2] * 8 + [0, 0], [1] + [2] * 9,
+                      [2] * 10, [0] * 10, [2, 0] + [2] * 8, [2, 2, 0] + [2] * 7):
+            for e in (0, 1):
+                kd = np.asarray(kinds, np.int64)
+                ka = other[0]
+                secs_b, secs_a = roads.section_runs(kd), roads.section_runs(ka)
+                s = np.arange(10, dtype=np.float64) * 4.0
+                fa = {m: np.full(b - a + 1, self.MEASURED) for m, (a, b, k) in enumerate(secs_a) if k and b - a >= 2}
+                fb = {m: np.full(b - a + 1, self.MEASURED) for m, (a, b, k) in enumerate(secs_b) if k and b - a >= 2}
+                parts = {"a": (secs_a, np.full(10, 10.0), fa, (True, True)),
+                         "b": (secs_b, np.full(10, 10.0), fb, (True, True))}
+                nodes = {"a": (9, 0), "b": (0, 1) if e == 0 else (1, 0)}     # (b meets a at b's start, or its end)
+                self.check_network(parts, nodes, {"a": s, "b": s}, {0: 10.0, 1: 10.0, 9: 10.0},
+                                   {0: True, 1: True, 9: True}, (kinds, e))
+
+    def test_off_floor_is_devs_whatever_heights_says(self):
+        # off / shadow / empty run dev's _observed_floor: it reads no mode (round 16's section-index rule is gone)
+        from unittest import mock
+        import roadsys
+        rng = np.random.default_rng(259171)
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame = FRAME
+        for _ in range(300):
+            kinds = []
+            while len(kinds) < 40:
+                kinds += [int(rng.integers(0, 3))] * int(rng.integers(1, 9))
+            kinds = np.asarray(kinds[:int(rng.integers(12, 41))], np.int64)
+            n = len(kinds)
+            xy = np.c_[np.arange(0.0, 4.0 * n, 4.0), np.zeros(n)]
+            secs = roads.section_runs(kinds)
+            joints = (bool(rng.integers(0, 2)), bool(rng.integers(0, 2)))
+            pool = {("t", 0): (roads.road_specs(overpass())[0], xy, 0.0, -1.0, n, "")}
+            floor = rng.uniform(6.0, 12.0, n)
+            got = []
+            old = roadz.PROVIDER
+            try:
+                roadz.PROVIDER = StubProvider(lambda xy_, s_: np.full(len(xy_), self.MEASURED), level=-1)
+                for h in (False, True):
+                    with mock.patch.object(roadsys, "HEIGHTS", h):
+                        got.append(tp._observed_floor(("t", 0), pool, xy, xy[:, 0].copy(), floor, secs, joints))
+            finally:
+                roadz.PROVIDER = old
+            self.assertEqual(got[0].tobytes(), got[1].tobytes(), (kinds.tolist(), joints))
+            for m, (a, b, _kd) in enumerate(secs):
+                self.assertEqual(b == secs[-1][1], m == len(secs) - 1, (kinds, secs))
+                if m:
+                    self.assertGreater(b, secs[m - 1][1], (kinds, secs))
 
     def test_rule_moves_only_under_a_keyed_mode(self):
-        # (own pass: the section-index rule is read off roadsys.HEIGHTS; every mode that turns it on must key its
-        # outputs apart from dev's (revisit.keyed_env), or dev's cached floors and the new rule would mix under one key)
+        # (own pass: the joint classes are read off roadsys.HEIGHTS; every mode that turns it on must key its outputs
+        # apart from dev's (revisit.keyed_env), or dev's cached floors and the new rule would mix under one key)
         import subprocess
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         for mode in ("", "off", "shadow", " Shadow ", "heights", "structures", "surface", "SURFACE", "bogus"):
@@ -721,29 +897,9 @@ class MeasuredFloorPortalTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0, out.stderr)
             heights, keyed = out.stdout.split()
             if heights == "True":
-                self.assertEqual(keyed, "True", (mode, "the n rule under dev's key"))
+                self.assertEqual(keyed, "True", (mode, "the joint classes under dev's key"))
             if mode.strip().lower() in ("", "off", "shadow"):
                 self.assertEqual(heights, "False", (mode, "dev's rule where dev's key is"))
-
-    def test_whole_invariant_random_parts(self):
-        rng = np.random.default_rng(259016)
-        for _ in range(300):
-            kinds = []
-            while len(kinds) < 40:
-                kinds += [int(rng.integers(0, 3))] * int(rng.integers(1, 9))
-            kinds = kinds[:int(rng.integers(12, 41))]
-            joints = (bool(rng.integers(0, 2)), bool(rng.integers(0, 2)))
-            secs, on = self.check(kinds, joints, True)
-            _secs, off = self.check(kinds, joints, False)
-            # the rules differ only for a covered section after a one-sample open section 0 at a joint
-            differ = (len(secs) > 1 and secs[0][0] == secs[0][1] and not secs[0][2] and bool(secs[1][2])
-                      and secs[1][1] - secs[1][0] >= 2 and joints[0])
-            if not differ:
-                self.assertEqual(on.tobytes(), off.tobytes(), (kinds, joints))
-            for n, (a, b, _kd) in enumerate(secs):
-                self.assertEqual(b == secs[-1][1], n == len(secs) - 1, (kinds, secs))
-                if n:
-                    self.assertGreater(b, secs[n - 1][1], (kinds, secs))
 
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")
