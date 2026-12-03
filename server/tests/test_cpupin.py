@@ -1173,5 +1173,51 @@ class DetectionTableTest(unittest.TestCase):
                     self.assertEqual(proc.calls, [frozenset(old[0])] if old[0] and old[1] else [])
 
 
+class EntryOrderTest(unittest.TestCase):
+    """tq259 adversarial pass: earthd.main splits before its first thread, then the guard, then the log listener;
+    a split not at one thread never reads /sys for classes."""
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux")
+    def test_main_splits_first(self):
+        import earthd
+        seen = []
+
+        def fake_start(share=cpupin.SERVER_SHARE, read=None):
+            seen.append(("split", cpupin._tasks()))
+            return cpupin.NO_SPLIT
+
+        def stop(*a, **k):
+            seen.append(("log", None))
+            raise SystemExit(0)
+        with mock.patch.object(sys, "argv", ["earthd", "--pin", "on"]), mock.patch.dict(os.environ), \
+                mock.patch.object(cpupin, "start_split", side_effect=fake_start), \
+                mock.patch.object(earthd, "START_GUARD", side_effect=lambda: seen.append(("guard", None))), \
+                mock.patch.object(earthd.serverlog, "configure", side_effect=stop), \
+                mock.patch.object(earthd.serverlog, "shutdown"):
+            with self.assertRaises(SystemExit):
+                earthd.main()
+        self.assertEqual([k for k, _ in seen], ["split", "guard", "log"])
+
+    def test_not_whole_reads_no_classes(self):
+        cores, files = hybrid(6, 8)
+        reads = []
+        proc = FakeProcess(cores, tasks=3)
+        ps = proc.patches(lambda path: reads.append(path) or files.get(path))
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        for p in ps:
+            p.start()
+        try:
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: "performance"}):
+                s = cpupin.start_split()
+        finally:
+            for p in reversed(ps):
+                p.stop()
+            for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                d.clear()
+        self.assertEqual(reads, [], "no detection: the class setting cannot matter")
+        self.assertEqual((s.server, s.game), old_split(cores))
+
+
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
     unittest.main()
