@@ -1013,6 +1013,7 @@ class SpawnSitesTest(unittest.TestCase):
         ("launcher.py", "open_terminal", "subprocess.Popen"): (1, "a terminal running the launcher again"),
         ("launcher.py", "hand_over", "subprocess.Popen"): (1, "the updated launcher"),
         ("launcher.py", "start_replaced", "subprocess.Popen"): (1, "the replaced launcher"),
+        ("launcher.py", "_fork_parent_pid", "from multiprocessing import"): (1, "multiprocessing.spawn.is_forking: reads argv, starts nothing (ram-report-v2's spawned_child, met at the friday merge)"),
         ("bmplaunch.py", "start", "subprocess.Popen"): (1, "BeamMP's launcher (--no-launch: it never starts the game)"),
         ("bmplaunch.py", "stop", "subprocess.run"): (1, "taskkill"),
         ("start.py", "server_flags", "subprocess.run"): (1, "python -c (server flags)"),
