@@ -123,6 +123,39 @@ def test_two_roads_joined_through_a_third_too_near_their_crossing_are_joined_the
     assert xs and all(y.upper is not None for y in xs)
 
 
+def test_tracks_part_from_their_joins_at_the_grade_the_laws_hold_them_to_where_they_run():
+    # (#267, Shanghai: a street mapped under one track 8 m before it crosses the track beside it at grade, the two
+    # tracks joined by a crossover: held 5.15 m under the one where at their 2.5 % out of a city the joins let the two
+    # part by 4.7 m, read at the city's 3.5 %; its blocks had no answer)
+    from grade3d import laws
+
+    def tracks(streets):
+        linenet.reset()
+        t1 = _noded("t1", _line(-500, 0, 500, 0, 101), "rail", 0.0, [("w1", -500.0, 0.0), ("j1", -100.0, 0.0),
+                                                                      ("e1", 500.0, 0.0)], cls="rail")
+        t2 = _noded("t2", _line(-500, 8, 500, 8, 101), "rail", 0.0, [("w2", -500.0, 8.0), ("j2", -60.0, 8.0),
+                                                                      ("e2", 500.0, 8.0)], cls="rail")
+        cross = _noded("cross", _line(-100, 0, -60, 8, 5), "rail", 0.0, [("j1", -100.0, 0.0), ("j2", -60.0, 8.0)],
+                       cls="rail")
+        net = network.build([t1, t2, cross] + streets)
+        keys = [str(m.key) for m in net.members]
+        a, b = (net.path_s(keys.index(k), 500.0) for k in ("t1", "t2"))
+        return net, a, b
+    net, a, b = tracks([])
+    reach = layers.Reach(net)
+    d = 100.0 + 60.0 + float(np.hypot(40.0, 8.0))           # (t1 at x = 0 to the crossover, along it, on to t2 at x = 0)
+    assert not laws.city_in(net, a[0], 0.0, net.paths[a[0]].length)
+    assert abs(reach.climb(a[0], a[1] - 100.0, a[1]) - 100.0 * laws.RAIL_GRADE) < 1e-9
+    need = d * (laws.RAIL_GRADE + laws.RAIL_CITY_GRADE) / 2.0
+    assert not reach.apart(*a, *b, need)
+    # (the same tracks among a city's streets: the city's grade parts them)
+    net, a, b = tracks([_m("s%d" % k, _line(-600, y, 600, y), cls="residential")
+                        for k, y in enumerate(list(range(-230, -20, 25)) + list(range(30, 240, 25)))])
+    reach = layers.Reach(net)
+    assert abs(reach.climb(a[0], a[1] - 100.0, a[1]) - 100.0 * laws.RAIL_CITY_GRADE) < 1e-9
+    assert reach.apart(*a, *b, need)
+
+
 def test_a_crossing_near_an_end_the_map_joins_to_nothing_driven_is_open():
     # (La Defense's car park spiral: its ramp rises from a node only a footway touches, its car park not mapped, and 2 m
     # on the map has it over a delivery tunnel (here 12 m on): the map says nothing of its height there)

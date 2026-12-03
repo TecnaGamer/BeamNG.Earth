@@ -883,17 +883,17 @@ DECK_UNDER_M = 0.5                  # m under the terrain a bridge's deck may li
                                     # embankments: a deck end 0.1-0.8 m over the ground was taken for no deck at all)
 
 
-SHORT_TUNNEL_M = 60.0               # m: a road tunnel this short is open ground in Earth (gradesep's open underpasses), its
-                                    # road painted on the terrain like any ground road
-
-
 def _kind(ranges, f, length=None):
-    """"bridge", "tunnel" or None (ground) at fraction f of a line length metres long (a tunnel stretch no longer than
-    SHORT_TUNNEL_M is ground)."""
+    """"bridge", "tunnel" or None (ground) at fraction f of a line (length: its metres, not read). A tunnel of any length is
+    a tunnel: Earth builds the map's tunnels as they are mapped (roads.level_ranges: the map's own ranges, #118), a short one
+    a tube under the ground over it like a long one (#270: Popoli's 15 m SR17 tube under the railway at grade, the A5's 33 m
+    service road tube under the autobahn), and where a tunnel's cover is too thin for one, its open section is drawn as a
+    road at its floor (roads.TUNNEL_OPEN_COVER): either way its vehicles stand on that floor (vehicles_on_lines). Read as
+    open ground (a road painted on the terrain, as upstream's gradesep opened every tunnel up to 60 m), their trucks stood
+    on the cover over the tube and, at the portals, pitched 30-40 degrees from the cutting's floor onto it: 6 of them in
+    the railway and the tube's roof at Popoli, one in the A5's portal."""
     for a, b, k in ranges:
         if a <= f <= b:
-            if k == "tunnel" and length is not None and (b - a) * length <= SHORT_TUNNEL_M:
-                return None
             return k
     return None
 
@@ -998,7 +998,9 @@ def vehicles_on_lines(lines, surf, every, top=False, ground=None, level=LEVEL_M,
       point (_choose: a ramp onto a stack keeps to its own deck), the highest where nothing else tells (the deck, not the edges
       of a road painted under it). A road not on a bridge there never takes a deck's level (an overpass is not the road under
       it);
-    - a tunnel stretch: none (in its tube); one SHORT_TUNNEL_M or shorter is ground (Earth opens it).
+    - a tunnel stretch: on its floor, the lowest level of surf under it (the road in its tube or in its open section, a
+      track's rails), the one nearest the line's last point (_choose: on from the portal); none where Earth drew nothing
+      there (#270).
     probes: per line, the fractions where it crosses under a bridge or a railway (crossings_under): a vehicle stands there
     first, the ones every metres around it.
     Its slope from the same surface LOOK_M ahead and behind (a wagon, top and half: half its length, its rigid body's chord: a
@@ -1027,7 +1029,8 @@ def vehicles_on_lines(lines, surf, every, top=False, ground=None, level=LEVEL_M,
             if box is not None and not (box[0] <= p[0] <= box[2] and box[1] <= p[1] <= box[3]):
                 lv, pref = [], None
             elif kind == "tunnel":
-                lv, pref = [], None
+                lv = surface_levels(surf, p, t_, top)
+                pref = min(lv) if lv else None
             elif kind != "bridge" and painted and g is not None:
                 lv, pref = [g], None
             elif kind == "bridge":
@@ -1046,7 +1049,10 @@ def vehicles_on_lines(lines, surf, every, top=False, ground=None, level=LEVEL_M,
             look = half if half and top else LOOK_M          # (a wagon lies on its chord: its pitch over its own length)
             for d in (look, -look):
                 q = p + d * t
-                if kind != "bridge" and painted and ground is not None:
+                # (by the stretch the point read lies on: a truck by a tube's portal read on the terrain past it the
+                # ground over the tube, 5.6 m over the floor at Popoli, #270)
+                if kind != "bridge" and _kind(ranges, _f + d / max(L, 1e-9)) != "tunnel" and painted \
+                        and ground is not None:
                     zs.append(float(ground(*q)))
                     continue
                 lv = surface_levels(surf, q, t, top)

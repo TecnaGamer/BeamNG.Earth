@@ -186,17 +186,17 @@ def _self_gap(parts):
     one before's end; a part chained to none far from them all). None where no two do."""
     order, left = [], list(range(len(parts)))
     while left:
-        k = next((k for k in left if not any(np.hypot(*(parts[k][0][0] - parts[o][0][-1])) < 1.0 for o in left
+        k = next((k for k in left if not any(dnp.hypot(*(parts[k][0][0] - parts[o][0][-1])) < 1.0 for o in left
                                              if o != k)), left[0])
         while k is not None:
             order.append(k)
             left.remove(k)
-            k = next((o for o in left if np.hypot(*(parts[o][0][0] - parts[k][0][-1])) < 1.0), None)
+            k = next((o for o in left if dnp.hypot(*(parts[o][0][0] - parts[k][0][-1])) < 1.0), None)
     pts, at = [], 0.0
     for n, k in enumerate(order):
         xy, z = parts[k]
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-        if n and np.hypot(*(xy[0] - parts[order[n - 1]][0][-1])) >= 1.0:
+        if n and dnp.hypot(*(xy[0] - parts[order[n - 1]][0][-1])) >= 1.0:
             at += 1e6
         ss = np.arange(0.0, s[-1], STEP_M / 2)
         pts.append(np.c_[at + ss, dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1]), dnp.interp(ss, s, z)])

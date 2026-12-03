@@ -322,6 +322,46 @@ def _taper_half(frame, p, s, width, tapers):
     return (st, dh) if np.any(np.abs(dh) > 1e-3) else None
 
 
+def _lane_fit(frame, p, s, spec, lines, tapers, moves):
+    """Where a road's AI lanes run when its painted lane lines go on from another road's (roads.lane_moves, GitHub
+    fork #282): every TAPER_STEP_M along it (st), the AI's centre off its driving line (c, m + left) and half width
+    (r) that put its equal lanes (BeamNG's: offset -r + (i - 0.5) 2r / n) on the painted lanes' centres, least squares
+    weighted by each lane's painted width (a lane opening from nothing weighs nothing); the painted lanes those of
+    roads.extras (lane_lines spread with the drawn width's taper, moved by lane_move_at), a two-way turn lane not the
+    AI's. None where its lines do not move."""
+    if not moves:
+        return None
+    L = float(s[-1])
+    st = np.linspace(0.0, L, max(2, int(math.ceil(L / TAPER_STEP_M)) + 1))
+    la, lo, _ = frame.enu_to_geodetic(dnp.interp(st, s, p[:, 0]), dnp.interp(st, s, p[:, 1]), 0.0)
+    lo, la = np.asarray(lo, np.float64), np.asarray(la, np.float64)
+    mv = roads.lane_move_at(moves, lo, la)
+    if mv is None or mv.shape[1] != len(lines):
+        return None
+    ws = roads.taper_widths(spec.width, tapers, lo, la)
+    ws = np.full(len(st), float(spec.width)) if ws is None else np.asarray(ws, np.float64)
+    drive = roads.lane_layout(spec)[0]
+    doff = roads.driving_offset(spec)
+    D = np.maximum(drive + (ws - spec.width), 0.5)
+    scale = D / max(drive, 0.5)
+    pos = np.array([[b for b, _o, _r in lines]]) + np.array([[o for _b, o, _r in lines]]) * scale[:, None] + mv
+    bound = np.column_stack([doff + D / 2, pos, doff - D / 2])            # (left to right)
+    width = bound[:, :-1] - bound[:, 1:]
+    mid = (bound[:, :-1] + bound[:, 1:]) / 2 - doff
+    roles = [None] + [r for _b, _o, r in lines] + [None]
+    keep = [q for q in range(width.shape[1]) if not (roles[q] == "twltl" and roles[q + 1] == "twltl")]
+    width, mid = width[:, keep], mid[:, keep]
+    n = len(keep)
+    if n == 1:
+        return st, mid[:, 0], width[:, 0] / 2
+    u = (n + 1 - 2 * np.arange(1, n + 1)) / n                               # (the slots, left to right)
+    wt = np.maximum(width, 0.0) + 1e-3
+    a11, a12, a22 = wt.sum(1), (wt * u).sum(1), (wt * u * u).sum(1)
+    b1, b2 = (wt * mid).sum(1), (wt * u * mid).sum(1)
+    det = a11 * a22 - a12 * a12
+    return st, (a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det
+
+
 def _speed_profile(xy, width, oneway, limit=math.inf, urban=True):
     """Advisory speeds at graph points. Both directions can brake before a bend; legal limits stay in road_mph.
     No curve is invented between separate roads, and straight wide roads keep their original target."""
@@ -761,6 +801,23 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     sk = round(float(st[k]), 2)
                     if not any(abs(sk - m) < 0.05 for m in marks):
                         marks[sk] = f"s{fid}_w{int(round(sk * 10))}"
+            # (where its painted lines go on from another road's at a lane-count change: its lanes on the painted ones
+            # all along it, _lane_fit, nodes where their centre or width bends; GitHub fork #282)
+            fit = None
+            if rspecs[i] is not None:
+                lines_i = roads.lane_lines(rspecs[i], roads.lane_tags(feats, i), left_hand)
+                if lines_i is not None:
+                    road_copies = copies.get(fid, [(feats, i)])
+                    fit = _lane_fit(frame, p, s, rspecs[i], lines_i, roads.joint_desc(
+                        road_copies, lambda f: roads.road_tapers(f, urban_fn, widths, left_hand)), roads.joint_desc(
+                        road_copies, lambda f: roads.lane_moves(f, urban_fn, widths, left_hand)))
+            if fit is not None:
+                st = fit[0]
+                for col in fit[1:]:
+                    for k in _rdp(np.column_stack([st, col]), TAPER_TOL_M)[1:-1].tolist():
+                        sk = round(float(st[k]), 2)
+                        if not any(abs(sk - m) < 0.05 for m in marks):
+                            marks[sk] = f"s{fid}_w{int(round(sk * 10))}"
             if 0.0 not in marks and not any(m < 1.0 for m in marks):
                 marks[0.0] = f"s{fid}_0"
             if not any(m > L - 1.0 for m in marks):
@@ -808,9 +865,16 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             offset = roads.driving_offset(spec)
             if abs(offset) > 1e-6:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
+            if fit is not None:         # (its lanes' centre off its driving line: _lane_fit)
+                lane_c = dnp.interp(full, fit[0], fit[1])
+                if np.any(np.abs(lane_c) > 1e-6):
+                    xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], lane_c)[:, :2]
             names = [marks[v] for v in full]
-            # (each node's half width over its road's: its lanes' taper there, TAPER_*)
+            # (each node's half width over its road's: its lanes' taper there, TAPER_*; its painted lanes' where its
+            # lines go on from another road's, _lane_fit)
             wide = np.zeros(len(full)) if taper is None else dnp.interp(full, taper[0], taper[1])
+            if fit is not None:
+                wide = dnp.interp(full, fit[0], fit[2]) - w / 2
             # this road's edge attributes
             mid = 0.5
             driv = DRIVE[spec.cls][0]
@@ -846,6 +910,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     continue
                 at = (full[j] + full[j + 1]) / (2 * L)
                 legal = road_mph(feats, i, spec, mph, at=at, country=country, de_on=de_on) * MPH
+                # (its half width at its two nodes: the lanes' edge, a pass road's MOUNTAIN_EDGE_M inside it, tapered
+                # with its lanes at each: TAPER_*)
+                base = w / 2 - (MOUNTAIN_EDGE_M if getattr(spec, "mountain", False) else 0.0)
+                halves = [base + float(wide[j]), base + float(wide[j + 1])]
                 in_tunnel = False
                 if tunnel_ranges and any(t0 <= at <= t1 for t0, t1 in tunnel_ranges):
                     # each end inside the tunnel on its built floor (an end past a portal is on the ground)
@@ -860,12 +928,23 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     # (all of it on a built floor, a tube's or a dry open section's, one going on into the other)
                     along = [_floor_at(tunnels, open_tunnels, fid, float(x_), float(y_)) for x_, y_ in checks]
                     ends = [_floor_at(tunnels, open_tunnels, fid, float(q_[0]), float(q_[1])) for _, q_ in ends_in]
-                    tube = any(f is not None and f[0] == "tube" for f in along + ends)
+                    # the walls of the tube built about it and the least room they leave along the AI's road there, from
+                    # where its lanes run (its two nodes and the straight between them, every TUNNEL_ROOM_STEP_M: a
+                    # tube that bends leaves less at the middle). The AI's road in a tube keeps TUNNEL_AI_WALL_M off
+                    # them on both sides, its half width narrowed to that; a tube that leaves it less than a car's
+                    # half width (CAR_HALF_M; a road narrower than that: its own) stays the minimap's (GitHub fork #276)
+                    walls = list({id(f[1]): f[1] for f in along + ends if f is not None and f[0] == "tube"}.values())
+                    room = None
+                    if walls:
+                        d_ = xy[j + 1] - xy[j]
+                        k_ = max(1, int(math.ceil(float(dnp.hypot(d_[0], d_[1])) / TUNNEL_ROOM_STEP_M)))
+                        room = min(_wall_room(walls, float(xy[j][0] + d_[0] * t_ / k_),
+                                              float(xy[j][1] + d_[1] * t_ / k_)) for t_ in range(k_ + 1))
                     if (_one_floor(along, _floor_parts(tunnels, open_tunnels, fid)) and None not in ends
-                            and (w >= TUNNEL_AI_MIN_W or not tube)):
+                            and (room is None or room - TUNNEL_AI_WALL_M >= min(CAR_HALF_M, *halves))):
                         for (nm_, _q), (kind, _part) in zip(ends_in, ends):
                             (tunnel_node if kind == "tube" else open_node)[nm_] = fid
-                        in_tunnel = tube        # (the AI's too: through the built tunnel)
+                        in_tunnel = room is not None        # (the AI's too: through the built tunnel)
                     else:
                         lines.append([round(float(xy[j][0]), 1), round(float(xy[j][1]), 1),
                                       round(float(xy[j + 1][0]), 1), round(float(xy[j + 1][1]), 1), driv,
@@ -887,20 +966,15 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                         deck_centres[nm] = deck_xy[dk]
                         pending_by[nm] = (-w, fid)
                 target = min(legal, float(profile[j]), float(profile[j + 1]))
-                # (its half width at its in and out nodes: the lanes' edge, a pass road's MOUNTAIN_EDGE_M inside it,
-                # tapered with its lanes at each: TAPER_*)
-                base = w / 2 - (MOUNTAIN_EDGE_M if getattr(spec, "mountain", False) else 0.0)
-                halves = [base + float(wide[j]), base + float(wide[j + 1])]
-                if direction < 0:
+                if direction < 0:           # (at its in and out nodes)
                     halves.reverse()
                 if in_tunnel:
                     # (the AI keeps TUNNEL_AI_WALL_M off the walls of the tube built, from where its lanes run: with
                     # the road's half width it ran 5.3 m off its line at 56 mph into the Fort Pitt Tunnel's portal
                     # frame; with the graph road's own width, 17 m, the AI's road reached 2.7 m past the walls of a
-                    # tube built for 8.3 m at Porte Maillot, the replay of 2026-12-03, GitHub fork #242)
-                    walls = list({id(f[1]): f[1] for f in along + ends if f is not None and f[0] == "tube"}.values())
-                    room = min(_wall_room(walls, float(q_[0]), float(q_[1])) for q_ in (xy[j], xy[j + 1]))
-                    halves = [max(1.5, min(h, room - TUNNEL_AI_WALL_M)) for h in halves]
+                    # tube built for 8.3 m at Porte Maillot, the replay of 2026-12-03, GitHub fork #242; a one-lane
+                    # ramp's lanes run 0.9 m off its tube's line: 1.97 m of its 2.4 m, GitHub fork #276)
+                    halves = [min(h, room - TUNNEL_AI_WALL_M) for h in halves]
                 r_in, r_out = round(halves[0], 2), round(halves[1], 2)
                 edges.append([a, b, 1 if direction else 0, lo, li, round(target, 2), driv, r_in]
                              + ([r_out] if r_out != r_in else []))
@@ -1007,7 +1081,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             pairs.add(k)
             uniq.append(e)
     if tube_edges:
-        portal_taper(nodes, uniq, tube_edges, set(tunnel_node))
+        portal_taper(nodes, uniq, tube_edges)
     for e in uniq:              # (posted limit e[10], rough flag e[11], rumble candidate e[12], after optional portal radius e[9])
         pf = posted.get(id(e))
         rough = id(e) in rough_edges
@@ -1130,18 +1204,21 @@ def _crossover(con, i, mainline):
     return len(ends) == 2 and ends[0] != ends[1] and ends[0] in mainline and ends[1] in mainline
 
 
-def portal_taper(nodes, edges, tube_edges, inside):
+def portal_taper(nodes, edges, tube_edges):
     """In place: the roads leading to a tunnel narrow to its tube's AI half width at the portal, over PORTAL_LEAD_M.
-    A portal node (an end of a tube edge outside the tunnel) took the widest of its roads' half widths, so the AI
-    spread its lanes over the approach's (Fort Pitt Tunnel's west portal: carriageways 11.6 m wide and shoulders into
-    openings of ~9 m, an AI car 5 m off its line into the pier between the tubes three times, 2026-11-05). An edge
+    A portal node (where an edge through a tube meets one that is not) took the widest of its roads' half widths, so
+    the AI spread its lanes over the approach's (Fort Pitt Tunnel's west portal: carriageways 11.6 m wide and shoulders
+    into openings of ~9 m, an AI car 5 m off its line into the pier between the tubes three times, 2026-11-05). An edge
     near a portal gets its two ends' radii (edge[7] at edge[0], an added edge[8] at edge[1]: the stock AI's
-    inRadius / outRadius, map.getEdgeRadii); the portal node's own radius is the tube's."""
+    inRadius / outRadius, map.getEdgeRadii); the portal node's own radius is the tube's. (A portal node is not told by
+    its floor: one a few centimetres inside the tunnel's range takes the tube's floor, and that portal's approach kept
+    its full width into the tube's mouth, GitHub fork #276.)"""
+    outside = {nm for e in edges if id(e) not in tube_edges for nm in e[:2]}
     portal = {}
     for e in edges:
         if id(e) in tube_edges:
             for nm in e[:2]:
-                if nm not in inside and nm in nodes:
+                if nm in outside and nm in nodes:
                     portal[nm] = min(portal.get(nm, math.inf), end_radius(e, nm))
     if not portal:
         return
@@ -1532,9 +1609,14 @@ def tunnel_floors(profiles, feats, box):
 # AI car into it at 38-56 mph three times). Its road in a tube keeps TUNNEL_AI_WALL_M off the walls of the tube built,
 # the roads leading in narrow to that at the portal (portal_taper), and a tube too narrow for it stays the minimap's.
 TUNNEL_AI_WALL_M = 2.5     # m the AI's road half width in a tunnel stays inside the tube's walls (a car's half width + room)
-TUNNEL_AI_MIN_W = 5.0       # m of driving width a tunnel needs to be the AI's: a one-lane one (3.4 m, the Park Avenue
-                            # Tunnel's south portal in Manhattan) was entered at an angle off the wider approach and the
-                            # car hit the portal's pier (2026-11-05); narrower ones stay the minimap's only
+CAR_HALF_M = 1.1           # m: half a car's width (streetparking.CAR_WIDTH; gps.recoveryOffset puts the whole body on
+                            # the AI's road). A tube that leaves the AI's road less than this past TUNNEL_AI_WALL_M is
+                            # too narrow for a car with room on both sides and stays the minimap's: a 3.4 m one-lane
+                            # tunnel's (0.4 m: the Park Avenue Tunnel's south portal, Manhattan, 2026-11-05, a car
+                            # entered it at an angle off the wider approach into the portal's pier), a 4 m service
+                            # road's (0.7 m) and a 3.5 m track's (0.45 m). A one-lane ramp (4.8 m of lanes, drawn 8.3 m
+                            # wide, its tube 10.7 m inside) is the AI's (GitHub fork #276)
+TUNNEL_ROOM_STEP_M = 2.0    # m between the points of an edge in a tube whose room to the walls is read
 REBUILD_M = 400.0           # a new graph once the player is this far from the last one's centre
 
 
