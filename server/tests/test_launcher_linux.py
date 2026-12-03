@@ -936,7 +936,8 @@ class VdfDevSyntaxTest(unittest.TestCase):
             with self.subTest(name), tempfile.TemporaryDirectory() as d:
                 self.write(d, "registry.vdf", text)
                 want = dev_launch_options([d], launcher.APP_ID)
-                self.assertEqual(want, self.LINE, "dev reads the line")
+                # (cut short: dev attaches a block only at its closing brace, so the line is not read: "")
+                self.assertEqual(want, "" if name == "cut short after the line" else self.LINE, "dev's answer")
                 self.assertEqual(launcher.steam_launch_options([d]), want)
 
     @unittest.skipIf(os.name == "nt", "FIFOs")
