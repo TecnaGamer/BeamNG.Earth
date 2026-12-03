@@ -141,6 +141,7 @@ class ServerTest(unittest.TestCase):
         self.s.matslots.take("another tile")
         info = self.s.tiles[ck]
         anchor, tile = SimpleNamespace(id=ck[0]), SimpleNamespace(key=ck[1])
+        self.s.anchors[ck[0]] = anchor          # (a kept anchor: farowner O5 admits no writer for a pruned one)
         write = self.s._write_reslot
         entered, proceed = threading.Event(), threading.Event()
         writers = []

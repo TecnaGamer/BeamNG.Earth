@@ -403,7 +403,7 @@ class LeaseTable(unittest.TestCase):
     O3 waiters asked again once the slot is free of a restore and of deletes (and not before)."""
 
     def test_one_owner_and_only_the_holder_acts(self):
-        s = SimpleNamespace(snow_gen=3)
+        s = SimpleNamespace(snow_gen=3, far_live=lambda ck: True)      # (Server.far_live: the anchor kept)
         farowner.init(s)
         ck = (1, "k")
         a = farowner.admit(s, ck, "build")
@@ -425,7 +425,7 @@ class LeaseTable(unittest.TestCase):
 
     def test_waiters_wait_for_restores_and_deletes(self):
         async def run():
-            s = SimpleNamespace()
+            s = SimpleNamespace(far_live=lambda ck: True)
             farowner.init(s)
             ck = (1, "k")
             loop = asyncio.get_running_loop()

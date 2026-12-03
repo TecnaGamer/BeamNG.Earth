@@ -273,6 +273,8 @@ class LookChangeTest(unittest.TestCase):
         srv.note_lod_err = lambda ck, info: None
         srv.retex_request = lambda ck, pump=True: queued.append(ck)
         srv._retex_pump = lambda: None
+        srv.far_live = lambda ck: True       # (Server.far_live: the anchor kept)
+        srv._far_redo = lambda lease, pump=True: earthd.Server._far_redo(srv, lease, pump)
         farowner.init(srv)
         return earthd.Server, srv, queued
 
