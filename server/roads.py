@@ -10961,13 +10961,6 @@ class TunnelProfiles(BridgeProfiles):
                 for arc, reach, h in self._bore_crossings(xy, s, ground):
                     if np.isfinite(h):
                         up = np.where(np.abs(s - arc) <= reach, np.maximum(up, h), up)
-                if ceil is not None:
-                    # (and at least the underside of the deck or track the solve holds over it (TUNNEL_CEIL_HOOK): one
-                    # it laid over the elevation's ground, not graded there, is over a tube all the same. Under the A23
-                    # at Erzherzog-Karl-Strasse the elevation lies 0.4 m over the floor where the solve laid the tracks
-                    # 7.4 m over it: read on the ground, the tracks were at the tube road's level, the tube opened 15 m
-                    # after the first, and the others' ballast fell 7 m through its mouth (#269))
-                    up = np.maximum(up, np.where(np.isfinite(ceil), ceil, -np.inf))
                 if np.isfinite(up).any():
                     gc = np.maximum(g if gc is None else gc, up)
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
