@@ -57,7 +57,8 @@ local rawQ, rawH, rawT, rawBytes = {}, 1, 0, 0  -- payloads received, not decode
 local urgentTypes = nil                       -- types decoded at once (setUrgent)
 local events = {}
 -- (update: no garbage a frame when nothing came. The previous events table, when empty, is kept as the next one, and
--- the caller gets NONE: one shared empty result, never written to, so a caller keeping it sees no later messages.)
+-- the caller gets NONE: one shared empty result, never written to, so a caller keeping it sees no later messages. A
+-- caller that writes it anyway (rawset) gets it replaced at the next empty update.)
 local spare = nil
 local NONE = setmetatable({}, { __newindex = function() error('net.update: the empty result is read-only', 2) end })
 local profiling = false
@@ -266,7 +267,13 @@ function M.update(dt, unlimited)
     for _, e in ipairs(events) do out[#out + 1] = e end
     events = {}
   end
-  if #out == 0 then spare = out; return NONE end
+  if #out == 0 then
+    spare = out
+    -- (a caller that filled NONE anyway, rawset passing __newindex: a fresh one, so the write never reaches a later
+    -- frame's result; one next() a frame, no table)
+    if next(NONE) ~= nil then NONE = setmetatable({}, getmetatable(NONE)) end
+    return NONE
+  end
   return out
 end
 

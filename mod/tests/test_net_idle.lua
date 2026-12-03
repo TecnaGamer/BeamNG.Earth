@@ -38,4 +38,10 @@ for _ = 1, 1000 do N.update(0.001) end
 local dkb = collectgarbage('count') - kb0
 collectgarbage('restart')
 T.check(dkb < 8, '1000 idle updates make (almost) no garbage: ' .. string.format('%.1f KB', dkb))
+-- tq263 r263a: a caller that writes the shared empty result anyway (rawset passes __newindex) cannot leak its write
+-- into a later frame's result: update hands out a fresh empty one then
+rawset(e1, 1, 'x')
+local e3 = N.update(0.01)
+T.check(#e3 == 0 and next(e3) == nil, 'a rawset on the empty result does not reach the next update\'s result')
+T.check(not pcall(function() e3[1] = 'y' end), 'the fresh empty result is read-only too')
 T.done('net_idle')
