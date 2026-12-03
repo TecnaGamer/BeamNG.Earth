@@ -89,6 +89,8 @@ SITES = {       # name: (fixture prefix, what was reported)
     "popoli_sr17_aldo_moro": ("drive", "GitHub #187, Popoli: the SR17's deck over Via Aldo Moro's tube, cliffs in its "
                                        "lanes at the deck's ends"),
     "fuji_subaru_235": ("drive", "#235, Mount Fuji's Subaru Line: a bit of earth over the road, on a bridge's deck at its end"),
+    "marseille_vieux_port": ("drive", "Marseille, Vieux-Port: roads on the quays into the tunnels under the port, by the "
+                                      "sea (fork #378: where the 3D solve's sea floor binds, #355)"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
 }
 RADIUS_M = 200.0

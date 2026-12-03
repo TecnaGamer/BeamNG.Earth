@@ -350,6 +350,12 @@ def set_thread_cancel(check):
     _cancel.check = check
 
 
+def thread_cancel():
+    """This thread's own cancel check (set_cancel, set_thread_cancel; None: none): what the threads it hands its work to
+    take (set_thread_cancel), so that work is given up with it (grade3d.region.cell_profiles' block threads)."""
+    return getattr(_cancel, "check", None)
+
+
 _extra = [None]                 # BNE_V2_HOST (v2host.py): the scheduler's job flag (a place left), or None
 
 
