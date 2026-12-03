@@ -41,7 +41,7 @@ HELD_EPS_M = 1e-6           # m: a need this near a held place is at it
 
 def taper(w, kmh):
     """m over which a road at kmh moves w m aside (earthfast tapers::speed_taper, the build's taper rule)."""
-    fast.require(684, "speed_taper")
+    fast.require(685, "speed_taper")
     return float(fast._ef.speed_taper(float(w), float(kmh)))
 
 

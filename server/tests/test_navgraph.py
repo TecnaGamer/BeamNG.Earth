@@ -795,31 +795,44 @@ class LaneChangeTaperTest(unittest.TestCase):
         return sorted((g["nodes"][nm][0], navgraph.end_radius(e, nm)) for e in g["edges"] for nm in e[:2])
 
     def test_half_width_follows_the_drawn_taper(self):
+        """The road with fewer lanes: its half width its driving lanes' taper (#259); the road with more: its painted
+        lanes' (GitHub fork #282, test_lane_moves), its lanes at the joint the other's going on (the added one of no
+        width there); both change over metres, never at a node, and are their own past the tapers."""
+        from test_lane_moves import ai_lanes
         for lanes, oneway in (((2, 3), 0), ((3, 2), 0), ((2, 3), 1), ((2, 3), -1)):
             with self.subTest(lanes=lanes, oneway=oneway):
                 f, g = self._graph(lanes, oneway)
                 specs = roads.road_specs(f)
                 self.assertNotEqual(specs[0].width, specs[1].width)
                 self.assertTrue(all(roads.road_tapers(f)), "the road tiles taper the drawn width there")
+                fewer = 0 if lanes[0] < lanes[1] else 1
+                self.assertFalse(roads.lane_moves(f)[fewer])
+                self.assertTrue(roads.lane_moves(f)[1 - fewer])
                 drive = [navgraph.driving_width(sp) for sp in specs]
                 tapers = roads.road_tapers(f, width_of=navgraph.driving_width)
                 prof = self._profile(g)
-                # (each road's own half width away from the joint, its lanes' taper between: within TAPER_TOL_M)
+                # (the road with fewer lanes: its own half width away from the joint, its lanes' taper between)
                 for x, r in prof:
                     i = 0 if x < 300 else 1
+                    if i != fewer or abs(x - 300) < 0.5:
+                        continue
                     la, lo, _ = FRAME.enu_to_geodetic(np.array([x]), np.array([0.0]), 0.0)
                     ws = roads.taper_widths(drive[i], tapers[i], np.asarray(lo), np.asarray(la))
                     want = (drive[i] if ws is None else float(ws[0])) / 2
                     self.assertAlmostEqual(r, want, delta=navgraph.TAPER_TOL_M + 0.011, msg=(x, prof))
-                joint = min(prof, key=lambda q: abs(q[0] - 300))[1]
-                self.assertAlmostEqual(joint, sum(drive) / 4, delta=0.02, msg="the lanes' mean at the joint")
-                # (no step at the joint: every edge meeting there has one half width at it)
-                at_joint = {round(r, 1) for x, r in prof if abs(x - 300) < 0.5}
-                self.assertEqual(len(at_joint), 1, prof)
-                # (never steeper than the drawn taper: the half width changes over metres, not at a node)
-                steps = [abs(r1 - r0) / max(x1 - x0, 1e-6) for (x0, r0), (x1, r1) in zip(prof, prof[1:])
-                         if x1 - x0 > 0.5]
-                self.assertLess(max(steps), 0.1, prof)
+                # (at the joint each lane of the road with fewer lanes goes on as one of the other's)
+                sets = sorted(ai_lanes(g, "cJ").values(), key=len)
+                self.assertEqual([len(v) for v in sets], sorted(lanes))
+                for c in sets[0]:
+                    self.assertLess(min(abs(c - d) for d in sets[1]), 0.02, sets)
+                # (never steeper than the drawn taper: the half width changes over metres, not at a node; at the joint
+                # each road's own)
+                for side in (lambda x: x < 299.5 or abs(x - 300) < 0.5 and fewer == 0,
+                             lambda x: x > 300.5 or abs(x - 300) < 0.5 and fewer == 1):
+                    pts = sorted({(round(x, 2), round(r, 3)) for x, r in prof if side(x)})
+                    steps = [abs(r1 - r0) / max(x1 - x0, 1e-6) for (x0, r0), (x1, r1) in zip(pts, pts[1:])
+                             if x1 - x0 > 0.5]
+                    self.assertLess(max(steps), 0.1, prof)
                 ends = {round(r, 2) for x, r in prof if x < 50 or x > 550}
                 self.assertEqual(ends, {round(d / 2, 2) for d in drive})
 

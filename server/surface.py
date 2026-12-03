@@ -286,7 +286,12 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
     def line(x, y, spec, aisle, tapers=(), fid=None):
         width, kind = spec.width, roadsmod.surface_material_kind(spec)
         ws = roadsmod.taper_widths(spec.width, tapers, x, y)     # (its width along it where it tapers: road_tapers)
-        if ws is not None:
+        if ws is not None:                      # (along its taper's curve, as its asphalt and lines: roads.line_points)
+            te, tn, _ = cfr.geodetic_to_enu(np.asarray(y, np.float64), np.asarray(x, np.float64), 0.0)
+            lp, (ws,) = roadsmod.line_points(np.c_[te, tn, np.zeros(len(te))], cfr, (
+                lambda lo_, la_: roadsmod.taper_widths(spec.width, tapers, lo_, la_),))
+            la_t, lo_t, _ = cfr.enu_to_geodetic(lp[:, 0], lp[:, 1], np.zeros(len(lp)))
+            x, y = np.asarray(lo_t, np.float64), np.asarray(la_t, np.float64)
             width = ws
         if aisle:
             width += 2 * AISLE_STALLS_M         # the stalls either side (parking.aisle_spots): no grass under cars
