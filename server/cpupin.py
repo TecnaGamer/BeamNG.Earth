@@ -1073,23 +1073,35 @@ def _win_cpu_sets_clear(pid):
     thread); False when a CPU Set is seen anywhere, whatever else failed (Process Lasso's rules, a game thread's own
     choice: a positive is never lost behind an unreadable process or thread, Codex r259b #1); None when it cannot be
     told (a call missing or failing, a process or thread that cannot be opened, a list cut short or empty). Every
-    read is made before None is answered. Windows 10 and later."""
+    read is made before None is answered: the process and the thread queries are set up apart (one entry point
+    missing never keeps the other's positive from being seen, Codex r259c P3). Windows 10 and later."""
     import ctypes
     from ctypes import wintypes
     try:
         k = _k32()
-        fp, ft = k.GetProcessDefaultCpuSets, k.GetThreadSelectedCpuSets
-        for f in (fp, ft):
-            f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
-            f.restype = wintypes.BOOL
-        k.OpenThread.restype = wintypes.HANDLE
-        k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         own = pid is None or pid == os.getpid()
         pid = os.getpid() if own else int(pid)
     except Exception:
         return None
 
+    def query(name):            # the CPU Sets query, or None when it cannot be set up (that read is then unknown)
+        try:
+            f = getattr(k, name)
+            f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+            f.restype = wintypes.BOOL
+            return f
+        except Exception:
+            return None
+    fp, ft = query("GetProcessDefaultCpuSets"), query("GetThreadSelectedCpuSets")
+    try:
+        k.OpenThread.restype = wintypes.HANDLE
+        k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    except Exception:
+        pass                    # (an OpenThread that fails below is an unknown thread)
+
     def count(f, h):            # 0 none, n > 0 that many, None unknown (the documented zero-buffer call)
+        if f is None:
+            return None
         try:
             need = wintypes.ULONG(0)
             if f(h, None, 0, ctypes.byref(need)):
@@ -1115,8 +1127,8 @@ def _win_cpu_sets_clear(pid):
             return False
         unknown |= n is None
     tids, complete = _win_threads(pid)
-    unknown |= not complete or not tids
-    for tid in tids:
+    unknown |= not complete or not tids or ft is None
+    for tid in (tids if ft is not None else ()):
         try:
             th = k.OpenThread(0x0800, False, tid)       # THREAD_QUERY_LIMITED_INFORMATION
         except Exception:
@@ -1140,7 +1152,8 @@ TE_OWNER_END = 16           # THREADENTRY32: dwSize, cntUsage, th32ThreadID, th3
 def _win_threads(pid):
     """(thread ids of process pid, complete) from a Toolhelp TH32CS_SNAPTHREAD snapshot. complete only when the walk
     ended with ERROR_NO_MORE_FILES and every entry's dwSize covered its owner pid (any other Thread32First /
-    Thread32Next failure cuts the list short: Codex r259b #1); ([], False) on any other failure."""
+    Thread32Next failure cuts the list short: Codex r259b #1); on an exception in the walk the ids collected so far
+    and False (Codex r259c P3: a thread already listed is still queried); ([], False) when no snapshot is taken."""
     import ctypes
     from ctypes import wintypes
 
@@ -1170,7 +1183,7 @@ def _win_threads(pid):
         finally:
             k.CloseHandle(snap)
     except Exception:
-        return [], False
+        return out, False
     return out, complete
 
 

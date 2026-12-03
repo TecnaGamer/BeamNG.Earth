@@ -1608,6 +1608,46 @@ class Round3FailFirstTest(unittest.TestCase):
                 mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
             return cpupin._win_cpu_sets_clear(pid)
 
+    def test_round4_a_missing_query_never_hides_the_others_positive(self):
+        """Codex r259c P3: a missing thread-query entry point kept the readable positive process query from running
+        (and the reverse); each query is set up apart."""
+        import ctypes
+        me = os.getpid()
+        for missing, kw, want in (
+                ("GetThreadSelectedCpuSets", {"proc_sets": 2, "thread_sets": {}}, False),
+                ("GetThreadSelectedCpuSets", {"proc_sets": 0, "thread_sets": {}}, None),
+                ("GetProcessDefaultCpuSets", {"proc_sets": 0, "thread_sets": {5: 1}}, False),
+                ("GetProcessDefaultCpuSets", {"proc_sets": 0, "thread_sets": {5: 0}}, None)):
+            with self.subTest(missing=missing, kw=kw):
+                k, err = self.win_k32(entries=[(5, me)], **kw)
+                delattr(k, missing)
+                with mock.patch.object(cpupin, "_k32", return_value=k), \
+                        mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
+                    self.assertIs(cpupin._win_cpu_sets_clear(None), want)
+
+    def test_round4_a_walk_exception_keeps_the_ids_collected(self):
+        """Codex r259c P3: an exception in the Toolhelp walk after a valid TID dropped it before its query."""
+        import ctypes
+        me = os.getpid()
+        k, err = self.win_k32(proc_sets=0, thread_sets={5: 3}, entries=[(5, me)])
+
+        def boom(snap, ref):
+            raise OSError("walk")
+        k.Thread32Next = boom
+        with mock.patch.object(cpupin, "_k32", return_value=k), \
+                mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
+            self.assertEqual(cpupin._win_threads(me), ([5], False))
+        k, err = self.win_k32(proc_sets=0, thread_sets={5: 3}, entries=[(5, me)])
+        k.Thread32Next = boom
+        with mock.patch.object(cpupin, "_k32", return_value=k), \
+                mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
+            self.assertIs(cpupin._win_cpu_sets_clear(None), False, "the listed thread's CPU Set is seen")
+        k, err = self.win_k32(proc_sets=0, thread_sets={5: 0}, entries=[(5, me)])
+        k.Thread32Next = boom
+        with mock.patch.object(cpupin, "_k32", return_value=k), \
+                mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
+            self.assertIsNone(cpupin._win_cpu_sets_clear(None), "a list cut short is never clear")
+
     def test_a_cpu_set_after_an_unreadable_thread_is_found(self):
         # P1: the first unreadable thread returned None before a later thread's CPU Set was seen
         for bad in (None, "closed"):
