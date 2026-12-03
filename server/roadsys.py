@@ -712,6 +712,18 @@ DIG_TAPER_MIN_M = 12.0      # m: never under the plans' own fade (grading.PIN_TA
 DIG_TAPER_MAX_M = 62.5      # m: prof.rs DIG_MAX (5 m) / DIG_TAPER_GRADE (grading.pin_pad: every query sees these pins)
 
 
+def finite(*a):
+    """(tq255 r3, Codex r252r2) True where EVERY operand is finite (numpy broadcast): the one rule for the inputs of a
+    pin knot's decision (pins_near, _ramp_pins). Round 694 masked np.isfinite(dz) alone: today = -inf gives z - today =
+    +inf, min(., 0) = 0, a finite dz with h = -inf, a live fade and share, and the native field's gate turned the
+    knot's two segments off. A knot that fails it is MISSING: no change, no weight, its place kept, its height NaN (the
+    native field's one rule for a missing height, earthfast pins.rs mend: its nearest finite neighbour's)."""
+    ok = np.isfinite(np.asarray(a[0], np.float64))
+    for x in a[1:]:
+        ok = ok & np.isfinite(np.asarray(x, np.float64))
+    return ok
+
+
 def dig_taper(dz):
     """(690, tq252 R2) a dig pin's own taper per knot (earthfast.profile_pin_field qtaper): |dz| / DIG_TAPER_GRADE
     clamped to DIG_TAPER_MIN_M .. DIG_TAPER_MAX_M, rounded as the pins are (one IEEE division per knot). The fade's
@@ -1140,7 +1152,7 @@ def _keep_ends(store, sf, ks, parts_in, plist, ep, gu):
     for i, k in enumerate(ks):
         for e in (0, 1):
             ramp, lift = float(ramps[i][2 * e]), float(ramps[i][2 * e + 1])
-            if not np.isfinite(ramp) or (i, e) not in appr:
+            if not finite(ramp, lift) or (i, e) not in appr:      # (tq255 r3: the lift too, it sets the end's height)
                 continue
             pts = appr[(i, e)]
             arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts, axis=0).T))]
@@ -1472,7 +1484,11 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     # that can dig anywhere along it (its zero change where it does not dig holds its own ground against
                     # a neighbour's dig taper); round 690 a line was dropped where the box's part of it had no dig, so a
                     # point beside it moved 4.27 m in a small query and 0.0025 m in a larger one that saw its dig)
-                    if not ((1.0 - hand) * low * w > 0.0).any():
+                    # (tq255 r3: a knot can dig by finite inputs only (finite, as below): one +inf low or -inf hand made a
+                    # line that digs nowhere a member, holding its ground against a neighbour's dig)
+                    with np.errstate(invalid="ignore", over="ignore"):
+                        can = finite(z, hand, low, w, share) & ((1.0 - hand) * low * w > 0.0)
+                    if not can.any():
                         continue
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
@@ -1510,13 +1526,16 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         # lower road is dug also inside the reach of its own structure's end; 688/689: hand is 0 and low is the dig weight
         # dig_w wherever a low digs: a kept deck end (at its own tunnel's mouth or a deck-tunnel joint, square.rs keep_ends)
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)))
-        dz = (1.0 - hand) * low * np.minimum(z - t, 0.0)
         # (694: a knot without today's height (or between the box's runs) no change and no weight: each knot's own, where
-        # 690 dropped the whole run the box showed)
-        ok = np.isfinite(dz)
+        # 690 dropped the whole run the box showed; tq255 r3, Codex r252r2: missing by EVERY input of its decision
+        # (finite), not by dz alone, and its height NaN (the native field's missing height, its neighbour's), where 694
+        # gave it z: a missing knot on a dig (z under today) gated its neighbours' segments down)
+        ok = finite(t, z, hand, low, w, share)
+        with np.errstate(invalid="ignore", over="ignore"):
+            dz = (1.0 - hand) * low * np.minimum(z - t, 0.0)
         dz = np.round(np.where(ok, dz, 0.0), 4)
         # (690, tq252 R2: a dig's own taper, its wall drivable; the kept ends' ramps above take the plans' 12 m)
-        own.append((key, (pla, plo, dz, np.round(np.where(ok, t, z), 4), half, np.where(ok, w, 0.0),
+        own.append((key, (pla, plo, dz, np.round(np.where(ok, t, np.nan), 4), half, np.where(ok, w, 0.0),
                           np.where(ok, share, 0.0), dig_taper(dz))))
     dla = pad_m / 110574.0
     dlo = pad_m / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
@@ -1548,7 +1567,7 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll):
         tt = t[k:k + len(ll)]
         k += len(ll)
         dz = np.asarray(fast._ef.roadsys_ramp_dz(arc, float(dz0), float(ramp)), np.float64)
-        if not np.isfinite(tt).all():
+        if not finite(tt, dz).all():     # (a ramp is whole or none: the same in every query; its dz too, tq255 r3)
             continue
         one = np.ones(len(ll))
         out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), np.round(dz, 4), np.round(tt, 4),
