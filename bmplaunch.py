@@ -560,7 +560,9 @@ def taskkill_tree(pid, timeout=10):
     True): CPython 3.12 starts a reader thread per PIPE on Windows before it checks the timeout, and run()'s
     communicate() after a timeout has no deadline; launcher.taskkill_tree's twin (bmplaunch imports no launcher).
     After the timeout: the taskkill itself is killed and waited for once more (1 s), never without a deadline.
-    Returns taskkill's exit code, or None (not started, or still running)."""
+    Returns taskkill's exit code only when it finished on its own within the deadline; None when it was not started
+    or timed out, whatever the cleanup then did (round 17, Codex r259w P3-1: the killed taskkill's own code read as
+    completion and the caller waited 15 s / 10 s more for a target taskkill never stopped)."""
     try:
         p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -571,9 +573,10 @@ def taskkill_tree(pid, timeout=10):
     except subprocess.TimeoutExpired:
         try:
             p.kill()
-            return p.wait(timeout=1)
+            p.wait(timeout=1)               # (reap it; its code is not taskkill's verdict on the target)
         except (OSError, subprocess.TimeoutExpired):
-            return None
+            pass
+        return None
 
 
 def stop(proc):

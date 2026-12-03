@@ -1026,6 +1026,103 @@ class Round16PathSweepTest(unittest.TestCase):
                     self.assertIn(id(node), inside, f"{name}:{node.lineno} taskkill outside taskkill_tree")
 
 
+class Round17TaskkillTimeoutTest(unittest.TestCase):
+    """tq259 round 17 (Codex r259w P3-1). Invariant: taskkill_tree returns an exit code only when taskkill finished on
+    its own within its deadline; after a timeout it is None, whatever the cleanup kill and wait then did, so every
+    caller takes its own kill fallback at once (not another 15 s / 10 s wait for a target taskkill never stopped)."""
+
+    # (first wait, cleanup) -> expected; "kill" raises OSError from kill(), "late" times out the cleanup wait too
+    CASES = (("ok", None, 0), ("code", None, 128), ("timeout", "reaped", None), ("timeout", "late", None),
+             ("timeout", "kill", None))
+
+    def double(self, first, cleanup, log):
+        def make(args, *a, **kw):
+            log.append(("popen", list(args)))
+            p = mock.MagicMock(pid=999)
+            waits = []
+
+            def wait(timeout=None):
+                waits.append(timeout)
+                log.append(("wait", timeout))
+                if len(waits) == 1:
+                    if first == "timeout":
+                        raise subprocess.TimeoutExpired("taskkill", timeout)
+                    return 128 if first == "code" else 0
+                if cleanup == "late":
+                    raise subprocess.TimeoutExpired("taskkill", timeout)
+                return 1                    # (the killed taskkill's own exit code)
+
+            def kill():
+                log.append(("kill",))
+                if cleanup == "kill":
+                    raise OSError("access denied")
+            p.wait.side_effect = wait
+            p.kill.side_effect = kill
+            return p
+        return make
+
+    def test_helper_result(self):
+        import bmplaunch
+        for mod in (launcher, bmplaunch):
+            for first, cleanup, want in self.CASES:
+                with self.subTest(mod=mod.__name__, first=first, cleanup=cleanup):
+                    log = []
+                    with mock.patch.object(mod.subprocess, "Popen", side_effect=self.double(first, cleanup, log)):
+                        self.assertEqual(mod.taskkill_tree(1234, timeout=10), want, log)
+
+    def test_real_child_timeout_is_none(self):
+        """A REAL sleeper in taskkill's place: the wait times out, the sleeper is killed and reaped (its exit code is
+        there to be had) and the helper still says None."""
+        import bmplaunch
+        real_popen = subprocess.Popen
+        for mod in (launcher, bmplaunch):
+            kids = []
+
+            def sleeper(args, **kw):
+                kids.append(real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kw))
+                return kids[-1]
+            with self.subTest(mod=mod.__name__), mock.patch.object(mod.subprocess, "Popen", side_effect=sleeper):
+                self.assertIsNone(mod.taskkill_tree(1234, timeout=0.3))
+                self.assertIsNotNone(kids[-1].poll())
+
+    def target(self):
+        proc = mock.Mock(pid=4321)
+        proc.poll.return_value = None
+        return proc
+
+    def test_launcher_stop_kills_at_once(self):
+        for first, cleanup, want in self.CASES:
+            with self.subTest(first=first, cleanup=cleanup):
+                log = []
+                proc = self.target()
+                with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "row"), \
+                        mock.patch.object(launcher._srvrestart(), "request_stop", return_value=False), \
+                        mock.patch.object(launcher.subprocess, "Popen", side_effect=self.double(first, cleanup, log)):
+                    launcher.stop_server(proc)
+                if want is None:            # (no wait on the target before its kill)
+                    proc.kill.assert_called_once_with()
+                    self.assertEqual(proc.wait.call_args_list, [mock.call(timeout=5)], log)
+                else:
+                    proc.kill.assert_not_called()
+                    self.assertEqual(proc.wait.call_args_list, [mock.call(15)], log)
+
+    def test_bmp_stop_kills_at_once(self):
+        import bmplaunch
+        for first, cleanup, want in self.CASES:
+            with self.subTest(first=first, cleanup=cleanup):
+                log = []
+                proc = self.target()
+                with mock.patch.object(bmplaunch, "IS_WIN", True), \
+                        mock.patch.object(bmplaunch.subprocess, "Popen", side_effect=self.double(first, cleanup, log)):
+                    bmplaunch.stop(proc)
+                if want is None:
+                    proc.kill.assert_called_once_with()
+                    self.assertEqual(proc.wait.call_args_list, [mock.call(timeout=5)], log)
+                else:
+                    proc.kill.assert_not_called()
+                    self.assertEqual(proc.wait.call_args_list, [mock.call(timeout=10)], log)
+
+
 @unittest.skipIf(os.name == "nt", "POSIX process groups")
 class Round8ReapRaceTest(unittest.TestCase):
     """tq259 round 8 (Codex r259j #1): stop_server signals the server's group only while that Popen is unreaped: under
