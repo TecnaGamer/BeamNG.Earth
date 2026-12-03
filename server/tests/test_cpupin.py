@@ -1804,6 +1804,8 @@ class StartMatrixTest(unittest.TestCase):
             (cpupin.Snap(W, cpus, None, None, masks + [0b11], True), "dev", True),     # (a CPU in two cores)
             (cpupin.Snap(W, cpus, None, None, masks, True), "classes", True),
             (cpupin.Snap(L, None, 1, None, None, None), "dev", False),
+            (cpupin.Snap(L, frozenset(), 1, None, None, None), "dev", False),     # (an empty read: own pass)
+            (cpupin.Snap(W, frozenset(), None, None, masks, True), "dev", False),
             (cpupin.Snap(L, cpus, 2, topo, None, None), "dev", True),
             (cpupin.Snap(L, cpus, None, topo, None, None), "dev", True),
             (cpupin.Snap(L, cpus, 0, topo, None, None), "dev", True),

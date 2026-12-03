@@ -654,7 +654,7 @@ def decide(snap):
     (dev reads its own then)."""
     if snap.win and snap.cpu_sets is False:
         return "leave", "CPU Sets on the server", None
-    if snap.cpus is None:
+    if not snap.cpus:           # (unreadable, or read empty: never a plan over nothing)
         return "dev", "CPU set unreadable: one class", None
     if snap.win:
         cores = cores_from_masks(snap.masks or [], snap.cpus)

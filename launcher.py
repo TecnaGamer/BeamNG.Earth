@@ -556,7 +556,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
     experimental_env(user_dir, env, settings)   # the settings page's Experimental switches (server/experimental.py)
-    ground_source_env(user_dir, env, settings)  # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
+    ground_source_env(user_dir, env, settings)  # ... its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
     for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
