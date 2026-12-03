@@ -8309,10 +8309,11 @@ class Server:
         self.degraded_fails.pop(ck, None)
         self.degraded_retry.pop(ck, None)
         self.matslots.release(ck)
-        # --colormatch: a later build must not reuse its texture's name (re-rendered, or rendered raw
-        # for a region that may finish before the tile is built again: the listener misses it then)
-        if info.stale or info.rev or info.cm_pending:
-            self.tex_rev[ck] = info.rev + 1
+        # A later build never reuses its texture's name, whatever the record: the game may have cached that path, and
+        # the next build can write other bytes there (a re-render, a region finished meanwhile, restore choosing
+        # another size from the cache, a renewal rebuild at another size: Codex r259p S2, the revision-zero case).
+        # (anchor-scoped names: prune drops the anchor's tex_rev entries with it)
+        self.tex_rev[ck] = info.rev + 1
         # through the rate-limited queue: the mod loaded most of these files once (P9)
         files = self.tile_files(self.tile_name(*ck), info.texture if info.rev else None, info.rev)
         if info.shape is not None and not info.shape.startswith("slot_"):   # pooled files stay (re-used)

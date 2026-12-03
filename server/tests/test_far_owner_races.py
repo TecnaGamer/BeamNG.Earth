@@ -2462,6 +2462,29 @@ class SlotRefusalAndIntent(unittest.TestCase):
         finally:
             s.queue_delete = real_q
 
+    def test_s2_every_eviction_advances_the_revision_even_at_zero(self):
+        """Round 15 S2 (Codex r259p): a texture path the game may have cached is never written again with other bytes.
+        A FRESH revision-zero record (not stale, rev 0, no region pending) evicted by the LRU pass (_evict_tile) or
+        dropped by a renewal (_drop_record) advances tex_rev all the same: restore may pick another size from the cache
+        and a renewal rebuild another size, so the next build must not reuse far_<aid>_<key>.dds; the old files are
+        queued for the paced delete."""
+        h = self.harness()
+        s = h.s
+        h.deleted = []
+        s.queue_delete = lambda paths, ck=None: (h.deleted.extend((p, ck) for p in list(paths)), None)[1]
+        for n, drop in enumerate((s._evict_tile, s._drop_record)):
+            tile = ff.Tile(1, 6, 10 + n)
+            ck = h.ck = s.far_ck(1, tile.key)
+            info = self.cache(ck, tile)
+            self.assertEqual((info.stale, info.rev, info.cm_pending), (False, 0, frozenset()))
+            old = s.texture_name(*ck, s.tex_rev.get(ck, 0))
+            drop(ck)
+            self.assertNotIn(ck, s.tiles)
+            self.assertEqual(s.tex_rev.get(ck), 1, f"{drop.__name__}: a fresh rev-0 record's name would be used again")
+            self.assertNotEqual(s.texture_name(*ck, s.tex_rev[ck]), old)
+            self.assertTrue(any(c == ck and p.endswith(old) for p, c in h.deleted),
+                            f"{drop.__name__}: the evicted record's files were never queued")
+
     def test_s3_an_idle_records_region_event_at_the_cap_renders(self):
         """A record at RETEX_REPEAT with nothing writing it, a region's correction then ready and changed
         (_cm_settle(changed=True), an event): it is rendered again (the reset only reached a lease: _retex_pick dropped
