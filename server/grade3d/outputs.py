@@ -67,6 +67,44 @@ def profiles(network, samples, z):
     return prof
 
 
+def ceilings(network, samples, problem, z):
+    """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member something passes over: per point of its
+    piece (pieces'), the underside of what the solve holds over it there, the lowest (an upper's road less its own
+    structure, gradeshapes.structure_depth: a deck's for its span, a track's rail deck's, a road's roof over an
+    underpass); NaN where nothing is. The clearances' own pairs ("ge" couplings of problem: each upper sample over its
+    lower one), so the tube's vault built under it (roads.TUNNEL_CEIL_HOOK) is where the solve made room for it: a tube
+    sized from the ground roads alone stood through the decks and tracks over it, Suedtiroler Platz's Guertel tube 0.7 m
+    up into a bridge's girders, a service tunnel's vault over a residential bridge's road (#269)."""
+    import gradeshapes as _gsh
+    net = network.net
+    low = np.full(len(samples), np.inf)
+    for (pu, iu, pl, il, kind, *_v), (what, _k) in zip(problem.couplings, problem.why):
+        if kind != "ge" or what != "clear":
+            continue
+        u, l = int(samples.off[pu]) + iu, int(samples.off[pl]) + il
+        if network.members[int(samples.member[l])].kind != "tunnel" or not np.isfinite(z[u]):
+            continue
+        low[l] = min(low[l], float(z[u]) - _gsh.structure_depth(net, int(samples.member[u])))
+    if not np.isfinite(low).any():
+        return {}
+    ceil = np.where(np.isfinite(low), low, np.nan)
+    prof = {}
+    for i, xy, _zz, p, ss in pieces_on_paths(network, samples, ceil):
+        m = network.members[i]
+        if m.kind != "tunnel":
+            continue
+        # (the piece's points: its path's samples on it and its two ends; an end not at a sample has no ceiling of its
+        # own, not one interpolated from its neighbours')
+        sl = samples.of(p)
+        s, c = samples.s[sl], ceil[sl]
+        k = np.clip(np.searchsorted(s, ss), 0, len(s) - 1)
+        k = np.where((k > 0) & (np.abs(s[np.maximum(k - 1, 0)] - ss) < np.abs(s[k] - ss)), k - 1, k)
+        cz = np.where(np.abs(s[k] - ss) <= 1e-6, c[k], np.nan)
+        if np.isfinite(cz).any():
+            prof.setdefault(fid_of(m), []).append((xy, cz, "ceil"))
+    return prof
+
+
 def summary(prof):
     """Counts of the profiles by mode, and their points."""
     out = {}

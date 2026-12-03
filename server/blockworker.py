@@ -2013,6 +2013,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     def drawn(la, lo):          # the block's ground: raised over the low arches as the terrain is (_make_heightmap)
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo),
                                          (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
+
+    def drawn_in(la, lo, b):    # ... over the box b (the railways', railways.drawn_near)
+        return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), b, elev)
     elev.seat = seat
     P.drawn = drawn
     cover = []                          # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
@@ -2042,7 +2045,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
     if bands:
         rcells = bands.rail_cells(rcells)
-    rground = railways.point_ground(frame, elev, rkey)
+    rground = railways.point_ground(frame, railways.drawn_near(drawn_in, box), ("drawn",) + tuple(rkey))
     rfar = railways.point_ground(frame, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
                                  ("raw",) + tuple(rkey))
     rbed = getattr(getattr(_s, "plan_store", None), "elev", None)
@@ -2095,7 +2098,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     rail_cells = bands.rail_cells(cells) if bands else cells
     rail_rec = rail_early = None    # (BNE_RAIL_ROAD_FIT: one record of the level crossings, the track made first from it,
     if railways.RAIL_ROAD_FIT:      # the decks here for the parts it drew)
-        _rground = railways.point_ground(frame, elev, rkey)
+        _rground = railways.point_ground(frame, railways.drawn_near(drawn_in, box), ("drawn",) + tuple(rkey))
         _rfar = railways.point_ground(frame, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
                                       ("raw",) + tuple(rkey))
         _rbed = getattr(getattr(_s, "plan_store", None), "elev", None)

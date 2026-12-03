@@ -164,6 +164,8 @@ def _solve_block(planner, bx, by):
         zb, d, _s = solve.solve_block(pr, b, where(planner, bx, by))
         z[b.idx] = zb
     prof = outputs.profiles(net, sm, z)
+    for fid, lst in (outputs.ceilings(net, sm, pr, z) if b is not None else {}).items():
+        prof.setdefault(fid, []).extend(lst)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
     diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk)
@@ -438,4 +440,26 @@ def cell_profiles(planner, home):
             item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
                     narrow[near])
         prof.setdefault(outputs.fid_of(m), []).append(item)
+        if m.kind == "tunnel":
+            # (its ceiling, outputs.ceilings: each block's where it has one, blended as the heights are; none where no
+            # block has one, never filled in from the points beside)
+            cz = _blended(got, outputs.fid_of(m), "ceil", xy)
+            if np.isfinite(cz).any():
+                prof[outputs.fid_of(m)].append((xy, cz, "ceil", np.zeros((len(xy), 2))))
     return prof
+
+
+def _blended(got, fid, mode, xy):
+    """The heights of (fid, mode) at the points xy (k, 2) of a piece: the blocks' (got: {(bx, by): Block}) where they
+    have them, weighted as cell_profiles weighs them (solve.blend_weight); NaN where none has."""
+    tan = _tangents(xy)
+    num, den = np.zeros(len(xy)), np.zeros(len(xy))
+    for blk in got.values():
+        w = solve.blend_weight(xy, blk.core, RAMP_M)
+        if not (w > 0).any():
+            continue
+        zb = z_at(blk, fid, mode, xy, tan)
+        ok = (w > 0) & np.isfinite(zb)
+        num[ok] += w[ok] * zb[ok]
+        den[ok] += w[ok]
+    return np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)

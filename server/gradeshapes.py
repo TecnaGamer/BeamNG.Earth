@@ -218,9 +218,13 @@ def _deck_depth_unmemoized(span):
 
 
 def structure_depth(net, u):
-    """m of structure under the road of upper part u: a deck's depth for its span, a rail deck's, an underpass's roof."""
+    """m of structure under the road of upper part u: a deck's depth for its span, a rail deck's, an underpass's roof.
+    A track over what passes under it is a rail deck's depth on the ground too: the railways carry it over a road's
+    tunnel on a span (railways._span_clip, a rail deck's section) or lay it on its bed and ballast, as deep under its
+    rails' top. Held to an underpass's roof, the Rome-Pescara line over the SR17's tunnel at Popoli stood 5.35 m over
+    the road for the 5.15 asked, its span's underside 3.9 m over the road, the tube's vault 1 m into the span (#269)."""
     mu = net.m[u]
-    return deck_depth(net.L[u]) if mu.kind == "deck" else RAIL_DECK_DEPTH_M if mu.kind == "rail_deck" else COVER_M
+    return deck_depth(net.L[u]) if mu.kind == "deck" else RAIL_DECK_DEPTH_M if mu.kind in RAILS else COVER_M
 
 
 def clearance_need(net, u, d, q=None):

@@ -2243,9 +2243,48 @@ def pier_obstacles(frame, cells, box, reach=PIER_OBST_REACH_M):
     """(a (m, 2), b (m, 2), half (m,)): the segments of every ground road (its carriageway's half width and its drawn
     sidewalks) and footway near box, what a bridge's piers keep off. The level crossings' list (crossers: the roads the
     track's own ground parts cross) has none of the roads under a bridge: a pier stood on the kerb of Caledonian Road
-    under the North London line (the user's report, London 2026-11-12)."""
+    under the North London line (the user's report, London 2026-11-12). A road in its tunnel under the bridge too, its
+    tube's width (the carriageway and roadmesh.TUNNEL_SHOULDER each side): a pier reaches PIER_FOOT_M into the ground,
+    through the roof of a tube under it (Wien Hauptbahnhof's tracks over its car parks' service tunnels, the piers 0.7-1
+    m into five tubes, #269)."""
     fast.require(584, "rail_pier_obstacles")
-    return fast._ef.rail_pier_obstacles(frame, cells, box, reach)
+    a, b, half = fast._ef.rail_pier_obstacles(frame, cells, box, reach)
+    ta, tb, th = _tunnel_obstacles(frame, cells, box, reach)
+    if not len(ta):
+        return a, b, half
+    f64 = np.float64
+    return (np.ascontiguousarray(np.concatenate([np.asarray(a, f64).reshape(-1, 2), ta])),
+            np.ascontiguousarray(np.concatenate([np.asarray(b, f64).reshape(-1, 2), tb])),
+            np.ascontiguousarray(np.concatenate([np.asarray(half, f64).ravel(), th])))
+
+
+def _tunnel_obstacles(frame, cells, box, reach):
+    """(a (m, 2), b (m, 2), half (m,)): the segments of every road's tunnel parts near box (box grown by reach), each its
+    tube's half width (the road's and roadmesh.TUNNEL_SHOULDER): what pier_obstacles adds to the roads on the ground."""
+    import roadmesh
+    near = (box[0] - reach, box[1] - reach, box[2] + reach, box[3] + reach)
+    a, b, half, seen = [], [], [], set()
+    for feats in cells:
+        if feats is None or not len(feats):
+            continue
+        specs = roads.tunnel_specs(feats)
+        has = np.fromiter((sp is not None for sp in specs), bool, len(specs))
+        for i in _box_hits(feats.boxes(frame), near, has):
+            fid = str(feats.ids[i])
+            if fid in seen:
+                continue
+            seen.add(fid)
+            hw = float(specs[i].width) / 2 + roadmesh.TUNNEL_SHOULDER
+            for ring in roads.tunnel_parts(feats, i):
+                e, n = mapgeom.enu_xy(feats, frame, ring)
+                xy = np.column_stack((np.asarray(e, np.float64), np.asarray(n, np.float64)))
+                if len(xy) >= 2:
+                    a.append(xy[:-1])
+                    b.append(xy[1:])
+                    half.append(np.full(len(xy) - 1, hw))
+    if not a:
+        return np.zeros((0, 2)), np.zeros((0, 2)), np.zeros(0)
+    return np.concatenate(a), np.concatenate(b), np.concatenate(half)
 
 
 def pier_sites(s, xy, u, top, zg, i, j, obstacles, ground, every, under, min_h, pier_half):
@@ -2310,6 +2349,21 @@ def tunnel_hole_mask(parts_, u, cx, cy, square):
 
 
 GRADED_NEAR_M = 40.0
+
+
+def drawn_near(drawn_in, box):
+    """elev(lat, lon) -> z for point_ground: the ground as the block draws it (drawn_in(la, lo, box): raised over the low
+    arches and cut at the deck ends and mouths, roads.block_arch_raise) over the tile box and GRADED_NEAR_M round it,
+    where the tracks are read on the graded ground (_mixed), and DRAWN_PAD_M more: a point's height the same
+    whichever tile asks. The tracks' bed and ballast stand on that ground, not on the graded elevation the block raises
+    over a tube afterwards: over the A23's busway tube at Erzherzog-Karl-Strasse, under seven tracks the 3D solve laid 7 m
+    over the elevation's cut, the ballast's sides reached 7.5 m down through the ground over the tube into it (#269)."""
+    pad = GRADED_NEAR_M + DRAWN_PAD_M
+    b = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
+    return lambda la, lo: drawn_in(la, lo, b)
+
+
+DRAWN_PAD_M = 8.0           # m past the graded reach the drawn ground's box goes (the blocks' own pad: drawn's)
 
 
 def _mixed(ground, far_ground, box):

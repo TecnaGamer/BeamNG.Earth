@@ -82,10 +82,7 @@ def _ray_capsule(p, d, a, b, r):
 
 def _depth(network, i):
     """m of structure under member i's road where something passes under it (gradeshapes.structure_depth's)."""
-    m = network.members[i]
-    if m.kind == "deck":
-        return _gsh.deck_depth(float(network.net.L[i]))
-    return _gsh.RAIL_DECK_DEPTH_M if m.kind == "rail_deck" else _gsh.COVER_M
+    return _gsh.structure_depth(network.net, i)
 
 
 def _span(deck, tunnel, z, head, depth, other_tunnel, lid=False):
