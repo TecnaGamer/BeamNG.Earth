@@ -614,7 +614,8 @@ def freeze_cliff_choice(user_dir, settings=None, env=None):
     preparation, so they share one choice and neither reads the file (tq259 round 7, Codex r259f #2, r259g F2). env:
     the server's base environment (launcher.server_base_env: BNGE_SERVER_ENV's BNE_CLIFFS is the child's, tq259 round
     8, Codex r259j #6), default this process's; never changed, a copy of it when the cliffs are off. When the reader
-    cannot load, no inherited cliff choice (CHOICES_ENV) is kept: the plan then takes the defaults, as the server does."""
+    cannot load, the defaults are published (CHOICES_ENV "{}", cliffsettings.choices({})): no inherited choice, in
+    CHOICES_ENV or in the restart page's START_ENV values, can be taken instead (tq259 round 9, Codex r259n P3 #6)."""
     env = dict(os.environ if env is None else env)
     try:
         server = os.path.join(ROOT, "server")
@@ -623,8 +624,8 @@ def freeze_cliff_choice(user_dir, settings=None, env=None):
         import cliffsettings
         return cliffsettings.frozen_env(dict(env, BNGE_USER_DIR=user_dir), settings)
     except Exception:
-        env.pop("BNGEARTH_CLIFF_CHOICES", None)     # (cliffsettings.CHOICES_ENV)
-        return env
+        env["BNGEARTH_CLIFF_CHOICES"] = "{}"        # (cliffsettings.CHOICES_ENV: the defaults; env is canonical: a
+        return env                                  # copy of os.environ or of server_base_env, upper-case on Windows)
 
 
 def main():

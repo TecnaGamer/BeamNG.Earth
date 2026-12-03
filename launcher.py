@@ -962,9 +962,10 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6)
         import cliffsettings
         env = cliffsettings.frozen_env(env, settings)
-    except Exception:           # (no inherited choice then: the server's default, as install.freeze_cliff_choice)
-        for k in [k for k in env if k.upper() == "BNGEARTH_CLIFF_CHOICES"]:
-            del env[k]
+    except Exception:           # (the defaults published, as install.freeze_cliff_choice: no consumer falls through
+        # to an inherited choice, CHOICES_ENV or START_ENV's values; put: the canonical key, ASCII fold only, tq259
+        # round 9, Codex r259n P3 #6)
+        childenv.put(env, "BNGEARTH_CLIFF_CHOICES", "{}")
     env = childenv.canonical(env)       # (the spawn boundary: the preparation reads what the child will see)
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.

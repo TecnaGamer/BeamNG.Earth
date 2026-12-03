@@ -146,14 +146,12 @@ def server_command(py, user_dir, args_extra, help_text, telemetry=False):
 def install_env(server_env_, options=()):
     """This process's environment with the first start's frozen cliff choice (cliffsettings.CHOICES_ENV) when it has
     one: the mod's texture plan takes that choice, never a read of its own (round 7, design review r259g F2); no
-    inherited choice when that start froze none (round 8, r259j #6); the preparation's offline flag when earthd's parse
-    of the child's options says --offline (round 8, r259j #4c)."""
+    inherited choice when that start froze none: the defaults ("{}") then, never a fall-through to an inherited
+    START_ENV (round 9, Codex r259n P3 #6; round 8, r259j #6); the preparation's offline flag when earthd's parse of
+    the child's options says --offline (round 8, r259j #4c)."""
     env = dict(os.environ)
     name = "BNGEARTH_CLIFF_CHOICES"
-    if name in server_env_:
-        env[name] = server_env_[name]
-    else:
-        env.pop(name, None)
+    env[name] = server_env_.get(name, "{}")
     _prep_offline(env, options)
     return env
 
@@ -293,9 +291,9 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
     try:            # (the cliff choice of the same read, frozen for the preparation and the server: tq259 round 6)
         import cliffsettings
         env = cliffsettings.frozen_env(env, settings)
-    except Exception:           # (no inherited choice then: the defaults, tq259 round 8, Codex r259j #6)
-        for k in [k for k in env if k.upper() == "BNGEARTH_CLIFF_CHOICES"]:
-            del env[k]
+    except Exception:           # (the defaults published: no inherited choice, CHOICES_ENV or START_ENV's values, can
+        # be taken instead; put: the canonical key, ASCII fold only, tq259 round 9, Codex r259n P3 #6)
+        childenv.put(env, "BNGEARTH_CLIFF_CHOICES", "{}")
     return env, ids
 
 

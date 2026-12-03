@@ -1562,10 +1562,11 @@ class Round8EnvTest(unittest.TestCase):
         with mock.patch.dict(os.environ, self.clean_env(), clear=True), \
                 mock.patch.object(cliffsettings, "frozen_env", side_effect=RuntimeError("x")):
             child, prep, _ = self.launch(osenv=osenv)
-            self.assertNotIn(cliffsettings.CHOICES_ENV, child)
-            self.assertNotIn(cliffsettings.CHOICES_ENV, prep)
+            # (round 9, Codex r259n P3 #6: the defaults published, "{}", rather than the variable dropped)
+            self.assertEqual(child.get(cliffsettings.CHOICES_ENV), "{}")
+            self.assertEqual(prep.get(cliffsettings.CHOICES_ENV), "{}")
             with mock.patch.dict(os.environ, osenv):
-                self.assertNotIn(cliffsettings.CHOICES_ENV, install.freeze_cliff_choice("/u", {}))
+                self.assertEqual(install.freeze_cliff_choice("/u", {}).get(cliffsettings.CHOICES_ENV), "{}")
 
     def test_offline_server_prep_fetches_nothing(self):
         import clifftextures
@@ -1632,6 +1633,61 @@ class Round8EnvTest(unittest.TestCase):
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", preps[1])
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", runs[0], "the preparation's alone")
 
+
+
+class Round9FailedFreezeTest(unittest.TestCase):
+    """tq259 round 9 (Codex r259n P3 #6): a start whose cliff choice cannot be frozen publishes the defaults explicitly
+    (CHOICES_ENV "{}") in every env it hands on (the child's, the packaged preparation's, both installers', start.py's
+    child and installer), so no consumer falls through to an inherited choice (CHOICES_ENV or START_ENV's values);
+    the failure path writes the canonical key (ASCII fold only: a non-ASCII name that str.upper() folds onto ours is
+    another variable and stays)."""
+
+    CHOICE, launch, clean_env = Round8EnvTest.CHOICE, Round8EnvTest.launch, Round8EnvTest.clean_env
+
+    def inherited(self):
+        import cliffsettings
+        four_k = cliffsettings.CliffSettings(True, True, "normal", "4k").published()
+        return {"BNE_CLIFFS": "on", cliffsettings.CHOICES_ENV: four_k,
+                cliffsettings.START_ENV: json.dumps({"values": json.loads(four_k)})}
+
+    def assert_defaults(self, env, what):
+        import cliffsettings
+        self.assertEqual(env.get(cliffsettings.CHOICES_ENV), "{}", what)
+        self.assertEqual(cliffsettings.CliffSettings.from_env(env).textures, "bundled", what)
+
+    def test_packaged_start(self):
+        import cliffsettings
+        import install
+        osenv = self.inherited()
+        with mock.patch.dict(os.environ, self.clean_env(), clear=True), \
+                mock.patch.object(cliffsettings, "frozen_env", side_effect=RuntimeError("x")):
+            child, prep, installer = self.launch(osenv=osenv)
+            self.assert_defaults(child, "child")
+            self.assert_defaults(prep, "preparation")
+            self.assert_defaults(installer, "launcher installer")
+            with mock.patch.dict(os.environ, osenv):
+                self.assert_defaults(install.freeze_cliff_choice("/u", {}), "standalone installer")
+            start_only = {k: v for k, v in osenv.items() if k != cliffsettings.CHOICES_ENV}
+            with mock.patch.dict(os.environ, start_only):
+                self.assert_defaults(install.freeze_cliff_choice("/u", {}), "START_ENV only inherited")
+
+    def test_source_start(self):
+        import childenv
+        import cliffsettings
+        import start
+        odd = "BNGEARTH_CLIFF_CHO\u0131CES"       # (dotless i: str.upper() makes it ours; ASCII folding does not)
+        base = dict(self.inherited(), PATH="x", **{odd: "kept"})
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, self.clean_env(), clear=True), \
+                mock.patch.object(cliffsettings, "frozen_env", side_effect=RuntimeError("x")):
+            for win in (False, True):
+                with self.subTest(win=win), mock.patch.object(childenv, "WIN", win):
+                    env, _ids = start.server_env(folder, base, ())
+                    self.assert_defaults(env, "source child")
+                    self.assertEqual(env.get(odd), "kept", "another variable: not ours")
+                    with mock.patch.dict(os.environ, self.inherited()):
+                        self.assert_defaults(start.install_env(env), "source installer")
+                        off = {k: v for k, v in env.items() if k != cliffsettings.CHOICES_ENV}
+                        self.assert_defaults(start.install_env(off), "source installer, child without a choice")
 
 
 class Round8UploadsTest(unittest.TestCase):
