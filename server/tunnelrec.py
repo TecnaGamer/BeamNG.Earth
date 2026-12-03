@@ -31,7 +31,8 @@ HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is 
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
 WAY_STEP_M = 2.0            # (r4) m between the ground samples of the covered-way test (_covered_way)
 STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0, "unowned": 0, "unowned_free": 0,
-         "bad_owned": 0, "bad_two_covered": 0, "bad_short_gap": 0}     # (networks per _joint_mouths rule, _decide)
+         "bad_owned": 0, "cut_joint": 0, "cut_loop": 0}     # (networks per _decide rule; round 12: cut_joint, a network of
+                                                            # more than one part, cut_loop: THE CUT, the legacy solve)
 _lock = threading.Lock()
 
 
@@ -69,10 +70,9 @@ def _ends(lines, feats, mouths):
     owner x, owner y, inner)): the reach of the record portal that end OWNS, or None where it owns none. A part end owns
     the portal whose owner is that end: not a gap mouth (inner), owner feature == the part's, owner point (the mapped end
     of the record's range; since 695 the portal's own point) within OWN_M of the end's point (the same map vertex read in
-    two frames); the nearest, ties the first in the record's order (squares by key, strokes, runs). Every other end is a
-    joint: no portal, no hole, no hand-over (a NaN lift target: endmatch's zero correction), whether or not another part
-    meets it. Nothing here infers a joint from distance or facing: the record decided (tunnel.rs stroke_record: a range
-    end another stroke's tunnel goes on from, or a stub, has no portal)."""
+    two frames); the nearest, ties the first in the record's order (squares by key, strokes, runs). An end owning none
+    has no portal, no hole and no hand-over; the record builds it only where it reads daylight (_decide: a covered end
+    without its portal, and every network of more than one part, is the legacy solve)."""
     out = []
     for i, ln in enumerate(lines):
         pair = []
@@ -89,103 +89,14 @@ def _ends(lines, feats, mouths):
     return out
 
 
-def _groups(lines):
-    """(695, tq259, Codex r259c-roadfix: one position per joint) The network's part ends grouped by place: [[(part,
-    end), ...]] the components of "within OWN_M of each other" (transitively), in order of first appearance (parts in
-    their order, start before end). A group of one is a free end. THE one grouping: the joint mouths (_joint_mouths),
-    the free ends (_free_ends), each joint's one floor and the lift's one node per joint (solve) all read it."""
-    ends = [(i, e, np.asarray(ln[-1 if e else 0], np.float64)) for i, ln in enumerate(lines) if len(ln) >= 2
-            for e in (0, 1)]
-    par = list(range(len(ends)))
-
-    def root(x):
-        while par[x] != x:
-            x = par[x]
-        return x
-    for x in range(len(ends)):
-        for y in range(x):
-            if float(dnp.hypot(float(ends[x][2][0]) - float(ends[y][2][0]),
-                               float(ends[x][2][1]) - float(ends[y][2][1]))) < OWN_M:
-                rx, ry = root(x), root(y)
-                if rx != ry:
-                    par[max(rx, ry)] = min(rx, ry)
-    out, at = [], {}
-    for x in range(len(ends)):
-        r = root(x)
-        if r not in at:
-            at[r] = len(out)
-            out.append([])
-        out[at[r]].append((ends[x][0], ends[x][1]))
-    return out
-
-
-def _joint_mouths(lines, kinds, own, groups, why=None):
-    """(695, tq259, Codex r259-roadfix #2 / r259c-roadfix #1) The record's gap mouths that fall on a joint (a feature
-    seam the pool cut near a mouth's station): (kinds, jm, bad). The vertex kinds are the record's (SqStroke::run_at by
-    station) and a section boundary is a vertex (_runs), so inside a part a gap mouth's frame is the covered section's
-    end vertex, within one pool segment of the record's station, its hole the nearest record gap mouth's reach, and it
-    has no hand-over (a gap portal never had one). A joint whose ends read covered on one side and daylight on the
-    other is the same thing seen from two parts: the covered end is a gap portal AT THE JOINT (jm[part][end] True), no
-    lift target there (the lift graph keeps a joint a joint). The position, the frame, the hole and the missing
-    hand-over are decided here, together, from the vertex kinds alone; no mouth is matched to an end by distance.
-    Per end: a sliver is an end whose vertex reads covered and whose inward neighbour daylight (the record's run ends
-    inside its last segment).
-      every end:  an end owning an outer portal (_ends) that reads daylight or is a sliver: the record's covered run
-                  there is shorter than a pool segment, no section can carry its portal: bad;
-      a joint (a group of two ends or more, _groups):
-        1. a sliver reads daylight (the run is the other side's, or ends inside this part's last segment: its frame
-           is the joint's or the vertex before, never a zero-length tube);
-        2. then covered ends C and daylight ends D, both there: two covered ends or more (which one frames the mouth
-           is not the record's to say), or a daylight end whose inward neighbour is covered (a gap shorter than a
-           segment at the joint: two frames back to back): bad; else the one covered end is the joint's portal (jm).
-    bad: [(part, end)]: any, and the network stays on the legacy solve (_decide's free). kinds: per part arrays
-    (copied, never changed). Rule 1 runs on every joint before rule 2 on any (a 2-vertex part between two joints: its
-    sliver at one decides its other end's inward neighbour; group by group, the list order chose between the legacy
-    solve and the record). why: a dict filled with each bad end's rule ("owned", "two_covered", "short_gap")."""
-    kinds = [np.array(k, copy=True) for k in kinds]
-    jm = [[False, False] for _ in lines]
-    bad = []
-
-    def at(i, e):
-        return len(lines[i]) - 1 if e else 0
-
-    def nb(i, e):
-        return len(lines[i]) - 2 if e else 1
-    for g in groups:
-        for i, e in g:
-            if own[i][e] is not None and (int(kinds[i][at(i, e)]) == 0 or int(kinds[i][nb(i, e)]) == 0):
-                bad.append((i, e))
-                if why is not None:
-                    why[(i, e)] = "owned"
-    sliver = [(i, e) for g in groups if len(g) > 1 for i, e in g
-              if own[i][e] is None and int(kinds[i][at(i, e)]) != 0 and int(kinds[i][nb(i, e)]) == 0]
-    for i, e in sliver:                 # (read on the record's kinds, all before any is changed)
-        kinds[i][at(i, e)] = 0
-    for g in groups:
-        if len(g) < 2:
-            continue
-        cov = [(i, e) for i, e in g if int(kinds[i][at(i, e)]) != 0]
-        if not cov or len(cov) == len(g):
-            continue
-        if len(cov) > 1 or any(int(kinds[i][at(i, e)]) == 0 and int(kinds[i][nb(i, e)]) != 0 for i, e in g):
-            for ie in cov:
-                if ie not in bad:
-                    bad.append(ie)
-                    if why is not None:
-                        why[ie] = "two_covered" if len(cov) > 1 else "short_gap"
-        else:
-            jm[cov[0][0]][cov[0][1]] = True
-    return kinds, [tuple(x) for x in jm], bad
-
-
-def _gap_reach(mouths, feats, q):
-    """The hole reach of the record's gap mouth (inner: a portal next to a daylight gap inside a range) of one of the
-    map features feats (a str: that one) nearest q within MOUTH_NEAR_M (ties the first), or None. Matched on the
-    mouth's own feature (an inner mouth's owner feature names its range's end, which may be another way of the same
-    range); at a joint (_joint_mouths) on the features of every part meeting there (the record names the feature at
-    the seam's station, either side's)."""
-    if isinstance(feats, str):
-        feats = (feats,)
+def _gap_reach(mouths, feat, q):
+    """The hole reach of the record's gap mouth (inner: a portal next to a daylight gap inside a range) of the part's
+    map feature feat nearest q within MOUTH_NEAR_M (ties the first), or None. Matched on the mouth's own feature (an
+    inner mouth's owner feature names its range's end, which may be another way of the same range). Asked only for a
+    section boundary INSIDE the one part of a network (round 12: no joint ever asks; Codex r259d F3). By place, not
+    by station: another range of the same way with a gap mouth within MOUTH_NEAR_M of this boundary could answer
+    (stated, not handled)."""
+    feats = (feat,)
     best = None
     for mx, my, _dx, _dy, reach, f, _of, _ox, _oy, inner in mouths:
         if not inner or f not in feats:
@@ -238,12 +149,12 @@ def _covered_way(store, keys, pool):
 
 def _prep(store, comp, pool, count=True):
     """solve's record reads for the network comp: (keys, lls, lines, sqs, [(feat, tangents, z, kinds, cmin)], mouths,
-    own, fill, jm, groups), or None when the record does not build it (the legacy solve: a covered way at the street's
-    level (_covered_way), a square not at hand, a vertex on no stroke of its feature, a floor not finite, a free
-    covered end or a joint the pool cannot represent (_decide's free)). mouths: roadsys_tunnel_mouths; own: each part
-    end's owned outer portal reach or None (_ends); fill: per part the kinds with 255 filled (_fill) and the joints'
-    slivers daylight; jm: each part end a gap portal at a joint or not (_joint_mouths); groups: the part ends by place
-    (_groups). One decision for the solve and for the grading's legacy targets (builds), so the two never differ."""
+    own, fill), or None when the record does not build it (the legacy solve: a network of more than one part (round
+    12, the cut: _decide's rule, answered here before any square is read), a covered way at the street's level
+    (_covered_way), a square not at hand, a vertex on no stroke of its feature, a floor not finite, a loop, a covered
+    end without its portal or an owned end reading daylight (_decide's free)). mouths: roadsys_tunnel_mouths; own:
+    each part end's owned outer portal reach or None (_ends); fill: the kinds with 255 filled (_fill). One decision
+    for the solve and for the grading's legacy targets (builds), so the two never differ."""
     import fast
     fast.require(KERNEL, "roadsys_tunnel_kinds")
     keys = [k for k in sorted(comp, key=str) if len(pool[k][1]) >= 2]
@@ -251,6 +162,12 @@ def _prep(store, comp, pool, count=True):
         return None
     if count:
         _count("networks")
+    if len(keys) != 1 or sum(1 for _ in comp) != 1:
+        # (round 12, THE CUT: _decide's first rule on the network as the pool has it, a part under two points
+        # counted too; nothing of a multi-part network is read)
+        if count:
+            _count("cut_joint")
+        return None
     if _covered_way(store, keys, pool):
         if count:
             _count("covered_way")
@@ -288,33 +205,56 @@ def _prep(store, comp, pool, count=True):
             return None
         per.append((feat, tg, z, kinds, cmin))
     mouths = fast._ef.roadsys_tunnel_mouths(sqs)
-    own, fill, free, jm, groups = _decide(lines, [p[0] for p in per], [p[3] for p in per], mouths, count)
+    own, fill, free = _decide(lines, [p[0] for p in per], [p[3] for p in per], mouths, count)
     if free:
-        if count:
-            _count("unowned_free")
         return None
-    return keys, lls, lines, sqs, per, mouths, own, fill, jm, groups
+    return keys, lls, lines, sqs, per, mouths, own, fill
 
 
 def _decide(lines, feats, kinds_of, mouths, count=True):
-    """(own, fill, free, jm, groups) of a network's parts (lines, their features, the record's kinds per vertex, its
-    portals): each part end's owned OUTER portal reach or None (_ends: the one answer for the hand-over, that portal
-    and its hole; 695: no distance or facing inference, no stub rule here: the record's); the part ends by place
-    (_groups, the one grouping); the gap mouths at joints (_joint_mouths, Codex r259-roadfix #2 / r259c #1: jm, the
-    covered end a gap portal at the joint, and the filled kinds, _fill, with the joints' slivers daylight); free: the
-    ends that keep the network on the legacy solve (_free_ends: a covered end with no portal and no continuation;
-    _joint_mouths' bad: a boundary the pool's vertices cannot carry). count: STATS bad_owned / bad_two_covered /
-    bad_short_gap, the networks each of _joint_mouths' rules sent to the legacy solve (a network under each rule that
-    fired in it; _prep counts unowned_free once for any)."""
+    """(own, fill, free) of a network's parts (lines, their features, the record's kinds per vertex, its portals):
+    THE one decision whether the record builds it (_prep: builds() and solve() alike). own: each part end's owned
+    OUTER portal reach or None (_ends); fill: the kinds with 255 filled (_fill); free: the ends that keep the network
+    on the legacy solve, whole. (695, tq259 round 12, Codex r259d-roadfix F1-F4: THE CUT) THE RECORD PATH HAS NO
+    JOINTS. The record builds a network only when
+      it is exactly ONE part (any other: every end free, STATS cut_joint): a joint of two parts was decided here and
+        then read again, each by its own rule, by the joint floors, the lift's nodes (endmatch 0.75 m, roles from the
+        tangent), roads._tie_beside after the solve (1 m, width / 2 + 1 m), the chain's grouping (1.5 m), the staged
+        frames and the mesh's clip (0.5 m): four review rounds each found the next reader. Without a joint id carried
+        from here to the mesh none of them can be shown to agree, so none is asked;
+      its two ends are over JOIN_M apart (a loop is a joint with itself for every reader above: cut_loop);
+      every end that reads covered owns its outer portal (unowned_free: a covered end with no portal has no frame, no
+        hole, no hand-over and, with one part, no continuation either);
+      no owned end reads daylight or is a sliver (covered vertex, daylight neighbour: the record's covered run there
+        is shorter than a pool segment, no section can carry its portal: bad_owned).
+    So past this point a part is solved, lifted, tied (roads._tie_beside: nothing to tie), staged and clipped alone;
+    a frame is an owned end or a daylight gap inside the part, a hole at an end is that end's own reach.
+    count: STATS, one of cut_joint / cut_loop, or bad_owned and / or unowned_free, per network sent back."""
     own = _ends(lines, feats, mouths)
-    groups = _groups(lines)
-    why = {}
-    fill, jm, bad = _joint_mouths(lines, _fill(kinds_of), own, groups, why)
+    fill = _fill(kinds_of)
+    free, why = [], set()
+    if len(lines) != 1:
+        free = [(i, e) for i in range(len(lines)) for e in (0, 1)]
+        why.add("cut_joint")
+    elif len(lines[0]) < 2 or float(dnp.hypot(float(lines[0][0][0]) - float(lines[0][-1][0]),
+                                             float(lines[0][0][1]) - float(lines[0][-1][1]))) <= JOIN_M:
+        free = [(0, 0), (0, 1)]
+        why.add("cut_loop")
+    else:
+        last = len(lines[0]) - 1
+        for e, at, nb in ((0, 0, 1), (1, last, last - 1)):
+            k_at, k_nb = int(fill[0][at]), int(fill[0][nb])
+            if own[0][e] is None:
+                if k_at != 0:
+                    free.append((0, e))
+                    why.add("unowned_free")
+            elif k_at == 0 or k_nb == 0:
+                free.append((0, e))
+                why.add("bad_owned")
     if count:
-        for r in sorted(set(why.values())):
-            _count("bad_" + r)
-    free = _free_ends(own, fill, jm, groups)
-    return own, fill, free + [ie for ie in bad if ie not in free], jm, groups
+        for r in sorted(why):
+            _count(r)
+    return own, fill, free
 
 
 def _fill(kinds_of):
@@ -338,60 +278,6 @@ def _fill(kinds_of):
     return out
 
 
-def _free_ends(own, fill, jm, groups):
-    """(695, tq259, Codex r259-roadfix #1: no silent covered end) [(part, end)] of the ends whose section is covered
-    (fill there not 0) that have no portal (own None, not a joint's gap portal jm) and that no other end of the
-    network meets (a group of one, _groups: another part's end within OWN_M, or the same part's other end: a loop):
-    no portal, no hole, no hand-over and no verified continuation (the record's portal not exported, or its point more
-    than OWN_M off: frames, a square off the box). Any: the network stays on the legacy solve (builds and solve alike,
-    _prep). A part end inside a tunnel is a segment joint (Overture's roads come whole in every cell, never clipped at
-    one, and the canonical resolve reads the cells of every part's ends), so its continuation is in the network; past
-    TUNNEL_CANON_CELLS a part may be missing: the fallback is right there."""
-    out = []
-    for g in groups:
-        if len(g) != 1:
-            continue
-        i, e = g[0]
-        if own[i][e] is None and not jm[i][e] and int(fill[i][-1 if e else 0]) != 0:
-            out.append((i, e))
-    return out
-
-
-def _joint_floors(groups, jends, recs, zgs, arcs, secs_of):
-    """(695, tq259, Codex r259c-roadfix #2: one floor per joint) Per part the floor before the network's lift: the
-    record's (recs, the squares' blend) with the measured heights where a source has them and they are deeper (zgs:
-    TunnelProfiles._observed_heights per part or None; roads.observed_blend), every joint (a group of two part ends or
-    more, _groups) at ONE height J on all its ends:
-      J = the lowest of the ends' record heights, and of their measured ones only where EVERY end there is a covered
-          joint end (jends: no portal of any kind) whose section takes the measurement (roads.observed_end finite):
-          then each part's measured floor eases onto J (the measurements establish the joint); in any other case the
-          joint keeps the record's height and a measured part eases back onto it (a part measured -3 m meeting an
-          unmeasured one at the record's 0 m: both 0 there, never a 3 m step in the floor and the collision mesh).
-    A portal end (an owned one, a joint's gap portal) eases onto its own floor as before (the hull's). Copies."""
-    import roads
-    out = [np.array(f, np.float64) for f in recs]
-    tg = [[float("nan"), float("nan")] for _ in recs]
-    js = []
-    for g in groups:
-        if len(g) < 2:
-            continue
-        j = min(float(recs[i][-1 if e else 0]) for i, e in g)
-        vals = [roads.observed_end(zgs[i], arcs[i], secs_of[i], e) if jends[i][e] else float("nan") for i, e in g]
-        if all(np.isfinite(v) for v in vals):
-            j = min([j] + vals)
-        js.append((g, j))
-        for i, e in g:
-            out[i][-1 if e else 0] = j
-            tg[i][e] = j
-    for i in range(len(out)):
-        if zgs[i] is not None and any(kd for _a, _b, kd in secs_of[i]):
-            out[i] = roads.observed_blend(arcs[i], out[i], secs_of[i], zgs[i], jends[i], tuple(tg[i]))
-    for g, j in js:
-        for i, e in g:
-            out[i][-1 if e else 0] = j
-    return out
-
-
 def builds(store, comp, pool):
     """(T1 r4) Does the record build the network comp (solve not None for a dry one)? A fallback (a short or failed
     square, an unmatched vertex) stays on the legacy solve, so the grading round it takes the squares' targets as
@@ -400,23 +286,20 @@ def builds(store, comp, pool):
 
 
 def solve(store, comp, pool, ground=None):
-    """{part key: (floor (k,) store frame, sections, subs, holes, joints)} for the network comp (TunnelProfiles' pool),
-    or None for the legacy solve. subs[n] = (kind, tube height, portal ups, mouths, caps) as TunnelProfiles stages them;
-    holes[n] = (reach in from the start portal, from the end portal) (0: no portal there); joints = (start, end): the
-    part's ends that are no portal (neither an owned outer one, _ends, nor a joint's gap portal, _joint_mouths).
-    One boundary state per end, _prep's: an owned outer portal has its frame, its reach's hole and the hand-over (the
-    lift's target); a joint's gap portal its frame and the nearest gap mouth's hole, no hand-over (as a gap portal
-    inside a part); every other end nothing."""
+    """{part key: (floor (k,) store frame, sections, subs, holes)} for the network comp (TunnelProfiles' pool), or
+    None for the legacy solve. subs[n] = (kind, tube height, portal ups, mouths, caps) as TunnelProfiles stages them;
+    holes[n] = (reach in from the start portal, from the end portal) (0: no portal there).
+    (round 12, the cut) The network is ONE part (_decide), so there is no joint state: an owned outer portal has its
+    frame, its own reach's hole and the hand-over (the lift's target); a daylight gap inside the part its frames and
+    the nearest gap mouth's holes; a daylight end nothing. Written over the list of parts as before; it holds one."""
     import fast
     import roads
     import roadmesh
     got = _prep(store, comp, pool)
     if got is None:
         return None
-    # (695, tq259: the portals, each end's owned one, the joints' gap portals, the filled kinds and the grouping are
-    # _prep's, the decision builds() reads too)
-    keys, lls, lines, sqs, per, mouths, own, fill, jm, groups = got
-    gfeats = {ie: tuple(sorted({per[j][0] for j, _f in g})) for g in groups for ie in g}
+    # (695, tq259: the portals, each end's owned one, and the filled kinds are _prep's, the decision builds() reads)
+    keys, lls, lines, sqs, per, mouths, own, fill = got
     sf = store.frame
     for i in range(len(keys)):
         for e in (0, 1):
@@ -428,9 +311,6 @@ def solve(store, comp, pool, ground=None):
                                          for m in mouths):
                 _count("unowned")
 
-    def joined(i, at_end):
-        e = 1 if at_end else 0
-        return own[i][e] is None and not jm[i][e]
     out = {}
     pre = []
     for i, k in enumerate(keys):
@@ -440,42 +320,31 @@ def solve(store, comp, pool, ground=None):
         # (tunnel.rs stroke_record: one kind-0 run, no portal), so its kinds arrive 0 and its ends own no portal)
         la, lo = lls[i]
         pre.append((feat, np.asarray(sf.geodetic_to_enu(la, lo, z)[2], np.float64), kinds, cmin))
-    # (695, tq259, Codex r259c-roadfix #2) the measured floors (roadz), then ONE floor per joint, both before the lift
-    jends = [(joined(i, False), joined(i, True)) for i in range(len(keys))]
+    # the measured floors (roadz) before the lift, each covered section eased onto the record's floor at its portals
+    # (roads.observed_blend: every end of a section here is a portal or goes on as a lid inside the part)
     xys = [np.asarray(pool[k][1], np.float64) for k in keys]
     arcs = [np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy[:, :2], axis=0).T))] for xy in xys]
     secs_of = [_runs(p[2]) for p in pre]
-    recs = [p[1] for p in pre]
-    try:
-        zgs = [store._observed_heights(k, pool, xys[i]) for i, k in enumerate(keys)]
-        floors = _joint_floors(groups, jends, recs, zgs, arcs, secs_of)
-    except Exception as ex:             # the record's floors rather than no tunnel (all parts or none: one floor per joint)
-        log.debug("observed tunnel floors %s: %s: %s", keys[0], type(ex).__name__, ex)
-        floors = _joint_floors(groups, jends, recs, [None] * len(keys), arcs, secs_of)
-    for i in range(len(keys)):
-        pre[i] = (pre[i][0], floors[i], pre[i][2], pre[i][3])
+    for i, k in enumerate(keys):
+        if not any(kd for _a, _b, kd in secs_of[i]):
+            continue
+        try:
+            zg = store._observed_heights(k, pool, xys[i])
+            if zg is not None:
+                pre[i] = (pre[i][0], roads.observed_blend(arcs[i], pre[i][1], secs_of[i], zg), pre[i][2], pre[i][3])
+        except Exception as ex:         # (the record's floor rather than no tunnel)
+            log.debug("observed tunnel floor %s: %s: %s", k, type(ex).__name__, ex)
     # the portal hand-over (4.5): each portal end brought onto the ground the roads' plans grade just past it (the
-    # approach the road tiles draw), lifted or dropped, the change spread along the network as the decks' are onto
-    # their abutments (native/roadsys endmatch.rs): the floor meets the approach, no step at the mouth. The lift's
-    # nodes are the joints (_groups): each joint's ends are handed over at one point, the group's first end's (the
-    # graph merges ends within its own 0.75 m; ends 0.75 to OWN_M apart were two nodes, two lifts at one joint)
-    node = {}
-    for g in groups:
-        if len(g) > 1:
-            p0 = xys[g[0][0]][-1 if g[0][1] else 0, :2]
-            for ie in g:
-                node[ie] = p0
+    # approach the road tiles draw), lifted or dropped, the change spread along the part as the decks' are onto
+    # their abutments (native/roadsys endmatch.rs): the floor meets the approach, no step at the mouth. One part,
+    # its own points: the lift's graph has no node of two parts (round 12)
     plist, ends_g = [], []
     for i, k in enumerate(keys):
         xy = xys[i][:, :2]
-        pxy = np.array(xy, np.float64)
-        for e in (0, 1):
-            if (i, e) in node:
-                pxy[-1 if e else 0] = node[(i, e)]
-        plist.append((np.ascontiguousarray(pxy), np.ascontiguousarray(pre[i][1], np.float64)))
+        plist.append((np.ascontiguousarray(xy, np.float64), np.ascontiguousarray(pre[i][1], np.float64)))
         pair = []
         for at_end, (a, b) in ((False, (xy[0], xy[1])), (True, (xy[-1], xy[-2]))):
-            if own[i][1 if at_end else 0] is None:      # (a joint, or a joint's gap portal: no hand-over)
+            if own[i][1 if at_end else 0] is None:      # (a daylight end: no hand-over)
                 pair.append(float("nan"))
                 continue
             dv = a - b
@@ -487,9 +356,6 @@ def solve(store, comp, pool, ground=None):
     lifts = fast._ef.roadsys_end_lifts(plist, ends_g, float("inf"), float("inf"))
     for i in range(len(keys)):
         pre[i] = (pre[i][0], pre[i][1] + np.round(np.asarray(lifts[i], np.float64), 4), pre[i][2], pre[i][3])
-    for g in groups:                    # (one node, one lift: the ends' sums agree to the last bit by construction)
-        for i, e in g[1:]:
-            pre[i][1][-1 if e else 0] = pre[g[0][0]][1][-1 if g[0][1] else 0]
     for i, k in enumerate(keys):
         d = lines[i]
         feat, floor, kinds, cmin = pre[i]
@@ -509,21 +375,21 @@ def solve(store, comp, pool, ground=None):
             if kd == 1:
                 c = float(np.nanmin(cmin[a:b + 1])) if np.isfinite(cmin[a:b + 1]).any() else 0.0
                 th = float(np.clip(c - roads.TUNNEL_SOIL_M, low_h, roadmesh.TUNNEL_H))
-            # a portal: next to a daylight gap, or the part's end that owns a record portal (_ends) or is its joint's
-            # gap portal (_joint_mouths)
+            # a portal: next to a daylight gap, or the part's end that owns a record portal (_ends; a covered end
+            # always does, _decide)
             gap0, gap1 = n > 0 and secs[n - 1][2] == 0, n + 1 < len(secs) and secs[n + 1][2] == 0
-            end0, end1 = n == 0 and not joined(i, False), n == len(secs) - 1 and not joined(i, True)
+            end0, end1 = n == 0 and own[i][0] is not None, n == len(secs) - 1 and own[i][1] is not None
             m0, m1 = gap0 or end0, gap1 or end1
             # each portal's hole reach, the record's: a part end's its owned portal's; a gap's its nearest gap mouth of
-            # this feature, a joint's gap portal's of the features meeting there (none there, e.g. the gap's mouth in a
-            # square off this network's box: the tube's whole cover decides, as the record's rule would)
+            # this feature (none there, e.g. the gap's mouth in a square off this network's box: the tube's whole
+            # cover decides, as the record's rule would)
             hr = []
             for on, gap, at, e in ((m0, gap0, a, 0), (m1, gap1, b, 1)):
                 h = 0.0
                 if on and not gap and own[i][e] is not None:
                     h = float(own[i][e])
                 elif on:
-                    g_ = _gap_reach(mouths, feat if gap else gfeats[(i, e)], d[at])
+                    g_ = _gap_reach(mouths, feat, d[at])
                     h = float(g_) if g_ is not None else float(min(s[b] - s[a], 60.0))
                 hr.append(h)
             ups = []
@@ -535,7 +401,7 @@ def solve(store, comp, pool, ground=None):
                 caps, ups = store._road_caps(xy[a:b + 1], floor[a:b + 1], th, ups, (m0, m1), spec.width, ground)
             subs[n] = (kd, th, ups, (m0, m1), caps)
             holes[n] = (hr[0], hr[1])
-        out[k] = (floor, secs, subs, holes, jends[i])
+        out[k] = (floor, secs, subs, holes)
         _count("parts")
     return out
 

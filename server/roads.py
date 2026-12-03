@@ -9878,24 +9878,13 @@ def _observed_section(zg, s, a, b, kd):
     return dnp.interp(ss, ss[ok], seg[ok])
 
 
-def observed_end(zg, s, secs, end):
-    """The measured floor at a part's end (0 start, 1 end) as observed_blend would leave it at a joint: the filled
-    measured height there of the part's first / last section, or NaN where that section takes no measurement
-    (_observed_section) or zg is None."""
-    if zg is None or not secs:
-        return float("nan")
-    a, b, kd = secs[-1 if end else 0]
-    filled = _observed_section(zg, s, a, b, kd)
-    return float("nan") if filled is None else float(filled[-1 if end else 0])
-
-
-def observed_blend(s, floor, secs, zg, joints=(False, False), targets=(float("nan"), float("nan"))):
+def observed_blend(s, floor, secs, zg, joints=(False, False)):
     """floor with each covered section (kind 1 / 2) at the measured height zg (TunnelProfiles._observed_heights) where
     it is deeper: never over the ground's lower hull (the cover stays); at a portal (next to an open section, or the
     part's first / last section's outer end where it is no joint: joints (start, end)) at the hull's (the portals,
     the open sections and the grader's mouth plans keep theirs), eased in as the decks are (earthfast.deck_blend); at a
-    joint inside the hill as measured (the legacy solve: the next part reads the same source), or eased onto that
-    joint's one height where targets has it (tunnelrec.solve: one floor per joint). A part's end is its first / last
+    joint inside the hill as measured (the legacy solve: the next part reads the same source; the record's solve has
+    no joint, tunnelrec._decide, and passes none). A part's end is its first / last
     SECTION's (n, not the vertex index: a covered section after a zero-length open one starts at a portal)."""
     import fast
     out = np.array(floor, np.float64)
@@ -9904,8 +9893,8 @@ def observed_blend(s, floor, secs, zg, joints=(False, False), targets=(float("na
         if filled is None:
             continue
         ss = s[a:b + 1]
-        t0 = (float(targets[0]) if joints[0] else float(out[a])) if n == 0 else float(out[a])
-        t1 = (float(targets[1]) if joints[1] else float(out[b])) if n == len(secs) - 1 else float(out[b])
+        t0 = (float("nan") if joints[0] else float(out[a])) if n == 0 else float(out[a])
+        t1 = (float("nan") if joints[1] else float(out[b])) if n == len(secs) - 1 else float(out[b])
         if n > 0 and secs[n - 1][2]:            # (another covered section before it: no portal between)
             t0 = float("nan")
         if n + 1 < len(secs) and secs[n + 1][2]:
@@ -10521,9 +10510,10 @@ class TunnelProfiles(BridgeProfiles):
                         if got is None:
                             out.append(np.full(len(pool[k][1]), np.nan))
                             continue
-                        # (695, tq259, Codex r259c-roadfix #2: the measured floor is in the record's solve, each
-                        # joint's one height decided there before the network's lift; nothing here moves a floor)
-                        floor, secs, subs, holes, _joints = got
+                        # (695, tq259: the measured floor is in the record's solve, before its lift; round 12: the
+                        # record's network is ONE part with no joint (tunnelrec._decide), so nothing here or after
+                        # it (_chain_solve's _tie_beside: nothing to tie) moves this floor)
+                        floor, secs, subs, holes = got
                         self._tls.staged[k] = (secs, subs, False, holes)
                         out.append(floor)
                     return out
@@ -11062,7 +11052,7 @@ class TunnelProfiles(BridgeProfiles):
     def _observed_floor(self, k, pool, xy, s, floor, secs, joints=(False, False)):
         """floor with each covered section (kind 1 / 2) at the measured height where a source has one (roadz.py,
         level < 0: BD TOPO, NVDB) and it is deeper: observed_blend on _observed_heights (the legacy solve's caller;
-        the record's solve decides each joint's one floor first, tunnelrec.solve). Pure given the provider's cached
+        the record's solve blends its one part before its lift, tunnelrec.solve). Pure given the provider's cached
         data."""
         if not any(kd for _a, _b, kd in secs):
             return floor

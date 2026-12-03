@@ -645,6 +645,9 @@ def keyed_env(k):
 # BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 654): legacy per tunnel: each tunnel range on a terrain target line's
 # stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
 # the tunnel at the point (a feature can be several tunnels: I-395's motorway).
+# BNE_ROADSYS_TUNNELS 6 (tq259 round 12, Codex r259d-roadfix: THE CUT): the record builds a tunnel network only when
+# it is ONE pool part (ends over 2 m apart, every covered end owning the record's outer portal); every network of two
+# parts or more is the legacy solve, its terrain targets with it (tunnelrec._decide; Python only, no kernel change).
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
@@ -728,7 +731,7 @@ ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 16, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_TUNNELS": 5}
+                   "BNE_ROADSYS_TUNNELS": 6}
 
 
 def keyed_value(k, v):
