@@ -193,12 +193,15 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
             sys.path.insert(0, here)
         import experimental
         settings = experimental.read_settings(user_dir)     # (read once: every setting below of one file, tq259)
+        loaded = isinstance(settings, dict)
     except Exception:
-        settings = None
+        settings, loaded = None, False
+    if not loaded:      # ({} is the snapshot of a failed read, never None: no helper reads a newer file, round 4 #3)
+        settings = {}
     ids = experimental_env(user_dir, env, settings)
     try:
-        if settings is None:
-            raise ValueError("the settings reader did not load")
+        if not loaded:                  # (the restart button's status, apart from the snapshot)
+            raise ValueError("the settings reader failed")
         sr = _srvrestart()
         sr.apply_ground(env, settings)
         sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)

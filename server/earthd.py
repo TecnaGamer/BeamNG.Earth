@@ -13544,7 +13544,9 @@ def start_cores(args):
     if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
         import budget as _b
         os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
-    args.hand, args.chosen, args.settings_error, args.settings_file = [], [], None, None
+    # (settings_file {} before the read: a read that raises leaves the defaults' snapshot, never None, which let the
+    # restart page's start_view read a newer file than the split saw, tq259 round 4 #3)
+    args.hand, args.chosen, args.settings_error, args.settings_file = [], [], None, {}
     try:                            # the settings page's Performance choices (GitHub #529): before the priority and
         if args.user_dir:               # (aerialpacks.consent in every process: the player's statistics choice)
             os.environ.setdefault("BNGE_USER_DIR", os.path.abspath(args.user_dir))

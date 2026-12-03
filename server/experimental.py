@@ -102,14 +102,15 @@ SINCE_VERSION = {"roadSigns": 3}
 
 
 def read_settings(user_dir):
-    """The mod's settings file in the game's user folder as a dict ({} when there is none or it is unreadable)."""
+    """The mod's settings file in the game's user folder as a dict ({} when there is none or it is unreadable: any
+    failure of the read, e.g. RecursionError on a deeply nested file, never an exception out of here, tq259 round 4)."""
     if not user_dir:
         return {}
     for name in (SETTINGS_FILE[1], SETTINGS_FILE[1].lower()):
         try:
             with open(os.path.join(user_dir, SETTINGS_FILE[0], name), encoding="utf-8") as f:
                 d = json.load(f)
-        except (OSError, ValueError):
+        except Exception:
             continue
         return d if isinstance(d, dict) else {}
     return {}

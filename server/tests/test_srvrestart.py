@@ -601,6 +601,89 @@ class SettingsReadOnceTest(unittest.TestCase):
         self.check(env, got)
         self.assertEqual(ids, ["expAiTunnels"])
 
+    def raising_reads(self):
+        """experimental.read_settings raises first (RecursionError: a deeply nested file), A after (the page saved)."""
+        import cpupin
+        got = []
+
+        def read(user_dir):
+            got.append("experimental")
+            if len(got) == 1:
+                raise RecursionError("maximum recursion depth exceeded")
+            return dict(self.A)
+
+        def other(user_dir):
+            got.append("cpupin")
+            return dict(self.A)
+        return got, [mock.patch.object(experimental, "read_settings", side_effect=read),
+                     mock.patch.object(cpupin, "settings_file", side_effect=other)]
+
+    def check_defaults(self, env, got):
+        """tq259 round 4 (Codex r259c #3): a start read that raises is the defaults' snapshot ({}), never a None that
+        let each helper read a newer file; the restart button is off, a status apart from the snapshot."""
+        self.assertEqual(got, ["experimental"], "one read, no helper's own")
+        self.assertNotIn("BNE_AI_TUNNELS", env)
+        self.assertNotIn(srvrestart.GROUND_ENV, env)
+        self.assertNotIn(srvrestart.GEN_GROUND_ENV, env)
+        self.assertNotIn(srvrestart.START_ENV, env, "no restart button over a failed read")
+
+    def test_launcher_start_server_reader_raising(self):
+        import launcher
+        got, ps = self.raising_reads()
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": ""}, clear=False):
+            for k in [k for k in os.environ if k.startswith("BNE_")] + [srvrestart.GROUND_ENV]:
+                os.environ.pop(k, None)
+            for p in ps:
+                p.start()
+            try:
+                launcher.start_server(folder, [], os.path.join(folder, "server.log"))
+            finally:
+                for p in reversed(ps):
+                    p.stop()
+        self.check_defaults(popen.call_args.kwargs["env"], got)
+
+    def test_start_py_server_env_reader_raising(self):
+        import start
+        got, ps = self.raising_reads()
+        with tempfile.TemporaryDirectory() as folder:
+            for p in ps:
+                p.start()
+            try:
+                env, ids = start.server_env(folder, {"PATH": "x"})
+            finally:
+                for p in reversed(ps):
+                    p.stop()
+        self.check_defaults(env, got)
+        self.assertEqual(ids, [])
+
+    def test_deeply_nested_file_is_unreadable_not_raising(self):
+        import cpupin
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "settings"))
+            with open(os.path.join(folder, "settings", "beamngEarth.json"), "w", encoding="utf-8") as f:
+                f.write("[" * 200000)
+            self.assertEqual(experimental.read_settings(folder), {})
+            self.assertEqual(cpupin.settings_file(folder), {})
+
+    def test_earthd_start_read_raising_keeps_the_defaults_snapshot(self):
+        """The server's own start read (earthd.start_cores): raising leaves settings_file {} (start_view then shows
+        what the split saw, the defaults, not a newer file)."""
+        import argparse
+        import earthd
+        args = argparse.Namespace(max_ram_gb=None, user_dir=None, nice=earthd.NICE, pin="off")
+        with mock.patch.object(earthd.cpupin, "settings_file", side_effect=RecursionError("deep")), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            earthd.start_cores(args)
+        self.assertEqual(args.settings_file, {})
+        self.assertIsInstance(args.settings_error, RecursionError)
+        with mock.patch.object(experimental, "read_settings", side_effect=AssertionError("read again")):
+            values, _fixed = srvrestart.start_view(None, environ={}, settings=args.settings_file)
+        self.assertEqual(values, srvrestart.view({}, {}) | {"groundSource": values["groundSource"]},
+                         "the defaults' view")
+
 
 class RestartExtraTest(unittest.TestCase):
     def test_cache_folder_read_again(self):

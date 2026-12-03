@@ -436,18 +436,21 @@ def telemetry_on():
 
 
 def start_settings(user_dir):
-    """The settings file read once for a server start (experimental.read_settings: {} when absent or unreadable), the
-    one dict the ground grid, the Experimental switches, the Ground's source and the restart page's start view are all
-    applied from (tq259: a file saved between two reads gave a server env and a START_ENV of different files); None
-    when the reader cannot be loaded (each then reads for itself, as before)."""
+    """(settings, ok): the settings file read once for a server start (experimental.read_settings: {} when absent or
+    unreadable), the one dict the ground grid, the Experimental switches, the Ground's source and the restart page's
+    start view are all applied from (tq259: a file saved between two reads gave a server env and a START_ENV of
+    different files). The dict is {} also when the reader cannot be loaded or raises (round 4, Codex r259c #3: None
+    let each helper read for itself, a newer file); ok is False then, and the restart button is off (start_server),
+    a status kept apart from the snapshot."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
-        return experimental.read_settings(user_dir)
+        d = experimental.read_settings(user_dir)
+        return (d, True) if isinstance(d, dict) else ({}, False)
     except Exception:
-        return None
+        return {}, False
 
 
 def ground_square_setting(user_dir, settings=None):
@@ -628,7 +631,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         pass
     if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
-    settings = start_settings(user_dir)     # (one read of the settings file for everything below, tq259)
+    settings, settings_ok = start_settings(user_dir)    # (one read of the settings file for all below, tq259)
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
         sq = ground_square_setting(user_dir, settings)
         if sq:
@@ -642,7 +645,10 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         if sep and k:
             env[k] = v
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
-    restart_env(user_dir, env, restart_times, settings)
+    if settings_ok:
+        restart_env(user_dir, env, restart_times, settings)
+    else:
+        say("(the restart button is off: the settings file's reader failed; the server starts with the defaults)")
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock
