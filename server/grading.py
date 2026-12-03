@@ -7251,9 +7251,10 @@ def _tunnel_z_hook(frame, lines, fids):
 roadsmod.TUNNEL_Z_HOOK = _tunnel_z_hook
 
 
-def _tunnel_ceil_hook(frame, lines, fids):
+def _tunnel_ceil_hook(frame, lines, fids, mode="ceil"):
     """roads.TUNNEL_CEIL_HOOK: per tunnel line (frame ENU (k, 2+)) of road fids[n], the underside of what the 3D solve
-    holds over it (grade3d.outputs.ceilings) at its points (frame up m), NaN where nothing is; None for a line with none."""
+    holds over it (grade3d.outputs.ceilings) at its points (frame up m), NaN where nothing is; None for a line with none.
+    mode "carry" (roads.TUNNEL_CARRY_HOOK): of the tracks on the ground over it alone."""
     store = _ACTIVE_STORE
     if store is None:
         return None
@@ -7265,7 +7266,7 @@ def _tunnel_ceil_hook(frame, lines, fids):
         pl, _idx = store.planners_of(la[len(la) // 2:len(la) // 2 + 1], lo[len(lo) // 2:len(lo) // 2 + 1])[0]
         e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
         xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
-        z, _m = pl._shape_at(xy, xy, str(fid), ("ceil",))
+        z, _m = pl._shape_at(xy, xy, str(fid), (mode,))
         z = np.asarray(z, np.float64)
         if not np.isfinite(z).any():
             out.append(None)
@@ -7276,6 +7277,7 @@ def _tunnel_ceil_hook(frame, lines, fids):
 
 
 roadsmod.TUNNEL_CEIL_HOOK = _tunnel_ceil_hook
+roadsmod.TUNNEL_CARRY_HOOK = lambda frame, lines, fids: _tunnel_ceil_hook(frame, lines, fids, "carry")
 roadsmod.ROAD_CORE_HOOK = lambda spec: plan_halves(spec)[1]
 
 

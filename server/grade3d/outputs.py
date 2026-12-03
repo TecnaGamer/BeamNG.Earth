@@ -77,7 +77,9 @@ def ceilings(network, samples, problem, z):
     lower one), so what the builder lays under the deck or track (roads.TUNNEL_CEIL_HOOK: the tube's vault fitted under
     it, or the stretch left open with it as the roof) is where the solve made room for it: a tube sized from the ground
     roads alone stood through the decks and tracks over it, Suedtiroler Platz's Guertel tube 0.7 m up into a bridge's
-    girders, the A25's low boxes at Popoli into the girders of the street deck the solve made over them (#269, #266)."""
+    girders, the A25's low boxes at Popoli into the girders of the street deck the solve made over them (#269, #266).
+    And in mode "carry" the underside of the tracks on the ground alone: a track at grade rests on the tube's cover (a
+    deck is its roof, the stretch under it open under the bridge), roads.TUNNEL_CARRY_HOOK."""
     import gradeshapes as _gsh
     from . import decks as _decks
     net = network.net
@@ -88,6 +90,7 @@ def ceilings(network, samples, problem, z):
         for a, b in arcs:
             on_deck[np.flatnonzero((s >= a - 1e-6) & (s <= b + 1e-6)) + int(samples.off[p])] = True
     low = np.full(len(samples), np.inf)
+    track = np.full(len(samples), np.inf)
     for (pu, iu, pl, il, kind, *_v), (what, _k) in zip(problem.couplings, problem.why):
         if kind != "ge" or what != "clear":
             continue
@@ -97,11 +100,19 @@ def ceilings(network, samples, problem, z):
         mu = network.members[int(samples.member[u])]
         if not (mu.kind in ("deck",) + _gsh.RAILS or (mu.kind == "ground" and on_deck[u])):
             continue
-        low[l] = min(low[l], float(z[u]) - _gsh.structure_depth(net, int(samples.member[u])))
-    if not np.isfinite(low).any():
-        return {}
-    ceil = np.where(np.isfinite(low), low, np.nan)
+        under = float(z[u]) - _gsh.structure_depth(net, int(samples.member[u]))
+        low[l] = min(low[l], under)
+        if mu.kind == "rail":
+            track[l] = min(track[l], under)
     prof = {}
+    for mode, got in (("ceil", low), ("carry", track)):
+        if np.isfinite(got).any():
+            _on_tunnels(network, samples, np.where(np.isfinite(got), got, np.nan), mode, prof)
+    return prof
+
+
+def _on_tunnels(network, samples, ceil, mode, prof):
+    """prof with ceil (per sample, NaN where none) on the tunnel members' pieces as (xy, values, mode) (ceilings')."""
     for i, xy, _zz, p, ss in pieces_on_paths(network, samples, ceil):
         m = network.members[i]
         if m.kind != "tunnel":
@@ -117,8 +128,7 @@ def ceilings(network, samples, problem, z):
         k = np.where((k > 0) & (np.abs(s[np.maximum(k - 1, 0)] - ss) < np.abs(s[k] - ss)), k - 1, k)
         cz = _reach_one(np.where(np.abs(s[k] - ss) <= 1e-6, c[k], np.nan))
         if np.isfinite(cz).any():
-            prof.setdefault(fid_of(m), []).append((xy, cz, "ceil"))
-    return prof
+            prof.setdefault(fid_of(m), []).append((xy, cz, mode))
 
 
 def _reach_one(c):

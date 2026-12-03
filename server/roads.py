@@ -8271,6 +8271,8 @@ NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook
                         # line's own direction, NaN where the solve has none
 TUNNEL_CEIL_HOOK = None     # grading sets it (the 3D solve): hook(frame, lines, fids) -> [ceiling (k,) or None] per tunnel
                             # line: the underside of what the solve holds over it (frame up m), NaN where nothing is
+TUNNEL_CARRY_HOOK = None    # grading sets it (the 3D solve): as TUNNEL_CEIL_HOOK, of the tracks on the ground over it
+                            # alone: what rests on the tube's cover (a deck over it is its roof)
 TUNNEL_Z_HOOK = None    # grading sets it (BNE_SHAPES): hook(frame, lines, fids) -> [z (k,) or None] per tunnel line: the
                         # road's height its interchange's shape solved (TunnelProfiles._shaped), in the frame's up metres
 SHAPED_PORTALS = False      # grading sets it (the 3D solve, BNE_GRADE3D): a shaped tunnel's portals at the shape's height
@@ -10907,6 +10909,7 @@ class TunnelProfiles(BridgeProfiles):
                     pinned[e] = True
             shaped = None if underwater else self._shaped(k, xy)
             ceil = None if shaped is None else self._ceiling(k, xy)
+            carry = None if shaped is None else self._ceiling(k, xy, carry=True)
             if shaped is not None:
                 # (an underpass its interchange's shape solved, gradeshapes: the floor the hull of the line the shape
                 # gives it, never over it, its ends as pinned, the cover read on the ground. The ground's hull alone
@@ -10961,6 +10964,15 @@ class TunnelProfiles(BridgeProfiles):
                 for arc, reach, h in self._bore_crossings(xy, s, ground):
                     if np.isfinite(h):
                         up = np.where(np.abs(s - arc) <= reach, np.maximum(up, h), up)
+                if carry is not None:
+                    # (and at least the underside of a track on the ground the solve holds over it (TUNNEL_CARRY_HOOK):
+                    # a track rests on the tube's cover, and over a road's tunnel the railways lay it on a span that
+                    # nothing grades the ground under. Under the A23 at Erzherzog-Karl-Strasse the elevation lies 0.4 m
+                    # over the floor where the solve laid the tracks 7.4 m over it: read on the ground, the tube opened
+                    # under them and the ballast fell 7 m into the trench (#269). A deck over the tube is its roof, not
+                    # its cover: read as cover, the stretches open under Capitol Crossing's decks were covered, their
+                    # floors laid again, 0.42 g lifts)
+                    up = np.maximum(up, np.where(np.isfinite(carry), carry, -np.inf))
                 if np.isfinite(up).any():
                     gc = np.maximum(g if gc is None else gc, up)
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
@@ -11135,10 +11147,11 @@ class TunnelProfiles(BridgeProfiles):
         z = None if got is None else got[0]
         return None if z is None else np.asarray(z, np.float64)
 
-    def _ceiling(self, k, xy):
+    def _ceiling(self, k, xy, carry=False):
         """The underside of what the 3D solve holds over part k (its line xy, this frame) per point, NaN where nothing
-        is (TUNNEL_CEIL_HOOK), or None: nothing anywhere along it."""
-        hook = TUNNEL_CEIL_HOOK
+        is (TUNNEL_CEIL_HOOK; carry: of the tracks on the ground alone, TUNNEL_CARRY_HOOK), or None: nothing anywhere
+        along it."""
+        hook = TUNNEL_CARRY_HOOK if carry else TUNNEL_CEIL_HOOK
         if hook is None:
             return None
         got = hook(self.frame, [xy], [k[0]])

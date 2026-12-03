@@ -114,8 +114,16 @@ def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
     _ms, net, sm, z, pr = _ceil_case()
     got = outputs.ceilings(net, sm, pr, z)
     assert set(got) == {"t"}, "only the tunnel has a ceiling"
-    (xy, cz, mode), = got["t"]
-    assert mode == "ceil" and len(xy) == len(cz)
+    by = {mode: (xy, cz) for xy, cz, mode in got["t"]}
+    assert set(by) == {"ceil", "carry"}
+    xy, cz = by["ceil"]
+    assert len(xy) == len(cz)
+    # (what it carries: the track on the ground alone, at its underside; under the deck none, the deck its roof)
+    cxy, carry = by["carry"]
+    on = np.isfinite(carry)
+    assert on.any() and (np.abs(cxy[on, 0]) < 20.0).all(), "under the track only"
+    at = int(np.argmin(np.abs(cxy[:, 0])))
+    assert abs(carry[at] - cz[int(np.argmin(np.abs(xy[:, 0])))]) < 1e-9
     tunnel_z, _ = _at(outputs.profiles(net, sm, z), xy, "t", ("cut",))
     prof = outputs.profiles(net, sm, z)
     for x, fid, mode, depth in ((-150.0, "d", "deck", gsh.deck_depth(200.0)), (0.0, "rail:w1", "track", gsh.RAIL_DECK_DEPTH_M)):
