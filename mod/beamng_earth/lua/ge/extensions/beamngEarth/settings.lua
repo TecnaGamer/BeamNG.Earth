@@ -1404,11 +1404,12 @@ function M.uiAreaAdd(s, w, n, e, name, mode, fast)
     fast == true)
 end
 -- A saved route: the GPS's planned route with half m each side (the estimate, then the download, as an area's).
+-- routeVer: the estimate's (its plan's routeVer): a route planned since (the next stop's leg) is refused, stale.
 function M.uiRoutePlan(half, mode)
   return areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
 end
-function M.uiRouteAdd(half, name, mode, fast)
-  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true)
+function M.uiRouteAdd(half, name, mode, fast, routeVer)
+  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer))
 end
 function M.uiAreaCmd(area, op)
   return areaSend('areaCmd', tostring(area or ''), tostring(op or ''))
