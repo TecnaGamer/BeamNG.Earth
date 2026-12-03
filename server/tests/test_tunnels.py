@@ -1526,6 +1526,84 @@ class TubeJunction(unittest.TestCase):
             self.assertLess(abs(float(np.hypot(*da)) - float(np.hypot(*db))), 0.01)
 
 
+class CutEdgesMeetTheTube(unittest.TestCase):
+    """GitHub fork #244 (Galleria Casagranda's north mouth, the real rebuild of 2026-12-03): where the ground over a tube
+    rises steeply the squares whose lowest corner reaches into the tube are cut, and the kept squares beside them stood
+    up to 26 m over its cover, teeth of terrain with the sky seen between them and the tube's cover. The rule: every
+    sample on the edge of a tube's holes stands no higher than the height at which its squares are kept (the vault's
+    top and roads.TUNNEL_HOLE_MARGIN), the holes cut in the lowered ground the same, whatever the tube's direction and
+    wherever the block's lattice lies; another road's carriageway is left as it is."""
+    SPEC = Spec(10.0, "paved", False, "primary")
+
+    def place(self, ang, ox, oy):
+        """A full tube from its mouth at the origin 60 m into a cliff (2.5:1 up from the mouth) on a side-hill (1:1.5
+        across it), in direction ang, on a lattice offset by (ox, oy) squares. (part, tube, u, x0, y0, n, unit along)"""
+        sq = roadmesh.GRID_M
+        t = np.array([math.cos(ang), math.sin(ang)])
+        xy = np.array([0.0 * t, 30.0 * t, 60.0 * t])
+        z = np.array([10.0, 10.6, 11.2])
+        part = ("f.0#0", self.SPEC, xy, z, 0.0)
+        tube = (xy, z, self.SPEC.width / 2 + roadmesh.TUNNEL_SHOULDER, roadmesh.TUNNEL_H)
+        n = 128
+        x0, y0 = ox * sq - n * sq / 2, oy * sq - n * sq / 2
+        gx, gy = np.meshgrid(x0 + np.arange(n) * sq, y0 + np.arange(n) * sq)
+        s, w = gx * t[0] + gy * t[1], gy * t[0] - gx * t[1]
+        u = 10.0 + 0.01 * s + np.clip(2.5 * s, -0.5, 60.0) + np.clip(w / 1.5, -3.0, 30.0)
+        return part, tube, u, x0, y0, n, t
+
+    def edges(self, mask):
+        out = np.zeros(mask.shape, bool)
+        for a in (mask, ~mask):
+            got = a.copy()
+            got[1:, :] |= a[:-1, :]
+            got[:, 1:] |= a[:, :-1]
+            got[1:, 1:] |= a[:-1, :-1]
+            out = got if a is mask else out & got
+        return out
+
+    def test_the_edges_come_down_onto_the_tube_and_the_holes_stay(self):
+        sq = roadmesh.GRID_M
+        worst_before = 0.0
+        for deg in (0.0, 33.0, 45.0, 90.0, 151.0):
+            for ox, oy in ((0.0, 0.0), (0.37, 0.81), (0.9, 0.13)):
+                part, tube, u, x0, y0, n, t = self.place(math.radians(deg), ox, oy)
+                cx, cy = x0 + n * sq / 2, y0 + n * sq / 2
+                mask = roads.tunnel_hole_mask([part], u, cx, cy, sq, {}, {"f.0#0": (True, True)})
+                self.assertGreater(int(mask.sum()), 20, "the mouth is cut")
+                u2 = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [tube])
+                at = "direction %g, lattice (%g, %g)" % (deg, ox, oy)
+                again = roads.tunnel_hole_mask([part], u2, cx, cy, sq, {}, {"f.0#0": (True, True)})
+                self.assertTrue((again == mask).all(), "%s: the holes are the same in the lowered ground" % at)
+                self.assertTrue((u2 <= u).all(), at)
+                edge = self.edges(mask)
+                self.assertTrue((u2[~edge] == u[~edge]).all(), "%s: only the holes' edges move" % at)
+                # (over the tube: within its walls and the squares' reach, from the mouth's line in)
+                iy, ix = np.nonzero(edge)
+                p = np.c_[x0 + ix * sq, y0 + iy * sq]
+                s, w = (p * t).sum(axis=1), (p * np.array([-t[1], t[0]])).sum(axis=1)
+                over = (s > portals.HOLE_REACH) & (s < 60.0) & (np.abs(w) < tube[2] + portals.HOLE_REACH)
+                self.assertGreater(int(over.sum()), 10, at)
+                top = 10.0 + 0.02 * np.clip(s[over], 0.0, 60.0) + roadmesh.TUNNEL_H + roads.TUNNEL_HOLE_MARGIN
+                worst_before = max(worst_before, float((u[iy, ix][over] - top).max()))
+                self.assertLessEqual(float((u2[iy, ix][over] - top).max()), roads.CUT_EDGE_OVER_M + 0.02, at)
+        self.assertGreater(worst_before, 3.0, "the edges stood metres over the tube before: the case is measured")
+
+    def test_another_road_s_carriageway_is_left_as_it_is(self):
+        import fast
+        sq = roadmesh.GRID_M
+        part, tube, u, x0, y0, n, t = self.place(0.0, 0.37, 0.81)
+        cx, cy = x0 + n * sq / 2, y0 + n * sq / 2
+        mask = roads.tunnel_hole_mask([part], u, cx, cy, sq, {}, {"f.0#0": (True, True)})
+        # (a road across the tube 6 m inside its mouth, on the ground over it)
+        road = ("other", 3.0, np.array([[6.0, -30.0], [6.0, 30.0]]))
+        u2 = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [tube], fast.Others([road]))
+        gx = x0 + np.arange(n) * sq
+        on = np.abs(gx - 6.0) <= 3.0 + roads.HOLE_ROAD_MARGIN
+        free = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [tube])
+        self.assertTrue((free[:, on] < u[:, on]).any(), "without the road its samples there come down: measured")
+        self.assertTrue((u2[:, on] == u[:, on]).all())
+
+
 class HolesHaveFloors(unittest.TestCase):
     """GitHub fork #244 (Galleria Casagranda's north portal, 2026-12-02): the terrain was cut where the road tile built
     nothing: squares up to 1.9 m outside the tube's wall (the cover's sides stand 1.5 m out) and up to 1.4 m in front

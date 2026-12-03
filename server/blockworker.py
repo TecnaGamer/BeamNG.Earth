@@ -1048,12 +1048,29 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                             (cx - half_, cy - half_, cx + half_, cy + half_))
         part_s["seat"] += time.perf_counter() - t1
         return u
+    cut_post = None
+    if ter_name is not None and getattr(_s, "md", None) is not None and not provisional:
+        def cut_post(u, keep_):
+            """The deck seats' heights (seat_post), then the edges of the block's tunnel holes brought down onto the
+            tubes (roads.block_cut_edges): the holes _tunnel_holes cuts in the heights written are the same."""
+            if seat is not None:
+                u = seat_post(u, keep_)
+            t1 = time.perf_counter()
+            try:
+                u = roadsmod.block_cut_edges(tun, cell_fn, frame, {"lat": keep_["lat"], "lon": keep_["lon"], "u": u},
+                                             cx, cy, heightmap.SQUARE, rail_parts=_rail_tunnel_parts(frame))
+            except Exception:           # (as the holes themselves: the heights as they were rather than no block)
+                log.exception("tunnel holes' edges of block (%s, %s)", cx, cy)
+                import revisit
+                revisit.fault()         # (one without them is not kept: blockcache.py)
+            part_s["cutEdges"] = time.perf_counter() - t1
+            return u
 
     def heights():
         info = heightmap.generate(frame, gen, os.path.join(out_dir, name), cx, cy, q=q, size=size, keep=keep,
                                   chunks=chunks, ground_at=tuple(ground_at),
                                   post=(l0roads.post_for(frame, _s.surface, cx, cy, size, l0_st) if provisional
-                                        else seat_post if seat is not None else None),
+                                        else cut_post or (seat_post if seat is not None else None)),
                                   disk=bc.disk if bc is not None else None)
         stages = {"heights": time.perf_counter() - t0, "grading": grade_s[0], **part_s, "anchor": anchor_s, "plan": plan_s,
                   "newShare": float(keep.get("new_share", 1.0)), **l0_st}

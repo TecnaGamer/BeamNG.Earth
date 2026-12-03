@@ -11726,6 +11726,16 @@ LOW_HOLE_STEP = roadmesh.GRID_M + 0.5  # ... the cut a terrain grid step further
 TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches (above and below; sideways a low arch's)
 
 
+def _hole_parts(parts):
+    """(parts, n_own): the tunnels' parts as tunnel_hole_mask cuts them: its own, then a part along each twin pair's
+    midline (twin_tunnels), as wide as both."""
+    parts = list(parts)
+    n_own = len(parts)
+    parts += [(parts[i][0], parts[i][1]._replace(width=w), mid[:, :2], mid[:, 2], parts[i][4])
+              for i, j, mid, w in twin_tunnels([p for p in parts if np.isfinite(np.asarray(p[3])).all()]) if len(mid) >= 2]
+    return parts, n_own
+
+
 def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea=None):
     """Where the terrain block (heights u [iy, ix]: sample (ix, iy) at (cx - half + ix * square, cy - half +
     iy * square), half = n * square / 2) must be a hole for the tunnels `parts` ([(fid, spec, xy, z, lon)]: a
@@ -11742,10 +11752,7 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
     # twin tunnels (twin_tunnels): their one tube round both reaches over the strip between them too, and its mouths are
     # cut whatever the height (the ground left between the carriageways sloped into the shared opening, its portal face
     # covering what is above)
-    parts = list(parts)
-    n_own = len(parts)
-    parts += [(parts[i][0], parts[i][1]._replace(width=w), mid[:, :2], mid[:, 2], parts[i][4])
-              for i, j, mid, w in twin_tunnels([p for p in parts if np.isfinite(np.asarray(p[3])).all()]) if len(mid) >= 2]
+    parts, n_own = _hole_parts(parts)
     fast.require(88, "tunnel_holes")
     u = np.ascontiguousarray(u, np.float64)
     for k_, (_fid, spec, xy, z, _lon) in enumerate(parts):
@@ -12192,6 +12199,99 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
     the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
     railways.tunnel_hole_parts, the railway tunnels' portals cut as well (BNE_RAIL_TUNNELS)."""
+    return _block_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts)[0]
+
+
+def block_cut_edges(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts=None):
+    """keep["u"] (heightmap.generate's grid in its post: the heights the block is written with) with the edges of
+    its tunnel holes brought down onto the tubes (tunnel_cut_edges); block_tunnel_holes cuts the same holes in it.
+    keep: lat, lon, u."""
+    import railways
+    mask, cells, parts, cut_by_ground, rail = _block_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts)
+    u = keep["u"]
+    if mask is None or not mask.any():
+        return u
+    heights = getattr(tunnels, "heights", None) or {}
+    tubes = []
+    for fid, spec, xy, z, _lon in _hole_parts(cut_by_ground)[0]:
+        th = heights.get(fid, roadmesh.TUNNEL_H)
+        if th >= roadmesh.TUNNEL_H - 0.05:          # (a low arch's holes are cut by where they lie, not by its ground)
+            tubes.append((xy, z, spec.width / 2 + roadmesh.TUNNEL_SHOULDER, th))
+    tubes += [(xy, z, railways.TUNNEL_HALF_M + 0.4, railways.TUNNEL_WALL_H + railways.TUNNEL_RISE_M
+               + railways.TUNNEL_FLOOR_M) for _fid, xy, z in rail]
+    return tunnel_cut_edges(u, cx, cy, square, mask, tubes, _other_carriageways(parts, cells, frame) if parts else None)
+
+
+CUT_EDGE_OVER_M = 0.01      # m a cut's edge stands over the height that keeps its squares (tunnel_cut_edges)
+
+
+def tunnel_cut_edges(u, cx, cy, square, mask, tubes, others=None):
+    """u (heights [iy, ix] as tunnel_hole_mask's) with the edges of the tubes' holes (mask) brought down onto them:
+    every sample that is a corner of a cut square and of a kept one, over a full tube (tubes: [(xy, z, hw, th)], the
+    parts tunnel_hole_mask cuts by their ground: the floor's line, half width to the walls and height), no higher than
+    the height at which tunnel_hole_mask keeps the squares round it: the vault's top and TUNNEL_HOLE_MARGIN, just over
+    the cover's top (portals.COVER_OVER, the tube's outside where its ground does not cover it). Each kept square's
+    ground stays over the vault and the margin and each cut one's lowest corner in the tube, so the holes cut after are
+    the same; the samples on another road's carriageway (others: _other_carriageways) stay as they are.
+    Where the ground over a tube rises steeply (a mouth in a cliff) the squares whose lowest corner reaches into the
+    tube are cut, and the kept ones beside them stood up to tens of metres over its cover with the sky seen between
+    them: teeth of terrain over Galleria Casagranda's north tube (GitHub fork #244). The earth is cut down to the
+    solver's tube, the tube not left open under it. Pure."""
+    n = u.shape[0]
+    x0, y0 = cx - n * square / 2, cy - n * square / 2
+    thr = np.full(u.shape, -np.inf)             # per square (its origin sample): the height that keeps it, the highest
+    half_d = math.sqrt(0.5) * square            # (the kernel's: a square's centre within half a diagonal of the wall)
+    for xy, z, hw, th in tubes:
+        xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
+        k = len(xy)
+        if k < 2 or not np.isfinite(z).all():
+            continue
+        for j in range(k - 1):                  # (earthfast tunnel_holes' full tube, segment by segment)
+            (ax, ay), (bx, by) = xy[j, :2], xy[j + 1, :2]
+            ix0 = max(int(math.floor((min(ax, bx) - hw - x0) / square)) - 2, 0)
+            iy0 = max(int(math.floor((min(ay, by) - hw - y0) / square)) - 2, 0)
+            ix1 = min(int(math.ceil((max(ax, bx) + hw - x0) / square)), n - 1)
+            iy1 = min(int(math.ceil((max(ay, by) + hw - y0) / square)), n - 1)
+            if ix0 > ix1 or iy0 > iy1:
+                continue
+            abx, aby = bx - ax, by - ay
+            l2 = max(abx * abx + aby * aby, 1e-12)
+            xx = x0 + np.arange(ix0, ix1 + 1, dtype=np.float64)[None, :] * square + 0.5 * square
+            yy = y0 + np.arange(iy0, iy1 + 1, dtype=np.float64)[:, None] * square + 0.5 * square
+            t0 = ((xx - ax) * abx + (yy - ay) * aby) / l2
+            ext = half_d / math.sqrt(l2)
+            lo_t, hi_t = (-ext if j == 0 else 0.0), (1.0 + ext if j == k - 2 else 1.0)
+            t = np.clip(t0, 0.0, 1.0)
+            d = dnp.hypot(xx - (ax + t * abx), yy - (ay + t * aby))
+            on = (t0 >= lo_t) & (t0 <= hi_t) & (d <= hw + half_d)
+            top = z[j] + t * (z[j + 1] - z[j]) + th + TUNNEL_HOLE_MARGIN
+            blk = thr[iy0:iy1 + 1, ix0:ix1 + 1]
+            blk[on] = np.maximum(blk[on], top[on])
+    cut = np.asarray(mask, bool)
+
+    def at_corner(a, fn, empty):                # per sample: fn over the (up to) four squares it is a corner of
+        out = fn(np.full(a.shape, empty, a.dtype), a)
+        out[1:, :] = fn(out[1:, :], a[:-1, :])
+        out[:, 1:] = fn(out[:, 1:], a[:, :-1])
+        out[1:, 1:] = fn(out[1:, 1:], a[:-1, :-1])
+        return out
+    edge = at_corner(cut, np.logical_or, False) & at_corner(~cut, np.logical_or, False)
+    top = at_corner(thr, np.maximum, -np.inf) + CUT_EDGE_OVER_M
+    low = edge & np.isfinite(top) & (u > top)
+    if others is not None:
+        for iy, ix in zip(*np.nonzero(low)):
+            if not others.clear((x0 + ix * square, y0 + iy * square), None, HOLE_ROAD_MARGIN):
+                low[iy, ix] = False
+    if not low.any():
+        return u
+    out = np.array(u, np.float64, copy=True)
+    out[low] = top[low]
+    return out
+
+
+def _block_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts=None):
+    """block_tunnel_holes' (mask or None, the map cells, the tunnels' parts, those of them tunnel_hole_mask cut, the
+    railway tunnels' parts)."""
     lat, lon, u = keep["lat"], keep["lon"], keep["u"]
     keys = mapcells.cells_for_points(lat, lon)
     cells = []
@@ -12215,17 +12315,18 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
         (log.debug if isinstance(e, OSError) else log.warning)("tunnel holes: %s: %s", type(e).__name__, e)
         parts = []
         if not rail:
-            return None
+            return None, cells, [], [], rail
     if not parts and not rail:
-        return None
+        return None, cells, [], [], rail
     mask = None
+    by_ground = parts
     if parts and roadsys.TUNNELS:
         # (T1: the record's sections cut by its hole rule, only where a tube enters a hill; the legacy rule for the rest)
         import tunnelrec
         half_ = u.shape[0] * square / 2
         mask = np.zeros(u.shape, bool)
-        rest = tunnelrec.holes(mask, u, cx - half_, cy - half_, square, parts, getattr(tunnels, "heights", None),
-                               getattr(tunnels, "holes", {}) or {})
+        by_ground = rest = tunnelrec.holes(mask, u, cx - half_, cy - half_, square, parts,
+                                           getattr(tunnels, "heights", None), getattr(tunnels, "holes", {}) or {})
         if rest:
             mask |= tunnel_hole_mask(rest, u, cx, cy, square, getattr(tunnels, "heights", None),
                                      getattr(tunnels, "mouths", None), _subsea_of(tunnels))
@@ -12240,7 +12341,7 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
         import railways
         rm = railways.tunnel_hole_mask(rail, u, cx, cy, square)
         mask = rm if mask is None else (mask | rm)
-    return mask
+    return mask, cells, parts, list(by_ground or []), rail
 
 
 HOLE_ROAD_MARGIN = 0.3      # m past another road's carriageway no tunnel hole is cut (spare_carriageways)
@@ -12251,6 +12352,22 @@ def spare_carriageways(mask, parts, cells, frame, cx, cy, square):
     """mask with the hole samples inside the carriageway of a ground road that is not the tunnel's (another feature, not
     an approach joined at a mouth) filled again: a portal's opening reaching into a road beside or over it left a hole in
     its lanes (GitHub #450, the A-7 near Málaga, a 2 m drop at the edge of a carriageway beside an underpass's mouth)."""
+    oth = _other_carriageways(parts, cells, frame)
+    if oth is None:
+        return mask
+    n = mask.shape[0]
+    x0, y0 = cx - n * square / 2, cy - n * square / 2
+    out = mask.copy()
+    for iy, ix in zip(*np.nonzero(mask)):
+        if not oth.clear((x0 + ix * square, y0 + iy * square), None, HOLE_ROAD_MARGIN):
+            out[iy, ix] = False
+    return out
+
+
+def _other_carriageways(parts, cells, frame):
+    """fast.Others of the carriageways of the ground roads round the tunnels' parts that are not theirs (another
+    feature, not an approach joined at a mouth), or None: no tunnel hole is cut in them (spare_carriageways), no cut's
+    edge lowered (tunnel_cut_edges)."""
     import fast
     own = {str(p[0]).split("#")[0] for p in parts}
     ends = np.array([np.asarray(p[2], np.float64)[k, :2] for p in parts for k in (0, -1) if len(p[2])], np.float64)
@@ -12272,16 +12389,7 @@ def spare_carriageways(mask, parts, cells, frame, cx, cy, square):
                                      float(np.min(dnp.hypot(*(ends - xy[-1]).T)))) < HOLE_JOIN_M:
                     continue            # (its approach: the mouth is cut into it)
                 others.append((fid, sp.width / 2, xy))
-    if not others:
-        return mask
-    oth = fast.Others(others)
-    n = mask.shape[0]
-    x0, y0 = cx - n * square / 2, cy - n * square / 2
-    out = mask.copy()
-    for iy, ix in zip(*np.nonzero(mask)):
-        if not oth.clear((x0 + ix * square, y0 + iy * square), None, HOLE_ROAD_MARGIN):
-            out[iy, ix] = False
-    return out
+    return fast.Others(others) if others else None
 
 
 WALL_STEP = 2.0         # m between a retaining wall's points
