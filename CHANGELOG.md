@@ -117,17 +117,16 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
-- **Black cars and ground above the atmosphere (the 3D map from orbit)** may be less likely on Linux: the game can
-  keep an old compiled copy of the sky shader the launcher patches. When the launcher starts the native Linux game
-  itself, it now passes `-noLoadShaderCache`, which in one test (one PC, Vulkan) made the game compile its shaders from
-  their text for that start; loading took about 3 s longer there. Not tested: other maps, the Steam Deck, starts
-  through Steam, the Windows build under Proton, Windows; it is not known whether later starts through Steam stay
-  right. The launcher's "Shader cache" line says only that it passed the option (or, for other starts, that the
-  cache's freshness is unknown), and the README (Sky shader cache) lists the files to delete by hand with the game
-  closed. The launcher no longer moves, deletes or looks at the game's shader caches.
-- Linux: when Steam's settings files disagree about BeamNG.drive's launch options (more than one Steam install), or
-  one is cut short or not readable as a whole, none of them is used for the direct start, instead of the first one
-  found. The start screen no longer prints the launch options themselves, only how many were used.
+- **Black cars and ground above the atmosphere (the 3D map from orbit)** on Linux: this should help in some cases; it
+  is not confirmed to fix it. The game can keep an old compiled copy of the sky shader the launcher patches. When the
+  launcher starts the native Linux game itself, it now adds `-noLoadShaderCache`, which in one test (one PC, Vulkan)
+  made the game compile its shaders from their text for that start; loading took about 3 s longer there. Not tested:
+  other maps, the Steam Deck, starts through Steam, the Windows build under Proton, Windows; it is not known whether
+  later starts through Steam stay right. When the launcher adds the option, its "Shader cache" line says only that. On
+  other starts it says the cache's freshness is unknown, but only when the sky patch ran (not with `--keep-mod`, not
+  when the game's sky shader was missing or not one the launcher knows, not when the patch step crashed). The README
+  (Sky shader cache) lists the files to delete by hand with the game closed, in the place the game keeps them by
+  default. The launcher no longer moves, deletes or looks at the game's shader caches.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until

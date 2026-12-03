@@ -592,7 +592,7 @@ class RunShaderFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, sky="patched", options="%command% -noLoadShaderCache -console",
-                     user_arg=True, roots=None):
+                     user_arg=True, roots=None, start=None):
         """One real run(); roots: Steam roots for the REAL steam_launch_options (else options is its answer). Steam
         hand-offs are seen at the real Popen boundary (steam_launch not mocked: `steam -applaunch 284160 ...`).
         self.raised: an OSError run() let through (r12: a native spawn's own error stops the start, never Steam)."""
@@ -642,6 +642,8 @@ class RunShaderFlagTest(unittest.TestCase):
             p("under_gamescope", return_value=False)
             p("gcpatch_lib", return_value=None)
             p("DIRECT_FAIL_S", new=0.01)
+            if start is not None:        # (a start_game stand-in: a route this harness cannot reach, e.g. Windows)
+                p("start_game", new=start)
             st.enter_context(mock.patch.object(launcher.shutil, "which",
                                                side_effect=lambda n, *a, **k: STEAM262 if n == "steam" else None))
             p("cache_dir_arg", return_value=None)
@@ -749,6 +751,17 @@ class RunShaderFlagTest(unittest.TestCase):
         game, steam, shader_rows = self.run_launcher(fail=True)
         self.assertIsInstance(self.raised, OSError)
         self.assertEqual((len(game), steam, shader_rows), (1, [], []))
+
+    def test_unflagged_child_row(self):
+        # (a Windows start returns its own child without the launcher's flag; the player's own copy in the options may
+        # still reach it, so the row says the launcher did not add it, never that the game started without it: Codex
+        # r262b P3)
+        game, steam, shader_rows = self.run_launcher(start=mock.Mock(return_value=mock.Mock(spec=["poll"])))
+        self.assertEqual((game, steam), ([], []))
+        self.assertEqual(len(shader_rows), 1)
+        self.assertTrue(shader_rows[0].startswith("the launcher did not add -noLoadShaderCache: shader-cache freshness "
+                                                  "unknown"), shader_rows[0])
+        self.assertNotIn("without", shader_rows[0])
 
     def test_mods_off_watcher_kept(self):
         # (dev's watch_game_log, the mods-off message: still started for a launcher-made start; it reads the log

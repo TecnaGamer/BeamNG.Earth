@@ -3036,9 +3036,11 @@ def run(args):
                 # deleted the log watcher, a shared log does not prove which start wrote it)
                 row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
             else:
-                # (proc None: the start went to Steam, which may or may not start the game, with its own options)
+                # (proc None: the start went to Steam, which may or may not start the game, with its own options. A
+                # child of the launcher's without the flag (Windows) may still get the player's own copy from the
+                # options: "did not add", never "without"; Codex r262b P3)
                 shader_cache_hint(sky, "the launcher handed the start to Steam" if proc is None else
-                                  "the launcher started the game without " + SHADER_CACHE_FLAG)
+                                  "the launcher did not add " + SHADER_CACHE_FLAG)
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))
