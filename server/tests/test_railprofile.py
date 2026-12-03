@@ -293,5 +293,42 @@ class RailTunnelWindowsTest(unittest.TestCase):
         self.assertEqual(len(railprofile._TUNNELS), 2, "one bed per chain and portals")
 
 
+class SharedNodesTest(unittest.TestCase):
+    """roadshape._profile_rail_heads and the rail mesh share the ("beds", lat0, lon0) nodes: both read the ground at the
+    centimetre centres, so a node is the same whichever made it first (tq264, Codex r263b 4: roadshape read exact
+    points, and the mesh's beds depended on which of the two built a node first)."""
+
+    def test_the_mesh_beds_are_the_same_whoever_made_the_node(self):
+        from types import SimpleNamespace
+        import roadshape
+        f = features([[(-600.0, 100.0), (1500.0, 100.0)]], ["standard_gauge"], subtypes=["rail"])
+        cells = railways.cells_near
+        railways.cells_near = lambda frame, box, reach=0.0: [0]
+        self.addCleanup(setattr, railways, "cells_near", cells)
+        key = ("beds", round(float(FRAME.lat0), 7), round(float(FRAME.lon0), 7))
+
+        def elev(la, lo):       # (a steep hillside: the two sampling rules differ in their last bits)
+            return hill(la, lo) + 0.37 * np.asarray(FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)[1])
+        rails = railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=True)
+
+        def mesh():
+            railways._GROUND_MEMO.clear()
+            return railprofile.beds(FRAME, key, lambda k: f, railways.point_ground(FRAME, elev, ("nodes",) + key[1:]),
+                                    rails)
+        railprofile._NODES.clear()
+        alone = mesh()
+        railprofile._NODES.clear()
+        railways._GROUND_MEMO.clear()
+        store = SimpleNamespace(profile_bed_elev=elev, frame=FRAME, cell_fn=lambda k: f)
+        lines = [np.array([[-100.0, 100.0], [300.0, 100.0]])]
+        crossings = [(0, 0, (100.0, 100.0))]     # (a road crossing the line at x = 100)
+        with unittest.mock.patch.object(railprofile, "ENABLED", True):
+            roadshape._profile_rail_heads(store, lines, crossings, [0], ["id000"])
+        self.assertGreater(len(railprofile._NODES), 0, "(the fixture: roadshape made the nodes)")
+        after = mesh()
+        for a, b in zip(alone, after):
+            np.testing.assert_array_equal(a, b)
+
+
 if __name__ == "__main__":
     unittest.main()
