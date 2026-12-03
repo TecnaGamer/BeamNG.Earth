@@ -903,7 +903,19 @@ def pmu_files(cores, fast_ids, lp_ids=()):
     allc = sorted(c for _, cs in cores for c in cs)
     lists = {"cpu_core": [c for c in allc if c in fast_ids], "cpu_lowpower": [c for c in allc if c in lp_ids]}
     lists["cpu_atom"] = [c for c in allc if c not in fast_ids and c not in lp_ids]
-    return {f"/sys/devices/{k}/cpus": ",".join(map(str, v)) + "\n" for k, v in lists.items() if v}
+    return {f"/sys/devices/{k}/cpus": kernel_list(v) for k, v in lists.items() if v}
+
+
+def kernel_list(ids):
+    """The kernel's own text of a cpu list (bitmap_list_string, "%*pbl\n"): every maximal run of consecutive ids as
+    one item, "lo-hi" when it holds two or more."""
+    items, ids = [], sorted(ids)
+    for c in ids:
+        if items and items[-1][1] == c - 1:
+            items[-1][1] = c
+        else:
+            items.append([c, c])
+    return ",".join(f"{a}-{b}" if b > a else f"{a}" for a, b in items) + "\n"
 
 
 class FakeProcess:
@@ -2443,7 +2455,7 @@ class Round7FormatTest(unittest.TestCase):
         return cpupin.decide(cpupin.Snap(False, self.CPUS, 1, topo, None, None, det))
 
     def test_cpu_list_grammar(self):
-        for good, want in (("0-3,5\n", [0, 1, 2, 3, 5]), ("0,1,2\n", [0, 1, 2]), ("7\n", [7]), ("\n", []),
+        for good, want in (("0-3,5\n", [0, 1, 2, 3, 5]), ("0-2\n", [0, 1, 2]), ("7\n", [7]), ("\n", []),
                            ("0-1,3-4\n", [0, 1, 3, 4])):
             with self.subTest(good=good):
                 self.assertEqual(cpupin.cpu_list(good), want)
@@ -2707,10 +2719,6 @@ class Round9DevFallbackTest(unittest.TestCase):
         self.assertEqual(len(calls), 1, "one topology read per start")
 
 
-if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
-    unittest.main()
-
-
 class Round16LineFeedTest(unittest.TestCase):
     """tq259 round 16 (Codex r259t P3-4): every strict /sys reader (topology id, cpu_capacity, PMU cpu list) takes the
     kernel's text only WITH its final line feed (its writers emit "%d\\n", "%lu\\n", "<list>\\n"; an empty list "\\n"):
@@ -2787,3 +2795,50 @@ class Round16LineFeedTest(unittest.TestCase):
                 path = f"/sys/devices/{name}/cpus"
                 short = dict(pmu, **{path: pmu[path][:-1]})
                 self.assertNotEqual(self.decide(short).action, "classes")
+
+
+class Round17PmuRunsTest(unittest.TestCase):
+    """tq259 round 17 (Codex r259w P3-5). Invariant: a PMU cpu list counts only as the text the kernel writes
+    (bitmap_list_string): ascending maximal runs, so an item that starts right after the one before ends ("0,1",
+    "0-1,2", "0,1-3", "2-3,4-5") is no kernel list and never authorizes a class plan; disjoint runs with a gap stay."""
+
+    def test_adjacent_items_refused(self):
+        for bad in ("0,1\n", "2,3\n", "0-1,2\n", "0,1-3\n", "2-3,4-5\n", "0,2,3\n", "0-3,4\n", "0,1,2\n"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(cpupin.cpu_list(bad))
+        for good, want in (("0,2\n", [0, 2]), ("0-1,3\n", [0, 1, 3]), ("0,2-3,5-7\n", [0, 2, 3, 5, 6, 7])):
+            with self.subTest(good=good):
+                self.assertEqual(cpupin.cpu_list(good), want)
+
+    def test_kernel_text_round_trips(self):
+        """Every set of ids, written as the kernel writes it, reads back as itself (the grammar refuses none of the
+        kernel's lists); any other comma split of the same set is refused."""
+        import itertools
+        for n in range(1, 7):
+            for ids in itertools.combinations(range(7), n):
+                text = kernel_list(ids)
+                with self.subTest(text=text):
+                    self.assertEqual(cpupin.cpu_list(text), list(ids))
+                    singles = ",".join(map(str, ids)) + "\n"
+                    if singles != text:
+                        self.assertIsNone(cpupin.cpu_list(singles), singles)
+
+    def test_codex_case_no_class_plan(self):
+        """Four singleton cores, cpu_core "0,1" and cpu_atom "2,3" (the kernel writes "0-1" and "2-3"): no class
+        plan. The kernel's own text of the same split still makes one."""
+        cores = [((0, c), [c]) for c in range(4)]
+        cpus = frozenset(range(4))
+
+        def decide(files):
+            det = cpupin.detect_classes(sorted(cpus), sys_reader(files), win=False)
+            topo = {c: key for key, cs in cores for c in cs}
+            return cpupin.decide(cpupin.Snap(False, cpus, 1, topo, None, None, det))
+        good = {"/sys/devices/cpu_core/cpus": "0-1\n", "/sys/devices/cpu_atom/cpus": "2-3\n"}
+        self.assertEqual(decide(good).action, "classes")
+        bad = {"/sys/devices/cpu_core/cpus": "0,1\n", "/sys/devices/cpu_atom/cpus": "2,3\n"}
+        self.assertNotEqual(decide(bad).action, "classes")
+        self.assertEqual(decide(bad).action, "dev")
+
+
+if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
+    unittest.main()

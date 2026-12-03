@@ -354,8 +354,10 @@ CPU_LIST = re.compile(rf"{CPU_NUM}(?:-{CPU_NUM})?(?:,{CPU_NUM}(?:-{CPU_NUM})?)*"
 
 def cpu_list(text):
     """The CPU ids of a Linux cpu list ("0-15,20\n"), [] for the empty list ("\n"), None when it is not the
-    kernel's own format, whole: decimal ids without leading zeros, each range "lo-hi" with lo < hi, every item above
-    the one before (ascending, disjoint), exactly one trailing newline (round 16: "0-11" without it is a short
+    kernel's own format, whole: decimal ids without leading zeros, each range "lo-hi" with lo < hi, every item
+    starting at least two above the end of the one before (ascending, disjoint and not adjacent: the kernel writes
+    each maximal run as one item, so "0,1" or "0-1,2" is no list it emits, round 17, Codex r259w P3-5), exactly one
+    trailing newline (round 16: "0-11" without it is a short
     record) and no other blank (tq259 round 6, Codex r259e
     #6: "0-11," or " 3,,5" or "1--2"; round 7, design review r259g F6: "0-5,2-3", "5-3", "007", " 0-3"; their parts
     used to count, and a PMU list read short made a class plan)."""
@@ -366,11 +368,11 @@ def cpu_list(text):
         return []
     if not CPU_LIST.fullmatch(body):
         return None
-    out, prev = [], -1
+    out, prev = [], -2
     for part in body.split(","):
         a, dash, b = part.partition("-")
         lo, hi = int(a), int(b) if dash else int(a)
-        if lo <= prev or (dash and hi <= lo) or hi >= MAX_CPUS:
+        if lo <= prev + 1 or (dash and hi <= lo) or hi >= MAX_CPUS:
             return None
         out.extend(range(lo, hi + 1))
         prev = hi
