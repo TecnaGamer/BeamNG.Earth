@@ -7934,10 +7934,13 @@ def _lane_pick(px, py, segs, lift, decks=None):
     # end, its segment before the last (a segment after it, so "beside" on a bend's outside) held the points 6 m on:
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
-    P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
-                                   held[first])
-    # (on a road's carriageway: its own, whatever another core's depth there, #317)
-    carr = hs - deep <= rs
+    P, z, S, deep, hs, rs, held, beside = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                           held[first], beside[first])
+    # (on a road's carriageway: its own, whatever another core's depth there, #317. Beside its line only: round past
+    # its plan's end is no carriageway, as a trench's floor and a road's line above (#173), where its plan stops at a
+    # bridge's abutment and the deck goes on over a road 6 m lower: the A61's motorway, its ground 2 m further under its
+    # deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321)
+    carr = (hs - deep <= rs) & beside
     # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
     # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
     # line holds them for, #173)

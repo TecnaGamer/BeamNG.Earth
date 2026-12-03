@@ -89,6 +89,19 @@ def test_a_road_s_carriageway_is_its_own_whatever_a_neighbour_s_core_reaches_ove
     assert abs(edge[0] - 32.25) < 0.01 and abs(edge[1] - 33.91) < 0.01
 
 
+def test_round_past_its_end_a_road_has_no_carriageway():
+    # (#321, the A61: a motorway's plan stops at its deck's abutment and the deck goes on over a road 6 m lower. Its
+    # round end counted as its carriageway, the lower road's core gave way to it there: the ground stood at the
+    # motorway's level 2 m further under the deck, 4 cm over it, and the measure read 0.53 g over the deck's 5 m chord)
+    x = np.linspace(-50.0, 50.0, 21)
+    under = grading.Plan(np.c_[np.full_like(x, 105.0), x], np.full_like(x, 4.0), 8.0, road_half=2.0)
+    under.rank = 5
+    plans = [_plan(0.0, 10.0, 10.0), under]                     # (the motorway's ends at (100, 0))
+    z, _share = _at(plans, [(99.0, 0.0), (102.0, 0.0)])
+    assert np.isclose(z[0], 10.0)                               # (beside its line: its carriageway, its own)
+    assert np.isclose(z[1], 4.0)                                # (past its end: the deepest core's, the road under)
+
+
 def test_where_two_levels_overlap_the_point_is_the_road_s_it_lies_deepest_in():
     # (A20: a small road 9.4 m under the motorway where the map's bridge ends short of it: the motorway keeps its own)
     z, _share = _at([_plan(0.0, 34.0, 34.0, road_half=7.0), _plan(1.0, 24.6, 24.6, road_half=1.75)], [(50, 0), (50, 1)])
