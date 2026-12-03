@@ -765,13 +765,23 @@ class ParentDeathSpawnTest(unittest.TestCase):
         self.pids = []
 
     def tearDown(self):
-        import signal
-        for pid in self.pids:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+        # B is not this runner's child (A started it; A, or init once A is gone, reaps it), so its pid may name another
+        # process by now: no signal to it (tq259 round 7 own pass). A B still blocked in open() of the FIFO is let go
+        # through the FIFO instead (it reads end-of-file and exits); none waiting: ENXIO, nothing to do.
+        try:
+            os.close(os.open(self.fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
         self.tmp.cleanup()
+
+    def test_teardown_signals_no_pid(self):
+        """own pass: tearDown sent SIGKILL to B's pid, which this runner never started and cannot know is unreaped."""
+        self.pids.append(os.getpid())
+        with mock.patch.object(os, "kill") as kill, mock.patch.object(os, "killpg", create=True) as killpg:
+            self.tearDown()
+            self.setUp()            # (the real tearDown after this test has a folder to clean)
+        kill.assert_not_called()
+        killpg.assert_not_called()
 
     def launcher(self, mode):
         root = str(Path(launcher.__file__).resolve().parent)
