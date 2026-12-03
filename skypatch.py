@@ -11,8 +11,9 @@ shell top draws objects BLACK"). No air on the way is no haze: float4(0, 0, 0, 0
 The game reads its sky shaders from its own folder, not through mods (a patched copy in our mod changed nothing), so
 the launcher patches the game's file in place: the original kept first (backup_dir, by its hash), only the exact two
 lines changed, nothing done to code we do not know (a game update's own file is patched again at the next start, or
-left alone if it changed). restore() puts the original back. A flag file in our mod tells horizon.lua that the
-atmosphere needs no raising any more.
+left alone if it changed). There is no automatic undo (r262 cut 4 deleted an unused restore()): the originals in
+backup_dir, or Steam's "Verify integrity of game files", put the game's text back. A flag file in our mod tells
+horizon.lua that the atmosphere needs no raising any more.
 """
 import errno
 import hashlib
@@ -32,7 +33,7 @@ MARK = "BeamNG.Earth skypatch.py"
 # game test (tq260, native Vulkan, 0.40.6) showed the marker does NOT make the game rebuild it: the Vulkan cache
 # (temp/shaders/shaders.vk.db) kept the old SPIR-V after an edited include and after an edited top-level file alike
 # (it seemed keyed by path, stage and macros, not the text). Only -noLoadShaderCache made it compile the new text
-# (launcher.py SHADER_CACHE_FLAG). Other renderers' caches: untested. The marker stays (harmless, and restore removes it).
+# (launcher.py SHADER_CACHE_FLAG). Other renderers' caches: untested. The marker stays (harmless).
 MAIN = "shaders/common/sky/skyCameraVolume.hlsl"
 MAIN_MARK = "// BeamNG.Earth skypatch.py: its include RenderSkyRayMarching.h.hlsl is patched (no haze from above the air)\n"
 # copies an earlier version of this put in our mod (the game never read them): removed
@@ -293,7 +294,15 @@ def apply(game_dir, mod_dir, backup_dir):
     touched or looked at here (tq262: the launcher passes -noLoadShaderCache to its own native Linux spawns, else
     cache_hint's line). (The shader files
     are written while a game runs too, as before: each a whole-file rename, so the game reads the old text or the
-    new.)"""
+    new.)
+
+    Residual, documented (Codex r262 P2 check-then-act; r262 cut 4 kept it out of scope): each file is read by name
+    and later replaced by name (_write opens its folder again). A writer that changes a file between the two (Steam
+    updating or verifying the game during the launcher's start) can have its new text replaced by our patch of the
+    old text, and three files are written one after another, so a failure in the middle leaves a partial patch
+    ('failed'). The game folder is the player's own (anyone who can swap it can write the shaders anyway); Steam's
+    "Verify integrity of game files" puts the game's text back. Held directory descriptors would not close the
+    content race (POSIX has no compare-and-rename), so they were not added."""
     return _apply(game_dir, mod_dir, backup_dir)
 
 
@@ -352,40 +361,6 @@ def _apply(game_dir, mod_dir, backup_dir):
         except OSError:
             return "failed"
     return "patched"
-
-
-def restore(game_dir, mod_dir=None):
-    """The game's original shaders back (our lines undone) and our flag removed: 'restored', 'original' (not
-    patched) or 'failed'. The caches are not touched or looked at (as after a patch)."""
-    if mod_dir:
-        _flag(mod_dir, False)
-    changed = False
-    try:
-        main_path = _game_path(game_dir, MAIN)
-        token, rest = _main_split(_read_text(main_path))
-        if token is not None:
-            _write(main_path, rest)
-    except (OSError, TypeError, UnicodeDecodeError):
-        pass                                    # (as before: the marker line alone does not fail a restore)
-    try:
-        sky_path = _game_path(game_dir, SKY)
-        sky_text = _read_text(sky_path)
-        if SKY_NEW in sky_text:
-            _write(sky_path, sky_text.replace(SKY_NEW, SKY_OLD))
-            changed = True
-    except (OSError, TypeError, UnicodeDecodeError):
-        pass
-    try:
-        src = _game_path(game_dir, SHADER)
-        old = unpatched(_read_text(src))
-        if old is not None:
-            _write(src, old)
-            changed = True
-    except (OSError, TypeError, UnicodeDecodeError):
-        return "failed"
-    if not changed:
-        return "original"
-    return "restored"
 
 
 # The game's compiled-shader caches in the user folder's temp/shaders, one set per graphics API (listed on a Windows test

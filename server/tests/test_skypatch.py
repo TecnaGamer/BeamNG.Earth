@@ -151,12 +151,13 @@ class CacheFixture:
 class ApplyTouchesNoCacheTest(CacheFixture, unittest.TestCase):
     """C0 (tq259, Codex d258): patching the game never touches the user folder; the caches are only told about."""
 
-    def test_patch_and_restore_leave_the_user_folder_alone(self):
+    def test_patch_leaves_the_user_folder_alone(self):
         user_before = self.user_snapshot()
         self.assertEqual(skypatch.apply(self.game, self.mod, self.bak), "patched")    # (the old line gets its id)
         self.assertEqual(skypatch.apply(self.game, self.mod, self.bak), "current")
-        self.assertEqual(skypatch.restore(self.game, self.mod), "restored")
         self.assertEqual(self.user_snapshot(), user_before)
+        # (r262 cut 4: restore() had no caller in the launcher; deleted, its write path with it)
+        self.assertFalse(hasattr(skypatch, "restore"))
 
     def test_no_cache_api_left_in_apply(self):
         import inspect
@@ -370,7 +371,7 @@ class NoUserFolderChangeTest(CacheFixture, unittest.TestCase):
                 self.setUp()
 
     def test_patch_writes_only_game_backup_and_mod(self):
-        for case in ("fresh", "current", "restore", "stock game"):
+        for case in ("fresh", "current", "stock game"):
             with self.subTest(case=case):
                 if case == "stock game":
                     with open(os.path.join(self.game, *skypatch.SHADER.split("/")), "w") as fh:
@@ -381,10 +382,7 @@ class NoUserFolderChangeTest(CacheFixture, unittest.TestCase):
                     open(p, "w").close()
                 user_before = self.user_snapshot()
                 with FileCallSpy() as spy:
-                    if case == "restore":
-                        skypatch.restore(self.game, self.mod)
-                    else:
-                        skypatch.apply(self.game, self.mod, self.bak)
+                    skypatch.apply(self.game, self.mod, self.bak)
                 self.assertTrue(spy.mutations)
                 for what, path in spy.mutations:
                     self.assertTrue(any(under(path, r) for r in (self.game, self.bak, self.mod)), (what, path))
@@ -552,10 +550,9 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
                                 self.assertEqual(changed, [])
                             if fail is None and main != "absent":
                                 self.assertNotEqual(state, "failed")
-                            if state in ("patched", "current"):       # (the game's own text is all restore leaves)
-                                skypatch.restore(self.game, self.mod)
-                                self.assertEqual(self.game_text(skypatch.MAIN), self.STOCK_MAIN)
-                                self.assertEqual(self.game_text(skypatch.SHADER), SHADER)
+                            if state in ("patched", "current"):       # (our lines undone: the game's own text)
+                                self.assertEqual(skypatch.unpatched(after[skypatch.SHADER]), SHADER)
+                                self.assertEqual(skypatch._main_split(after[skypatch.MAIN])[1], self.STOCK_MAIN)
         self.assertEqual(self.user_snapshot(), user_before)             # (never the user folder but our mod)
 
     def test_marker_line_forms(self):
@@ -602,7 +599,6 @@ class BoundedReadTest(CacheFixture, unittest.TestCase):
             with self.subTest(rel=rel):
                 f = self.fifo(os.path.join(self.game, *rel.split("/")))
                 self.finishes(skypatch.apply, self.game, self.mod, self.bak, unblock=[f])
-                self.finishes(skypatch.restore, self.game, self.mod, unblock=[f])
 
     def test_fifo_manifest(self):
         """Codex r249c P2: Steam's app manifest is read like every other file here."""
@@ -737,7 +733,7 @@ class GameCopyTest(CacheFixture, unittest.TestCase):
 
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the
-    origin), patched, upgraded on an already patched game, backed up and restored."""
+    origin), patched, upgraded on an already patched game, backed up."""
 
     def test_sky_camera_line(self):
         sky_src = "float4 main(Conn In) : SV_Target\n{\n    " + skypatch.SKY_OLD + "\n    return 0;\n}\n"
@@ -759,9 +755,9 @@ class SkyColourTest(unittest.TestCase):
             self.assertNotIn(skypatch.SKY_OLD, text)
             self.assertTrue(any(n.startswith("skyLutSkyP.") for n in os.listdir(bak)))
             self.assertEqual(skypatch.apply(game, mod, bak), "current")
-            self.assertEqual(skypatch.restore(game, mod), "restored")
-            with open(sky) as fh:
-                self.assertEqual(fh.read(), sky_src)
+            bk = [n for n in os.listdir(bak) if n.startswith("skyLutSkyP.")]
+            with open(os.path.join(bak, bk[0])) as fh:
+                self.assertEqual(fh.read(), sky_src, "the original kept")
 
 
 class PatchTest(unittest.TestCase):
@@ -777,7 +773,7 @@ class PatchTest(unittest.TestCase):
         one = SHADER.replace("\t\t\treturn float4(0.0, 0.0, 0.0, 1.0);\n\t\t}\n\t\tif", "\t\t}\n\t\tif", 1)
         self.assertIsNone(skypatch.patched(one))
 
-    def test_game_file_patched_in_place_backed_up_and_restored(self):
+    def test_game_file_patched_in_place_and_backed_up(self):
         with tempfile.TemporaryDirectory() as d:
             game, mod, bak = os.path.join(d, "game"), os.path.join(d, "mod"), os.path.join(d, "bak")
             src = os.path.join(game, *skypatch.SHADER.split("/"))
@@ -802,13 +798,6 @@ class PatchTest(unittest.TestCase):
             with open(main) as fh:
                 self.assertTrue(skypatch._main_split(fh.read())[0])
             self.assertEqual(skypatch.apply(game, mod, bak), "current")
-            self.assertEqual(skypatch.restore(game, mod), "restored")
-            with open(main) as fh:
-                self.assertEqual(fh.read(), '#include "RenderSkyRayMarching.h.hlsl"\n')
-            with open(src) as fh:
-                self.assertEqual(fh.read(), SHADER)
-            self.assertFalse(os.path.exists(os.path.join(mod, *skypatch.FLAG.split("/"))))
-            self.assertEqual(skypatch.restore(game, mod), "original")
 
     def test_unknown_game_code_left_alone(self):
         with tempfile.TemporaryDirectory() as d:
