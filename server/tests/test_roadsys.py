@@ -8,6 +8,7 @@ import importlib
 import os
 import sys
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2023,11 +2024,12 @@ class PinProducersTest(unittest.TestCase):
                     self.assertEqual(len(lines), 1)               # (one line: not split, not dropped)
                     self.assertTrue(np.isnan(lines[0][1][K]) and np.isnan(lines[0][2][K]))
                     self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
-        # (at the line's ends: trimmed, the rest kept)
+        # (at the line's ends: kept in place as missing knots, voting (r259b, Codex P2: ce76e7022 trimmed them))
         pts = base.copy()
         pts[0, 0] = pts[-1, 1] = np.nan
         lines, _ = run(pts)
-        self.assertEqual((len(lines), len(lines[0][1])), (1, nk - 2))
+        self.assertEqual((len(lines), len(lines[0][1])), (1, nk))
+        self.assertEqual(np.flatnonzero(np.isnan(lines[0][1])).tolist(), [0, nk - 1])
 
     def test_a_station_far_out_of_its_square_is_a_missing_knot(self):
         """(tq259 adversarial pass) square.rs pins keeps a square's stations inside it and one 2.5 m step past: a station
@@ -2190,6 +2192,295 @@ class PinProducersTest(unittest.TestCase):
         for half in (np.nan, np.inf, -1.0):
             with self.subTest(half=half):
                 self.assertEqual(self._built(half=half)[0], [])
+
+
+class PinVoteInvariantTest(unittest.TestCase):
+    """(tq259 r259b, Codex 4 x P2) ONE invariant over every producer: a knot's vote depends only on its own membership
+    inputs, and a missing (or unpackable) input of a knot removes only that knot's own segments. Enumerated whole, not
+    by repro: the REAL _square_pins_in and pins_near (square and roadsys_blend mocked) for every station of a line and
+    every way its knot can go missing (x, y non-finite or far out, no blended height, no today), the station the sole
+    yes-vote or not, inside one region or across a region edge; the REAL roadshape._built for every station of an
+    approach (its ground, its converted height or coordinates missing, its dz or height overflowing the packet), and
+    the stated solve boundary (a non-finite knot of the solve's geometry: that approach has no stations)."""
+
+    def _square(self, fid, frame, sq, lines, blend_of):
+        """run(variant) -> field at the points: lines [(feat, pts, low)], blend_of(feat, p) -> z; variant (kind, line
+        index, station): 'x'/'y' (NaN), 'xinf', 'xfar', 'blend', 'today' or None (all finite)."""
+        import grading
+        import roadsys
+        state = {"var": None}
+
+        class Sq:
+            def pins(self):
+                out = []
+                for li, (feat, pts, low) in enumerate(lines):
+                    nk = len(pts)
+                    p = np.array(pts, np.float64)
+                    v = state["var"]
+                    if v is not None and v[1] == li:
+                        k = v[2]
+                        if v[0] == "x":
+                            p[k, 0] = np.nan
+                        elif v[0] == "y":
+                            p[k, 1] = np.nan
+                        elif v[0] == "xinf":
+                            p[k, 0] = np.inf
+                        elif v[0] == "xfar":
+                            p[k, 0] = 1e12
+                    tans = np.tile([0.0, 1.0], (nk, 1))
+                    out.append((feat, np.ascontiguousarray(p), tans, np.ones(nk), np.ones(nk), 4.0, np.zeros(nk),
+                                np.asarray(low, np.float64)))
+                return out
+
+            def info(self):
+                return (0, 0, 0)
+        blank = types.SimpleNamespace(info=lambda: (0, 0, 0), pins=lambda: [])
+        miss = {}
+
+        def blend(nb, p, t, feats, deck):
+            z = np.asarray(blend_of(feats[0], np.asarray(p)), np.float64).copy()
+            v = state["var"]
+            if v is not None and v[0] == "blend" and feats[0] == lines[v[1]][0]:
+                z[np.asarray(p)[:, 1] == lines[v[1]][1][v[2]][1]] = np.nan
+            return z
+
+        def today(a, b):
+            a, b = np.asarray(a), np.asarray(b)
+            assert np.isfinite(a).all() and np.isfinite(b).all()
+            t = np.full(len(a), 7.0)
+            if "ll" in miss:
+                t[(a == miss["ll"][0]) & (b == miss["ll"][1])] = np.nan
+            return t
+        for p in (mock.patch.object(roadsys, "square", lambda f, fr, q, c, g: Sq() if (f, tuple(q)) == (fid, sq) else blank),
+                  mock.patch.object(roadsys, "TUNNELS", False), mock.patch.object(roadsys, "KEEP_ON", False),
+                  mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(fast._ef, "roadsys_blend", blend),
+                  mock.patch.object(grading, "PROFILE_PINS",
+                                    lambda pl, a, b, c, d, pad: roadsys.pins_near(a, b, c, d, pad, None, today))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(roadsys._pins.clear)
+
+        def run(var, pe, pn):
+            state["var"] = var
+            miss.clear()
+            if var is not None and var[0] == "today":
+                k = lines[var[1]][1][var[2]]
+                la, lo, _ = frame.enu_to_geodetic(np.array([k[0]]), np.array([k[1]]), 0.0)
+                miss["ll"] = (round(float(np.asarray(la)[0]), 9), round(float(np.asarray(lo)[0]), 9))
+            roadsys._pins.clear()
+            box = (float(np.min(pe)) - 5.0, float(np.min(pn)) - 5.0, float(np.max(pe)) + 5.0, float(np.max(pn)) + 5.0)
+            return PinBoxTest._field(self, frame, pe, pn, box)
+        return run
+
+    def test_a_square_knot_missing_any_input_is_the_same_whatever_it_votes(self):
+        """Codex r259b P2 1a: a line B beside a digging line A, B's only yes-vote at one station K (each K in turn,
+        the ends included): K missing x, y, an infinite or far x, or its blended height is the field of K missing
+        today (its segments out, its vote kept). ce76e7022 trimmed a missing-x END station from the packet, its vote
+        lost: -4.985 vs -1.612 m."""
+        import roadsys
+        fid, frame = roadsys.region(40.0, -74.0)
+        nk = 30
+        n = 100.0 + 2.5 * np.arange(nk)
+        a_pts = np.stack([np.full(nk, 100.0), n], axis=1)
+        b_pts = np.stack([np.full(nk, 106.0), n], axis=1)
+        pe, pn = np.array([106.0, 103.0, 106.0]), np.array([140.0, 140.0, 101.0])
+        checked = 0
+        for K in range(nk):
+            low = np.zeros(nk)
+            low[K] = 1.0
+            run = self._square(fid, frame, (0, 0), [("A", a_pts, np.ones(nk)), ("B", b_pts, low)],
+                               lambda f, p: np.full(len(p), 2.0 if f == "A" else 7.0))
+            ref = run(("today", 1, K), pe, pn)
+            for kind in ("x", "y", "xinf", "xfar", "blend"):
+                with self.subTest(K=K, kind=kind):
+                    got = run((kind, 1, K), pe, pn)
+                    self.assertEqual(got.tobytes(), ref.tobytes(), (K, kind, got, ref))
+                    checked += 1
+            # (and B is a member by K's vote: without it, A alone)
+            if K == 0:
+                alone = run(("today", 1, K), pe, pn)
+                self.assertTrue(np.any(ref != 0.0))
+                run0 = self._square(fid, frame, (0, 0), [("A", a_pts, np.ones(nk))], lambda f, p: np.full(len(p), 2.0))
+                self.assertNotEqual(run0(None, pe, pn).tobytes(), alone.tobytes())
+        self.assertEqual(checked, 5 * nk)
+
+    def _edge(self):
+        """A line crossing a region edge (FRAME_Z 8: lon -73.125) and back: stations 0-1 and 3-9 west (this region),
+        station 2 east (the other region's)."""
+        import roadsys
+        edge = -73.125
+        fid, frame = roadsys.region(40.0, edge - 1e-5)
+        x, y, _ = frame.geodetic_to_enu(40.0, edge, 0.0)
+        x, y = float(x), float(y)
+        xs = x + np.array([-1.0, -1.0, 0.3, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0])
+        ys = y + 2.5 * np.arange(10)
+        la, lo, _ = frame.enu_to_geodetic(xs, ys, 0.0)
+        own = (roadsys._regions_of(np.asarray(la, np.float64), np.asarray(lo, np.float64)) == fid).tolist()
+        self.assertEqual(own, [True, True, False] + [True] * 7)
+        sq = (int(x // roadsys.SQUARE_M), int(y // roadsys.SQUARE_M))
+        return fid, frame, sq, np.stack([xs, ys], axis=1), x, y
+
+    def test_a_region_edge_clips_knots_never_members_or_votes(self):
+        """Codex r259b P2 1b: across a region edge, each station K (each the sole yes-vote, or every station voting):
+        K missing x, y or its height is the field of K not present: K missing today where K is this region's, the
+        line as it is where K is the other region's (station 2). ce76e7022 cut the line into two members at the
+        other region's station but joined them where its x went missing: -4.015 vs -5.000 m."""
+        fid, frame, sq, pts, x, y = self._edge()
+        nk = len(pts)
+        own = [True, True, False] + [True] * 7
+        pe, pn = np.array([x - 1.0, x - 2.0, x - 1.5]), np.array([y + 1.0, y + 6.0, y + 12.0])
+        dig = lambda f, p: np.where(np.asarray(p)[:, 1] < y + 3.75, 2.0, 7.0)    # (the first stations dig)
+        for vote in ("all", "one"):
+            for K in range(nk):
+                low = np.ones(nk) if vote == "all" else np.eye(nk)[K]
+                run = self._square(fid, frame, sq, [("B", pts, low)], dig)
+                ref = run(("today", 0, K) if own[K] else None, pe, pn)
+                for kind in ("x", "y", "blend"):
+                    with self.subTest(vote=vote, K=K, kind=kind):
+                        got = run((kind, 0, K), pe, pn)
+                        self.assertEqual(got.tobytes(), ref.tobytes(), (vote, K, kind, got, ref))
+
+    def test_the_square_packet_keeps_every_station(self):
+        """The packet is the whole line in place (a missing or other-region station MISSING_MARK in lat/lon and
+        height), so its votes are every station's, the same with or without any station's coordinates."""
+        import roadsys
+        fid, frame, sq, pts, x, y = self._edge()
+        nk = len(pts)
+        self._square(fid, frame, sq, [("B", pts, np.ones(nk))], lambda f, p: np.full(len(p), 2.0))
+        roadsys._pins.clear()
+        got = roadsys._square_pins(fid, frame, sq, None, None)
+        self.assertEqual(len(got), 1)
+        la = got[0][1]
+        self.assertEqual(len(la), nk)
+        self.assertEqual(np.flatnonzero(np.isnan(la)).tolist(), [2])
+        self.assertTrue(np.isnan(got[0][3][2]))
+        self.assertEqual(len(got[0][8]), nk)
+
+    def _approach(self, frame=None, zsol=None, ground=None, xy=None, nk=60):
+        import roadshape
+        import roadsys
+        fr = frame or roadsys.region(40.0, -74.0)[1]
+        if xy is None:
+            xy = np.ascontiguousarray(np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1))
+        z = np.full(nk, 7.5) if zsol is None else zsol
+        g = ground or (lambda q: np.full(len(q), 7.0))
+        return roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, z, [4.0], fr, g)["pins"]
+
+    def test_p3b_every_station_missing_any_input_takes_only_itself(self):
+        """Each station i of an approach (fine and knot stations): its ground NaN / +-inf, its converted height or
+        latitude NaN, its converted height overflowing the packet (1e308): station i is MISSING_MARK in every value,
+        its coordinates its geometry's at height 0, every other station's bytes the finite approach's."""
+        import roadsys
+        real = roadsys.region(40.0, -74.0)[1]
+        base = self._approach()
+        self.assertEqual(len(base), 1)
+        n = len(base[0][2])
+        mark = np.float64(roadsys.MISSING_MARK).tobytes()
+        st = {}
+
+        class Fr:
+            def __getattr__(self, k):
+                return getattr(real, k)
+
+            def enu_to_geodetic(self, e, n_, h):
+                la, lo, hh = (np.array(v, np.float64) for v in real.enu_to_geodetic(e, n_, h))
+                if np.ndim(h) and np.any(np.asarray(h) != 0.0) and "i" in st:
+                    j = st["i"] + st["off"]
+                    if st["kind"] == "qh":
+                        hh[j] = np.nan
+                    elif st["kind"] == "qhbig":
+                        hh[j] = 1e308
+                    elif st["kind"] == "qla":
+                        la[j] = np.nan
+                return la, lo, hh
+
+        def ground(q):
+            g = np.full(len(q), 7.0)
+            if st.get("kind") in ("gnan", "ginf", "gninf"):
+                g[st["i"] + st["off"]] = {"gnan": np.nan, "ginf": np.inf, "gninf": -np.inf}[st["kind"]]
+            return g
+        # (the packet is the approach's stations from sl.start on: off maps a packet index to its ground read)
+        st["off"] = 0
+        probe = self._approach(ground=lambda q: (st.__setitem__("nq", len(q)), np.full(len(q), 7.0))[1])
+        st["off"] = st["nq"] - len(probe[0][2])
+        for i in range(0, n, 7):
+            for kind in ("gnan", "ginf", "gninf", "qh", "qhbig", "qla"):
+                with self.subTest(i=i, kind=kind):
+                    st["i"], st["kind"] = i, kind
+                    got = self._approach(frame=Fr(), ground=ground)
+                    self.assertEqual(len(got), 1)
+                    for c in (2, 3, 5, 6):
+                        self.assertEqual(np.asarray(got[0][c])[i].tobytes(), mark, c)
+                        self.assertEqual(np.delete(np.asarray(got[0][c]), i).tobytes(),
+                                         np.delete(np.asarray(base[0][c]), i).tobytes(), c)
+                    for c in (0, 1):
+                        self.assertEqual(np.delete(np.asarray(got[0][c]), i).tobytes(),
+                                         np.delete(np.asarray(base[0][c]), i).tobytes(), c)
+                        self.assertTrue(np.isfinite(np.asarray(got[0][c])[i]))
+            st.pop("i", None)
+
+    def test_p3b_packet_overflow_never_vetoes_the_vote(self):
+        """Codex r259b P2 3: the sole moving station's dz overflowing the packet (1e308: rounding to 4 decimals is inf)
+        is a missing knot that KEEPS its vote, the same packet as its converted height overflowing (a value input):
+        ce76e7022 vetoed the vote (rounded dz) while it measured movement unrounded: the approach gone, -4.630 vs
+        -4.995 m beside it."""
+        import roadsys
+        real = roadsys.region(40.0, -74.0)[1]
+        y45 = 100.0 + 2.0 * 45
+        zsol = np.full(60, 7.0)
+        zsol[45] = 1e308
+        big_dz = self._approach(zsol=zsol)
+
+        class Fr:
+            def __getattr__(self, k):
+                return getattr(real, k)
+
+            def enu_to_geodetic(self, e, n, h):
+                la, lo, hh = (np.array(v, np.float64) for v in real.enu_to_geodetic(e, n, h))
+                if np.ndim(h) and np.any(np.asarray(h) != 0.0):
+                    hh[np.asarray(n) == y45] = 1e308
+                return la, lo, hh
+        zsol2 = np.full(60, 7.0)
+        zsol2[45] = 12.0
+        big_qh = self._approach(frame=Fr(), zsol=zsol2)
+        self.assertEqual((len(big_dz), len(big_qh)), (1, 1))
+        for c in range(7):
+            self.assertEqual(np.asarray(big_dz[0][c], np.float64).tobytes(), np.asarray(big_qh[0][c], np.float64).tobytes(), c)
+        self.assertEqual(int(np.isnan(np.asarray(big_dz[0][2])).sum()), 1)
+        # (a MEMBERSHIP input missing, not overflowing, still votes no: could_dig's rule)
+        zsol[45] = np.nan
+        self.assertEqual(self._approach(zsol=zsol), [])
+
+    def test_p3b_solve_boundary_a_non_finite_knot_is_no_approach(self):
+        """Codex r259b P2 2: an approach's knots are the solve's geometry (profile_solve read them, a missing ground at
+        them fails the whole solve upstream): a non-finite knot or arc gives that approach no stations, stated in
+        _built (ce76e7022: a NaN length's empty filter, the same outcome by accident), and another approach of the
+        chain keeps its pins."""
+        import roadshape
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        nk = 60
+        xy1 = np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1)
+        xy2 = np.stack([np.full(nk, 300.0), 100.0 + 2.0 * np.arange(nk)], axis=1)
+        calls = []
+        real_st = roadshape._pin_stations
+        lon1 = np.asarray(self._approach()[0][1]).max()
+
+        def spy(xy, two):
+            calls.append(np.asarray(xy).copy())
+            return real_st(xy, two)
+        for bad in (np.nan, np.inf, -np.inf, 1e308):
+            with self.subTest(bad=bad), mock.patch.object(roadshape, "_pin_stations", spy):
+                calls.clear()
+                a = xy1.copy()
+                a[40, 0] = bad
+                allxy = np.ascontiguousarray(np.concatenate([a, xy2]))
+                got = roadshape._built([], {}, [], [], [0, nk, 2 * nk], 0, [(0, 0, -1, 1), (0, 0, -1, 1)], allxy,
+                                       np.full(2 * nk, 7.5), [4.0], frame, lambda q: np.full(len(q), 7.0))["pins"]
+                self.assertEqual(len(got), 1)
+                self.assertTrue(np.all(np.asarray(got[0][1]) > lon1))
+                self.assertEqual(len(calls), 1)
+                self.assertTrue(all(np.isfinite(c).all() for c in calls))
 
 
 def _ref_pin_field(pxy, pz, qxy, qoff, cols, half, prm, qtaper=None, drop=()):

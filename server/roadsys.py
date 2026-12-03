@@ -1440,18 +1440,21 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         fast.require(TUNNELS_KERNEL, "RoadsysSquare.tunnel_lines")
     legacy = me.tunnel_lines() if TUNNELS else None
     for li, (feat, pts, tans, w, share, half, hand, low) in enumerate(me.pins()):
-        # (tq259, Codex r259 P2: a station's x/y are a value of its knot like any other: one that is not finite is a
-        # missing knot (lat/lon MISSING_MARK, kept inside its run), never an input of the square box, the blend or the
-        # region cut: a NaN x raised in Web Mercator (_regions_of) and the provider's fallback lost every pin of the
-        # query; an infinite one reached the squares' enumeration. Every station finite: the same calls, the same bits)
-        # (adversarial pass: and within PIN_OUT_M of the square, so the box below spans at most 3 x 3 squares; a NaN or
-        # infinite x/y fails the comparisons too)
+        # (tq259 r259b, Codex P2: ONE packet per line, every station of it in place, whatever is missing. A station
+        # PRESENT here has finite x/y within PIN_OUT_M of the square (square.rs keeps one 2.5 m step past it: the box
+        # below spans at most 3 x 3 squares; a 1e12 x asked ~5e8 squares) and lies in this region (its z from its own
+        # region's squares). Every other station is a missing knot (lat/lon, z MISSING_MARK): one whose x/y is missing,
+        # far out, or in another region, alike, since a missing x cannot tell which it is. It stays in the packet and
+        # VOTES by its own factors (pins_near could_dig, the whole line): round 3 trimmed a missing-x end station
+        # (its yes-vote lost: -4.985 vs -1.612 m with a missing today) and joined two region runs across a missing-x
+        # station (-5.000 vs -4.015 m). So the region, like the query's box, only clips which knots are present: never
+        # a member's boundary (one member per line: 694's rule for the box) nor a vote)
         pts = np.asarray(pts, np.float64)
         x0, y0 = float(sq[0]) * SQUARE_M - PIN_OUT_M, float(sq[1]) * SQUARE_M - PIN_OUT_M
         x1, y1 = x0 + SQUARE_M + 2.0 * PIN_OUT_M, y0 + SQUARE_M + 2.0 * PIN_OUT_M
         fin = (pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)
-        if int(fin.sum()) < 2:
-            continue
+        if not (fin[1:] & fin[:-1]).any():
+            continue                        # (no segment can be present: an inert member, field_core skips it)
         allf = bool(fin.all())
         fp = pts if allf else pts[fin]
         box = [float(fp[:, 0].min()), float(fp[:, 1].min()), float(fp[:, 0].max()), float(fp[:, 1].max())]
@@ -1467,24 +1470,21 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
             z = np.asarray(fast._ef.roadsys_blend(nb, pts, tans, [feat] * len(pts), False), np.float64)
             la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
             la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        else:                               # (the blend is per point: roadsysbind.rs roadsys_blend)
+            own = _regions_of(la, lo) == fid
+        else:                               # (the blend and the conversion are per point: roadsysbind.rs roadsys_blend)
             z, la, lo = (np.full(len(pts), MISSING_MARK) for _ in range(3))
             tf = np.ascontiguousarray(np.asarray(tans, np.float64)[fin])
             z[fin] = np.asarray(fast._ef.roadsys_blend(nb, np.ascontiguousarray(fp), tf, [feat] * len(fp), False), np.float64)
             fa, fo, _ = frame.enu_to_geodetic(fp[:, 0], fp[:, 1], 0.0)
             la[fin], lo[fin] = np.asarray(fa, np.float64), np.asarray(fo, np.float64)
-        # (tq259, Codex r252r3 P2: a line is cut by region only (structural, a property of the point); a station
-        # without a blended height (roadsys_blend NaN: no square answers) stays, a missing knot downstream (pins_near:
-        # its two segments out of one member); round 3 split the line there into two members, each with its own
-        # nearest segment, where a missing today kept the station)
-        if allf:
-            ok = _regions_of(la, lo) == fid
-        else:                               # (a missing station is in its neighbours' run: cut by the finite ones)
-            ok = ~fin
-            ok[fin] = _regions_of(la[fin], lo[fin]) == fid
-        idx = np.flatnonzero(ok)
-        if len(idx) < 2:
-            continue
+            own = fin.copy()
+            own[fin] = _regions_of(la[fin], lo[fin]) == fid
+        # (tq259, Codex r252r3 P2: a station without a blended height (roadsys_blend NaN: no square answers) stays, a
+        # missing knot downstream; round 3 split the line there)
+        if not (own[1:] & own[:-1]).any():
+            continue                        # (no two adjacent stations of this region: inert here, the other region's)
+        if not own.all():
+            z, la, lo = (np.where(own, v, MISSING_MARK) for v in (z, la, lo))
         tuns = []
         if legacy is not None:
             wf, dbase, kw, hand_m, rngs = legacy[li]
@@ -1493,20 +1493,13 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                     tla, tlo, _ = frame.enu_to_geodetic(np.array([tp[0]]), np.array([tp[1]]), 0.0)
                     tuns.append((tfeat, round(float(tdist), 2), round(float(np.asarray(tla)[0]), 9),
                                  round(float(np.asarray(tlo)[0]), 9), np.asarray(dt, np.float64), np.asarray(dm, np.float64)))
-        for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
-            if not allf:                    # (a run starts and ends at a finite station of the region)
-                fr_ = np.flatnonzero(fin[run])
-                run = run[fr_[0]:fr_[-1] + 1] if len(fr_) else run[:0]
-            if len(run) >= 2:
-                # (640: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
-                extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)[run]), np.ascontiguousarray(np.asarray(dbase, np.float64)[run]),
-                          np.ascontiguousarray(np.asarray(kw, np.float64)[run]), float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
-                                               for t in tuns)),) if tuns else ()
-                out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
-                            np.asarray(z[run], np.float64), round(float(half), 3),
-                            np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
-                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4))
-                           + extra)
+        # (640: each tunnel range's distances, unrounded: roadsys_pins_legacy composes them; the whole line, as above)
+        extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)), np.ascontiguousarray(np.asarray(dbase, np.float64)),
+                  np.ascontiguousarray(np.asarray(kw, np.float64)), float(hand_m),
+                  tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4]), np.ascontiguousarray(t[5])) for t in tuns)),) if tuns else ()
+        out.append((np.ascontiguousarray(pts), np.round(la, 9), np.round(lo, 9), np.asarray(z, np.float64),
+                    round(float(half), 3), np.round(np.asarray(w, np.float64), 4), np.round(np.asarray(share, np.float64), 4),
+                    np.round(np.asarray(hand, np.float64), 4), np.round(np.asarray(low, np.float64), 4)) + extra)
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1564,7 +1557,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                         # (640: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
                         # without the record, the record's own round the rest)
                         wf, dbase, kw, hand_m, tuns = extra[0]
-                        flags = [t[1] <= LEGACY_REACH_M and bool(legacy(t[0], t[2], t[3])) for t in tuns]
+                        # (tq259 r259b, Codex note: a range whose mouth point did not convert (non-finite) is not
+                        # asked, the record's own, as a range past LEGACY_REACH_M: a NaN latitude faulted the query)
+                        flags = [t[1] <= LEGACY_REACH_M and math.isfinite(t[2]) and math.isfinite(t[3])
+                                 and bool(legacy(t[0], t[2], t[3])) for t in tuns]
                         if any(flags):
                             w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, kw, hand_m, [t[4] for t in tuns],
                                                                     [t[5] for t in tuns], flags)

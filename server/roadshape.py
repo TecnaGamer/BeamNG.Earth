@@ -1036,6 +1036,17 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
             lines.append(None)
             continue
         two = int(ameta[i][3]) == 2 and int(ameta[i][2]) >= 0
+        # (tq259 r259b, Codex P2: the boundary between the solve and the stations. An approach's knots are the SOLVE's
+        # geometry (profile_solve read them; its ground at them too: a missing one there fails the whole solve,
+        # S_SOLVER, and profile_chain builds nothing: upstream, unchanged), and the stations are a function of all of
+        # them (a knot's position moves the arc, the length and every station's distance from the abutments after it):
+        # a non-finite knot or arc is an approach without stations, said here, never a NaN length's empty filter.
+        # From the stations on, each station's own reads decide it alone (the solve's height interpolated at it, the
+        # ground, the conversion, the packing: a missing one a missing knot)
+        if not (np.isfinite(allxy[a:b]).all()
+                and math.isfinite(float(np.cumsum(dnp.hypot(*np.diff(allxy[a:b], axis=0).T))[-1]))):
+            lines.append(None)
+            continue
         s, t, d = _pin_stations(allxy[a:b], two)
         if len(t) < 2:
             lines.append(None)
@@ -1073,10 +1084,13 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
             roadsys.finite(dz, qla[a:b], qlo[a:b], qh[a:b]), (qla[a:b], 9), (qlo[a:b], 9), (dz, 4), (qh[a:b], 4), (w, 4),
             (1.0 - PIN_SHARE_DROP * np.minimum(d, PIN_REACH_M) / PIN_REACH_M, 4))
         # (tq259 adversarial pass: the vote reads the station's MEMBERSHIP inputs only (dz: the solve's and the ground's
-        # heights; w: the fade), each as packed (rounded): a station lacking one votes no; its value inputs (lat/lon,
-        # today's height qh) make it missing but never touch its vote, as roadsys.could_dig for a square line's today.
-        # Every input finite: vote == ok, the same bits)
-        vote, _vv = roadsys.knots(roadsys.finite(dz, w), (dz, 4), (w, 4))
+        # heights; w: the fade): a station lacking one votes no; its value inputs (lat/lon, today's height qh) make it
+        # missing but never touch its vote, as roadsys.could_dig for a square line's today. r259b, Codex P2: and as the
+        # approach has them, BEFORE the packet's rounding (roadsys.knots), as its movement always read them: rounding a
+        # finite 1e308 dz to 4 decimals overflows, which made the station missing AND vetoed its vote (the approach
+        # gone, -4.630 vs -4.995 m). The packer decides presence only. Every input finite: the same bits (a finite
+        # value under ~1e304 rounds finite: the vote mask was finite(dz, w) already))
+        vote = roadsys.finite(dz, w)
         with np.errstate(invalid="ignore", over="ignore"):
             moved = np.abs(np.where(vote, dz * w, 0.0))
         if not ok.any() or float(moved.max()) < PIN_MIN_DZ_M:
