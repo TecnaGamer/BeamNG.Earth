@@ -697,6 +697,36 @@ class PoolMetricTest(unittest.TestCase):
             worst = max(worst, self._worst(ll, fracs))
         self.assertLess(worst, 0.05)
 
+    def test_run_lines_puts_a_connector_at_its_vertex(self):
+        """(Codex r259c-roadfix #3) _run_lines' connectors lie at the vertex the lane graph picks (connector_vertices),
+        at that vertex's arc on the line: Codex's equator two-leg way, a connector at fraction 0.5 (the corner): start
+        * L was about 3.7 m before the vertex, where the remapped stops are measured on the line itself."""
+        import mapcells
+        import roadsys
+        ll = np.asarray([(0.0, 0.0), (0.01, 0.0), (0.01, 0.01)], np.float64)
+        fr, xy = self._frame(ll)
+
+        class Table:
+            start, value = np.asarray([0.5, 0.0]), np.asarray(["c1", "c0"])
+            rows = staticmethod(lambda i: np.asarray([0, 1]))
+
+        class Feats:
+            ids, part_off, rules = ["w"], np.asarray([0, 1]), {"connectors": Table}
+            __len__ = lambda self: 1
+            parts = staticmethod(lambda i: [[ll]])
+        feats = Feats()
+        feats.__dict__["_tag_ranges"] = [[(0.1, 0.4, 1)]]
+        home = mapcells.cell_of(0.0, 0.0)
+        roadsys._run_memo.clear()
+        lines, index = roadsys._run_lines(lambda k: feats if str(k) == str(home) else [], home, fr)
+        roadsys._run_memo.clear()
+        _xy, nodes, stops = lines[index[roadsys.feature("w")]]
+        arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        self.assertEqual([round(a, 6) for a, _id in nodes], [0.0, round(float(arc[1]), 6)])
+        self.assertGreater(abs(0.5 * arc[-1] - arc[1]), 3.0, "start * L is metres off the vertex here")
+        self.assertEqual(len(stops), 2)
+        self.assertAlmostEqual(stops[1], 890.56, delta=0.05)
+
     def test_pool_stations_edge_cases(self):
         """A ring of no length keeps f of the projected line (sub_polyline gives its first point, no part); NaN stays
         NaN; fractions past the ends clamp to them; xy must be the ring's points."""

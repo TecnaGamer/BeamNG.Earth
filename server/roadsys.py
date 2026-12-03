@@ -1067,8 +1067,16 @@ def _run_lines(cell_fn, home, frame):
                 continue
             nodes = []
             if table is not None:
-                for r in table.rows(i):
-                    nodes.append((float(table.start[r]) * L, _node_id(table.value[r])))
+                # (695, tq259, Codex r259c-roadfix #3: a connector at ITS vertex, the one the lane graph picks
+                # (earthfast connector_vertices, roadshape._segment_rows), at that vertex's arc on this line: the
+                # same station metric as the stops below; start * L lay 3.7 m before the vertex on a two-leg way at
+                # the equator, a connector and a remapped stop competing at different stations)
+                rows = table.rows(i)
+                if len(rows):
+                    arc = np.r_[0.0, np.cumsum(seg)]
+                    vs = fast._ef.connector_vertices(np.ascontiguousarray(ll[:, :2], np.float64), table.start[rows])
+                    for r, v in zip(rows.tolist(), vs):
+                        nodes.append((float(arc[v]), _node_id(table.value[r])))
             # (695, tq259, Codex r259-roadfix #1: a range end where the pool cuts it, subpoly::pool_station; was u * L)
             us = sorted({float(u) for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
             stops = sorted(set(fast._ef.pool_stations(np.ascontiguousarray(ll[:, :2], np.float64), xy, us))) if us else []
