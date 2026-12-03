@@ -322,6 +322,46 @@ def _taper_half(frame, p, s, width, tapers):
     return (st, dh) if np.any(np.abs(dh) > 1e-3) else None
 
 
+def _lane_fit(frame, p, s, spec, lines, tapers, moves):
+    """Where a road's AI lanes run when its painted lane lines go on from another road's (roads.lane_moves, GitHub
+    fork #282): every TAPER_STEP_M along it (st), the AI's centre off its driving line (c, m + left) and half width
+    (r) that put its equal lanes (BeamNG's: offset -r + (i - 0.5) 2r / n) on the painted lanes' centres, least squares
+    weighted by each lane's painted width (a lane opening from nothing weighs nothing); the painted lanes those of
+    roads.extras (lane_lines spread with the drawn width's taper, moved by lane_move_at), a two-way turn lane not the
+    AI's. None where its lines do not move."""
+    if not moves:
+        return None
+    L = float(s[-1])
+    st = np.linspace(0.0, L, max(2, int(math.ceil(L / TAPER_STEP_M)) + 1))
+    la, lo, _ = frame.enu_to_geodetic(dnp.interp(st, s, p[:, 0]), dnp.interp(st, s, p[:, 1]), 0.0)
+    lo, la = np.asarray(lo, np.float64), np.asarray(la, np.float64)
+    mv = roads.lane_move_at(moves, lo, la)
+    if mv is None or mv.shape[1] != len(lines):
+        return None
+    ws = roads.taper_widths(spec.width, tapers, lo, la)
+    ws = np.full(len(st), float(spec.width)) if ws is None else np.asarray(ws, np.float64)
+    drive = roads.lane_layout(spec)[0]
+    doff = roads.driving_offset(spec)
+    D = np.maximum(drive + (ws - spec.width), 0.5)
+    scale = D / max(drive, 0.5)
+    pos = np.array([[b for b, _o, _r in lines]]) + np.array([[o for _b, o, _r in lines]]) * scale[:, None] + mv
+    bound = np.column_stack([doff + D / 2, pos, doff - D / 2])            # (left to right)
+    width = bound[:, :-1] - bound[:, 1:]
+    mid = (bound[:, :-1] + bound[:, 1:]) / 2 - doff
+    roles = [None] + [r for _b, _o, r in lines] + [None]
+    keep = [q for q in range(width.shape[1]) if not (roles[q] == "twltl" and roles[q + 1] == "twltl")]
+    width, mid = width[:, keep], mid[:, keep]
+    n = len(keep)
+    if n == 1:
+        return st, mid[:, 0], width[:, 0] / 2
+    u = (n + 1 - 2 * np.arange(1, n + 1)) / n                               # (the slots, left to right)
+    wt = np.maximum(width, 0.0) + 1e-3
+    a11, a12, a22 = wt.sum(1), (wt * u).sum(1), (wt * u * u).sum(1)
+    b1, b2 = (wt * mid).sum(1), (wt * u * mid).sum(1)
+    det = a11 * a22 - a12 * a12
+    return st, (a22 * b1 - a12 * b2) / det, (a11 * b2 - a12 * b1) / det
+
+
 def _speed_profile(xy, width, oneway, limit=math.inf, urban=True):
     """Advisory speeds at graph points. Both directions can brake before a bend; legal limits stay in road_mph.
     No curve is invented between separate roads, and straight wide roads keep their original target."""
@@ -761,6 +801,23 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     sk = round(float(st[k]), 2)
                     if not any(abs(sk - m) < 0.05 for m in marks):
                         marks[sk] = f"s{fid}_w{int(round(sk * 10))}"
+            # (where its painted lines go on from another road's at a lane-count change: its lanes on the painted ones
+            # all along it, _lane_fit, nodes where their centre or width bends; GitHub fork #282)
+            fit = None
+            if rspecs[i] is not None:
+                lines_i = roads.lane_lines(rspecs[i], roads.lane_tags(feats, i), left_hand)
+                if lines_i is not None:
+                    road_copies = copies.get(fid, [(feats, i)])
+                    fit = _lane_fit(frame, p, s, rspecs[i], lines_i, roads.joint_desc(
+                        road_copies, lambda f: roads.road_tapers(f, urban_fn, widths, left_hand)), roads.joint_desc(
+                        road_copies, lambda f: roads.lane_moves(f, urban_fn, widths, left_hand)))
+            if fit is not None:
+                st = fit[0]
+                for col in fit[1:]:
+                    for k in _rdp(np.column_stack([st, col]), TAPER_TOL_M)[1:-1].tolist():
+                        sk = round(float(st[k]), 2)
+                        if not any(abs(sk - m) < 0.05 for m in marks):
+                            marks[sk] = f"s{fid}_w{int(round(sk * 10))}"
             if 0.0 not in marks and not any(m < 1.0 for m in marks):
                 marks[0.0] = f"s{fid}_0"
             if not any(m > L - 1.0 for m in marks):
@@ -808,9 +865,16 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             offset = roads.driving_offset(spec)
             if abs(offset) > 1e-6:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
+            if fit is not None:         # (its lanes' centre off its driving line: _lane_fit)
+                lane_c = dnp.interp(full, fit[0], fit[1])
+                if np.any(np.abs(lane_c) > 1e-6):
+                    xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], lane_c)[:, :2]
             names = [marks[v] for v in full]
-            # (each node's half width over its road's: its lanes' taper there, TAPER_*)
+            # (each node's half width over its road's: its lanes' taper there, TAPER_*; its painted lanes' where its
+            # lines go on from another road's, _lane_fit)
             wide = np.zeros(len(full)) if taper is None else dnp.interp(full, taper[0], taper[1])
+            if fit is not None:
+                wide = dnp.interp(full, fit[0], fit[2]) - w / 2
             # this road's edge attributes
             mid = 0.5
             driv = DRIVE[spec.cls][0]
