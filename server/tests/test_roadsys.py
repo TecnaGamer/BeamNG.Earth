@@ -761,7 +761,8 @@ class StructuresTest(unittest.TestCase):
 
     def test_every_ground_evaluator_drops_alike(self):
         """roads.block_arch_raise (the blocks', the skins' and the content's drawn ground) is the one place the drop is
-        applied; the exact deck reads its nodes through heightmap.surface and the same drop."""
+        applied; the exact deck reads its nodes through heightmap.surface, despiked as the block's (heightmap.generate),
+        and the same drop."""
         src = (HERE / "roads.py").read_text(encoding="utf-8")
         i = src.index("def block_arch_raise(")
         self.assertIn("roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)", src[i:i + 1700])
@@ -786,12 +787,13 @@ class StructuresTest(unittest.TestCase):
         # (to the end of _handover_zone, which _deck_handover calls: t1k's skin follow sits between them)
         z = bw.index("def _handover_group(")
         body = bw[j:bw.index("\ndef ", z + 1) if "\ndef " in bw[z + 1:] else len(bw)]
-        self.assertIn("heightmap.surface(fr, drawn, xs, ys, keep)", body)
+        self.assertIn("heightmap.surface(fr, heightmap.despiked(fr, drawn), xs, ys, keep)", body)
         self.assertIn('roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])', body)
         # (M5: under surface the lattice's lowering is the drop and the ceiling together, from the same ground before)
         # (666: the zone's lattice as without the seat, through the terrain's own path and quantisation, then the
         # seat's raises, the terrain block's own: deckseat.Seat; the zone decides by the unseated one and the plan's tops)
-        self.assertIn("heightmap.surface(fr, pre.unseated, xs, ys, keep)", body)
+        self.assertIn("heightmap.surface(fr, heightmap.despiked(fr, pre.unseated), xs, ys, keep)", body)
+        self.assertIn("heightmap.despiked(fr, pre)(", body)
         self.assertIn("rais = seat.raises((gx0, gy0, gx1, gy1))", body)
         self.assertIn("zq = np.rint((u + R) * (1.0 / q)) * q", body)
 
@@ -949,6 +951,59 @@ class StructuresTest(unittest.TestCase):
         np.testing.assert_equal(mouth_call.kwargs["own"], tile.quad)
         i0, j0 = mouth_call.args[6:8]
         self.assertAlmostEqual(mouth_call.args[10][20 - j0, 3 - i0], 0.3)
+
+    def test_handover_reads_the_lattice_despiked_as_the_block(self):
+        # (the block's lattice is despiked, heightmap.generate (#119, #315): a one-node spike by a deck's end, in the
+        # ground before the road system's cut and after it alike, is no height and no lowering at the hand-over)
+        import blockworker
+        import cdae
+        import deckseat
+        import geotiles
+        import heightmap
+        import roadmesh
+        import roads
+        import roadsys
+
+        tile = geotiles.geobox(65536, 64004)
+        frame = tile.frame
+        bridge = _ends([([[0.3, 0.2], [60., 0.2]], 4.)], [([[-40., 0.2], [0.3, 0.2]], 4.)])
+        p, uv, tris, mats = _deck(-5., 40., 4.45, 0.03)
+        blob = cdae.encode(p, tris, uvs=uv, material=[roadmesh.DECK_TOP], tri_materials=mats * 0)
+
+        def xy(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            return np.asarray(x), np.asarray(y)
+
+        def lattice(spike, ceil):
+            def bump(la, lo):
+                x, y = xy(la, lo)
+                return 5. * ((np.abs(x + 8.) < .3) & (np.abs(y - 3.) < .3)) if spike else 0.
+
+            def unseated(la, lo):
+                x, y = xy(la, lo)
+                return -bridge.drops(x.ravel(), y.ravel()).reshape(np.shape(la)) + bump(la, lo)
+
+            def pre(la, lo):
+                return np.zeros(np.shape(la)) + bump(la, lo)
+
+            pre.elev, pre.unseated = pre, unseated
+            with mock.patch.object(roadsys, "CEIL", ceil), mock.patch.object(deckseat, "ON", False), \
+                    mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", False), \
+                    mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
+                    mock.patch.object(roadsys, "ends_for_box", return_value=bridge), \
+                    mock.patch.object(roadsys, "handover_drop", lambda fr, fn, la, lo: np.zeros(np.shape(la))), \
+                    mock.patch.object(fast._ef, "roadsys_handover_zone", wraps=fast._ef.roadsys_handover_zone) as zone:
+                blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0, 15, 1/64, [])
+            a = zone.call_args.args
+            return a[6], a[7], np.asarray(a[9]), np.asarray(a[10])
+
+        for ceil in (True, False):
+            i0, j0, z, drop = lattice(False, ceil)
+            si0, sj0, sz, sdrop = lattice(True, ceil)
+            self.assertEqual((si0, sj0), (i0, j0))
+            self.assertTrue(np.isfinite(sz[3 - j0, -8 - i0]), "the spike's node is in the hand-over's lattice")
+            np.testing.assert_array_equal(sz, z)
+            np.testing.assert_array_equal(sdrop, drop)
 
     def test_exact_always_for_a_handing_over_deck(self):
         import geotiles

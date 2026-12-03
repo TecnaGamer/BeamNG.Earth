@@ -75,8 +75,7 @@ player right now, e.g.:
   Open-Meteo.com", far "Far imagery: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH
   (Contains modified Copernicus Sentinel data 2016 & 2017)". Checked after poses and swaps at most once a
   second, sent only on change, re-sent on hello. `earthd --credits on|off` (default on);
-  `Server()` has none, so the golden message streams (test_cli_default, test_v131_default) are
-  unchanged. Agreement table, server/README.md protocol table.
+  `Server()` has none, so test_cli_default's golden message stream is unchanged. Agreement table, server/README.md protocol table.
 - **Mod** `beamngEarth/credits.lua` (driven by core.lua): one background-draw-list rectangle
   (black, 30 %) and one `ImDrawList_AddText1` per frame (white, 80 %, the UI font at its own size),
   no window; the text is wrapped (line breaks between words) and measured with `CalcTextSize` only

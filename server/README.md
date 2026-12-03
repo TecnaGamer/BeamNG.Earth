@@ -1053,9 +1053,7 @@ plan (views, local mean solar time), the readiness and safety rules, whole runs 
 restore, a refused or failed home teleport, a timed-out place, a failed or uncommitted teleport with
 no shots, a lost screenshot, the user driving off mid-run, retried MCP timeouts, a Lua reload), the
 compare metrics (SSIM against a brute-force version)
-and report (failed / never-ready places flagged, moved cameras noted), and runs `mod/tests/test_benchmark.lua` (the GE chunk under luajit). `test_v131_default.py` checks that a default
-`earthd.Server` reproduces the v1.3.1 selection, geometry and heightmap (`fixtures/v131_golden.json`,
-written by the v1.3.1 code). `bench_build.py` (not discovered: run it
+and report (failed / never-ready places flagged, moved cameras noted), and runs `mod/tests/test_benchmark.lua` (the GE chunk under luajit). `bench_build.py` (not discovered: run it
 by hand, it downloads unless `--synthetic`) times `Server.make_tile` per level, cold and warm.
 
 Cross-component (server ↔ mod):
