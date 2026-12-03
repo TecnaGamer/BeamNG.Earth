@@ -112,8 +112,26 @@ def _posed(planner, bx, by):
                     bx, by, planner.region, len(ms), time.perf_counter() - t1)
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(ground.planner_elev(planner), sm))
-    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
     return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
+
+
+def shore(planner, net, sm, g):
+    """(N,) bool: the samples of lines on the ground that lie by the sea (seatiles.near_sea, the sea read as the sea
+    tiles read it: the planner's water, seacarve.SeaCarver.water), of those whose ground is under the sea's surface
+    plus seatiles.LOW_ROAD_RAW_M (the points seatiles looks at); None where the planner reads no water."""
+    water = getattr(planner, "water", None)
+    if water is None or not len(sm):
+        return None
+    import seacarve
+    import seatiles
+    kind = np.array([m.kind for m in net.members], dtype=object)[sm.member]
+    look = np.flatnonzero(np.isin(kind, laws.EARTH_KINDS)
+                          & (np.asarray(g, np.float64) < seatiles.SEA_E + seatiles.LOW_ROAD_RAW_M))
+    out = np.zeros(len(sm), bool)
+    if len(look):
+        out[look] = seatiles.near_sea(planner.frame, sm.xy[look], lambda la, lo: seacarve.sea_of(*water(la, lo)))
+    return out
 
 
 def where(planner, bx, by):
@@ -187,6 +205,8 @@ def block(planner, bx, by):
             got = memo.get((bx, by))
         if got is not None:
             return _kept(got)
+        import xproc
+        xproc.check_cancel()    # (a block of a place a teleport left is not solved for it: given up before it is claimed)
         shared = planner.shared
         tag = None if shared is None else "%d_%d" % tuple(planner.region)
         got, mine = shared.block_claim(tag, bx, by) if shared is not None else (None, False)
@@ -406,8 +426,14 @@ def cell_profiles(planner, home):
     need = blocks_over(allxy.min(0), allxy.max(0))
     if len(need) > 1:           # (the blocks no cell has asked for yet, side by side: the kernel releases the GIL)
         from concurrent.futures import ThreadPoolExecutor
+        import xproc
+        check = xproc.thread_cancel()
+
+        def one(k):             # (the asking thread's cancel check: a place a teleport left gives up its blocks here too)
+            xproc.set_thread_cancel(check)
+            return block(planner, *k)
         with ThreadPoolExecutor(min(len(need), solve.WORKERS)) as ex:
-            got = dict(zip(need, ex.map(lambda k: block(planner, *k), need)))
+            got = dict(zip(need, ex.map(one, need)))
     else:
         got = {k: block(planner, *k) for k in need}
     solved = []

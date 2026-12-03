@@ -263,7 +263,9 @@ def program(chains, couplings, why):
     tie = TIE * unit * (a_ds + b_ds) / 2.0
     c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
               [float(couplings[k][6]) for k in near]]
-    bounds = [(None, None)] * n + [(0.0, None)] * (ncol - n)
+    # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
+    lo = np.concatenate([np.asarray(c["lo"], np.float64) for c in chains]) if chains else np.zeros(0)
+    bounds = [(None if not np.isfinite(v) else float(v), None) for v in lo] + [(0.0, None)] * (ncol - n)
     return c, A, b, A_eq, b_eq, bounds, rows.g, n
 
 
@@ -283,13 +285,11 @@ def _free(couplings, off, ab, n, w):
     return [np.flatnonzero(comp == g) for g in np.flatnonzero(~held)]
 
 
-NEAR_M = 250.0               # m round the conflict the first search for its irreducible set reads (doubled until enough)
-
-
 def _where(A, b, A_eq, b_eq, bounds, gid, todo):
-    """The groups of todo that the problem's conflict strains: each group's rows given one slack of its own, their sum
-    the least it can be (the elastic program, always with an answer while the joins have one); the groups whose slack
-    is not 0. [] when it has no answer."""
+    """The groups of todo the problem's conflict rests on: each group's rows given one slack of its own, their sum the
+    least it can be (the elastic program, always with an answer while the joins have one); the groups with a row whose
+    price (its dual) is not 0. Those prices are a certificate that the problem has no answer (Farkas'), read on those
+    rows alone: those groups, with the joins and the earthwork's rows, have none. [] when it has no answer."""
     G = len(todo)
     rows = np.concatenate([np.asarray(gid[g], np.int64) for g in todo])
     cols = np.repeat(np.arange(G), [len(gid[g]) for g in todo])
@@ -300,59 +300,31 @@ def _where(A, b, A_eq, b_eq, bounds, gid, todo):
                 bounds=list(bounds) + [(0.0, None)] * G)
     if res.status != 0:
         return []
-    s = res.x[A.shape[1]:]
-    return [g for g, v in zip(todo, s) if v > 1e-6]
+    price = np.abs(np.asarray(res.ineqlin.marginals, np.float64))
+    return [g for g in todo if (price[gid[g]] > 1e-9).any()]
 
 
-def _irreducible(A, b, A_eq, b_eq, bounds, groups, xy):
+def _irreducible(A, b, A_eq, b_eq, bounds, groups):
     """An irreducible set of the groups (a path's grade, a path's curve, one crossing's clearances) that has no answer
     with the joins and the rest of the earthwork's rows: each taken out in turn, a half of those left first, and left out
-    for good while what remains still has none. Read first among the groups near the conflict (xy: each height's place):
-    those within NEAR_M of the groups the elastic program strains (_where), the reach doubled until they alone have no
-    answer (all of them at last). Each step of the search is then a small program: Yokohama's next block took over 40
-    minutes on its whole 1,900 members, one large program a step."""
+    for good while what remains still has none. Read among the groups the conflict rests on (_where: the elastic
+    program's prices, one program), a few of the block's thousands: read round the conflict, the reach doubled until
+    the groups within it had no answer, Nanpu's block (-11, 5), its 2,910 rows of junction ground, was not named in an
+    hour, and drivability timed out instead of naming it (#380)."""
     gid = {}
     for r, g in enumerate(groups):
         gid.setdefault(g, []).append(r)
     zero = np.zeros(A.shape[1])
-    n = len(xy)
 
     def feasible(mask):
         return highs(zero, A_ub=A[mask], b_ub=b[mask], A_eq=A_eq, b_eq=b_eq, bounds=bounds).status == 0
-    todo = [g for g in gid if g[0] != "earth"]
-    earth = np.zeros(len(b), bool)
+    mask = np.zeros(len(b), bool)
     for g in gid:
         if g[0] == "earth":
-            earth[gid[g]] = True
-    # (each group's heights: the columns of its rows that are heights, and the heights of the equality rows that define
-    # its other columns: a curve's law is a row of its grade change's two parts, z's change equal to their difference)
-    Ac = A.tocsr()
-    Ec = None if A_eq is None else A_eq.tocsc()
-    Er = None if A_eq is None else A_eq.tocsr()
-    at = {}
+            mask[gid[g]] = True
+    todo = _where(A, b, A_eq, b_eq, bounds, gid, [g for g in gid if g[0] != "earth"])
     for g in todo:
-        cols = np.unique(Ac[gid[g]].indices)
-        own = cols[cols >= n]
-        if Ec is not None and len(own):
-            cols = np.r_[cols, Er[np.unique(Ec[:, own].indices)].indices]
-        at[g] = np.unique(cols[cols < n])
-    hot = [g for g in _where(A, b, A_eq, b_eq, bounds, gid, todo) if len(at[g])]
-    if hot:
-        from scipy.spatial import cKDTree
-        tree = cKDTree(np.concatenate([xy[at[g]] for g in hot if len(at[g])]))
-        far = {g: (float(tree.query(xy[at[g]])[0].min()) if len(at[g]) else np.inf) for g in todo}
-        reach = NEAR_M
-        while True:
-            near = [g for g in todo if far[g] <= reach]
-            mask = earth.copy()
-            for g in near:
-                mask[gid[g]] = True
-            if len(near) == len(todo) or not feasible(mask):
-                break
-            reach *= 2.0
-        todo = near
-    else:
-        mask = np.ones(len(b), bool)
+        mask[gid[g]] = True
     alive = mask
     core = []
     chunk = len(todo)
@@ -435,8 +407,7 @@ def conflict(problem, block=None):
     c, A, b, A_eq, b_eq, bounds, groups, n = program(chains, couplings, why)
     if n == 0 or highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds).status != 2:
         return []
-    xy = np.concatenate([np.asarray(ch["xy"], np.float64).reshape(-1, 2) for ch in chains])
-    return _named(chains, couplings, why, names, _irreducible(A, b, A_eq, b_eq, bounds, groups, xy))
+    return _named(chains, couplings, why, names, _irreducible(A, b, A_eq, b_eq, bounds, groups))
 
 
 def _value(z, off, c):
@@ -449,15 +420,17 @@ def _value(z, off, c):
 def measure(problem, z):
     """{earthwork (the cost), moved_mean, moved_p99, moved_max (m off the terrain where that costs), grade_excess_max,
     curve_excess_max, drive_excess_max (past the laws; the drive law's in m of the chord's second difference),
-    join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m)}."""
+    join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m), floor_short_max (m under a sample's
+    floor, laws.lay's lo)}."""
     off = np.r_[0, np.cumsum([len(c["t"]) for c in problem.chains])].astype(np.int64)
-    moved, gx, cx, dx, work = [], [0.0], [0.0], [0.0], 0.0
+    moved, gx, cx, dx, work, sunk = [], [0.0], [0.0], [0.0], 0.0, 0.0
     for p, c in enumerate(problem.chains):
         zp = z[off[p]:off[p + 1]]
         w, t = np.asarray(c["w"]), np.asarray(c["t"])
         if (w > 0).any():
             moved.append(np.abs(zp - t)[w > 0])
             work += float((w * np.abs(zp - t)).sum())
+        sunk = max(sunk, float(np.max(np.asarray(c["lo"]) - zp, initial=0.0)))
         if len(zp) >= 2:
             ds = np.asarray(c["ds"])
             g = np.diff(zp) / ds
@@ -482,7 +455,7 @@ def measure(problem, z):
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
                 moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
                 drive_excess_max=max(dx), join_gap_max=gap,
-                clear_short_max=short, clear_short_count=n_short)
+                clear_short_max=short, clear_short_count=n_short, floor_short_max=sunk)
 
 
 def worst(problem, z, n=10, what="clear"):
@@ -575,7 +548,7 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R", "drive"):
+        for key in ("t", "w", "xy", "R", "drive", "lo"):
             if key in ch:
                 ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):

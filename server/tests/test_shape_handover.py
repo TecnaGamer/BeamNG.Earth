@@ -13,10 +13,11 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
-import gradeshapes as gs  # noqa: E402
 import grading  # noqa: E402
+import linenet  # noqa: E402
 import mapcells  # noqa: E402
 import revisit  # noqa: E402
+from grade3d import layers as g3layers, network as g3network, outputs as g3outputs, region as g3region  # noqa: E402,E501
 
 REPLAY = os.path.join(HERE, "fixtures", "interchange_popoli_ss17_underpass.npz")
 DECKS = ("ae40784f-ac2a-473f-984f-504dbb5fc02b", "08a77b6f-b0da-44b8-a38d-cf4e22f72950")   # (the A25's two decks)
@@ -29,22 +30,15 @@ class DeckUnderRoadIdTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import interchanges
-        from interchange_audit_run import planner_of
-        cls.found = []
-        real = gs.find_interchanges
-
-        def spy(members, mk, trace=None, want=None, skip=None, scan=None, reach=True):
-            net, found = real(members, mk, trace, want, skip, scan, reach)
-            cls.found.append((net, [x.sysm for x in found]))
-            return net, found
         rep = interchanges.load("popoli_ss17_underpass")
         with unittest.mock.patch.object(revisit, "ON", False), \
-                unittest.mock.patch.object(grading, "SHAPES_ON", True), \
-                unittest.mock.patch.object(gs, "find_interchanges", spy):
-            cls.pl = planner_of(rep)
+                unittest.mock.patch.object(grading, "SHAPES_ON", True):
+            # (the planner of the streets' cell as the game's: its region's, of the store)
+            store = grading.PlanStore(rep.md, rep.sample)
+            store.frame_of = lambda region: rep.frame
             cls.home = mapcells.cell_of(*AT)
+            cls.pl = store.planner_of_cell(cls.home)
             cls.pl._shape_region(cls.home)
-            cls.finds = list(cls.found)     # (the region's own find, then each interchange's whole)
             # (the decks as the roads build them: the map's own feature, before one_road kept its sections; the A25
             # has many bridges, these are the ones over the streets)
             e, n, _ = cls.pl.frame.geodetic_to_enu(np.array([AT[0]]), np.array([AT[1]]), 0.0)
@@ -59,6 +53,11 @@ class DeckUnderRoadIdTest(unittest.TestCase):
                         if d < 60.0 and (f not in best or d < best[f][0]):
                             best[f] = (d, line)
             cls.lines = {f: v[1] for f, v in best.items()}
+            # (the crossings as the 3D solve has them: its layers, each upper and the clearance it holds, of the
+            # members round the streets read as a block reads them)
+            box = (at - 200.0, at + 200.0)
+            cls.net = g3network.build(g3region.members_in(cls.pl, *box), linenet.Network(), box)
+            cls.layers = g3layers.order(cls.net)
 
     def test_the_road_id_finds_its_sections_solve(self):
         self.assertEqual(sorted(self.lines), sorted(DECKS))
@@ -70,22 +69,31 @@ class DeckUnderRoadIdTest(unittest.TestCase):
             self.assertEqual(set(modes), {"deck"})
 
     def test_the_decks_clear_the_streets_under_them(self):
+        """Each crossing of the A25's decks over a street: the deck as the roads build it (asked by the road's id) over
+        the street as the roads build it, by the clearance the solve holds there (the street's headroom and the
+        deck's depth, gradeshapes.clearance_need)."""
         n = 0
-        for net, s in ((n_, s_) for n_, systems in self.finds for s_ in systems):
-            for c in s["crossings"]:
-                u = str(net.m[c["u"]].key[0]).partition("~lanes")[0]
-                if u not in self.lines or net.m[c["d"]].kind != "ground":
-                    continue
-                q = np.asarray(c["q"], np.float64)
-                if float(np.sqrt(((self.lines[u] - q) ** 2).sum(1)).min()) > 3.0:
-                    continue        # (another of its bridges)
-                with unittest.mock.patch.object(grading, "SHAPES_ON", True):
-                    zu, _m = self.pl._shape_at(self.lines[u], q[None], u, ("deck",))
-                ground = float(self.pl._ground_line(np.array([q, q + 0.01]))[0])
-                need = gs.clearance_need(net, c["u"], c["d"], c["q"])
-                self.assertGreaterEqual(float(zu[0]) - ground, need - 0.05, "%s over %s at %s"
-                                        % (u[:8], str(net.m[c["d"]].key[0])[:8], np.round(q, 1)))
-                n += 1
+        for x in self.layers:
+            o = x.over()
+            if o is None:
+                continue
+            mu, md = self.net.members[o[0]], self.net.members[o[2]]
+            u = g3outputs.fid_of(mu).partition("~lanes")[0]
+            if u not in self.lines or mu.kind != "deck" or md.kind != "ground":
+                continue
+            q = np.asarray(x.q, np.float64)
+            if float(np.sqrt(((self.lines[u] - q) ** 2).sum(1)).min()) > 3.0:
+                continue        # (another of its bridges)
+            d = g3outputs.fid_of(md).partition("~lanes")[0]
+            with unittest.mock.patch.object(grading, "SHAPES_ON", True):
+                zu, _m = self.pl._shape_at(self.lines[u], q[None], u, ("deck",))
+                street = np.asarray(md.line, np.float64)[:, :2]
+                zd, _m = self.pl._shape_at(street, q[None], d, ("fill", "cut", "set"))
+            self.assertTrue(np.isfinite(zu[0]) and np.isfinite(zd[0]), "%s over %s at %s: no solved height"
+                            % (u[:8], d[:8], np.round(q, 1)))
+            self.assertGreaterEqual(float(zu[0]) - float(zd[0]), x.need - 0.05, "%s over %s at %s"
+                                    % (u[:8], d[:8], np.round(q, 1)))
+            n += 1
         self.assertGreaterEqual(n, 5, "the A25's decks cross the streets 5 times")
 
 
@@ -144,11 +152,13 @@ class LeftPlaceTest(unittest.TestCase):
         import interchanges
         import pools
         import xproc
-        from interchange_audit_run import planner_of
         rep = interchanges.load("popoli_ss17_underpass")
-        with unittest.mock.patch.object(revisit, "ON", False),                 unittest.mock.patch.object(grading, "SHAPES_ON", True):
-            pl = planner_of(rep)
+        with unittest.mock.patch.object(revisit, "ON", False), \
+                unittest.mock.patch.object(grading, "SHAPES_ON", True):
+            store = grading.PlanStore(rep.md, rep.sample)
+            store.frame_of = lambda region: rep.frame
             home = mapcells.cell_of(*AT)
+            pl = store.planner_of_cell(home)
             xproc.set_thread_cancel(lambda: True)
             try:
                 with self.assertRaises(pools.Abandoned):

@@ -1,0 +1,78 @@
+# Invariants
+
+The user's standing decisions on how the world is built. Read them before changing the 3D solve (`server/grade3d/`), the
+grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railways.py`, the tunnels, the decks).
+
+- A change that would break one of them is wrong, whatever it measures. Report the conflict instead of working round
+  it.
+- Only the user adds, changes or retires an invariant. Each says when and where the user decided it.
+
+## Building the world
+
+1. **A tunnel's entrance stays where the map and the ground put it.**
+   - **Plan:** it is at the OSM tunnel's entrance.
+   - **Height:** the approach road's line at that point (the ground the approach reaches at the mouth), centred on the
+     middle of the road. It is not the raw heightmap there, which at many portals is the hillside face the portal is
+     cut into.
+   - **Across:** it is horizontal, banked (cambered) only within the grading limits.
+   - The solve, the tube, the mouth and the grading conform to it.
+   - **Where the grade or curve laws can't reach it:** its height yields, as little as the laws need. The laws are not
+     relaxed.
+   - **The roads round a portal:** a tunnel passing under roads near its entrance is a junction with them (an
+     overpass going into a tunnel, a hill road right above the mouth, as at Popoli).
+     - The portal and its cut never cut into those roads.
+     - The roads at ground level are held near their natural ground.
+     - The tunnel is pushed around to clear them.
+   - The user, 2026-12-03, #384: "tunnel entrance height and position in 3d doesn't move from the intersection of osm
+     tunnel entrance and the points on the heightmap it sits, centered in the middle, and horizontal, with possibility
+     of cambering within the grading limits".
+   - On the height, the user chose the approach line and added: "careful, place with popoli have overpass into tunnel,
+     and right above the tunnel there's a hill road. we need to make sure the portal doesn't cut into other nearby
+     roads. they should all be part of a junction, since the tunnel cross them underneath, so in theory it should be
+     part of the weighting holding ground level roads near to natural ground level and pushing the tunnel around to
+     deconflict".
+   - On the laws, the user chose "entrance yields".
+2. **The solve decides where roads and railways go, and the earth conforms to it, never the other way.**
+   - The solve takes control of road and rail to make overpasses, tunnels and roads drivable.
+   - The user's SOP: "the solver takes control of road / rail solutions to make overpass/tunnel/roads driveable ...
+     earth conform to where the solver decides road to go not the other way around".
+3. **A road that is neither an overpass nor a tunnel stays at ground level.**
+   - It may be pushed around in plan to solve a junction.
+   - It is not dug under its ground, nor lifted off it, to make room for another structure.
+   - The user's SOP: "non overpass tunnel stay at ground level but can be pushed around to solve a junction".
+4. **Cuts may spawn walls, and the earth behind a wall never shows through it.**
+   - Earth cut to make room for a road may stand behind a retaining wall.
+   - The cut is deep enough that the earth never shows through the wall.
+   - The user's SOP: "earth cutting to make space for roads can spawn walls. cut earth enough so that it doesn't show
+     trough the wall".
+5. **A bridge lands where OSM says it lands.**
+   - The road meeting it takes its height at the junction, then rises or falls back from it, within its grade limits,
+     until it meets the ground.
+   - The earth is filled (or cut) under that road.
+   - Roads passing under or beside cut the fill back with walls, so the earthwork never reaches their lanes.
+   - The user, 2026-12-03, #261: "the bridge lands where osm say it land, but we can raise land (under grade
+     restriction so it gradualy raise backward from the junction until it meet the actual ground height) then
+     earthwork fill underneath the road, and road that pass under clean these earthwork with walls so the earthwork
+     doesn't ruin near or crossing roads".
+
+## Working on it
+
+6. **Principled rules only.**
+   - No special case for one site.
+   - No fallback, alternative, switch or second path.
+   - No duplicate or prototype files.
+   - A contradiction between rules, or between a rule and a test, goes to the user. Never relax a rule or a test
+     without the user's decision.
+7. **No drivability site gets worse.**
+   - A change merges at `server/tests/drivability.py` 0 worse against the baseline. The exceptions are items the user
+     has accepted by name, written on the pull request.
+   - The baseline moves only in its own pull request (`CLAUDE.md`).
+8. **These are real roads, so look at the real one.**
+   - When a place is unclear (a portal, a junction's levels, a wall, a lane layout), check what it looks like in the
+     real world (aerial imagery, street-level photos, published drawings) before deciding what the rule should make
+     of it.
+   - The user, 2026-12-03: "these are real road, so we can check what they look like in the real world".
+9. **The default flags are no longer held at v1.3.1.**
+   - Upstream's rule "the default flags are exactly v1.3.1; everything new sits behind a flag" does not hold in this
+     fork.
+   - The user, 2026-12-03, #261: "yeah retire that".
