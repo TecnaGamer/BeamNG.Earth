@@ -119,7 +119,9 @@ class LaneTaperScenarios(unittest.TestCase):
     "the bridge geometry as lanes merge and split is rough")."""
 
     def test_two_ground_roads_meet_half_way(self):
+        """As many lanes on each side (the map's count): both run to half way."""
         f = chain([10.0, 16.0])
+        f.attrs["osm_lanes"] = np.array([2.0, 2.0])
         self.assertAlmostEqual(width_at(f, 0, 0.0), 13.0, delta=0.05, msg="the narrow one widens to half way")
         self.assertAlmostEqual(width_at(f, 1, 0.0), 13.0, delta=0.05, msg="the wide one narrows to half way")
         span = roads.road_tapers(f)[0][0][3]        # (its speed's length: test_speed_tapers)
@@ -129,6 +131,20 @@ class LaneTaperScenarios(unittest.TestCase):
         self.assertTrue(np.all(np.diff(ws) >= -1e-9), "widening steadily")
         self.assertLess(float(np.abs(np.diff(ws)).max()), 6.0 / 2 / 29 * 1.9,
                         "no step (the quintic: at most 1.875x the mean rate)")
+
+    def test_the_road_with_more_lanes_tapers_alone(self):
+        """More lanes on each side (the width rule's count): the road with fewer keeps its width, the other narrows
+        to it (GitHub fork #331: the lanes kept stand, the added ones open at its edges)."""
+        f = chain([10.0, 16.0])
+        counts = [roads.lane_counts(roads.lane_lines(sp, roads.lane_tags(f, i)), sp)[0]
+                  for i, sp in enumerate(roads.road_specs(f))]
+        self.assertLess(counts[0], counts[1])
+        self.assertEqual(roads.road_tapers(f)[0], (), "the narrow one keeps its own")
+        self.assertAlmostEqual(width_at(f, 1, 0.0), 10.0, delta=0.05, msg="the wide one narrows to it")
+        span = roads.road_tapers(f)[1][0][3]
+        self.assertAlmostEqual(width_at(f, 1, span + 1), 16.0, delta=0.01)
+        ws = [width_at(f, 1, x) for x in np.linspace(0.0, span, 30)]
+        self.assertTrue(np.all(np.diff(ws) >= -1e-9), "widening steadily")
 
     def test_ground_road_meets_a_wider_deck_at_its_width(self):
         """The deck keeps its width (its parapets and collision): the road onto it takes all of the change."""

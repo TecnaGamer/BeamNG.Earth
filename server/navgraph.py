@@ -326,16 +326,19 @@ def _lane_fit(frame, p, s, spec, lines, tapers, moves):
     """Where a road's AI lanes run when its painted lane lines go on from another road's (roads.lane_moves, GitHub
     fork #282): every TAPER_STEP_M along it (st), the AI's centre off its driving line (c, m + left) and half width
     (r) that put its equal lanes (BeamNG's: offset -r + (i - 0.5) 2r / n) on the painted lanes' centres, least squares
-    weighted by each lane's painted width (a lane opening from nothing weighs nothing); the painted lanes those of
-    roads.extras (lane_lines spread with the drawn width's taper, moved by lane_move_at), a two-way turn lane not the
-    AI's. None where its lines do not move."""
+    weighted by each lane's width (a lane opening from nothing weighs nothing); the lanes those of roads.extras
+    (lane_lines spread with the drawn width's taper) moved by the lane slots' moves (lane_move_at's slots: a node holds
+    both roads' ends at one place and BeamNG's lanes stand evenly about it, so where a lane opens at the road's edge
+    (#331) the AI's lanes at the joint can be the road with fewer lanes' only with the added slot between them, next
+    to the centre line; past the taper they are the painted ones), a two-way turn lane not the AI's. None where its
+    lines do not move."""
     if not moves:
         return None
     L = float(s[-1])
     st = np.linspace(0.0, L, max(2, int(math.ceil(L / TAPER_STEP_M)) + 1))
     la, lo, _ = frame.enu_to_geodetic(dnp.interp(st, s, p[:, 0]), dnp.interp(st, s, p[:, 1]), 0.0)
     lo, la = np.asarray(lo, np.float64), np.asarray(la, np.float64)
-    mv = roads.lane_move_at(moves, lo, la)
+    mv = roads.lane_move_at(moves, lo, la, slots=True)
     if mv is None or mv.shape[1] != len(lines):
         return None
     ws = roads.taper_widths(spec.width, tapers, lo, la)
