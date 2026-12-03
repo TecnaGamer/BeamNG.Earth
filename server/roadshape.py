@@ -1008,17 +1008,48 @@ def _station_ground(ground, allq, poff):
     return roadsys.station_reads(ground, (allq,), poff)
 
 
-def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame, ground):
+def pin_canon(group):
+    """(tq259 r259d, Codex P2 2) Each solved deck's canonical source: group [[(part key, reversed against the kept
+    copy)], ...] per deck (profile_chain: a deck kept once though published under several part keys, a copy per cell,
+    the kept copy first) -> [(the least str(key) of its copies, whether that copy runs the other way)]: the same
+    whichever copy comp listed first (the kept copy is comp's first; chain_heights keeps the least key already)."""
+    return [min(((str(k), bool(r)) for k, r in g), key=lambda x: x[0]) for g in group]
+
+
+def pin_source(canon, d, e):
+    """(tq259 r259d) The canonical (part key, end) of solved deck d's end e: canon (pin_canon) maps d to its least
+    copy's key, e flipped when that copy runs the other way; without canon (a caller with no decks) ("#d", e)."""
+    if canon is None or not 0 <= int(d) < len(canon):
+        return ("#%d" % int(d), int(e))
+    k, r = canon[int(d)]
+    return (k, int(e) ^ int(r))
+
+
+def pin_id(canon, meta):
+    """(tq259 r259d, Codex P2 2) An approach's SOURCE identity (bytes): the canonical (part key, end) of the deck end it
+    hangs off (pin_source), a gap between two decks (reach 2, to >= 0) the sorted pair of both ends (found from either
+    side: the same id). Never its geometry: two chains' approaches over one ground road (each from its own deck end)
+    are two members (the share / w^8 mean of the field), and a hole changes nothing of it."""
+    d, e, to, reach = (int(v) for v in meta)
+    src = [pin_source(canon, d, e)]
+    if reach == 2 and to >= 0:
+        src.append(pin_source(canon, to // 2, to % 2))
+    return repr(tuple(sorted(src))).encode()
+
+
+def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame, ground, canon=None):
     """profile_chain's built outputs of a solved chain: {"deck_z": {part key: heights per vertex of its line as
     published}, "pins": [(lat (n,), lon (n,), dz (n,), height today (n,), half width, fade (n,), share (n,))] (tq259: a
     station without the solve's or the ground's height a missing knot, roadsys.MISSING_MARK in dz, height, fade, share),
-    "pin_ids": parallel to "pins", each approach's source identity (bytes: its stations at height 0, fade, share, half
-    width; tq259 r259c: what roadshape.pins_near dedups and orders by, nothing a station's reads decide),
+    "pin_ids": parallel to "pins", each approach's source identity (bytes, pin_id: the canonical (part key, end) of
+    its deck end, a gap's both; tq259 r259d: what roadshape.pins_near dedups and orders by, nothing a station's reads
+    decide), "pin_owner": the chain's canonical part keys (pins_near's choice between two records of one identity),
     "digest": the pins' sha256 (hex, 16), "knots": each deck's built heights back on its knots}. halves: the decks' half widths (an
     approach's road's: its deck's). An approach's pins (P3c): at _pin_stations, today's height read there (ground(xy):
     the store's graded ground, ENU up; geodetic in the pins, as the graded ground reads them), the solve's linear
     between its knots. (P3b's pins were the knots, today's at the deck end read under the deck end, where the graded
-    ground falls away: a dz metres too large there, linear to the next knot: Nordschleife's 1.3-1.9 g humps.)"""
+    ground falls away: a dz metres too large there, linear to the next knot: Nordschleife's 1.3-1.9 g humps.)
+    canon: pin_canon of the decks (None: "#d" sources, the tests' records without decks)."""
     import hashlib
     out = {}
     kept = {}
@@ -1075,7 +1106,7 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         gz = _station_ground(ground, allq, poff)
         qla, qlo, qh = (np.asarray(v, np.float64) for v in frame.enu_to_geodetic(allq[:, 0], allq[:, 1], gz))
         # (tq259 r259c, Codex P2 2: the stations' geometry at height 0, one conversion: a missing station's coordinates
-        # and every approach's source identity (pin_ids). Rounded as the pins are, a non-finite one canonical)
+        # (r259d: no longer the identity, pin_id). Rounded as the pins are, a non-finite one canonical)
         zla, zlo = (np.asarray(v, np.float64) for v in frame.enu_to_geodetic(allq[:, 0], allq[:, 1], np.zeros(len(allq)))[:2])
         with np.errstate(invalid="ignore", over="ignore"):
             zla, zlo = (np.where(np.isfinite(v), np.round(v, 9), roadsys.MISSING_MARK) for v in (zla, zlo))
@@ -1129,20 +1160,23 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         pdz, ph, pw, psh = pdz[sl], ph[sl], pw[sl], psh[sl]
         hw = round(min(PIN_HALF_MAX_M, float(half)), 3)
         pins.append((pla, plo, pdz, ph, hw, pw, psh))
-        # (tq259 r259c, Codex P2 2: the member's SOURCE identity, what pins_near dedups and orders by: the approach's
-        # own geometry (its stations at height 0, the fade and share of their distances, the half width), nothing a
-        # station's reads decide (the solve's height, the ground, the conversion at the ground). A station missing the
-        # solve's height and one missing the ground's are the same knot of the same member (r259); a hole never changes
-        # the identity, so two approaches merge, or not, and keep their order, whichever inputs are missing (round 4
-        # dedup by the packet bytes: three members became two when a second record took the same hole, -1 vs -2 m))
-        with np.errstate(invalid="ignore", over="ignore"):
-            fw, fs = np.round(w[sl], 4), np.round(1.0 - PIN_SHARE_DROP * np.minimum(d[sl], PIN_REACH_M) / PIN_REACH_M, 4)
-        pid.append(b"".join([np.array([len(za)], np.int64).tobytes()]
-                            + [np.ascontiguousarray(np.where(np.isfinite(v), v, roadsys.MISSING_MARK), np.float64).tobytes()
-                               for v in (za, zo, fw, fs, np.array([hw]))]))
+        # (tq259 r259c/r259d, Codex P2 2: the member's SOURCE identity, what pins_near dedups and orders by: the deck
+        # end it hangs off (pin_id: canonical part key and end; a gap, both ends), nothing a station's reads decide (the
+        # solve's height, the ground, the conversion at the ground): a hole never changes it, so members merge, or
+        # not, and keep their order, whichever inputs are missing (round 4 dedup by the packet bytes: -1 vs -2 m). r259c
+        # took the approach's geometry: two chains' approaches over one ground road were one member and the least
+        # packet chose its values (+0.227 vs +0.467 m 44.95 m away as one record's station went missing))
+        pid.append(pin_id(canon, ameta[i]))
         for arr in (pla, plo, pdz, ph, pw, np.array([hw]), psh):
             h.update(np.ascontiguousarray(arr, np.float64).tobytes())
-    return {"deck_z": out, "pins": pins, "pin_ids": pid, "digest": h.hexdigest()[:16], "knots": back}
+    # (tq259 r259d: the record's OWNER, what pins_near resolves two records' copies of one identity by: its chain's
+    # canonical part keys, sorted (the least first), then its solve's heights (sha256 of zsol: two solves of one
+    # chain's decks, comp listing its copies in another order, differ there and nowhere a station's read reaches):
+    # sources, never a packet, so a hole never changes which record's copy is the member)
+    owner = (repr(tuple(sorted({c[0] for c in canon}))) if canon else "") + "|" + hashlib.sha256(
+        np.ascontiguousarray(zsol, np.float64).tobytes()).hexdigest()[:16]
+    return {"deck_z": out, "pins": pins, "pin_ids": pid, "pin_owner": owner, "digest": h.hexdigest()[:16],
+            "knots": back}
 
 
 def profile_built(store, comp, parts, ground, reqs):
@@ -1177,10 +1211,13 @@ def profile_built(store, comp, parts, ground, reqs):
 def pins_near(recs, la0, lo0, la1, lo1, pad_m):
     """The pins [(lat, lon, dz)] of profile records' built outputs (an iterable of _built dicts) coming within pad_m of
     the box (degrees), each member once, in the order of the members' identities (the order every caller sees).
-    (tq259 r259c, Codex P2 2) A member is its SOURCE: a dict's "pin_ids" (parallel to its "pins": _built's approach
-    geometry, roadsys._ramp_pins' kept end), never its packet, so a hole (a missing knot) never merges, splits or
-    reorders members; two pins of one identity are one member, the least packet of them (whichever record holds which:
-    order independent). A dict without ids (one of another producer): its packet bytes are its identity, as before."""
+    (tq259 r259c/r259d, Codex P2 2) A member is its SOURCE: a dict's "pin_ids" (parallel to its "pins": _built's deck
+    end, pin_id; roadsys._ramp_pins' kept end), never its packet, so a hole (a missing knot) never merges, splits or
+    reorders members; two pins of one identity (one deck end in two records: two chains holding copies of it) are one
+    member, the record of the least OWNER ("pin_owner": its chain's canonical part keys, then its solve's digest;
+    sources, so a hole never changes which record wins), the least packet only between records of one owner (one
+    chain solved twice alike: the same values but for faulted reads, never kept). A dict
+    without ids (one of another producer): its packet bytes are its identity, as before."""
     import roadsys
     dla = pad_m / _M_PER_DEG_LAT
     dlo = pad_m / (_M_PER_DEG_LON * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
@@ -1190,6 +1227,7 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
         ids = (b or {}).get("pin_ids")
         if ids is None or len(ids) != len(pins):
             ids = None
+        owner = str((b or {}).get("pin_owner") or "")
         for n, p in enumerate(pins):
             pla, plo = p[0], p[1]
             # (tq259: by the finite knots, roadsys._box_out: a missing knot's NaN lat made max() NaN, never outside)
@@ -1198,9 +1236,10 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
             k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
                  p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)
             ident = (b"I", bytes(ids[n])) if ids is not None else (b"P",) + k
+            rank = (owner, k) if ids is not None else ("", k)
             got = out.get(ident)
-            if got is None or k < got[0]:
-                out[ident] = (k, p)
+            if got is None or rank < got[0]:
+                out[ident] = (rank, p)
     return [out[k][1] for k in sorted(out)]
 
 
@@ -1439,19 +1478,25 @@ def profile_chain(store, comp, parts, ground, reqs, short=False):
     import roads as roadsmod
     fast.require(562 if ROBUST_PROFILE else 560 if SURFACE_PROFILE else PROFILE_KERNEL, "profile_solve")
     ef = fast._ef
-    keys, seen = [], set()
+    keys, seen, group = [], {}, []
     for k in comp:          # (one deck kept twice under two part keys, a copy per cell: once, the first key's)
         v = parts.get(k)
         if v is None or len(v[1]) < 2:
             continue
         sig = tuple(np.round(np.asarray(v[1], np.float64)[:, :2], 2).ravel().tolist())
         rsig = tuple(np.round(np.asarray(v[1], np.float64)[::-1, :2], 2).ravel().tolist())
-        if sig in seen or rsig in seen:
+        got = seen.get(sig, seen.get(rsig))
+        if got is not None:
+            # (tq259 r259d: the copy's way round against the kept one: its sig is the kept one's, or the reverse)
+            group[got].append((k, sig != keys[got][1]))
             continue
-        seen.add(sig)
-        keys.append(k)
+        seen[sig] = len(keys)
+        group.append([(k, False)])
+        keys.append((k, sig))
+    keys = [k for k, _s in keys]
     if not keys:
         return None
+    canon = pin_canon(group)
     t0 = time.perf_counter()
     specs = [parts[k][0] for k in keys]
     on_surface = False
@@ -1608,7 +1653,7 @@ def profile_chain(store, comp, parts, ground, reqs, short=False):
     built = None
     if status == "solved":
         built = _built(comp, parts, keys, decks, koff, nd, ameta, allxy, np.asarray(zsol, np.float64), half,
-                       store.frame, store._ground)
+                       store.frame, store._ground, canon)
     members = []
     for m in range(nm):
         a, b = koff[m], koff[m + 1]

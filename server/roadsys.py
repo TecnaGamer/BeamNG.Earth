@@ -1755,7 +1755,7 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll, ids=None):
     endmatch.rs ramp_dz along its arc (the deck end's height at its read point, back to the plans' own at its ramp's
     length), its height today the plans' first stage there, the deck's half width, fade and share 1 (_kept_near: the
     kept ends of the chains near the box). ids (a list): each returned ramp's source identity appended, parallel
-    (tq259 r259c: its kept end, _kept_near's key: the line, its arc, dz, ramp and half width; roadshape.pins_near)."""
+    (tq259 r259d: its kept end, _kept_near's (part key, end), the bytes of roadshape.pin_id's form; roadshape.pins_near)."""
     import fast
     # (tq259, Codex r259 P2: a ramp whose half width places nothing is no line (half_ok); the box test by its finite
     # knots; today read only at finite coordinates)
@@ -1770,7 +1770,7 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll, ids=None):
                                  np.concatenate([f[0][r, 1] for f, r in zip(found, reads)])),
                       np.r_[0, np.cumsum([int(r.sum()) for r in reads])])
     out, k = [], 0
-    for (ll, arc, dz0, ramp, half), rd in zip(found, reads):
+    for (ll, arc, dz0, ramp, half, pkey, pend), rd in zip(found, reads):
         tt = np.full(len(ll), np.nan)
         nk = int(rd.sum())
         tt[rd] = t[k:k + nk]
@@ -1786,19 +1786,20 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll, ids=None):
         one = np.where(ok, 1.0, MISSING_MARK)
         out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), pdz, pt, float(half), one, one))
         if ids is not None:
-            src = [np.asarray(ll, np.float64).ravel(), np.asarray(arc, np.float64), np.array([dz0, ramp, half], np.float64)]
-            ids.append(b"".join([np.array([len(ll)], np.int64).tobytes()] + [
-                np.ascontiguousarray(np.where(np.isfinite(v), v, MISSING_MARK), np.float64).tobytes() for v in src]))
+            ids.append(repr(((str(pkey), int(pend)),)).encode())
     return out
 
 
 def _kept_near(g0, h0, g1, h1, cell_fn):
-    """[(ramp line [(lat, lon)], its arc m, dz at its read point, ramp m, half width)] of the kept deck ends of the
+    """[(ramp line [(lat, lon)], its arc m, dz at its read point, ramp m, half width, part key, end)] of the kept deck ends of the
     bridge chains whose decks come within a ramp's reach of the box (degrees): every one whose ramp can reach into it,
     whatever the box (a kept end is its chain's alone), from the decks published round it (ChainView.kept_of_part, the
     box's region's view; its box snapped out to RAMP_SNAP_M and grown by the ramps' reach: only the chains there are
     solved, as the ceiling reads only the decks near its points; the whole cell's chains read per cell cost the wide
-    corpus +133 % CPU), sorted by content. Kept per snapped box when read complete; [] without a view."""
+    corpus +133 % CPU), one per kept end (part key, end) sorted by it (tq259 r259d, Codex P2 2: its SOURCE; round 4
+    deduplicated by content, so two kept ends alike were one ramp and the order was a hole's: chain_heights keys a
+    deck's kept ends by the least key of its copies, so a copy is never a second end). Kept per snapped box when read
+    complete; [] without a view."""
     import dmath
     import mapcells
     import math
@@ -1829,9 +1830,8 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
         try:
             cells = [cell_fn(k) for k in keys]
             for key, _spec, _xy, _z, _lon in view.parts_published_short(cells, reg, KEEP_SHORT_M + 10.0):
-                for _e, ll, arc, dz0, ramp, half in view.kept_of_part(key):
-                    kk = (ll.tobytes(), arc.tobytes(), float(dz0), float(ramp), float(half))
-                    out.setdefault(kk, (ll, arc, float(dz0), float(ramp), float(half)))
+                for e, ll, arc, dz0, ramp, half in view.kept_of_part(key):
+                    out.setdefault((str(key), int(e)), (ll, arc, float(dz0), float(ramp), float(half), str(key), int(e)))
         except Exception as ex:             # (no ramps rather than no ground: not kept)
             (log.debug if isinstance(ex, OSError) else log.warning)("roadsys ramps: %s: %s", type(ex).__name__, ex)
             revisit.fault()

@@ -515,7 +515,7 @@ class KeptEndsTest(unittest.TestCase):
         fast.require(roadsys.KEPT_KERNEL, "test")
         ll = np.column_stack((np.linspace(54.0, 54.0003, 18), np.full(18, 12.6)))
         arc = np.linspace(0.0, 33.36, 18)
-        entry = (ll, arc, 2.0, 33.3, 5.0)
+        entry = (ll, arc, 2.0, 33.3, 5.0, "k", 0)
         with mock.patch.object(roadsys, "_kept_near", lambda g0, h0, g1, h1, cell_fn: [entry]):
             pins = roadsys._ramp_pins(53.9999, 12.5999, 54.0001, 12.6001, None, lambda la, lo: np.full(len(la), 68.0))
         self.assertEqual(len(pins), 1)
@@ -1939,7 +1939,7 @@ class PinProducersTest(unittest.TestCase):
         nk = 21
         ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
         arc = np.ascontiguousarray(2.5 * np.arange(nk))
-        found = [(ll, arc, 2.0, 50.0, 4.0)]
+        found = [(ll, arc, 2.0, 50.0, 4.0, "k", 0)]
         bad = float(ll[7, 0])
         today = lambda a, b: np.where(np.asarray(a) == bad, np.nan, 7.0)
         with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
@@ -2107,7 +2107,7 @@ class PinProducersTest(unittest.TestCase):
         import roadsys
         nk = 21
         ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
-        found = [(ll, np.ascontiguousarray(2.5 * np.arange(nk)), 2.0, 50.0, 4.0)]
+        found = [(ll, np.ascontiguousarray(2.5 * np.arange(nk)), 2.0, 50.0, 4.0, "k", 0)]
         bad = float(ll[7, 0])
         mark = np.float64(roadsys.MISSING_MARK).tobytes()
         for big in (1e308, -1e308):
@@ -2130,7 +2130,7 @@ class PinProducersTest(unittest.TestCase):
         for half in (np.nan, np.inf, -np.inf, -1.0):
             with self.subTest(half=half):
                 self.assertFalse(roadsys.half_ok(half))
-                found = [(ll, np.ascontiguousarray(2.5 * np.arange(nk)), 2.0, 50.0, half)]
+                found = [(ll, np.ascontiguousarray(2.5 * np.arange(nk)), 2.0, 50.0, half, "k", 0)]
                 with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
                     self.assertEqual(roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.full(len(a), 7.0)), [])
         self.assertTrue(roadsys.half_ok(0.0) and roadsys.half_ok(4.0))
@@ -2470,7 +2470,7 @@ class PinVoteInvariantTest(unittest.TestCase):
         ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
         ll2 = np.ascontiguousarray(np.stack([ll[:, 0], np.full(nk, -74.0001)], axis=1))
         arc = np.ascontiguousarray(2.5 * np.arange(nk))
-        found = [(ll, arc, 2.0, 50.0, 4.0), (ll2, arc, -1.0, 50.0, 4.0)]
+        found = [(ll, arc, 2.0, 50.0, 4.0, "k", 0), (ll2, arc, -1.0, 50.0, 4.0, "k", 1)]
         checked = 0
         for K in range(nk):
             bad = (float(ll[K, 0]), float(ll[K, 1]))
@@ -2780,6 +2780,11 @@ def _ref_pin_field(pxy, pz, qxy, qoff, cols, half, prm, qtaper=None, drop=()):
     return np.array(out, np.float64)
 
 
+def roadsys_region():
+    import roadsys
+    return roadsys.region(40.0, -74.0)[1]
+
+
 class PinIdentityTest(unittest.TestCase):
     """(tq259 r259c, Codex P2 2) A member is identified and ordered by its SOURCE, never by its packet: two P3b approaches
     of one geometry are one member whichever of them misses which input (round 4 dedup by packet bytes: three records'
@@ -2787,7 +2792,7 @@ class PinIdentityTest(unittest.TestCase):
     member count and the same field away from the hole, in every record order; a station missing the solve's height and
     one missing the ground's give the same identity. Kept ramps: ordered by their kept end, not by a hole's bytes."""
 
-    def _built(self, e0, lift, ground_bad=(), zsol_bad=()):
+    def _built(self, e0, lift, ground_bad=(), zsol_bad=(), canon=None):
         import roadshape
         import roadsys
         frame = roadsys.region(40.0, -74.0)[1]
@@ -2804,7 +2809,7 @@ class PinIdentityTest(unittest.TestCase):
             for y in ground_bad:
                 g[np.abs(q[:, 1] - y) < 1e-9] = np.nan
             return g
-        got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, zsol, [4.0], frame, ground)
+        got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, zsol, [4.0], frame, ground, canon)
         return got, st["q"], frame
 
     def _field(self, recs, frame, pe, pn):
@@ -2823,7 +2828,7 @@ class PinIdentityTest(unittest.TestCase):
         ref, q, frame = self._built(100.0, -1.0)
         yh = float(q[60, 1])                     # (the hole: one station mid-approach)
         far = (np.array([101.5]), np.array([float(q[120, 1])]))   # (beside both approaches, 20 m on from the hole)
-        y_rec = self._built(103.0, -2.0)[0]      # (a second source 3 m over, its own identity)
+        y_rec = self._built(103.0, -2.0, canon=[("y", False)])[0]      # (a second source 3 m over, its own deck end)
         la, lo, _ = frame.enu_to_geodetic(far[0], far[1], 0.0)
         la, lo = float(np.asarray(la)[0]), float(np.asarray(lo)[0])
         seen = set()
@@ -2853,13 +2858,133 @@ class PinIdentityTest(unittest.TestCase):
         self.assertEqual(got_z["pin_ids"], full["pin_ids"])
         self.assertEqual(len(got_z["pin_ids"]), len(got_z["pins"]))
 
+    def _chain(self, decks, hole=None):
+        """profile_chain (native solve) of one chain: decks [(part key, deck line (m, 2), deck height)], one ground road
+        from (100, 100) east; hole: an x where the stations' ground read is NaN (never a solve knot's)."""
+        import roadshape
+        from types import SimpleNamespace
+        fr = roadsys_region()
+        spec = SimpleNamespace(cls="primary", link=False, width=8.0, kind="paved")
+        gl = [np.array([[100.0, 100.0], [350.0, 100.0]])]
+        st = {"calls": []}
+
+        def ground(q):
+            q = np.asarray(q, np.float64)
+            st["calls"].append(q.copy())
+            out = np.full(len(q), 7.0)
+            if hole is not None and len(st["calls"]) > 1:
+                out[np.abs(q[:, 0] - hole) < 1e-8] = np.nan
+            return out
+        store = SimpleNamespace(frame=fr, _ground=ground)
+        parts = {k: (spec, np.asarray(ln, np.float64), np.full(len(ln), h + 7.0), None, 1) for k, ln, h in decks}
+        with mock.patch.object(roadshape, "_ground_lines", return_value=gl):
+            rec = roadshape.profile_chain(store, [k for k, _l, _h in decks], parts, {}, None)
+        return rec["_built"], st["calls"], fr
+
+    def _near(self, recs, fr, x):
+        import grading
+        import roadshape
+        from types import SimpleNamespace
+        e, n = np.array([x]), np.array([100.0])
+        la, lo = (np.asarray(v, np.float64) for v in fr.enu_to_geodetic(e, n, 0.0)[:2])
+        pins = roadshape.pins_near(recs, la[0], lo[0], la[0], lo[0], 50.0)
+        with mock.patch.object(grading, "PROFILE_PINS", lambda *a: pins):
+            f = grading._Planner._pin_field(SimpleNamespace(frame=fr), la, lo, e, n, np.full(1, 7.0))
+        return len(pins), np.asarray(f, np.float64).tobytes()
+
+    def test_two_chains_one_ground_road_are_two_members_whatever_is_missing(self):
+        """Codex r259d P2 2: two chains (decks ('x', 0) 100 m and ('xx', 0) 130 m, both ending at (100, 100), heights 2
+        and 4 m over the ground) each hang an approach off their own deck end onto ONE ground road: two members (two
+        sources), whichever record misses its first station's ground, in either record order, the field 44.95 m on
+        unchanged by the hole. c502aaa55: one id (the approach geometry), the least packet chose: +0.227 vs +0.467 m."""
+        import itertools
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        xa, calls_a, fr = self._chain([(("x", 0), [[0.0, 100.0], [100.0, 100.0]], 2.0)])
+        xb, _c, _f = self._chain([(("xx", 0), [[-30.0, 100.0], [100.0, 100.0]], 4.0)])
+        self.assertEqual((len(xa["pins"]), len(xb["pins"])), (1, 1))
+        self.assertTrue(xa["pin_ids"] != xb["pin_ids"], "two chains, one id")
+        knots = calls_a[0][:, 0]
+        st = [x for x in calls_a[1][:, 0] if not np.any(np.abs(knots - x) < 1e-8)]
+        hole = float(min(st))
+        ha = self._chain([(("x", 0), [[0.0, 100.0], [100.0, 100.0]], 2.0)], hole)[0]
+        hb = self._chain([(("xx", 0), [[-30.0, 100.0], [100.0, 100.0]], 4.0)], hole)[0]
+        self.assertTrue(np.isnan(np.asarray(ha["pins"][0][2])).any() or (np.asarray(ha["pins"][0][2]) > 1e300).any())
+        self.assertEqual(ha["pin_ids"], xa["pin_ids"])
+        seen = set()
+        for pair in ([xa, xb], [ha, xb], [xa, hb], [ha, hb]):
+            for perm in itertools.permutations(pair):
+                seen.add(self._near(list(perm), fr, 145.0))
+        self.assertEqual(len(seen), 1, seen)
+        self.assertEqual(next(iter(seen))[0], 2)
+        # (each chain's own field differs from the two's: both members count)
+        self.assertNotEqual(self._near([xa], fr, 145.0)[1], next(iter(seen))[1])
+        self.assertNotEqual(self._near([xb], fr, 145.0)[1], next(iter(seen))[1])
+
+    def test_a_deck_copy_under_two_keys_is_one_source_in_every_order(self):
+        """Codex r259d P2 2 (copies): one deck published under two part keys (('x', 0) as drawn, ('x', 1) the other way
+        round, a copy per cell), comp listing either first: the approach's id is the canonical (least key, its end in
+        that copy's way round) and the owner the same keys; two such records, a station hole in either or neither, in
+        every order: one member, the same field everywhere asked (the owner's solve digest picks the record, never
+        a packet). c502aaa55 keyed the kept copy (comp's first): ('x', 1) end 0 and ('x', 0) end 1 differed."""
+        import itertools
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        fwd = [[0.0, 100.0], [50.0, 100.0], [100.0, 100.0]]
+        dk = [(("x", 0), fwd, 2.0), (("x", 1), fwd[::-1], 2.0)]
+        r1, calls, fr = self._chain(dk)
+        r2 = self._chain(dk[::-1])[0]
+        self.assertEqual(len(r1["pins"]), 1)
+        self.assertEqual(r1["pin_ids"], r2["pin_ids"])
+        self.assertTrue(r1["pin_ids"] == [repr(((repr(("x", 0)), 1),)).encode()], "not the canonical (least key, end)")
+        self.assertEqual(r1["pin_owner"].split("|")[0], r2["pin_owner"].split("|")[0])
+        knots = calls[0][:, 0]
+        st = [x for x in calls[1][:, 0] if not np.any(np.abs(knots - x) < 1e-8)]
+        hole = float(min(st))
+        h1 = self._chain(dk, hole)[0]
+        h2 = self._chain(dk[::-1], hole)[0]
+        self.assertNotEqual(r1["pin_owner"], r2["pin_owner"])     # (two solves: the digest decides, not a packet)
+        self.assertEqual(h1["pin_owner"], r1["pin_owner"])        # (a station hole is no part of the owner)
+        for x in (120.0, 145.0):                                  # (20 m and more on from the hole)
+            seen = set()
+            for pair in ([r1, r2], [h1, r2], [r1, h2], [h1, h2]):
+                for perm in itertools.permutations(pair):
+                    seen.add(self._near(list(perm), fr, x))
+            with self.subTest(x=x):
+                self.assertEqual(len(seen), 1, seen)
+                self.assertEqual({n for n, _f in seen}, {1})
+
+    def test_kept_near_keeps_each_kept_end_by_part_and_end(self):
+        """Codex r259d P2 2 (kept ramps): _kept_near is one entry per kept end (part key, end), sorted by it, whatever
+        their content: two ends with the same ramp (line, arc, dz, ramp, half) are two ramps, a part met from two cells
+        once. c502aaa55 deduplicated by content (one ramp) and sorted by it."""
+        import roadsys
+        nk = 5
+        ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
+        arc = np.ascontiguousarray(2.5 * np.arange(nk))
+        kept = {("b", 0): [(1, ll, arc, 2.0, 50.0, 4.0)], ("a", 3): [(0, ll, arc, 2.0, 50.0, 4.0),
+                                                                    (1, ll, arc, 2.0, 50.0, 4.0)]}
+
+        class View:
+            def parts_published_short(self, cells, reg, m):
+                for k in (("b", 0), ("a", 3), ("a", 3)):
+                    yield k, None, None, None, None
+
+            def kept_of_part(self, k):
+                return kept.get(k, ())
+        roadsys._kept_memo.clear()
+        self.addCleanup(roadsys._kept_memo.clear)
+        with mock.patch.object(roadsys, "_decks_view", lambda fr: View()):
+            got = roadsys._kept_near(39.9999, -74.0001, 40.0001, -73.9999, lambda k: None)
+        self.assertEqual([(g[5], g[6]) for g in got], [(str(("a", 3)), 0), (str(("a", 3)), 1), (str(("b", 0)), 1)])
+
     def test_kept_ramps_order_by_their_kept_end(self):
         import roadshape
         import roadsys
         nk = 21
         ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
         arc = np.ascontiguousarray(2.5 * np.arange(nk))
-        found = [(ll, arc, -2.0, 50.0, 4.0), (ll, arc, -3.0, 50.0, 4.0)]
+        found = [(ll, arc, -2.0, 50.0, 4.0, "a", 1), (ll, arc, -3.0, 50.0, 4.0, "b", 0)]
         out = []
         for bad in (None, 0, 1):
             calls = {"n": 0}
