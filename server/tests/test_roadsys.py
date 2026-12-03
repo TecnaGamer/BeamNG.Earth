@@ -2954,6 +2954,21 @@ class PinIdentityTest(unittest.TestCase):
                 self.assertEqual(len(seen), 1, seen)
                 self.assertEqual({n for n, _f in seen}, {1})
 
+    def test_pin_id_rules(self):
+        """(tq259 r259d own adversarial pass) pin_id: a gap approach found from either deck end is one id (the sorted
+        pair), a copy that runs the other way flips the end, the least key of a copy group whichever copy was kept,
+        and a deck end's id never equals a gap's that contains it (a single source vs a pair)."""
+        import roadshape
+        canon = roadshape.pin_canon([[(("b", 1), False), (("a", 7), True)], [(("c", 0), False)]])
+        self.assertEqual(canon, [(str(("a", 7)), True), (str(("c", 0)), False)])
+        self.assertEqual(roadshape.pin_source(canon, 0, 0), (str(("a", 7)), 1))
+        g01 = roadshape.pin_id(canon, (0, 1, 2 * 1 + 0, 2))
+        g10 = roadshape.pin_id(canon, (1, 0, 2 * 0 + 1, 2))
+        self.assertEqual(g01, g10)
+        self.assertNotEqual(roadshape.pin_id(canon, (0, 1, -1, 1)), g01)
+        self.assertNotEqual(roadshape.pin_id(canon, (0, 1, -1, 1)), roadshape.pin_id(canon, (0, 0, -1, 1)))
+        self.assertEqual(roadshape.pin_id(None, (3, 1, -1, 0)), repr((("#3", 1),)).encode())
+
     def test_kept_near_keeps_each_kept_end_by_part_and_end(self):
         """Codex r259d P2 2 (kept ramps): _kept_near is one entry per kept end (part key, end), sorted by it, whatever
         their content: two ends with the same ramp (line, arc, dz, ramp, half) are two ramps, a part met from two cells
