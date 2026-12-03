@@ -327,13 +327,17 @@ def _shedding(submit):
 
 class _StateLock:
     """The module's one lock (_L below): a threading.Lock that knows whether the calling thread holds it (held; the
-    tests' "nothing is called out under the lock"). Not reentrant."""
+    tests' "nothing is called out under the lock"). Not reentrant: the thread that holds it and asks for it again
+    (a call out under it that came back in, against rule 3) gets a RuntimeError, not a wait for itself that would
+    stop every pool for good."""
 
     def __init__(self):
         self._l = threading.Lock()
         self._owner = None
 
     def acquire(self, blocking=True, timeout=-1):
+        if self._owner == threading.get_ident():
+            raise RuntimeError("pools._L asked for by the thread that holds it")
         got = self._l.acquire(blocking, timeout)
         if got:
             self._owner = threading.get_ident()
@@ -709,12 +713,15 @@ class RespawningPool:
                 return self._take(job)
             # (else cancelled while it waited: result_running's abandon)
         limit = self.tasks_per_child * self.workers
-        while self.tasks_per_child:
+        # (not once SHUT: nothing is queued and no executor is made any more, _renew would refuse. A stopped burst has
+        # no such queue: ElasticPool makes its bursts without tasks_per_child)
+        while self.tasks_per_child and self._state != SHUT:
             cell = self._cell
             if cell is not self._gen_cell:      # (rotated, recycled or made again meanwhile: a new generation)
                 self._gen_cell, self._gen_jobs = cell, 0
             full = self._gen_jobs >= limit
-            if getattr(cell.ex, "_broken", False) and self._gen_active == 0 and (self._gen or full):
+            if getattr(cell.ex, "_broken", False) and self._gen_active == 0 \
+                    and (self._gen or (full and self._state == RUNNING)):
                 # A broken executor (its process died: the system short of memory, a native crash, a process that
                 # could not start) is made again here, at most every RESPAWN_S, the jobs kept in the queue meanwhile.
                 # Before 1.10.1 only a submit made it again: a generation that filled while broken asked rotate()
@@ -852,9 +859,9 @@ class RespawningPool:
         """(under _L) cell's executor is broken: a new one in use unless one was made meanwhile; the cell in use.
         BrokenProcessPool when none may be made: within RESPAWN_S of the last, or the pool a stopped burst's or shut
         (rule 5)."""
-        if self._cell is not cell:
+        if self._cell is not cell and self._state != SHUT:
             return self._cell
-        if self._fixed():
+        if self._fixed():           # (SHUT: the executor in use is shut down, or about to be: rule 4)
             raise BrokenProcessPool(f"{self.name} pool broken and stopped: not made again")
         if now - self._last < RESPAWN_S:
             raise BrokenProcessPool(f"{self.name} pool broken again within {RESPAWN_S:.0f} s")
