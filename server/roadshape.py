@@ -998,6 +998,38 @@ def _pin_stations(xy, two):
     return s, t, d_of(t)
 
 
+def _station_ground(ground, allq, poff):
+    """(tq259 r259c, Codex P2 1) The ground at the approaches' pin stations (allq, the approaches' runs at poff), one
+    call; a read that is not at hand (dem.DemUnavailable, netfetch.FetchError) takes out only the stations it fails
+    at: read again per approach, then per station in an approach that fails, a failing station NaN (a missing knot:
+    its two segments out), the build faulted (revisit.fault here: the chain is solved again later, never kept). Round
+    4's one call raised for one station and profile_built's caller dropped the whole built profile, both approaches
+    and every deck height (roads.py, today's heights). Every read at hand: the one call, the same bits (the store's
+    ground is per point: elev and the frame's conversions are elementwise)."""
+    import dem
+    import netfetch
+    import revisit
+    miss = (dem.DemUnavailable, netfetch.FetchError)
+    try:
+        return np.asarray(ground(allq), np.float64)
+    except miss:
+        pass
+    revisit.fault(here=True)
+    gz = np.full(len(allq), np.nan)
+    for a, b in zip(poff[:-1], poff[1:]):
+        try:
+            gz[a:b] = np.asarray(ground(np.ascontiguousarray(allq[a:b])), np.float64)
+            continue
+        except miss:
+            pass
+        for k in range(a, b):
+            try:
+                gz[k] = float(np.asarray(ground(np.ascontiguousarray(allq[k:k + 1])), np.float64)[0])
+            except miss:
+                pass
+    return gz
+
+
 def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame, ground):
     """profile_chain's built outputs of a solved chain: {"deck_z": {part key: heights per vertex of its line as
     published}, "pins": [(lat (n,), lon (n,), dz (n,), height today (n,), half width, fade (n,), share (n,))] (tq259: a
@@ -1059,7 +1091,7 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
     h = hashlib.sha256()
     if pxy:
         allq = np.ascontiguousarray(np.concatenate(pxy), np.float64)
-        gz = np.asarray(ground(allq), np.float64)
+        gz = _station_ground(ground, allq, poff)
         qla, qlo, qh = (np.asarray(v, np.float64) for v in frame.enu_to_geodetic(allq[:, 0], allq[:, 1], gz))
     for i in range(len(ameta)):
         if lines[i] is None:

@@ -1455,30 +1455,52 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         fin = (pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)
         if not (fin[1:] & fin[:-1]).any():
             continue                        # (no segment can be present: an inert member, field_core skips it)
-        allf = bool(fin.all())
-        fp = pts if allf else pts[fin]
+        fp = pts[fin]
         box = [float(fp[:, 0].min()), float(fp[:, 1].min()), float(fp[:, 0].max()), float(fp[:, 1].max())]
-        nb = []
+        nb, gone = [], set()
         for q in fast._ef.roadsys_squares_of_box(box):
             q = tuple(q)
             if q not in cache:
                 cache[q] = square(fid, frame, q, cell_fn, ground_ll)
             if cache[q] is None:
-                return None, None
-            nb.append(cache[q])
+                gone.add(q)             # (square() faulted the scope: not kept, asked again)
+            else:
+                nb.append(cache[q])
+        if gone:
+            # (tq259 r259c, Codex P2 1: an unavailable square takes out only the stations that read it, never the
+            # square's every line: round 4 returned None for the whole square when one station's band reached a
+            # neighbour not at hand (another line's -5 m cut lost). A station reads the squares roadsys_squares_of_box
+            # gives for its own point (the rule the box above uses: a superset of square.rs weights(q), the only squares
+            # blend reads at q); one needing a square not at hand is not present (a missing knot, its vote kept), the
+            # rest blended over the squares at hand: blend is per point, so their heights are the same bits)
+            for k in np.flatnonzero(fin):
+                x, y = float(pts[k, 0]), float(pts[k, 1])
+                if any(tuple(q) in gone for q in fast._ef.roadsys_squares_of_box([x, y, x, y])):
+                    fin[k] = False
+            if not (fin[1:] & fin[:-1]).any():
+                continue
+            fp = pts[fin]
+        allf = bool(fin.all())
         if allf:
             z = np.asarray(fast._ef.roadsys_blend(nb, pts, tans, [feat] * len(pts), False), np.float64)
             la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
             la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-            own = _regions_of(la, lo) == fid
+            # (tq259 r259c, Codex P2 1: a station whose converted lat/lon is non-finite is not present; _regions_of
+            # raised on it and the grader dropped every pin of the query. All finite: the same call, the same bits)
+            own = finite(la, lo)
+            if own.all():
+                own = _regions_of(la, lo) == fid
+            elif own.any():
+                own[own] = _regions_of(la[own], lo[own]) == fid
         else:                               # (the blend and the conversion are per point: roadsysbind.rs roadsys_blend)
             z, la, lo = (np.full(len(pts), MISSING_MARK) for _ in range(3))
             tf = np.ascontiguousarray(np.asarray(tans, np.float64)[fin])
             z[fin] = np.asarray(fast._ef.roadsys_blend(nb, np.ascontiguousarray(fp), tf, [feat] * len(fp), False), np.float64)
             fa, fo, _ = frame.enu_to_geodetic(fp[:, 0], fp[:, 1], 0.0)
             la[fin], lo[fin] = np.asarray(fa, np.float64), np.asarray(fo, np.float64)
-            own = fin.copy()
-            own[fin] = _regions_of(la[fin], lo[fin]) == fid
+            own = fin & finite(la, lo)
+            if own.any():
+                own[own] = _regions_of(la[own], lo[own]) == fid
         # (tq259, Codex r252r3 P2: a station without a blended height (roadsys_blend NaN: no square answers) stays, a
         # missing knot downstream; round 3 split the line there)
         if not (own[1:] & own[:-1]).any():
@@ -1500,7 +1522,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         out.append((np.ascontiguousarray(pts), np.round(la, 9), np.round(lo, 9), np.asarray(z, np.float64),
                     round(float(half), 3), np.round(np.asarray(w, np.float64), 4), np.round(np.asarray(share, np.float64), 4),
                     np.round(np.asarray(hand, np.float64), 4), np.round(np.asarray(low, np.float64), 4)) + extra)
-    entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
+    entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items() if v is not None)), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
         if not revisit.scope_short():           # (every square it read complete: kept for the next query)

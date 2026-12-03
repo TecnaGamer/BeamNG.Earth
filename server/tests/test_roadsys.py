@@ -2203,9 +2203,10 @@ class PinVoteInvariantTest(unittest.TestCase):
     approach (its ground, its converted height or coordinates missing, its dz or height overflowing the packet), and
     the stated solve boundary (a non-finite knot of the solve's geometry: that approach has no stations)."""
 
-    def _square(self, fid, frame, sq, lines, blend_of):
+    def _square(self, fid, frame, sq, lines, blend_of, gone=()):
         """run(variant) -> field at the points: lines [(feat, pts, low)], blend_of(feat, p) -> z; variant (kind, line
-        index, station): 'x'/'y' (NaN), 'xinf', 'xfar', 'blend', 'today' or None (all finite)."""
+        index, station): 'x'/'y' (NaN), 'xinf', 'xfar', 'blend', 'today', 'blendk' (station: a list, each NaN blended,
+        matched by its point) or None (all finite); gone: squares not at hand (square() None, as a short read)."""
         import grading
         import roadsys
         state = {"var": None}
@@ -2242,6 +2243,10 @@ class PinVoteInvariantTest(unittest.TestCase):
             v = state["var"]
             if v is not None and v[0] == "blend" and feats[0] == lines[v[1]][0]:
                 z[np.asarray(p)[:, 1] == lines[v[1]][1][v[2]][1]] = np.nan
+            if v is not None and v[0] == "blendk" and feats[0] == lines[v[1]][0]:
+                pp = np.asarray(p)
+                for k in v[2]:
+                    z[(pp[:, 0] == lines[v[1]][1][k][0]) & (pp[:, 1] == lines[v[1]][1][k][1])] = np.nan
             return z
 
         def today(a, b):
@@ -2251,7 +2256,12 @@ class PinVoteInvariantTest(unittest.TestCase):
             if "ll" in miss:
                 t[(a == miss["ll"][0]) & (b == miss["ll"][1])] = np.nan
             return t
-        for p in (mock.patch.object(roadsys, "square", lambda f, fr, q, c, g: Sq() if (f, tuple(q)) == (fid, sq) else blank),
+        def sqfn(f, fr, q, c, g):
+            if tuple(q) in gone:
+                revisit.fault(here=True)        # (as square() does for a short read)
+                return None
+            return Sq() if (f, tuple(q)) == (fid, sq) else blank
+        for p in (mock.patch.object(roadsys, "square", sqfn),
                   mock.patch.object(roadsys, "TUNNELS", False), mock.patch.object(roadsys, "KEEP_ON", False),
                   mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(fast._ef, "roadsys_blend", blend),
                   mock.patch.object(grading, "PROFILE_PINS",
@@ -2355,6 +2365,120 @@ class PinVoteInvariantTest(unittest.TestCase):
         self.assertEqual(np.flatnonzero(np.isnan(la)).tolist(), [2])
         self.assertTrue(np.isnan(got[0][3][2]))
         self.assertEqual(len(got[0][8]), nk)
+
+    def test_an_unavailable_square_takes_out_only_the_stations_that_read_it(self):
+        """Codex r259c P2 1: a neighbour square not at hand (square() None, the scope faulted) is the field of exactly
+        the stations whose own blend reads it (roadsys_squares_of_box of the point: x past 1750 m reads square (1, 0))
+        missing, every other station and line as with it at hand. Line A (x 1700-1745, every station digging 5 m)
+        never reads it; line B (x 1730-1770) crosses the band, voting not at all, everywhere, or at one station K
+        (each in turn). a0c0d7c66 returned None for the whole square: A's -5 m cut lost (Codex: one endpoint across
+        the band made a separate line's cut vanish)."""
+        import fast
+        import roadsys
+        fid, frame = roadsys.region(40.0, -74.0)
+        ax = 1700.0 + 2.5 * np.arange(19)
+        bx = 1730.0 + 2.5 * np.arange(17)
+        a_pts = np.stack([ax, np.full(len(ax), 1000.0)], axis=1)
+        b_pts = np.stack([bx, np.full(len(bx), 1006.0)], axis=1)
+        need = [k for k in range(len(bx)) if (1, 0) in [tuple(q) for q in fast._ef.roadsys_squares_of_box(
+            [float(bx[k]), 1006.0, float(bx[k]), 1006.0])]]
+        self.assertTrue(0 < len(need) < len(bx))
+        self.assertFalse(any((1, 0) in [tuple(q) for q in fast._ef.roadsys_squares_of_box([float(x), 1000.0, float(x), 1000.0])]
+                             for x in ax))
+        pe, pn = np.array([1720.0, 1740.0, 1755.0, 1765.0]), np.array([1000.0, 1003.0, 1006.0, 1004.0])
+        dig = lambda f, p: np.full(len(p), 2.0)
+        votes = [("none", np.zeros(len(bx))), ("all", np.ones(len(bx)))] + [
+            ("one%d" % K, np.eye(len(bx))[K]) for K in range(len(bx))]
+        for name, low in votes:
+            with self.subTest(vote=name):
+                lines = [("A", a_pts, np.ones(len(ax))), ("B", b_pts, low)]
+                ref = self._square(fid, frame, (0, 0), lines, dig)(("blendk", 1, need), pe, pn)
+                got = self._square(fid, frame, (0, 0), lines, dig, gone={(1, 0)})(None, pe, pn)
+                self.assertEqual(got.tobytes(), ref.tobytes(), (name, got, ref))
+                self.assertAlmostEqual(got[0], -5.0, places=3)
+
+    def test_a_non_finite_converted_coordinate_is_that_station_missing(self):
+        """Codex r259c P2 1 (second probe): one station's converted latitude (or longitude) NaN with finite x/y is that
+        station missing (the field of it missing today), never a raise in _regions_of that dropped every pin of the
+        query (a0c0d7c66). Every station of B in turn, B voting at that station only or everywhere."""
+        import roadsys
+        fid, frame = roadsys.region(40.0, -74.0)
+        nk = 12
+        n = 100.0 + 2.5 * np.arange(nk)
+        a_pts = np.stack([np.full(nk, 100.0), n], axis=1)
+        b_pts = np.stack([np.full(nk, 106.0), n], axis=1)
+        pe, pn = np.array([106.5, 103.0, 106.5]), np.array([111.0, 111.0, 101.0])     # (off every station)
+        real = type(frame).enu_to_geodetic
+        bad = {}
+
+        def conv(self_, e, n_, h):
+            la, lo, hh = (np.array(v, np.float64) for v in real(self_, e, n_, h))
+            if bad and np.ndim(e):
+                m = (np.asarray(e) == bad["p"][0]) & (np.asarray(n_) == bad["p"][1])
+                (la if bad["c"] == "la" else lo)[m] = np.nan
+            return la, lo, hh
+        p = mock.patch.object(type(frame), "enu_to_geodetic", conv)
+        p.start()
+        self.addCleanup(p.stop)
+        for vote in ("one", "all"):
+            for K in range(nk):
+                low = np.eye(nk)[K] if vote == "one" else np.ones(nk)
+                run = self._square(fid, frame, (0, 0), [("A", a_pts, np.ones(nk)), ("B", b_pts, low)],
+                                   lambda f, p_: np.full(len(p_), 2.0 if f == "A" else 7.0))
+                ref = run(("today", 1, K), pe, pn)
+                for c in ("la", "lo"):
+                    with self.subTest(vote=vote, K=K, c=c):
+                        bad.update(p=tuple(b_pts[K]), c=c)
+                        try:
+                            got = run(None, pe, pn)
+                        finally:
+                            bad.clear()
+                        self.assertEqual(got.tobytes(), ref.tobytes(), (vote, K, c, got, ref))
+
+    def test_p3b_a_ground_read_not_at_hand_takes_only_its_station(self):
+        """Codex r259c P2 1 (P3b): the ground not at hand (dem.DemUnavailable, netfetch.FetchError) at one station is
+        that station missing, exactly as a NaN ground there, every other station's bytes the finite approach's, and the
+        build faulted (revisit: re-solved, never kept). a0c0d7c66's one ground call raised out of _built: the whole
+        built profile dropped (roads.py: today's heights)."""
+        import dem
+        import netfetch
+        import roadsys
+        st = {}
+
+        def ground(q):
+            q = np.asarray(q)
+            if "i" in st and np.any((q[:, 0] == st["p"][0]) & (q[:, 1] == st["p"][1])):
+                if st["kind"] == "nan":
+                    g = np.full(len(q), 7.0)
+                    g[(q[:, 0] == st["p"][0]) & (q[:, 1] == st["p"][1])] = np.nan
+                    return g
+                raise st["kind"]("not at hand")
+            return np.full(len(q), 7.0)
+        pts = {}
+        self._approach(ground=lambda q: (pts.__setitem__("q", np.array(q)), np.full(len(q), 7.0))[1])
+        base = self._approach()
+        nq = len(pts["q"])
+        checked = 0
+        for i in range(0, nq, 5):
+            st.update(i=i, p=tuple(pts["q"][i]), kind="nan")
+            ref = self._approach(ground=ground)
+            for kind in (dem.DemUnavailable, netfetch.FetchError):
+                with self.subTest(i=i, kind=kind.__name__):
+                    st["kind"] = kind
+                    f0 = revisit.faults()
+                    got = self._approach(ground=ground)
+                    self.assertGreater(revisit.faults(), f0)
+                    self.assertEqual(len(got), len(ref))
+                    for g, r in zip(got, ref):
+                        for c in range(7):
+                            self.assertEqual(np.asarray(g[c], np.float64).tobytes(), np.asarray(r[c], np.float64).tobytes(), c)
+                    checked += 1
+        st.clear()
+        f0 = revisit.faults()
+        again = self._approach(ground=ground)
+        self.assertEqual(revisit.faults(), f0)             # (every read at hand: no fault, the same bytes)
+        self.assertEqual([np.asarray(p[2]).tobytes() for p in again], [np.asarray(p[2]).tobytes() for p in base])
+        self.assertGreater(checked, 10)
 
     def _approach(self, frame=None, zsol=None, ground=None, xy=None, nk=60):
         import roadshape
