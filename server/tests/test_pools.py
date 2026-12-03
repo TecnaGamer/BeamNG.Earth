@@ -36,6 +36,35 @@ class _Proc:
             self.ex.die()
 
 
+class _Mgr:
+    """CPython's executor manager thread stand-in (StandIn._executor_manager_thread): stored by the executor's first
+    submit before its start(), which may raise (StandIn.mgr_fails; CPython then keeps it stored, never started, and
+    the executor not broken); ident set once started; alive until its executor is shut down with nothing left to run,
+    or breaks. Without it started no job of its executor runs, breaks or completes."""
+    n = 0
+
+    def __init__(self, ex):
+        self.ex, self.ident, self.ended = ex, None, False
+
+    def start(self):
+        if StandIn.mgr_fails:
+            StandIn.mgr_fails -= 1
+            raise RuntimeError("stand-in: can't start new thread")
+        _Mgr.n += 1
+        self.ident = _Mgr.n
+
+    def is_alive(self):
+        return self.ident is not None and not self.ended
+
+    def join(self, timeout=None):
+        if self.ident is None:
+            raise RuntimeError("cannot join thread before it is started")
+        import time
+        deadline = time.monotonic() + (30 if timeout is None else timeout)
+        while not self.ended and time.monotonic() < deadline:
+            time.sleep(0.001)
+
+
 class StandIn:
     """A ProcessPoolExecutor stand-in (stand_in: patched over pools.ProcessPoolExecutor): no process, a job running in
     one of its `_max_workers` places or queued behind them until the test ends it (finish, die). It notes (faults)
@@ -46,6 +75,8 @@ class StandIn:
     process in it). gap: called once inside the next submit, before the job is in (the moment between a job's choice
     of its executor and its arrival)."""
     made, faults, born_broken, procs, gap, cb = [], [], False, False, None, []
+    mgr_fails = submit_fails = 0     # (the next manager start()s / submits that raise, the job registered first)
+    shut_raises = []                # (exceptions the next shutdown calls raise, one each, before anything is done)
     lock = threading.RLock()
 
     @staticmethod
@@ -66,6 +97,7 @@ class StandIn:
         self._max_workers = args[0] if args else 1
         self._processes, self._broken = {}, StandIn.born_broken
         self.shut, self.jobs, self.tries, self.workers = [], [], 0, []
+        self._executor_manager_thread = self.mgr = None
         StandIn.made.append(self)
 
     def submit(self, call, fn, args, kwargs):
@@ -89,11 +121,23 @@ class StandIn:
                 q = _Proc(self)             # (as the spawn context's executor: one more process in this submit while
                 self.workers.append(q)      # none is idle, in its own dict, which its manager thread keeps)
                 self._processes[q.pid] = q
+            if StandIn.submit_fails:        # (CPython: a process that cannot start, after the job is registered)
+                StandIn.submit_fails -= 1
+                raise OSError("stand-in: no process")
+            if self.mgr is None:            # (CPython: stored, then started, in the first submit)
+                self.mgr = self._executor_manager_thread = _Mgr(self)
+                self.mgr.start()
             self._start()
             return f
 
+    def dispatching(self):
+        """Its manager thread started: its jobs are handed to its processes (and fail when it breaks)."""
+        return self.mgr is not None and self.mgr.ident is not None
+
     def _start(self):
         """The queued jobs moved to the free places (running: no longer cancelled, as the executor's)."""
+        if not self.dispatching():
+            return
         for j in self.jobs:
             if sum(1 for k in self.jobs if k[4] and not k[0].done()) >= self._max_workers:
                 break
@@ -110,12 +154,15 @@ class StandIn:
                 for q in self.workers:
                     if q._popen.returncode is None:
                         q._popen.returncode = 0
+                if self.mgr is not None:
+                    self.mgr.ended = True
 
     def finish(self, n=None):
-        """Its first n jobs not done (all of them) run, each as its place frees. How many."""
+        """Its first n jobs not done (all of them) run, each as its place frees. How many (none without its manager
+        thread started)."""
         done = 0
         with StandIn.lock:
-            while self.left() and (n is None or done < n):
+            while self.dispatching() and self.left() and (n is None or done < n):
                 self._start()
                 f, fn, args, kwargs, _running = self.left()[0]
                 try:
@@ -131,22 +178,28 @@ class StandIn:
 
     def die(self):
         """Its process died: broken, its jobs failed and its other processes ended (as the executor's own thread
-        does)."""
+        does; without one started, the process alone ends: nothing sees it)."""
         with StandIn.lock:
-            self._broken = True
             for q in self.workers:
                 if q._popen.returncode is None:
                     q._popen.returncode = -9
+            if not self.dispatching():
+                return
+            self._broken = True
             for j in self.left():
                 self._complete(j[0], True, "set_exception", BrokenProcessPool("stand-in: died"))
+            self.mgr.ended = True
 
     def shutdown(self, wait=True, *, cancel_futures=False):
         if pools._L.held():
             StandIn.faults.append("shutdown under _L")
         if StandIn.own_thread(self, breaking=True) or (wait and StandIn.own_thread(self)):
             StandIn.faults.append("shutdown from its own thread (CPython: waits for itself)")
+        if StandIn.shut_raises:
+            raise StandIn.shut_raises.pop(0)
         with StandIn.lock:
             self.shut.append((wait, cancel_futures))
+            self._executor_manager_thread = None        # (CPython drops its references at the end of a shutdown)
             if StandIn.procs:
                 self._processes = None
             if cancel_futures:
@@ -166,6 +219,8 @@ def stand_in():
     """pools with StandIn executors, no queue thread (RespawningPool._THREAD: the test runs _pump itself) and no
     memory watch thread; the stopped bursts listed meanwhile forgotten after."""
     StandIn.made, StandIn.faults, StandIn.born_broken, StandIn.procs, StandIn.gap = [], [], False, False, None
+    StandIn.mgr_fails = StandIn.submit_fails = 0
+    StandIn.shut_raises = []
     with pools._L:
         before = list(pools._draining)
     try:
@@ -726,23 +781,43 @@ class GateLifecycleTest(unittest.TestCase):
             self.assertEqual(([e.tries for e in ex.made], p.respawns, p.inflight), ([0, 0], 1, 0))
             self.assertEqual(ex.made[0].shut, [(False, True)], "the broken one shut down")
             ex.born_broken = False
+            # (tq259, Codex r259-ram P1: any other error before the executor's manager thread started leaves the job
+            # where nobody hands it to a process: poisoned, made again as a broken one is, once; the second error is
+            # the caller's)
             q = pools.RespawningPool("test", 1)
-
-            def boom(*_a):
-                raise RuntimeError("no executor")
-            q._pool.submit = boom
-            with self.assertRaises(RuntimeError):
+            ex.submit_fails = 2
+            with self.assertLogs("earthd.pools", "WARNING"), self.assertRaises(OSError):
                 q.submit(abs, -1)
-            self.assertEqual((len(ex.made), q.respawns, q.inflight), (3, 0, 0), "not tried again")
+            self.assertEqual((len(ex.made), q.respawns, q.inflight), (4, 1, 0), "tried on one new executor")
+            self.assertEqual(ex.made[2].shut, [(False, False)], "the poisoned one shut down (its job never ran)")
+            # (with its manager thread started the job may be queued and run there: the error is the caller's at
+            # once, the job not given to another executor too (it would run twice); the next job gets a new one)
+            r = pools.RespawningPool("test", 1)
+            first = r.submit(abs, -1)
+            exr = r._pool
+            ex.submit_fails = 1
+            with self.assertRaises(OSError):
+                r.submit(abs, -2)
+            self.assertEqual((r.respawns, r.inflight, r._cell.poisoned), (0, 1, True), "not tried again")
+            self.assertEqual(len(exr.jobs), 2, "the job is in the poisoned executor (it runs there, once)")
+            r._last = -float("inf")
+            with self.assertLogs("earthd.pools", "WARNING"):
+                third = r.submit(abs, -3)
+            self.assertIsNot(r._pool, exr)
+            exr.finish()
+            r._pool.finish()
+            self.assertEqual((first.result(timeout=0), third.result(timeout=0), r.inflight), (1, 3, 0))
             self.assertEqual(ex.faults, [])
 
     def test_a_failed_handoffs_callback_may_shut_the_pool_down(self):
         import threading
+        import time
         p, fut = self._held(thread=False)
 
         def boom(*_a, **_k):
             raise RuntimeError("no executor")
         p._pool.submit = boom
+        p._last = time.monotonic()          # (tq259: not made again, RESPAWN_S: the error is the caller's)
         fut.add_done_callback(lambda _f: p.shutdown(wait=False))
         with pools._L:
             p._handed.clear()               # (the slot free again: the held job's turn)
@@ -1155,11 +1230,15 @@ class OverLimitTest(unittest.TestCase):
                 self.assertIsNone(p.extra, f"{how}: the job submitted meanwhile started no burst")
                 self.assertEqual(p.extra_starts, 1)
                 self.assertEqual(ex._state, pools.SHUT)
-                self.assertEqual(pools.bursts_draining(), 0, f"{how}: no process of its own: forgotten once shut")
+                # (tq259, Codex r259-ram P2 2: a stopped burst's manager thread runs and completes its jobs: listed
+                # until it has ended; an idle one's ends with its shutdown)
+                self.assertEqual(pools.bursts_draining(), 1 if how == "stop" else 0,
+                                 f"{how}: no process of its own: listed while its manager thread has jobs to run")
                 self.assertEqual(p.inflight, 4 if how == "stop" else 2, f"{how}: its jobs counted until done")
                 for e in made.made:
                     e.finish()
                 self.assertEqual(p.inflight, 0)
+                self.assertEqual(pools.bursts_draining(), 0, f"{how}: forgotten once its manager thread ended")
                 self.assertTrue(all(f.done() for f in futs))
             self.assertEqual(made.faults, [])
 
@@ -1269,12 +1348,12 @@ class OverLimitTest(unittest.TestCase):
             a.set_result(1)                                 # (the base's job ends)
             self.assertEqual((p.inflight, p.base.inflight), (1, 0))
             self.assertTrue(p.stop_burst("test"))
-            self.assertEqual((p.extra, p.draining(), burst._state), (None, 0, pools.SHUT),
-                             "no burst, none listed (a stand-in has no process)")
+            self.assertEqual((p.extra, p.draining(), burst._state), (None, 1, pools.SHUT),
+                             "no burst, the stopped one listed (its manager thread has its job to run)")
             self.assertEqual(p.inflight, 1, "the burst's job counted")
             self.assertEqual((p.extra_starts, p.extra_stops), (1, 1))
-            b.set_result(2)
-            self.assertEqual(p.inflight, 0)
+            burst._pool.finish()
+            self.assertEqual((p.inflight, p.draining()), (0, 0), "its job done: forgotten")
             self.assertEqual(made.faults, [])
 
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
@@ -1699,6 +1778,7 @@ class World:
         st.enter_context(unittest.mock.patch.object(
             pools, "_offload", lambda fn: not w.no_offload and (w.offloaded.append(fn) or True)))
         st.enter_context(unittest.mock.patch.object(pools, "_on_manager_thread", StandIn.own_thread))
+        st.enter_context(unittest.mock.patch.object(pools, "_on_feeder_thread", lambda: False))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_make", make))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_install", install))
         st.enter_context(unittest.mock.patch.object(pools.ElasticPool, "_start_burst", start_burst))
@@ -1790,14 +1870,14 @@ class World:
     def run_one(self):
         """The oldest job of the first executor that has one runs. False when none has."""
         for e in list(StandIn.made):
-            if e.left():
-                e.finish(1)
+            if e.left() and e.finish(1):
                 return True
         return False
 
     def pump(self):
-        """The queue threads' turn (and the threads a cell's shutdown was offloaded to)."""
-        while self.offloaded:
+        """The queue threads' turn (and the threads a cell's shutdown was offloaded to: not from inside a callback on
+        an executor's own thread, those threads are not it)."""
+        while self.offloaded and not StandIn.own_thread():
             self.offloaded.pop(0)()
         for m in list(self.members):
             if id(m) in self.woken and (getattr(m._cv, "rang", False) or m._held or m.tasks_per_child):
@@ -1841,8 +1921,8 @@ class World:
             for c in m._old:        # (rule 8: forward-only, no job chosen for a retired executor)
                 t.assertIsNotNone(c.closing, f"{what}: a retired executor not closing")
                 t.assertEqual(c.handing, 0, f"{what}: a job on its way to a retired executor at rest")
-                if not self.offloaded:
-                    t.assertTrue(c.down, f"{what}: a retired executor at rest not shut down")
+                if not self.offloaded:      # (or its call raised: owed again at the next look, _retry)
+                    t.assertTrue(c.down or c.fails, f"{what}: a retired executor at rest not shut down")
             if m._state == pools.SHUT:
                 t.assertEqual((len(m._held), len(m._gen), m._spare), (0, 0, None), f"{what}: shut")
                 if not self.offloaded:
