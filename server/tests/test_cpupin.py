@@ -892,7 +892,7 @@ class GamePidsTest(unittest.TestCase):
             return real_open(path, *a, **k)
         with mock.patch.object(cpupin, "WIN", False), \
                 mock.patch.object(cpupin.os, "listdir", return_value=list(procs) + ["self"]), \
-                mock.patch.object(cpupin.os, "stat", return_value=mock.Mock(st_uid=os.getuid())), \
+                mock.patch.object(cpupin.os, "stat", return_value=mock.Mock(st_uid=getattr(os, "getuid", int)())), \
                 mock.patch.object(cpupin.os, "readlink", side_effect=lambda p: procs[p.split("/")[2]][0]), \
                 mock.patch("builtins.open", side_effect=fake_open):
             self.assertEqual(cpupin.game_pids(), [11])
