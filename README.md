@@ -557,11 +557,20 @@ and remembered; `default` goes back. Move the old cache folder there first to ke
 deleted in the background while you play (no long wait for the many small files). The in-game **Clear cache** button
 keeps the area around you.
 
-**Cars or the ground black from orbit (the 3D map):** the game may still be using an old compiled copy of its sky
-shader. Close BeamNG.drive, then delete these files in the `temp/shaders` folder of the game's user folder (the app's
-"Sky" line at start names the folder it found): `shaders.db`, `shaders.d3d12.db`, `pipelinecache.d3d12.db`,
-`shaders.vk.db` and `pipelinecache.vk.db`. The app never deletes them itself. The next start may take longer once
-while the game builds its shaders again.
+**Sky shader cache (cars or the ground black from orbit, the 3D map):** the game may still be using an old compiled
+copy of the sky shader the app patches (in a test with Vulkan on Linux its cache kept the old copy after the shader's
+text changed). When the app starts the native Linux game itself, it passes `-noLoadShaderCache`: the game then skips
+loading its shader cache for that start, compiles the shaders it uses from the text it opens, and writes its cache
+again. Loading took about 3 s longer in one test (one PC, a stock map, Vulkan); other maps and the Steam Deck may
+differ, and a later start through Steam may still use an old copy. The app's "Shader cache" line at start says whether
+the game's log confirmed it. Starts the app doesn't make itself (through Steam, the Windows build under Proton,
+Windows, a game already running, `--no-game`): the line says the cache's freshness is unknown. If objects are black
+there: close BeamNG.drive, then in the `temp/shaders` folder of the user folder the game really uses (its `beamng.log`
+names it on the "user path" line) delete `shaders.db`, `shaders.d3d12.db`, `pipelinecache.d3d12.db`, `shaders.vk.db`
+and `pipelinecache.vk.db`; or add `-noLoadShaderCache` to the game's Steam launch options (native Linux; untested with
+Proton and on Windows). The next start may take longer while the game builds its shaders again. The shader-cache
+feature never touches `temp/shaders` itself (the app still writes its mod, settings and its own temporary files in
+the user folder as before).
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.

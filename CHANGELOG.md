@@ -118,12 +118,15 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - **Black cars and ground above the atmosphere (the 3D map from orbit)**: the game can keep an old compiled copy of
-  the sky shader the launcher patches, so objects may still turn black from orbit after the patch. The launcher no
-  longer moves or deletes the game's shader caches at all (it used to move the Vulkan ones). Instead it should say at
-  start when the caches may be out of date, on Linux, Proton and Windows alike, and which files to delete by hand:
-  close BeamNG.drive, then delete `shaders.db`, `shaders.d3d12.db`, `pipelinecache.d3d12.db`, `shaders.vk.db` and
-  `pipelinecache.vk.db` in the `temp/shaders` folder of the game's user folder. The next start may take a minute
-  longer while the game builds its shaders again.
+  the sky shader the launcher patches. On Linux, when the launcher starts the native game itself, it now passes
+  `-noLoadShaderCache`, so the game should compile the patched shader again instead of reusing the old copy; loading
+  took about 3 s longer in one test (one PC, Vulkan). The launcher no longer moves, deletes or looks at the game's
+  shader caches. Starts through Steam, the Windows build under Proton and Windows are untested with this: there the
+  launcher's "Shader cache" line says the cache's freshness is unknown, and the README (Sky shader cache) lists the
+  files to delete by hand with the game closed.
+- Linux: Steam launch options may now also be found in the current Steam account's own settings (where newer Steam
+  clients keep them), and quoted words (a folder with spaces) are read as one, as Steam's shell reads them. The start
+  screen no longer prints the launch options themselves, only how many were used.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
