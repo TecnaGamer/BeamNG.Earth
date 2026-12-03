@@ -323,10 +323,12 @@ def watch_parent(world_server=False):
 
 
 def run_server(argv):
-    """In this process: server/earthd.py with argv (the --server mode of the packaged app)."""
-    watch_parent(world_server=True)
+    """In this process: server/earthd.py with argv (the --server mode of the packaged app). The parent watch (a thread)
+    is started by earthd.main right after its cores' split (START_GUARD), which wants the process at one thread (tq259:
+    cpupin.start_split)."""
     sys.path.insert(0, os.path.join(ROOT, "server"))
     import earthd
+    earthd.START_GUARD = lambda: watch_parent(world_server=True)
     sys.argv = ["earthd"] + argv
     earthd.main()
 

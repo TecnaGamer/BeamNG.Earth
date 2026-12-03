@@ -11,13 +11,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import earthd  # noqa: E402
 
 
-def done(n=1):
-    """cpupin's result of a write that took (tq257: the callers read it, not what they asked)."""
-    r = earthd.cpupin.Applied("ok")
-    r.n = n
-    return r
-
-
 def conn(behind=True):
     s = types.SimpleNamespace(boost_on=False, calls=[], below_game=True)
 
@@ -51,30 +44,12 @@ class CatchUpTest(unittest.TestCase):
             earthd.Connection.catch_up(c, 40.0)
         self.assertTrue(c.catchup and c.s.boost_on, "BNGE_CATCHUP_LEND_NORMAL=1: as before")
 
-    def test_more_cores_said_only_when_taken(self):
-        # tq257: the catch-up's "more cores" line from what was applied (a hand-set server set, a write refused)
-        from unittest import mock
-        c = conn()
-        c.s.boost_cpus = {3, 4, 5, 6, 7}
-        c.s.catchup_cpus = {6, 7}
-        calls, said = [], []
-        refused = earthd.cpupin.Applied("hand")
-        with mock.patch.object(earthd.cpupin, "boost_tree", lambda cpus, base: calls.append((set(cpus), set(base)))
-                               or refused), mock.patch.object(earthd.log, "info", lambda *a: said.append(a[0] % a[1:])):
-            earthd.Connection.catch_up(c, 40.0)
-            c.catchup_since -= earthd.CATCHUP_MORE_S + 0.1
-            earthd.Connection.catch_up(c, 40.0)
-            earthd.Connection.catch_up(c, 40.0)
-        self.assertEqual(calls, [({3, 4, 5, 6, 7}, {6, 7})], "once, back on the smaller lend if it does not take")
-        self.assertFalse(any("boost: more cores" in x for x in said), said)
-        self.assertTrue(any("no more cores" in x for x in said), said)
-
     def test_more_cores_when_behind_all_along(self):
         from unittest import mock
         c = conn()
         c.s.boost_cpus = {3, 4, 5, 6, 7}
         pins = []
-        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(set(cpus)) or done()):
+        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(set(cpus)) or 1):
             earthd.Connection.catch_up(c, 40.0)
             earthd.Connection.catch_up(c, 40.0)
             self.assertEqual(pins, [], "not yet")
@@ -156,8 +131,8 @@ class HoldBoostTest(unittest.TestCase):
         s = self.server()
         c = types.SimpleNamespace(s=s)
         pins = []
-        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or done()), \
-                mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", set(cpus) if cpus else None)) or done()), \
+        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or 1), \
+                mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", set(cpus) if cpus else None)) or 1), \
                 mock.patch.object(earthd, "FULL_PIN_GAME", True):
             earthd.Connection.hold_boost(c, True)
             self.assertTrue(c.hold_split and s.split_on)
@@ -180,8 +155,8 @@ class HoldBoostTest(unittest.TestCase):
         s = self.server()
         c = types.SimpleNamespace(s=s)
         pins = []
-        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or done()), \
-                mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", cpus)) or done()):
+        with mock.patch.object(earthd.cpupin, "pin_tree", lambda cpus: pins.append(("server", set(cpus))) or 1), \
+                mock.patch.object(earthd.cpupin, "pin_game", lambda cpus: pins.append(("game", cpus)) or 1):
             earthd.Connection.hold_boost(c, True)
             c.hold_seen -= earthd.HOLD_BOOST_CALM_S + 0.1
             earthd.Connection.hold_boost(c, False)

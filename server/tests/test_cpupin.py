@@ -90,18 +90,16 @@ class BoostTest(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "sched_getaffinity"), "Linux")
     def test_pin_tree_keeps_this_process(self):
         cpus = os.sched_getaffinity(0)
-        self.assertIn(cpupin.pin_tree(cpus).main, ("ok", "hand"))     # (hand: this run under a taskset of its own)
+        self.assertGreaterEqual(cpupin.pin_tree(cpus), 1)
         self.assertEqual(os.sched_getaffinity(0), cpus)
-        cpupin._OWN.clear()
 
     def test_pin_tree_windows_active_children(self):
         with mock.patch.object(cpupin, "WIN", True), \
                 mock.patch.object(cpupin, "_win_set", return_value=1), \
                 mock.patch.object(cpupin, "_win_processes") as mock_snap:
-            r = cpupin.pin_tree({0, 1})
-            self.assertGreaterEqual(r.n, 1)
+            n = cpupin.pin_tree({0, 1})
+            self.assertGreaterEqual(n, 1)
             mock_snap.assert_not_called()
-        cpupin._OWN.clear()
 
 
 class WindowsSplitTest(unittest.TestCase):
@@ -421,8 +419,9 @@ class CoreClassDetectionTest(unittest.TestCase):
         caps = {c: 1024 for c in range(16)}
         caps.update({16: 880, 17: 880, 18: 880, 19: 880, 20: 450, 21: 450})
         files = capacity_files(caps)
-        self.assertEqual(cpupin.core_capacities(cores, sys_reader(files), win=False)[0][8:12], [1.0] * 4,
-                         "(the numbers alone: the E-cores fast)")
+        caps0, src0 = cpupin.core_capacities(cores, sys_reader(files), win=False)
+        self.assertIsNone(caps0, "(the numbers alone: three tiers, unclear: the split of one class)")
+        self.assertIn("unclear", src0)
         files.update({"/sys/devices/cpu_core/cpus": "0-15\n", "/sys/devices/cpu_atom/cpus": "16-19\n",
                       "/sys/devices/cpu_lowpower/cpus": "20-21\n"})
         got, src = cpupin.core_capacities(cores, sys_reader(files), win=False)
@@ -434,27 +433,20 @@ class CoreClassDetectionTest(unittest.TestCase):
         pmu = {k: v for k, v in files.items() if "/sys/devices/cpu_" in k and "/cpus" in k}
         got, src = cpupin.core_capacities(cores, sys_reader(pmu), win=False)
         self.assertEqual(got, [1.0] * 8 + [cpupin.SLOW_WORTH] * 4 + [cpupin.LOWPOWER_WORTH] * 2)
-        # lists that overlap: not hardware classes, the next source
-        bad = dict(pmu, **{"/sys/devices/cpu_atom/cpus": "15-19\n"})
-        self.assertIsNone(cpupin.core_capacities(cores, sys_reader(bad), win=False)[0])
+        # lists that overlap: not hardware classes, and no fallback to the numbers (tq259): unclear
+        bad = dict(files, **{"/sys/devices/cpu_atom/cpus": "15-19\n"})
+        got, src = cpupin.core_capacities(cores, sys_reader(bad), win=False)
+        self.assertIsNone(got)
+        self.assertIn("unclear", src)
 
-    def test_max_freq_alone_needs_corroboration(self):
-        # r256a P2: cores of one width (no SMT) told apart by cpuinfo_max_freq alone: not enough to change the split
-        cores = [((0, c), [c]) for c in range(12)]
-        f = {c: 5700000 if c < 8 else 4400000 for c in range(12)}
-        caps, src = cpupin.core_capacities(cores, sys_reader(capacity_files(f, "freq")), win=False)
-        self.assertIsNone(caps)
-        self.assertIn("uncorroborated", src)
-
-    def test_max_freq_last(self):
-        cores, _ = hybrid(6, 4)
-        f = {c: 4400000 for c in range(12)}
-        f.update({c: 3300000 for c in range(12, 16)})               # (an i5-12450H: 0.75)
-        f[0] = f[1] = 4600000                                       # a favoured core ~4 % faster: still fast
-        caps, src = cpupin.core_capacities(cores, sys_reader(capacity_files(f, "freq")), win=False)
-        self.assertEqual(src, "cpuinfo_max_freq")
-        self.assertEqual(caps[:6], [1.0] * 6)
-        self.assertTrue(all(0.7 < c < 0.8 for c in caps[6:]))
+    def test_max_freq_is_no_source(self):
+        # tq259: maximum frequencies are not a class (a binning or a firmware cap looks like one): one class, whatever
+        # the widths (r256a P2's one-width case and an i5-12450H's 0.75)
+        for cores, f in (([((0, c), [c]) for c in range(12)], {c: 5700000 if c < 8 else 4400000 for c in range(12)}),
+                         (hybrid(6, 4)[0], {c: 4400000 if c < 12 else 3300000 for c in range(16)})):
+            caps, src = cpupin.core_capacities(cores, sys_reader(capacity_files(f, "freq")), win=False)
+            self.assertIsNone(caps)
+            self.assertEqual(src, "one class")
 
     def test_one_class_or_unreadable(self):
         cores, files = hybrid(8, 4)
@@ -513,10 +505,8 @@ class CoreClassDetectionTest(unittest.TestCase):
         masks = [0b11 << (2 * i) for i in range(6)]
         with mock.patch.object(cpupin, "_win_core_masks", return_value=masks), \
                 mock.patch.object(cpupin.os, "cpu_count", return_value=12):
-            with mock.patch.object(cpupin, "_win_groups", return_value=1):
-                self.assertEqual(len(cpupin._win_cores(list(range(12)))), 6)
-            with mock.patch.object(cpupin, "_win_groups", return_value=2):
-                self.assertEqual(cpupin._win_cores(list(range(12))), [])
+            # (the split of one class: dev's _win_cores, group 0's masks as always; tq259 dropped the branch's guard)
+            self.assertEqual(len(cpupin._win_cores(list(range(12)))), 6)
         # 32-bit Python (WOW64 folds the masks to 32 bits): only where every CPU fits in one
         self.assertTrue(cpupin._masks_whole(8, 64))
         self.assertTrue(cpupin._masks_whole(4, 32))
@@ -574,7 +564,12 @@ class HybridSplitTest(unittest.TestCase):
 
     def test_auto_lp_e_cores(self):
         # a Core Ultra 7 155H: 6 P (two threads), 8 E, 2 LP-E (numbered last): 22 CPUs, at most 11 for the server
-        server, game = self.split(hybrid(6, 8, lp=2))
+        # (three capacities and no PMU lists are unclear, tq259: the kernel's hybrid PMU lists tell the classes)
+        cores, files = hybrid(6, 8, lp=2)
+        files = dict(files, **{"/sys/devices/cpu_core/cpus": "0-11\n", "/sys/devices/cpu_atom/cpus": "12-19\n",
+                               "/sys/devices/cpu_lowpower/cpus": "20-21\n"})
+        self.assertEqual(self.split(hybrid(6, 8, lp=2)), old_split(cores), "without the lists: the split of one class")
+        server, game = self.split((cores, files))
         self.assertEqual(len(server), 11)
         self.assertTrue({10, 11, 20, 21} <= server, "the last P-core and both LP-E cores")
         self.assertIn(12, game, "the E-core that did not fit under half of the CPUs")
@@ -836,538 +831,10 @@ class PlanInvariantTest(unittest.TestCase):
         self.assertEqual(cpupin.plan_split(*topology(4, 4))[0], {8, 9, 10, 11})
 
 
-class HandSetAffinityTest(unittest.TestCase):
-    """tq256/tq257 (I2): a CPU set the player gave the game or the server by hand (Task Manager, Process Lasso, taskset)
-    is never replaced; cpupin replaces only a set it confirmed on that very target last (or what the kernel made of it),
-    or, before any write, the target's unrestricted / start set; the record (_OWN) changes only from confirmed writes;
-    the callers read the result (Applied), not what they asked."""
-    ME, WORKER, GAME = os.getpid(), 990001, 990002
-    ALL = frozenset(range(16))
-    SERVER, GAME_CPUS = {6, 7, 14, 15}, {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13}
-    BOOST = frozenset(SERVER | {3, 4, 5, 11, 12, 13})       # (cpupin.boosted's half of the game's cores)
-
-    def setUp(self):
-        self.aff = {self.ME: self.ALL, self.WORKER: self.ALL, self.GAME: self.ALL}
-        self.games = [self.GAME]
-        self.kids = [self.WORKER]
-        self.logged = []
-        self.unres = self.ALL
-        self.threads = {}                           # pid: its thread ids (default: one, the pid)
-        self.calls = []                             # the thread ids set, in order
-        self.idents = {}                            # pid: its start time (default 1)
-        self.ident_calls = []                       # the pids _ident was asked for
-        self.refuse = set()                           # thread ids whose sched_setaffinity fails
-        self.unreadable = set()                     # thread ids whose sched_getaffinity fails (not ESRCH)
-
-        def getaff(pid):
-            if pid in self.unreadable:
-                raise PermissionError("not allowed")
-            if pid not in self.aff:
-                raise OSError("no such process")
-            return set(self.aff[pid])
-
-        def setaff(pid, cpus):
-            if pid in self.refuse:
-                raise PermissionError("not allowed")
-            self.calls.append(pid or self.ME)
-            self.aff[pid or self.ME] = frozenset(cpus)
-
-        def listdir(path):
-            if path == "/proc":
-                return []
-            pid = int(path.split("/")[2])           # (/proc/<pid>/task: one thread, the pid, unless self.threads)
-            return [str(t) for t in self.threads.get(pid, [pid])]
-
-        def ident(pid=None):
-            self.ident_calls.append(pid)
-            return self.idents.get(pid, 1)
-
-        def kids():
-            return [type("Kid", (), {"pid": pid})() for pid in self.kids]
-        import multiprocessing
-        for p in (mock.patch.object(cpupin, "WIN", False),
-                  mock.patch.object(cpupin.os, "sched_getaffinity", side_effect=getaff, create=True),
-                  mock.patch.object(cpupin.os, "sched_setaffinity", side_effect=setaff, create=True),
-                  mock.patch.object(cpupin.os, "listdir", side_effect=listdir),
-                  mock.patch.object(cpupin, "game_pids", side_effect=lambda: list(self.games)),
-                  mock.patch.object(cpupin, "_unrestricted", side_effect=lambda pid=None: self.unres),
-                  mock.patch.object(cpupin, "_ident", side_effect=ident),
-                  mock.patch.object(multiprocessing, "active_children", side_effect=kids),
-                  mock.patch.object(cpupin, "LOG", side_effect=lambda *a: self.logged.append(a[0] % a[1:]))):
-            p.start()
-            self.addCleanup(p.stop)
-        self.new_process()
-        self.addCleanup(self.new_process)           # (no test leaves a record for the next module: test_catchup)
-
-    def new_process(self, state=None):
-        """The module's state as a freshly started server's (the settings page's restart button)."""
-        for d in (cpupin._START, cpupin._OWN, cpupin._SAID, cpupin._SAVED):
-            d.clear()
-        cpupin.STATE["path"] = state
-        self.aff[self.ME] = self.ALL
-        self.aff[self.WORKER] = self.ALL
-
-    def owned(self, kind, pid):
-        rec = cpupin._OWN.get((kind, pid))
-        return None if rec is None else {frozenset(s) for s in rec[1]}
-
-    def test_boosts_switch_as_before(self):
-        r = cpupin.pin_self(self.SERVER)
-        self.assertTrue(r.on)
-        self.assertEqual(self.aff[self.ME], self.SERVER)
-        self.assertTrue(cpupin.pin_tree(self.BOOST).on)
-        self.assertEqual((self.aff[self.ME], self.aff[self.WORKER]), (self.BOOST, self.BOOST))
-        self.assertTrue(cpupin.pin_tree(self.SERVER).on, "off again")
-        full = self.SERVER | self.GAME_CPUS
-        self.assertTrue(cpupin.pin_tree(full).on, "full priority loading")
-        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
-        self.assertEqual(self.aff[self.WORKER], self.SERVER)
-        self.assertEqual(self.logged, [])
-
-    def test_server_set_by_hand_is_kept(self):
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_tree(self.BOOST)                             # a teleport's boost on ...
-        self.aff[self.ME] = frozenset({0, 1, 2, 3})             # ... and the player's Task Manager change
-        r = cpupin.pin_tree(self.SERVER)
-        self.assertEqual((r.main, r.on), ("hand", False), "the boost's end leaves it")
-        self.assertEqual(self.aff[self.ME], {0, 1, 2, 3})
-        self.assertEqual(self.aff[self.WORKER], {0, 1, 2, 3}, "the workers follow the player's choice, not the lend")
-        said = [x for x in self.logged if f"server {self.ME}'s" in x]
-        self.assertEqual(len(said), 1)
-        self.assertIn("set by hand", said[0])
-        self.aff[self.WORKER] = self.BOOST                      # (a worker moved meanwhile: not chased every time)
-        self.assertEqual(cpupin.pin_tree(self.BOOST).main, "hand")
-        self.assertEqual(self.aff[self.WORKER], self.BOOST)
-        self.assertEqual(len([x for x in self.logged if f"server {self.ME}'s" in x]), 1, "said once")
-        self.assertEqual(self.owned("server", self.ME), {self.BOOST}, "the record: what was set last, not the hand set")
-        self.aff[self.ME] = frozenset(self.SERVER)              # the server's own set, but not the last one set:
-        self.assertEqual(cpupin.pin_tree(self.BOOST).main, "hand")      # still the player's
-        self.aff[self.ME] = self.ALL                            # every CPU again by hand: still the player's (r256a:
-        self.assertEqual(cpupin.pin_tree(self.BOOST).main, "hand")      # only what this module set last is its own)
-        self.assertEqual(self.aff[self.ME], self.ALL)
-        self.aff[self.ME] = frozenset(self.BOOST)               # back on the very set it set last: its own again
-        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
-        self.assertEqual(self.aff[self.ME], self.SERVER)
-        self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER)})
-
-    def test_a_cpu_taken_away_is_not_a_hand_set(self):
-        # r256a P2: a CPU going offline (or a cpuset shrinking) under the boost's set is no player's choice
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_tree(self.BOOST)
-        self.unres = self.ALL - {13}
-        self.aff[self.ME] = frozenset(self.BOOST - {13})
-        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
-        self.assertEqual(self.aff[self.ME], self.SERVER)
-        self.assertEqual(self.logged, [])
-
-    def test_a_disjoint_cpuset_is_not_a_hand_set(self):
-        # r256b P1: the cgroup's cpuset moved off every CPU of the set: the kernel gives the thread the whole new cpuset
-        cpupin.pin_self(self.SERVER)
-        self.unres = frozenset({0, 1, 2, 3})
-        self.aff[self.ME] = self.unres
-        self.calls.clear()
-        self.assertEqual(cpupin.pin_tree({2, 3}).main, "ok")
-        self.assertEqual(self.calls[0], self.ME)
-        self.assertEqual(self.logged, [])
-        # a set the player made inside the new cpuset is still the player's
-        self.aff[self.ME] = frozenset({0, 1})
-        self.assertEqual(cpupin.pin_tree({3}).main, "hand")
-
-    def test_a_hand_set_server_set_goes_to_the_workers_only(self):
-        # r256a P2: the server's own threads keep what the player gave them; only the managed workers get it
-        self.threads[self.ME] = [self.ME, 990010]
-        self.aff[990010] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_tree(self.SERVER | {5, 13})
-        self.aff[self.ME] = frozenset({0, 1, 2, 3})             # (taskset -p: the main thread only)
-        self.calls.clear()
-        self.assertEqual(cpupin.pin_tree(self.SERVER).main, "hand")
-        self.assertEqual(self.calls, [self.WORKER])
-        self.assertEqual(self.aff[990010], self.SERVER | {5, 13}, "the server's other thread left as it was")
-
-    def test_the_main_thread_decides_whatever_its_number(self):
-        # (thread ids are not ordered: the main thread is read first even when another's id is lower)
-        self.threads[self.GAME] = [5, self.GAME]
-        self.aff[5] = self.ALL
-        self.aff[self.GAME] = frozenset({0, 1})                 # the player's
-        self.calls.clear()
-        r = cpupin.pin_game(self.GAME_CPUS)
-        self.assertEqual((r.n, r.hand), (0, 1))
-        self.assertEqual(self.calls, [])
-
-    def test_a_game_thread_pinned_on_its_own_is_left(self):
-        # r256a P2 (Linux): a game thread with a set of its own (neither ours nor every CPU) is not replaced
-        self.threads[self.GAME] = [self.GAME, 990020, 990021]
-        self.aff[990020], self.aff[990021] = self.ALL, frozenset({0})
-        cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 2)
-        self.assertEqual((self.aff[self.GAME], self.aff[990020], self.aff[990021]),
-                         (self.GAME_CPUS, self.GAME_CPUS, {0}))
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 2, "the next set: the same two threads")
-        self.assertEqual(self.aff[990021], {0})
-        self.assertEqual(self.owned("game", self.GAME), {frozenset({0, 1, 8, 9})}, "the player's thread not recorded")
-
-    def test_baseline_is_not_the_servers_inherited_set(self):
-        # r256a P1: the server started on CPUs 0-7 of 16 (a launcher's mask); the player gave the game 0-11 by hand
-        # before the first hello. 0-11 holds 0-7, but it is neither every CPU nor the inherited set: the player's
-        self.aff[self.ME] = frozenset(range(8))
-        self.aff[self.GAME] = frozenset(range(12))
-        cpupin.pin_self({6, 7})
-        r = cpupin.pin_game(set(range(6)))
-        self.assertEqual((r.n, r.hand, r.on), (0, 1, False))
-        self.assertEqual(self.aff[self.GAME], set(range(12)))
-        self.assertIsNone(self.owned("game", self.GAME))
-        # a game that inherited the same launcher mask as the server (a fresh process) is pinned
-        self.games = [self.GAME + 1]
-        self.aff[self.GAME + 1] = frozenset(range(8))
-        self.assertEqual(cpupin.pin_game(set(range(6))).n, 1)
-        self.assertEqual(self.aff[self.GAME + 1], set(range(6)))
-
-    def test_a_rule_reapplying_the_inherited_set_is_the_players(self):
-        # r256a P1: a persistent rule (Process Lasso) putting the server back on the set it started with is no leave
-        # to pin again: only the set this module set last is its own
-        self.aff[self.ME] = frozenset(range(8))
-        cpupin.pin_self({6, 7})
-        self.assertTrue(cpupin.pin_tree({4, 5, 6, 7}).on, "a boost over its own set")
-        self.aff[self.ME] = frozenset(range(8))
-        self.assertEqual(cpupin.pin_tree({6, 7}).main, "hand")
-        self.assertEqual(self.aff[self.ME], set(range(8)))
-
-    def test_the_main_thread_refused(self):
-        # r256b P1 (partial write): the main thread's write refused, another's taken: not on; both sets stay ours
-        self.threads[self.ME] = [self.ME, 990010]
-        self.aff[990010] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        self.refuse.add(self.ME)
-        r = cpupin.pin_tree(self.BOOST)
-        self.assertEqual((r.main, r.on), ("failed", False))
-        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.BOOST))
-        self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER), self.BOOST})
-        self.refuse.clear()
-        self.assertTrue(cpupin.pin_tree(self.SERVER).on, "both threads back on the server's set")
-        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.SERVER))
-        self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER)})
-
-    def test_pin_self_refused_leaves_no_half_split(self):
-        # (tq257 own pass: earthd splits nothing when pin_self is not wholly on; the threads that took the server's set
-        # go back where they started, or the server would run squeezed beside a game on every core)
-        self.threads[self.ME] = [self.ME, 990010]
-        self.aff[990010] = self.ALL
-        self.refuse.add(990010)
-        r = cpupin.pin_self(self.SERVER)
-        self.assertEqual((r.main, r.on), ("partial", False))
-        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.ALL, self.ALL))
-        self.new_process()
-        self.refuse = {self.ME}
-        self.aff[990010] = self.ALL
-        r = cpupin.pin_self(self.SERVER)
-        self.assertEqual((r.main, r.on), ("failed", False))
-        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.ALL, self.ALL))
-
-    def test_another_thread_refused_and_the_boost_rolls_back(self):
-        # r256b P1: a squeeze half in force (some threads lent, one not) with nothing recorded to end it
-        self.threads[self.ME] = [self.ME, 990010]
-        self.aff[990010] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        self.refuse.add(990010)
-        r = cpupin.boost_tree(self.BOOST, self.SERVER)
-        self.assertEqual((r.main, r.on), ("partial", False))
-        self.assertEqual((self.aff[self.ME], self.aff[990010], self.aff[self.WORKER]),
-                         (self.SERVER, self.SERVER, self.SERVER), "rolled back to the server's own set")
-        self.assertEqual(self.logged, [])
-
-    def test_worker_only_success_is_not_on(self):
-        # r256b P1: the workers lent the game's cores while the server itself refused: never a boost in force
-        cpupin.pin_self(self.SERVER)
-        self.refuse.add(self.ME)
-        r = cpupin.boost_tree(self.BOOST, self.SERVER)
-        self.assertFalse(r.on)
-        self.assertGreater(r.n, 0, "(a worker took it before the roll back)")
-        self.assertEqual((self.aff[self.ME], self.aff[self.WORKER]), (self.SERVER, self.SERVER))
-        self.refuse.clear()
-        self.refuse.add(self.WORKER)                              # and the other way: a worker refused
-        r = cpupin.boost_tree(self.BOOST, self.SERVER)
-        self.assertEqual((r.main, r.on), ("partial", False))
-        self.assertEqual(self.aff[self.ME], self.SERVER)
-
-    def test_a_worker_on_the_servers_previous_set_is_ours(self):
-        # (found in tq257's own pass: the workers' inherited sets were read after the server's own apply had replaced
-        # its record, so a worker started on the server's set read as the player's and was never lent)
-        cpupin.pin_self(self.SERVER)
-        self.aff[self.WORKER] = frozenset(self.SERVER)          # (started after pin_self)
-        r = cpupin.pin_tree(self.BOOST)
-        self.assertEqual((r.on, r.hand), (True, 0))
-        self.assertEqual(self.aff[self.WORKER], self.BOOST)
-
-    def test_a_declined_boost_is_not_rolled_over_the_players_set(self):
-        cpupin.pin_self(self.SERVER)
-        self.aff[self.ME] = frozenset({0, 1, 2, 3})
-        self.calls.clear()
-        r = cpupin.boost_tree(self.BOOST, self.SERVER)
-        self.assertEqual((r.main, r.on), ("hand", False))
-        self.assertEqual(self.aff[self.ME], {0, 1, 2, 3})
-        self.assertEqual(self.calls, [self.WORKER], "the worker given the player's set, once")
-
-    def test_ownership_changes_only_from_confirmed_writes(self):
-        # property: over a run of applies with writes refused at random, the record of a target always equals the
-        # sets its threads hold from this module, and a set the player made (outside every recorded set) is never
-        # replaced
-        import random
-        rng = random.Random(257)
-        tids = [self.GAME, 990030, 990031]
-        self.threads[self.GAME] = tids
-        for t in tids:
-            self.aff[t] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        sets = [frozenset(self.GAME_CPUS), frozenset({0, 1, 8, 9}), frozenset({0, 1, 2, 3, 8, 9, 10, 11})]
-        hand = {}
-        for step in range(300):
-            self.refuse = {t for t in tids if rng.random() < 0.3}
-            if rng.random() < 0.1:
-                t = rng.choice(tids[1:])
-                hand[t] = self.aff[t] = frozenset({rng.randrange(16)})     # the player's set on one thread
-            before = dict(self.aff)
-            rec = self.owned("game", self.GAME) or set()
-            target = rng.choice(sets)
-            r = cpupin.pin_game(target)
-            for t in tids:
-                if t in hand:
-                    self.assertEqual(self.aff[t], hand[t], f"step {step}: the player's set replaced")
-                elif self.aff[t] != before[t]:
-                    self.assertTrue(before[t] in rec or before[t] == self.ALL, f"step {step}: replaced a set not ours")
-            held = {self.aff[t] for t in tids if t not in hand}
-            self.assertEqual(self.owned("game", self.GAME), held, f"step {step}")
-            self.assertEqual(r.failed, len([t for t in self.refuse if t not in hand and before[t] != target]))
-
-    def test_one_identity_read_per_process_and_apply(self):
-        # r256b P3: _ident read once per thread (101 calls for a game of 100 threads)
-        self.threads[self.GAME] = [self.GAME] + list(range(991000, 991099))
-        for t in self.threads[self.GAME]:
-            self.aff[t] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        self.ident_calls.clear()
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 100)
-        self.assertEqual(self.ident_calls, [self.GAME])
-        self.ident_calls.clear()
-        cpupin.pin_tree(self.BOOST)
-        self.assertEqual(sorted(self.ident_calls), sorted([self.ME, self.WORKER]))
-
-    def test_windows_cpu_sets_are_the_players(self):
-        # r256a P1: Process Lasso's CPU Sets leave the affinity mask whole; a hard mask over them would win
-        masks = {self.ME: self.ALL, 7: self.ALL, 8: self.ALL, self.WORKER: self.ALL}
-        sets = []
-        cpusets = {7}
-        with mock.patch.object(cpupin, "WIN", True), \
-                mock.patch.object(cpupin, "_win_get", side_effect=lambda pid: masks.get(pid)), \
-                mock.patch.object(cpupin, "_win_cpu_sets", side_effect=lambda pid: 2 if pid in cpusets else 0), \
-                mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: sets.append((pid, set(cpus))) or 1):
-            self.games = [7, 8]
-            self.assertTrue(cpupin.pin_self(self.SERVER).on)
-            r = cpupin.pin_game(self.GAME_CPUS)
-            self.assertEqual((r.n, r.hand), (1, 1), "pid 7 has CPU Sets: left; pid 8 pinned")
-            self.assertEqual([pid for pid, _ in sets], [self.ME, 8])
-            self.assertIsNone(self.owned("game", 7))
-            # CPU Sets on a worker: never written; on the server itself: no split (earthd), nothing written
-            cpusets.add(self.WORKER)
-            sets.clear()
-            r = cpupin.pin_tree(self.BOOST)
-            self.assertEqual([pid for pid, _ in sets], [self.ME])
-            self.assertEqual(r.hand, 1)
-            self.new_process()
-            cpusets.add(self.ME)
-            sets.clear()
-            r = cpupin.pin_self(self.SERVER)
-            self.assertEqual((r.main, r.on, sets), ("hand", False, []))
-
-    def test_a_declined_boost_is_not_recorded_as_on(self):
-        # r256a P2 / tq257: the boosts' flags, logs and the game's squeeze (BNGE_FULL_PIN_GAME) follow what was
-        # applied: over a hand-set server set, and when a write was refused (rolled back to the server's own set)
-        import types
-        import earthd
-        for case in ("hand", "refused"):
-            self.new_process()
-            cpupin.pin_self(self.SERVER)
-            if case == "hand":
-                self.aff[self.ME] = frozenset({0, 1, 2, 3})
-            else:
-                self.aff[self.WORKER] = frozenset(self.SERVER)  # (a worker started after pin_self: its set inherited)
-                self.refuse.add(self.WORKER)
-            games = []
-            for full in (True, False):
-                s = types.SimpleNamespace(boost_on=False, boost_full=False, split_on=False, server_cpus=self.SERVER,
-                                          game_cpus=self.GAME_CPUS, boost_cpus=self.SERVER | {5, 13}, user_dir=None,
-                                          catchup_cpus=None)
-                with self.subTest(case=case, full=full), mock.patch.object(earthd, "FULL_PIN_GAME", True), \
-                        mock.patch.object(cpupin, "pin_game", side_effect=lambda cpus: games.append(cpus) or 1), \
-                        mock.patch.object(cpupin, "player_settings", return_value={"teleport_full": full}):
-                    earthd.Server.load_boost(s, True, "teleport")
-                    self.assertFalse(s.boost_on or s.boost_full)
-                    self.assertFalse(earthd.Server.split_boost(s, True, "edge hold"))
-                    self.assertFalse(s.split_on)
-                    if case == "refused":
-                        self.assertEqual(self.aff[self.ME], self.SERVER, "rolled back")
-            self.assertEqual(games, [], "the game not squeezed")
-            self.refuse.clear()
-        self.aff[self.ME] = frozenset(self.SERVER)              # (back on the set pin_self set: its own again)
-        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
-
-    def test_game_set_by_hand_is_kept(self):
-        cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "a fresh game (every CPU): pinned")
-        self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "the next hello: ours, set again")
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 1, "full priority loading's game set")
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "and back")
-        self.aff[self.GAME] = frozenset({0, 1, 2, 3, 4, 5})      # Process Lasso's rule
-        r = cpupin.pin_game(self.GAME_CPUS)
-        self.assertEqual((r.n, r.hand), (0, 1))
-        self.assertEqual(self.aff[self.GAME], {0, 1, 2, 3, 4, 5})
-        self.assertEqual(len([x for x in self.logged if "set by hand" in x]), 1)
-        self.games = [self.GAME + 1]                            # the game started again: every CPU, pinned
-        self.aff[self.GAME + 1] = self.ALL
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1)
-        self.assertEqual(self.aff[self.GAME + 1], self.GAME_CPUS)
-
-    def state_file(self):
-        import tempfile
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        return os.path.join(tmp.name, "cpupin.json")
-
-    def test_server_restart_keeps_pinning_the_game(self):
-        state = self.state_file()
-        self.new_process(state)
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_game(self.GAME_CPUS)
-        # the settings page's restart with 4 cores: a new server, the game still on the old server's set
-        self.new_process(state)
-        server2, game2 = {4, 5, 6, 7, 12, 13, 14, 15}, {0, 1, 2, 3, 8, 9, 10, 11}
-        cpupin.pin_self(server2)
-        self.assertEqual(cpupin.pin_game(game2).n, 1, "the old server's set is not the player's")
-        self.assertEqual(self.aff[self.GAME], game2)
-        # without the file it would read as the player's (and a bad file is no file)
-        with open(state, "w") as f:
-            f.write('{"game": {"%d": ["x"]}}' % self.GAME)
-        self.new_process(state)
-        cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 0)
-
-    def test_the_file_is_read_before_the_first_write(self):
-        # r256b P1: an empty first scan (the game not found yet) wrote an empty file over the old server's records
-        import json
-        state = self.state_file()
-        self.new_process(state)
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_game(self.GAME_CPUS)
-        self.new_process(state)
-        cpupin._save_state()                                    # (never before the file was read)
-        self.games = []
-        cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
-        with open(state) as f:
-            self.assertIn(str(self.GAME), json.load(f)["game"], "a scan that missed the game keeps its record")
-        self.games = [self.GAME]
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 1)
-        self.idents[self.GAME] = None                           # the game ended: its record goes
-        self.games = []
-        cpupin.pin_game({0, 1, 8, 9})
-        with open(state) as f:
-            self.assertEqual(json.load(f)["game"], {})
-
-    def test_a_reused_pid_is_not_the_old_game(self):
-        # r256a P2: the restart file keyed by pid alone; a new game with the old one's pid and a hand-set mask equal to
-        # the recorded one was repinned. Entries carry the process's start time now
-        state = self.state_file()
-        self.new_process(state)
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_game(self.GAME_CPUS)
-        self.new_process(state)
-        self.idents[self.GAME] = 2                              # (another game, the same pid)
-        self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (the player's Process Lasso rule: the same CPUs)
-        cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
-        self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
-        # and within one server's life: the record of the old process is dropped the moment its start time differs
-        self.new_process()
-        self.idents[self.GAME] = 1
-        self.aff[self.GAME] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        cpupin.pin_game(self.GAME_CPUS)
-        self.idents[self.GAME] = 3
-        self.aff[self.GAME] = frozenset(self.GAME_CPUS)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
-
-    def test_a_failed_write_is_not_ownership(self):
-        # r256a P2: pin_game recorded the set even when no thread took it
-        cpupin.pin_self(self.SERVER)
-        self.refuse.add(self.GAME)
-        r = cpupin.pin_game(self.GAME_CPUS)
-        self.assertEqual((r.n, r.failed, r.on), (0, 1, False))
-        self.assertEqual(self.owned("game", self.GAME), {self.ALL}, "what it still holds, not what was asked")
-        self.refuse.clear()
-        self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (now set by someone else: not ours)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
-
-    def test_the_file_is_written_only_when_it_changes(self):
-        # r256a P2 / the brief: a hello rewrote temp/beamngEarth/cpupin.json every time
-        state = self.state_file()
-        self.new_process(state)
-        cpupin.pin_self(self.SERVER)
-        with mock.patch.object(cpupin.os, "replace", wraps=os.replace) as rep:
-            for _ in range(3):
-                cpupin.pin_game(self.GAME_CPUS)
-            self.assertEqual(rep.call_count, 1)
-            cpupin.pin_game({0, 1, 8, 9})
-            self.assertEqual(rep.call_count, 2)
-            self.new_process(state)                             # (a restart: the file as it is, not written again)
-            cpupin.pin_self(self.SERVER)
-            self.aff[self.GAME] = frozenset({0, 1, 8, 9})
-            self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 1)
-            self.assertEqual(rep.call_count, 2)
-        import json
-        with open(state) as f:
-            d = json.load(f)
-        self.assertEqual(d["game"][str(self.GAME)]["start"], 1)
-        self.assertIn([0, 1, 8, 9], d["game"][str(self.GAME)]["sets"])
-
-    def test_one_bad_entry_leaves_the_others(self):
-        import json
-        state = self.state_file()
-        with open(state, "w") as f:
-            json.dump({"game": {"x": [1], str(self.GAME + 5): "junk",
-                                str(self.GAME): {"start": 1, "sets": [sorted(self.GAME_CPUS), ["bad"]]}}}, f)
-        self.new_process(state)
-        self.games = [self.GAME, self.GAME + 5]
-        self.aff[self.GAME] = frozenset(self.GAME_CPUS)
-        self.aff[self.GAME + 5] = self.ALL
-        cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 2)
-
-    def test_unreadable_affinity_pins_as_before(self):
-        cpupin.pin_self(self.SERVER)
-        self.aff[self.GAME] = frozenset({0, 1})
-        self.unreadable.add(self.GAME)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1)
-        self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
-
-    def test_windows_rule(self):
-        masks = {self.ME: self.ALL, 7: frozenset({0, 1})}
-        sets = []
-        with mock.patch.object(cpupin, "WIN", True), \
-                mock.patch.object(cpupin, "_win_get", side_effect=lambda pid: masks.get(pid)), \
-                mock.patch.object(cpupin, "_win_cpu_sets", return_value=0), \
-                mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: sets.append((pid, set(cpus))) or 1):
-            self.games = [7, 8]
-            masks[8] = self.ALL
-            cpupin.pin_self(self.SERVER)
-            self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "pid 7 hand-set, pid 8 pinned")
-            self.assertEqual(sets[-1], (8, self.GAME_CPUS))
-
-
 class GamePidsTest(unittest.TestCase):
-    def test_proton_game_found_helpers_not(self):
-        # r256a P3: the AppImage's native server with the Windows game under Proton: the game's process is a wine
-        # preloader whose first argument names BeamNG.drive.x64.exe (its CEF helpers carry --type=)
+    def test_native_game_only(self):
+        # tq259: dev's scan, the native game only (its CEF helpers carry --type=); the Windows game under Wine / Proton
+        # beside a native server is not pinned (out of scope, as on dev: r256a P3's scan was taken out with the rest)
         import io
         procs = {"11": ("/usr/bin/BeamNG.drive.x64", b"BeamNG.drive.x64\0"),
                  "12": ("/proton/bin/wine64-preloader", b"Z:\\games\\BeamNG.drive\\Bin64\\BeamNG.drive.x64.exe\0"),
@@ -1386,7 +853,324 @@ class GamePidsTest(unittest.TestCase):
                 mock.patch.object(cpupin.os, "stat", return_value=mock.Mock(st_uid=os.getuid())), \
                 mock.patch.object(cpupin.os, "readlink", side_effect=lambda p: procs[p.split("/")[2]][0]), \
                 mock.patch("builtins.open", side_effect=fake_open):
-            self.assertEqual(cpupin.game_pids(), [11, 12])
+            self.assertEqual(cpupin.game_pids(), [11])
+
+
+def pmu_files(cores, fast_ids, lp_ids=()):
+    """The hybrid PMU lists of a machine: fast_ids' CPUs cpu_core, lp_ids' cpu_lowpower, the rest cpu_atom."""
+    allc = sorted(c for _, cs in cores for c in cs)
+    lists = {"cpu_core": [c for c in allc if c in fast_ids], "cpu_lowpower": [c for c in allc if c in lp_ids]}
+    lists["cpu_atom"] = [c for c in allc if c not in fast_ids and c not in lp_ids]
+    return {f"/sys/devices/{k}/cpus": ",".join(map(str, v)) + "\n" for k, v in lists.items() if v}
+
+
+class FakeProcess:
+    """This process's CPU set and threads (Linux sched_*affinity / Windows mask calls): what start_split sees."""
+
+    def __init__(self, cores, tasks=1, readback=None, fail=False, start=None):
+        self.cores, self.tasks, self.readback, self.fail = cores, tasks, readback, fail
+        self.cur = frozenset(start if start is not None else (c for _, cs in cores for c in cs))
+        self.calls = []
+
+    def get(self, pid=0):
+        return set(self.readback) if self.readback is not None and self.calls else set(self.cur)
+
+    def set(self, pid, cpus):
+        self.calls.append(frozenset(cpus))
+        if self.fail:
+            raise OSError(22, "Invalid argument")
+        self.cur = frozenset(cpus)
+
+    def win_set(self, pid, cpus):
+        try:
+            self.set(pid, cpus)
+        except OSError:
+            return 0
+        return 1
+
+    def siblings(self, usable=None):
+        use = self.cur if usable is None else set(usable)
+        return [(k, [c for c in cs if c in use]) for k, cs in self.cores if any(c in use for c in cs)]
+
+    def patches(self, read, win=False, cpu_sets=0, win_records=None):
+        ps = [mock.patch.object(cpupin, "WIN", win),
+              mock.patch.object(cpupin, "_siblings", side_effect=self.siblings),
+              mock.patch.object(cpupin, "_read_sys", side_effect=read),
+              mock.patch.object(cpupin, "_tasks", return_value=self.tasks)]
+        if win:
+            ps += [mock.patch.object(cpupin, "_win_own_mask", side_effect=lambda: frozenset(self.get())),
+                   mock.patch.object(cpupin, "_win_own_cpu_sets", return_value=cpu_sets),
+                   mock.patch.object(cpupin, "_win_set", side_effect=self.win_set),
+                   mock.patch.object(cpupin, "_win_core_classes", return_value=win_records or [])]
+        else:
+            ps += [mock.patch.object(cpupin.os, "sched_getaffinity", side_effect=self.get, create=True),
+                   mock.patch.object(cpupin.os, "sched_setaffinity", side_effect=self.set, create=True)]
+        return ps
+
+
+class StartSplitTest(unittest.TestCase):
+    """tq259: one plan, put on the whole server process once at its start (cpupin.start_split)."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+
+    def run_start(self, proc, files, **kw):
+        ps = proc.patches(sys_reader(files), **kw)
+        for p in ps:
+            p.start()
+        try:
+            return cpupin.start_split()
+        finally:
+            for p in reversed(ps):
+                p.stop()
+
+    def hybrid_pmu(self, p=6, e=8):
+        cores, files = hybrid(p, e)
+        return cores, dict(files, **pmu_files(cores, set(range(2 * p))))
+
+    def test_one_thread_two_classes_whole_process(self):
+        cores, files = self.hybrid_pmu()
+        proc = FakeProcess(cores)
+        s = self.run_start(proc, files)
+        self.assertEqual(s.server, {10, 11} | set(range(12, 20)), "13600K auto: every E-core and one P-core")
+        self.assertEqual(proc.calls, [frozenset(s.server)], "one write, the whole process (its one thread)")
+        self.assertIsNone(s.error)
+        self.assertEqual(cpupin.FAST["cpus"], frozenset(range(12)))
+        self.assertIn("6 fast + 8 slow", cpupin.describe())
+        # a second call: the first result, nothing written again
+        self.assertIs(self.run_start(proc, files), s)
+        self.assertEqual(len(proc.calls), 1)
+
+    def test_more_threads_or_unreadable_is_the_split_of_one_class(self):
+        for tasks, why in ((2, "2 threads: one class"), (40, "40 threads: one class"),
+                           (None, "threads unreadable: one class"), (0, "threads unreadable: one class")):
+            with self.subTest(tasks=tasks):
+                for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                    d.clear()
+                cores, files = self.hybrid_pmu()
+                proc = FakeProcess(cores, tasks=tasks)
+                s = self.run_start(proc, files)
+                old = old_split(cores)
+                self.assertEqual((s.server, s.game), old, "dev's positional split")
+                self.assertEqual(proc.calls, [frozenset(old[0])], "dev's pin_self")
+                self.assertFalse(cpupin.FAST)
+                self.assertIn(why, cpupin.describe())
+
+    def test_read_back_mismatch_puts_the_start_set_back(self):
+        cores, files = self.hybrid_pmu()
+        start = frozenset(c for _, cs in cores for c in cs)
+        for name, proc in (("read back other", FakeProcess(cores, readback={0, 1})),
+                           ("write refused", FakeProcess(cores, fail=True))):
+            with self.subTest(name):
+                for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                    d.clear()
+                s = self.run_start(proc, files)
+                self.assertEqual(s, cpupin.NO_SPLIT, "no split: the game left, idle scheduling (earthd)")
+                self.assertEqual(proc.calls[-1], start, "the start set put back")
+                self.assertFalse(cpupin.FAST)
+                self.assertIn("not applied", cpupin.describe())
+
+    def test_one_class_pin_error_keeps_the_plan_as_dev(self):
+        cores = [((0, c), [c, c + 8]) for c in range(8)]
+        proc = FakeProcess(cores, fail=True)
+        s = self.run_start(proc, {})
+        self.assertEqual((s.server, s.game), old_split(cores))
+        self.assertIsInstance(s.error, OSError, "earthd: 'could not split the cores', the game not pinned (as dev)")
+
+    def test_native_threads_from_the_starting_topology(self):
+        # 8 cores: no cap of its own; counted after the pin it would see the server's 2 cores and say 2
+        cores = [((0, c), [c, c + 8]) for c in range(8)]
+        proc = FakeProcess(cores)
+        s = self.run_start(proc, {})
+        self.assertEqual(s.server, {6, 7, 14, 15})
+        self.assertIsNone(s.cap)
+        deck = [((0, c), [c, c + 4]) for c in range(4)]
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        with mock.patch.object(cpupin, "SERVER_SHARE", 0.5):
+            proc = FakeProcess(deck)
+            ps = proc.patches(sys_reader({}))
+            for p in ps:
+                p.start()
+            try:
+                s = cpupin.start_split(0.5)
+            finally:
+                for p in reversed(ps):
+                    p.stop()
+        self.assertEqual((s.server, s.cap), ({2, 3, 6, 7}, 2))
+
+    def test_infeasible_two_classes_is_no_split(self):
+        cores = [((0, 0), [0]), ((0, 1), [1]), ((0, 2), [2]), ((0, 3), [3, 4, 5, 6])]
+        caps = [1.0, 1.0, 1.0, 0.6]
+        self.assertEqual(cpupin.plan_split(cores, caps)[:2], (None, None))
+        files = capacity_files({0: 1024, 1: 1024, 2: 1024, 3: 600, 4: 600, 5: 600, 6: 600})
+        proc = FakeProcess(cores)
+        s = self.run_start(proc, files)
+        self.assertEqual(s, cpupin.NO_SPLIT)
+        self.assertEqual(proc.calls, [], "nothing written")
+        self.assertIn("no core fits", cpupin.describe())
+
+    def test_taskset_start_set_is_the_plan_input(self):
+        # started inside a taskset of the P-cores only: one class there, the split inside it, said on the line
+        cores, files = self.hybrid_pmu()
+        proc = FakeProcess(cores, start=range(12))
+        s = self.run_start(proc, files)
+        inside = [(k, cs) for k, cs in cores if set(cs) <= set(range(12))]
+        self.assertEqual((s.server, s.game), old_split(inside))
+        self.assertIn("unclear", cpupin.describe(), "the lists name one class inside the set: unclear")
+
+    def windows_records(self, cores, fast_cores):
+        return [(0, sum(1 << c for c in cs), 1 if i in fast_cores else 0) for i, (_, cs) in enumerate(cores)]
+
+    def test_windows_process_mask(self):
+        cores, files = hybrid(6, 8)
+        recs = self.windows_records(cores, set(range(6)))
+        for cpu_sets, classes in ((0, True), (3, False), (None, False)):
+            with self.subTest(cpu_sets=cpu_sets):
+                for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                    d.clear()
+                proc = FakeProcess(cores, tasks=None)       # (Windows: the thread count is not asked)
+                s = self.run_start(proc, {}, win=True, cpu_sets=cpu_sets, win_records=recs)
+                if classes:
+                    self.assertEqual(s.server, {10, 11} | set(range(12, 20)))
+                    self.assertTrue(cpupin.FAST)
+                else:
+                    self.assertEqual((s.server, s.game), old_split(cores), "CPU Sets on the server or unknown")
+                    self.assertFalse(cpupin.FAST)
+                    self.assertIn("CPU Sets", cpupin.describe())
+                self.assertEqual(proc.calls, [frozenset(s.server)])
+        # the mask unreadable (several groups, a failing call): one class
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        proc = FakeProcess(cores)
+        with mock.patch.object(cpupin, "_affinity", return_value=None):
+            s = self.run_start(proc, {}, win=True, win_records=recs)
+        self.assertEqual((s.server, s.game), old_split(cores))
+        self.assertIn("CPU set unreadable", cpupin.describe())
+
+    def test_windows_read_back_mismatch(self):
+        cores, _ = hybrid(6, 8)
+        proc = FakeProcess(cores, readback={0, 1, 2})
+        s = self.run_start(proc, {}, win=True, win_records=self.windows_records(cores, set(range(6))))
+        self.assertEqual(s, cpupin.NO_SPLIT)
+        self.assertEqual(proc.calls[-1], frozenset(c for _, cs in cores for c in cs))
+
+
+class DetectionTableTest(unittest.TestCase):
+    """tq259: the planner over synthetic machines through the /sys detection: two classes only where they are clear,
+    every unclear detection the split of one class (old_split), byte for byte."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(cpupin.FAST.clear)
+
+    def split(self, cores, files, want=""):
+        os.environ["BNGE_SERVER_CORES"] = want
+        with mock.patch.object(cpupin, "_siblings", return_value=cores):
+            return cpupin.split(read=sys_reader(files))
+
+    def test_table(self):
+        def with_pmu(machine, p, lp=()):
+            cores, files = machine
+            fast = {c for _, cs in cores[:p] for c in cs}
+            return cores, dict(files, **pmu_files(cores, fast, lp))
+        c12700 = hybrid(8, 4)
+        ml = hybrid(6, 8, lp=2)
+        inter_cores = [((0, i), [i]) for i in range(12)]           # (P and E numbered alternately, one thread each)
+        inter_fast = set(range(0, 12, 2))
+        inter_files = capacity_files({c: 1024 if c in inter_fast else 640 for c in range(12)})
+        rows = [
+            # name, cores, files, expected server set (None: old_split)
+            ("12700K 8P+4E capacity", *c12700, {14, 15, 16, 17, 18, 19}),
+            ("12700K 8P+4E PMU", *with_pmu(c12700, 8), {14, 15, 16, 17, 18, 19}),
+            ("13600K 6P+8E", *hybrid(6, 8), {10, 11} | set(range(12, 20))),
+            ("14900K 8P+16E", *hybrid(8, 16), {14, 15} | set(range(18, 32))),
+            ("12450H 4P+4E: the game keeps its 4 P", *hybrid(4, 4), {8, 9, 10, 11}),
+            ("285K 8P+16E no SMT", *hybrid(8, 16, smt=False), {7} | set(range(13, 24))),
+            ("Meteor Lake 6P+8E+2LP PMU", *with_pmu(ml, 6, {20, 21}), "11 CPUs"),
+            ("interleaved ids", inter_cores, inter_files, "fast and slow"),
+            ("Meteor Lake no PMU: three capacities", *ml, None),
+            ("1024/880/450 no PMU", *hybrid(8, 4, lp=2)[:1],
+             capacity_files({**{c: 1024 for c in range(16)}, 16: 880, 17: 880, 18: 880, 19: 880, 20: 450, 21: 450}),
+             None),
+            ("tiers too close (1024/900)", c12700[0], capacity_files({c: 1024 if c < 16 else 900 for c in range(20)}),
+             None),
+            ("PMU lists incomplete, clean capacities", c12700[0],
+             dict(c12700[1], **{"/sys/devices/cpu_core/cpus": "0-15\n", "/sys/devices/cpu_atom/cpus": "16-18\n"}),
+             None),
+            ("PMU lists overlap, clean capacities", c12700[0],
+             dict(c12700[1], **{"/sys/devices/cpu_core/cpus": "0-16\n", "/sys/devices/cpu_atom/cpus": "16-19\n"}),
+             None),
+            ("PMU one kind only", c12700[0], dict(c12700[1], **{"/sys/devices/cpu_core/cpus": "0-19\n"}), None),
+            ("siblings differ (a P-core thread at an E-core value)", c12700[0],
+             dict(c12700[1], **capacity_files({1: 640})), None),
+            ("capacity inf", c12700[0], dict(c12700[1], **capacity_files({19: "inf"})), None),
+            ("capacity nan", c12700[0], dict(c12700[1], **capacity_files({19: "nan"})), None),
+            ("max freq only", c12700[0], capacity_files({c: 5000000 if c < 16 else 3800000 for c in range(20)}, "freq"),
+             None),
+        ]
+        for name, cores, files, want in rows:
+            with self.subTest(name):
+                cpupin.FAST.clear()
+                server, game = self.split(cores, files)
+                allc = {c for _, cs in cores for c in cs}
+                if want is None:
+                    self.assertEqual((server, game), old_split(cores))
+                    self.assertFalse(cpupin.FAST, "unclear: no class choice anywhere")
+                    continue
+                self.assertEqual(server | game, allc)
+                self.assertFalse(server & game)
+                self.assertLessEqual(len(server), len(allc) // 2)
+                fast = cpupin.FAST["cpus"]
+                self.assertGreaterEqual(sum(1 for _, cs in cores if set(cs) <= fast and set(cs) <= game),
+                                        min(cpupin.GAME_MIN_FAST, sum(1 for _, cs in cores if set(cs) <= fast)))
+                if want == "11 CPUs":
+                    self.assertEqual(len(server), 11)
+                elif want == "fast and slow":
+                    self.assertTrue(server & inter_fast and server - inter_fast, server)
+                else:
+                    self.assertEqual(server, want)
+
+    def test_explicit_count_overrides_the_floor(self):
+        # 12450H 4P+4E, the page's 6 cores: 4 physical cores at most (half), the game down to fewer than 4 P-cores
+        # (the user, 2026-12-02: the count overrides the four-P-core floor), never none
+        cores, files = hybrid(4, 4)
+        server, game = self.split(cores, files, want="6")
+        fast_game = [cs for _, cs in cores[:4] if set(cs) <= game]
+        self.assertLess(len(fast_game), cpupin.GAME_MIN_FAST)
+        self.assertGreaterEqual(len(fast_game), 1)
+        self.assertLessEqual(sum(1 for _, cs in cores if set(cs) <= server), 4)
+        self.assertIn("BNGE_SERVER_CORES=6", cpupin.describe())
+        auto, _ = self.split(cores, files)
+        self.assertEqual(auto, {8, 9, 10, 11}, "without the count the game keeps its 4 P-cores")
+
+    def test_one_class_start_split_identical_to_dev(self):
+        # every homogeneous machine through start_split (one thread, the whole pin): dev's plan, dev's single write
+        for name, cores in HOMOGENEOUS.items():
+            for want in ("", "1", "3", "x"):
+                with self.subTest(machine=name, want=want), mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": want}):
+                    for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                        d.clear()
+                    cpus = [c for _, cs in cores for c in cs]
+                    proc = FakeProcess(cores)
+                    ps = proc.patches(sys_reader(capacity_files({c: 1024 for c in cpus})))
+                    for p in ps:
+                        p.start()
+                    try:
+                        s = cpupin.start_split()
+                    finally:
+                        for p in reversed(ps):
+                            p.stop()
+                    old = old_split(cores)
+                    self.assertEqual((s.server, s.game), old)
+                    self.assertEqual(proc.calls, [frozenset(old[0])] if old[0] and old[1] else [])
 
 
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)

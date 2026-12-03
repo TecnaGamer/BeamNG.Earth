@@ -2766,21 +2766,16 @@ class Server:
                 if not half_only and cpupin.player_settings(self.user_dir).get("teleport_full") else None
             if full:
                 try:
-                    r = cpupin.boost_tree(full[0], self.server_cpus)
-                    if not r.on:
-                        # (the player's own CPU set on the server, or a write refused (rolled back): no boost in force,
-                        # the game left; tq257: from what was applied, not what was asked)
-                        log.info("full priority loading (%s): not on (%s)", why, r.why())
-                        return
+                    n = cpupin.pin_tree(full[0])
                     # (the game left on its own cores unless BNGE_FULL_PIN_GAME=on: its threads squeezed onto two and
                     # spread back at the end, three of six cold teleports froze the game for good in its
                     # TextureCooker within a second of the spread, a texture import under way; 2026-11-11)
-                    g = cpupin.pin_game(full[1]).n if FULL_PIN_GAME else 0
+                    g = cpupin.pin_game(full[1]) if FULL_PIN_GAME else 0
                 except OSError as e:
                     log.warning("full priority loading: %s", e)
                 else:
                     self.boost_on = self.boost_full = True
-                    log.info("full priority loading on (%s): %d server threads on CPUs %s, the game's %d on %s", why, r.n,
+                    log.info("full priority loading on (%s): %d server threads on CPUs %s, the game's %d on %s", why, n,
                              ",".join(map(str, sorted(full[0]))), g, ",".join(map(str, sorted(full[1]))))
                     return
             if full_only:
@@ -2809,15 +2804,12 @@ class Server:
         if not cpus:
             return
         try:
-            r = cpupin.boost_tree(cpus, self.server_cpus) if on else cpupin.pin_tree(cpus)
+            n = cpupin.pin_tree(cpus)
         except OSError as e:
             log.warning("load boost: %s", e)
             return
-        if on and not r.on:
-            log.info("load boost (%s): not on (%s)", why, r.why())
-            return
         self.boost_on = on
-        log.info("load boost %s (%s): %d threads on CPUs %s", "on" if on else "off", why, r.n,
+        log.info("load boost %s (%s): %d threads on CPUs %s", "on" if on else "off", why, n,
                  ",".join(map(str, sorted(cpus))))
 
     def split_boost(self, on, why):
@@ -2831,18 +2823,13 @@ class Server:
             if not full:
                 return False
             try:
-                # (back to the boost in force, or the server's own set, when it did not wholly take)
-                r = cpupin.boost_tree(full[0], self.boost_cpus if self.boost_on and self.boost_cpus
-                                      else self.server_cpus)
-                if not r.on:                            # (the player's own CPU set on the server: no split, game left)
-                    log.info("%s: not every core (%s)", why, r.why())
-                    return False
-                g = cpupin.pin_game(full[1]).n if FULL_PIN_GAME else 0    # (load_boost's FULL_PIN_GAME)
+                n = cpupin.pin_tree(full[0])
+                g = cpupin.pin_game(full[1]) if FULL_PIN_GAME else 0      # (load_boost's FULL_PIN_GAME)
             except OSError as e:
                 log.warning("%s boost: %s", why, e)
                 return False
             self.split_on = True
-            log.info("%s: every core (%d server threads on CPUs %s, the game's %d on %s)", why, r.n,
+            log.info("%s: every core (%d server threads on CPUs %s, the game's %d on %s)", why, n,
                      ",".join(map(str, sorted(full[0]))), g, ",".join(map(str, sorted(full[1]))))
             return True
         if not getattr(self, "split_on", False):
@@ -2851,12 +2838,7 @@ class Server:
         if self.boost_full:
             return False                # (full priority loading came meanwhile: its split stays)
         try:
-            if self.boost_on and self.boost_cpus:
-                # (back to the boost in force; a boost that does not wholly take again is rolled back and off)
-                if not cpupin.boost_tree(self.boost_cpus, self.server_cpus).on:
-                    self.boost_on = False
-            else:
-                cpupin.pin_tree(self.server_cpus)
+            cpupin.pin_tree(self.boost_cpus if self.boost_on and self.boost_cpus else self.server_cpus)
             if FULL_PIN_GAME:
                 cpupin.pin_game(getattr(self, "game_cpus", None))
         except OSError as e:
@@ -10261,10 +10243,9 @@ class Connection:
             if self.s.update_check:
                 self.spawn(self.check_update())     # a newer version on GitHub: the mod says so (updates.py)
             if getattr(self.s, "game_cpus", None):  # the game off the server's cores (cpupin.py)
-                r = cpupin.pin_game(self.s.game_cpus)
-                if r.n or not r.hand:               # (else said once by cpupin: the player's own CPU set, left alone)
-                    log.info("the game's %d %s on CPUs %s", r.n, "processes" if sys.platform == "win32" else "threads",
-                             ",".join(map(str, sorted(self.s.game_cpus))))
+                n = cpupin.pin_game(self.s.game_cpus)
+                log.info("the game's %d %s on CPUs %s", n, "processes" if sys.platform == "win32" else "threads",
+                         ",".join(map(str, sorted(self.s.game_cpus))))
         elif kind == "prepare_anchor":
             self.spawn(self.prepare_anchor(msg))
         elif kind == "server_list":             # the BeamNG.Earth servers for the tab in BeamMP's browser
@@ -11408,13 +11389,8 @@ class Connection:
                 # (behind all along: the larger lend, cpupin.boosted's half. A first visit at 100 mph on one core more:
                 # the road tiles were never ahead of the car, 216 of 232 polls, nyc_speed.py 2026-11-02)
                 try:
-                    # (back on the smaller lend in force when the larger does not wholly take; tq257: the log from
-                    # what was applied)
-                    r = cpupin.boost_tree(self.s.boost_cpus, getattr(self.s, "catchup_cpus", None) or self.s.boost_cpus)
-                    self.catchup_more = True        # (tried once either way)
-                    if not r.on:
-                        log.info("catch-up boost: no more cores (%s)", r.why())
-                        return
+                    cpupin.pin_tree(self.s.boost_cpus)
+                    self.catchup_more = True
                     log.info("catch-up boost: more cores (behind for %.0f s): CPUs %s", now - self.catchup_since,
                              ",".join(map(str, sorted(self.s.boost_cpus))))
                 except OSError as e:
@@ -13033,9 +13009,6 @@ async def main_async(args, restart=None):
 
     server.game_cpus = getattr(args, "game_cpus", None)    # (cpupin.py: the game pinned at each hello)
     server.server_cpus = getattr(args, "server_cpus", None)
-    cpupin.LOG = log.info           # (a CPU set the player made by hand is left alone and said once: cpupin._apply)
-    if server.game_cpus and getattr(server, "root", None) and os.path.isdir(server.root):
-        cpupin.STATE["path"] = os.path.join(server.root, "cpupin.json")  # (the game's sets across restarts)
     # (the settings page's "Restart world server", srvrestart.py: main's start-time view, the supervisor's mark)
     server.start_settings = getattr(args, "start_settings", None)
     server.start_fixed = getattr(args, "start_fixed", None) or []
@@ -13559,6 +13532,40 @@ def fast_pool_size(cpus=None, gb=None, free=None):
     return max(2, min(FAST_POOL_MAX, cpus - FAST_POOL_KEEP, int(gb / FAST_POOL_GB), by_free))
 
 
+def START_GUARD():
+    """Started right after start_cores (launcher.run_server sets it: the packaged app's parent watch, a thread)."""
+
+
+def start_cores(args):
+    """The settings page's server choices and the cores' split, at the server process's start while it has one thread
+    (tq259: cpupin.start_split puts the split on the whole process; a thread already running would keep every CPU).
+    Logs nothing (the log is not set up yet): run() says what was chosen (args.chosen, args.settings_error,
+    args.cpu_split and cpupin.describe())."""
+    if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
+        import budget as _b
+        os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
+    args.hand, args.chosen, args.settings_error = [], [], None
+    try:                            # the settings page's Performance choices (GitHub #529): before the priority and
+        if args.user_dir:               # (aerialpacks.consent in every process: the player's statistics choice)
+            os.environ.setdefault("BNGE_USER_DIR", os.path.abspath(args.user_dir))
+        # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
+        args.hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
+                                     ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
+                                     ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE))
+                     if on]
+        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE)    # the cores' split
+    except Exception as e:          # (the defaults then)
+        args.settings_error = e
+    args.cpu_split = cpupin.NO_SPLIT
+    if args.pin == "on" and (sys.platform.startswith("linux") or sys.platform == "win32"):   # (Windows: KyzoFox, PR #112)
+        try:
+            import budget
+            args.cpu_split = cpupin.start_split(budget.SMALL_SERVER_SHARE if budget.small_machine()
+                                                else cpupin.SERVER_SHARE)
+        except Exception as e:      # (no split then, said in run())
+            args.cpu_split = cpupin.Split(None, None, None, e)
+
+
 def main():
     # (the GPU kernels' Vulkan instance without gamescope's WSI layer: the server draws nothing, and in a Steam Deck's
     # Game Mode the layer failed an assert in vkCreateInstance and aborted the whole server, the game with it (Mesa
@@ -13768,6 +13775,8 @@ def main():
                          "never what this session used within the hour, the gravity model or netstats/")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
+    start_cores(args)       # (before the first thread: the log listener next, the packaged launcher's parent watch)
+    START_GUARD()
     serverlog.configure(logging.DEBUG if args.verbose else logging.INFO)
     try:
         return run(ap, args)
@@ -13867,9 +13876,6 @@ def run(ap, args):
             log.info("experimental switches: %s", ", ".join(f"{k}={os.environ[k]}" for k in on))
     except Exception:
         pass
-    if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
-        import budget as _b
-        os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
     raise_open_files()
     import fast
     try:
@@ -13889,19 +13895,11 @@ def run(ap, args):
     import sampler
     sampler.maybe_start()           # BNGE_SAMPLE=<path>: a sampling profile of this process's threads (debugging)
     import budget
-    hand = []
-    try:                            # the settings page's Performance choices (GitHub #529): before the priority and
-        if args.user_dir:               # (aerialpacks.consent in every process: the player's statistics choice)
-            os.environ.setdefault("BNGE_USER_DIR", os.path.abspath(args.user_dir))
-        # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
-        hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
-                                ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
-                                ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE)) if on]
-        args.nice, chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE)    # the cores' split below
-        if chosen:
-            log.info("the settings page: the server on %s", ", ".join(chosen))
-    except Exception as e:          # (the defaults then)
-        log.warning("could not read the settings page's server choices: %s", e)
+    hand = args.hand                # (read and applied at the start: start_cores)
+    if args.settings_error is not None:
+        log.warning("could not read the settings page's server choices: %s", args.settings_error)
+    elif args.chosen:
+        log.info("the settings page: the server on %s", ", ".join(args.chosen))
     import cliffsettings
     cliffsettings.capture_startup()
     try:            # (the same moment's start-time values for the settings page's restart button: srvrestart.py)
@@ -13920,15 +13918,13 @@ def run(ap, args):
                 log.info("server priority: %s", how)
         except (OSError, AttributeError) as e:
             log.warning("could not lower the process priority: %s", e)
-    auto_sched = args.sched == "auto"
     if args.sched == "auto":
         # Idle scheduling keeps the server off the game's CPU time when they share cores; with cores of its own (the
         # split below) it only made every server process equal: the workers' niceness (the ground under the car
         # first, NICE_ROADS / NICE_FAR) counts for nothing between idle-class tasks, and on a Steam Deck a teleport's
         # block took 105-170 s behind the far field and the road tiles (2026-10-20; 1.6 s on a desktop)
-        split = cpupin.split(budget.SMALL_SERVER_SHARE if budget.small_machine() else cpupin.SERVER_SHARE) \
-            if args.pin == "on" and (sys.platform.startswith("linux") or sys.platform == "win32") else (None, None)
-        args.sched = "normal" if split[0] else "idle"
+        # (the split made at the start, start_cores: no second plan)
+        args.sched = "normal" if args.cpu_split.server else "idle"
     if args.sched == "idle" and hasattr(os, "sched_setscheduler") and hasattr(os, "SCHED_IDLE"):
         # Linux: CPU time only when a core would idle otherwise (the worker processes and threads made after this
         # inherit it). A recorded session (2026-10-15): with the server over 3 cores the game's physics fell behind
@@ -13947,35 +13943,22 @@ def run(ap, args):
     if os.environ.get("BNGE_FAST_BASE_V"):     # (A/B: FAST_BASE_V in m/s)
         globals()["FAST_BASE_V"] = float(os.environ["BNGE_FAST_BASE_V"])
     if args.pin == "on" and (sys.platform.startswith("linux") or sys.platform == "win32"):   # (Windows: KyzoFox, PR #112)
-        try:
-            server_cpus, game_cpus = cpupin.split(budget.SMALL_SERVER_SHARE if budget.small_machine()
-                                                  else cpupin.SERVER_SHARE)
-            # (the native kernels' threads per call, earthfast par.rs: inherited by the worker processes; the CPU set
-            # caps them anyway, this only on a machine of few cores: before pin_self, which narrows what it counts)
-            cap = cpupin.native_threads(server_cpus if game_cpus else None)
-            r = cpupin.pin_self(server_cpus)
-            if server_cpus and not r.on:
-                # (tq257: the server not wholly on its set (Windows CPU Sets on it, a write refused): no split, the
-                # game left on every core, the scheduling as without one)
-                log.info("cores: not split (%s)", r.why())
-                server_cpus = game_cpus = None
-                if auto_sched and args.sched == "normal" and hasattr(os, "sched_setscheduler") \
-                        and hasattr(os, "SCHED_IDLE"):
-                    try:
-                        os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
-                        args.sched = "idle"
-                    except OSError as e:
-                        log.warning("could not set idle scheduling: %s", e)
-            if server_cpus and cap and not os.environ.get("BNGE_NATIVE_THREADS"):
-                os.environ["BNGE_NATIVE_THREADS"] = str(cap)
-            if server_cpus:
-                # (tools/session_report.py reads the start of this line; tq256: the core classes and choice after it)
-                log.info("cores: the server on CPUs %s, the game on %s (cpupin.py; --pin off); %s",
-                         ",".join(map(str, sorted(server_cpus))), ",".join(map(str, sorted(game_cpus))),
-                         cpupin.describe())
-        except OSError as e:
-            log.warning("could not split the cores: %s", e)
+        # (planned and put on this process at its start: start_cores, cpupin.start_split)
+        server_cpus, game_cpus, cap, err = args.cpu_split
+        # (the native kernels' threads per call, earthfast par.rs: inherited by the worker processes; the CPU set
+        # caps them anyway, this only on a machine of few cores: counted before the pin, which narrows what it counts)
+        if cap and not os.environ.get("BNGE_NATIVE_THREADS"):
+            os.environ["BNGE_NATIVE_THREADS"] = str(cap)
+        if err is not None:
+            log.warning("could not split the cores: %s", err)
             game_cpus = None
+        elif server_cpus:
+            # (tools/session_report.py reads the start of this line; tq256: the core classes and choice after it)
+            log.info("cores: the server on CPUs %s, the game on %s (cpupin.py; --pin off); %s",
+                     ",".join(map(str, sorted(server_cpus))), ",".join(map(str, sorted(game_cpus))),
+                     cpupin.describe())
+        elif cpupin.INFO.get("slow"):           # (two classes and no split: why)
+            log.info("cores: not split; %s", cpupin.describe())
     args.game_cpus = game_cpus
     args.server_cpus = server_cpus if game_cpus else None
     restart = []

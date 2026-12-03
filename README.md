@@ -419,8 +419,8 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **World server CPU core type** for CPUs with performance and efficiency cores (Intel 12th gen and newer; Auto:
   every efficiency core plus one performance core, the game keeping at least four performance cores; a core count
   you pick counts cores of either kind and may leave the game fewer, at least one; Performance;
-  Efficiency first, the old split; `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; CPUs whose cores are all
-  alike split as before) and its
+  Efficiency first, the old split; `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; set when the server starts;
+  CPUs whose cores are all alike, or whose core types it cannot tell apart, split as before) and its
   priority (Low: the game always comes first; Normal: the map loads faster on a busy CPU), from the next world server
   restart; and
   **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core

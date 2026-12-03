@@ -120,9 +120,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - On CPUs with performance and efficiency cores (Intel 12th gen and newer), the world server should no longer sit on
   the efficiency cores alone: by default it now takes every efficiency core plus one performance core, and the game
   keeps at least four performance cores. A new Performance setting, **World server CPU core type** (Auto,
-  Performance cores, Efficiency cores first), chooses; CPUs whose cores are all alike split exactly as before. A CPU
-  affinity you set yourself (Task Manager, Process Lasso) is meant to be left alone now instead of being reset at the
-  next teleport. We have no such CPU to test on: this was checked with simulated core layouts only.
+  Performance cores, Efficiency cores first), chooses; it is set once when the world server starts, and where the
+  core types cannot be told apart for sure (or a CPU Sets rule from Process Lasso is on the server) the old split is
+  used. CPUs whose cores are all alike split exactly as before. We have no such CPU to test on: this was checked with
+  simulated core layouts only, so it may not help on every machine.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
