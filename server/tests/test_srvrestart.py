@@ -620,12 +620,13 @@ class SettingsReadOnceTest(unittest.TestCase):
 
     def check_defaults(self, env, got):
         """tq259 round 4 (Codex r259c #3): a start read that raises is the defaults' snapshot ({}), never a None that
-        let each helper read a newer file; the restart button is off, a status apart from the snapshot."""
+        let each helper read a newer file; START_ENV (the restart page, the cliff workers) is of the same {}."""
         self.assertEqual(got, ["experimental"], "one read, no helper's own")
         self.assertNotIn("BNE_AI_TUNNELS", env)
         self.assertNotIn(srvrestart.GROUND_ENV, env)
         self.assertNotIn(srvrestart.GEN_GROUND_ENV, env)
-        self.assertNotIn(srvrestart.START_ENV, env, "no restart button over a failed read")
+        part = json.loads(env[srvrestart.START_ENV])
+        self.assertFalse(part["values"].get("expAiTunnels"), "START_ENV of the same {} (not the later file)")
 
     def test_launcher_start_server_reader_raising(self):
         import launcher
