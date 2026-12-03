@@ -14178,6 +14178,11 @@ def main():
 
 
 def run(ap, args):
+    try:            # first, before any startup work (the CDN lookups below fetch): a mixed install never serves
+        fast.require_far_lease("the world server")      # (with fast.require(MIN_VERSION): every kernel it calls)
+    except fast.NativeMissing as ex:
+        log.error("startup refused: %s", ex)            # (the launcher's "Last error": server_start_diagnostic)
+        raise SystemExit(str(ex))
     try:
         bad = _app_modules()[0].drive_relative_problem(args.cache_dir)
     except Exception:
@@ -14273,13 +14278,6 @@ def run(ap, args):
         import budget as _b
         os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
     raise_open_files()
-    import fast
-    try:
-        fast.require(fast.MIN_VERSION, "the world server")     # at start, not in the middle of a drive
-        fast.require_far_lease("the world server")             # (the far slot leases' interface, by name)
-    except fast.NativeMissing as ex:
-        log.error("%s", ex)
-        raise SystemExit(str(ex))
     try:                # (npyguard at this file's top: an AVX-512 CPU's numpy kernels held back)
         on512 = npyguard.avx512_active()
         if on512:

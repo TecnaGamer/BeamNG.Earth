@@ -1235,6 +1235,39 @@ class LeaseInterface(unittest.TestCase):
         self.assertIn("far tiles stopped", told[0])
         self.assertEqual(s.far_owner, {})
 
+    def test_mixed_install_startup_refusal_is_first_logged_and_exact(self):
+        """Codex r259p B1 (round 15): a mixed install (Python and native module from different sources) never serves:
+        earthd.run refuses BEFORE any startup work (the cache-dir check, the CDN / network lookups that follow), with
+        ONE ERROR line that names both sides (the loaded module's version and lease interface, the ones this Python
+        needs), the exact rebuild command and the loaded file. The launcher shows that line as "Last error" cut at
+        400 characters (launcher.server_start_diagnostic), so the versions and the command come first. Every pairing:
+        dev's committed binary (681, no FAR_LEASE_ABI), a new-enough number with another interface, no module."""
+        import logging
+
+        class ReachedWork(BaseException):
+            pass
+
+        def work(*_a, **_k):
+            raise ReachedWork()
+        path = "/x/server/earthfast.abi3.so"
+        cases = [(SimpleNamespace(VERSION=681, __file__=path), ("681", str(fast.MIN_VERSION), "interface none")),
+                 (SimpleNamespace(VERSION=fast.MIN_VERSION, FAR_LEASE_ABI=2, __file__=path),
+                  (str(fast.MIN_VERSION), "interface 2")),
+                 (None, ("none was loaded",))]
+        for ef, facts in cases:
+            with self.subTest(ef=ef), mock.patch.object(fast, "_ef", ef), \
+                    mock.patch.object(earthd, "_app_modules", work), self.assertLogs(earthd.log, "ERROR") as logs:
+                with self.assertRaises(SystemExit):
+                    earthd.run(None, SimpleNamespace(cache_dir="/nonexistent"))
+            errors = [r for r in logs.records if r.levelno >= logging.ERROR]
+            self.assertEqual(len(errors), 1, logs.output)
+            line = errors[0].getMessage()
+            self.assertIn("startup refused", line)
+            for fact in facts + ("python3 tools/build_native.py",):
+                self.assertIn(fact, line[:400], line)
+            if ef is not None:
+                self.assertIn(path, line)
+
 
 class TerminalCleanup(unittest.TestCase):
     """Codex r259b #4, the native exits (earthfast restore.rs, renewal.rs, farstate.rs): a batch end whose log or one

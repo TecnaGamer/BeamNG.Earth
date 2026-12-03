@@ -58,14 +58,25 @@ class NativeMissing(RuntimeError):
     """The server's Rust module (native/earthfast) is missing or older than a kernel needs."""
 
 
+# The exact rebuild (tools/build_native.py: the module for this platform from this checkout's native/earthfast; on Linux
+# a release build needs zig on PATH for the glibc 2.35 ceiling, --fast a local-only one that is never shipped).
+REBUILD = ("rebuild it from this source with python3 tools/build_native.py (Linux: zig on PATH, or --fast for a "
+           "local-only build), or reinstall the release (its Python and native module are built together)")
+
+
+def _loaded():
+    """'; loaded: <the module file>' (which earthfast was imported: a stale copy beside the server shows here)."""
+    where = getattr(_ef, "__file__", None) if _ef is not None else None
+    return f"; loaded: {where}" if where else ""
+
+
 def require(version, what):
     """Raise NativeMissing unless the module is loaded at VERSION >= version (what: the kernel, for the message). The
     kernels that have no Python twin any more (the user, 2026-10-21: "we dont need 2 versions of the same thing")."""
     have = getattr(_ef, "VERSION", 0) if _ef is not None else None
     if have is None or have < version:
         raise NativeMissing(f"{what} needs the server's native module (earthfast) version {version} or newer, "
-                            f"{'none was loaded' if have is None else f'version {have} was'}: rebuild it with "
-                            "python3 tools/build_native.py, or use a release build")
+                            f"{'none was loaded' if have is None else f'version {have} was'}: {REBUILD}{_loaded()}")
 
     if version >= 673 and (not callable(getattr(_ef, "road_swap_snapshot", None))
                            or getattr(_ef, "ROAD_SWAP_SNAPSHOT_VERSION", 0) < 2):
@@ -80,12 +91,18 @@ def require_far_lease(what):
     (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,
     start_renewal through Server._far_admit). The VERSION counter cannot say it: two branches numbered different
     interfaces 682 (Codex r259 #1), and a binary of another interface with a higher number passed require()."""
-    require(MIN_VERSION, what)
-    have = getattr(_ef, "FAR_LEASE_ABI", None)
-    if have != FAR_LEASE_ABI:
-        raise NativeMissing(f"{what} needs the far slot lease interface {FAR_LEASE_ABI} in the server's native module "
-                            f"(earthfast), {'none' if have is None else have} was loaded: rebuild it with "
-                            "python3 tools/build_native.py, or use a release build")
+    version = getattr(_ef, "VERSION", 0) if _ef is not None else None
+    have = getattr(_ef, "FAR_LEASE_ABI", None) if _ef is not None else None
+    if version is None or version < MIN_VERSION or have != FAR_LEASE_ABI:
+        # (both sides in one line, versions and the command first: the launcher shows this as "Last error" cut at 400
+        # characters, server_start_diagnostic; Codex r259p B1)
+        raise NativeMissing(
+            f"{what}: a mixed install (Python and native module from different sources): this Python needs earthfast "
+            f"version {MIN_VERSION} with far slot lease interface {FAR_LEASE_ABI}, "
+            + ("none was loaded" if version is None else
+               f"the loaded one is version {version} with interface {'none' if have is None else have}")
+            + f": {REBUILD}{_loaded()}")
+    require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 
 
 class _Missing:
