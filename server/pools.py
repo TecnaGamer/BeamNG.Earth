@@ -408,7 +408,9 @@ class _StateLock:
 #      on its way (whether or not a new one can be made) and made again as a broken one is; the job may still run
 #      there and is BrokenProcessPool to its caller (an interrupt as raised). Once down without a manager started its
 #      processes are killed (again at every look while one runs) and reaped here (orphan: no other thread would);
-#      every kill is _kill's (a pidfd: never a process that got a reaped worker's pid). Every
+#      every kill is _kill's (a pidfd or the spawn handle: never a process that got a reaped worker's pid; a bound
+#      path refused falls back to the look and the kill by pid, a kill refused there too is warned: never silently
+#      nothing). Every
 #      submitted job is thus handed to a process or failed (rule 6), by one executor. Its processes are read live
 #      from the executor's own dict (a worker a late job starts in a replaced executor is in it), never from a
 #      snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell.
@@ -492,45 +494,78 @@ def _exited(popen):
         return True
 
 
+_WINDOWS = sys.platform == "win32"
+_unkilled = weakref.WeakSet()       # (workers whose kill was refused everywhere, already warned about)
+
+
 def _kill(proc):
     """(outside _L) A worker process of this module's executors killed: every kill made here (an orphan's, its
     retries, recycle). Never another process that got the worker's pid after another thread collected its exit
-    (memwatch's active_children, the executor's manager, an orphan's _reap: Codex r259c-ram P2). Linux: a pidfd
-    opened FIRST, then the worker seen not to have ended (_exited), then the signal through that pidfd. The worker
-    was started before the open and is alive after it, so it held the pid at the open and the pidfd is its own; when
-    it has ended nothing is signalled (and a pidfd of a process that has ended reaches nobody). Windows: the process
-    handle kept from its start (multiprocessing's kill: TerminateProcess). No pidfd (another POSIX; a kernel before
-    5.3 or a sandbox refusing it; no fd left): the same look, then the kill by pid (stated residual: a pid reused
-    between the look and the kill). True when a signal was sent; never raises."""
+    (memwatch's active_children, the executor's manager, an orphan's _reap: Codex r259c-ram P2), and never silently
+    nothing for a worker seen alive (Codex r259d-ram P2 1). Linux: the bound path first (_kill_bound: a pidfd, the
+    look, the signal through it). Windows: the process handle kept from its start (multiprocessing's kill:
+    TerminateProcess). Only ESRCH or the look (exit collected, sentinel ready: _exited) means ended; any other
+    failure of the bound path (no pidfd here: another POSIX, a kernel before 5.3; a sandbox refusing pidfd_open or
+    pidfd_send_signal: EPERM / EACCES / ENOSYS; no fd left; any errno or type) falls through to the look made again,
+    then the kill by pid (stated residual: a pid reused between that look and the kill). A kill refused there too is
+    a warning (once per process; an orphan is killed again at every look until its exit is collected: _retry).
+    True when a signal was sent; never raises."""
     popen = getattr(proc, "_popen", None)
     pid = getattr(popen, "pid", None)
     if pid is None or _exited(popen):
         return False
-    open_fd, send = getattr(os, "pidfd_open", None), getattr(signal, "pidfd_send_signal", None)
-    if sys.platform != "win32" and open_fd is not None and send is not None:
-        try:
-            fd = open_fd(pid)
-        except ProcessLookupError:
+    if not _WINDOWS:
+        done = _kill_bound(popen, pid)
+        if done is not None:
+            return done
+        if _exited(popen):
             return False
-        except OSError:
-            fd = None                   # (no pidfd here: by pid, below)
-        if fd is not None:
-            try:
-                if _exited(popen):
-                    return False
-                send(fd, signal.SIGKILL)
-                return True
-            except OSError:             # (ended meanwhile: ESRCH)
-                return False
-            finally:
-                os.close(fd)
-    if _exited(popen):
-        return False
     try:
         proc.kill()
         return True
-    except Exception:
+    except ProcessLookupError:      # (ended meanwhile)
         return False
+    except Exception as e:
+        try:
+            warn = proc not in _unkilled
+            _unkilled.add(proc)
+        except TypeError:           # (not weakly referable)
+            warn = True
+        if warn:
+            log.warning("pools: worker %s could not be killed (%s: %s); tried again while it runs", pid,
+                        type(e).__name__, e)
+        return False
+
+
+def _kill_bound(popen, pid):
+    """(Linux; _kill) The kill through a pidfd opened FIRST, then the worker seen not to have ended (_exited), then
+    the signal through that pidfd. The worker was started before the open and is alive after it, so it held the pid
+    at the open and the pidfd is its own; when it has ended nothing is signalled. True signalled, False ended (the
+    look, or ESRCH at the open or the send); None undecided (no pidfd here, or refused at either step: _kill goes on
+    by pid). The pidfd is always closed; a close that fails changes nothing."""
+    open_fd, send = getattr(os, "pidfd_open", None), getattr(signal, "pidfd_send_signal", None)
+    if open_fd is None or send is None:
+        return None
+    try:
+        fd = open_fd(pid)
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return None
+    try:
+        if _exited(popen):
+            return False
+        send(fd, getattr(signal, "SIGKILL", 9))
+        return True
+    except ProcessLookupError:
+        return False
+    except Exception:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
 
 
 class _Cell:

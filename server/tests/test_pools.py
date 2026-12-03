@@ -876,13 +876,22 @@ class AmbiguousSubmitTest(unittest.TestCase):
             t.join(60)
 
 
+KILLED = -15 if sys.platform == "win32" else -9     # (a killed worker's exitcode: Windows' TerminateProcess is mapped
+#                                                    to -SIGTERM by popen_spawn_win32, POSIX SIGKILL)
+POSIX_PIPES = "a fake sentinel here is a POSIX pipe fd (Windows sentinels are process handles)"
+
+
 class KillTest(unittest.TestCase):
     """Codex r259c-ram P2: a kill made by the pool reaches only a worker process of its own, never another process that
     got the worker's pid after another thread (memwatch's active_children, the executor's manager, an orphan's reap)
-    collected the worker's exit: _kill, every kill site."""
+    collected the worker's exit: _kill, every kill site. Codex r259d-ram P2 1: a kill never silently does nothing:
+    only ESRCH or the look (exit collected, sentinel ready) means ended; any other failure of the bound path (pidfd
+    open or send, any errno or type) falls through to the fresh look and the kill by pid; a kill refused everywhere is
+    a warning, the orphan tracked and killed again until its exit is collected. Signals here reach only fakes or
+    workers the test started itself."""
 
     def _stranger(self):
-        """A process that is not the pool's (the one that got the pid)."""
+        """A process that is not the pool's (the one that got the pid; never signalled by the test)."""
         import subprocess
         s = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
         self.addCleanup(lambda: (s.kill(), s.wait()))
@@ -908,6 +917,159 @@ class KillTest(unittest.TestCase):
         for fd in fds:
             os.close(fd)
 
+    def _live(self):
+        """A worker this test started (spawn), alive until killed."""
+        p = SPAWN.Process(target=__import__("time").sleep, args=(120,))
+        p.start()
+        self.addCleanup(lambda: (p.kill(), p.join()))
+        return p
+
+    @staticmethod
+    def _fake(returncode=None, kill=None):
+        """A fake worker: its look reads returncode (no sentinel), its kill by pid a Mock (nothing signalled)."""
+        import types
+        popen = types.SimpleNamespace(pid=987654321, returncode=returncode, sentinel=None, poll=lambda *a: None)
+        proc = type("FakeWorker", (), {})()            # (weakly referable, as a Process is: _kill's warned set)
+        proc.pid, proc._popen, proc.kill = 987654321, popen, unittest.mock.Mock(side_effect=kill)
+        return proc
+
+    def _run(self, proc, windows=False, pidfd=True, opened=None, sent=None, closed=None, end_at=None):
+        """_kill(proc) with the bound path's calls faked: opened / sent / closed, the exception that step raises (None:
+        it works); end_at, the step after which the worker's exit is collected ("open", "send"). Returns (result,
+        trace): trace lists "open", "send", "close", "kill" in order."""
+        trace, fds, real_close = [], [], os.close
+
+        def open_(pid, *a):
+            trace.append("open")
+            if end_at == "open":
+                proc._popen.returncode = -9
+            if opened is not None:
+                raise opened
+            fd = os.open(os.devnull, os.O_RDONLY)
+            fds.append(fd)
+            return fd
+
+        def send(fd, sig, *a):
+            trace.append("send")
+            self.assertIn(fd, fds)
+            self.assertEqual(sig, getattr(pools.signal, "SIGKILL", 9))
+            if end_at == "send":
+                proc._popen.returncode = -9
+            if sent is not None:
+                raise sent
+
+        def close(fd):
+            real_close(fd)
+            if fd in fds:
+                trace.append("close")
+                if closed is not None:
+                    raise closed
+
+        kill = proc.kill
+        proc.kill = unittest.mock.Mock(side_effect=lambda: (trace.append("kill"), kill())[1])
+        with unittest.mock.patch.object(pools, "_WINDOWS", windows, create=True), \
+                unittest.mock.patch.object(os, "pidfd_open", open_ if pidfd else None, create=True), \
+                unittest.mock.patch.object(pools.signal, "pidfd_send_signal", send, create=True), \
+                unittest.mock.patch.object(os, "close", close):
+            try:
+                result = pools._kill(proc)
+            except BaseException as e:      # (a kill never raises: its callers _shut_cell, _after)
+                self.fail("_kill raised %r" % (e,))
+        self.assertEqual(len(fds), trace.count("close"), "every pidfd opened is closed, once")
+        return result, trace
+
+    def test_every_outcome_of_every_kill_path(self):
+        """The whole matrix on fakes: (case, faults) -> (result, steps in order)."""
+        import errno
+        refused = [OSError(errno.EPERM, "seccomp"), OSError(errno.EACCES, "lsm"), OSError(errno.ENOSYS, "filter"),
+                   OSError(errno.EINVAL, "x"), OSError(errno.EBADF, "x"), OSError(errno.EMFILE, "no fd"),
+                   RuntimeError("not an OSError")]
+        gone = OSError(errno.ESRCH, "gone")
+        self.assertIsInstance(gone, ProcessLookupError)
+        cases = [
+            ("bound path works", {}, (True, ["open", "send", "close"])),
+            ("ended at the first look", {"returncode": -9}, (False, [])),
+            ("ended at the open (ESRCH)", {"opened": gone}, (False, ["open"])),
+            ("ended after the open (the look)", {"end_at": "open"}, (False, ["open", "close"])),
+            ("ended at the send (ESRCH)", {"sent": gone}, (False, ["open", "send", "close"])),
+            ("no pidfd_open", {"pidfd": False}, (True, ["kill"])),
+            ("a close that fails after the send", {"closed": OSError(errno.EIO, "x")}, (True, ["open", "send", "close"])),
+            ("Windows: the spawn handle", {"windows": True}, (True, ["kill"])),
+            ("Windows: ended (handle signalled)", {"windows": True, "returncode": 1}, (False, [])),
+        ]
+        for e in refused:
+            cases += [
+                ("open refused %r" % e, {"opened": e}, (True, ["open", "kill"])),
+                ("send refused %r" % e, {"sent": e}, (True, ["open", "send", "close", "kill"])),
+                ("send refused %r, then ended" % e, {"sent": e, "end_at": "send"}, (False, ["open", "send", "close"])),
+                ("send refused %r, close fails" % e, {"sent": e, "closed": OSError(errno.EIO, "x")},
+                 (True, ["open", "send", "close", "kill"])),
+            ]
+        for name, kw, want in cases:
+            with self.subTest(name):
+                proc = self._fake(returncode=kw.pop("returncode", None))
+                self.assertEqual(self._run(proc, **kw), want)
+
+    def test_a_kill_refused_everywhere_is_warned_once_and_never_raises(self):
+        """pidfd refused and the kill by pid refused too (a sandbox; Windows: TerminateProcess denied): False, one
+        warning per process (an orphan is killed again at every look), never an exception; a kill by pid that finds
+        the process gone (ProcessLookupError) is an end, not a warning."""
+        import errno
+        for name, kw in [("POSIX", {"opened": PermissionError(errno.EPERM, "x")}), ("Windows", {"windows": True}),
+                         ("no pidfd", {"pidfd": False})]:
+            with self.subTest(name):
+                proc = self._fake(kill=PermissionError(errno.EPERM, "denied"))
+                with self.assertLogs("earthd.pools", "WARNING") as logs:
+                    self.assertEqual(self._run(proc, **kw)[0], False)
+                self.assertEqual(len(logs.records), 1)
+                with self.assertNoLogs("earthd.pools", "WARNING"):
+                    self.assertEqual(self._run(proc, **kw)[0], False)
+                proc = self._fake(kill=ProcessLookupError(errno.ESRCH, "gone"))
+                with self.assertNoLogs("earthd.pools", "WARNING"):
+                    self.assertEqual(self._run(proc, **kw)[0], False)
+
+    def test_windows_never_takes_a_pidfd(self):
+        """Windows: the spawn handle alone (multiprocessing's kill), whatever os offers."""
+        proc = self._fake()
+        self.assertEqual(self._run(proc, windows=True), (True, ["kill"]))
+
+    def test_an_orphan_is_tracked_and_killed_again_until_its_exit_is_collected(self):
+        """An orphan's kill refused (every path): its cell stays in _old and the next look kills again; once killed
+        and its exit collected, the cell is settled and dropped."""
+        import errno
+        import types
+        tries = []
+
+        def kill():
+            tries.append(1)
+            if len(tries) == 1:
+                raise PermissionError(errno.EPERM, "denied")
+            proc._popen.returncode = -9     # (killed, its exit collected by the next look's reap)
+        proc = self._fake(kill=kill)
+        p = pools.RespawningPool("kill", 1)
+        c = pools._Cell(types.SimpleNamespace(_processes={proc.pid: proc}))
+        c.down = c.orphan = True
+        c.closing, c.sent = False, False
+        try:
+            with pools._L:
+                p._old.append(c)
+            with unittest.mock.patch.object(pools, "_WINDOWS", True, create=True):
+                with self.assertLogs("earthd.pools", "WARNING"):
+                    p._look()
+                self.assertEqual(len(tries), 1)
+                self.assertIn(c, p._old, "a worker not killed stays tracked")
+                p._look()
+                self.assertEqual(len(tries), 2)
+                p._look()
+            self.assertNotIn(c, p._old, "settled once its exit is collected")
+            self.assertEqual(len(tries), 2, "nothing signalled once it ended")
+        finally:
+            with pools._L:
+                if c in p._old:
+                    p._old.remove(c)
+            p.shutdown(wait=False)
+
+    @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
     def test_an_orphans_retry_never_signals_a_reused_pid(self):
         """An orphan's process ended and was reaped elsewhere, its pid now another process's: the next look's kill
         (_retry) signals nothing (before: os.kill by pid, the other process killed)."""
@@ -932,12 +1094,10 @@ class KillTest(unittest.TestCase):
             p.shutdown(wait=False)
 
     def test_kill_reaches_a_live_worker(self):
-        p = SPAWN.Process(target=__import__("time").sleep, args=(120,))
-        p.start()
-        self.addCleanup(lambda: (p.kill(), p.join()))
+        p = self._live()
         self.assertTrue(pools._kill(p))
         p.join(30)
-        self.assertEqual(p.exitcode, -9)
+        self.assertEqual(p.exitcode, KILLED)
         self.assertFalse(pools._kill(p), "its exit collected: nothing to signal")
 
     @unittest.skipUnless(hasattr(os, "pidfd_open"), "Linux pidfd")
@@ -957,33 +1117,59 @@ class KillTest(unittest.TestCase):
         __import__("time").sleep(0.2)
         self.assertIsNone(s.poll(), "another process got the kill")
 
-    def test_without_pidfd_an_ended_worker_is_not_signalled(self):
+    @unittest.skipIf(sys.platform == "win32", POSIX_PIPES)
+    def test_a_reused_pid_is_never_signalled_on_any_path(self):
+        """The worker ended (sentinel ready) and was reaped elsewhere, its pid now another live process's: no path
+        signals it (pidfd ok, open refused, send refused, no pidfd)."""
+        import errno
         s = self._stranger()
-        proc, fds = self._worker(s.pid)
-        self.addCleanup(self._close, fds)
-        with unittest.mock.patch.object(os, "pidfd_open", None, create=True):
-            self.assertFalse(pools._kill(proc))
+        for name, kw in [("pidfd", {}), ("open refused", {"opened": PermissionError(errno.EPERM, "x")}),
+                         ("send refused", {"sent": OSError(errno.ENOSYS, "x")}), ("no pidfd", {"pidfd": False})]:
+            with self.subTest(name):
+                proc, fds = self._worker(s.pid)
+                self.addCleanup(self._close, fds)
+                proc.kill = unittest.mock.Mock()
+                self.assertEqual(self._run(proc, **kw), (False, []))
         __import__("time").sleep(0.2)
         self.assertIsNone(s.poll(), "another process got the kill")
 
     def test_a_refused_pidfd_still_kills_a_live_worker(self):
-        """pidfd_open refused (a sandbox: EPERM / ENOSYS; no fd left): the look, then the kill by pid, as before; a
-        failing signal never raises out of _kill (its callers: _shut_cell, _after)."""
-        p = SPAWN.Process(target=__import__("time").sleep, args=(120,))
-        p.start()
-        self.addCleanup(lambda: (p.kill(), p.join()))
-        with unittest.mock.patch.object(os, "pidfd_open", unittest.mock.Mock(side_effect=PermissionError),
-                                        create=True):
-            self.assertTrue(pools._kill(p))
-        p.join(30)
-        self.assertEqual(p.exitcode, -9)
-        q = SPAWN.Process(target=__import__("time").sleep, args=(120,))
-        q.start()
-        self.addCleanup(lambda: (q.kill(), q.join()))
-        if hasattr(os, "pidfd_open"):
-            with unittest.mock.patch.object(pools.signal, "pidfd_send_signal",
-                                            unittest.mock.Mock(side_effect=PermissionError), create=True):
-                self.assertFalse(pools._kill(q))
+        """pidfd_open refused (a sandbox: EPERM / ENOSYS; no fd left), or pidfd_send_signal refused after a pidfd was
+        opened (Codex r259d-ram P2 1: before, nothing was signalled): the look, then the kill by pid; a real worker
+        of this test ends either way."""
+        import errno
+        for name, target, attr in [("open", os, "pidfd_open"), ("send", pools.signal, "pidfd_send_signal")]:
+            with self.subTest(name):
+                p = self._live()
+                with unittest.mock.patch.object(target, attr, unittest.mock.Mock(
+                        side_effect=PermissionError(errno.EPERM, "x")), create=True):
+                    self.assertTrue(pools._kill(p))
+                p.join(30)
+                self.assertEqual(p.exitcode, KILLED)
+
+    def test_a_recycle_with_the_signal_refused_still_ends_a_hung_job(self):
+        """End to end (Codex r259d-ram P2 1: recycle reported success and left the hung worker and its future): a
+        real pool, a hung job, pidfd_send_signal refused: recycle kills the worker by pid, the job ends with
+        BrokenProcessPool, the pool works again."""
+        import errno
+        import time
+        p = pools.RespawningPool("kill", 1, mp_context=SPAWN)
+        try:
+            self.assertEqual(p.submit(abs, -3).result(timeout=60), 3)
+            fut = p.submit(time.sleep, 3600)
+            time.sleep(1.0)                 # (the job handed to the process started by the first)
+            with unittest.mock.patch.object(pools.signal, "pidfd_send_signal", unittest.mock.Mock(
+                    side_effect=PermissionError(errno.EPERM, "x")), create=True):
+                self.assertTrue(p.recycle("test", force=True))
+            with self.assertRaises(BrokenProcessPool):
+                fut.result(timeout=30)
+            self.assertEqual(p.submit(abs, -4).result(timeout=60), 4)
+        finally:
+            with pools._L:
+                ours = p._procs_now()
+            for q in ours:                  # (the workers this test's pool started: none left hung on a failure)
+                q.kill()
+            p.shutdown()
 
     def test_every_kill_site_uses_it(self):
         """No pool code signals a worker by its pid itself: every kill is _kill's."""
