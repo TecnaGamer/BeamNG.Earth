@@ -893,115 +893,81 @@ class LaunchWordsTest(unittest.TestCase):
         self.assertIn("1 variable", text)
 
 
-class LocalConfigTest(unittest.TestCase):
-    """tq262 step B (Codex d262 5): the active account's userdata/<id>/config/localconfig.vdf first (MostRecent "1"
-    in config/loginusers.vdf, exactly one), a set empty line there honoured; bounded regular-file reads; braces that
-    do not match are no config (never an exception). Never the real ~/.local/share/Steam: each test its own folder."""
-    SID = "76561198000000042"
-    ACCT = str(int(SID) - launcher.STEAMID64_BASE)
+class VdfStrictTest(unittest.TestCase):
+    """tq262 r262 cut: Steam's VDF files read whole or not at all (one linear pass, every character a token: a file
+    cut short, half rewritten or with anything but strings, braces and comments is no config); a LaunchOptions that
+    is not a string is no answer; several roots or files with different lines are unknown (None), never the first
+    one's. localconfig.vdf is not read. Never the real ~/.local/share/Steam: each test its own folder."""
 
-    def login(self, d, users):
-        os.makedirs(os.path.join(d, "config"), exist_ok=True)
-        body = "".join(f'\t"{sid}"\n\t{{\n\t\t"AccountName" "a{sid[-2:]}"\n\t\t"MostRecent" "{mr}"\n\t}}\n'
-                       for sid, mr in users)
-        with open(os.path.join(d, "config", "loginusers.vdf"), "w") as f:
-            f.write('"users"\n{\n' + body + '}\n')
-
-    def local(self, d, acct, options=None, raw=None):
-        p = os.path.join(d, "userdata", acct, "config")
-        os.makedirs(p, exist_ok=True)
-        app = "" if options is None else f'\t\t\t\t\t"{launcher.APP_ID}"\n\t\t\t\t\t{{\n\t\t\t\t\t\t"LaunchOptions" "{options}"\n\t\t\t\t\t}}\n'
-        with open(os.path.join(p, "localconfig.vdf"), "w") as f:
-            f.write(raw if raw is not None else
-                    '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
-                    '\t\t\t\t"apps"\n\t\t\t\t{\n' + app + '\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n')
+    def write(self, d, name, text):
+        os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
 
     def registry(self, d, line="-gfx dx11"):
-        with open(os.path.join(d, "registry.vdf"), "w") as f:
-            f.write(SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
+        self.write(d, "registry.vdf", SteamLaunchOptionsTest.REGISTRY.replace(
+            "DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
 
-    def test_active_account(self):
+    def test_malformed_documents_are_no_config(self):
+        good = SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", "-console")
+        cut = good.rindex("}")
+        for name, text in (("cut short", good[:cut]), ("cut in a string", good[:good.index("-console") + 3]),
+                           ("extra brace", good + "}"), ("unquoted word", good.replace('"HKCU"', "HKCU")),
+                           ("conditional", good + '"x" "y" [$WIN32]'), ("block without key", "{" + good + "}"),
+                           ("key without value", good + '"dangling"'), ("users block shapes", '{} "users" {}')):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.write(d, "registry.vdf", text)
+                self.assertIsNone(launcher._read_vdf(os.path.join(d, "registry.vdf")))
+                self.assertIsNone(launcher.steam_launch_options([d]))
         with tempfile.TemporaryDirectory() as d:
-            self.assertIsNone(launcher.steam_active_account(d))
-            self.login(d, [(self.SID, "1"), ("76561198000000043", "0")])
-            self.assertEqual(launcher.steam_active_account(d), self.ACCT)
-            self.login(d, [(self.SID, "1"), ("76561198000000043", "1")])
-            self.assertIsNone(launcher.steam_active_account(d), "several most recent: none")
-            self.login(d, [(self.SID, "0")])
-            self.assertIsNone(launcher.steam_active_account(d), "none most recent")
-            self.login(d, [("123", "1")])
-            self.assertIsNone(launcher.steam_active_account(d), "not a steamid64")
-            with open(os.path.join(d, "config", "loginusers.vdf"), "w") as f:
-                f.write('"users"\n{\n}\n}\n}')
-            self.assertIsNone(launcher.steam_active_account(d), "unmatched braces")
-            with open(os.path.join(d, "config", "loginusers.vdf"), "w") as f:
-                f.write('"Users"\n{\n\t"' + self.SID + '"\n\t{\n\t\t"mostrecent" "1"\n\t}\n}\n')
-            self.assertEqual(launcher.steam_active_account(d), self.ACCT, "keys in any case")
-
-    def test_localconfig_first(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "1")])
-            self.local(d, self.ACCT, "mangohud %command% -console")
-            self.registry(d)
-            self.assertEqual(launcher.steam_launch_options([d]), "mangohud %command% -console")
-
-    def test_explicit_empty_honoured(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "1")])
-            self.local(d, self.ACCT, "")
-            self.registry(d)
-            self.assertEqual(launcher.steam_launch_options([d]), "", "the player cleared it")
-
-    def test_absent_app_falls_through(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "1")])
-            self.local(d, self.ACCT, None)
-            self.registry(d)
-            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11")
-
-    def test_other_account_ignored(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "0"), ("76561198000000043", "1")])
-            self.local(d, self.ACCT, "-console")
-            self.assertEqual(launcher.steam_launch_options([d]), None, "only the active account's file")
-            self.registry(d)
-            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11")
-
-    def test_bad_files_are_no_config(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "1")])
-            self.local(d, self.ACCT, raw='"UserLocalConfigStore"\n{\n}\n}\n')
-            self.registry(d)
-            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11", "unmatched braces: skipped")
-            with open(os.path.join(d, "registry.vdf"), "w") as f:
-                f.write("}")
-            self.assertIsNone(launcher.steam_launch_options([d]))
-            p = os.path.join(d, "userdata", self.ACCT, "config", "localconfig.vdf")
-            os.remove(p)
-            os.mkdir(p)
-            self.assertIsNone(launcher.steam_launch_options([d]), "a folder in its place")
-
-    def test_deep_nesting_never_raises(self):
-        # (own pass F: a localconfig nested deeper than Python's recursion limit, well under VDF_MAX, raised
-        # RecursionError out of the tree walk and stopped the start)
-        with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "1")])
-            depth = 5000
-            self.local(d, self.ACCT, raw='"a" {' * depth + f'"{launcher.APP_ID}" {{ "LaunchOptions" "-console" }}' +
-                       "}" * depth)
+            self.write(d, "registry.vdf", good.replace("\t", "  ") + "// a comment\n")
             self.assertEqual(launcher.steam_launch_options([d]), "-console")
+
+    def test_non_string_launch_options_no_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, "registry.vdf", SteamLaunchOptionsTest.REGISTRY.replace(
+                '"LaunchOptions" "DRI_PRIME=1 gamemoderun %command% -gfx dx11"', '"LaunchOptions" { "a" "b" }'))
+            self.assertEqual(launcher.steam_launch_options([d]), "", "read, no line")
+
+    def test_disagreeing_configs_unknown(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            self.registry(a, "-console")
+            self.registry(b, "-gfx vk")
+            self.assertIsNone(launcher.steam_launch_options([a, b]), "two clients, two lines: unknown")
+            self.assertIsNone(launcher.steam_launch_options([b, a]))
+            self.registry(b, "-console")
+            self.assertEqual(launcher.steam_launch_options([a, b]), "-console", "the same line: that line")
+            os.makedirs(os.path.join(a, "config"))
+            with open(os.path.join(a, "config", "config.vdf"), "w") as f:
+                f.write(SteamLaunchOptionsTest.CONFIG.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", "-x"))
+            self.assertIsNone(launcher.steam_launch_options([a]), "config.vdf and registry.vdf differ: unknown")
+
+    def test_localconfig_not_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.write(d, os.path.join("userdata", "1", "config", "localconfig.vdf"),
+                       f'"U" {{ "{launcher.APP_ID}" {{ "LaunchOptions" "-console" }} }}')
+            self.assertIsNone(launcher.steam_launch_options([d]))
+
+    def test_deep_nesting_and_long_input(self):
+        import time as _time
+        depth = 5000
+        tree = launcher._vdf('"a" {' * depth + f'"{launcher.APP_ID}" {{ "LaunchOptions" "-console" }}' + "}" * depth)
+        self.assertEqual(launcher._vdf_apps_options(tree, launcher.APP_ID), "-console")
+        for text in ('"' + "x" * (1 << 20), '"a" "' + "\\" * (1 << 19), "/" * (1 << 20), '"a" ' * (1 << 17)):
+            t0 = _time.monotonic()
+            try:
+                launcher._vdf(text)
+            except ValueError:
+                pass
+            self.assertLess(_time.monotonic() - t0, 5, "one pass over a MiB")
 
     @unittest.skipIf(os.name == "nt", "FIFOs")
     def test_fifo_and_oversize_never_read(self):
         with tempfile.TemporaryDirectory() as d:
-            self.login(d, [(self.SID, "1")])
-            p = os.path.join(d, "userdata", self.ACCT, "config")
-            os.makedirs(p)
-            os.mkfifo(os.path.join(p, "localconfig.vdf"))
+            os.makedirs(os.path.join(d, "config"))
+            os.mkfifo(os.path.join(d, "config", "config.vdf"))
             self.registry(d)
             self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11", "a FIFO: never waited on")
-            os.remove(os.path.join(p, "localconfig.vdf"))
-            self.local(d, self.ACCT, "-console")
             with mock.patch.object(install, "VDF_MAX", 16):
                 self.assertIsNone(launcher.steam_launch_options([d]), "over the bound: none read")
 

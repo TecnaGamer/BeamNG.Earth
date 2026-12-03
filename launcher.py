@@ -1482,35 +1482,52 @@ def gpu_plan(mode, environ=None, scan=None):
                                 f"{boot[0]} one has {_gb(boot[2])})")
 
 
+# One VDF token per match, every character covered (the last alternative is any other character: an error), so the
+# document is read in one forward pass and nothing is skipped: whitespace, a // comment to the line end, a quoted
+# string (backslash escapes), a brace. (Codex r262: the old reader skipped anything that was not a string or a brace,
+# accepted a document cut short and raised AttributeError or TypeError on some shapes.)
+_VDF_TOKEN = re.compile(r'\s+|//[^\n]*|"((?:[^"\\]|\\.)*)"|([{}])|(.)', re.S)
+_VDF_ESC = re.compile(r"\\(.)", re.S)
+
+
 def _vdf(text):
-    """Steam's VDF format as a dict tree ("key" "value" pairs in { } braces; // comments; a duplicate key keeps
-    the last)."""
-    import re
-    text = re.sub(r"(^|\s)//[^\n]*", r"\1", text)
-    out, stack, key = {}, [], None
-    cur = out
-    for quoted, brace in re.findall(r'"((?:\\.|[^"\\])*)"|([{}])', text):
+    """Steam's VDF format as a dict tree: "key" "value" pairs and "key" { ... } blocks, // comments; a duplicate key
+    keeps the last. ValueError for anything but one whole, well-formed document: an unquoted word or other
+    character, a block without a key, an unmatched or missing brace, a key without its value (a file cut short or
+    half rewritten by Steam is no config, never a partial one). Linear in the text (one pass, no recursion)."""
+    out = cur = {}
+    stack, key = [], None
+    for m in _VDF_TOKEN.finditer(text):
+        quoted, brace, bad = m.groups()
+        if bad is not None:
+            raise ValueError("not a VDF document")
         if brace == "{":
+            if key is None:
+                raise ValueError("a block without a key")
             stack.append((cur, key))
             cur, key = {}, None
         elif brace == "}":
-            done, (cur, key) = cur, stack.pop()
-            cur[key] = done
-            key = None
-        elif key is None:
-            key = re.sub(r"\\(.)", r"\1", quoted)
-        else:
-            cur[key] = re.sub(r"\\(.)", r"\1", quoted)
-            key = None
+            if key is not None or not stack:
+                raise ValueError("an unmatched brace")
+            done = cur
+            cur, k = stack.pop()
+            cur[k] = done
+        elif quoted is not None:
+            word = _VDF_ESC.sub(r"\1", quoted)
+            if key is None:
+                key = word
+            else:
+                cur[key] = word
+                key = None
+    if stack or key is not None:
+        raise ValueError("cut short")
     return out
 
 
 def _vdf_apps_options(tree, appid):
-    """LaunchOptions of appid in a parsed VDF tree: the value under the appid key's dict, wherever it nests
-    (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps, localconfig.vdf's
-    UserLocalConfigStore/Software/Valve/Steam/apps); None when no appid dict has the key ("" is a set, empty line).
-    The first one in the file's order (depth first). Walked with a list, not recursion: a file nested deeper than
-    Python's recursion limit (well under VDF_MAX) is just walked (own pass F)."""
+    """LaunchOptions of appid in a parsed VDF tree: the value under the first appid key's dict that has one, in the
+    file's order (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps); None when
+    there is none or it is not a string (a block there: no answer). Walked with a list, not recursion."""
     todo = [iter(tree.items())] if isinstance(tree, dict) else []
     while todo:
         item = next(todo[-1], None)
@@ -1521,67 +1538,34 @@ def _vdf_apps_options(tree, appid):
         if not isinstance(v, dict):
             continue
         if k == appid and "LaunchOptions" in v:
-            return v["LaunchOptions"] if isinstance(v["LaunchOptions"], str) else ""
+            return v["LaunchOptions"] if isinstance(v["LaunchOptions"], str) else None
         todo.append(iter(v.items()))            # (its children before the next sibling: the file's order)
-    return None
-
-
-STEAMID64_BASE = 76561197960265728      # a steamid64 minus this is the account id (userdata/<id>)
-
-
-def _ikey(node, name):
-    """node[name] matched in any case (Steam's files spell some keys differently by client version), else None."""
-    if isinstance(node, dict):
-        for k, v in node.items():
-            if k.lower() == name.lower():
-                return v
     return None
 
 
 def _read_vdf(path):
     """A Steam VDF file as a tree (install.read_text: a regular file under install.VDF_MAX, never a FIFO), or None:
-    unreadable, not a regular file, too big, or braces that do not match. Its values are never said or logged."""
+    unreadable, not a regular file, too big, or not one whole VDF document (_vdf). Its values are never said or
+    logged."""
     import install
     try:
         return _vdf(install.read_text(path, install.VDF_MAX))
-    except (OSError, ValueError, IndexError):
+    except (OSError, ValueError):
         return None
-
-
-def steam_active_account(root):
-    """The account id (the userdata/<id> folder name) of the one account root's config/loginusers.vdf marks
-    MostRecent "1", or None: no such file, none or several marked, an id that is not a steamid64."""
-    users = _ikey(_read_vdf(os.path.join(root, "config", "loginusers.vdf")), "users")
-    if not isinstance(users, dict):
-        return None
-    recent = [k for k, v in users.items() if isinstance(v, dict) and _ikey(v, "MostRecent") == "1"]
-    if len(recent) != 1 or not re.fullmatch(r"[0-9]{17}", recent[0]):
-        return None
-    acct = int(recent[0]) - STEAMID64_BASE
-    return str(acct) if 0 < acct < 1 << 32 else None
 
 
 def steam_launch_options(roots=None):
-    """The game's launch options line from Steam's config, "" for none, None when there is no Steam config here. In
-    each Steam root in turn: first the active account's userdata/<id>/config/localconfig.vdf (where a current client
-    keeps a player's per-game launch options; steam_active_account: only when exactly one account is the most recent
-    one); a set empty line there is the answer (the player cleared it); then config.vdf's apps (an older client's
-    per-game settings) and registry.vdf's apps (an older client's, this machine's ~/.steam one too), as before: an
-    empty line there is no answer. Read only, each file bounded and never a FIFO (_read_vdf); the line is never said
-    or logged (run says how many words it adopted). Steam writes the files when it saves the setting (a start through
-    Steam applies the options itself, so only the direct start adopts them; the Windows game always starts through
-    Steam). Which root's client the player uses is not known: the first root (install._steam_roots order) wins."""
+    """The game's launch options line from Steam's config, "" for none, None when there is no Steam config here or
+    the configs disagree. Every Steam root's config.vdf apps and registry.vdf apps (an older client's per-game
+    settings, as before tq262; a current client's userdata/<id>/config/localconfig.vdf is NOT read) are read, each
+    bounded and never a FIFO (_read_vdf); an empty line is no answer. One line from all of them: that line. Two or
+    more different lines (several Steam clients or roots, an old file beside a new one): None, unknown (which client
+    the player uses is not guessed; Codex r262), so nothing of them is adopted. The line is never said or logged.
+    Steam writes the files when it saves the setting (a start through Steam applies the options itself, so only the
+    direct start adopts them; the Windows game always starts through Steam)."""
     import install
-    seen = False
+    seen, lines = False, set()
     for root in roots if roots is not None else install._steam_roots():
-        acct = steam_active_account(root)
-        if acct is not None:
-            tree = _read_vdf(os.path.join(root, "userdata", acct, "config", "localconfig.vdf"))
-            if tree is not None:
-                seen = True
-                line = _vdf_apps_options(tree, APP_ID)
-                if line is not None:
-                    return line
         for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
             tree = _read_vdf(os.path.join(root, name))
             if tree is None:
@@ -1589,7 +1573,11 @@ def steam_launch_options(roots=None):
             seen = True
             line = _vdf_apps_options(tree, APP_ID)
             if line:
-                return line
+                lines.add(line)
+    if len(lines) == 1:
+        return lines.pop()
+    if lines:
+        return None
     return "" if seen else None
 
 
