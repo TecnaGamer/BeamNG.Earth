@@ -205,6 +205,8 @@ def block(planner, bx, by):
             got = memo.get((bx, by))
         if got is not None:
             return _kept(got)
+        import xproc
+        xproc.check_cancel()    # (a block of a place a teleport left is not solved for it: given up before it is claimed)
         shared = planner.shared
         tag = None if shared is None else "%d_%d" % tuple(planner.region)
         got, mine = shared.block_claim(tag, bx, by) if shared is not None else (None, False)
@@ -424,8 +426,14 @@ def cell_profiles(planner, home):
     need = blocks_over(allxy.min(0), allxy.max(0))
     if len(need) > 1:           # (the blocks no cell has asked for yet, side by side: the kernel releases the GIL)
         from concurrent.futures import ThreadPoolExecutor
+        import xproc
+        check = xproc.thread_cancel()
+
+        def one(k):             # (the asking thread's cancel check: a place a teleport left gives up its blocks here too)
+            xproc.set_thread_cancel(check)
+            return block(planner, *k)
         with ThreadPoolExecutor(min(len(need), solve.WORKERS)) as ex:
-            got = dict(zip(need, ex.map(lambda k: block(planner, *k), need)))
+            got = dict(zip(need, ex.map(one, need)))
     else:
         got = {k: block(planner, *k) for k in need}
     solved = []
