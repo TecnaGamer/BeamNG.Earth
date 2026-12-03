@@ -957,7 +957,7 @@ PROFILE_SINKS = []          # (tools: callables given each record)
 PROFILE_ACCEPT_SHORT = False    # (tools offline: a chain read short is solved too, its record marked "short")
 PROFILE_STATS = {"solved": 0, "pinned": 0, "infeasible": 0, "clearance": 0, "grade": 0, "solver": 0, "budget": 0,
                  "error": 0, "empty": 0, "dropped": 0, "skipped": {}, "solve_s": 0.0, "members_s": 0.0,
-                 "sample_s": 0.0, "total_s": 0.0}
+                 "sample_s": 0.0, "total_s": 0.0, "alias_twins": 0}
 _STATUS = ("solved", "pinned", "infeasible", "clearance", "grade", "solver", "budget")
 _PQ = None
 _PLOCK = __import__("threading").Lock()
@@ -1060,7 +1060,9 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
     "pin_ids": parallel to "pins", each approach's source identity (bytes, pin_id: the canonical (part key, end) of
     its deck end, a gap's both; tq259 r259d: what roadshape.pins_near dedups and orders by, nothing a station's reads
     decide), "pin_owner": the chain's canonical part keys (pins_near's choice between two records of one identity),
-    "digest": the pins' sha256 (hex, 16), "knots": each deck's built heights back on its knots}. halves: the decks' half widths (an
+    "pin_moves": parallel to "pins", each approach's |dz w| per station (unrounded; 0 where a station casts no vote:
+    pins_near's movement gate on the merged member, tq259 r13), "digest": the pins' sha256 (hex, 16), "knots": each
+    deck's built heights back on its knots}. halves: the decks' half widths (an
     approach's road's: its deck's). An approach's pins (P3c): at _pin_stations, today's height read there (ground(xy):
     the store's graded ground, ENU up; geodetic in the pins, as the graded ground reads them), the solve's linear
     between its knots. (P3b's pins were the knots, today's at the deck end read under the deck end, where the graded
@@ -1115,7 +1117,7 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         pxy.append(q)
         poff.append(poff[-1] + len(q))
     import roadsys
-    pins, pid = [], []
+    pins, pid, moves = [], [], []
     h = hashlib.sha256()
     if pxy:
         allq = np.ascontiguousarray(np.concatenate(pxy), np.float64)
@@ -1157,9 +1159,15 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         vote = roadsys.finite(dz, w)
         with np.errstate(invalid="ignore", over="ignore"):
             moved = np.abs(np.where(vote, dz * w, 0.0))
-        if not ok.any() or float(moved.max()) < PIN_MIN_DZ_M:
-            continue
+        # (tq259 r13, Codex r259f P2 I1: copy admission on canonical provenance BEFORE any hole filter. The presence and
+        # movement gates (no present station; moved < PIN_MIN_DZ_M everywhere) read the stations' reads, so a hole at
+        # the sole movement vote dropped this copy before pins_near chose and merged the owner's copies (-0.387 m became
+        # 0.000 m). They run once, on the MERGED member, in pins_near (its "pin_moves", parallel to "pins": moved over
+        # the slice, unrounded; moved is 0 where w is 0, so its max is the whole approach's). Only the solve's geometry
+        # gates here (half_ok above, a fade that reaches no station, a slice under 2): owner-digest inputs alone)
         nz = np.flatnonzero(w > 0.0)
+        if not len(nz):
+            continue
         sl = slice(max(0, int(nz.min()) - 1), min(len(d), int(nz.max()) + 2))
         if sl.stop - sl.start < 2:
             continue
@@ -1176,6 +1184,7 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         pdz, ph, pw, psh = pdz[sl], ph[sl], pw[sl], psh[sl]
         hw = round(min(PIN_HALF_MAX_M, float(half)), 3)
         pins.append((pla, plo, pdz, ph, hw, pw, psh))
+        moves.append(np.ascontiguousarray(moved[sl], np.float64))
         # (tq259 r259c/r259d, Codex P2 2: the member's SOURCE identity, what pins_near dedups and orders by: the deck
         # end it hangs off (pin_id: canonical part key and end; a gap, both ends), nothing a station's reads decide (the
         # solve's height, the ground, the conversion at the ground): a hole never changes it, so members merge, or
@@ -1199,8 +1208,8 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         oh.update(tag + repr(arr.shape).encode() + b":")
         oh.update(arr.tobytes())
     owner = (repr(tuple(sorted({c[0] for c in canon}))) if canon else "") + "|" + oh.hexdigest()[:16]
-    return {"deck_z": out, "pins": pins, "pin_ids": pid, "pin_owner": owner, "digest": h.hexdigest()[:16],
-            "knots": back}
+    return {"deck_z": out, "pins": pins, "pin_ids": pid, "pin_moves": moves, "pin_owner": owner,
+            "digest": h.hexdigest()[:16], "knots": back}
 
 
 def profile_built(store, comp, parts, ground, reqs):
@@ -1243,7 +1252,14 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
     solve held twice: the same stations, values differing only where a read failed) are merged STATION BY STATION
     (_merge_copies): a station present in any copy is present, so a hole changes only a station missing in every
     copy, in every record order (r259d took one whole copy by its packet: -2.188 vs -2.203 m). A dict without ids (one
-    of another producer): its packet bytes are its identity, as before."""
+    of another producer): its packet bytes are its identity, as before.
+    (tq259 r13, Codex r259f P2 I1) Admission on canonical provenance FIRST: the owner and the merged member are chosen
+    from every copy, holes and all; THEN the member's gates: no present station (finite dz) -> none; with "pin_moves"
+    (_built's records; merged by elementwise max: commutative, any record order) a member that moves less than
+    PIN_MIN_DZ_M at every station -> none (a dict without them, roadsys._ramp_pins' kept ramps: no movement gate, it
+    emits movers only); THEN the box test. A single finite copy: the same members, the same bits (the gates moved,
+    not changed). PROFILE_STATS["alias_twins"] counts kept members whose packet bytes equal another kept member's
+    under a different identity (the alias cut, not unified: design r13 (a)): the gate measures its frequency."""
     import roadsys
     dla = pad_m / _M_PER_DEG_LAT
     dlo = pad_m / (_M_PER_DEG_LON * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
@@ -1254,27 +1270,67 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
         if ids is None or len(ids) != len(pins):
             ids = None
         owner = str((b or {}).get("pin_owner") or "")
+        mvs = (b or {}).get("pin_moves")
+        if mvs is None or ids is None or len(mvs) != len(pins):
+            mvs = None
         for n, p in enumerate(pins):
             pla, plo = p[0], p[1]
             k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
                  p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)
             ident = (b"I", bytes(ids[n])) if ids is not None else (b"P",) + k
             own = owner if ids is not None else ""
+            mv = None if mvs is None else np.asarray(mvs[n], np.float64)
             got = out.get(ident)
             if got is None or own < got[0]:
-                out[ident] = (own, {k: p})
+                out[ident] = (own, {k: p}, [mv])
             elif own == got[0]:
                 got[1][k] = p
-    keep = []
+                got[2].append(mv)
+    keep, twins = [], {}
     for i in sorted(out):
         c = out[i][1]
         p = _merge_copies([c[kk] for kk in sorted(c)])
+        # (r13 I1: the presence and movement gates on the merged member, after its owner is chosen)
+        if not np.isfinite(np.asarray(p[2], np.float64)).any():
+            continue
+        mv = _merge_moves(out[i][2], len(p[2]))
+        if mv is not None and not (len(mv) and float(mv.max()) >= PIN_MIN_DZ_M):
+            continue
         # (tq259: by the finite knots, roadsys._box_out: a missing knot's NaN lat made max() NaN, never outside.
         # r12 own pass: the box test on the MERGED member, after its owner is chosen: a copy whose holes put its
         # finite knots outside the box neither picks the owner nor drops its present stations from the member)
         if not roadsys._box_out(p[0], p[1], la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo):
             keep.append(p)
+            if i[0] == b"I":
+                pk = _packet_bytes(p)
+                twins[pk] = twins.get(pk, 0) + 1
+    n_tw = sum(v - 1 for v in twins.values())
+    if n_tw:
+        with _PLOCK:
+            PROFILE_STATS["alias_twins"] += n_tw
     return keep
+
+
+def _packet_bytes(p):
+    """A pin packet's bytes (pins_near's copy key: every array's, the half width's repr)."""
+    return b"|".join(np.ascontiguousarray(v, np.float64).tobytes() if not isinstance(v, (float, int)) else repr(v).encode()
+                     for v in p)
+
+
+def _merge_moves(moves, n):
+    """(tq259 r13 I1) One member's movement per station from its copies' "pin_moves" (pins_near): the elementwise max
+    over the copies of the member's n stations (commutative and exact: any record order, the same bits; a copy of
+    another shape never comes from one solve, _merge_copies keeps the least packet then); None when any copy has none
+    (another producer's dict: no movement gate) or no copy has n stations."""
+    if not moves or any(m is None for m in moves):
+        return None
+    same = [m for m in moves if len(m) == n]
+    if not same:
+        return None
+    out = same[0].copy()
+    for m in same[1:]:
+        out = np.maximum(out, m)
+    return out
 
 
 def _merge_copies(copies):

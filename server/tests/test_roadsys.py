@@ -2094,7 +2094,8 @@ class PinProducersTest(unittest.TestCase):
         nk = 60
         xy = np.ascontiguousarray(np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1))
         got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, 7.0 + lift, [4.0], Fr(),
-                               lambda q: np.full(len(q), 7.0))["pins"]
+                               lambda q: np.full(len(q), 7.0))
+        got = _members(got)
         self.assertEqual(len(got), 1)                       # (a member: knot 45 votes by its dz and fade)
         dz = np.asarray(got[0][2])
         self.assertEqual(int(np.isnan(dz).sum()), 1)        # (knot 45 itself missing: its two segments out)
@@ -2155,7 +2156,7 @@ class PinProducersTest(unittest.TestCase):
                 g[np.abs(q[:, 1] - y) < 1e-9] = np.nan
             return g
         got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, zsol, [half], frame, ground)
-        return got["pins"], st.get("q")
+        return _members(got), st.get("q")
 
     def test_built_a_missing_station_is_the_same_knot_whichever_input(self):
         """(tq259, Codex r259 P2) P3b: a station without the solve's height and one without the ground's are the same
@@ -2590,7 +2591,7 @@ class PinVoteInvariantTest(unittest.TestCase):
             xy = np.ascontiguousarray(np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1))
         z = np.full(nk, 7.5) if zsol is None else zsol
         g = ground or (lambda q: np.full(len(q), 7.0))
-        return roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, z, [4.0], fr, g)["pins"]
+        return _members(roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, z, [4.0], fr, g))
 
     def test_p3b_every_station_missing_any_input_takes_only_itself(self):
         """Each station i of an approach (fine and knot stations): its ground NaN / +-inf, its converted height or
@@ -2707,6 +2708,13 @@ class PinVoteInvariantTest(unittest.TestCase):
                 self.assertTrue(np.all(np.asarray(got[0][1]) > lon1))
                 self.assertEqual(len(calls), 1)
                 self.assertTrue(all(np.isfinite(c).all() for c in calls))
+
+
+def _members(rec):
+    """(tq259 r13 I1) A _built record's members as the field sees them: pins_near over the whole world (the presence
+    and movement gates run on the merged member there, no longer in _built: its "pins" list every placed approach)."""
+    import roadshape
+    return roadshape.pins_near([rec], -89.0, -180.0, 89.0, 180.0, 0.0)
 
 
 def _ref_pin_field(pxy, pz, qxy, qoff, cols, half, prm, qtaper=None, drop=()):
