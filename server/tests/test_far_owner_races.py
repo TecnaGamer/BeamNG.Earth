@@ -539,30 +539,60 @@ class WholeInvariant(unittest.TestCase):
         s.queue_delete([])
         return []
 
-    def schedule(self, a, b, b_first, rng):
+    def prune_now(self, out):
+        """Server.prune of the slot's anchor (1) now, once (a rebase moved on: keep_from 2). O5: it may forget the
+        anchor only while no lease, dispatched delete or waiting request of a slot of it exists."""
+        h, s = self.h, self.h.s
+        if "pruned" in out:
+            return
+        held = sorted(str(ck) for ck in itertools.chain(s.far_owner, s.far_deleting, s.far_waiters) if ck[0] == 1)
+        s.prune(2)
+        out["pruned"] = 1 not in s.anchors
+        if out["pruned"]:
+            if held:
+                h.violations.append(f"O5: anchor 1 pruned while {held} held it")
+            out["writers_at_prune"] = sum(1 for k, _, _ in h.entered if k != "delete")
+
+    def schedule(self, a, b, b_first, rng, prune_at=None, hit=None):
+        """prune_at: when Server.prune(2) forgets anchor 1 if it may: "held" (B asked, A inside its write), "woken"
+        (a slot's waiters' drain() scheduled by the wake, not run yet: another loop callback, as prune's timer, runs
+        first), "drained" (just after it ran them), "idle" (everything done; then the pruned anchor is asked for
+        again by every writer family: none may start)."""
         h = self.harness()
         s = h.s
         tile = ff.Tile(1, rng.randrange(4), rng.randrange(4))
         ck = h.ck = s.far_ck(1, tile.key)
         h.connect(shown=[] if a == "evict" else [ck], queue=[tile])
-        h.restore_hit[ck] = rng.random() < 0.6
+        h.restore_hit[ck] = rng.random() < 0.6 if hit is None else hit
         h.auto.add("post")
         if a == "rebuild":
             h.auto.add("reslot")
         shield = rng.random() < 0.5
-        out = {"b_asked": False}
+        out = {"b_asked": False, "drained": False}
+        real_drain = farowner.drain
+
+        def drain(s_, ck_):
+            out["drained"] = True
+            if prune_at == "woken":
+                self.prune_now(out)
+            real_drain(s_, ck_)
+            if prune_at == "drained":
+                self.prune_now(out)
 
         async def run():
             s.loop = asyncio.get_running_loop()
             if a in self.CACHED:
                 self.cache(ck, tile)
-            with mock.patch.object(fast._ef, "restore_batches", h.restore_batches):
+            with mock.patch.object(fast._ef, "restore_batches", h.restore_batches), \
+                    mock.patch.object(farowner, "drain", drain):
                 reqs = self.ask(a, ck, tile, shield)
                 self.assertIsNotNone(reqs, a)
                 wa = await h.entered_n(self.HOLD[a], ck, 1)
                 breqs = self.ask(b, ck, tile, not shield)
                 out["b_asked"] = breqs is not None
                 reqs += breqs or []
+                if prune_at == "held":
+                    self.prune_now(out)
                 await asyncio.sleep(0.02)
                 if b_first:                 # B's writer (if it got one) goes now, A still inside its write
                     h.auto.update(("build", "restore", "reslot", "delete"))
@@ -580,8 +610,24 @@ class WholeInvariant(unittest.TestCase):
                               and not s.far_deleting and not s.retex_busy, "the slot idle")
                 await asyncio.sleep(0.01)   # (waiters asked again on the next turn)
                 await h.until(lambda: not s.far_owner and not s.retex_busy, "the slot idle again")
+                if prune_at == "idle":
+                    self.prune_now(out)
+                    self.assertTrue(out["pruned"], "an idle anchor not pruned")
+                    # the pruned anchor asked for by every writer family: no writer may start (O5)
+                    with self.assertRaises(farowner.AnchorGone):
+                        await asyncio.wait_for(s.tile(h.anchor, tile, shield=shield), WAIT_S)
+                    s.maybe_restore(h.conn, h.anchor)
+                    s.retex_todo.add(ck)
+                    s._retex_pump()
+                    self.assertIsNone(farowner.admit(s, ck, "build"))
+                    await asyncio.sleep(0.02)
+                await h.until(lambda: not s.delete_queue and not s._deleting, "prune's deletes done")
             self.assertEqual((s.far_owner, s.far_deleting, s.far_waiters, s.tile_inflight, s.restoring, s.renewing),
                              ({}, {}, {}, {}, set(), set()), "lease table leaked")
+            if out.get("pruned"):
+                self.assertEqual([k for k in s.tiles if k[0] == 1], [], "O5: an orphan record of the pruned anchor")
+                self.assertEqual(sum(1 for k, _, _ in h.entered if k != "delete"), out["writers_at_prune"],
+                                 f"O5: a writer of the pruned anchor's slot started after prune: {h.entered}")
             info = s.tiles.get(ck)
             if info is not None:
                 for p in h.files_of(ck, info):
@@ -589,7 +635,8 @@ class WholeInvariant(unittest.TestCase):
 
         asyncio.run(run())
         self.assertEqual(h.violations, [])
-        return out["b_asked"]
+        out["pruned"] = out.get("pruned")
+        return out
 
     def test_restamp_keeps_a_stale_mark_and_its_rerender(self):
         """A record marked stale while its renewal restamps it (best photos, a region's correction, snow): the re-render
@@ -625,7 +672,7 @@ class WholeInvariant(unittest.TestCase):
                 if self.h is not None:
                     self.h.close()
                     self.h = None
-                asked[a, b] = self.schedule(a, b, b_first, random.Random(i))
+                asked[a, b] = self.schedule(a, b, b_first, random.Random(i))["b_asked"]
         skipped = sorted(k for k, v in asked.items() if not v)
         # B not asked: a cached record's writer while A's write keeps nothing cached (a build, a restore, a rebuild:
         # it dropped the record, an eviction), and an eviction of a slot in use (a writer holds it)
@@ -633,6 +680,140 @@ class WholeInvariant(unittest.TestCase):
                         if (b in self.CACHED and a in ("build", "restore", "rebuild", "evict"))
                         or (b == "evict" and a not in ("build", "restore", "rebuild", "evict")))
         self.assertEqual(skipped, expect)
+
+    # the pairs whose B waits for A (after(): A a restore or a running delete) and is asked again by a drain()
+    DRAINS = {("restore", "build"), ("evict", "build")}
+
+    def test_deferred_requests_across_prune_at_every_point(self):
+        """O5 (Codex r259 #2) over the deferred path: every writer pair in both orders with Server.prune of the slot's
+        anchor while A holds it and once all is idle; the pairs with a waiting request (pinned: DRAINS) also with prune
+        between the wake and its drain() and just after the drain, restore hit and miss. Never pruned while a lease,
+        a dispatched delete or a waiter of the anchor exists; no writer starts and no record is published for it after
+        it went; every request resolves without AnchorGone."""
+        drained, pruned = set(), {}
+        runs = [(a, b, f, p, None) for a, b, f in itertools.product(self.KINDS, self.KINDS, (False, True))
+                for p in ("held", "idle")]
+        runs += [(a, b, f, p, hit) for a, b in sorted(self.DRAINS) for f in (False, True)
+                 for p in ("woken", "drained") for hit in (False, True)]
+        for i, (a, b, b_first, prune_at, hit) in enumerate(runs):
+            with self.subTest(a=a, b=b, b_first=b_first, prune_at=prune_at, hit=hit):
+                if self.h is not None:
+                    self.h.close()
+                    self.h = None
+                out = self.schedule(a, b, b_first, random.Random(1000 + i), prune_at, hit)
+                if out["drained"] and prune_at in ("held", "idle"):
+                    drained.add((a, b))
+                if prune_at in ("woken", "drained"):
+                    self.assertTrue(out["drained"], "no drain: the deferred point not reached")
+                pruned[a, b, b_first, prune_at, hit] = out["pruned"]
+        self.assertEqual(drained, self.DRAINS)
+        # while A holds the slot its anchor is never pruned; idle, always; at the wake (the waiter still registered)
+        # never; just after the drain only when the waiter was served by the restored record (no writer left)
+        for (a, b, b_first, prune_at, hit), got in sorted(pruned.items(), key=str):
+            want = {"held": False, "idle": True, "woken": False}.get(prune_at)
+            if prune_at == "drained":
+                want = a == "restore" and hit
+            self.assertEqual(got, want, (a, b, b_first, prune_at, hit))
+
+
+class LeaseInterface(unittest.TestCase):
+    """N1 (Codex r259 #1): the Python and the native module agree on the far slot lease interface by a NAMED constant
+    (FAR_LEASE_ABI), checked at the server's start and at every lease site in Python, and by the native entries that
+    call the lease callbacks (Server.FAR_LEASE_ABI) before they change anything: a mixed install fails with a named
+    message, never halfway through a lease."""
+    ENTRIES = ("restore_batches", "restore_publish", "restore_finished", "start_renewal", "reclaim_server")
+
+    def test_numbers_and_names_agree(self):
+        self.assertEqual(fast.MIN_VERSION, 696)
+        self.assertGreaterEqual(fast._ef.VERSION, fast.MIN_VERSION)
+        self.assertEqual((fast.FAR_LEASE_ABI, farowner.FAR_LEASE_ABI, earthd.Server.FAR_LEASE_ABI,
+                          fast._ef.FAR_LEASE_ABI), (1, 1, 1, 1))
+        with open(os.path.join(os.path.dirname(fast.__file__), "..", "native", "earthfast", "src", "lib.rs")) as f:
+            self.assertIn('m.add("VERSION", 696)', f.read())
+
+    def test_require_far_lease_wants_the_named_interface(self):
+        def ef(**kw):
+            return SimpleNamespace(road_swap_snapshot=lambda: None, ROAD_SWAP_SNAPSHOT_VERSION=2, **kw)
+        for module, ok in ((ef(VERSION=696, FAR_LEASE_ABI=1), True), (ef(VERSION=900, FAR_LEASE_ABI=1), True),
+                           (ef(VERSION=696), False), (ef(VERSION=900), False),             # (a higher number alone)
+                           (ef(VERSION=696, FAR_LEASE_ABI=2), False), (ef(VERSION=695, FAR_LEASE_ABI=1), False),
+                           (None, False)):
+            with self.subTest(module=module), mock.patch.object(fast, "_ef", module):
+                if ok:
+                    fast.require_far_lease("test")
+                else:
+                    with self.assertRaisesRegex(fast.NativeMissing, "test"):
+                        fast.require_far_lease("test")
+
+    def test_native_entries_refuse_another_interface_before_acting(self):
+        import concurrent.futures
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        srv = earthd.Server(tmp.name, tmp.name)
+        self.addCleanup(lambda: [p.shutdown(wait=True) for p in (srv.tile_pool, srv.hm_pool, srv.restore_pool)])
+        calls = []
+
+        def stub(abi):
+            s = SimpleNamespace(connections=[], tiles={}, far_owner={}, names_in_use=lambda: set())
+            for name in ("_far_release", "_far_admit", "_far_join", "_tile_done", "_renew_slot", "fin_name_len"):
+                setattr(s, name, lambda *a, _n=name: calls.append(_n) or 0)
+            if abi is not None:
+                s.FAR_LEASE_ABI = abi
+            return s
+        done = concurrent.futures.Future()
+        done.set_result(None)
+        ef = fast._ef
+        entries = {
+            "restore_batches": lambda s: ef.restore_batches(s, None, [], None, {}, 1, 1, print),
+            "restore_publish": lambda s: ef.restore_publish(s, [(1, "k")], {}, {(1, "k"): "lease"}),
+            "restore_finished": lambda s: ef.restore_finished(s, {(1, "k"): "lease"}, done, earthd.log),
+            "start_renewal": lambda s: ef.start_renewal(s, (1, "k"), None, None, None),
+            "reclaim_server": lambda s: srv.matslots.reclaim_server(s),
+        }
+        self.assertEqual(sorted(entries), sorted(self.ENTRIES))
+        for abi in (None, 0, 2):
+            for name, call in entries.items():
+                with self.subTest(entry=name, abi=abi):
+                    with self.assertRaisesRegex(RuntimeError, "far slot lease interface"):
+                        call(stub(abi))
+                    self.assertEqual(calls, [], "acted before the interface check")
+        entries["restore_finished"](stub(1))           # (the same call with the interface: it acts)
+        self.assertEqual(calls, ["_far_release"])
+
+    def test_every_lease_site_checks_the_interface(self):
+        """Every Server method that calls a native lease entry checks require_far_lease first, and so does the
+        server.s start (run): an old binary stops there, not in the middle of a drive. _restored is bound only by
+        restore_far (checked there), reclaim_names reaches reclaim_server only after the start's check."""
+        import ast
+        import inspect
+        tree = ast.parse(inspect.getsource(earthd))
+        exempt = {"_restored", "reclaim_names"}
+        sites = {}
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                names = {n.attr for n in ast.walk(node) if isinstance(n, ast.Attribute)}
+                if names & set(self.ENTRIES) and node.name not in exempt:
+                    sites[node.name] = "require_far_lease" in names
+        self.assertEqual(sorted(sites), ["maybe_restore", "renew_slot", "restore_far"])
+        self.assertEqual([k for k, ok in sites.items() if not ok], [])
+        main = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run"]
+        self.assertTrue(any(isinstance(n, ast.Attribute) and n.attr == "require_far_lease" for n in ast.walk(main[0])))
+        h = Harness(self)
+        self.addCleanup(h.close)
+        s = h.s
+        conn = h.connect(queue=[ff.Tile(1, 0, 0)])
+        tile = ff.Tile(1, 1, 1)
+        ck = s.far_ck(1, tile.key)
+        info = earthd.TileInfo([0.0, 0.0, 0.0], 0.0, None, 0.0, None, 0, 0.0, "m", s.texture_name(*ck), 1, tile=tile)
+
+        def gone(what):
+            raise fast.NativeMissing(what)
+        with mock.patch.object(fast, "require_far_lease", gone):
+            for call in (lambda: s.maybe_restore(conn, h.anchor), lambda: s.restore_far(h.anchor, [], None, {}),
+                         lambda: s.renew_slot(ck, info, h.anchor, tile)):
+                with self.assertRaises(fast.NativeMissing):
+                    call()
+        self.assertEqual((s.far_owner, s.restore_tried, s.restoring), ({}, set(), set()))
 
 
 if __name__ == "__main__":
