@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dnp  # noqa: E402
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import mapdata  # noqa: E402
 import mapgeom  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -161,8 +162,9 @@ def load(name, prefix="interchange", keep_m=None):
         return z.reshape(a.shape)
     # (each cell's roads as the server's map data hands them on (mapdata.MapData.cell): with the cells round it)
     import neighbours
-    md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": cells.get(str(key)),
-                                                                        "water": water.get(str(key))}),
+    # (a cell asked for as MapData.cell takes it: a CellKey, a (z, x, y) tuple (seacarve's) or 'z/x/y', mapdata._key)
+    md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": cells.get(str(mapdata._key(key))),
+                                                                        "water": water.get(str(mapdata._key(key)))}),
                          dem=SimpleNamespace(sample=sample))
     for name_, f in cells.items():
         k = mapcells.CellKey(*(int(v) for v in name_.split("/")))
