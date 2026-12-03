@@ -7,6 +7,11 @@
 - **Long runs.** Start any long run (tests, drivability, an eval build) as a background command and wait for its exit notification. Then read the end of its output.
   - Never wait by polling a file for a success line (`until grep ...`, a Monitor watching for "steps" or "ok"). A run that crashes never prints that line, and the loop waits for hours.
 - **Limits.** Every run has a time limit, either its own (`--timeout`) or `timeout N cmd`. A run that ends with no result is a failure to read, not a wait.
+- **A pull request's tests.** Run `python tools/run_tests.py --changed <files> [test_x ...]` and drivability, never the whole suite.
+  - The files are the ones the branch changes against main: the work tools' `git_diff` (`against_default`), or `git diff --name-only main...`.
+  - The runner picks each test module that imports one of them (itself or through the tests' helpers) or names a changed data file. Name the area's other modules too.
+- **The whole suite runs on main after merges**, with `--slow`, by its one owner, who files each failure as an issue. Don't run it for a pull request.
+- **Too slow to run unasked.** The tests in `bnge_timeouts.SLOW` (the long integration drives, the geotile RealData builds) are skipped unless `--slow` (`BNGE_SLOW=1`).
 - **One heavy run per machine.** Drivability, an eval build and the whole suite (`tools/run_tests.py` with no modules) each take the machine's heavy-run lock (`server/tests/heavylock.py`), so a second one waits for the first. It prints who holds the lock, and the wait counts against its time limit.
 - **Drivability.** `python server/tests/drivability.py [SITE ...]` (BNE_SHAPES=1) measures all sites in minutes.
   - Its last line is the summary. It exits 1 when a site failed, crashed, timed out or got worse.
