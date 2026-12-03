@@ -617,7 +617,18 @@ def restart_env(user_dir, env, times=(), settings=None):
         _srvrestart().supervisor_env(env, experimental.read_settings(user_dir) if settings is None else settings,
                                      base_env=os.environ, times=times)
     except Exception as e:          # (no button then; the server runs as before)
+        clear_restart_marks(env)
         say(f"(the restart button is off: {type(e).__name__}: {e})")
+
+
+RESTART_MARKS = ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES")   # (srvrestart's)
+
+
+def clear_restart_marks(env):
+    """No restart marks in env (srvrestart.ENV, START_ENV, TIMES_ENV): a failed publication leaves none, inherited or
+    partial, so the server is plainly not restartable (tq259 round 7, design review r259g F1)."""
+    for k in RESTART_MARKS:
+        env.pop(k, None)
 
 
 class RestartingServer:
@@ -720,7 +731,8 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     cmd += ["--server", "--user-dir", user_dir] + RECOMMENDED + extra
     if telemetry_on() and "--offline" not in extra:
         cmd += ["--telemetry", "on"]
-    env = dict(os.environ)
+    import childenv     # (canonical from the first lookup: one key per case-folded name on Windows, tq259 round 7)
+    env = childenv.canonical(os.environ)
     if sys.platform.startswith("linux"):    # (gamescope's WSI layer aborted the server's GPU kernels: earthd.main)
         env.setdefault("DISABLE_GAMESCOPE_WSI", "1")
     try:            # (the game's own files: an add-on mod replacing one needs a restart, addonrun.mod_code)
@@ -742,7 +754,6 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # alone, not the game, e.g. a heap profiler)
     # (through childenv: on Windows a case variant, "bngearth_parent=", is the same name and becomes the upper-case
     # key, so the writes below and the cliff preparation's reads see what the child will: tq259 round 7, r259f #1)
-    import childenv
     childenv.overlay(env, os.environ.get("BNGE_SERVER_ENV", ""))
     # the launcher's own variables after that overlay, which cannot replace them (tq259 round 6, Codex r259e #4: an
     # empty BNGEARTH_PARENT turned both parent guards off, a snapshot of its own made the server's a second view)
@@ -761,6 +772,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         env = cliffsettings.frozen_env(env, settings)
     except Exception:
         pass
+    env = childenv.canonical(env)       # (the spawn boundary: the preparation reads what the child will see)
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock

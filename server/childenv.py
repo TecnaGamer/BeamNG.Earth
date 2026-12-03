@@ -7,9 +7,12 @@ variant of a name before setting it, upper-cased as Windows' own os.environ keys
 case-folded name, and every later read (the cliff preparation's BNE_CLIFFS, the launcher's own writes) sees the value
 the child will. On other systems names are case-sensitive and put() is a plain assignment.
 
-Every write the launcher, start.py and the add-on runner make into a spawn environment goes through put() (overlays
-through overlay()); the srvrestart/cliffsettings helpers write their upper-case names into an env that is already
-canonical, which is the same thing."""
+The contract (tq259 round 7, design review r259g): a spawn env is canonical() at entry (the launcher, start.py and
+the add-on runner copy their base through it), every write of a name that is not a fixed upper-case constant
+(overlays, add-on variables, the launcher's own names) goes through put()/overlay(), and the env is canonical() again
+at the spawn boundary; a fixed upper-case constant written plainly into a canonical env (the srvrestart, experimental
+and cliffsettings helpers) is the same write as put(). The names compared are ASCII: str.upper() is Windows' ordinal
+case-insensitive comparison for them (not for arbitrary non-ASCII names, which no launcher-owned name is)."""
 
 import os
 
@@ -37,3 +40,14 @@ def overlay(env, text, win=None):
         if sep and k:
             put(env, k, v, win)
     return env
+
+
+def canonical(mapping, win=None):
+    """A new dict of mapping's items through put(), in order: on Windows one key per case-folded name, the
+    last-inserted value of several (what Windows would hand the child anyway), so the env is canonical from its first
+    lookup; elsewhere a plain copy. Every spawn env starts from canonical() (the launcher, start.py, the add-on
+    runner) and is canonical() again at its spawn boundary."""
+    out = {}
+    for k, v in mapping.items():
+        put(out, k, v, win)
+    return out

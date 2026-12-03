@@ -152,6 +152,8 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, m
         if pick is not None and env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
             import childenv
             childenv.put(env, "BNGE_CACHE_DIR", pick.cache_dir)
+        import childenv
+        env = childenv.canonical(env)   # (the spawn boundary: the preparation and the child read the same keys)
         cliffstock.prepare_enabled(game_install_dir, mod_dir or user_dir, env=env, diagnostic=install.say)
         if not first and ids:
             install.say("  Experimental features on (the settings page): " + ", ".join(ids))
@@ -201,9 +203,7 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
     if here not in sys.path:
         sys.path.insert(0, here)
     import childenv     # (one key per case-folded name on Windows, the last of base_env's as Windows would keep: the
-    env = {}            # writes below are the ones the child sees, tq259 round 7, Codex r259f #1)
-    for k, v in base_env.items():
-        childenv.put(env, k, v)
+    env = childenv.canonical(base_env)  # writes below are the ones the child sees, tq259 round 7, Codex r259f #1)
     if overture_release:        # (the run's map data release: overture_pick)
         childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
     try:
@@ -233,8 +233,9 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         sr.apply_ground(env, settings)
         sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
         sr.supervisor_env(env, settings, base_env=base_env, times=times)
-    except Exception:
-        pass                            # (no restart button then)
+    except Exception:                   # (no restart button then: no marks, none inherited, tq259 round 7)
+        for k in ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES"):
+            env.pop(k, None)
     try:            # (the cliff choice of the same read, frozen for the preparation and the server: tq259 round 6)
         import cliffsettings
         env = cliffsettings.frozen_env(env, settings)

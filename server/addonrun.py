@@ -155,7 +155,7 @@ class Runner:
         except OSError:
             pass
         import childenv
-        env = dict(os.environ)
+        env = childenv.canonical(os.environ)
         childenv.put(env, "PYTHONUNBUFFERED", "1")
         if self.feed_url:
             childenv.put(env, "BNE_FEED", self.feed_url)

@@ -13536,6 +13536,15 @@ def START_GUARD():
     """Started right after start_cores (launcher.run_server sets it: the packaged app's parent watch, a thread)."""
 
 
+def served_dir(path):
+    """path as an absolute folder naming the same file as path does now: on POSIX joined to the cwd with no '..'
+    collapsing (abspath('/bin/..') is '/', the kernel opens /usr through the link); Windows resolves '..' lexically,
+    so abspath is its own meaning there."""
+    if sys.platform == "win32":
+        return os.path.abspath(path)
+    return path if os.path.isabs(path) else os.path.join(os.getcwd(), path)
+
+
 def start_cores(args):
     """The settings page's server choices and the cores' split, at the server process's start while it has one thread
     (tq259: cpupin.start_split puts the split on the whole process; a thread already running would keep every CPU).
@@ -13551,8 +13560,8 @@ def start_cores(args):
         # (aerialpacks.consent in every process: the player's statistics choice) the folder this server serves,
         # always: an inherited BNGE_USER_DIR of another profile gave the workers that profile's consent (tq259 round 7,
         # Codex r259f #3); no folder, none inherited either
-        if args.user_dir:
-            os.environ["BNGE_USER_DIR"] = os.path.abspath(args.user_dir)
+        if args.user_dir:       # (anchored to this start's cwd, its components kept: "link/.." is the folder the
+            os.environ["BNGE_USER_DIR"] = served_dir(args.user_dir)  # kernel opens, design review r259g F3)
         else:
             os.environ.pop("BNGE_USER_DIR", None)
         # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)

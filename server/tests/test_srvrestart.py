@@ -1180,7 +1180,7 @@ class Round7EnvTest(unittest.TestCase):
                 mock.patch.object(childenv, "WIN", True), \
                 mock.patch.object(cliffstock, "prepare_enabled", side_effect=prep), \
                 mock.patch.dict(os.environ, osenv, clear=False):
-            for k in [k for k in os.environ if k.upper().startswith(("BNE_", "BNGEARTH_"))]:
+            for k in [k for k in os.environ if k.upper().startswith(("BNE_", "BNGEARTH_")) and k not in osenv]:
                 os.environ.pop(k, None)
             if cliffs:
                 os.environ["BNE_CLIFFS"] = "on"
@@ -1217,6 +1217,37 @@ class Round7EnvTest(unittest.TestCase):
             self.assertEqual(env.get("BNGE_CACHE_DIR"), "/cache", v)
             self.assertIn(cliffsettings.CHOICES_ENV, env, v)
 
+    def test_supervisor_env_failure_publishes_no_marks(self):
+        """design review r259g F1: the restart bundle is computed before any of it is published; a failure leaves no
+        RESTARTABLE=1 and no inherited START_ENV/TIMES_ENV, in srvrestart and in both supervisors' handlers."""
+        import launcher
+        env = {srvrestart.ENV: "1", srvrestart.START_ENV: "inherited", srvrestart.TIMES_ENV: "1.0", "PATH": "x"}
+        with mock.patch.object(srvrestart, "supervisor_part", side_effect=ValueError("bad")):
+            with self.assertRaises(ValueError):
+                srvrestart.supervisor_env(env, {})
+        self.assertEqual(env, {"PATH": "x"})
+        self.assertEqual(launcher.RESTART_MARKS, (srvrestart.ENV, srvrestart.START_ENV, srvrestart.TIMES_ENV))
+        env = {srvrestart.ENV: "1", srvrestart.START_ENV: "inherited"}
+        with mock.patch.object(launcher, "_srvrestart", side_effect=ImportError("x")), \
+                mock.patch.object(launcher, "say"):
+            launcher.restart_env("/u", env, (), {})
+        self.assertEqual(env, {})
+        import start
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(srvrestart, "supervisor_part", side_effect=ValueError("bad")), \
+                mock.patch.object(start, "_srvrestart", return_value=srvrestart):
+            env, _ = start.server_env(folder, {"PATH": "x", srvrestart.ENV: "1", srvrestart.TIMES_ENV: "9"})
+        self.assertNotIn(srvrestart.ENV, env)
+        self.assertNotIn(srvrestart.TIMES_ENV, env)
+
+    def test_inherited_aliases_canonical_at_entry(self):
+        """design review r259g F1: the spawn env is canonical from its first lookup: aliases already in the launcher's
+        own environment (a hand-made one: Windows' os.environ never holds two) are one key, the last one."""
+        env, prep = self.launch("", extra_os={"bne_cliffs": "on", "Bne_Cliffs": "1"})
+        self.assertOneKeyPerName(env)
+        self.assertEqual(win_view(env).get("BNE_CLIFFS"), "1")
+        self.assertEqual(prep.get("BNE_CLIFFS"), "1", "the preparation saw the same value")
+
     def test_start_py_server_env(self):
         import childenv
         import start
@@ -1244,6 +1275,34 @@ class Round7WorkerProfileTest(unittest.TestCase):
                 with mock.patch.dict(os.environ, {"BNGE_USER_DIR": a}, clear=False):
                     earthd.start_cores(args)
                     self.assertEqual(os.environ.get("BNGE_USER_DIR"), want, repr(given))
+
+    def test_served_folder_keeps_link_dotdot(self):
+        """design review r259g F3: "link/.." is the folder the kernel opens (the link's parent's), not the lexical
+        parent: the consent reader reads that folder's choice."""
+        import argparse
+        import aerialpacks
+        import earthd
+        import telemetry
+        with tempfile.TemporaryDirectory() as t:
+            real = os.path.join(t, "real")
+            os.makedirs(os.path.join(real, "sub"))
+            os.symlink(os.path.join(real, "sub"), os.path.join(t, "link"))
+            write_settings(real, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": True})
+            write_settings(t, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": False})
+            given = os.path.join(t, "link", "..")
+            args = argparse.Namespace(max_ram_gb=None, user_dir=given, nice=earthd.NICE, pin="off")
+            with mock.patch.dict(os.environ, {"BNGE_USER_DIR": t}, clear=False), \
+                    mock.patch.object(telemetry, "ON", True):
+                earthd.start_cores(args)
+                self.assertEqual(os.environ["BNGE_USER_DIR"], given)
+                self.assertTrue(aerialpacks.consent(), "the served folder's choice (real), not the lexical parent's")
+            cwd = os.getcwd()
+            try:
+                os.chdir(t)
+                self.assertEqual(earthd.served_dir("link/.."), os.path.join(t, "link/.."))
+            finally:
+                os.chdir(cwd)
+
 
 
 if __name__ == "__main__":

@@ -150,9 +150,16 @@ def supervisor_env(env, settings, base_env=None, times=()):
     """A supervisor's server environment env (a dict, its settings applied) marked restartable, with what it applied
     (START_ENV; base_env: the environment before it applied anything) and its restarts so far (TIMES_ENV)."""
     base_env = {} if base_env is None else base_env
-    env[ENV] = "1"
-    env[START_ENV] = json.dumps(supervisor_part(settings, env, base_env), sort_keys=True, separators=(",", ":"))
-    env[TIMES_ENV] = ",".join(f"{t:.3f}" for t in times)
+    try:        # (the whole bundle computed before any of it is published: never RESTARTABLE=1 without its view)
+        bundle = {START_ENV: json.dumps(supervisor_part(settings, env, base_env), sort_keys=True,
+                                        separators=(",", ":")),
+                  TIMES_ENV: ",".join(f"{t:.3f}" for t in times), ENV: "1"}
+    except BaseException:
+        for k in (ENV, START_ENV, TIMES_ENV):   # (failed: no marks at all, none inherited: tq259 round 7, r259g)
+            env.pop(k, None)
+        raise
+    for k in (ENV, START_ENV, TIMES_ENV):
+        env[k] = bundle[k]
     return env
 
 
