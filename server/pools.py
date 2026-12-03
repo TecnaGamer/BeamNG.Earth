@@ -8,7 +8,6 @@ tile while the terrain and the far buildings went on loading. RespawningPool mak
 import collections
 import concurrent.futures
 import budget
-import errno
 import functools
 import logging
 import os
@@ -453,14 +452,18 @@ def _offload(fn):
 
 def _started(thread):
     """Whether thread (an executor's manager) was started: CPython stores it before its start(), and keeps it when that
-    start() raises (never started, never tried again). Thread.ident is set by the new thread before start() returns."""
+    start() raises (never tried again). Thread.ident is set by the new thread before start() returns; a start() whose
+    wait was interrupted (KeyboardInterrupt) leaves a launched thread that sets it later. So False is "not yet", never
+    "never": nothing decides a replay on it (Codex r259c-ram P1); it marks a job its caller's error (_dispatching) and
+    an orphan's processes to kill (killing those of a shut executor is harmless if its manager runs after all)."""
     return thread is not None and getattr(thread, "ident", None) is not None
 
 
 def _dispatching(ex):
     """(after a submit returned) Whether ex's jobs are handed to its processes: its manager thread started (CPython
     3.12 / 3.14 start it in the first submit, under the executor's shutdown lock with the whole submit: once a submit
-    has returned, the start has been made or has failed). An executor without one (not CPython's): True."""
+    has returned, the start has been made, has failed, or was interrupted and may still run: _started). False: the
+    job is its caller's error, not handed on. An executor without one (not CPython's): True."""
     m = getattr(ex, "_executor_manager_thread", None)
     return m is None or _started(m)
 
@@ -475,7 +478,8 @@ def _reap(proc):
 
 def _exited(popen):
     """Whether a worker process has ended, as far as this process can tell: its exit code collected, or its sentinel
-    ready (the worker's end of that pipe closed by its exit, before anyone collects it)."""
+    ready (the worker's end of that pipe closed by its exit, before anyone collects it; on Windows its process
+    handle signalled). A sentinel that cannot be read counts as ended (nothing is signalled on a guess)."""
     if getattr(popen, "returncode", None) is not None:
         return True
     fd = getattr(popen, "sentinel", None)
@@ -484,7 +488,7 @@ def _exited(popen):
     try:
         import multiprocessing.connection
         return bool(multiprocessing.connection.wait([fd], 0))
-    except (OSError, ValueError):       # (closed: the Popen closed once its exit was collected)
+    except Exception:
         return True
 
 
@@ -495,9 +499,9 @@ def _kill(proc):
     opened FIRST, then the worker seen not to have ended (_exited), then the signal through that pidfd. The worker
     was started before the open and is alive after it, so it held the pid at the open and the pidfd is its own; when
     it has ended nothing is signalled (and a pidfd of a process that has ended reaches nobody). Windows: the process
-    handle kept from its start (multiprocessing's kill: TerminateProcess). No pidfd (another POSIX, a kernel before
-    5.3): the same look, then the kill by pid (stated residual: a pid reused between the look and the kill). True
-    when a signal was sent."""
+    handle kept from its start (multiprocessing's kill: TerminateProcess). No pidfd (another POSIX; a kernel before
+    5.3 or a sandbox refusing it; no fd left): the same look, then the kill by pid (stated residual: a pid reused
+    between the look and the kill). True when a signal was sent; never raises."""
     popen = getattr(proc, "_popen", None)
     pid = getattr(popen, "pid", None)
     if pid is None or _exited(popen):
@@ -508,19 +512,20 @@ def _kill(proc):
             fd = open_fd(pid)
         except ProcessLookupError:
             return False
-        except OSError as e:
-            if e.errno != errno.ENOSYS:
-                return False            # (no fd now: an orphan's next look tries again)
-        else:
+        except OSError:
+            fd = None                   # (no pidfd here: by pid, below)
+        if fd is not None:
             try:
                 if _exited(popen):
                     return False
                 send(fd, signal.SIGKILL)
                 return True
-            except ProcessLookupError:
+            except OSError:             # (ended meanwhile: ESRCH)
                 return False
             finally:
                 os.close(fd)
+    if _exited(popen):
+        return False
     try:
         proc.kill()
         return True

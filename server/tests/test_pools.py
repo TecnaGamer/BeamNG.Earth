@@ -966,6 +966,25 @@ class KillTest(unittest.TestCase):
         __import__("time").sleep(0.2)
         self.assertIsNone(s.poll(), "another process got the kill")
 
+    def test_a_refused_pidfd_still_kills_a_live_worker(self):
+        """pidfd_open refused (a sandbox: EPERM / ENOSYS; no fd left): the look, then the kill by pid, as before; a
+        failing signal never raises out of _kill (its callers: _shut_cell, _after)."""
+        p = SPAWN.Process(target=__import__("time").sleep, args=(120,))
+        p.start()
+        self.addCleanup(lambda: (p.kill(), p.join()))
+        with unittest.mock.patch.object(os, "pidfd_open", unittest.mock.Mock(side_effect=PermissionError),
+                                        create=True):
+            self.assertTrue(pools._kill(p))
+        p.join(30)
+        self.assertEqual(p.exitcode, -9)
+        q = SPAWN.Process(target=__import__("time").sleep, args=(120,))
+        q.start()
+        self.addCleanup(lambda: (q.kill(), q.join()))
+        if hasattr(os, "pidfd_open"):
+            with unittest.mock.patch.object(pools.signal, "pidfd_send_signal",
+                                            unittest.mock.Mock(side_effect=PermissionError), create=True):
+                self.assertFalse(pools._kill(q))
+
     def test_every_kill_site_uses_it(self):
         """No pool code signals a worker by its pid itself: every kill is _kill's."""
         import inspect
