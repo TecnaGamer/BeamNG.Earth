@@ -622,6 +622,114 @@ class TunnelOverrideTest(unittest.TestCase):
 
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")
+class MeasuredFloorPortalTest(unittest.TestCase):
+    """INVARIANT (tq259 round 16, Codex r259s): with the road system on (BNE_ROADSYS heights / structures / surface) a
+    covered section's end keeps the hull's floor (a portal) unless it is the part's first / last SECTION (n, never the
+    vertex index) at a joint, or another covered section adjoins it; off / shadow keep dev's vertex-index rule byte for
+    byte. section_runs makes the section after a one-sample open section 0 start at vertex 0, which dev read as the
+    part's start: the mouth flagged a portal, the floor dropped to the measurement there, a 6 m floor step."""
+
+    HULL, MEASURED = 10.0, 4.0
+
+    def solve(self, kinds, joints, heights):
+        from unittest import mock
+        import roadsys
+        n = len(kinds)
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame = FRAME
+        xy = np.c_[np.arange(0.0, 4.0 * n, 4.0), np.zeros(n)]
+        s = xy[:, 0].copy()
+        floor = np.full(n, self.HULL)
+        secs = roads.section_runs(np.asarray(kinds, np.int64))
+        pool = {("t", 0): (roads.road_specs(overpass())[0], xy, 0.0, -1.0, n, "")}
+        old = roadz.PROVIDER
+        try:
+            roadz.PROVIDER = StubProvider(lambda xy_, s_: np.full(len(xy_), self.MEASURED), level=-1)
+            with mock.patch.object(roadsys, "HEIGHTS", heights):
+                return secs, tp._observed_floor(("t", 0), pool, xy, s, floor, secs, joints)
+        finally:
+            roadz.PROVIDER = old
+
+    def ends(self, secs, joints, n_rule):
+        """{vertex: True for a portal (the hull's), False for as measured} at each blended covered section's ends."""
+        want, last = {}, secs[-1][1]
+        for n, (a, b, kd) in enumerate(secs):
+            if not kd or b - a < 2:
+                continue
+            first = n == 0 if n_rule else a == 0
+            in0 = (first and joints[0]) or (n > 0 and bool(secs[n - 1][2]))
+            in1 = (b == last and joints[1]) or (n + 1 < len(secs) and bool(secs[n + 1][2]))
+            want[a] = want.get(a, True) and not in0
+            want[b] = want.get(b, True) and not in1
+        return want
+
+    def check(self, kinds, joints, heights):
+        secs, out = self.solve(kinds, joints, heights)
+        for v, portal in self.ends(secs, joints, heights).items():
+            if portal:
+                self.assertAlmostEqual(out[v], self.HULL, places=6, msg=(kinds, joints, heights, secs, v))
+            else:
+                self.assertLess(out[v], self.MEASURED + 0.2, (kinds, joints, heights, secs, v))
+        return secs, out
+
+    def test_one_sample_open_section_before_the_tunnel_is_a_portal(self):
+        kinds = [0] + [2] * 45 + [0] * 5
+        secs, out = self.check(kinds, (True, True), True)
+        self.assertEqual(secs[:2], [(0, 0, 0), (0, 45, 2)], "section 1 starts at vertex 0 (section_runs)")
+        self.assertAlmostEqual(out[0], self.HULL, places=6, msg="the mouth at the hull's floor: no 6 m step")
+        # dev's rule with the road system off: as measured there, byte for byte as dev (the default key is dev's)
+        _secs, dev = self.check(kinds, (True, True), False)
+        self.assertLess(dev[0], self.MEASURED + 0.2)
+
+    def test_both_directions_of_travel(self):
+        fwd = [0] + [2] * 45 + [0] * 5
+        for kinds in (fwd, fwd[::-1]):
+            for joints in ((True, True), (True, False), (False, True)):
+                secs, out = self.check(kinds, joints, True)
+                cov = [(a, b) for a, b, kd in secs if kd]
+                self.assertAlmostEqual(out[cov[0][0]], self.HULL, places=6, msg=(kinds[:3], joints, "mouth a"))
+                self.assertAlmostEqual(out[cov[0][1]], self.HULL, places=6, msg=(kinds[:3], joints, "mouth b"))
+
+    def test_two_sample_and_first_section_coincidences(self):
+        for heights in (True, False):
+            # two-sample open section 0: section 1 starts at vertex 1, both rules agree (a portal)
+            self.check([0, 0] + [2] * 44 + [0] * 5, (True, True), heights)
+            # covered section 0 (a == 0 and n == 0): a joint at the part's start is as measured, else the hull's
+            secs, out = self.check([2] * 46 + [0] * 5, (True, False), heights)
+            self.assertLess(out[0], self.MEASURED + 0.2)
+            secs, out = self.check([2] * 46 + [0] * 5, (False, False), heights)
+            self.assertAlmostEqual(out[0], self.HULL, places=6)
+            # one-sample covered section 0 (zero length, left as is) before a covered section of another kind
+            self.check([1] + [2] * 45 + [0] * 5, (True, True), heights)
+            # a covered last section at a joint: as measured at the end (b == last only for the last section)
+            secs, out = self.check([0] * 5 + [2] * 46, (False, True), heights)
+            self.assertLess(out[-1], self.MEASURED + 0.2)
+            # one-sample open last section: a segment long (shared sample), the covered end a portal
+            secs, out = self.check([0] * 5 + [2] * 45 + [0], (True, True), heights)
+            self.assertAlmostEqual(out[secs[-2][1]], self.HULL, places=6)
+
+    def test_whole_invariant_random_parts(self):
+        rng = np.random.default_rng(259016)
+        for _ in range(300):
+            kinds = []
+            while len(kinds) < 40:
+                kinds += [int(rng.integers(0, 3))] * int(rng.integers(1, 9))
+            kinds = kinds[:int(rng.integers(12, 41))]
+            joints = (bool(rng.integers(0, 2)), bool(rng.integers(0, 2)))
+            secs, on = self.check(kinds, joints, True)
+            _secs, off = self.check(kinds, joints, False)
+            # the rules differ only for a covered section after a one-sample open section 0 at a joint
+            differ = (len(secs) > 1 and secs[0][0] == secs[0][1] and not secs[0][2] and bool(secs[1][2])
+                      and secs[1][1] - secs[1][0] >= 2 and joints[0])
+            if not differ:
+                self.assertEqual(on.tobytes(), off.tobytes(), (kinds, joints))
+            for n, (a, b, _kd) in enumerate(secs):
+                self.assertEqual(b == secs[-1][1], n == len(secs) - 1, (kinds, secs))
+                if n:
+                    self.assertGreater(b, secs[n - 1][1], (kinds, secs))
+
+
+@unittest.skipUnless(NATIVE, "earthfast roadz kernels")
 class MeasuredRampFromPlanTest(unittest.TestCase):
     """The approach ramp to a measured deck end rises from the road's plan, not from the ground under the end point
     (Charles Street over I-83 in Baltimore: the deck's end over the cut's slope, 2.7 m lower than the street, the

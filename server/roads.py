@@ -9748,6 +9748,22 @@ class BridgeProfiles:
         return key[0]
 
 
+def section_runs(kinds):
+    """[(a, b, kind)] of a part's sections: the runs of equal kinds (0 open, 1 low arch, 2 full tunnel), neighbouring
+    sections sharing their end sample (no gap between a portal and the open road): section n > 0 starts at the sample
+    before its own first one. So only section 0 can be a single sample (zero length), and the section after a
+    one-sample section 0 starts at vertex 0 too: the part's first section is n == 0, not a == 0
+    (TunnelProfiles._observed_floor; Codex r259s). The ends b strictly increase: b == len(kinds) - 1 only for the last."""
+    secs, i = [], 0
+    while i < len(kinds):
+        j = i
+        while j + 1 < len(kinds) and kinds[j + 1] == kinds[i]:
+            j += 1
+        secs.append((i, j, int(kinds[i])))
+        i = j + 1
+    return [(a if n == 0 else a - 1, b, kd) for n, (a, b, kd) in enumerate(secs)]
+
+
 def tunnel_sections(s, g, open_cover=None, full_cover=None, min_m=SECTION_MIN_M, cover_g=None, sides=None,
                     flags=None, portals=(True, True), net_buried=False):
     """A tunnel's road level and its sections from the ground over it (g at arc lengths s): (floor, kinds). floor: the
@@ -10510,15 +10526,7 @@ class TunnelProfiles(BridgeProfiles):
                     dug = self._race_dig(pool[k][0], xy, s, floor, kinds, ground)
                     if dug is not None:
                         floor, kinds, race_cap = dug
-            secs, i = [], 0
-            while i < len(kinds):
-                j = i
-                while j + 1 < len(kinds) and kinds[j + 1] == kinds[i]:
-                    j += 1
-                secs.append((i, j, int(kinds[i])))
-                i = j + 1
-            # neighbouring sections share their end sample (no gap between a portal and the open road)
-            secs = [(a if n == 0 else a - 1, b, kd) for n, (a, b, kd) in enumerate(secs)]
+            secs = section_runs(kinds)
             if not underwater:
                 floor = self._observed_floor(k, pool, xy, s, floor, secs,
                                              tuple(jdeg.get(e, 0) > 1 for e in jends.get(k, (None, None))))
@@ -10917,8 +10925,8 @@ class TunnelProfiles(BridgeProfiles):
     def _observed_floor(self, k, pool, xy, s, floor, secs, joints=(False, False)):
         """floor with each covered section (kind 1 / 2) at the measured height where a source has one (roadz.py,
         level < 0: BD TOPO, NVDB) and it is deeper: never over the ground's lower hull (the cover stays); at a portal
-        (next to an open section, or the part's end where no other part of the chain goes on: joints (start, end))
-        at the hull's (the portals, the open sections and the grader's mouth plans keep theirs), eased in as the decks
+        (next to an open section, or the part's first / last SECTION's outer end where no other part of the chain goes
+        on: joints (start, end); with the road system off, dev's vertex-index test) at the hull's (the portals, the open sections and the grader's mouth plans keep theirs), eased in as the decks
         are (earthfast.deck_blend); at a joint inside the hill as measured (the next part reads the same source).
         Pure given the provider's cached data."""
         import roadz
@@ -10945,7 +10953,11 @@ class TunnelProfiles(BridgeProfiles):
                 ok = np.isfinite(seg)
                 ss = s[a:b + 1]
                 filled = dnp.interp(ss, ss[ok], seg[ok])
-                inside0 = a == 0 and joints[0]
+                # (the part's first SECTION, n, not vertex 0: after a one-sample open section 0 the covered one starts
+                # at vertex 0 too (section_runs) and is a portal, round 13's rule, Codex r259s (dev's vertex test gave
+                # it the joint's measured floor under a portal's mouth flag: a 6 m floor step); off / shadow keep dev's
+                # test, byte for byte with dev's plans under their key. b == last only for the last section)
+                inside0 = (n == 0 if roadsys.HEIGHTS else a == 0) and joints[0]
                 inside1 = b == last and joints[1]
                 if n > 0 and secs[n - 1][2]:            # (another covered section before it: no portal between)
                     inside0 = True
