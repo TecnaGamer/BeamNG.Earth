@@ -718,9 +718,12 @@ class FlagOffTest(unittest.TestCase):
                 ds.Deshadow(tmp, None, "off")
 
     def test_cli_flag_defaults_off(self):
+        import earthargs
         import earthd
-        src = Path(earthd.__file__).read_text()
-        self.assertIn('ap.add_argument("--deshadow", choices=deshadowmod.MODES, default="off"', src)
+        # (earthd.main parses with earthargs.build_parser(parser_spec(), home): test_earthargs checks that)
+        ap = earthargs.build_parser(earthd.parser_spec(), "/home/x")
+        act = next(a for a in ap._actions if "--deshadow" in a.option_strings)
+        self.assertEqual((act.default, tuple(act.choices)), ("off", tuple(ds.MODES)))
         self.assertEqual(ds.MODES[0], "off")
 
 
