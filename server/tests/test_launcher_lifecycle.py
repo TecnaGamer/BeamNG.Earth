@@ -357,6 +357,61 @@ class MemoryNoticeTest(unittest.TestCase):
         self.assertTrue(shown and out[2] == "  Head:")
 
 
+class RunServerWatchTest(unittest.TestCase):
+    """tq259: the packaged server's parent watch. Windows: before `import earthd`, as dev; Linux: by earthd.main right
+    after the cores' split (START_GUARD: the split wants one thread), and a launcher already gone then is seen at once."""
+
+    def run_server(self, win):
+        import builtins
+        order = []
+        fake = mock.Mock()
+        fake.main.side_effect = lambda: order.append("main")
+        real_import = builtins.__import__
+
+        def imp(name, *a, **k):
+            if name == "earthd":
+                order.append("import earthd")
+                return fake
+            return real_import(name, *a, **k)
+        with mock.patch.object(launcher, "IS_WIN", win), \
+                mock.patch.object(launcher, "watch_parent", side_effect=lambda **k: order.append(("watch", k))), \
+                mock.patch.object(sys, "argv", list(sys.argv)), mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch("builtins.__import__", side_effect=imp):
+            launcher.run_server(["--port", "1"])
+            if not isinstance(fake.START_GUARD, mock.Mock):
+                fake.START_GUARD()
+                order.append("guard called")
+        return order
+
+    def test_windows_watch_before_the_import(self):
+        self.assertEqual(self.run_server(True), [("watch", {"world_server": True}), "import earthd", "main"])
+
+    def test_linux_watch_from_the_guard(self):
+        self.assertEqual(self.run_server(False), ["import earthd", "main", ("watch", {"world_server": True}),
+                                                  "guard called"])
+
+    def test_linux_parent_gone_before_the_watch_kills_at_once(self):
+        seen = []
+
+        class Now:
+            def __init__(self, target, **k):
+                self.target = target
+
+            def start(self):
+                self.target()
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "424242"}), \
+                mock.patch.object(launcher.os, "getppid", return_value=1), \
+                mock.patch.object(launcher.os, "getpgid", return_value=77, create=True), \
+                mock.patch.object(launcher.os, "killpg", side_effect=lambda g, s: seen.append(("kill", g)),
+                                  create=True), \
+                mock.patch.object(launcher.time, "sleep", side_effect=lambda t: seen.append(("sleep", t))), \
+                mock.patch.object(launcher.os, "_exit", side_effect=lambda c: seen.append(("exit", c))), \
+                mock.patch("threading.Thread", Now), mock.patch("builtins.print"):
+            launcher.watch_parent(world_server=True)
+        self.assertEqual(seen, [("kill", 77), ("sleep", 10), ("exit", 1)], "no wait before the kill")
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -323,12 +323,17 @@ def watch_parent(world_server=False):
 
 
 def run_server(argv):
-    """In this process: server/earthd.py with argv (the --server mode of the packaged app). The parent watch (a thread)
-    is started by earthd.main right after its cores' split (START_GUARD), which wants the process at one thread (tq259:
-    cpupin.start_split)."""
+    """In this process: server/earthd.py with argv (the --server mode of the packaged app). The parent watch (a thread):
+    Windows, first, as always (the split there is the process's mask, whatever its threads); Linux, by earthd.main
+    right after its cores' split (START_GUARD), which wants the process at one thread (tq259: cpupin.start_split).
+    Between the two on Linux the server holds no port and has no worker: a launcher that died meanwhile is seen at once
+    when the watch starts (the parent pid differs); only a server hung inside `import earthd` outlives it."""
+    if IS_WIN:
+        watch_parent(world_server=True)
     sys.path.insert(0, os.path.join(ROOT, "server"))
     import earthd
-    earthd.START_GUARD = lambda: watch_parent(world_server=True)
+    if not IS_WIN:
+        earthd.START_GUARD = lambda: watch_parent(world_server=True)
     sys.argv = ["earthd"] + argv
     earthd.main()
 
