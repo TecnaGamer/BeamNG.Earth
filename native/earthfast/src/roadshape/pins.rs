@@ -20,6 +20,8 @@
 //! (690, tq252 R2) A member may carry its own taper per knot (qtaper: a dig's at most 8 % across, roadsys.dig_taper),
 //! linear between its knots at the foot like dz, for both its distance weight and its share's reach; without it every
 //! member takes params' taper (the same bits as before).
+//! (tq255 r3) A knot with a non-finite dz, height today, fade or share is missing (mend): no change, no weight, its
+//! place kept, its height its nearest finite knot's; a point with a non-finite graded height takes no change.
 //! Pure, basic IEEE operations and sqrt only (no FMA, no libm), fixed loop order: the same on every platform.
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -44,8 +46,36 @@ pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f6
     pin_t(xy, dz, h, w, sh, Vec::new(), half)
 }
 
+/// (tq255 r3, Codex r252r2) The one rule for a knot's inputs: a knot whose dz, height today, fade or share is not
+/// finite is MISSING: no change, no weight (dz, w, sh 0), its place kept, its height its nearest finite knot's along the
+/// member (the one before, else the one after; a member with none: 0, every knot weightless, so no member at all).
+/// Before, the knot's raw values went into the foot's interpolation: a NaN or infinite height made the gate's
+/// residual NaN or infinite, so the knot's two segments, the member's nearest, gave nothing (one -inf today moved a point
+/// 4.232 m less than a NaN one did), a NaN dz with a finite height made the change NaN, a NaN share raised wmax with no
+/// share of the mean. With every input finite: untouched (the same bits).
+fn mend(dz: &mut [f64], h: &mut [f64], w: &mut [f64], sh: &mut [f64]) {
+    let m = dz.len();
+    let ok: Vec<bool> = (0..m).map(|k| dz[k].is_finite() && h[k].is_finite() && w[k].is_finite() && sh[k].is_finite()).collect();
+    let mut last = match ok.iter().position(|&o| o) {
+        Some(f) => h[f],
+        None => 0.0,
+    };
+    for k in 0..m {
+        if ok[k] {
+            last = h[k];
+        } else {
+            dz[k] = 0.0;
+            h[k] = last;
+            w[k] = 0.0;
+            sh[k] = 0.0;
+        }
+    }
+}
+
 /// (690) A member with its own taper per knot (tp: as many as its knots, each > 0).
-pub fn pin_t(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f64>, tp: Vec<f64>, half: f64) -> Pin {
+pub fn pin_t(xy: Vec<[f64; 2]>, mut dz: Vec<f64>, mut h: Vec<f64>, mut w: Vec<f64>, mut sh: Vec<f64>, tp: Vec<f64>,
+             half: f64) -> Pin {
+    mend(&mut dz, &mut h, &mut w, &mut sh);
     let mut tmax = 0.0f64;
     for &t in &tp {
         if t > tmax {
