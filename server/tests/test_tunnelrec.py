@@ -474,6 +474,12 @@ class LoneBore(unittest.TestCase):
 
     SP = Spec(7.0, "primary")
 
+    @staticmethod
+    def rs(width=7.0):
+        """The mesher's spec (roads.Spec: roads._tunnel_chunks reads kind, cls and the rest; tunnelrec only width / cls)."""
+        import roads
+        return roads.Spec(float(width), "paved", True, "primary")
+
     class Map:
         """A store whose cells give every tunnel part touching them, whole (as the map's cells do: roads unclipped)."""
 
@@ -481,7 +487,10 @@ class LoneBore(unittest.TestCase):
             from types import SimpleNamespace
             self.parts, self.asked = parts, []
             self.frame = SimpleNamespace(enu_to_geodetic=lambda x, y, z: (np.asarray(y, np.float64) / 111000.0,
-                                                                         np.asarray(x, np.float64) / 111000.0, z))
+                                                                         np.asarray(x, np.float64) / 111000.0, z),
+                                         geodetic_to_enu=lambda la, lo, z: (np.asarray(lo, np.float64) * 111000.0,
+                                                                            np.asarray(la, np.float64) * 111000.0,
+                                                                            np.asarray(z, np.float64) + 0.0 * np.asarray(la, np.float64)))
 
         def cells(self, line):
             import mapcells
@@ -606,18 +615,23 @@ class LoneBore(unittest.TestCase):
     def parts3(self):
         # Codex r259f F3: a 12 m part 9 m beside a 100 m bore that goes on into a third part
         z = lambda n: np.full(n, 10.0)
-        s = ("s.0#0", self.SP, np.array([[2.0, 6.0], [14.0, 6.0]]), z(2), 0.0)
-        b = ("l.0#0", self.SP, np.array([[0.0, 0.0], [100.0, 0.0]]), z(2), 0.0)
-        c = ("m.0#0", self.SP, np.array([[100.0, 0.0], [160.0, 20.0]]), z(2), 0.0)
+        s = ("s.0#0", self.rs(), np.array([[2.0, 6.0], [14.0, 6.0]]), z(2), 0.0)
+        b = ("l.0#0", self.rs(), np.array([[0.0, 0.0], [100.0, 0.0]]), z(2), 0.0)
+        c = ("m.0#0", self.rs(), np.array([[100.0, 0.0], [160.0, 20.0]]), z(2), 0.0)
         return [s, b, c]
 
-    def test_f3_a_record_part_has_no_twin(self):
+    def test_f3_a_part_beside_another_is_not_alone(self):
+        parts = self.parts3()
+        m = {("s", 0): (self.SP, parts[0][2]), ("l", 0): (self.SP, parts[1][2]), ("m", 0): (self.SP, parts[2][2])}
+        self.assertFalse(self.alone(m, ("s", 0))[0], "the 12 m part is not alone: not the record's")
+        self.assertFalse(self.alone(m, ("l", 0))[0])
+
+    def test_f3_the_mesher_never_pairs_a_record_part(self):
+        """(the belt; no tunnelrec._alone here: fails on its own on a mesher that pairs a record part with a legacy one)"""
         from unittest import mock
         import roads
         import roadsys
         parts = self.parts3()
-        m = {("s", 0): (self.SP, parts[0][2]), ("l", 0): (self.SP, parts[1][2]), ("m", 0): (self.SP, parts[2][2])}
-        self.assertFalse(self.alone(m, ("s", 0))[0], "the 12 m part is not alone: not the record's")
 
         class T:
             holes = {"s.0#0": (5.0, 5.0)}
@@ -634,7 +648,7 @@ class LoneBore(unittest.TestCase):
                 ps = []
                 for n in range(int(rng.integers(2, 6))):
                     x0, y0, ln = float(rng.uniform(0, 60)), float(rng.choice([0.0, 6.0, 9.5, 12.0, 30.0])), float(rng.choice([8.0, 12.0, 60.0, 220.0]))
-                    ps.append((f"w{n}.0#0", Spec(float(rng.choice([7.0, 9.0])), "primary"), np.array([[x0, y0], [x0 + ln, y0]]),
+                    ps.append((f"w{n}.0#0", self.rs(float(rng.choice([7.0, 9.0]))), np.array([[x0, y0], [x0 + ln, y0]]),
                                np.full(2, 10.0), 0.0))
                 rec = {p[0] for p in ps if rng.random() < 0.5}
                 for i, j, _mid, _w in roads.twin_tunnels(ps, rec):
@@ -655,7 +669,7 @@ class LoneBore(unittest.TestCase):
             holes = {"r.0#0": (20.0, 20.0)}
 
             def parts(self, cells, exact):
-                return [("r.0#0", LoneBore.SP, sec, np.full(len(sec), 10.0), 0.0)]
+                return [("r.0#0", LoneBore.rs(), sec, np.full(len(sec), 10.0), 0.0)]
 
             def mouth(self, fid):
                 return mouth
@@ -753,6 +767,224 @@ class LoneBore(unittest.TestCase):
         self.assertFalse(hasattr(tunnelrec, "_gap_reach"))
         import inspect
         self.assertIn("_alone(", inspect.getsource(tunnelrec._prep))
+
+    # ---- the whole invariant, through the real tunnelrec.builds / solve (only the native record reads are synthetic)
+
+    class World(Map):
+        """A map of tunnel parts with the record's reads for each (kinds per vertex, an outer portal at every covered
+        end): the real tunnelrec._prep / _decide / solve run on it, whatever pool the resolver hands them."""
+
+        def __init__(self, parts, kinds):
+            LoneBore.Map.__init__(self, parts)
+            self.kinds = kinds                          # {feature: kinds per vertex}
+            self.raw = None
+            self._ground = lambda xy: np.full(len(xy), 30.0)
+            self._ends_ground = lambda q: np.zeros(len(q))
+            self._observed_heights = lambda k, pool, xy: None
+            self._road_caps = lambda xy, floor, th, ups, m, w, ground: (None, ups)
+            self.cell_fn = None
+
+        def mouths(self):
+            out = []
+            for (f, _j), (_sp, ln) in sorted(self.parts.items(), key=str):
+                k = self.kinds[f]
+                for at, nb in ((0, 1), (-1, -2)):
+                    if len(ln) >= 2 and k[at] not in (0,):
+                        d = ln[at] - ln[nb]
+                        out.append((float(ln[at][0]), float(ln[at][1]), float(d[0]), float(d[1]), 20.0, f, f,
+                                    float(ln[at][0]), float(ln[at][1]), False))
+            return out
+
+        def patches(self):
+            from types import SimpleNamespace
+            from unittest import mock
+            import fast
+            import roadsys
+            fr = SimpleNamespace(geodetic_to_enu=self.frame.geodetic_to_enu)
+            return [mock.patch.object(roadsys, "region", lambda la, lo: (1, fr)),
+                    mock.patch.object(roadsys, "_squares_for", lambda *a, **k: [self]),
+                    mock.patch.object(fast._ef, "roadsys_blend", lambda sqs, d, tg, fe, b: np.zeros(len(d))),
+                    mock.patch.object(fast._ef, "roadsys_tunnel_kinds",
+                                      lambda sqs, d, tg, fe: (np.array(self.kinds[fe[0]]), np.full(len(d), 20.0))),
+                    mock.patch.object(fast._ef, "roadsys_tunnel_mouths", lambda sqs: self.mouths())]
+
+    @staticmethod
+    def reach(wa, wb):
+        import roadmesh
+        return (wa + wb) / 2 + 2 * roadmesh.TUNNEL_SHOULDER + 1.0
+
+    @staticmethod
+    def dense(ln, step):
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(ln, axis=0).T))]
+        t = np.unique(np.r_[np.arange(0.0, s[-1], step), s[-1]])
+        return np.column_stack((np.interp(t, s, ln[:, 0]), np.interp(t, s, ln[:, 1]))), t
+
+    @classmethod
+    def brute_dist(cls, a, b):
+        """The least distance of two polylines, by brute force (0.25 m samples of each against the other's segments;
+        a crossing lies within 0.125 m of a sample)."""
+        def to_segs(p, ln):
+            if len(ln) < 2:
+                return float(np.hypot(*(p - ln[0]).T).min())
+            best = np.inf
+            for u, v in zip(ln[:-1], ln[1:]):
+                d = v - u
+                L2 = float(d @ d)
+                t = np.clip(((p - u) @ d) / L2, 0.0, 1.0) if L2 > 0 else np.zeros(len(p))
+                best = min(best, float(np.hypot(*(u + t[:, None] * d - p).T).min()))
+            return best
+        pa = cls.dense(a, 0.25)[0] if len(a) >= 2 else a
+        pb = cls.dense(b, 0.25)[0] if len(b) >= 2 else b
+        return min(to_segs(pa, b), to_segs(pb, a))
+
+    @classmethod
+    def brute_fold(cls, a, r, slack):
+        """Does the line come back onto itself: two of its points (1 m samples, pairwise) nearer than
+        min(r, half the arc between them) - slack?"""
+        p, t = cls.dense(a, 1.0)
+        for i in range(0, len(p), 512):
+            d = np.hypot(p[i:i + 512, None, 0] - p[None, :, 0], p[i:i + 512, None, 1] - p[None, :, 1])
+            arc = np.abs(t[i:i + 512, None] - t[None, :])
+            if (d < np.minimum(r, 0.5 * arc) - slack).any():
+                return True
+        return False
+
+    def world(self, rng, scen):
+        """(parts {key: (spec, line)}, kinds {feature: per vertex}, lone: the keys the scenario leaves a lone bore)."""
+        w = float(rng.choice([4.0, 7.0, 14.0]))
+        sp = Spec(w, "primary")
+        r = self.reach(w, 14.0)
+
+        def walk(p, h, n, lo=40.0, hi=300.0, turn=0.25):
+            pts = [np.asarray(p, np.float64)]
+            for _ in range(n):
+                h += float(rng.uniform(-turn, turn))
+                pts.append(pts[-1] + float(rng.uniform(lo, hi)) * np.array([np.cos(h), np.sin(h)]))
+            return np.array(pts), h
+        h0 = float(rng.uniform(0, 6.28))
+        a, ha = walk(rng.uniform(-3000, 3000, 2), h0, int(rng.integers(2, 5)))
+        t1 = np.array([np.cos(ha), np.sin(ha)])
+        cov = lambda n: np.full(n, 2, np.int64)
+        parts, kinds, lone = {}, {}, set()
+        ka = cov(len(a))
+        wx = float(rng.choice([4.0, 7.0, 14.0]))
+        spx = Spec(wx, "primary")
+        x = None
+        if scen == "lone":
+            lone.add(("a", 0))
+            pick = int(rng.integers(4))
+            if pick == 1:                               # (a lid going on as a tube, a 255 past the run's end)
+                ka = np.array([1] * (len(a) - 1) + [2], np.int64) if rng.random() < 0.5 else np.r_[cov(len(a) - 1), 255]
+            elif pick == 2:                             # (a stub: daylight end to end)
+                ka = np.zeros(len(a), np.int64)
+            elif pick == 3:                             # (another bore far off, a lone bore too)
+                n0 = np.array([-np.sin(h0), np.cos(h0)])
+                side = float(rng.choice([-1.0, 1.0]))
+                x, _ = walk(a[0] + side * n0 * float(rng.choice([45.0, 60.0, 900.0, 5000.0])) - 400.0 * np.array([np.cos(h0), np.sin(h0)]),
+                            h0 + 3.14159, 1, 40.0, 200.0, 0.0)
+                lone.add(("x", 0))
+        elif scen == "twin":
+            n0 = np.array([-np.sin(h0), np.cos(h0)])
+            x = a[:2] + n0 * float(rng.choice([0.8, 3.0, 6.0, 9.5, self.reach(w, wx) - 0.7]))
+        elif scen == "junction":
+            at = a[int(rng.integers(1, len(a) - 1))] if rng.random() < 0.5 else a[0] + (a[1] - a[0]) * float(rng.uniform(0.2, 0.8))
+            x, _ = walk(at, h0 + float(rng.choice([-1.0, 1.0])) * float(rng.uniform(1.0, 2.0)), int(rng.integers(1, 3)))
+        elif scen == "cross":
+            mid = a[0] + (a[1] - a[0]) * float(rng.uniform(0.3, 0.7))
+            u = np.array([np.cos(h0 + 1.2), np.sin(h0 + 1.2)])
+            x = np.array([mid - 500.0 * u, mid + 500.0 * u])
+        elif scen in ("split", "capseam"):
+            if scen == "capseam":                       # (cells away from the start: the resolver's cap keeps one part)
+                a = np.array([a[0], a[0] + float(rng.uniform(6000.0, 9000.0)) * t1])
+                ka = cov(2)
+            off = [np.zeros(2), 0.4 * np.array([-t1[1], t1[0]]), 0.8 * t1, 1.9 * t1][int(rng.integers(4))]
+            x, _ = walk(a[-1] + off, ha, int(rng.integers(1, 3)))
+        elif scen == "fold":
+            L = float(rng.uniform(60.0, 200.0))
+            d = float(rng.choice([0.3, 2.0, 5.0]))
+            back = float(rng.uniform(40.0, L - 10.0))
+            t0, n0 = np.array([np.cos(h0), np.sin(h0)]), np.array([-np.sin(h0), np.cos(h0)])
+            a = np.array([a[0], a[0] + L * t0, a[0] + L * t0 + d * n0, a[0] + (L - back) * t0 + d * n0])
+            ka = cov(4)
+        elif scen == "gap":
+            xs = np.r_[0.0, np.cumsum(rng.uniform(20.0, 80.0, 5))]
+            a = a[0] + xs[:, None] * np.array([np.cos(h0), np.sin(h0)])
+            ka = np.array([[2, 2, 2, 0, 0, 0], [0, 0, 0, 2, 2, 2], [2, 2, 0, 0, 2, 2], [1, 1, 0, 0, 2, 2], [2, 0, 0, 0, 0, 2],
+                           [2, 2, 2, 2, 0, 0]][int(rng.integers(6))], np.int64)
+        if rng.random() < 0.5:
+            a, ka = a[::-1].copy(), ka[::-1].copy()
+        if ka[0] == 255:                                # (255 only past the run's end: _fill's own cases are FillAndGaps')
+            a, ka = a[::-1].copy(), ka[::-1].copy()
+        parts[("a", 0)], kinds["a"] = (sp, a), ka
+        if x is not None:
+            if rng.random() < 0.5:
+                x = x[::-1].copy()
+            parts[("x", 0)], kinds["x"] = (spx, x), cov(len(x))
+        return parts, kinds, lone
+
+    def test_the_record_builds_only_a_lone_bore_whoever_asks_first(self):
+        """The whole invariant over twin / junction / crossing / split / fold / gap / cap-seam maps and lone bores,
+        through the real builds() and solve(): (1) what the record builds is, by brute force, a lone bore: no other
+        tunnel part of the map within twin reach of its line, not coming back onto itself, no daylight vertex beside a
+        covered one; (2) the answer and the solved floor of a part are the map's, the same bytes whichever pool the
+        resolver handed over (the part alone as under the 24-cell cap, or every part) and whichever part was asked
+        first; (3) a network of two parts is never built; (4) the lone bores ARE built (no vacuous pass)."""
+        from contextlib import ExitStack
+        scens = ["lone", "lone", "lone", "twin", "junction", "cross", "split", "capseam", "fold", "gap"]
+        rng = np.random.default_rng(259131)
+        built_lone, seen, bad = 0, {s: 0 for s in scens}, []
+        for trial in range(240):
+            scen = scens[trial % len(scens)]
+            parts, kinds, lone = self.world(rng, scen)
+            keys = sorted(parts, key=str)
+
+            def ask(order, pool_of):
+                st = self.World(parts, kinds)
+                out = {}
+                with ExitStack() as es:
+                    for p in st.patches():
+                        es.enter_context(p)
+                    for k in order:
+                        pool = {q: parts[q] for q in pool_of(k)}
+                        b = tunnelrec.builds(st, [k], pool)
+                        sol = tunnelrec.solve(st, [k], pool)
+                        self.assertEqual(b, sol is not None, "builds() and solve() differ")
+                        out[k] = None if sol is None else (np.asarray(sol[k][0], np.float64).tobytes(), repr(sol[k][1:]))
+                        if len(keys) > 1:
+                            self.assertFalse(tunnelrec.builds(st, keys, {q: parts[q] for q in keys}), "a network of two parts")
+                return out
+            runs = [ask(keys, lambda k: [k]), ask(keys[::-1], lambda k: [k]), ask(keys, lambda k: keys),
+                    ask(keys[::-1], lambda k: keys)]
+            for k in keys:
+                note = (trial, scen, k, {str(q): (v[0].width, v[1].tolist(), kinds[q[0]].tolist()) for q, v in parts.items()})
+                got = [r[k] for r in runs]
+                if any(g != got[0] for g in got):
+                    bad.append(("the pool handed over or the ask order changes a part's answer or floor", note))
+                    continue
+                if got[0] is None:
+                    if k in lone and all(self.brute_dist(parts[k][1], parts[q][1]) >
+                                         self.reach(parts[k][0].width, parts[q][0].width) + tunnelrec.__dict__.get("ALONE_MARGIN_M", 1.0) + 0.6
+                                         for q in keys if q != k):
+                        bad.append(("a lone bore left on the legacy solve", note))
+                    continue
+                # built: by brute force a lone, gap-free, non-folding bore
+                sp, ln = parts[k]
+                kk = kinds[k[0]]
+                kk = kk[kk != 255]
+                if (kk == 0).any() and (kk != 0).any():
+                    bad.append(("built with a daylight gap inside", note))
+                for q in keys:
+                    if q != k and self.brute_dist(ln, parts[q][1]) < self.reach(sp.width, parts[q][0].width) + 0.4:
+                        bad.append(("built with another tunnel part within twin reach", note))
+                if self.brute_fold(ln, self.reach(sp.width, sp.width), 2.0):
+                    bad.append(("built although it comes back onto itself", note))
+                if k not in lone:
+                    bad.append(("built in a scenario that is no lone bore", note))
+                built_lone += k in lone
+                seen[scen] += 1
+        self.assertEqual(len(bad), 0, f"{len(bad)} cases; first: {bad[:2]}")
+        self.assertGreater(built_lone, 60, "the record builds the lone bores")
+        self.assertEqual({s: n for s, n in seen.items() if s != "lone" and n}, {})
 
     def test_the_switch_is_in_no_player_setting(self):
         """BNE_ROADSYS_TUNNELS is EXPERIMENTAL: on only by the environment, never by a player setting."""
