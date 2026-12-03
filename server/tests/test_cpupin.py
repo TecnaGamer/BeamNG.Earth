@@ -1956,6 +1956,59 @@ class Round5WindowsExTest(unittest.TestCase):
         self.assertIn("no fast core", src)
 
 
+class Round5BoostGroupsTest(unittest.TestCase):
+    """tq259 round 5 (Codex r259d P3): boosted() and full_split() lend whole cores of the grouping the start's split
+    was planned over (_START["cores"]), never a regroup of the topology read again (read otherwise later, five
+    two-thread P-cores were ten cores: the lending floor and the game's kept cores miscounted)."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+
+    def test_boosts_keep_the_start_grouping(self):
+        for name, (cores, files) in (("5P(SMT2)+8E two classes", (lambda c: (c[0], dict(c[1], **pmu_files(
+                c[0], set(range(10))))))(hybrid(5, 8))), ("5P(SMT2)+8E one class", (hybrid(5, 8)[0], {}))):
+            with self.subTest(name):
+                for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                    d.clear()
+                proc = FakeProcess(cores)
+                ps = proc.patches(sys_reader(files))
+                for p in ps:
+                    p.start()
+                try:
+                    s = cpupin.start_split()
+                    self.assertTrue(s.server and s.game)
+                    self.assertEqual(cpupin._START["cores"], cores, "the accepted grouping saved")
+                    want_b, want_f = cpupin.boosted(s.server, s.game), cpupin.full_split(s.server, s.game)
+                finally:
+                    for p in reversed(ps):
+                        p.stop()
+                # later the topology reads otherwise: every CPU a core of its own
+                single = lambda usable=None: [((0, c), [c]) for c in sorted(usable or ())]   # noqa: E731
+                with mock.patch.object(cpupin, "_siblings", side_effect=single):
+                    self.assertEqual(cpupin.boosted(s.server, s.game), want_b)
+                    self.assertEqual(cpupin.full_split(s.server, s.game), want_f)
+                    p_cores = [cs for _, cs in cores if len(cs) == 2]
+                    kept = want_f[1]
+                    self.assertTrue(all(set(cs) <= kept or not set(cs) & kept for cs in p_cores),
+                                    "the game keeps whole P-cores (both threads)")
+                    # with no saved grouping, the regroup (the old behaviour) differs: the test sees the bug
+                    del cpupin._START["cores"]
+                    self.assertNotEqual((cpupin.boosted(s.server, s.game), cpupin.full_split(s.server, s.game)),
+                                        (want_b, want_f))
+
+    def test_groups_cover_or_fall_back(self):
+        cpupin._START["cores"] = [((0, 0), [0, 1]), ((0, 1), [2, 3])]
+        self.assertEqual(cpupin._groups_of({1, 2, 3}), [[1], [2, 3]], "cut to the CPUs asked")
+        with mock.patch.object(cpupin, "_siblings", return_value=[((0, 9), [9])]) as sib:
+            self.assertEqual(cpupin._groups_of({2, 9}), [[9]], "a CPU outside the saved grouping: a fresh one")
+            sib.assert_called_once_with([2, 9])
+
+
 class StartMatrixTest(unittest.TestCase):
     """tq259 round 3: the whole start invariant over every read result (ok / unknown / error) at every read site of
     _snapshot() and every write outcome. The oracle, written apart from decide(): Windows, a CPU Set on the server ->

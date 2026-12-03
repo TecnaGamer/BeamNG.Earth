@@ -207,7 +207,8 @@ INFO = {}                   # the last split's detection and choice (describe();
 FAST = {}                   # "cpus": the fast cores' CPUs where the last split saw two classes (the boosts' choice)
 
 
-Plan = namedtuple("Plan", "server game fast info")   # fast: the fast cores' CPUs where the plan used two classes
+Plan = namedtuple("Plan", "server game fast info cores", defaults=(None,))   # fast: the fast cores' CPUs where the
+                                                    # plan used two classes; cores: the grouping it planned over
 
 
 def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None, detected=None):
@@ -241,7 +242,7 @@ def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None, detect
     info = dict(source=source, mode=mode, how=how, cores=len(cores),
                 fast=sum(1 for c in caps if c >= max(caps)) if caps and fast else len(cores),
                 slow=sum(1 for c in caps if c < max(caps)) if caps and fast else 0)
-    return Plan(server, game, fast, info)
+    return Plan(server, game, fast, info, cores)
 
 
 def split(share=SERVER_SHARE, read=None, classes=True, why=""):
@@ -846,6 +847,8 @@ def start_split(share=SERVER_SHARE, read=None):
             pin_self(server)                    # (W3, dev's: the calling thread; with one thread the whole process)
         except OSError as e:
             error = e
+    if server:                  # (the boosts lend whole cores of this grouping, never a later regroup: _groups_of)
+        _START["cores"] = p.cores
     _START["split"] = Split(server, game, cap, error)
     return _START["split"]
 
@@ -923,6 +926,18 @@ LEND_SHARE = 0.5            # of the game's physical cores
 FULL_GAME_CORES = 2         # physical cores the game keeps while the server loads at full priority (full_split)
 
 
+def _groups_of(cpus):
+    """[CPU lists] of the physical cores holding cpus, in core order, each cut to cpus: the start's accepted grouping
+    (_START["cores"], the one its split was planned over; round 5, Codex r259d P3: a regroup reads the topology again
+    and can see it otherwise, five two-thread P-cores counted as ten), a fresh one only when there is none or it does
+    not hold every CPU of cpus."""
+    cpus = set(cpus)
+    saved = _START.get("cores")
+    if saved and cpus <= {c for _, cs in saved for c in cs}:
+        return [[c for c in cs if c in cpus] for _, cs in saved if cpus & set(cs)]
+    return [cs for _, cs in _siblings(sorted(cpus))]
+
+
 def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
     """(server CPUs, game CPUs) while the server loads at full priority after a teleport (the settings page's
     teleportPriority; the user, 2026-10-31: "after teleport the server takes full priority until it can finish
@@ -930,7 +945,7 @@ def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
     hyperthread siblings) alone; None when there is no split or too few cores to leave the game."""
     if not server_cpus or not game_cpus:
         return None
-    cores = [cpus for _, cpus in _siblings(sorted(set(game_cpus)))]
+    cores = _groups_of(game_cpus)
     if len(cores) <= keep:
         return None
     fast = FAST.get("cpus")
@@ -945,7 +960,7 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
     if not server_cpus or not game_cpus:
         return None
     # (every CPU of the split: the server process itself is pinned to its own by now)
-    cores = [cpus for _, cpus in _siblings(sorted(set(server_cpus) | set(game_cpus))) if set(cpus) <= set(game_cpus)]
+    cores = [cpus for cpus in _groups_of(set(server_cpus) | set(game_cpus)) if set(cpus) <= set(game_cpus)]
     k = int(len(cores) * share)
     if k <= 0:
         return None
