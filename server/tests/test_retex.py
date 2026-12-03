@@ -887,6 +887,48 @@ class SchedulerTest(unittest.TestCase):
         self.run_loop(body)
         self.assertLessEqual(len(self.starts), 1, self.starts)       # (bounded: at most the event's one re-render)
 
+    def test_s3_adv_a_re_render_still_pending_keeps_exactly_its_wait(self):
+        """Own adversarial pass: the unsubscribe on replace must not drop a wait the NEW record still needs. A record
+        waits for R (never reported) and R2; R2's report re-renders it, still without R: the slot waits for R again,
+        once, and is not re-rendered for it (R is not ready: no loop)."""
+        s = self.s
+        s.retex_rate = 200.0
+        s.colormatch = types.SimpleNamespace(status=lambda r: None if r == R else True)
+        renders = []
+
+        def make_tile(anchor, tile, prev=None):
+            renders.append(tile.key)
+            return replace(prev, texture=s.texture_name(anchor.id, tile.key, prev.rev + 1), rev=prev.rev + 1,
+                           stale=False, cm_pending=prev.cm_pending)
+        s.make_tile = make_tile
+        ck = self.add("0_1_0", regions=(R, R2))
+
+        async def body():
+            s._cm_ready(R2, True)
+        self.run_loop(body)
+        self.assertEqual(len(renders), 1, renders)
+        self.assertEqual(s.tiles[ck].cm_pending, frozenset({R}))
+        self.assertEqual(s.cm_waiting, {R: {ck}})
+        self.assertFalse(s.tiles[ck].stale)
+
+    def test_s2_adv_evicted_again_after_a_rebuild_takes_a_newer_name_each_time(self):
+        """Own adversarial pass (S2): evicted, built again under the next name, evicted again: every name the slot
+        had is new (rev 0, 1, 2), and the last eviction queues every earlier revision's file."""
+        s = self.s
+        ck = (1, "0_3_0")
+        seen = []
+        for _ in range(3):
+            rev = s.tex_rev.get(ck, 0)
+            name = s.texture_name(1, "0_3_0", rev)
+            open(os.path.join(s.out_dir, name), "wb").close()
+            s.tiles[ck] = earthd.TileInfo([0, 0, 0], 0.0, None, 0.0, None, 0, 0.0, s.matslots.take(ck), name, rev=rev)
+            seen.append(name)
+            s._evict_tile(ck)               # (no running loop: deleted at once)
+        self.assertEqual(len(set(seen)), 3, seen)
+        self.assertEqual(s.tex_rev[ck], 3)
+        self.assertEqual([n for n in seen if os.path.exists(os.path.join(s.out_dir, n))], [])
+        self.assertEqual(self.starts, [])
+
     def test_s3_deshadow_cache_hit_reports_once(self):
         """A region queued while its parameters are on disk (built in an earlier session): the worker's cache-hit load
         reports it to its listeners once, as a computed region; a texture rendered while it was queued waited in
