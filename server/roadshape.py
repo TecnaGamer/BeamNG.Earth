@@ -1179,11 +1179,19 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         for arr in (pla, plo, pdz, ph, pw, np.array([hw]), psh):
             h.update(np.ascontiguousarray(arr, np.float64).tobytes())
     # (tq259 r259d: the record's OWNER, what pins_near resolves two records' copies of one identity by: its chain's
-    # canonical part keys, sorted (the least first), then its solve's heights (sha256 of zsol: two solves of one
-    # chain's decks, comp listing its copies in another order, differ there and nowhere a station's read reaches):
-    # sources, never a packet, so a hole never changes which record's copy is the member)
-    owner = (repr(tuple(sorted({c[0] for c in canon}))) if canon else "") + "|" + hashlib.sha256(
-        np.ascontiguousarray(zsol, np.float64).tobytes()).hexdigest()[:16]
+    # canonical part keys, sorted (the least first), then a digest of its WHOLE solve (tq259 r12, Codex r259e P2 1, I1:
+    # the approaches' geometry allxy, their offsets koff, their meta ameta, the decks' half widths, the solved heights
+    # zsol; r259d's zsol alone left two solves alike in heights but not in approaches one owner): sources, never a
+    # packet or a station's read (the ground), so a hole never changes which record's copies are the member, and copies
+    # of one owner are one solve's, merged station by station (pins_near))
+    oh = hashlib.sha256()
+    for tag, arr in ((b"x", np.asarray(allxy, np.float64)), (b"k", np.asarray(koff, np.int64)),
+                     (b"m", np.asarray(ameta, np.int64)), (b"h", np.asarray(halves, np.float64)),
+                     (b"z", np.asarray(zsol, np.float64))):
+        arr = np.ascontiguousarray(arr)
+        oh.update(tag + repr(arr.shape).encode() + b":")
+        oh.update(arr.tobytes())
+    owner = (repr(tuple(sorted({c[0] for c in canon}))) if canon else "") + "|" + oh.hexdigest()[:16]
     return {"deck_z": out, "pins": pins, "pin_ids": pid, "pin_owner": owner, "digest": h.hexdigest()[:16],
             "knots": back}
 
@@ -1223,10 +1231,12 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
     (tq259 r259c/r259d, Codex P2 2) A member is its SOURCE: a dict's "pin_ids" (parallel to its "pins": _built's deck
     end, pin_id; roadsys._ramp_pins' kept end), never its packet, so a hole (a missing knot) never merges, splits or
     reorders members; two pins of one identity (one deck end in two records: two chains holding copies of it) are one
-    member, the record of the least OWNER ("pin_owner": its chain's canonical part keys, then its solve's digest;
-    sources, so a hole never changes which record wins), the least packet only between records of one owner (one
-    chain solved twice alike: the same values but for faulted reads, never kept). A dict
-    without ids (one of another producer): its packet bytes are its identity, as before."""
+    member, the copies of the least OWNER ("pin_owner": its chain's canonical part keys, then its whole solve's digest;
+    sources, so a hole never changes which record wins). (tq259 r12, Codex r259e P2 1, I1) Copies of one owner (one
+    solve held twice: the same stations, values differing only where a read failed) are merged STATION BY STATION
+    (_merge_copies): a station present in any copy is present, so a hole changes only a station missing in every
+    copy, in every record order (r259d took one whole copy by its packet: -2.188 vs -2.203 m). A dict without ids (one
+    of another producer): its packet bytes are its identity, as before."""
     import roadsys
     dla = pad_m / _M_PER_DEG_LAT
     dlo = pad_m / (_M_PER_DEG_LON * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
@@ -1245,11 +1255,47 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
             k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
                  p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)
             ident = (b"I", bytes(ids[n])) if ids is not None else (b"P",) + k
-            rank = (owner, k) if ids is not None else ("", k)
+            own = owner if ids is not None else ""
             got = out.get(ident)
-            if got is None or rank < got[0]:
-                out[ident] = (rank, p)
-    return [out[k][1] for k in sorted(out)]
+            if got is None or own < got[0]:
+                out[ident] = (own, {k: p})
+            elif own == got[0]:
+                got[1][k] = p
+    return [_merge_copies([c[kk] for kk in sorted(c)]) for _o, c in (out[i] for i in sorted(out))]
+
+
+def _merge_copies(copies):
+    """(tq259 r12, Codex r259e P2 1, I1) One member from its copies of one owner (pins_near; copies sorted by their
+    packet bytes, distinct): station by station, a present station (finite dz, roadsys.finite's knots) beats a missing
+    one; two present or two missing: the least by the station's tuple bytes (lat, lon, dz, height, fade, share[,
+    taper]): a min under one total order, so the same member in every order of the copies, and a copy whose only
+    difference is a hole changes nothing a present copy holds. Copies whose shape differs (lengths, half width, a taper
+    in one only: never from one solve) fall back to the least packet, the first."""
+    first = copies[0]
+    if len(copies) == 1:
+        return first
+    cols = (0, 1, 2, 3, 5, 6) + ((7,) if len(first) > 7 else ())
+    n = len(first[2])
+    for c in copies[1:]:
+        if len(c) != len(first) or c[4] != first[4] or any(len(c[j]) != n for j in cols):
+            return first
+    best = [np.array(first[j], np.float64, copy=True) for j in cols]
+    for c in copies[1:]:
+        for t in range(n):
+            pb, pc = bool(np.isfinite(best[2][t])), bool(np.isfinite(c[2][t]))
+            if pc == pb:
+                sb = b"".join(np.float64(best[i][t]).tobytes() for i in range(len(cols)))
+                sc = b"".join(np.float64(c[j][t]).tobytes() for j in cols)
+                take = sc < sb
+            else:
+                take = pc
+            if take:
+                for i, j in enumerate(cols):
+                    best[i][t] = c[j][t]
+    out = list(first)
+    for i, j in enumerate(cols):
+        out[j] = best[i]
+    return tuple(out)
 
 
 def profile_skipped(why):

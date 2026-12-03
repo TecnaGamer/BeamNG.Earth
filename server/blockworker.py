@@ -1296,6 +1296,10 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
             seen.add(k)
             st = cs.store_at(first[0], first[1])
             by.setdefault(st.region, (st, []))[1].append((k, feats, i))
+    # (tq259 r12, Codex r259e P2 1, I1: every store's record of a chain reaches roadshape.pins_near, which decides
+    # between them by source (owner, then station by station); 8802dd9cf kept the first store's by str(ck). One record
+    # object adopted by several stores (_adopt_take) is passed once; the order is by (chain key, region), though
+    # pins_near's answer is the same in every order)
     recs = {}
     for _r, (st, todo) in sorted(by.items()):
         try:
@@ -1309,8 +1313,11 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
             for k, _f, _i in todo:
                 ck = of.get(k)
                 if ck is not None and ck in profs:
-                    recs.setdefault(str(ck), profs[ck])
-    return roadshape.pins_near([recs[k] for k in sorted(recs)], la0, lo0, la1, lo1, pad)
+                    rec = profs[ck]
+                    sk = (str(ck), str(_r))
+                    if id(rec) not in recs or sk < recs[id(rec)][0]:
+                        recs[id(rec)] = (sk, rec)
+    return roadshape.pins_near([v[1] for v in sorted(recs.values(), key=lambda v: v[0])], la0, lo0, la1, lo1, pad)
 
 
 def _bridge_setup(p):
