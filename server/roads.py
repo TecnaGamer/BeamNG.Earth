@@ -2352,6 +2352,9 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             towns = [] if widths is None and urban_fn is not None else None
             got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
                    _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
+            if hasattr(feats, "_nvdb_width_source"):
+                import nvdb_widths
+                got = nvdb_widths.adjust_specs(feats, got)
             clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
                      and not feats.__dict__.get("_lidar_rule"))
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:
@@ -4448,7 +4451,11 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
                                    _spec_prm())
     out = _specs_of(d, inp, _marking_states(feats))
     import germanroads          # (Germany's surveyed widths on decks and in tunnels too: a 6.5 m Kreisstraße's
-    return germanroads.adjust_specs(feats, out)     # bridge stayed at its class's 8 m, stepping at both ends)
+    out = germanroads.adjust_specs(feats, out)      # bridge stayed at its class's 8 m, stepping at both ends)
+    if hasattr(feats, "_nvdb_width_source"):
+        import nvdb_widths
+        out = nvdb_widths.adjust_specs(feats, out)
+    return out
 
 
 def _has_kind(lv, elig, want, n):

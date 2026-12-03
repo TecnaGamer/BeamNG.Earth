@@ -19,6 +19,9 @@ import fast
 import dnp
 
 ON = os.environ.get("BNE_PORTALS", "1") != "0"
+NORWAY_ROCK_ON = os.environ.get("BNE_NORWAY_ROCK_PORTALS", "off").strip().lower() in {"on", "1", "true", "yes"}
+NORWAY_ROCK_NATIVE = 683
+BARE_ROCK = 4
 # BNE_TUNNEL_ROAD_OVER (the Revamped roads setting, off by default): a road crossing over a mouth keeps its surface:
 # the headwall's top under each column a crossing road covers no higher than that road (fit's "cap", capped()), not a
 # parapet standing across its lanes (the user's report 72, 2026-11-17: Atlanta Motor Speedway's infield tunnel, the
@@ -66,6 +69,7 @@ MAJOR = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary
 #   entrance survey of 2026-11-12 found raked concrete hoods at 5 of its 8 mountain mouths whatever the road, Loibl,
 #   Laerdal, Kilbotn, Lantos, Damsgard; masonry only at old ones, Malibu Canyon, the N85, Central Park's arches)
 # 3 a low arch (an underpass, a park's transverse): a ring a hand deep in a wall with a parapet, its foot at the floor
+# 4 a compact bare-rock headwall with no projecting collar or parapet
 # (the hoods: the structure one sees is the hood standing 2 - 4 m out of the slope, the headwall behind it a low ring;
 # the first cut, a 0.9 m hood in a headwall 1.8 m over the crown and 3 m beside the opening, read as a flat slab next
 # to the Kilbotn / Laerdal photos, 2026-11-12)
@@ -74,9 +78,10 @@ LOOKS = {
     1: (0.25, 0.0, 0.5, 0.6, 1.0, 0.9, 2.5, 1.0, 1.0, 0.5, 0.0, 0.6),
     2: (1.5, 2.0, 0.45, 0.6, 0.3, 0.5, 1.0, 1.0, 0.7, 0.5, 0.3, 0.5),
     3: (0.15, 0.0, 0.4, 0.5, 0.9, 0.6, 2.5, 0.3, 0.9, 0.45, 0.0, 0.6),
+    BARE_ROCK: (0.0, 0.0, 0.0, 0.6, 0.0, 0.5, 0.8, 1.0, 0.7, 0.5, 0.3, 0.5),
 }
 HOOD_FACE = 0.6             # the hill's face: the ground over the floor this share of the opening's height
-LOOK_SIDE = {0: 2.2, 1: FACE_SIDE, 2: 2.0, 3: FACE_SIDE}    # m of headwall beside the opening at most, per look
+LOOK_SIDE = {0: 2.2, 1: FACE_SIDE, 2: 2.0, 3: FACE_SIDE, BARE_ROCK: 2.0}    # m beside the opening at most
 
 
 def _others(roads, cells, frame, parts):
@@ -126,6 +131,21 @@ def _through(lines, p, reach):
         if float(dnp.hypot(*(a + t[:, None] * d - p).T).min()) < reach:
             own.add(k)
     return own
+
+
+def _norway_style(st, frame, chunk, end, cap, th, rise, near_cover):
+    e = int(end["at"] != 0)
+    if (st != 2 or frame is None or cap is not None
+            or (chunk.get("cap_m") or (None, None))[e] is not None or chunk.get("uw_cover")
+            or chunk.get("tube_only") or min(end["sides"]) < LOOK_SIDE[BARE_ROCK]):
+        return st
+    lat, lon, _ = frame.enu_to_geodetic(*end["p"], 0.0)
+    if 57 <= lat <= 72 and 3 <= lon <= 33:
+        import countrybounds
+        if countrybounds.bundled().at(lat, lon) == "NO":
+            fast.require(NORWAY_ROCK_NATIVE, "Norway bare-rock portal style")
+            return int(fast._ef.portal_style_no(st, th, rise, near_cover, float(chunk.get("tunnel_len", 0.0))))
+    return st
 
 
 def fit(roads, tunnels, cells, chunks, parts):
@@ -258,6 +278,8 @@ def fit(roads, tunnels, cells, chunks, parts):
                 fast.require(669, "portal_style crossing clearance")
                 args = ((np.asarray(cap, np.float64), roads.TUNNEL_LOW_H, LINTEL_MIN),)
             st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h, *args))
+            if NORWAY_ROCK_ON and th >= roadmesh.TUNNEL_H - 0.05:
+                st = _norway_style(st, getattr(tunnels, "frame", None), c, en, cap, th, rise, float(rows[0][nx // 2] - zf))
             r2 = lambda v: [round(float(x), 2) for x in v]      # noqa: E731
             fits.append({"st": st, "fx": r2(en["fx"]), "fg": r2(face), "ws": list(WING_S),
                          "wl": r2(wl) if en["wing_ok"][0] else None, "wr": r2(wr) if en["wing_ok"][1] else None,
@@ -272,6 +294,10 @@ def fit(roads, tunnels, cells, chunks, parts):
 
 def _look(fitd, low):
     return 3 if low else int(fitd["st"])
+
+
+def bare_rock(fitd, low=False):
+    return _look(fitd, low) == BARE_ROCK
 
 
 def capped(fitd, th, low=False):
