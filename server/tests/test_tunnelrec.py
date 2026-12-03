@@ -440,6 +440,222 @@ class JointInvariant(unittest.TestCase):
                                                meas={"a": -3.0, "b": None}, ends_z=0.0))
 
 
+class JointNetworks(unittest.TestCase):
+    """(695, tq259, own adversarial pass after r259c) JointInvariant's rules on networks it does not reach: a main
+    tunnel 0..L with up to two record gaps (0.3 to 40 m: shorter than a pool segment, one vertex inside, long), cut at
+    one or two seams 0..24 m from a gap's mouth (a 2-vertex part between two seams), a perpendicular third part at
+    the first seam (covered to its own outer portal, a daylight stub, covered then a gap, a gap then covered), a loop
+    part leaving and meeting the seam again, lids (kind 1, a ground road over a mouth: _road_caps), a 255 past the last
+    run, ends coincident or 0.3 / 0.9 m apart, every direction, a measured floor on any part. Through
+    roads.TunnelProfiles._solve. Whenever the record builds the network:
+      a covered section has a length; a hole exactly where a frame is; a covered section's end with no frame is a
+      part end meeting another such end (the tube goes on); a joint's gap portal faces no tube going on;
+      a frame of the main line lies within one pool segment (+ OWN_M) of a record mouth;
+      a lift target only at an owned outer portal; one floor per joint (the record's unless all there measure);
+    and the decision and the frames are the same whatever the parts' order in the list (the directions kept)."""
+
+    L = 190.0
+
+    def network(self, rng):
+        L = self.L
+        s1 = float(rng.choice([60.0, 95.5]))
+        seams = [s1] + ([s1 + float(rng.choice([3.0, 5.0, 8.0, 30.0, 60.0]))] if rng.random() < 0.5 else [])
+        offs = [0.0, 0.5, -0.5, 0.99, -0.99, 1.01, -1.01, 4.0, -4.0, 12.0, -12.0, 24.0, -24.0]
+        gaps = []
+        for s in seams:
+            if rng.random() < 0.8:
+                m = s + float(rng.choice(offs + [float(rng.uniform(0.0, 24.0)) * float(rng.choice([-1.0, 1.0]))] * 4))
+                ln = float(rng.choice([0.3, 2.0, 5.0, 12.0, 40.0]))
+                g = (m, m + ln) if rng.random() < 0.5 else (m - ln, m)
+                if g[0] > 6.0 and g[1] < L - 6.0 and all(g[1] < o[0] - 0.2 or g[0] > o[1] + 0.2 for o in gaps):
+                    gaps.append(g)
+        gaps.sort()
+        bounds = sorted(b for g in gaps for b in g)
+        at_b = {b: bool(rng.integers(2)) for b in bounds}             # (a vertex at a mouth's station reads either)
+        lids = [bool(rng.random() < 0.3) for _ in range(len(gaps) + 1)]
+
+        def kind(x):
+            out = np.zeros(len(x), np.int64)
+            for j, v in enumerate(x):
+                n = sum(1 for g in gaps if v > g[1] + 1e-9)             # (the covered run's index)
+                cov = 1 if lids[min(n, len(lids) - 1)] else 2
+                inside = any(g[0] + 1e-9 < v < g[1] - 1e-9 for g in gaps)
+                on = [b for b in bounds if abs(v - b) <= 1e-9]
+                out[j] = 0 if inside else ((cov if at_b[on[0]] else 0) if on else cov)
+            return out
+
+        def verts(x0, x1):
+            xs = [x0]
+            while x1 - xs[-1] > 6.0:
+                xs.append(xs[-1] + float(rng.choice([0.5, 1.0, 4.0, 6.0])))
+            if x1 - xs[-1] < 0.5 and len(xs) > 1:
+                xs.pop()
+            return np.array(xs + [x1])
+        feats = [str(rng.choice(["a", "b"])) for _ in range(len(seams) + 1)]
+        cuts = [0.0] + seams + [L]
+        parts, main = [], []
+        for n in range(len(cuts) - 1):
+            x0 = cuts[n] + (float(rng.choice([0.0, 0.0, 0.3, 0.9])) if n else 0.0)
+            x = verts(x0, cuts[n + 1])
+            k = kind(x)
+            if n == len(cuts) - 2 and rng.random() < 0.15:
+                k[-1] = 255                                            # (a hair past its run's end)
+            parts.append([feats[n], np.column_stack((x, np.zeros(len(x)))), k])
+            main.append(len(parts) - 1)
+
+        def feat_at(v):
+            n = sum(1 for s in seams if v > s)
+            c = [feats[n]] + ([feats[n + 1]] if n < len(seams) and abs(v - seams[n]) < 1.0 else []) + \
+                ([feats[n - 1]] if n > 0 and abs(v - seams[n - 1]) < 1.0 else [])
+            return str(rng.choice(c))
+        mouths = [(0.0, 0.0, -1.0, 0.0, 20.0, feats[0], feats[0], 0.0, 0.0, False),
+                  (L, 0.0, 1.0, 0.0, 20.0, feats[-1], feats[-1], L, 0.0, False)]
+        for b in bounds:
+            mouths.append((b, 0.0, 1.0, 0.0, 12.0, feat_at(b), feats[0], 0.0, 0.0, True))
+        marks = {"main": [0.0, L] + bounds}
+        extra = str(rng.choice(["none", "none", "perp", "perp", "perp", "loop"]))
+        if extra == "perp":
+            mode = str(rng.choice(["cov", "day", "cov_gap", "gap_cov", "cov_unowned"]))
+            y = verts(0.0, 40.0)
+            mt = float(rng.choice([4.0, 6.5, 20.0]))
+            k = {"cov": np.full(len(y), 2), "cov_unowned": np.full(len(y), 2), "day": np.zeros(len(y), np.int64),
+                 "cov_gap": np.where(y < mt, 2, 0), "gap_cov": np.where(y > mt, 2, 0)}[mode].astype(np.int64)
+            x0 = s1 + float(rng.choice([0.0, 0.0, 0.3, 0.9]))
+            parts.append(["t", np.column_stack((np.full(len(y), x0), y)), k])
+            if mode in ("cov", "gap_cov"):
+                mouths.append((x0, 40.0, 0.0, 1.0, 15.0, "t", "t", x0, 40.0, False))
+            if mode in ("cov_gap", "gap_cov"):
+                mouths.append((x0, mt, 0.0, 1.0, 9.0, "t", "t", x0, 40.0, True))
+        elif extra == "loop":
+            k = [np.full(4, 2), np.zeros(4, np.int64), np.array([2, 2, 2, 0]), np.array([0, 2, 2, 2])][int(rng.integers(4))]
+            d = float(rng.choice([0.0, 0.3]))
+            parts.append(["t", np.array([[s1, 0.0], [s1 + 8.0, -15.0], [s1 - 8.0, -15.0], [s1 + d, 0.0]]), k])
+        for n, p in enumerate(parts):
+            if rng.random() < 0.5:
+                p[1], p[2] = p[1][::-1].copy(), p[2][::-1].copy()
+        meas = [rng.choice([None, None, -3.0, -5.0]) for _ in parts]
+        road = None
+        if any(lids) and bounds and rng.random() < 0.7:               # (a ground road over a lid's mouth)
+            bx = float(rng.choice(bounds)) + float(rng.choice([-3.0, 3.0]))
+            road = np.array([[bx, -30.0], [bx, 30.0]])
+        return dict(parts=[(f, ln, k, m) for (f, ln, k), m in zip(parts, meas)], mouths=mouths, marks=marks, main=main,
+                    ends_z=float(rng.choice([0.0, -1.0])), road=road)
+
+    def solve(self, net, order):
+        """None (the legacy solve) or (frames {part: [vertex]}, the checks' data) for the parts in the list order."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import threading
+        import fast
+        import roads
+        import roadsys
+        import roadz
+        parts = [net["parts"][o] for o in order]
+        keys = [(f, o) for o, (f, _ln, _k, _m) in zip(order, parts)]
+        lines = [ln for _f, ln, _k, _m in parts]
+        per = [(f, None, np.zeros(len(ln)), k, np.full(len(ln), 20.0)) for f, ln, k, _m in parts]
+        lls = [(ln[:, 0].copy(), ln[:, 1].copy()) for ln in lines]
+        pool = {k: (Spec(7.0, "primary"), ln) for k, ln in zip(keys, lines)}
+        dec = tunnelrec._decide(lines, [p[0] for p in per], [p[3] for p in per], net["mouths"], False)
+        if dec[2]:
+            return None
+        own, groups = dec[0], dec[4]
+        got = (keys, lls, lines, [None], per, net["mouths"]) + tuple(dec[:2]) + tuple(dec[3:])
+        frame = SimpleNamespace(enu_to_geodetic=lambda x, y, z: (np.asarray(x, np.float64), np.asarray(y, np.float64), z),
+                                geodetic_to_enu=lambda la, lo, z: (la, lo, np.asarray(z, np.float64) + 0.0 * np.asarray(la)))
+        tp = object.__new__(roads.TunnelProfiles)
+        tp.frame, tp.raw, tp.ends, tp._drowned, tp._tls = frame, None, None, {}, threading.local()
+        tp._ground = lambda xy: np.full(len(xy), 10.0)
+        tp._ends_ground = lambda q: np.full(len(q), net["ends_z"])
+        tp._mark_drowned = lambda comp, pool: None
+        tp._hw = {"g": 3.5}
+        ground = {"g": [net["road"]]} if net["road"] is not None else {}
+        by = {np.ascontiguousarray(ln[:, :2], np.float64).tobytes(): m for _f, ln, _k, m in parts}
+
+        def observed(_frame, xy, _hw, _level, _nm):
+            m = by[np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2]).tobytes()]
+            return None if m is None else np.full(len(xy), m)
+        targets = []
+        real = fast._ef.roadsys_end_lifts
+
+        def lifts(plist, ends_g, *a):
+            targets.extend(ends_g)
+            return real(plist, ends_g, *a)
+        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: got), mock.patch.object(roadsys, "TUNNELS", True), \
+                mock.patch.object(roadz, "PROVIDER", SimpleNamespace(enabled=True, observed=observed)), \
+                mock.patch.object(fast._ef, "roadsys_end_lifts", lifts):
+            floors = tp._solve(list(keys), pool, ground)
+        staged = tp._tls.staged
+        frames, bare, jframes = {}, [], []
+        where = {ie: gi for gi, g in enumerate(groups) for ie in g}
+        for i, k in enumerate(keys):
+            secs, subs, _uw, hol = staged[k]
+            self.assertTrue(np.isfinite(floors[i]).all())
+            last = len(lines[i]) - 1
+            for n, (a, b, kd) in enumerate(secs):
+                if not kd:
+                    continue
+                self.assertGreater(b, a, "a covered section of zero length")
+                for e, at in ((0, a), (1, b)):
+                    self.assertEqual(hol[n][e] > 0, bool(subs[n][3][e]), "a hole exactly where a frame is")
+                    if subs[n][3][e]:
+                        frames.setdefault(order[i], []).append(at)
+                        if at in (0, last) and own[i][1 if at else 0] is None:
+                            jframes.append(where[(i, 1 if at else 0)])
+                    elif (n > 0 and secs[n - 1][2]) if e == 0 else (n + 1 < len(secs) and secs[n + 1][2]):
+                        pass                                    # (a lid going on as a tube: no portal between)
+                    else:
+                        self.assertIn(at, (0, last), "a covered section's end inside a part with no frame, next to daylight")
+                        bare.append((i, 1 if at else 0))
+        # a covered part end without a frame goes on in another part's (or its own other end's: a loop) covered end
+        for i, e in bare:
+            self.assertTrue(any(ie != (i, e) and where[ie] == where[(i, e)] for ie in bare), ("a tube's bare end", order[i], e))
+        for gi in jframes:
+            self.assertFalse(any(where[ie] == gi for ie in bare), "a joint's gap portal facing a tube that goes on")
+        # the main line's frames: each within one pool segment (+ OWN_M) of a record mouth
+        for i in range(len(keys)):
+            if order[i] not in net["main"]:
+                continue
+            x = lines[i][:, 0]
+            seg = float(np.abs(np.diff(x)).max())
+            for at in frames.get(order[i], []):
+                d = min(abs(float(x[at]) - b) for b in net["marks"]["main"])
+                self.assertLessEqual(d, seg + tunnelrec.OWN_M + 1e-9, ("a frame off every record mouth", float(x[at])))
+        # a lift target only at an owned outer portal
+        for i, tg in enumerate(targets):
+            for e in (0, 1):
+                self.assertEqual(bool(np.isfinite(tg[e])), own[i][e] is not None, (order[i], e, tg))
+        # one floor per joint, the record's unless every part there is measured
+        for g in groups:
+            zs = {float(floors[i][-1 if e else 0]) for i, e in g}
+            self.assertEqual(len(zs), 1, f"floors at one joint: {sorted(zs)}")
+            if len(g) > 1 and any(parts[i][3] is None for i, _e in g):
+                self.assertGreaterEqual(min(zs), min(net["ends_z"], 0.0) - 1e-9, "the record's height where not all measure")
+        return {o: sorted(v) for o, v in frames.items()}
+
+    def test_whole_invariant(self):
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        rng = np.random.default_rng(25957)
+        built = fails = 0
+        errs = []
+        for trial in range(1500):
+            net = self.network(rng)
+            n = len(net["parts"])
+            orders = [list(range(n)), list(range(n))[::-1]] + ([[1, 2, 0][:n] if n == 3 else [1, 0, 3, 2][:n]] if n > 2 else [])
+            try:
+                got = [self.solve(net, o) for o in orders]
+                self.assertTrue(all(g == got[0] for g in got), f"the list order decides: {got}")
+                built += got[0] is not None
+            except AssertionError as ex:
+                fails += 1
+                if len(errs) < 4:
+                    errs.append(f"trial {trial} {[(f, ln[[0, -1]].tolist(), k.tolist(), m) for f, ln, k, m in net['parts']]}: {ex}")
+        self.assertEqual(fails, 0, f"{fails} of 1500 networks; first: " + " || ".join(errs))
+        self.assertGreater(built, 600, "the record builds these (a fallback is no answer here)")
+
+
 class FreeEnds(unittest.TestCase):
     """(695, tq259, Codex r259-roadfix #1) A covered part end that owns no record portal and meets no other end of the
     network (no verified continuation) sends the network to the legacy solve, builds() and solve() alike (_prep: one
