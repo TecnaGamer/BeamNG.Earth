@@ -7653,7 +7653,7 @@ class Server:
             sq = imagerymod.gutter_square(x0, y0, tile.size, px)
             if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL:
                 return None
-            return surfacemod._square_pads(anchor.frame, *sq, self.surface)
+            return surfacemod._square_pads(anchor.frame, *sq, self.surface, strict=True)
         except Exception as e:          # (painted without them: the far-tile process keeps nothing of it, rule K)
             log.debug("pads of %s: %s: %s", tile.key, type(e).__name__, e)
             revisitmod.fault(here=True)
