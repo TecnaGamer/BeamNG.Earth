@@ -212,7 +212,8 @@ class LaneLinesGoOnTest(unittest.TestCase):
         far = [centre(f, i, painted(f, i, x)) for i, x in ((0, JOINT - 300.0), (1, JOINT + 300.0))]
         for i, c in enumerate(far):
             sp = specs[i]
-            self.assertAlmostEqual(c, -roads.centre_offset(sp, roads.lane_lines(sp, roads.lane_tags(f, i))), delta=0.01)
+            mid = [b + o for b, o, r in roads.lane_lines(sp, roads.lane_tags(f, i)) if r != "lane"]
+            self.assertAlmostEqual(c, float(np.mean(mid)), delta=0.01, msg="its centre line where its lanes put it")
         self.assertAlmostEqual(abs(far[0] - far[1]), lw, delta=0.01, msg="the centre line crosses one lane")
 
     def test_taper_as_long_as_the_added_lane_asks(self):
@@ -226,18 +227,33 @@ class LaneLinesGoOnTest(unittest.TestCase):
         self.assertGreater(lw, 2.5)
 
     def test_placement_is_the_one_sum(self):
-        """The 2 + 1 road's line moves by its layout for every reader (Placement.ring as shift): its pavement half a
-        lane toward its two lanes, all along past the taper."""
+        """The 2 + 1 road's line moves by its layout for every reader (Placement.ring as shift): its pavement half the
+        widths' difference toward its two lanes, all along past the taper."""
         f = road_pair((2, 3), (None, {"lanes:forward": "2", "lanes:backward": "1"}))
         pl = roads.placement_context([f])
         self.assertTrue(pl.on)
-        sp = roads.road_specs(f)[1]
-        lines = roads.lane_lines(sp, roads.lane_tags(f, 1))
+        s0, sp = roads.road_specs(f)
         la, lo, _ = FRAME.enu_to_geodetic(np.array([550.0]), np.array([0.0]), 0.0)
-        self.assertAlmostEqual(float(pl.shift(f, 1, lo, la, sp)[0]), roads.centre_offset(sp, lines), delta=1e-6)
-        self.assertLess(roads.centre_offset(sp, lines), -0.5, "toward its two lanes (the right)")
+        self.assertAlmostEqual(float(pl.shift(f, 1, lo, la, sp)[0]), -(sp.width - s0.width) / 2.0, delta=1e-6)
+        self.assertLess(-(sp.width - s0.width) / 2.0, -0.5, "toward its two lanes (the right)")
         self.assertIsNone(pl.shift(f, 0, *FRAME.enu_to_geodetic(np.array([100.0]), np.array([0.0]), 0.0)[1::-1],
                                    roads.road_specs(f)[0]))
+
+    def test_a_lane_more_at_one_width_keeps_the_line(self):
+        """1 + 1 into 2 + 1 mapped at one width (Boston's Massachusetts Avenue off the Harvard Bridge, 16.1 m each): the
+        road does not widen, so neither moves off its line and the asphalt keeps its width through the joint; the
+        lanes re-divide over the taper (its paint moves, its added lane opening at its edge)."""
+        f = road_pair((2, 3), (None, {"lanes:forward": "2", "lanes:backward": "1"}))
+        f.attrs["osm_width"] = np.array([16.1, 16.1])
+        s0, s1 = roads.road_specs(f)
+        self.assertAlmostEqual(s0.width, s1.width)
+        self.assertEqual([lay[2:] for lay in roads.road_layout(f)], [(0.0, 0.0), (0.0, 0.0)])
+        for i, t in enumerate(roads.road_tapers(f)):
+            for row in t:
+                self.assertAlmostEqual(row[2], s0.width, delta=1e-6, msg=(i, "no narrowing at the joint"))
+        self.assertTrue(roads.lane_moves(f)[1], "its lines move over the taper")
+        a, b = painted(f, 0, JOINT), painted(f, 1, JOINT)
+        self.assertTrue(np.allclose(a[[0, -1]], b[[0, -1]], atol=0.01), (a, b))
 
     def test_same_lanes_no_moves(self):
         f = road_pair((2, 2))

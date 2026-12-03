@@ -1777,10 +1777,11 @@ def _road_tapers_memo(feats, urban_fn, widths, left_hand, width_of):
 
 # Lane-count changes by sides (GitHub fork #331, the user 2026-12-03 on #274: "a real road keeps its centre line and
 # opens the new lane on its own side"): a road laid by lanes (a paved road of LANE_CLASSES with lane_lines, not placed,
-# not a lane section) stands where its lanes say: a two-way road's centre line on its line (centre_offset: a 2 + 1
-# road's pavement half a lane toward its two lanes), a one-way road of more lanes than the one-way road it goes on
-# from keeps that road's edge on the side it adds none (the median's) and its added lanes stand beyond (added_side:
-# its turn:lanes, else the driving side). Where two such roads meet, each side's half width at the joint is the one of
+# not a lane section) stands in the middle of its line, as OpenStreetMap draws a way without placement, unless it goes
+# on from a road of its kind with fewer lanes: then it keeps that road's edge on the side it adds no lane and widens
+# toward the lanes it adds (a two-way road: the side whose direction gains them, lanes:forward / backward; a one-way
+# road: added_side, its turn:lanes, else the driving side), so its kept lanes and centre line go on (the Popoli
+# SR17's 2 + 1 beside its 1 + 1: half a lane toward its two lanes). Where two such roads meet, each side's half width at the joint is the one of
 # the road with fewer lanes on it, and only the other tapers that side (road_tapers: tapers::joint_sides); its lane
 # lines go on (lane_moves) and the lanes it adds open at its edge. roads.Placement moves each road's line by it, with
 # placement=*, for every reader (tiles, paint, grading, the AI's lanes).
@@ -1789,12 +1790,10 @@ def _road_tapers_memo(feats, urban_fn, widths, left_hand, width_of):
 def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
     """Per feature (laid by lanes, the side a one-way road adds lanes on (+1 left, -1 right of its line; 0: none),
     offset m left of its line at its start, at its end): where a road laid by lanes stands (the rule above). A road
-    stands in the middle of its line, as OpenStreetMap draws a way without placement, unless it goes on from a road of
-    its kind with fewer lanes at an end (the joint road_tapers finds): there its kept lanes stand where that road's
-    do. A two-way road's centre line goes on from that road's (centre_offset: the Popoli SR17's 2 + 1 beside its
-    1 + 1), a one-way road widens beside it toward its added lanes (half the difference of their widths). At its other
-    end the same unless another such road is there. Not laid by lanes: (False, 0, 0.0, 0.0). Pure; remembered on
-    feats."""
+    stands in the middle of its line unless it goes on from a road of its kind with fewer lanes at an end (the joint
+    road_tapers finds): there it stands where that road does, moved toward the lanes it adds by half the difference of
+    their widths (shared by the sides in proportion to the lanes each adds, _lanes_by_side). At its other end the same
+    unless another such road is there. Not laid by lanes: (False, 0, 0.0, 0.0). Pure; remembered on feats."""
     memo = feats.__dict__.setdefault("_road_layout", {})
     k = _street_spec_key(urban_fn, widths, left_hand)
     got = memo.get(k)
@@ -1817,9 +1816,8 @@ def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
         got.append((True, side, 0.0, 0.0))
     if any(g[0] for g in got):          # (beside a road of fewer lanes each goes on from)
         rows, pairs = _tapers(feats, specs, lines=lines, lane_specs=specs, layout=got)
-        # (a two-way road's centre line m left of its pavement's middle where the map splits its lanes: split_mapped)
-        centre = [centre_offset(sp, lines[i]) if g[0] and not sp.oneway and split_mapped(lane_tags(feats, i)) else 0.0
-                  for i, (sp, g) in enumerate(zip(specs, got))]
+        sides = [_lanes_by_side(feats, i, sp, lines[i], g[1]) if g[0] else None
+                 for i, (sp, g) in enumerate(zip(specs, got))]
         # (fewest lanes first: a road laid beside one itself laid beside another stands where that one does)
         for i in sorted((i for i, g in enumerate(got) if g[0]), key=lambda i: (len(lines[i]), i)):
             side, one_way = got[i][1], specs[i].oneway
@@ -1831,12 +1829,13 @@ def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
                     continue
                 e = 0 if abs(first[0] - t[0]) + abs(first[1] - t[1]) < 1e-6 else 1
                 flip = 1.0 if e != ej else -1.0     # (j's left in i's frame: lines met head to head or tail to tail)
-                if not one_way:                     # (the centre lines go on)
-                    at[e] = flip * (got[j][2 + ej] - centre[j]) + centre[i]
-                    continue
-                if (_one_way_travel(feats, i, specs[i]) == _one_way_travel(feats, j, specs[j])) != (e != ej):
+                if one_way and (_one_way_travel(feats, i, specs[i]) == _one_way_travel(feats, j, specs[j])) != (e != ej):
                     continue                    # (traffic against each other: not one road going on)
-                at[e] = flip * got[j][2 + ej] + side * (specs[i].width - specs[j].width) / 2.0
+                jl, jr = sides[j] if flip > 0 else sides[j][::-1]
+                add_l, add_r = max(sides[i][0] - jl, 0.0), max(sides[i][1] - jr, 0.0)
+                if add_l + add_r < 1e-9:
+                    continue
+                at[e] = flip * got[j][2 + ej] + (add_l - add_r) / (add_l + add_r) *                     (specs[i].width - specs[j].width) / 2.0
             if at:
                 a = at.get(0, at.get(1))
                 got[i] = (True, side, float(a), float(at.get(1, a)))
@@ -7818,15 +7817,14 @@ def split_mapped(tags):
     return bool(tags) and any(tags.get(k) not in (None, "") for k in ("lanes:forward", "lanes:backward"))
 
 
-def centre_offset(spec, lines):
-    """m left of a two-way road's line its pavement's middle stands for its centre line (or its turn lanes' middle) to be
-    on the line (a 2 + 1 road's pavement half a lane toward its 2 lanes): lane_lines' lines between the directions;
-    road_layout's measure of where its centre line goes on from a road of fewer lanes (GitHub fork #331). 0.0 for a
-    one-way road or no lines."""
-    if lines is None or spec is None or spec.oneway:
-        return 0.0
-    mid = [b + o for b, o, r in lines if r != "lane"]
-    return -float(np.mean(mid)) if mid else 0.0
+def _lanes_by_side(feats, i, spec, lines, side):
+    """(lanes on the left of road i's line, on its right) for road_layout: a two-way road's directions' (the map's
+    split, else half each way: split_mapped); a one-way road's all on the side it adds lanes on (+1 left, -1 right)."""
+    total, left, _lw = lane_counts(lines, spec)
+    if spec.oneway:
+        return (float(total), 0.0) if side > 0 else (0.0, float(total))
+    left = float(left) if split_mapped(lane_tags(feats, i)) else 0.5 * total
+    return left, total - left
 
 
 _TURN_RIGHT = ("merge_to_left", "slight_right", "right")
