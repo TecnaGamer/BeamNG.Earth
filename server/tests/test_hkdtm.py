@@ -58,7 +58,7 @@ class Fetcher(TerrariumFetcher):
                      for k, x0 in SHEETS.items()}
         self.downloads, self.queries = [], []
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         u = urllib.parse.urlsplit(url)
         if u.hostname == hklidar.SHEET_HOST:
             self.downloads.append(u.path)
@@ -352,6 +352,7 @@ class DemTest(unittest.TestCase):
     """dem.py's near tile over Hong Kong: Mapterhorn's while short (not mirrored, a revisit fault), the DTM blended in
     from the next run (mirrored apart, credited), the sea Mapterhorn's."""
 
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)     # (the fake host stands for the pinned one)
     def test_cold_then_read(self):
         f = Fetcher()
         with tempfile.TemporaryDirectory() as d:

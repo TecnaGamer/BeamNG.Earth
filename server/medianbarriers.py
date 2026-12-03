@@ -214,6 +214,9 @@ def runs(frame, pavements, box, elev):
             if len(group) < 2:
                 continue
             points = np.c_[centres[group], z[group], tops[group], roadmesh._normals(centres[group]), half_width[group]]
+            bands = getattr(elev, "content_bands", None)
+            if bands and bands.intersects(centres[group], float(half_width[group].max())):
+                continue
             for piece in roads.clip_polyline(points, *box):
                 piece = piece[np.r_[True, dnp.norm(np.diff(piece[:, :2], axis=0), axis=1) > 1e-6]]
                 if len(piece) >= 2 and dnp.norm(piece[-1, :2]-piece[0, :2]) > .05:

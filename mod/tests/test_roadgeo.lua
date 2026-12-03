@@ -82,6 +82,7 @@ local content = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h
   bldcol = { shape = "/s/rg_bldcol.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   bld = { shape = "/s/rg_bld.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   deck = { shape = "/s/rg_deck.cdae", pos = { -118, -118, 0 }, pivot = 12, relief = 2 },
+  deckCol1 = { shape = "/s/rg_piece.cdae", pos = { -118, -118, 0 }, pivot = 12, relief = 1 },
   signs = { shape = "/s/rg_signs.cdae", pos = { -118, -118, 0 }, pivot = 2, relief = 1 },
   colliders = { deck = { { -10, -10, 5, 10, 10, 15 } }, bldcol = { { 50, 50, 0, 60, 60, 30 } } },
   park = { { 10, 20, 3, 90 } }, wells = { { 30, 40, 3, 45 } },
@@ -96,11 +97,12 @@ local skin = [[{ key = "]] .. key .. [[", anchorId = %d, q = 0.03125, pivot = { 
   road = { shape = "/s/rs_%d_road.cdae", pos = { %f, %f, 0 } },
   walk = { shape = "/s/rs_%d_walk.cdae", pos = { %f, %f, 0 } },
   walkcol = { shape = "/s/rs_%d_walkcol.cdae", pos = { %f, %f, 0 } },
+  puddle = { shape = "/s/rs_%d_puddle.cdae", pos = { %f, %f, 0 } },
   colliders = { walk = { { 0, 0, 0, 1, 1, 1 } }, walkcol = { { 0, 0, 0, 1, 1, 1 } } } }]]
 local function skinOf(aid, a)
   local x, y = a:geodeticToWorld(clat, clon, 0)
   files['/s/rs_' .. aid .. '.json'] = string.format(skin, aid, x, y, aid, x - 118, y - 118, aid, x - 118, y - 118,
-    aid, x - 118, y - 118)
+    aid, x - 118, y - 118, aid, x - 118, y - 118)
   return { type = 'roads_skin', anchorId = aid, key = key, path = '/s/rs_' .. aid .. '.json' }
 end
 local function objsWith(pat)
@@ -124,6 +126,9 @@ do  -- the deck guard's grid (deckguard.lua scanSpan): this tile in, its neighbo
 end
 local bc = objsWith('rg_bldcol')
 T.check(#bc == 1 and #objsWith('rg_bld.') == 1 and #objsWith('rg_deck') == 1, 'its parts made once')
+T.check(objsWith('rg_deck')[1].fields.collisionType == 'None'
+  and #objsWith('rg_piece') == 1 and objsWith('rg_piece')[1].fields.collisionType == 'Collision Mesh',
+  'geotile draws the deck and cooks its collision detail')
 local sign = objsWith('rg_signs')[1]
 T.check(sign ~= nil and sign.fields.collisionType == 'None', 'regional sign faces created without collision')
 local frame = geotile.frameOf({ frame = { clat, clon } })
@@ -178,6 +183,14 @@ end
 T.check(roads.onSkin(skinOf(1, A), 1), 'skin accepted')
 run(1, A)
 T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made')
+do  -- the puddles: made hidden while dry, shown and hidden again as the ground gets wet and dries (wetlook.lua)
+  local pz = objsWith('rs_1_puddle')
+  T.check(#pz == 1 and pz[1].hidden == true and pz[1].fields.collisionType == 'None', 'the puddles made, hidden, render only')
+  T.check(roads.setPuddles(true) == 1 and pz[1].hidden == false, 'wet: shown')
+  T.check(roads.setPuddles(true) == 0, 'the same state: nothing touched')
+  roads.setPuddles(false)
+  T.check(pz[1].hidden == true, 'dry: hidden again')
+end
 roads.collisionRebuilt()
 T.check(roads.settledFor(1, car.x, car.y), 'settled: the geotile under the car made with its skin')
 T.check(roads.readyAround(1, car.x, car.y, 50) == false or true, 'readyAround runs')
@@ -245,6 +258,39 @@ T.check(#objsWith('rx_2_bldcol') == 1 and #objsWith('rg_bldcol') == 0, 'exact va
 roads.onExact({ type = 'roads_exact', anchorId = 2, key = key, parts = { bldcol = false } }, 2)
 run(2, B)
 T.check(#objsWith('rx_2_bldcol') == 0 and #objsWith('rg_bldcol') == 1, 'base shape again')
+
+roads.onExact({anchorId = 2, key = key, parts = {deck = '/s/exact-deck', deckCol1 = '/s/exact-piece'}}, 2)
+run(2, B)
+T.check(#objsWith('exact-deck') == 1 and objsWith('exact-deck')[1].fields.collisionType == 'None'
+  and #objsWith('exact-piece') == 1 and objsWith('exact-piece')[1].fields.collisionType == 'Collision Mesh',
+  'exact swap preserves the split deck collision roles')
+roads.onExact({anchorId = 2, key = key, parts = {deck = false, deckCol1 = false}}, 2)
+run(2, B)
+
+-- The split deck is already visible when the engine rejects its replacement piece.
+local create = createObject
+createObject = function(class)
+  local o = create(class)
+  local register = o.registerObject
+  function o:registerObject(name)
+    if self.fields.shapeName == '/s/rejected-piece' then error('shape import failed') end
+    return register(self, name)
+  end
+  return o
+end
+roads.onExact({anchorId=2, key=key, parts={deckCol1='/s/rejected-piece'}}, 2)
+run(2, B)
+roads.collisionRebuilt()
+run(2, B)
+T.check(#objsWith('rg_deck') == 1 and objsWith('rg_deck')[1].fields.collisionType == 'Visible Mesh Final'
+  and #objsWith('rg_piece') == 0, 'failed exact piece falls back to the installed deck')
+roads.onExact({anchorId=2, key=key, parts={deck='/s/fallback-exact'}}, 2)
+run(2, B)
+T.check(#objsWith('fallback-exact') == 1 and objsWith('fallback-exact')[1].fields.collisionType == 'Visible Mesh Final',
+  'subsequent exact deck retains fallback collision')
+createObject = create
+roads.onExact({anchorId=2, key=key, parts={deck=false}}, 2)
+run(2, B)
 
 -- a far buildings tile over the geotile's square: shown while not every geotile within its reach is here
 do

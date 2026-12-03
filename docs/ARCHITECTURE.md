@@ -148,7 +148,10 @@ tiles prebuilt ahead along the velocity vector.
 Physics geometry always comes from open data:
 - **Elevation:** Mapterhorn (open, Terrarium WebP, z12 global, up to z18 where
   national lidar exists), with AWS Terrain Tiles as fallback. Above ±85° use
-  Copernicus GLO-30, because the Mercator sources stop there.
+  Copernicus GLO-30, because the Mercator sources stop there. Mapterhorn packs and
+  regional archives populate `dem/mapterhorn/<release>/`. The decoded mirror
+  also includes the release. On demand the live tile endpoint can supply
+  temporary heights in memory. Builds that use them are retried.
 - **Imagery:** Sentinel-2 far away (the project's packs of ESA WorldCover's 2021
   composite, CC BY 4.0; EOX Sentinel-2 cloudless 2016, CC BY, at sea and as the
   fallback; EOX's 2018+ mosaics are CC BY-NC-SA and not used), NAIP or
@@ -698,6 +701,89 @@ in 2026-10-10-weather-probe-results.md.
   `duskDark` (wxtraffic.lua wraps the stock traffic class's checkTimeOfDay inside its onTrafficTick only;
   speeding.lua; nightlights.lua). BeamMP: `G.WEATHER = 'real-host'` relays the longest-joined player's real
   weather (`bngeWeather`, checked on both sides: `G.weatherMsg`, `sanitizeMsg`).
+- **Weather phase B** (same plan, items 6 / 8 / 9 / 10 and the rain sound): `weather.lua`'s targets gain `thunder`
+  (`thunderOf` -> `storm.thunderClass`: ICON-D2 lightning potential `lpi`, WMO code 95 / 96 / 99, CAPE with rain; the
+  server's message carries `capeJkg` and `lpi`), `gloom` and `rainMmH`. Storm light: `gloomFor` -> `stormEV` written to
+  the stock HDR's `PostEffectLocalExposureObject.exposureBiasEV` over the player's `GraphicEVCompensation` (the auto
+  exposure keeps a biased target; the engine's EV is higher = darker, so the bias goes UP for a storm: measured in the
+  broker shots, a -1.6 bias brightened the picture), the sun's brightness times `1 - GLOOM_SUN * gloom`; put back like
+  the sun. `phaseB` (every frame, each part only while active): `rainstreaks.lua` (off by default; one TSStatic, one
+  open cylinder `bne_rain_shell1.cdae` or three `bne_rain_shell.cdae`, scrolling streak opacity, instance opacity =
+  rain share x shelter, leaning by wind minus camera speed; Deck cost ~1.5 / ~4.3 ms), `storm.lua` (strikes =
+  hash(cell 0.1 deg, slot 10 s UTC) so all players agree with no messages; flash = a PointLight near the camera with the
+  strike's illuminance there (far lights are culled), a lit veil of air (`bne_flashveil.cdae`), an emissive glow quad and
+  a bolt quad drawn at a stand-in distance inside the fog (`proxyDistance`: storm fog hid them at their real distance);
+  thunder by `Engine.Audio.playOnce` after d / 343 m/s; objects never named like a material), `wetlook.lua` (material
+  classes by name and words; wetness from W1's `beamngEarth/winter` road row or its own wet/dry model; batches of
+  setField + flush + reload only on a level change). Phase C: the city carriageways (terrain layers) wet at
+  the block swap: `terrain.applyWet` sets the paved layers' fields from `WET_FIELDS` just before the swap's own rebind
+  (no updateMaterial): the level's own maps read as other values (roughness 0.5 wet / 0.69 damp; never aoBaseTex, the
+  game's cache key of each block's photo pack) and the zero
+  heightmap PNG as a black macro colour map at 0.3 / 0.2 (the shader adds (2t-1) x strength: the photo darkened, as
+  wet asphalt is), the asphalt's AO detail off (it clamped the AO to 1 near). Probe P4 on the Deck: swap medians 76-78
+  dry / 68-70 ms wet. wetlook's level -> `terrain.setWet` 0/1/2; a step change while the car stands (under 2 m/s)
+  swaps the block in use in again from a copy of its .ter (`core._rewetBlock`, `terrain.reswap`: one swap's cost).
+  Wetness = the wetter of W1's road row and the own rain model (`wetlook.wetOf`). Puddles: `earthfast.puddle_plan`
+  (roadwear.rs: sags of the centre line's profile, kerb gutters, worn wheel paths; seeded per road) -> chunks marked
+  `puddle` that `roadmesh.build` leaves out of the road mesh; the geotile skin draws them as its own `puddle` part
+  (`bne_puddle`: alpha-tested depth atlas `bne_puddle_o`, roughness 0.06, sky-grey), hidden while dry (`roads.setPuddles`), its
+  alphaRef stepped by wetness (`wetlook.puddleStep`). The new puddle look (puddle plan R1, setting `weatherPuddleLook`,
+  default off, `wetlook.v2`): `wetstate.lua` owns one integer wet state (film w per mille, lagged flow i um/h, standing
+  water h in 1/120 um) stepped on 30 s ticks of the UTC clock (`os.time`), adds and floor divisions only (the same on
+  every CPU, any frame rate); inputs the weather SHOWN (weather.lua `wetInputs`, at wetlook's 2 s checks): liquid rain
+  (none at or below 0 C), ET0 (`et0Umh` from the server, else by code). Seeds: real weather from the server's 24 h
+  `hist` (weather.py with `BNE_PUDDLES=v2`: hourly rain + showers and ET0 as integer um, the same Open-Meteo request
+  with past_hours), again only after a 25 km move; presets their steady state (soaked; a steady state stays, so
+  late joiners of a server preset agree); BeamMP `real-host` clients the host's snapshot `wet` {t, w, i, h} on the
+  relayed message (mpsession.sendHostWeather; sanitized by weather.sanitizeMsg and the plugin's G.weatherMsg), caught
+  up with that message's rain. The wet look's level and the grip come from w; the puddles' 12 fill steps from h
+  (`H_STEPS_UM`, 0.3 to 9 mm), at most one step a check, none under W1's packed snow or ice; the puddle material becomes a smooth lit
+  sky-grey (a dark base read as black holes: the engine's reflections do not reach that alpha-tested material, R1
+  broker shots) and the level's environment map a normalized sky cubemap while wet (`wetsky.materials.json`, `bne_wetsky_<overcast|clear>_<city|open>`,
+  tools/make_wet_cubemaps.py; the horizon by 8 level rays round the camera every 10 s); its own values back when off.
+  With it on, `aquaplane.coverCheck`: no rain film under `ambience.shelterAt` cover. Grip (setting `weatherWetGrip`, weather.lua `WET_GRIP`):
+  `wetlook.gripCond` (the own rain model as dry / damp / wet, with hysteresis) -> `winter.setShown` at changes only:
+  winter.lua (loaded by it when no snowstate came; core's once-a-second `update` runs whichever loaded it) retunes the
+  same ground models with its slots, the road row the wetter of the snowstate's and the shown one (`winter.mergeShown`;
+  snow and ice keep priority), AI margins as in winter (the planning-horizon patch and its fallback cap only below
+  `AI_PATCH_GRIP` 0.5: not on a wet road). Aquaplaning: the skin's `puddle` part carries `spots` (8 numbers a quad:
+  centre, along axis, half sizes relative to the part's origin, atlas cell; the height the draped puddle mesh's mean
+  inside it: `roadwear.puddle_spots`, native `earthfast.puddle_spots` 641); `aquaplane.lua` (GE, from weather.lua
+  while it rains or puddles show) sends the player's own car (BeamMP: `MPVehicleGE.isOwn`) the spots within
+  30 m + 1.5 s of travel, the puddles' alphaRef and the rain's water film (Gallaway's film depth from the rain shown,
+  smoothed over 60 s), only when the list changes (or every 3 s); the vehicle extension `beamngEarth_aquaplane`
+  looks each tyre's contact point up (the atlas's pool: depth = DMAX per row x (alpha - ref)), takes the Horne /
+  Gallaway hydroplaning speed (6.35 sqrt(kPa) km/h, x (20 mm / depth)^0.06) and scales its tread nodes' friction
+  (`obj:setNodeFrictionSlidingCoefs`, the stock deflation's call) by 1 - w(depth) (1 - max(0.1, 1 - (v / vp)^2))
+  (w 0 at 1 mm, the wet slot's own tyre-test water, to 1 at 3 mm),
+  quantised to 0.05 and written at changes only; a deflated tyre is left alone. A tyre in the track of one ahead meets
+  half its water; on a wet road (winter.lua `syncVehicles` -> `setWet`, every own vehicle) tyres on the wet asphalt type
+  lose grip with speed above 30 mph (the IFI model, Sp 77 km/h: static by the ~15 % ABS slip, sliding by the speed).
+  On snow and ice `beamngEarth_absFix` (every own vehicle, the same sync) wraps each wheel's ABS brake function through
+  the stock `wheels.setWheelBrakeUpdate`: while a tyre's contact is SNOW or ICE and the brake is on, the ABS's speed is
+  at least the ground speed (the stock 'realistic' estimate collapses on grip under ~0.3). wetlook dries by the
+  weather shown (sun height and cloud deck through Kasten & Czeplak, Penman's wind function). Drops never collide (doCollision off); `shelterCheck` fades
+  them under cover. Winter's trees: one look per tree at every distance (`baretrees.lua`: bare copies, tinted copies
+  at the season's tint in 4 steps, or stock; seasonlook's live tint off meanwhile), the leaf cycle scaled by the
+  anchor's Koppen class (`anchor_ready.koppen`, `seasonlook.climateFactor`). Storms: the fog tint's Mie extinction
+  x120 over scattering x20 (an absorbing, darker haze). `ambience.lua`: rain layers (`rainWeights`, `rainMix`) on SFXEmitters with
+  our own files. `NEAR_FADE` (on, with 0.14 m drops): a ShaderData of our own (`shaders/beamngEarth/precipNearV.hlsl`) named in the
+  precipitation datablocks. Assets: `tools/make_weather_assets.py`; sounds: generated by `native/weathersynth` (`art/sound/weather/SOURCES.md`).
+- **Live weather sounds** (setting `weatherSoundSource`: `prerecorded` by default, or `live`):
+  - `liveaudio.lua` sends `weather_audio` (protocol_table.json) every 0.25 s while Live, building its context only
+    then. The context is the rain rate, wind, shelter / tunnel / cabin, the game's master x Environment volume
+    (the rain layers and the thunder play on the Environment slider: 'AudioEnvironment' / AudioChannelEnvironment),
+    pause and unfocused mute, the duck, and storm.lua's thunders: a look-ahead hint (up to 30 s ahead, again when the listener moved the
+    strike's distance by 15 %) and the final one at the strike. Generated (method B) strikes and closes are rendered
+    ahead by the synth on its fast path; the synth lists what it has ready (`readyThunders`), and a final plays
+    through the synth only when it was listed (else the mod plays its file and sends `play = false`: the synth only
+    ducks its rain at the file's crack). Mid and far always play from the files.
+  - `server/liveaudio.py` feeds those lines to a `weathersynth live-serve` child through a bounded queue drained by a
+    writer thread (the event loop never blocks), and forwards its state lines as `audio_state`.
+  - The child plays through cpal (output streams only) with a small device buffer that grows on xruns.
+  - The mod's own rain layers and thunder files fade out only while the last `audio_state` live is under 1.5 s old.
+    A missing binary, a failed start (retried after 5 s and 30 s), a lost device or connection bring the files back.
+    Details: `native/weathersynth/README.md`.
 ## Dev tools and the pause-menu settings page (docs/DEVTOOLS.md; built offline 2026-10-10)
 - `dev.lua` (extension `beamngEarth_dev`): in-world overlays (per-tile LOD tint, tile outlines by
   state, loading heat with the next imports numbered, physics block squares, rings, under-car
@@ -873,6 +959,20 @@ three days of testing: dem 741 MB / 7.5k files, imagery 1.4 GB / 35k, deshadow 7
   requests only with a session). Still to check in-game: the page section (select, the confirmation
   row, "Clearing..." / "Freed"), a clear while driving (nothing around the player re-downloads), the
   start-up walk's time on the real cache, and the log line of the first eviction with a small cap.
+
+### The game's terrain texture cache (`server/terraincache.py`, `server/terrainpacks.py` over `native/earthfast/src/terrainpacks.rs`; 2026-11-25)
+- The server writes a BC7 pack of every block photo into `<user>/temp/art/terrainmaterialcache/<key>.dds` (key: xxh64
+  of the photo's and the AO map's paths), so the game does not pack it on its main thread.
+- Every pack is recorded first in `terrainpacks.log` in the server's cache (key, session, time). A session's recorded
+  packs go with it. At a start with no game running, the recorded packs of sessions that are gone are deleted, photo or
+  not, then the recorded packs over 2 GB, oldest first.
+- Deletes list the packs before their photo, and a clean exit does the queued pack deletes.
+- A one-time wipe (`terrainpacks_wiped_v2`) removes packs earlier versions leaked. It matches only our writer's packs:
+  exact size and header, every sampled block BC7 mode 6 with the flat AO 251. It never touches the game's own packs,
+  and it leaves alone a folder holding anything that is not a pack.
+- Nothing in the pack folder is followed through a link: a link (or a folder) at a pack's name is not measured, read
+  or deleted, and a link among the packs makes the folder unfamiliar to the wipe. The clean-up runs only with no game
+  running (earthd's start).
 
 ## Robustness: no server, lost server (docs/ROADMAP.md "Robustness" 1-3; built offline 2026-10-11, feature/robustness)
 - **Banner** (`banner.lua`, docs/DEVTOOLS.md "Connection banner"): a pure state machine fed once per

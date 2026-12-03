@@ -9,6 +9,7 @@ import sys
 import threading
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -167,9 +168,9 @@ class SubseaInfeasibleTest(unittest.TestCase):
                 return getattr(real, n)
 
             def carriageway_profiles(self, target, *a):
-                return np.zeros(len(target)), dict(converged=False, feasible=False, infeasible=infeasible,
-                                                   timed_out=timed_out, status=status, grade_excess=0.0,
-                                                   curve_excess=0.0, lower_shortfall_m=0.0, upper_excess_m=0.0)
+                return None, dict(converged=False, feasible=False, infeasible=infeasible,
+                                  timed_out=timed_out, status=status, grade_excess=0.0,
+                                  curve_excess=0.0, lower_shortfall_m=0.0, upper_excess_m=0.0)
         subsea.fast._ef = Stub()
         try:
             return self.solve(owner, pool)
@@ -184,42 +185,42 @@ class SubseaInfeasibleTest(unittest.TestCase):
     def test_awaiting_on_approximate_or_dual_statuses(self):
         # (reduced tolerances or a dual certificate prove nothing about the bounds: a numerically troubled solve
         # must not become an omission kept for good, even on a network the bounds show infeasible)
-        for status in ("AlmostPrimalInfeasible", "DualInfeasible", "AlmostDualInfeasible", "NumericalError",
-                       "InsufficientProgress", "MaxIterations"):
-            got, b = self.stubbed(status, _bore_owner({self.cell}, self.ground, self.wet))
-            self.assertIsNone(got, status)
+        for status in ("AlmostPrimalInfeasible", "DualInfeasible", "AlmostDualInfeasible"):
+            with self.subTest(status=status):
+                got, _ = self.stubbed(status, _bore_owner({self.cell}, self.ground, self.wet))
+                self.assertIsNone(got)
 
-    def test_strict_primal_infeasible_needs_the_bounds_proof(self):
-        # a network the bounds do not show infeasible (1 km, water over its middle 400 m, 8 m of cover in reach): a
-        # solver's "PrimalInfeasible" alone is not final
+    def test_final_solver_statuses_require_complete_inputs(self):
+        for status in ("InconsistentBounds", "PrimalInfeasible", "MaxIterations", "ConstraintViolation",
+                       "NumericalError", "InsufficientProgress"):
+            with self.subTest(status=status):
+                got, b = self.stubbed(status, _bore_owner({self.cell}, self.ground, self.wet))
+                self.assertIs(got, subsea.LEFT_OUT)
+                self.assertTrue(b.complete)
+                got, _ = self.stubbed(status, _bore_owner(set(), self.ground, self.wet))
+                self.assertIsNone(got)
+
+    def test_strict_primal_status_with_cover_in_grade_reach(self):
+        # The grade can reach cover here. The strict solver verdict also covers other constraints.
         pool = _bore(1000.0)
         wet = lambda x: (x > 300.0) & (x < 700.0)
         got, _ = self.stubbed("PrimalInfeasible", _bore_owner({self.cell}, self.ground, wet), pool)
-        self.assertIsNone(got)
-        # the provably infeasible one is
-        got, b = self.stubbed("PrimalInfeasible", _bore_owner({self.cell}, self.ground, self.wet))
         self.assertIs(got, subsea.LEFT_OUT)
-        self.assertTrue(b.complete)
 
-    def test_inconsistent_bounds_are_final(self):
-        got, b = self.stubbed("InconsistentBounds", _bore_owner({self.cell}, self.ground, self.wet))
-        self.assertIs(got, subsea.LEFT_OUT)
-        self.assertTrue(b.complete)
-
-    def test_the_proof(self):
-        s = np.arange(0.0, 101.0, 4.0)
-        lo = np.full(len(s), -np.inf)
-        lo[0] = 0.0
-        up = np.full(len(s), np.inf)
-        up[0] = 0.0
-        self.assertFalse(subsea._proven([lo], [up], [s]))
-        up[5] = -subsea.GRADE * 20.0 + 0.001        # (just in reach)
-        self.assertFalse(subsea._proven([lo], [up], [s]))
-        up[5] = -subsea.GRADE * 20.0 - 0.05         # 5 cm out of reach
-        self.assertTrue(subsea._proven([lo], [up], [s]))
-        up[5] = np.inf
-        lo[-1] = up[-1] = subsea.GRADE * 100.0 + 0.05   # two portals further apart in height than the grade allows
-        self.assertTrue(subsea._proven([lo], [up], [s]))
+    def test_one_native_iteration_is_a_final_omission(self):
+        owner = _bore_owner({self.cell}, self.ground, self.wet)
+        seen = subsea._failure_counts["MaxIterations"]
+        with mock.patch.object(subsea.carriageways, "ROUNDS", 1), self.assertLogs(subsea.log) as logs:
+            with revisit.scope() as build:
+                got = subsea._profiles(owner, sorted(self.pool), self.pool)
+            self.assertIs(got, subsea.LEFT_OUT)
+            self.assertTrue(build.complete)
+            with revisit.scope() as short:
+                revisit.fault()
+                self.assertIsNone(subsea._profiles(owner, sorted(self.pool), self.pool))
+            self.assertFalse(short.complete)
+        for n in (seen + 1, seen + 2):
+            self.assertTrue(any(f"MaxIterations (occurrence {n})" in line for line in logs.output))
 
     def _reach_case(self):
         # 1 km; water from 300 to 700 m; the east portal's point 7 m over the ground just inside it (a cut's wall):

@@ -5,6 +5,42 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
+  (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
+  where it would stop every car on your screen, and a game you had paused yourself stays paused.
+- **Power plants** (based on devo343's Earth Power Plants add-on, built in with their permission): cooling towers
+  that the map has are now drawn as real hyperbolic towers (open at the top) instead of plain round blocks, and
+  mapped chimneys as tall tapered stacks, banded red and white at the top on the tall ones. A new **Power plants**
+  setting (on by default; it should cost little frame time, and the Low and Medium presets, the Steam Deck's, use
+  the lightest plume detail) adds steam plumes over the real coal, nuclear, gas, oil, biomass and geothermal
+  plants within about 25 miles, drifting and bending with the live wind and growing longer in cold, damp air; red
+  aviation lights on their towers at night; and a generic plant (towers, chimneys, halls) where the map has the
+  plant's place but none of its buildings. The world map has a **Power plants** layer (an icon by fuel, faded when
+  closed; click one to set the GPS).
+- **Mod compatibility**: other mods now get more of the map data a stock map gives them. The level's police
+  vehicles (`police.vehGroup.json`) and info.json's region and country follow the region you are in, so the game's
+  police and traffic pick cars of that region. Buildings sit in a `Buildings` group as on the stock maps. The
+  modding API 1.12 adds a notice when the streamed world changes (`onBeamNGEarthContentChanged`), the buildings
+  loaded round a point, the towns round a point and whether the collision round a point is in (docs/ADDONS.md).
+  The AI road graph is no longer applied again when it has not changed, which should reduce the hitches and the
+  reloads that mods listening for it went through.
+- **Mod compatibility: the ground and the moving origin**: mods that ask the game where the ground is
+  (`core_terrain.getTerrainHeight`, `be:getSurfaceHeightBelow`) now get the land you see past the terrain block round
+  you, instead of one height for everywhere, which should stop things a mod places far away (a weather mod's storms)
+  from sinking into the ground. The modding API 1.13 adds the ground's height at any point (`groundHeight`) and a way to
+  carry positions a mod keeps across a rebase or a teleport (`fromOldFrame`); `onBeamNGEarthRebased` now says how far
+  the origin moved (docs/ADDONS.md). Prop "vehicles" of other mods (debris, cones) are no longer treated as parked
+  player cars, so they should no longer be taken out and spawned again far away, or get the collision building a
+  player car gets.
+- **Live air traffic** (off by default; Settings, Air traffic): the real aircraft around you from live ADS-B data,
+  built in from devo343's Live Air Traffic add-on (no separate window or program to run). Aircraft models with airline
+  colours, lights, contrails that follow the real weather, engine sounds, labels, a follow camera and a seat view, and
+  the aircraft on the 2D and 3D maps (click one to set the GPS). Turning it on first says what is sent and to whom:
+  only your approximate area, about every 15 seconds while you are in the world. Labels are off by default
+  (Ctrl+Alt+K turns them on: the nearest few aircraft and the one you look at, never parked ones). If devo343's own
+  Live Air Traffic add-on is still on, a notice offers to switch it off (otherwise every aircraft shows twice). Keys:
+  Ctrl+Alt+A on / off, Ctrl+Alt+K labels, Ctrl+Alt+C contrails, Ctrl+Alt+I what is that plane, Ctrl+Alt+S sounds,
+  Ctrl+Alt+F follow.
 - **Weather controls**: a Weather page in the BeamNG.Earth settings and a Weather ring in the radial menu. Real
   weather, one of 15 presets (Clear, Few clouds, Cloudy, Overcast, Drizzle, Rain, Heavy rain, Thunderstorm, Fog, Light
   snow, Snow, Blizzard, Sleet, Freezing rain, Hail shower) or Off (the game's own Time & Weather controls); intensity,
@@ -12,10 +48,128 @@ What changed in each release of BeamNG.Earth, newest first.
   or off, and a limit on how thick fog can get.
 - **Traffic in bad weather**: AI traffic turns its headlights on in rain, snow and fog and drives a little slower
   (slow enough to stop within the visible distance in thick fog); street lamps come on earlier under a dark stormy sky.
+- **Winter (Experimental): snowy streets.** With Winter on, streets look like their real winter state by road class:
+  main roads plowed and salted to wet black lanes with slush along their edges, side streets packed white with grey
+  wheel tracks, road markings fading under the snow, snowbanks along plowed roads that grow with each storm and go
+  grey with dirt over the days after (never across junctions, crossings or bridges), sidewalks shovelled on main
+  streets and some residential frontages and trampled or covered elsewhere, and white bridge decks.
+- **Local road state (Experimental, needs Winter).** The snow on road markings, bridge decks, sidewalks and
+  snowbanks is worked out for every stretch of road round you (about 250 m) by its own height and slope, so a mountain
+  road can be white above the snowline and bare below it in the same view. A change rolls through the area a few
+  stretches at a time instead of switching the whole map at once, and wet sidewalks and markings darken stretch by
+  stretch as well.
+- **Local snow (Experimental, needs Winter).** The snow on the ground is worked out for every area round you by
+  height and slope, from that area's own weather and NOAA's daily satellite snow map: mountains are white above
+  their real snowline (lower on slopes facing away from the sun once the snow starts melting), valleys and mild
+  places stay bare unless it really snowed there, and high peaks keep their old snow through dry spells.
+- **Winter (Experimental): bare trees.** With Winter on, oaks, beeches, birches, aspens and poplars lose their leaves
+  tree by tree as winter comes (by the date and the latitude) and show their bare twigs near and far; some oaks and
+  young beeches keep their dead brown leaves, as they do in real woods. Evergreens stay green. Each tree has one
+  look at every distance (bare, autumn-coloured or green), and towns in hot deserts (such as Phoenix) and the tropics
+  keep most of their trees green through the winter. Reduced the bare trees' popping between their detail levels:
+  their twigs keep the same density from near to far, so a crown no longer thins out and then turns into a dark solid
+  mass at a distance.
+- **Leaf cycle (Experimental, with Winter).** Broadleaf trees follow the real date at the place: in autumn they colour
+  and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates
+  follow the latitude, the height and the climate (maritime places keep their leaves longer, the far north loses them
+  sooner).
 - **BeamMP**: `G.WEATHER` takes the new presets and `real-host` (everyone gets the live weather where the
   longest-joined player is). `real` (each player's own weather) stays the default.
+- **Lightning and thunder** in thunderstorms (the real ones where the weather data has them, and the Thunderstorm and
+  Hail presets): flashes, bolts, and the thunder after the flash by the distance (about 5 seconds per mile). Players
+  with the same weather in multiplayer see the same strikes, and a strike very close is heard at once. The rain and
+  the thunder are generated by our own synthesiser, six variations per kind of thunder; the Weather page's Thunder
+  sound switches to a Recorded set made from CC0 field recordings. Thunder and rain follow the game's Environment
+  volume slider. Distant thunder plays at its own recorded level over the rain instead of being turned down a second
+  time (rumbles a few miles away up to about 13 dB louder than in the first test builds).
+- **Storm light**: under a thick cloud deck, in rain and in thunderstorms the day gets darker and the sun loses its
+  sharp shadows; storm haze is a darker slate grey instead of a bright milky white.
+- **Rain streaks** (off by default, on the Weather page): streaks of falling rain around you, lit by the sun, headlights and street lamps, leaning in the wind
+  and as you drive, so rain shows by day and in the distance.
+- **Wet look**: sidewalks, markings, bridges and buildings get darker and glossier in rain and dry slowly after it (with
+  the winter road conditions on, the wetter of the road condition and the rain you see). City streets get darker too,
+  with the sky shining on them further away, also while you stand still in the rain.
+- **Puddles**: in rain, water collects in the low points of roads, along the kerbs and in the wheel ruts of worn
+  roads: mirror-like water that reflects the sky and the street. They grow as it keeps raining and shrink as the road
+  dries.
+- **New puddle look (Experimental, Weather page, off by default)**: puddles that look like still water mirroring the grey
+  sky (dark at night), wet streets that reflect an overcast sky rather than a sunny one, and puddles that fill by how much it has rained: a drizzle only
+  wets the road, an hour of heavy rain fills them, and the deep ones stay for hours after. The roads' wetness and grip
+  follow the same water, the same on every computer; in multiplayer with the host's real weather everyone sees the
+  same puddles, also players who join later. No water film on the road in tunnels and under bridges. With **New
+  puddles (server)** on the Experimental page, the world server sends the last day of real rain, so you arrive after
+  a wet morning to puddles.
+- **Wet roads**: roads lose grip in the rain you see, also with the winter road conditions off: a little when damp,
+  more when wet (stopping from 50 mph takes about 129 ft instead of 108 ft), and they stay slippery while they dry.
+  At speed, deep water in the puddles and the water on the road in heavy rain can make the tyres aquaplane (in deep
+  water from about 60 mph with typical tyre pressures, earlier with soft tyres). Traffic drives a little more
+  carefully on wet roads. A "Wet roads" switch on the Weather page turns it off.
+- **Rain sounds**: light, steady and heavy rain by the rain's strength, muffled under roofs and bridges and in tunnels,
+  and rain drumming on the roof in the driver's view. The Generated rain (the Weather page's Rain sound) is made drop
+  by drop by our own physical model of rain: light rain is a sparse patter, heavy rain a dense roar, and the car's
+  roof heard from inside is its own muffled drumming.
+- **Weather sounds: Live** (experimental, on the Weather page; Pre-recorded stays the default): the BeamNG.Earth app
+  makes the thunder as you hear it and plays it through your default audio device at the game's volume. Nearby
+  strikes are made fresh for each strike (with the Recorded thunder, every strike); distant thunder, and any strike
+  the app couldn't make in time, plays from the pre-recorded set. With either Rain sound the app makes the rain too
+  (the Generated rain outdoors, under shelters and inside the car; the Recorded rain from its recordings). If
+  the live sound can't start or stops, the pre-recorded sounds come back by themselves, and the page says why.
+- Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
+- Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
+  slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
+  a second after the server wrote it (the game sometimes refused a file that new), and after a slow far-field object the
+  next one waits a few frames. Slow objects are now named in the performance log.
+- Real weather wind: reduced the chance of the game's simple traffic cars being blown sideways much harder than the
+  cars they imitate (the same wind moved a simple Covet about three times as far, a simple Midsize ten times as far
+  as the real car). The wind our weather sets is now scaled for those cars, per model, so they stay in their lane
+  more like a car you drive. A few models whose simple version already drifts like the real car are left alone.
+- **Updating on Linux**: reduced the chance that the update button (in the game or at start) says "not a packaged
+  BeamNG.Earth file" for an AppImage that was renamed or has no extension, or that the world server cannot tell which
+  file is the AppImage; the message now names the file it saw and says what to do (an extracted AppImage and the Host
+  zip cannot update themselves). The AppImage is now replaced in place after the checksum is checked, so you keep your
+  own file name and get no second file (the file and its folder are checked first, and only GitHub's own hosts are
+  followed), and the update's notes (`BeamNG.Earth-update*.json`) are kept in the BeamNG.Earth data folder instead of
+  beside the file (old ones beside it are moved there). Windows keeps its notes beside the .exe.
+- Wet look: reduced the chance of the game freezing for several seconds (over 10 s on the Steam Deck) when rain makes
+  the roads wetter or drier. The tyres' skid marks are no longer darkened, the wet look is now applied one material a
+  frame instead of a dozen, and the wetness no longer steps back and forth when a shower comes and goes.
+- Reduced the chance of the wheels locking and the car spinning when you brake hard with ABS on snow and ice: the
+  game's own ABS lost track of the car's speed on very slippery roads. On snow and ice it now works from the car's real
+  speed and, on ice, keeps the tyres nearer their grip, for every car (Winter, Experimental). Your ABS setting stays as
+  it is.
+- Wet roads: grip now falls a little with speed (more if the wheels lock), the rear tyres aquaplane less in the track
+  the front ones have cleared, and roads dry as fast as the weather shown allows: about an hour in summer sunshine,
+  much longer on a cold, grey day or at night.
+- Reduced the chance of a road staying wet for hours after a shower in the sunshine, or drying out on a humid night,
+  with Winter (Experimental) on: a road now holds only the water its surface keeps once the rain has run off, and it
+  dries by the sun, the wind and how dry the air is. A wet road that freezes at night now turns to black ice, as real
+  roads do, instead of thick ice.
+- Reduced the chance of heavy rain cutting grip twice: the wet-road grip already includes the water of ordinary rain,
+  and aquaplaning on the water film now starts only above about 1 mm of water (rain heavier than about 10 mm an hour).
+- Winter (Experimental): reduced lag and buildings briefly disappearing after a teleport or a weather update. A place
+  with no snow on its roads no longer sends every road tile again, and a change of snow on the roads now sends only
+  the road surfaces, not the buildings. A change in the snow state now re-renders only the distant ground it actually
+  changes, instead of every distant tile.
+- Wet roads: the whole road should no longer switch between wet and dry when you turn onto another kind of street.
+  It now stays as wet as the wettest street nearby, and as the road dries over the hour the wet look fades over
+  minutes instead of switching at once. After a teleport the road should no longer keep the last place's wetness:
+  it shows the new place's at once.
+- Reduced the chance of a red "NO MATERIAL" square on town sidewalks (the small asphalt-patch marks used a stock
+  material the game could not find by name).
+- Broadway Square and other red-brick squares in old brick towns (Baltimore, Boston) are drawn red brick more
+  reliably, even when the aerial photo of the square is dim or mixed with cobbled street; mapped street lamps in
+  squares and pedestrian areas, or mapped lower than 6 m, are now small pedestrian lamps instead of tall street posts.
+- The 2D map's photo tiles could stay blurry (Sentinel-2 enlarged) with Generated ground on; the map now keeps using
+  the sharp aerial photos where there are some.
+- Winter and the leaf cycle (Experimental): reduced the stutters while the autumn and winter trees appear. Each tree
+  colour is now saved once and used again at every place and on every day, so the game should no longer build the
+  far tree pictures again after a teleport or when the leaf cycle starts.
+- Reduced the chance of the game's terrain texture cache (`temp/art/terrainmaterialcache` in BeamNG's user folder)
+  filling up with old ground photos: they now go with their session, and a one-time clean-up at the next start removes
+  the ones earlier versions left behind (several GB on long-time test machines).
 - Rain particles now stop above the cloud base. Rain audio no longer uses the particle emitter's name.
 - Reduced the chance of rain or snow showing in tunnels, parking structures and under bridges: they now fade out there.
 - Snow should now be visible: it used a texture made for the main menu that drew tiny dots; it now has its own flakes,
@@ -25,6 +179,60 @@ What changed in each release of BeamNG.Earth, newest first.
 - Reduced the chance of raindrops popping in and out at the edge of the rain around you, and of star-shaped splashes
   hanging in the air.
 - Reduced the chance of rain staying on after switching the weather off, over the 3D map or in a mission.
+- Reduced the chance of raindrops right in front of the camera showing as big white flakes.
+- Reduced the frame rate drop in heavy rain and snow: the drops no longer collide with the world one by one (the rain
+  still fades out under roofs and bridges and in tunnels).
+- Reduced the chance of trees losing their leaves as you get closer (with Winter on): far trees showed summer green
+  while the near ones had turned or gone bare.
+- Reduced the chance of streets staying dry in a rain preset with Winter on where the real weather is dry.
+- Reduced the chance of the world stopping loading with Revamped roads (Experimental) on: after driving a while, the
+  ground ahead could fail to build again and again.
+- Reduced the chance of snow from a previous place showing after a teleport (with Winter on): the snow on the ground
+  now belongs to the place it was worked out for, a new place shows none until its own weather is in, and that comes
+  within seconds instead of up to 5 minutes when the first try is busy.
+- Reduced the chance of snow showing where it has not really snowed (with Winter on): mountains no longer turn white
+  from their climate alone (mapped glaciers and ice stay), and the snow worked out for the heights above a place's own
+  ground no longer whitens higher mountains in view.
+- Reduced the chance of a saved area or route staying on "Queued" (GitHub #1573): pre-caching now uses the same
+  fallbacks as driving does when a source is down (Overture's map tiles, Mapterhorn's elevation archives), and an
+  area with items that failed now says why and when it tries again (after 2, 6 and 18 minutes) instead of waiting
+  half an hour with no reason given. An area waiting for another one, or for the world around the car to load, says
+  so too.
+- Saved areas and routes finished on an older version are now checked again after an update, and whatever the new
+  version no longer finds is downloaded again (a route pre-cached on 1.9.1 counted as done on 1.10, so driving it
+  downloaded everything).
+- "Build the world too" in France should now keep its world tiles: France's measured building heights (IGN BD TOPO)
+  are now downloaded ahead with the area (they were refused), and one that cannot be had is tried again later
+  without holding back the rest of the area.
+
+### Changed
+- Cached terrain should stay consistent when Mapterhorn updates its elevation data. After this update, go online once
+  and let your saved area or route finish downloading before your next offline drive.
+- Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time
+  per photo on a four-core server share; the pictures are the same).
+- **Generated ground is now the default.** The ground's and the roofs' colours are made from 10 m satellite colour
+  and the map instead of downloading 1 m aerial photos, which should make places load faster, most where the photo
+  servers are slow or have no photos. The ground can show less real detail where the map has none (unmapped ponds,
+  drives and yards, crop stripes). To get the photos back, set **Ground** on the Graphics settings page to **Aerial
+  photos** (then Restart world server). The Experimental "Generated ground" switch is gone; a setting saved before is
+  not carried over, so everyone starts on the new default.
+- **Generated ground on the Steam Deck and other small machines**: the shadow analysis of each map area is now kept
+  on disk, which should reduce the time the ground takes to appear in places visited before and after the world
+  server restarts its worker processes.
+- Retired the Experimental "Road surface from aerial photos" setting (`BNE_PHOTO_SURFACE`). Roads should look the same as they do by default, and an old setting or variable is now ignored.
+- **Ground photos use less of the world server's CPU**: their texture levels are now made with whole-number maths
+  (about a third of the CPU they took before), and on machines with a graphics card the photo encoding should cost the
+  server less. The ground photos of places you visited before are made once more on your next visit, then kept again.
+  On a Steam Deck the server now uses the graphics chip only while you are parked or a teleport is loading, which
+  may reduce the frame drops while driving.
+- **BeamMP hosting:** the releases no longer carry the Windows and Linux host bundles with BeamMP's own server program
+  inside. Get the server from BeamMP's own releases and add `BeamNG.Earth-BeamMP-Server-<version>.zip` (the mod and
+  the server plugin). The Docker image is unchanged.
+- Terrain blocks should be built a little faster on machines with several cores: more of the ground's per-point work
+  (elevation, positions, water depth, land cover and the server's maths) is split over the world server's few threads,
+  with the same ground as before.
+- Finish fading cirrus to zero when real weather reports no high cloud, so the renderer does not keep an invisible
+  cirrus layer active.
 
 ## 1.10.1 beta (2026-11-15)
 

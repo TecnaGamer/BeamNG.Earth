@@ -76,6 +76,7 @@ def server(md, out):
         _tunnel_ground=lambda a, g: None, dej_on=True,    # (the German junction signs' setting, on)
         towns_on=False)                                    # (the town signs: their speed rule not here)
     ns.chain_view = lambda *a, **kw: earthd.Server.chain_view(ns, *a, **kw)
+    ns.seat_for = earthd.Server.seat_for.__get__(ns)
     return ns
 
 

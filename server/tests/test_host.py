@@ -557,7 +557,12 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         s = self.connect(srv)
         s.sendall(protocol.encode({"type": "a"}))
         await self.in_thread(recv_frame, s)
-        names = host_threads()
+        # (the watch thread starts a moment after the first frame: poll briefly; the mini PC lane saw it missing once)
+        for _ in range(100):
+            names = host_threads()
+            if "bnge-watch" in names:
+                break
+            await asyncio.sleep(0.02)
         self.assertIn("bnge-io", names)
         self.assertIn("bnge-watch", names)
         self.assertTrue(any(n.startswith("bnge-rd-") for n in names), names)

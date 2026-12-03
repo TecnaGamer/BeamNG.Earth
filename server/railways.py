@@ -794,6 +794,10 @@ TUNNEL_RISE_M = 4.4         # m the vault rises over the springing (a half ellip
 TUNNEL_FLOOR_M = 0.3        # m the tube's walls go under the ballast top
 TUNNEL_SECTION_N = 14       # points of the vault
 PORTAL_REACH_M = 1.3        # m a portal's face reaches round the opening
+TUNNEL_COVER_M = 2.0        # m of ground a rail tunnel's vault keeps over it where the ground allows (railprof.rs
+                            # tunnel_bed: the Howard Street Tunnel, Baltimore, drawn at the street as an open trench
+                            # between two points of the street, the user's report #8, 2026-11-28)
+TUNNEL_NEED_M = BALLAST_H + TUNNEL_WALL_H + TUNNEL_RISE_M + TUNNEL_COVER_M     # m from the bed to the ground over it
 SHORT_TUNNEL_M = 60.0       # m: a "tunnel" this short is the line passing under a road bridge (OSM tags those
                             # tunnel too): track there (the track stopped either side of an overpass, 2026-10-25)
 
@@ -1190,7 +1194,7 @@ def profile(rails, ground, underpasses=()):
     if not rails:
         return []
     import fast
-    fast.require(525, "rail_profile")
+    fast.require(662, "rail_profile")     # (662: its 12th constant, TUNNEL_NEED_M: tunnel_bed)
     allxy = np.concatenate([xy for *_, xy in rails])
     zg_all = np.asarray(ground(allxy), np.float64)
     zgs, k = [], 0
@@ -1231,7 +1235,7 @@ def profile(rails, ground, underpasses=()):
         ti, pi, ki, fr, mouth_z,
         (max(1, int(round(SMOOTH_M / STEP_M))), int(round(APPROACH_FROM_M / STEP_M)), int(round(APPROACH_FLAT_M / STEP_M))),
         [STEP_M, GRADE, APPROACH_FLAT_M, APPROACH_TOL_M, APPROACH_MIN_M, APPROACH_RAISE_MAX_M, UNDERPASS_CLEAR_M, DECK_D,
-         BALLAST_H, DECK_RAISE_MAX_M, SEED_LIFT_MAX_M])
+         BALLAST_H, DECK_RAISE_MAX_M, SEED_LIFT_MAX_M, TUNNEL_NEED_M])
     # (a ground part of fewer than 3 points that nothing lifted: the Python's bed was the ground array itself)
     return [((shared.get(n, zgs[n]) if s else z), zgs[n]) for n, (z, s) in enumerate(zip(zb, same))]
 
@@ -2067,7 +2071,7 @@ def street_along(rail_lines, cr, step=STEP_M):
         llo, lhi = line[:, :2].min(0) - hw, line[:, :2].max(0) + hw
         if (llo > hi).any() or (lhi < lo).any():
             continue
-        m = roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, -STREET_INSET_M)
+        m = roads._on_carriageways(pts, {0: (line[:, :2], float(hw))}, -STREET_INSET_M, (lo, hi))
         if m.sum() * step >= STREET_ALONG_M:
             out[k] = m
     return out

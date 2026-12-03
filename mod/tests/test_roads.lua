@@ -287,6 +287,158 @@ roads.update(gov, 2)
 T.check(#statics() == 1, 'made once the car is clear')
 roads.onDrop({ anchorId = 2, key = '0_0' })
 roads.update(gov, 2)
+-- A cached coarsened ramp can still arrive from the previous server. The
+-- final 20 m hold box is the server's cut at x=1000 on a five-percent grade.
+do
+  local boxes = {}
+  for k=0,50 do
+    local start, finish = math.max(0, 20*k-10), math.min(1000, 20*k+10)
+    boxes[#boxes+1] = {start-5.5, 4.5, start*.05-2.2, finish+5.5, 15.5, finish*.05+2}
+  end
+  local ramp = {chunks={}, deck={shape='/t/ramp',pos={0,0,0}}, deckCol1={shape='/t/coarse',pos={0,0,0}},
+    colliders={deck=boxes, deckCol1={{835,4,39.8,1005,16,52,{835,4,1005,4,1005,16,835,16}}}}}
+  car.pos = vec3(1000,10,49)
+  roads.onTile({anchorId=2, key='3_0', data=ramp}, 2)
+  roads.update(gov, 2)
+  T.check(#statics() == 0, 'high end of a cached coarsened ramp holds the whole deck in its slab')
+  car.pos.z = 51
+  roads.update(gov, 2)
+  local made = statics()
+  T.check(#made == 1 and made[1].fields.shapeName == '/t/ramp' and made[1].fields.collisionType == 'Visible Mesh Final',
+    'clearing the sloped tail releases the legacy collider')
+  roads.onDrop({anchorId=2, key='3_0'})
+  roads.update(gov, 2)
+end
+-- Two ramp feet share the old box. Only the second slab intersects this car.
+do
+  local hull = {100, 100, 120, 100, 120, 102, 100, 102}
+  local box = {98, 98, 7.8, 122, 115, 12}
+  local function piece(outline) return {{98, 98, 7.8, 122, 115, 12, outline}} end
+  local data = {chunks = {}, colliders = {deck = {box}, deckCol1 = piece(hull),
+    deckCol2 = piece({100, 105, 120, 105, 120, 107, 100, 107})}}
+  for _, w in ipairs({'deck', 'deckCol1', 'deckCol2'}) do data[w] = {shape = '/t/'..w, pos = {0,0,0}} end
+  local probes = 0
+  local axes = {vec3(0, 1, 0), vec3(1, 0, 0), vec3(0, 0, 1)}
+  function car:getSpawnWorldOOBB()
+    probes = probes + 1
+    return {getCenter = function() return car.pos end, getAxis = function(_, i) return axes[i+1] end,
+      getHalfExtents = function() return vec3(1, 2, .8) end}
+  end
+  function car:getDirectionVector() return vec3(1, 0, 0) end
+  local function load()
+    roads.onTile({anchorId = 2, key = '0_0', n = 0, data = data}, 2)
+    for _ = 1, 4 do roads.update(gov, 2) end
+    local kinds = {}
+    for _, o in ipairs(statics()) do kinds[o.fields.shapeName] = o.fields.collisionType end
+    return kinds
+  end
+  local function drop()
+    roads.onDrop({anchorId = 2, key = '0_0'})
+    roads.update(gov, 2)
+  end
+  car.pos = vec3(110, 104.4, 9)
+  local kinds = load()
+  T.check(kinds['/t/deck'] == 'None', 'split deck stays visible while its collider is held')
+  T.check(kinds['/t/deckCol1'] == 'Collision Mesh', 'car beside the ramp foot releases that piece')
+  T.check(not kinds['/t/deckCol2'], 'car intersecting the second slab holds just that collider')
+  car.pos = vec3(110, 109, 9)
+  roads.update(gov, 2)
+  T.check(#statics() == 3, 'the held piece releases when the footprint clears its hull')
+  drop()
+  car.pos = vec3(110, 103.4, 9)
+  T.check(not load()['/t/deckCol1'], '0.4 m between OOBB and slab holds within the margin')
+  drop()
+  car.pos = vec3(110, 101, 9)
+  kinds = load()
+  T.check(not kinds['/t/deckCol1'] and kinds['/t/deckCol2'] == 'Collision Mesh',
+    'car inside the first slab holds it while the other piece becomes solid')
+  drop()
+  -- The OOBB's long axis points toward the ramp even though the vehicle heading stays east.
+  axes[1], axes[2] = axes[2], axes[1]
+  car.pos = vec3(110, 104.4, 9)
+  kinds = load()
+  local start = probes
+  roads.update(gov, 2)
+  T.check(not kinds['/t/deckCol1'] and not kinds['/t/deckCol2'] and probes == start + 1,
+    'both held pieces use the rotated footprint and share one OOBB read on release')
+  drop()
+  data.colliders.deckCol1 = piece({100, 100, 120, 100, 120, 110})
+  car.pos = vec3(102, 108, 9)
+  T.check(load()['/t/deckCol1'] == 'Collision Mesh', 'sloping hull edge separates the car inside its AABB')
+  drop()
+  data.colliders.deckCol1 = piece(hull)
+  -- Retain a held sidewalk while the car leaves the piece's vertical band.
+  data.walkcol = {shape = '/t/walkcol', pos = {0,0,0}}
+  data.colliders.walkcol = {{98, 98, 0, 122, 115, 30}}
+  car.pos = vec3(110, 101, 9)
+  kinds = load()
+  T.check(not kinds['/t/walkcol'] and not kinds['/t/deckCol1'], 'both holds active before idle check')
+  local idle = probes
+  car.pos.z = 20
+  roads.update(gov, 2)
+  roads.update(gov, 2)
+  T.check(probes == idle and #statics() == 3, 'held sidewalk and vertically clear deck need no OOBB read')
+  drop()
+  data.walkcol, data.colliders.walkcol = nil, nil
+
+  -- Queue order is the reverse of piece distance. All three fit within the drive priority bonus.
+  car.pos = vec3(108, 107, 20)
+  data.colliders.deckCol1 = {{200, 100, 7.8, 220, 102, 12, hull}}
+  roads.onTile({anchorId = 2, key = '0_0', n = 0, data = data}, 2)
+  local queue = {}
+  for _, w in ipairs({'deck', 'deckCol1', 'deckCol2'}) do
+    queue[#queue+1] = {key='2:0_0', what=w, renderOnly=w=='deck'}
+  end
+  T.check(roads.nextWalk(queue) == 3, 'nearest piece wins the governed creation queue')
+  T.check(roads.urgentWalk(queue) == 3, 'nearest piece wins the urgent creation queue')
+  T.check(roads.urgentWalk({queue[1]}) == nil, 'draw-only deck always waits for the governor')
+  drop()
+  data.colliders.deckCol1 = piece(hull)
+  -- A missing second piece must promote the deck, respecting the old whole-deck safety hold.
+  local exists = FS.fileExists
+  FS.fileExists = function(_, path) return path ~= '/t/deckCol2' end
+  car.pos = vec3(110, 101, 9)
+  kinds = load()
+  T.check(kinds['/t/deck'] ~= 'Visible Mesh Final', 'fallback cannot turn solid around the car')
+  car.pos.z = 20
+  for _ = 1, 5 do roads.update(gov, 2) end
+  local objects = statics()
+  T.check(#objects == 1 and objects[1].fields.shapeName == '/t/deck' and
+    objects[1].fields.collisionType == 'Visible Mesh Final', 'one whole colliding deck replaces failed split')
+  FS.fileExists = exists
+  drop()
+
+  -- Each piece has its own inverse placement, but both should share the expensive world OOBB read.
+  local fp = require('beamngEarth/deckfootprint')
+  local cache, tile = {}, {parts={deckCol1={pivot=0}, deckCol2={pivot=800}}}
+  local function shift(p, t, what) return vec3(p.x+t.parts[what].pivot, p.y, p.z) end
+  local before = probes
+  local function over(w) return fp.overlaps(car, car.pos, tile, w, shift, piece(hull)[1], cache, 0.5, 3) end
+  T.check(over('deckCol1') and not over('deckCol2') and probes == before+1, 'shared OOBB with distinct piece pivots')
+
+  local rootHalf = math.sqrt(.5)
+  function car:getSpawnWorldOOBB()
+    return {getCenter=function() return car.pos end, getHalfExtents=function() return vec3(1, 2, 2) end,
+      getAxis=function(_, i) return ({vec3(1,0,0), vec3(0,rootHalf,rootHalf), vec3(0,-rootHalf,rootHalf)})[i+1] end}
+  end
+  car.pos = vec3(110, 105.2, 9)
+  T.check(not load()['/t/deckCol1'], 'tilted up axis projects a truck corner into the footprint margin')
+  drop()
+  function car:getSpawnWorldOOBB()
+    return {getCenter=function() return car.pos end, getHalfExtents=function() return vec3(1, 6, 2) end}
+  end
+  car.pos = vec3(110, 108, 9)
+  T.check(not load()['/t/deckCol1'], 'without axes the OOBB circumsphere covers the long vehicle')
+  drop()
+  car.getSpawnWorldOOBB = nil
+  car.pos = vec3(110, 104.9, 9)
+  T.check(not load()['/t/deckCol1'], 'without an OOBB the three metre disc reaches the slab')
+  drop()
+  car.pos = vec3(122.5, 104.5, 9)
+  T.check(load()['/t/deckCol1'] == 'Collision Mesh', 'fallback disc clears the ramp corner')
+  drop()
+  car.getDirectionVector = nil
+end
 -- with a lean collision mesh the drawn sidewalk is render-only: made with the car in its box (it cannot catch the car;
 -- held, a roundabout's island band was never drawn, 2026-10-17); the collision mesh still waits
 files['/t/hl.json'] = '{ chunks = { }, walk = { shape = "/t/walks_2_8_8.cdae", pos = { 0, 0, 0 } }, ' ..
@@ -338,6 +490,47 @@ T.check(roads.collideRadius(0) == roads.COLLIDE_M[1] and roads.collideRadius(45)
   and roads.collideRadius(500) == roads.COLLIDE_M[2], 'the radius grows with speed, within its limits')
 roads.onDrop({ anchorId = 2, key = '9_0' })
 roads.update(gov, 2)
+-- An exact deck installed by a swap stays drawn while distance parking cycles its collision piece.
+do
+  local geotile = require('beamngEarth/geotile')
+  local gx, gy = geotile.tileOf(39, -76)
+  local lat, lon = geotile.centre(17, gx, gy)
+  local anchor = require('beamngEarth/geodesy').newAnchor(lat, lon)
+  local tile = {anchorId = 2, key = geotile.key(gx, gy), frame = {lat, lon}, h = 'old', data = {
+    deck = {shape = '/t/deck', pos = {0, 0, 0}}, deckCol1 = {shape = '/t/piece', pos = {0, 0, 0}}}}
+  local function frames()
+    for _ = 1, 4 do roads.update(gov, 2) end
+  end
+  local function shape(path)
+    for _, o in ipairs(statics()) do if o.fields.shapeName == path then return o end end
+  end
+  T.check(roads.onTile(tile, 2, anchor), 'load split geotile before swap')
+  frames()
+  roads.swapBegin(41)
+  T.check(roads.onStageDeck({anchorId = 2, key = tile.key, swap = 41, path = '/t/exact', h = 'new'}, 2),
+    'stage the replacement deck')
+  frames()
+  T.check(roads.swapStaged(41, 1) and roads.swapCommit(41), 'commit the staged deck')
+  local deck = shape('/t/exact')
+  T.check(deck and not deck:isHidden() and deck.fields.collisionType == 'None',
+    'committed split deck is visible without a whole-deck collider')
+  T.check(roads.swapFinish(41), 'finish the split deck swap')
+  local function checkParking()
+    car.pos.x = 10000
+    frames()
+    T.check(shape('/t/exact') == deck and not shape('/t/piece'), 'only the collision piece parks')
+    car.pos.x = 0
+    frames()
+    local piece = shape('/t/piece')
+    T.check(piece and piece.fields.collisionType == 'Collision Mesh', 'piece supplies collision on return')
+  end
+  checkParking()
+  tile.h, tile.exact = 'new', {deck = '/t/exact'}
+  T.check(roads.onTile(tile, 2, anchor), 'transfer the installed deck to the matching geotile')
+  checkParking()
+  roads.onDrop(tile)
+  frames()
+end
 -- a fast car: the road pieces along its path first (a tile 512 m ahead before one 512 m beside it), the ones behind
 -- it last; standing, by distance (the user, 2026-10-19: at 100+ mph the road texture went first)
 do
@@ -359,11 +552,19 @@ do
   car.pos = vec3(300, 128, 0.5)       -- (its centre 172 m behind: left behind)
   roads.update(gov, 2)
   T.check(q[roads.nextWalk(q)].key == '2:2_0', 'a tile left behind goes after the one ahead')
+  local legacy = { { key = '2:2_0', what = 'tunnel' }, { key = '2:0_0', what = 'deck' } }
+  car.pos.x = 250  -- both tile centres within the 400 m bonus, neither behind
+  roads.update(gov, 2)
+  local first, priority = roads.nextWalk(legacy)
+  T.check(first == 1 and priority == 0, 'nearby legacy tunnels and decks tie in queue order')
   car.pos = vec3(300, 128, 0.5)       -- (tile 2_0's centre 340 m ahead: within 6 s at 45 m/s)
   roads.update(gov, 2)
   q = { { key = '2:2_0', what = 'walkcol' }, { key = '2:0_2', what = 'deck' }, { key = '2:2_0', what = 'deck' },
         { key = '2:-2_0', what = 'deck' } }
   T.check(roads.urgentWalk(q) == 3, 'urgent: the deck ahead within reach (not beside first, not behind)')
+  q[3].what = 'deckCol48'
+  T.check(roads.urgentWalk(q) == 3 and roads.walkKind('deckCol48') == 'roadDrive',
+    'even the last deck collider has deck import priority')
   T.check(roads.urgentWalk({ { key = '2:2_0', what = 'walkcol' } }) == nil, 'urgent: decks and tunnels only')
   -- the drawn surfaces after the colliders of their distance (RENDER_AFTER_M; nil: after every collider, as before),
   -- or by the same distance with SURFACE_FIRST
@@ -1062,4 +1263,74 @@ roads.configureCliffs({available=true, natural=false, roadCuts=false})
 T.check(not roads._cliffsOn and #roads.CONTENT_WHATS == #roads._cliffBase.content and #roads.SKIN_WHATS == #roads._cliffBase.skin,
   'cliffs off again: the lists are the ones without cliffs')
 require('beamngEarth/clifftalus').enabled = false
+-- mod compatibility (2026-11-27): the buildings' TSStatics in a SimGroup named Buildings as the stock maps' (made by us;
+-- another mod's object of that name left alone), add-ons told of the drawn content made and deleted and of colliders
+-- put in effect (api._contentChanged: kind and box), the loaded buildings' boxes read round a point
+do
+  roads.reset()
+  local gpv0 = getPlayerVehicle
+  local still = { pos = vec3(200, 200, 0.5) }     -- (a car at rest beside the tile: its colliders made, rebuilt at once)
+  function still:getPosition() return self.pos end
+  function still:getVelocity() return vec3(0, 0, 0) end
+  getPlayerVehicle = function() return still end
+  local function frames(n)     -- (the reloaded module's update has no frame clock of its own: the test's)
+    for _ = 1, n do elapsedMs = elapsedMs + 16; roads.update(gov, 3) end
+  end
+  local notes = {}
+  beamngEarth_api = { _contentChanged = function(kind, b) notes[#notes + 1] = { kind, b } end }
+  local function noted(kind)
+    local n = 0
+    for _, x in ipairs(notes) do if x[1] == kind then n = n + 1 end end
+    return n
+  end
+  S.BOX_TOP = 20
+  roads.RELOAD_EVERY_S = 0
+  files['/t/bg.json'] = '{ chunks = { }, bld = { shape = "/t/bld_3_1_1.cdae", pos = { 256, 256, 0 } }, ' ..
+    'walk = { shape = "/t/walks_3_1_1.cdae", pos = { 256, 256, 0 } }, ' ..
+    'colliders = { bld = { { 260, 270, 4.4, 280, 290, 26 }, { 400, 300, 9.4, 410, 330, 30 } } } }'
+  roads.onTile({ anchorId = 3, key = '1_1', path = '/t/bg.json', n = 0 }, 3)
+  frames(6)
+  local g = scenetree.findObject(roads.BUILDINGS_GROUP)
+  T.check(roads.BUILDINGS_GROUP == 'Buildings' and g and g.class == 'SimGroup' and g.canSave == false
+    and g.fields.bngEarth == '1', 'the Buildings group, ours, not saved')
+  local inG = {}
+  for _, c in ipairs(g.children or {}) do inG[c.fields.shapeName] = true end
+  T.check(inG['/t/bld_3_1_1.cdae'] and not inG['/t/walks_3_1_1.cdae'], 'the building in it, the sidewalk not')
+  T.check(noted('buildings') == 1 and noted('roads') == 1 and notes[1][2] and notes[1][2][1] == 256,
+    'content: the building and the sidewalk heard, with their boxes')
+  T.check(noted('collision') >= 1, 'content: their colliders heard at the rebuild')
+  local near = roads.buildingBoxesNear(270, 280, 10)
+  T.check(#near == 1 and near[1].x == 270 and near[1].y == 280 and math.abs(near[1].z - 5.0) < 1e-9
+    and near[1].top == 20 and near[1].sizeX == 20 and near[1].sizeY == 20 and near[1].dist == 0,
+    'buildingBoxesNear: the box round the point, its ground and roof (less the collider pads)')
+  T.check(#roads.buildingBoxesNear(270, 280, 500) == 2 and #roads.buildingBoxesNear(-3000, 0, 10) == 0,
+    'buildingBoxesNear: within the radius only')
+  local far = roads.buildingBoxesNear(270, 280, 200)
+  T.check(#far == 2 and math.abs(far[2].dist - math.sqrt(130 * 130 + 20 * 20)) < 1e-9, 'buildingBoxesNear: dist to the box')
+  local n0 = #notes
+  roads.onDrop({ anchorId = 3, key = '1_1' })
+  frames(6)
+  T.check(noted('buildings') == 2 and noted('roads') == 2 and #notes > n0, 'content: their deletion heard too')
+  T.check(#roads.buildingBoxesNear(270, 280, 10) == 0, 'buildingBoxesNear: none once the tile went')
+  -- a Lua reload: the Buildings group's objects swept with the roads'
+  roads.onTile({ anchorId = 3, key = '1_1', path = '/t/bg.json', n = 0 }, 3)
+  frames(6)
+  T.check(g:getCount() == 1 and roads.sweep() >= 2 and g:getCount() == 0, 'sweep: the Buildings group emptied too')
+  roads.reset()
+  -- someone else's object named Buildings: ours go to our own group
+  S.objects[g.id] = nil
+  local theirs = createObject('SimGroup')
+  theirs:registerObject('Buildings')
+  roads.onTile({ anchorId = 3, key = '1_1', path = '/t/bg.json', n = 0 }, 3)
+  frames(6)
+  T.check(theirs.children == nil and roads.sweep() >= 1, 'another mod\'s Buildings group: left alone')
+  T.check(not roads.GROUP:lower():find('bounce') and not roads.BUILDINGS_GROUP:lower():find('bounce'),
+    'no group of ours named with "bounce" (scene-light scanners skip those)')
+  S.objects[theirs.id] = nil
+  roads.reset()
+  beamngEarth_api = nil
+  S.BOX_TOP = nil
+  getPlayerVehicle = gpv0
+end
+
 T.done('test_roads')

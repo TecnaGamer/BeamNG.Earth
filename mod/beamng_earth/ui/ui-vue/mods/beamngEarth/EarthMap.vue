@@ -113,6 +113,34 @@
         <div class="station-icon">{{ ms.ICON[m.kind] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name || ms.NAMES[m.kind] }}</div>
       </div>
+      <!-- power plants (Layers; server powerplants.py): an icon by fuel, faded when closed; click to set the GPS -->
+      <div
+        v-for="m in plantMarkers"
+        :key="'p' + m.id"
+        class="marker station plant"
+        :class="{ closed: m.closed }"
+        :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
+        :title="mp.title(m)"
+        @mousedown.stop
+        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+      >
+        <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
+        <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
+      </div>
+      <!-- the live air traffic (Layers; airtraffic.lua, only while it is on): click one to set the GPS to where it is -->
+      <div
+        v-for="a in airMarkers"
+        :key="'a' + a.h"
+        class="marker aircraft"
+        :class="{ ground: a.g }"
+        :style="{ left: a.sx + 'px', top: a.sy + 'px' }"
+        :title="a.title"
+        @mousedown.stop
+        @click.stop="setGps(a.lat, a.lon, a.label)"
+      >
+        <svg class="aircraft-icon" viewBox="-12 -12 24 24" :style="{ transform: 'rotate(' + a.rot + 'deg)' }"><path :d="ma.PLANE" /></svg>
+        <div v-if="a.showLabel" class="marker-label">{{ a.label }}</div>
+      </div>
       <!-- the GPS destination -->
       <div v-if="gpsScreen" class="marker gps" :style="{ left: gpsScreen.x + 'px', top: gpsScreen.y + 'px' }">
         <div class="flag"></div>
@@ -255,6 +283,10 @@
             <input type="checkbox" v-model="fuelOn" /> Gas stations <span class="layer-hint">(zoom in)</span></label>
           <label class="layer-opt" title="EV chargers where the map data is downloaded (around the car, where you have driven, pre-cached areas); click one to set the GPS">
             <input type="checkbox" v-model="evOn" /> EV chargers <span class="layer-hint">(zoom in)</span></label>
+          <label class="layer-opt" title="Coal, nuclear, gas, oil, biomass and geothermal power plants (the biggest first when zoomed out; faded: closed but still standing); click one to set the GPS">
+            <input type="checkbox" v-model="plantsOn" /> Power plants</label>
+          <label v-if="airFeature" class="layer-opt" title="The live air traffic's aircraft (Settings, Air traffic); click one to set the GPS to where it is">
+            <input type="checkbox" v-model="airOn" /> Aircraft <span class="layer-hint">(live)</span></label>
           <label class="layer-opt" title="What is downloaded on this computer, and at what detail (LB / RB: the next view)">
             <input type="checkbox" v-model="cacheOn" /> Cache <span class="layer-hint">(downloaded data)</span></label>
           <BngSelect v-if="cacheOn" class="cache-select" :value="cacheMode" :options="cacheModeOptions"
@@ -519,6 +551,8 @@ import { vBngOnUiNav } from "@/common/directives"
 import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"
 import * as ms from "./mapstations.js"
+import * as mp from "./mapplants.js"
+import * as ma from "./mapaircraft.js"
 import * as sm from "./mapsearch.js"
 import layerData from "./maplayers.js"
 import { BngSelect } from "@/common/components/base"
@@ -552,7 +586,9 @@ function engineLua(script, cb) {
 
 // ---- state from Lua (every second) -------------------------------------------------------
 function poll() {
-  engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", s => {
+  const seqArg = roadsDrivenOn.value ? loadedDrivenSeq.value : -1
+  const epochArg = roadsDrivenOn.value ? loadedDrivenEpoch.value : 0
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState(${seqArg}, ${epochArg}) or nil`, s => {
     if (!s) { state.value = { places: [], recent: [], missing: true }; return }
     state.value = { ...s, places: toArray(s.places), recent: toArray(s.recent) }
     checkDrivenLines()
@@ -582,7 +618,7 @@ function centreOn(lat, lon, z) {
 // http request, even to 127.0.0.1): beamngEarth_settings.mapTiles reports which are there and asks for the rest.
 // Layers (the Layers panel, remembered): the base map, "sat" (the imagery) or "map" (EOX terrain-light), and the
 // "labels" overlay (EOX overlay_bright: roads and names, transparent PNG) over it.
-const TILE_DIR = "/temp/beamngEarth/maptiles/"
+const TILE_DIR = "/temp/beamngEarth/maptiles2/"      // (server maptiles.MAP_DIR)
 function stored(key, def) { try { const v = localStorage.getItem(key); return v === null ? def : v } catch (e) { return def } }
 function store(key, v) { try { localStorage.setItem(key, v) } catch (e) { /* storage blocked: not kept */ } }
 const BASE_LAYERS = new Set(["sat", "map", "dark"])
@@ -591,64 +627,125 @@ const baseLayer = ref(BASE_LAYERS.has(storedBase) ? storedBase : "sat")
 const labelsOn = ref(stored("beamngEarth.map.labels", "0") === "1")
 const roadsDrivenOn = ref(stored("beamngEarth.map.roadsDriven", "1") === "1")
 const drivenSegments = ref([])
-const loadedDrivenRev = ref(0)
+const loadedDrivenEpoch = ref(0)
+const loadedDrivenSeq = ref(-1)
 let loadingDriven = false
+
+function computeBox(line) {
+  let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180
+  for (let i = 0; i < line.length; i++) {
+    const lat = line[i][0], lon = line[i][1]
+    if (lat < minLat) minLat = lat
+    if (lat > maxLat) maxLat = lat
+    if (lon < minLon) minLon = lon
+    if (lon > maxLon) maxLon = lon
+  }
+  return [minLat, maxLat, minLon, maxLon]
+}
+
+function luaTuple(v) {
+  if (Array.isArray(v)) return v
+  if (v && typeof v === "object") return [v["1"], v["2"], v["3"], v["4"]]
+  return []
+}
+
+function luaPair(p) {
+  return Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [Number(p["1"]), Number(p["2"])]
+}
+
+function fetchDrivenSnapshot() {
+  if (loadingDriven) return
+  loadingDriven = true
+  engineLua("beamngEarth_settings and beamngEarth_settings.uiDrivenLines and beamngEarth_settings.uiDrivenLines() or {}", res => {
+    loadingDriven = false
+    if (!roadsDrivenOn.value || !res || typeof res !== "object") return
+    const epoch = Number(res.epoch) || 0
+    const tailSeq = Number(res.tailSeq) || 0
+    const rawSegs = toArray(res.segments)
+    const newSegs = []
+    for (const raw of rawSegs) {
+      if (!raw) continue
+      const pts = toArray(raw.pts).map(luaPair).filter(p => isFinite(p[0]) && isFinite(p[1]))
+      if (pts.length < 1) continue
+      newSegs.push({
+        id: Number(raw.id) || 0,
+        startSeq: Number(raw.startSeq) || 1,
+        box: computeBox(pts),
+        line: pts,
+      })
+    }
+    drivenSegments.value = newSegs
+    loadedDrivenEpoch.value = epoch
+    loadedDrivenSeq.value = tailSeq
+  })
+}
 
 function checkDrivenLines() {
   if (!roadsDrivenOn.value) return
   const rd = state.value.roadsDriven
   if (!rd || loadingDriven) return
 
-  const rev = rd.rev || 0
-  const segs = drivenSegments.value
-  const hasRevChange = rev > 0 && rev !== loadedDrivenRev.value
+  const epoch = Number(rd.epoch) || 0
+  const headSeq = Number(rd.headSeq) || 1
+  const tailSeq = Number(rd.tailSeq) || 0
 
-  // Can we safely append cur to the active line?
-  // Only if: rev has not changed, cur exists, segment count matches backend's n,
-  // and the backend's current line length is exactly our segment's length + 1 (single-step progression).
-  const canAppend = !hasRevChange && rd.cur && segs.length > 0 &&
-                    segs.length === rd.n && (rd.len === segs[segs.length - 1].line.length + 1)
-
-  if (canAppend) {
-    const cur = rd.cur
-    const lastSeg = segs[segs.length - 1]
-    const line = lastSeg.line
-    const lastPt = line[line.length - 1]
-    if (cur[0] !== lastPt[0] || cur[1] !== lastPt[1]) {
-      line.push(cur)
-      if (cur[0] < lastSeg.box[0]) lastSeg.box[0] = cur[0]
-      if (cur[0] > lastSeg.box[1]) lastSeg.box[1] = cur[0]
-      if (cur[1] < lastSeg.box[2]) lastSeg.box[2] = cur[1]
-      if (cur[1] > lastSeg.box[3]) lastSeg.box[3] = cur[1]
-      drivenSegments.value = [...segs]
-    }
+  if (tailSeq < headSeq) {
+    if (drivenSegments.value.length > 0) drivenSegments.value = []
+    loadedDrivenEpoch.value = epoch
+    loadedDrivenSeq.value = 0
     return
   }
 
-  // Fetch needed if rev changed, or if map segment count / line length is out of step
-  const needsFetch = hasRevChange || (rd.n > 0 && (segs.length !== rd.n || (segs.length > 0 && rd.len > segs[segs.length - 1].line.length)))
-  if (needsFetch) {
-    loadingDriven = true
-    engineLua("beamngEarth_settings and beamngEarth_settings.uiDrivenLines and beamngEarth_settings.uiDrivenLines() or {}", res => {
-      loadingDriven = false
-      if (Array.isArray(res)) {
-        const newSegs = []
-        for (const line of res) {
-          if (!line || line.length < 1) continue
-          let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180
-          for (let i = 0; i < line.length; i++) {
-            const lat = line[i][0], lon = line[i][1]
-            if (lat < minLat) minLat = lat
-            if (lat > maxLat) maxLat = lat
-            if (lon < minLon) minLon = lon
-            if (lon > maxLon) maxLon = lon
-          }
-          newSegs.push({ box: [minLat, maxLat, minLon, maxLon], line: [...line] })
-        }
-        drivenSegments.value = newSegs
-        loadedDrivenRev.value = rev
-      }
-    })
+  // Full snapshot only on init or recovery when UI cursor leaves the ring window
+  const outOfWindow = loadedDrivenEpoch.value !== epoch ||
+                      loadedDrivenSeq.value < (headSeq - 1) ||
+                      loadedDrivenSeq.value > tailSeq
+  if (rd.snapshot || outOfWindow) {
+    fetchDrivenSnapshot()
+    return
+  }
+
+  const segs = drivenSegments.value
+  let changed = false
+
+  // Evict points whose sequence number fell behind headSeq
+  while (segs.length > 0 && (segs[0].startSeq + segs[0].line.length) <= headSeq) {
+    segs.shift()
+    changed = true
+  }
+  if (segs.length > 0 && segs[0].startSeq < headSeq) {
+    const drop = headSeq - segs[0].startSeq
+    segs[0].line.splice(0, drop)
+    segs[0].startSeq = headSeq
+    segs[0].box = computeBox(segs[0].line)
+    changed = true
+  }
+
+  // Append all points added since last poll ([seq, segId, lat, lon])
+  const addedList = toArray(rd.added)
+  for (const raw of addedList) {
+    const t = luaTuple(raw)
+    const seq = Number(t[0]), segId = Number(t[1]), lat = Number(t[2]), lon = Number(t[3])
+    if (!isFinite(seq) || !isFinite(segId) || !isFinite(lat) || !isFinite(lon)) continue
+    if (seq < headSeq || seq <= loadedDrivenSeq.value) continue
+
+    let lastSeg = segs.length > 0 ? segs[segs.length - 1] : null
+    if (!lastSeg || lastSeg.id !== segId) {
+      lastSeg = { id: segId, startSeq: seq, box: [lat, lat, lon, lon], line: [[lat, lon]] }
+      segs.push(lastSeg)
+    } else {
+      lastSeg.line.push([lat, lon])
+      if (lat < lastSeg.box[0]) lastSeg.box[0] = lat
+      if (lat > lastSeg.box[1]) lastSeg.box[1] = lat
+      if (lon < lastSeg.box[2]) lastSeg.box[2] = lon
+      if (lon > lastSeg.box[3]) lastSeg.box[3] = lon
+    }
+    loadedDrivenSeq.value = seq
+    changed = true
+  }
+
+  if (changed) {
+    drivenSegments.value = [...segs]
   }
 }
 
@@ -656,7 +753,7 @@ watch(baseLayer, v => store("beamngEarth.map.base", v))
 watch(labelsOn, on => store("beamngEarth.map.labels", on ? "1" : "0"))
 watch(roadsDrivenOn, on => {
   store("beamngEarth.map.roadsDriven", on ? "1" : "0")
-  if (on) checkDrivenLines()
+  if (on) poll()
 })
 const layersPanel = ref(false)
 // "Dark" is not a tile source of its own: the "map" tiles (terrain-light, already hillshaded) through a CSS
@@ -1492,12 +1589,71 @@ onUnmounted(() => {
   mapSlot.seq++; nearSlot.seq++; nearSearchState.gen++
   clearTimeout(stationTimer); clearTimeout(mapSlot.timer); clearTimeout(nearSlot.timer); clearTimeout(nearSearchState.retry)
 })
+// ---- power plants (server powerplants.py map_items: the bundled index, no download): asked PLANT_ASK_MS after the view
+// stops moving
+const plantsOn = ref(stored("beamngEarth.map.plants", "0") === "1")
+watch(plantsOn, on => store("beamngEarth.map.plants", on ? "1" : "0"), { flush: "sync" })
+const plantItems = shallowRef([])
+const PLANT_ASK_MS = 400
+let plantTimer = null, plantPoll = null, plantGen = 0
+function askPlants() {
+  plantTimer = null
+  clearTimeout(plantPoll)
+  const v = view.value
+  if (!plantsOn.value || v.z < mp.ICON_Z) { plantItems.value = []; return }
+  const gen = ++plantGen
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlants and beamngEarth_settings.uiPlants(${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(mp.radiusKm(v, w.value, h.value))}) or nil`, r => {
+    if (gen !== plantGen || !r || !r.id) return
+    let tries = 0
+    const poll = () => {
+      engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlantsResult(${r.id}) or nil`, res => {
+        if (gen !== plantGen) return
+        if (res) { plantItems.value = toArray(res.items); return }
+        if (++tries < STATION_POLL_TRIES) plantPoll = setTimeout(poll, STATION_POLL_MS)
+      })
+    }
+    plantPoll = setTimeout(poll, STATION_POLL_MS)
+  })
+}
+function schedulePlants(ms_) {
+  clearTimeout(plantTimer)
+  plantTimer = setTimeout(askPlants, ms_)
+}
+watch([view, w, h], () => { if (plantsOn.value) schedulePlants(PLANT_ASK_MS) })
+watch(plantsOn, () => schedulePlants(0), { immediate: true })
+onUnmounted(() => { clearTimeout(plantTimer); clearTimeout(plantPoll) })
+const plantMarkers = computed(() => {
+  const v = view.value
+  const shown = mp.visible(plantItems.value, v.z)
+    .map(i => { const s = screen(i.lat, i.lon); return { ...i, sx: s.x, sy: s.y } })
+    .filter(m => onScreen({ x: m.sx, y: m.sy }))
+  return v.z >= mp.LABEL_Z ? ms.labels(shown, ms.LABEL_Z, w.value, h.value) : shown.map(m => ({ ...m, showLabel: false }))
+})
 const stationMarkers = computed(() => {
   const v = view.value
   const shown = ms.visible(stationItems.value, { fuel: fuelOn.value, ev: evOn.value, z: v.z })
     .map(i => { const s = screen(i.lat, i.lon); return { ...i, sx: s.x, sy: s.y } })
     .filter(m => onScreen({ x: m.sx, y: m.sy }))
   return ms.labels(shown, v.z, w.value, h.value)
+})
+// ---- the live air traffic (airtraffic.lua mapItems through settings.uiAirTraffic): asked every ma.POLL_MS while the
+// map is open; the layer's switch shows only while the feature is on
+const airOn = ref(stored("beamngEarth.map.air", "1") === "1")
+watch(airOn, on => store("beamngEarth.map.air", on ? "1" : "0"), { flush: "sync" })
+const airFeature = ref(false)
+const airItems = shallowRef([])
+function pollAir() {
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiAirTraffic and beamngEarth_settings.uiAirTraffic(${airOn.value ? "true" : "false"}) or nil`, r => {
+    airFeature.value = !!(r && r.status && r.status.on)
+    airItems.value = (r && Array.isArray(r.items)) ? r.items : []
+  })
+}
+const airTimer = setInterval(pollAir, ma.POLL_MS)
+pollAir()
+onUnmounted(() => clearInterval(airTimer))
+const airMarkers = computed(() => {
+  if (!airOn.value || !airFeature.value) return []
+  return ma.markers(airItems.value, view.value.z, screen, onScreen)
 })
 // Nearest for the car (finder.lua: its kind, the GPS, the message saying where)
 function nearestStation() {
@@ -2630,6 +2786,14 @@ const fmtLatLon = mm.fmtLatLon
   font-size: 13px; border-radius: 50%; background: rgba(20, 24, 28, 0.85); border: 2px solid #f0a020;
 }
 .marker.station.ev .station-icon { border-color: #3cc8ff; }
+.marker.station.plant .station-icon { border-color: #f2d22e; }
+.marker.station.plant.closed { opacity: 0.55; }
+.marker.aircraft { cursor: pointer; z-index: 3; }
+.marker.aircraft .aircraft-icon {
+  position: absolute; left: -11px; top: -11px; width: 22px; height: 22px;
+  fill: #ffd84a; stroke: rgba(0, 0, 0, 0.8); stroke-width: 1.2px;
+}
+.marker.aircraft.ground .aircraft-icon { fill: #b9c2cc; width: 16px; height: 16px; left: -8px; top: -8px; }
 .marker.place .pin {
   position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%;
   background: #ff9a3c; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);

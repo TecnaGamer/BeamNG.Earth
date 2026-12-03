@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -25,6 +26,7 @@ import credits  # noqa: E402
 import dem as demmod  # noqa: E402
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
+import genground  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
 import standins  # noqa: E402
@@ -113,8 +115,23 @@ class WordingTest(unittest.TestCase):
         self.assertIn(f'"{credits.IMAGERY["eox2016"]}"', text)
         self.assertIn(f'"{credits.full_label("dem:aws-terrarium")}"', text)
         self.assertIn(f'"{weather.CREDIT}"', text)
+        self.assertIn(f'"{credits.full_label(credits.IMS_ID)}"', text)
         for name in (demmod.MAPTERHORN["name"], demmod.AWS["name"]):
             self.assertIn(credits.ELEVATION[name], earthd.ELEVATION_CREDIT, name)
+
+    def test_local_snow_credit(self):
+        server = earthd.Server.__new__(earthd.Server)
+        server.imagery = None
+        server.weather = object()
+        server.snow = types.SimpleNamespace(field=None)
+        citation = credits.full_label(credits.IMS_ID)
+        self.assertIn("DOI 10.7265/N52R3PMC", citation)
+        self.assertEqual(credits.label(credits.IMS_ID), "NOAA IMS")
+        self.assertNotIn(citation, server.attribution())
+        server.snow.field = object()
+        expected = "; ".join((weather.CREDIT, citation, earthd.ELEVATION_CREDIT))
+        self.assertEqual(server.attribution_rest(), expected)
+        self.assertEqual(server.attribution(), expected)
 
     def test_ascii_only(self):
         """The game's UI font lacks most non-ASCII glyphs (the settings page found it): the overlay
@@ -263,6 +280,7 @@ class ServerTileCreditsTest(unittest.TestCase):
         self.assertIn("img:eox2016", coarse.credits)
         self.assertNotIn("img:usgs", coarse.credits)
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' credits: BNE_GEN_GROUND=off)
     def test_palette_tile_has_no_imagery_credit(self):
         s, a = self.make(credits.Credits())
 
@@ -279,6 +297,7 @@ class ServerTileCreditsTest(unittest.TestCase):
         self.assertTrue(info.stale)
         self.assertEqual(info.credits, {"dem:mapterhorn"})      # no imagery: elevation only
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' credits: BNE_GEN_GROUND=off)
     def test_retexture_updates_the_sources(self):
         """--colormatch: a stale tile's texture rendered again takes the new render's sources (the
         corrected texture names the S2 references; the DEM part stays)."""

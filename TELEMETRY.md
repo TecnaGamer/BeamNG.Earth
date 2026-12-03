@@ -124,7 +124,7 @@ only numbers (and in section 2 short model names and settings values), so no pos
 | field | example | why |
 |---|---|---|
 | requests per map service | `basemap.nationalmap.gov`: 88 requests, 2.8 MB, 0 errors, 0 rate-limited | BeamNG.Earth downloads from free public services (map data, elevation, photos). These counts show us whether we are putting too much load on any of them, so we can cache or slow down before a service blocks everyone. |
-| elevation tile reads by part of the app | `mapterhorn:grading:16:net`: 12 (the elevation service, the part of BeamNG.Earth that asked, the zoom level, and whether the tile came from your disk, another of the app's processes, the project's tile host or the service itself) | to see which parts of the app ask the free elevation service most, so we can cut those requests. At most 64 such counts a report; no tile numbers or positions. |
+| elevation tile reads by part of the app | `mapterhorn:grading:16:net`: 12 (the elevation service, the part of BeamNG.Earth that asked, the zoom level, and whether the tile came from your disk, another of the app's processes, the project's tile host or the service itself). `mapterhorn:standin` counts uses of temporary elevation answers, including reads from memory. | to see which parts of the app ask the free elevation service most, so we can cut those requests. At most 64 such counts a report; no tile numbers or positions. |
 
 Each report also carries a random id of the app's current run and the report's number in that run, so a report that
 is sent again (because its answer got lost) is counted only once.
@@ -144,6 +144,15 @@ the app may ask it to build them, the same way as the aerial packs above: the re
 and the version, at most once per square every 6 hours, only with the main switch on, and the server keeps the square
 to build it, not who asked. Prebuilt plans are only ever made by the project's own machine and signed; nothing your
 computer makes is uploaded.
+
+## Not telemetry: live air traffic
+
+The live air traffic (off by default) is not part of telemetry and is not sent to us. When you turn it on, the
+settings page first says what it sends and to whom: your approximate area (a point on a grid about 17 miles / 28 km
+wide, never your exact position) about every 15 seconds to adsb.lol (airplanes.live or adsb.fi when adsb.lol is busy),
+and, only with Flight routes on, the flight numbers around you to adsbdb.com. Nothing is sent while it is off or while
+you are not in the world. These services see your internet address, as any website does. The Network load counts above
+include requests to these services like any other.
 
 ## What happens to the data
 

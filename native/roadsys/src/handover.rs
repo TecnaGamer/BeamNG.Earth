@@ -33,7 +33,10 @@ pub const TAPER_M: f64 = 3.0;        // ... then fading out over this (only the 
 pub const PAST_EDGE_M: f64 = 0.15;   // the drop's half width: the part's half width + this (inside the slab: +0.45)
 pub const JOIN_M: f64 = 1.0;         // deck / ground parts' ends this near meet (roads.DECK_JOIN_M)
 pub const CLEAR_M: f64 = 0.5;        // a ground road's own surface: its half width + this keeps its ground
+pub const SEAT_DIR_M: f64 = 2.0;     // (666) an approach's way out of its end, over its first this many m
+pub const SEAT_COS: f64 = 0.94;     // (666) ... within 20 degrees of straight on: it carries the deck's line on
 pub const BACK_M: f64 = 30.0;        // m before the end line the deck's ground-level parts are cleared
+pub const SHARP_M: f64 = 0.25;       // m: the mouth pass's lateral weight of a hand-over node, 1 / (SHARP_M + its distance)^3
 pub const BLEND_M: f64 = 6.0;        // m past the hand-over the end's mismatch fades out over (quintic)
 pub const END_TOL_M: f64 = 0.30;     // an end hands over when its deck meets its ground this near (the median at its
                                      // nodes; each hand-over node too)
@@ -47,6 +50,9 @@ pub const TOP_ON_GROUND_M: f64 = END_TOL_M; // a top there goes only where it li
                                      // bridging a dip there stays)
 pub const REACH_M: f64 = FULL_M + TAPER_M + 2.0;
 pub const MIN_PART_M: f64 = 2.0;
+/// (630) an approach shorter than this is a stub into a junction: the roads meeting at its far end are the end's own
+/// (their surface over the deck's first metres, a roundabout's ring at a deck end, no road under it)
+pub const STUB_M: f64 = REACH_M;
 
 #[derive(Clone, Debug)]
 pub struct Part { pub pts: Vec<P2>, pub hw: f64 }
@@ -59,6 +65,13 @@ pub struct End {
     pub hw: f64,             // the drop's half width
     pub bb: [f64; 4],
     pub approach: Vec<usize>,
+    /// (630) the ground parts meeting a short approach (STUB_M) at its far end: a junction at the end, whose surface
+    /// over the deck's first metres is no road under it (on_ground leaves them out, as the approaches)
+    pub junction: Vec<usize>,
+    /// (M5, 627) the end line (unit, to the left of the way in) when the end is skewed (skew.rs), and its slope against
+    /// the way in: a point `lat` to the left of the line in lies on the end line `lat * sk` along it (0: square)
+    pub dir: Option<P2>,
+    pub sk: f64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,35 +108,93 @@ fn head(p: &[P2], reach: f64) -> Vec<P2> {
 
 fn mmkey(p: &[P2]) -> Vec<I2> { p.iter().map(|&q| mm2(q)).collect() }
 
+/// (627) m a skewed end's tip keeps off another line's surface; the half width taken for a railway or a waterway
+pub const TIP_CLEAR_M: f64 = 1.0;
+pub const TIP_OTHER_HW_M: f64 = 2.0;
+/// the skew's slope eased by these factors in turn until its tip is clear (then square)
+pub const TIP_EASE: [f64; 4] = [1.0, 0.75, 0.5, 0.25];
+
+fn seg_seg_dist(a: P2, b: P2, c: P2, d: P2) -> f64 {
+    if seg_x(a, b, c, d).is_some() { return 0.0; }
+    let pd = |q: P2, x: P2, y: P2| -> f64 {
+        let xy = sub(y, x);
+        let l2 = dot(xy, xy);
+        let u = if l2 > 0.0 { clampf(dot(sub(q, x), xy) / l2, 0.0, 1.0) } else { 0.0 };
+        dist(q, add(x, scale(xy, u)))
+    };
+    pd(a, c, d).min(pd(b, c, d)).min(pd(c, a, b)).min(pd(d, a, b))
+}
+
+fn in_tri(q: P2, a: P2, b: P2, c: P2) -> bool {
+    let (d1, d2, d3) = (cross(sub(b, a), sub(q, a)), cross(sub(c, b), sub(q, b)), cross(sub(a, c), sub(q, c)));
+    !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+}
+
+/// Is the tip of an end at p (t: into the deck, n: its left) skewed by slope k (deck half width hw) clear of the lines'
+/// surfaces (each line's half width + TIP_CLEAR_M)? The tip: the triangle past the square end line, between the square
+/// corner and the skewed one on the side where the end line runs back over the approach.
+fn tip_clear(p: P2, t: P2, n: P2, k: f64, hw: f64, lines: &[(&[P2], u8)], widths: &[f64]) -> bool {
+    let side = if k > 0.0 { -1.0 } else { 1.0 };       // (the corner at lateral side * hw lies k * side * hw along t)
+    let a = add(p, scale(n, side * hw));
+    let c = add(a, scale(t, k * side * hw));
+    for (li, (q, _kind)) in lines.iter().enumerate() {
+        let r = widths.get(li).copied().unwrap_or(TIP_OTHER_HW_M) + TIP_CLEAR_M;
+        for w in q.windows(2) {
+            if in_tri(w[0], p, a, c) || in_tri(w[1], p, a, c) { return false; }
+            if seg_seg_dist(w[0], w[1], p, a) <= r || seg_seg_dist(w[0], w[1], a, c) <= r || seg_seg_dist(w[0], w[1], c, p) <= r {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 impl Ends {
     /// The ground ends of the deck parts `bridges` (each part's line in the frame, its half width), the ground parts
     /// `grounds` (their lines and half widths: the approaches, and the roads whose surface keeps its ground) and the
     /// tunnel parts' lines; `s` the terrain lattice's square (m). Duplicates (a part read from two cells) count once.
     pub fn new(bridges: &[Part], grounds: Vec<Part>, tunnels: &[Vec<P2>], s: f64) -> Ends {
+        Ends::new_skewed(bridges, grounds, tunnels, s, None)
+    }
+
+    /// new, the ends skewed by skew.rs's rule when `skew` is given: (the other lines that may pass under a structure
+    /// (railways, waterways) with their kinds, per bridge part (bridges' order) the inventory's record or None). The
+    /// ground parts are the roads that may pass under (an end's own approaches left out).
+    #[allow(clippy::type_complexity)]
+    pub fn new_skewed(bridges: &[Part], grounds: Vec<Part>, tunnels: &[Vec<P2>], s: f64,
+                      skew: Option<(&[(Vec<P2>, u8)], &[Option<[f64; 4]>], &[bool])>) -> Ends {
         // (one copy of each part, in a canonical order: the same ends whatever order the cells came in)
         let mut seen: BTreeSet<Vec<I2>> = BTreeSet::new();
-        let mut br: Vec<(Vec<I2>, &Part)> = Vec::new();
-        for b in bridges {
+        let mut br: Vec<(Vec<I2>, &Part, usize)> = Vec::new();
+        for (bi, b) in bridges.iter().enumerate() {
             if b.pts.len() < 2 || !(b.hw > 0.0) || b.pts.iter().any(|q| !q.iter().all(|v| v.is_finite())) { continue; }
             let k = mmkey(&b.pts);
             let mut r = k.clone();
             r.reverse();
             let key = if r < k { r } else { k.clone() };
-            if seen.insert(key) { br.push((k, b)); }
+            if seen.insert(key) { br.push((k, b, bi)); }
         }
-        br.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut gs: Vec<(Vec<I2>, Part)> = Vec::new();
-        let mut gseen: BTreeSet<Vec<I2>> = BTreeSet::new();
-        for g in grounds {
+        // (a record per part: the first copy's, the parts' keys ordering the rest)
+        br.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        let mut gs: Vec<(Vec<I2>, Part, bool)> = Vec::new();
+        let mut gseen: BTreeMap<Vec<I2>, usize> = BTreeMap::new();
+        for (gi, g) in grounds.into_iter().enumerate() {
             if g.pts.len() < 2 || g.pts.iter().any(|q| !q.iter().all(|v| v.is_finite())) { continue; }
             let k = mmkey(&g.pts);
-            if gseen.insert(k.clone()) { gs.push((k, g)); }
+            // (627: a ground part whose surface cannot be cut along a skewed end line: its ends stay square)
+            let ns = skew.map(|x| x.2.get(gi).copied().unwrap_or(false)).unwrap_or(false);
+            match gseen.get(&k) {
+                Some(&j) => { if ns { gs[j].2 = true; } }
+                None => { gseen.insert(k.clone(), gs.len()); gs.push((k, g, ns)); }
+            }
         }
         gs.sort_by(|a, b| a.0.cmp(&b.0));
+        let noskew_g: Vec<bool> = gs.iter().map(|x| x.2).collect();
         let grounds: Vec<Part> = gs.into_iter().map(|x| x.1).collect();
         let gbb: Vec<[f64; 4]> = grounds.iter().map(|g| bbox(&g.pts, g.hw + CLEAR_M)).collect();
         let mut ends = Vec::new();
-        for (bi, (_k, b)) in br.iter().enumerate() {
+        let parts: Vec<&[P2]> = br.iter().map(|x| x.1.pts.as_slice()).collect();
+        for (bi, (_k, b, src)) in br.iter().enumerate() {
             if length(&b.pts) < MIN_PART_M { continue; }
             for side in 0..2 {
                 let line: Vec<P2> = if side == 0 { b.pts.clone() } else { b.pts.iter().rev().cloned().collect() };
@@ -132,7 +203,7 @@ impl Ends {
                 let own = dir(&line);
                 // (another deck part going on from here; a copy of this one, the same way on from the end (a road read
                 // whole and as its lane sections), is no other deck)
-                let joined = br.iter().enumerate().any(|(oj, (_k2, o))| {
+                let joined = br.iter().enumerate().any(|(oj, (_k2, o, _))| {
                     if oj == bi { return false; }
                     let ol: Vec<P2> = if dist(o.pts[0], p) < JOIN_M { o.pts.clone() }
                         else if dist(*o.pts.last().unwrap(), p) < JOIN_M { o.pts.iter().rev().cloned().collect() }
@@ -144,13 +215,55 @@ impl Ends {
                     .filter(|(_, g)| dist(g.pts[0], p) < JOIN_M || dist(*g.pts.last().unwrap(), p) < JOIN_M)
                     .map(|(i, _)| i).collect();
                 if approach.is_empty() { continue; }
+                let mut junction: Vec<usize> = Vec::new();
+                for &a in &approach {
+                    let g = &grounds[a];
+                    if length(&g.pts) >= STUB_M { continue; }
+                    let far = if dist(g.pts[0], p) < JOIN_M { *g.pts.last().unwrap() } else { g.pts[0] };
+                    for (gi, o) in grounds.iter().enumerate() {
+                        if gi == a || approach.contains(&gi) || junction.contains(&gi) { continue; }
+                        if dist(o.pts[0], far) < JOIN_M || dist(*o.pts.last().unwrap(), far) < JOIN_M { junction.push(gi); }
+                    }
+                }
+                junction.sort_unstable();
                 let path = head(&line, REACH_M);
                 if path.len() < 2 { continue; }
                 let mut cum = vec![0.0];
                 for w in path.windows(2) { let l = cum[cum.len() - 1] + dist(w[0], w[1]); cum.push(l); }
                 let hw = b.hw + PAST_EDGE_M;
-                let bb = bbox(&path, hw + 1.0);
-                ends.push(End { p, path, cum, hw, bb, approach });
+                let mut bb = bbox(&path, hw + 1.0);
+                // (627) the end's skew: the structure walked in from here, the lines that may pass under it
+                let (mut dir_e, mut sk) = (None, 0.0);
+                if let Some((crossed, nbi, _)) = skew.filter(|_| !approach.iter().any(|&gi| noskew_g[gi])) {
+                    let (inward, slen) = crate::skew::walk(&parts, bi, side);
+                    let mut lines: Vec<(&[P2], u8)> = grounds.iter().enumerate().filter(|(gi, _)| !approach.contains(gi))
+                        .map(|(_, g)| (g.pts.as_slice(), crate::skew::KIND_ROAD)).collect();
+                    lines.extend(crossed.iter().map(|(q, k)| (q.as_slice(), *k)));
+                    let rec = nbi.get(*src).copied().flatten();
+                    if let (Some(d), Some(t)) = (crate::skew::decide(&inward, slen, &lines, rec), unit(sub(path[1], path[0]))) {
+                        let n = [-t[1], t[0]];
+                        let (ux, uy) = (dot(d, t), dot(d, n));
+                        if uy > 1e-6 {
+                            // (the deck's tip past the square end line, over the approach, kept clear of every other
+                            // line's surface + TIP_CLEAR_M: the skew eased (TIP_EASE) until it is, else square)
+                            let widths: Vec<f64> = grounds.iter().enumerate().filter(|(gi, _)| !approach.contains(gi))
+                                .map(|(_, g)| g.hw).chain(crossed.iter().map(|_| TIP_OTHER_HW_M)).collect();
+                            for f in TIP_EASE {
+                                let k = ux / uy * f;
+                                if k == 0.0 { break; }
+                                // (and the skewed rows of both ends apart along the part: deck.rs set_skews' span rule)
+                                if absf(k) * b.hw * 2.0 + 2.0 * crate::part::SKEW_GAP_M < length(&b.pts)
+                                    && tip_clear(p, t, n, k, b.hw, &lines, &widths) {
+                                    dir_e = unit(add(n, scale(t, k)));
+                                    sk = k;
+                                    bb = bbox(&path, hw + 1.0 + absf(sk) * hw);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                ends.push(End { p, path, cum, hw, bb, approach, junction, dir: dir_e, sk });
             }
         }
         Ends { ends, grounds, gbb, s }
@@ -160,7 +273,7 @@ impl Ends {
     /// the approach: the first segment carried back), lat the distance off its line.
     pub fn local(&self, k: usize, q: P2) -> (f64, f64) {
         let e = &self.ends[k];
-        let mut best = (f64::INFINITY, 0.0);
+        let mut best = (f64::INFINITY, 0.0, 0.0);
         for j in 0..e.path.len() - 1 {
             let (a, b) = (e.path[j], e.path[j + 1]);
             let ab = sub(b, a);
@@ -171,8 +284,10 @@ impl Ends {
             if u < 0.0 && j > 0 { u = 0.0; }
             let c = add(a, scale(ab, u));
             let dd = dist(q, c);
-            if dd < best.0 { best = (dd, e.cum[j] + u * l2.sqrt()); }
+            if dd < best.0 { best = (dd, e.cum[j] + u * l2.sqrt(), if cross(ab, sub(q, a)) >= 0.0 { dd } else { -dd }); }
         }
+        // (627: a skewed end's d from its end line, `lat * sk` along the way in at `lat` to its left)
+        if e.sk != 0.0 { return (best.1 - best.2 * e.sk, best.0); }
         (best.1, best.0)
     }
 
@@ -189,11 +304,11 @@ impl Ends {
     }
 
     /// Is q on a ground road's own surface (projecting inside one of its segments within its half width + CLEAR_M),
-    /// other than end k's approaches?
+    /// other than end k's approaches and the junction at a short approach's far end?
     fn on_ground(&self, k: usize, q: P2) -> bool {
         let e = &self.ends[k];
         for (gi, g) in self.grounds.iter().enumerate() {
-            if !inside(&self.gbb[gi], q[0], q[1]) || e.approach.contains(&gi) { continue; }
+            if !inside(&self.gbb[gi], q[0], q[1]) || e.approach.contains(&gi) || e.junction.contains(&gi) { continue; }
             for w in g.pts.windows(2) {
                 let ab = sub(w[1], w[0]);
                 let l2 = dot(ab, ab);
@@ -201,6 +316,48 @@ impl Ends {
                 let u = dot(sub(q, w[0]), ab) / l2;
                 if !(u > 0.0 && u < 1.0) { continue; }
                 if dist(q, add(w[0], scale(ab, u))) <= g.hw + CLEAR_M { return true; }
+            }
+        }
+        false
+    }
+
+    /// (666) Is q within some end's seat band: past its end line (a lattice square short of it) and short of its drop
+    /// (a lattice square past it), within its half width + OWN_BAND_M + a lattice square: the squares a seat can raise
+    /// at any anchor's lattice (a geotile's content, built with no lattice, leaves its ground-placed items out there).
+    pub fn in_seat_band(&self, q: P2) -> bool {
+        let d0 = D0_SQUARES * self.s;
+        (0..self.ends.len()).any(|k| {
+            let (d, l) = self.local(k, q);
+            d >= -self.s && d < d0 + self.s && l <= self.ends[k].hw + OWN_BAND_M + self.s
+        })
+    }
+
+    /// (666) Does q keep its ground for end k's seat: on another ground road's surface (its half width + CLEAR_M + a
+    /// lattice square of its line), every road but end k's own approaches that carry its line on (leaving the end within
+    /// 20 degrees of straight on over their first SEAT_DIR_M): a road joining at the end at an angle, a twin's lane
+    /// still on the ground behind its own end line (Brasilia, Tokyo, Sydney: 12-16 cm steps on their lanes).
+    pub fn seat_keeps(&self, k: usize, q: P2) -> bool {
+        let e = &self.ends[k];
+        let way = match unit(sub(e.path[1.min(e.path.len() - 1)], e.path[0])) { Some(t) => t, None => return true };
+        let carries = |gi: usize| -> bool {
+            let g = &self.grounds[gi];
+            let n = g.pts.len();
+            if n < 2 { return false; }
+            let first = dist(g.pts[0], e.p) <= dist(g.pts[n - 1], e.p);
+            let at = |i: usize| if first { g.pts[i] } else { g.pts[n - 1 - i] };
+            let p0 = at(0);
+            let mut qq = at(1);
+            for i in 1..n { qq = at(i); if dist(qq, p0) >= SEAT_DIR_M { break; } }
+            unit(sub(qq, p0)).map_or(false, |t| dot(t, way) <= -SEAT_COS)
+        };
+        for (gi, g) in self.grounds.iter().enumerate() {
+            if e.approach.contains(&gi) && carries(gi) { continue; }
+            for w in g.pts.windows(2) {
+                let ab = sub(w[1], w[0]);
+                let l2 = dot(ab, ab);
+                if l2 <= 0.0 { continue; }
+                let u = clampf(dot(sub(q, w[0]), ab) / l2, 0.0, 1.0);
+                if dist(q, add(w[0], scale(ab, u))) <= g.hw + CLEAR_M + self.s { return true; }
             }
         }
         false
@@ -236,18 +393,55 @@ impl Ends {
         best
     }
 
-    /// The ends' boxes (x0, y0, x1, y1) grown by m: where a zone may reach.
+    /// The same oriented search window used by the zone, with room for its lattice corners.
     pub fn boxes(&self, grow: f64) -> Vec<[f64; 4]> {
-        self.ends.iter().map(|e| {
-            let back = BACK_M + e.hw + 2.0 * self.s + grow;
-            let mut b = e.bb;
-            b = [b[0].min(e.p[0] - back), b[1].min(e.p[1] - back), b[2].max(e.p[0] + back), b[3].max(e.p[1] + back)];
-            [b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow]
+        self.ends.iter().filter_map(|e| {
+            let t = unit(sub(*e.path.get(1)?, e.p))?;
+            let (bb, _, _, _) = zone_bounds(e, self.s, t, [-t[1], t[0]]);
+            Some([bb[0] - grow, bb[1] - grow, bb[2] + grow, bb[3] + grow])
         }).collect()
     }
 }
 
 // ------------------------------------------------------------------------------------------------------------- zone
+
+/// Components of end windows which can affect the same lattice square. Return indices
+/// into the caller's boxes. Invalid windows contribute no geometry.
+pub fn end_groups(boxes: &[[f64; 4]], square: f64) -> Vec<Vec<usize>> {
+    if !square.is_finite() || square <= 0.0 { return Vec::new(); }
+    let mut order: Vec<_> = (0..boxes.len()).filter(|&i| {
+        let b = boxes[i];
+        b.iter().all(|v| v.is_finite()) && b[0] <= b[2] && b[1] <= b[3]
+    }).collect();
+    order.sort_by(|&i, &j| boxes[i][0].total_cmp(&boxes[j][0]).then(i.cmp(&j)));
+
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while i != parent[i] {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<_> = (0..boxes.len()).collect();
+    let mut active: Vec<usize> = Vec::new();
+    for &i in &order {
+        let b = boxes[i];
+        active.retain(|&j| boxes[j][2] + square >= b[0]);
+        for &j in &active {
+            if boxes[j][3] + square >= b[1] && b[3] + square >= boxes[j][1] {
+                let a = root(&mut parent, i);
+                let c = root(&mut parent, j);
+                parent[a.max(c)] = a.min(c);
+            }
+        }
+        active.push(i);
+    }
+    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    for i in order {
+        groups.entry(root(&mut parent, i)).or_default().push(i);
+    }
+    groups.into_values().collect()
+}
 
 /// A triangle soup (the deck's shape, every material): vertex positions and texture coordinates, triangles CCW seen
 /// from outside, a material per triangle.
@@ -257,7 +451,10 @@ pub struct Soup { pub p: Vec<[f64; 3]>, pub uv: Vec<[f64; 2]>, pub t: Vec<[u32; 
 /// The terrain lattice round the ends: node (i0 + a, j0 + b) at (x, y) = ((i0 + a) s, (j0 + b) s), its quantised
 /// height z (with the drop) and its drop (row-major in b, a).
 #[derive(Clone, Debug, Default)]
-pub struct Grid { pub i0: i64, pub j0: i64, pub nx: usize, pub ny: usize, pub s: f64, pub z: Vec<f64>, pub drop: Vec<f64> }
+pub struct Grid { pub i0: i64, pub j0: i64, pub nx: usize, pub ny: usize, pub s: f64, pub z: Vec<f64>, pub drop: Vec<f64>,
+                  /// (666) the nodes' unseated heights, quantised as the terrain quantises them (empty: none given;
+                  /// NaN at a node: as z there): what Grid::pre reads a seated node by
+                  pub pre: Vec<f64> }
 
 impl Grid {
     fn node(&self, i: i64, j: i64) -> Option<(f64, f64)> {
@@ -269,6 +466,19 @@ impl Grid {
         Some((z, d))
     }
     fn xy(&self, i: i64, j: i64) -> P2 { [i as f64 * self.s, j as f64 * self.s] }
+    /// (666) The ground at a node before the cut: a node the abutment's seat raised (drop < 0) as it lay, any other
+    /// as it is (a dropped one after its drop, as zone has always judged it). zone makes its choices on this and builds
+    /// on node()'s, so a seat changes no end's or square's choice, only the height built on.
+    fn pre(&self, i: i64, j: i64) -> Option<f64> {
+        let (z, d) = self.node(i, j)?;
+        if d < 0.0 && !self.pre.is_empty() {
+            // (the unseated lattice the caller quantised itself: the seated height less the lift, quantised again,
+            // could land in another bin than the unseated build's own; Codex review of the seat)
+            let k = (j - self.j0) as usize * self.nx + (i - self.i0) as usize;
+            if let Some(&v) = self.pre.get(k) { if v.is_finite() { return Some(v); } }
+        }
+        Some(if d < 0.0 { z + d } else { z })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -344,6 +554,70 @@ fn ray_tri(p: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
 /// The deck rebuilt over the lattice squares round the ground ends (see the module notes). `top`: the material of the
 /// deck's drivable top; `tile_uv`: m per texture repeat of the polygons (world xy / it).
 pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, None, None, None)
+}
+
+/// (t1i, the underwater boxes' mouths) What a shape that is one tile's piece of a longer top needs to hand over as
+/// the whole would: `tops`, the whole top's faces round the ends (a tunnel floor's own profile: the end's mismatch,
+/// whether it hands over and the zone's heights are read on them too, so each tile's piece decides alike; a tile
+/// holding a sliver of the slab's end kept it whole, the other tile cleared its own), and `own`, the tile's quad in
+/// the lattice's frame: a zone polygon only in the squares whose centre it holds (each square's once).
+#[derive(Clone, Debug, Default)]
+pub struct ZoneRef { pub tops: Vec<[[f64; 3]; 3]>, pub own: Option<[P2; 4]> }
+
+fn in_quad(q: &[P2; 4], p: P2) -> bool {
+    let (mut pos, mut neg) = (true, true);
+    for k in 0..4 {
+        let (a, b) = (q[k], q[(k + 1) % 4]);
+        let t = cross(sub(b, a), sub(p, a));
+        if t < 0.0 { pos = false; }
+        if t > 0.0 { neg = false; }
+    }
+    pos || neg
+}
+
+/// zone with a reference (None: zone itself).
+pub fn zone_ref(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Option<&ZoneRef>) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, zr, None, None)
+}
+
+/// The drawn deck's top over the lattice nodes as zone reads it (node -> the top nearest its ground before the cut, or
+/// None): seat_plan's, handed to zone_tops so the mesh decides by the very values the seat was decided by.
+pub type Tops = BTreeMap<(i64, i64), Option<f64>>;
+
+/// (666) zone() deciding by `tops` (seat_plan's) wherever they hold a node: the seat's own decision, bit for bit.
+pub fn zone_tops(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, tops: &Tops) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, None, None, Some(tops))
+}
+
+/// Rebuild with optional whole-slab faces, tile ownership and previously sampled node tops.
+pub fn zone_ref_tops(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64,
+                     zr: Option<&ZoneRef>, tops: Option<&Tops>) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, zr, None, tops)
+}
+
+/// (666) The abutment's seat, decided by the zone itself: on the unseated lattice g (no node seated) and the drawn
+/// deck `soup`, the undropped corners of the squares the zone rebuilds or clears (its U and Z squares, active ends
+/// only) whose drawn top lies over their ground by END_TOL_M at most, each with that top (lattice node, its height),
+/// in node order. The terrain raised there to these heights is the ground the zone then builds on: one decision.
+pub fn seat_plan(soup: &Soup, top: u32, ends: &Ends, g: &Grid) -> (Vec<((i64, i64), f64)>, Tops) {
+    let mut plan = (Vec::new(), Tops::new());
+    let _ = zone_with(soup, top, ends, g, 1.0, None, Some(&mut plan), None);
+    plan
+}
+
+fn zone_bounds(e: &End, s: f64, t0: P2, n0: P2) -> ([f64; 4], f64, f64, f64) {
+    let lat = e.hw + 2.0 * s;
+    let skx = absf(e.sk) * lat;      // (627: a skewed end's line reaches this far along either way)
+    let far = D0_SQUARES * s + BLEND_M + 2.0 * s + skx;
+    let back = BACK_M + skx;
+    let corners = [add(e.p, add(scale(t0, -back), scale(n0, lat))), add(e.p, add(scale(t0, -back), scale(n0, -lat))),
+               add(e.p, add(scale(t0, far), scale(n0, lat))), add(e.p, add(scale(t0, far), scale(n0, -lat)))];
+    (bbox(&corners, s), lat, back, far)
+}
+
+fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Option<&ZoneRef>,
+             plan: Option<&mut (Vec<((i64, i64), f64)>, Tops)>, seat_tops: Option<&Tops>) -> (Soup, ZoneStats) {
     let mut st = ZoneStats { ends: ends.ends.len(), ..Default::default() };
     let s = g.s;
     let d0 = D0_SQUARES * s;
@@ -356,15 +630,12 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     let mut raw: BTreeMap<(i64, i64), (Raw, usize, f64)> = BTreeMap::new();
     for (k, e) in ends.ends.iter().enumerate() {
         let Some((t0, n0)) = frames[k] else { continue };
-        let lat = e.hw + 2.0 * s;
-        let far = d0 + BLEND_M + 2.0 * s;
-        let corners = [add(e.p, add(scale(t0, -BACK_M), scale(n0, lat))), add(e.p, add(scale(t0, -BACK_M), scale(n0, -lat))),
-                       add(e.p, add(scale(t0, far), scale(n0, lat))), add(e.p, add(scale(t0, far), scale(n0, -lat)))];
-        let bb = bbox(&corners, s);
+        let (bb, lat, back, far) = zone_bounds(e, s, t0, n0);
         let (i0, i1) = ((bb[0] / s).floor() as i64, (bb[2] / s).floor() as i64);
         let (j0, j1) = ((bb[1] / s).floor() as i64, (bb[3] / s).floor() as i64);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
+        // A square must have all four nodes in the supplied grid. Remote ends cannot contribute.
+        for j in j0.max(g.j0)..=j1.min(g.j0.saturating_add(g.ny as i64).saturating_sub(2)) {
+            for i in i0.max(g.i0)..=i1.min(g.i0.saturating_add(g.nx as i64).saturating_sub(2)) {
                 let cs = corners_of(i, j);
                 let mut known = true;
                 let mut any_in = false;
@@ -376,7 +647,7 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
                     }
                     let q = sub(g.xy(a, b), e.p);
                     let (dd, ll) = (dot(q, t0), absf(dot(q, n0)));
-                    if dd >= -BACK_M && dd <= far && ll <= lat { any_in = true; }
+                    if dd >= -back && dd <= far && ll <= lat { any_in = true; }
                 }
                 if !known || !any_in { continue; }
                 let c = [(i as f64 + 0.5) * s, (j as f64 + 0.5) * s];
@@ -395,26 +666,38 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
         d < d0 && l <= ends.ends[k].hw
     };
     // (2) the deck's top near each node: the hit nearest the node's own ground (before the drop)
+    let bins = |i, j| g.xy(i, j).map(|v| (v / 4.0).floor() as i64);
+    let grid_min = bins(g.i0, g.j0);
+    let grid_max = bins(g.i0.saturating_add(g.nx.saturating_sub(1) as i64),
+                        g.j0.saturating_add(g.ny.saturating_sub(1) as i64));
     let mut top_grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    // (the shape's own top faces, then the reference's)
+    let mut tops: Vec<[[f64; 3]; 3]> = Vec::new();
     for k in 0..soup.t.len() {
         if soup.m[k] != top { continue; }
         let t = soup.t[k];
-        let pts = [soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]];
+        tops.push([soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]]);
+    }
+    if let Some(r) = zr { tops.extend(r.tops.iter().cloned()); }
+    for (k, pts) in tops.iter().enumerate() {
         let n = normal3(pts[0], pts[1], pts[2]);
         if !(n[2] > 0.45 * n3(n)) { continue; }
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for v in &pts { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
+        for v in pts.iter() { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
         let (a0, a1, b0, b1) = ((x0 / 4.0).floor() as i64, (x1 / 4.0).floor() as i64, (y0 / 4.0).floor() as i64, (y1 / 4.0).floor() as i64);
-        if (a1 - a0 + 1) * (b1 - b0 + 1) > 40000 { continue; }
-        for a in a0..=a1 { for b in b0..=b1 { top_grid.entry((a, b)).or_default().push(k); } }
+        if (a1 as i128 - a0 as i128 + 1).saturating_mul(b1 as i128 - b0 as i128 + 1) > 40000 { continue; }
+        // Only lattice nodes in this job query this index.
+        for a in a0.max(grid_min[0])..=a1.min(grid_max[0]) {
+            for b in b0.max(grid_min[1])..=b1.min(grid_max[1]) {
+                top_grid.entry((a, b)).or_default().push(k);
+            }
+        }
     }
     let deck_at = |x: f64, y: f64, near: f64| -> Option<f64> {
         let mut best: Option<f64> = None;
         if let Some(v) = top_grid.get(&((x / 4.0).floor() as i64, (y / 4.0).floor() as i64)) {
             for &k in v {
-                let t = soup.t[k];
-                let pts = [soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]];
-                if let Some(z) = ray_tri(&pts, x, y) {
+                if let Some(z) = ray_tri(&tops[k], x, y) {
                     if absf(z - near) <= 3.0 && best.map_or(true, |b| absf(z - near) < absf(b - near)) { best = Some(z); }
                 }
             }
@@ -426,6 +709,7 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     for &(i, j) in raw.keys() {
         for c in corners_of(i, j) {
             if dk.contains_key(&c) { continue; }
+            if let Some(v) = seat_tops.and_then(|t| t.get(&c)) { dk.insert(c, *v); continue; }
             let (z, dr) = g.node(c.0, c.1).unwrap();
             let q = g.xy(c.0, c.1);
             dk.insert(c, deck_at(q[0], q[1], z + dr));
@@ -434,33 +718,44 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     // (3) per end: the mismatch at its hand-over nodes (end-side undropped corners of its H squares under its deck:
     // ground - deck top); active when their median is within END_TOL_M (else the deck is kept whole: a deck end high
     // over or buried under its ground is the profile's to fix, not a hand-over's)
+    // (666: decided on the ground before the cut, z + dr: a node the abutment's seat raised, dr < 0, counts as it lay,
+    // so the seat changes no end's or square's choice, only the height built on; the seat follows the published top,
+    // the faces here may lie 0.3 m under it, and its raised node had turned an end's square to a kept deck buried under
+    // the ground, Birmingham 52.5115 N 1.8648 W)
+    // (the ground before the cut at a node: a seated one's as it lay; a dropped one's after its drop, as ever)
     let mut mism: BTreeMap<usize, BTreeMap<(i64, i64), (f64, f64)>> = BTreeMap::new();     // end -> node -> (lat, m)
+    let mut mism_pre: BTreeMap<usize, BTreeMap<(i64, i64), f64>> = BTreeMap::new();        // end -> node -> |m| before the cut
     for (&(i, j), &(r, k, _)) in &raw {
         if r != Raw::H { continue; }
         let Some((_t0, n0)) = frames[k] else { continue };
         for c in corners_of(i, j) {
             let (z, dr) = g.node(c.0, c.1).unwrap();
             if dr > 0.0 || !end_side(k, c.0, c.1) { continue; }
-            if let Some(dz) = dk[&c] { mism.entry(k).or_default().insert(c, (dot(sub(g.xy(c.0, c.1), ends.ends[k].p), n0), z - dz)); }
+            if let Some(dz) = dk[&c] {
+                mism.entry(k).or_default().insert(c, (dot(sub(g.xy(c.0, c.1), ends.ends[k].p), n0), z - dz));
+                mism_pre.entry(k).or_default().insert(c, absf(g.pre(c.0, c.1).unwrap() - dz));
+            }
         }
     }
     let mut active: BTreeSet<usize> = BTreeSet::new();
     let mut level: BTreeMap<usize, f64> = BTreeMap::new();         // the end's ground at its hand-over (median)
     for (&k, v) in &mism {
-        let mut a: Vec<f64> = v.values().map(|x| absf(x.1)).collect();
+        let mut a: Vec<f64> = mism_pre[&k].values().copied().collect();
         a.sort_by(|p, q| p.partial_cmp(q).unwrap());
         if a.is_empty() { continue; }
         let med = a[a.len() / 2];
         if med <= END_TOL_M {
             active.insert(k);
-            let mut zs: Vec<f64> = v.keys().map(|c| g.node(c.0, c.1).unwrap().0).collect();
+            let mut zs: Vec<f64> = v.keys().map(|c| g.pre(c.0, c.1).unwrap()).collect();
             zs.sort_by(|p, q| p.partial_cmp(q).unwrap());
             level.insert(k, zs[zs.len() / 2]);
         }
     }
-    // (the blend's samples: the hand-over nodes within the tolerance)
+    // (the blend's samples: the hand-over nodes within the tolerance before the cut, each with its mismatch after it:
+    // the blend fades a seated node's height out over BLEND_M, not within its square)
     for (k, v) in mism.iter_mut() {
-        v.retain(|_c, x| absf(x.1) <= END_TOL_M);
+        let mp = &mism_pre[k];
+        v.retain(|c, _x| mp[c] <= END_TOL_M);
         if active.contains(k) { for x in v.values() { st.max_mismatch_mm = st.max_mismatch_mm.max(absf(x.1) * 1000.0); } }
     }
     st.ends_kept = st.ends - active.len();
@@ -493,10 +788,10 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
                     let mut ok = want;
                     for &(a, b) in &cs {
                         if !ok { break; }
-                        let (z, dr) = g.node(a, b).unwrap();
+                        let (_z, dr) = g.node(a, b).unwrap();
                         match dk[&(a, b)] {
                             None => { if dr > 0.0 { ok = false; } }
-                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(z - dz) > END_TOL_M { ok = false; } }
+                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(g.pre(a, b).unwrap() - dz) > END_TOL_M { ok = false; } }
                         }
                     }
                     if ok && !zs.is_empty() {
@@ -509,6 +804,24 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
             }
         }
         cls.insert((i, j), (c, k));
+    }
+    if let Some(out) = plan {
+        // (666: seat_plan's: the corners the zone builds on, raised to the drawn top it builds to)
+        let mut t: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        for (&(i, j), &(c, k)) in &cls {
+            if c == Cls::Keep { continue; }
+            for cn in corners_of(i, j) {
+                let (_z, dr) = g.node(cn.0, cn.1).unwrap();
+                // (its end's side only, the deck's first squares: the blend's side corners meet the kept deck beside)
+                if dr > 0.0 || !end_side(k, cn.0, cn.1) { continue; }
+                let Some(dz) = dk[&cn] else { continue };
+                let pz = g.pre(cn.0, cn.1).unwrap();
+                if dz > pz && dz - pz <= END_TOL_M && !ends.seat_keeps(k, g.xy(cn.0, cn.1)) { t.insert(cn, dz); }
+            }
+        }
+        out.0.extend(t);
+        out.1 = dk.clone();
+        return (Soup::default(), st);
     }
     // squares kept whole (their deck as it was) whose corner a zone square shares: there the zone takes the deck's
     // own height (no fade), so the seam is exact
@@ -537,7 +850,15 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
                         None => 0.0,
                         Some(v) => {
                             let (mut sw, mut sm) = (0.0, 0.0);
-                            for &(lv, mv) in v.values() { let w = 1.0 / (1.0 + absf(lv - l)); sw += w; sm += w * mv; }
+                            // (t1i, with a reference: the nodes beside it count far more, 1 / (SHARP_M + |dl|)^3: one
+                            // mean over the whole mouth left each node's own few cm in its one square, 4-5 cm second
+                            // differences across the Harbor Tunnel's south and Fort McHenry's east mouths. The decks'
+                            // ends as before)
+                            for &(lv, mv) in v.values() {
+                                let w = if zr.is_some() { let a = SHARP_M + absf(lv - l); 1.0 / (a * a * a) }
+                                        else { 1.0 / (1.0 + absf(lv - l)) };
+                                sw += w; sm += w * mv;
+                            }
                             if sw > 0.0 { sm / sw } else { 0.0 }
                         }
                     };
@@ -553,8 +874,9 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
         let v: Vec<f64> = corners_of(i, j).iter().filter_map(|c| corner_z.get(c).cloned()).collect();
         (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
     };
+    // (a square's ground before the cut: what its cleared approach squares' tops are judged by)
     let ground_rng = |i: i64, j: i64| -> (f64, f64) {
-        let v: Vec<f64> = corners_of(i, j).iter().map(|&(a, b)| g.node(a, b).unwrap().0).collect();
+        let v: Vec<f64> = corners_of(i, j).iter().map(|&(a, b)| g.pre(a, b).unwrap()).collect();
         (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
     };
     let mut out = Soup::default();
@@ -641,6 +963,9 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     // (5) the zone's polygons: corners, the kept deck's vertices on their edges, fanned from the centre
     for &(i, j) in &zkeys {
         let (x0, y0, x1, y1) = (i as f64 * s, j as f64 * s, (i + 1) as f64 * s, (j + 1) as f64 * s);
+        if let Some(q) = zr.and_then(|r| r.own.as_ref()) {
+            if !in_quad(q, [(x0 + x1) / 2.0, (y0 + y1) / 2.0]) { continue; }
+        }
         let cz = |a: i64, b: i64| corner_z[&(a, b)];
         let corners = [((i, j), [x0, y0]), ((i + 1, j), [x1, y0]), ((i + 1, j + 1), [x1, y1]), ((i, j + 1), [x0, y1])];
         // neighbours across edge 0 (south), 1 (east), 2 (north), 3 (west)
@@ -688,10 +1013,28 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
 
 // ------------------------------------------------------------------------------------------------ probes' input files
 
-/// A zone's whole input as bytes ("RSHOVER1": the parts the ends are made of, the lattice, the soup), so the same
-/// build can be run again by the CLI (`roadsys handover IN`) on another platform and its bytes compared.
-pub fn encode_input(bridges: &[Part], grounds: &[Part], tunnels: &[Vec<P2>], soup: &Soup, top: u32, g: &Grid, tile_uv: f64) -> Vec<u8> {
-    let mut b: Vec<u8> = b"RSHOVER1".to_vec();
+/// (627) The skew's own inputs (Ends::new_skewed): the other lines that may pass under a structure with their kinds,
+/// per bridge part the inventory's record.
+#[derive(Clone, Debug, Default)]
+pub struct SkewIn { pub crossed: Vec<(Vec<P2>, u8)>, pub nbi: Vec<Option<[f64; 4]>>, pub noskew: Vec<bool> }
+
+impl Ends {
+    /// Ends::new, or new_skewed with sk's lines and records.
+    pub fn build(bridges: &[Part], grounds: Vec<Part>, tunnels: &[Vec<P2>], s: f64, sk: Option<&SkewIn>) -> Ends {
+        match sk {
+            None => Ends::new(bridges, grounds, tunnels, s),
+            Some(k) => Ends::new_skewed(bridges, grounds, tunnels, s, Some((&k.crossed, &k.nbi, &k.noskew))),
+        }
+    }
+}
+
+/// A zone's whole input as bytes ("RSHOVER1": the parts the ends are made of, the lattice, the soup; "RSHOVER2" (627)
+/// with the skew's inputs), so the same build can be run again by the CLI (`roadsys handover IN`) on another platform
+/// and its bytes compared.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_input(bridges: &[Part], grounds: &[Part], tunnels: &[Vec<P2>], soup: &Soup, top: u32, g: &Grid, tile_uv: f64,
+                    sk: Option<&SkewIn>) -> Vec<u8> {
+    let mut b: Vec<u8> = if sk.is_some() { b"RSHOVER2".to_vec() } else { b"RSHOVER1".to_vec() };
     let f = |b: &mut Vec<u8>, v: f64| b.extend_from_slice(&v.to_le_bytes());
     let u = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
     f(&mut b, g.s);
@@ -713,6 +1056,21 @@ pub fn encode_input(bridges: &[Part], grounds: &[Part], tunnels: &[Vec<P2>], sou
     for v in &g.z { f(&mut b, *v); }
     for v in &g.drop { f(&mut b, *v); }
     f(&mut b, tile_uv);
+    if let Some(k) = sk {
+        u(&mut b, k.crossed.len() as u32);
+        for (q, kind) in &k.crossed { u(&mut b, *kind as u32); u(&mut b, q.len() as u32); for p in q { f(&mut b, p[0]); f(&mut b, p[1]); } }
+        u(&mut b, k.nbi.len() as u32);
+        for n in &k.nbi {
+            match n { None => u(&mut b, 0), Some(v) => { u(&mut b, 1); for c in v { f(&mut b, *c); } } }
+        }
+        u(&mut b, k.noskew.len() as u32);
+        for &x in &k.noskew { u(&mut b, x as u32); }
+    }
+    // (666: the unseated lattice, when given: a trailing block, so inputs without one read as before)
+    if !g.pre.is_empty() {
+        b.extend_from_slice(b"RSHOPRE1");
+        for v in &g.pre { f(&mut b, *v); }
+    }
     b
 }
 
@@ -740,7 +1098,8 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
         fn f(&mut self) -> Result<f64, String> { Ok(f64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
     }
     let mut r = R { b, i: 0 };
-    if r.take(8)? != b"RSHOVER1" { return Err("handover input: bad magic".into()); }
+    let tag = r.take(8)?.to_vec();
+    if tag != b"RSHOVER1" && tag != b"RSHOVER2" { return Err("handover input: bad magic".into()); }
     let s = r.f()?;
     let mut lists: Vec<Vec<Part>> = Vec::new();
     for _ in 0..2 {
@@ -770,13 +1129,34 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
     let top = r.u()?;
     let (i0, j0) = (r.i()?, r.i()?);
     let (nx, ny) = (r.u()? as usize, r.u()? as usize);
-    let mut g = Grid { i0, j0, nx, ny, s, z: Vec::new(), drop: Vec::new() };
+    let mut g = Grid { i0, j0, nx, ny, s, z: Vec::new(), drop: Vec::new(), pre: Vec::new() };
     for _ in 0..nx * ny { g.z.push(r.f()?); }
     for _ in 0..nx * ny { g.drop.push(r.f()?); }
     let tile_uv = r.f()?;
+    let mut sk: Option<SkewIn> = None;
+    if tag == b"RSHOVER2" {
+        let mut k = SkewIn::default();
+        let nc = r.u()? as usize;
+        for _ in 0..nc {
+            let kind = r.u()? as u8;
+            let n = r.u()? as usize;
+            let mut q = Vec::with_capacity(n.min(1 << 20));
+            for _ in 0..n { q.push([r.f()?, r.f()?]); }
+            k.crossed.push((q, kind));
+        }
+        let nn = r.u()? as usize;
+        for _ in 0..nn { k.nbi.push(if r.u()? == 1 { Some([r.f()?, r.f()?, r.f()?, r.f()?]) } else { None }); }
+        let nk = r.u()? as usize;
+        for _ in 0..nk { k.noskew.push(r.u()? == 1); }
+        sk = Some(k);
+    }
+    if r.i + 8 <= r.b.len() && &r.b[r.i..r.i + 8] == b"RSHOPRE1" {
+        r.i += 8;
+        for _ in 0..nx * ny { g.pre.push(r.f()?); }
+    }
     let grounds = lists.pop().unwrap();
     let bridges = lists.pop().unwrap();
-    let ends = Ends::new(&bridges, grounds, &tunnels, s);
+    let ends = Ends::build(&bridges, grounds, &tunnels, s, sk.as_ref());
     let mut drops = Vec::with_capacity(nx * ny);
     for b in 0..ny { for a in 0..nx { let q = g.xy(i0 + a as i64, j0 + b as i64); drops.push(ends.drop_at(q[0], q[1])); } }
     let (out, st) = zone(&soup, top, &ends, &g, tile_uv);
@@ -785,10 +1165,36 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn connected_end_windows() {
+        let boxes = [[8., 0., 12., 2.], [0., 0., 3., 2.], [4., 3., 7., 5.],
+                     [0., 9., 12., 10.], [f64::NAN, 0., 0., 0.]];
+        assert_eq!(end_groups(&boxes, 1.), vec![vec![1, 2, 0], vec![3]]);
+        assert!(end_groups(&boxes, 0.).is_empty());
+    }
+
+    #[test]
+    fn a_junction_at_a_short_approachs_far_end_is_the_ends_own() {
+        // a deck from x = 0 west to -40, a 3 m stub east of its end into a ring road whose surface (half width 5)
+        // reaches over the deck's first metres: dropped there as at a plain end; a road crossing under it is not
+        let deck = Part { pts: vec![[0.0, 0.0], [-40.0, 0.0]], hw: 5.0 };
+        let stub = Part { pts: vec![[0.0, 0.0], [3.0, 0.0]], hw: 4.0 };
+        let ring = Part { pts: vec![[3.0, 0.0], [3.0, 20.0]], hw: 5.0 };
+        let e = Ends::new(&[deck.clone()], vec![stub.clone(), ring.clone()], &[], 1.0);
+        assert_eq!(e.ends.len(), 1);
+        assert!(e.drop_at(-2.0, 1.0) > 0.0, "the ring at the end is the end's junction");
+        // (a long approach: the roads at its far end are no junction of the end's)
+        let long = Part { pts: vec![[0.0, 0.0], [30.0, 0.0]], hw: 4.0 };
+        let ring2 = Part { pts: vec![[-3.0, -20.0], [-3.0, 20.0]], hw: 5.0 };
+        let f = Ends::new(&[deck], vec![long, ring2], &[], 1.0);
+        assert_eq!(f.drop_at(-2.0, 1.0), 0.0, "a road under the deck keeps its ground");
+    }
+
     use super::*;
 
     fn flat_grid(i0: i64, j0: i64, n: usize, s: f64, z: f64, ends: &Ends) -> Grid {
-        let mut g = Grid { i0, j0, nx: n, ny: n, s, z: vec![0.0; n * n], drop: vec![0.0; n * n] };
+        let mut g = Grid { i0, j0, nx: n, ny: n, s, z: vec![0.0; n * n], drop: vec![0.0; n * n], pre: Vec::new() };
         for b in 0..n { for a in 0..n {
             let (x, y) = ((i0 + a as i64) as f64 * s, (j0 + b as i64) as f64 * s);
             let d = ends.drop_at(x, y);
@@ -817,6 +1223,38 @@ mod tests {
         let b = Part { pts: vec![[0.3, 0.2], [60.0, 0.2]], hw: 4.0 };
         let gnd = Part { pts: vec![[-40.0, 0.2], [0.3, 0.2]], hw: 4.0 };
         Ends::new(&[b], vec![gnd], &[], 1.0)
+    }
+
+    /// (627) A 40 m overpass over a road at 60 degrees ends along it: the drop starts D0 past the skewed end line on
+    /// either side (0.577 m along per m across); a waterway crossed the same way skews it too; a viaduct's is square.
+    #[test]
+    fn a_skewed_end_drops_from_its_own_line() {
+        let b = Part { pts: vec![[0.3, 0.2], [40.3, 0.2]], hw: 4.0 };
+        let gnd = Part { pts: vec![[-40.0, 0.2], [0.3, 0.2]], hw: 4.0 };
+        let road = Part { pts: vec![[20.3 - 25.0, 0.2 - 43.30127018922193], [20.3 + 25.0, 0.2 + 43.30127018922193]], hw: 3.5 };
+        let none: Vec<(Vec<P2>, u8)> = Vec::new();
+        let e = Ends::new_skewed(&[b.clone()], vec![gnd.clone(), road.clone()], &[], 1.0, Some((&none, &[], &[])));
+        let k = e.ends.iter().position(|x| dist(x.p, [0.3, 0.2]) < 1e-9).unwrap();
+        assert!((e.ends[k].sk - 0.5773502691896257).abs() < 1e-9, "{:?}", e.ends[k].sk);
+        assert_eq!(e.drop_at(3.0, 3.2), 0.0);           // (left: the line 1.73 m in)
+        assert!(e.drop_at(4.0, 3.2) > 0.0);
+        assert!(e.drop_at(0.5, -2.8) > 0.0);            // (right: the line 1.73 m back)
+        let sq = Ends::new(&[b.clone()], vec![gnd.clone(), road.clone()], &[], 1.0);
+        assert_eq!(sq.drop_at(0.5, -2.8), 0.0);
+        let water = vec![(road.pts.clone(), crate::skew::KIND_WATER)];
+        let w = Ends::new_skewed(&[b.clone()], vec![gnd.clone()], &[], 1.0, Some((&water, &[], &[])));
+        assert!(w.ends.iter().any(|x| x.sk != 0.0));
+        // a side road along the end line 2 m before it (the tip would lie on it): the skew eased until clear, or square
+        let side = Part { pts: vec![[-2.0 - 25.0, 0.2 - 43.30127018922193], [-2.0 + 25.0, 0.2 + 43.30127018922193]], hw: 2.0 };
+        let t = Ends::new_skewed(&[b.clone()], vec![gnd.clone(), road.clone(), side], &[], 1.0, Some((&none, &[], &[])));
+        let kt = t.ends.iter().find(|x| dist(x.p, [0.3, 0.2]) < 1e-9).unwrap().sk;
+        assert!(kt.abs() < 0.5773502691896257 * 0.75 + 1e-9, "{kt}");
+        // an approach whose surface cannot be cut along the line (noskew): square
+        let ns = Ends::new_skewed(&[b.clone()], vec![gnd.clone(), road.clone()], &[], 1.0, Some((&none, &[], &[true, false])));
+        assert!(ns.ends.iter().all(|x| x.sk == 0.0));
+        let more = Part { pts: vec![[40.3, 0.2], [140.3, 0.2]], hw: 4.0 };
+        let v = Ends::new_skewed(&[b, more], vec![gnd, road], &[], 1.0, Some((&none, &[], &[])));
+        assert!(v.ends.iter().all(|x| x.sk == 0.0));
     }
 
     #[test]
@@ -926,16 +1364,102 @@ mod tests {
         let e = Ends::new(&b, gr.clone(), &[], 1.0);
         let g = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
         let soup = deck_soup(0.3, 40.0, 4.45, 10.03);
-        let one = encode_input(&b, &gr, &[], &soup, 1, &g, 4.0);
+        let one = encode_input(&b, &gr, &[], &soup, 1, &g, 4.0, None);
         let (mut br, mut grr) = (b.clone(), gr.clone());
         br.reverse(); grr.reverse();
         br.push(b[0].clone());       // (a copy read twice)
-        let two = encode_input(&br, &grr, &[], &soup, 1, &g, 4.0);
+        let two = encode_input(&br, &grr, &[], &soup, 1, &g, 4.0, None);
         let (d1, o1, _) = run_input(&one).unwrap();
         let (d2, o2, _) = run_input(&two).unwrap();
         assert_eq!(output_bytes(&d1, &o1), output_bytes(&d2, &o2));
         let (o3, _) = zone(&soup, 1, &e, &g, 4.0);
         assert_eq!(output_bytes(&[], &o1), output_bytes(&[], &o3));
+    }
+
+    #[test]
+    fn a_seated_node_counts_as_it_lay() {
+        // the ground before the cut 0.12 m over the deck's top (it hands over); the seat raised the nodes past the end
+        // line 0.2 m more (dr < 0): the end still hands over, built on the raised nodes; the same ground unseated,
+        // 0.32 m over the top, keeps the deck whole
+        let e = road_ends();
+        let seat = |dz: f64, dr: f64| {
+            let mut g = flat_grid(-45, -20, 90, 1.0, 9.8, &e);
+            for b in 0..g.ny { for a in 0..g.nx {
+                let k = b * g.nx + a;
+                let (x, y) = ((g.i0 + a as i64) as f64, (g.j0 + b as i64) as f64);
+                if g.drop[k] == 0.0 && x >= 0.0 && x <= 2.0 && y.abs() <= 4.45 { g.z[k] += dz; g.drop[k] = dr; }
+            } }
+            g
+        };
+        let soup = deck_soup(0.3, 40.0, 4.45, 9.68);
+        let (out, st) = zone(&soup, 1, &e, &seat(0.2, -0.2), 4.0);
+        assert!(st.squares_h > 0, "{:?}", st);
+        assert!(out.p.iter().any(|p| p[0] > 0.3 && p[0] < 1.8 && p[1].abs() < 3.0 && (p[2] - 10.0).abs() < 1e-9));
+        // its first squares' deck top cleared, judged by the ground before the cut (0.12 m over it; the seated ground
+        // 0.32 m over it had kept that top buried under the seat)
+        for t in &out.t {
+            for &v in t {
+                let p = out.p[v as usize];
+                assert!(!(p[0] > 0.31 && p[0] < 0.99 && p[1].abs() < 3.0 && (p[2] - 9.68).abs() < 1e-9), "{:?}", p);
+            }
+        }
+        let (_o2, st2) = zone(&soup, 1, &e, &seat(0.2, 0.0), 4.0);
+        assert_eq!(st2.squares_h, 0, "{:?}", st2);
+        // the unseated lattice given decides, not z + drop (the seated height less an unquantised lift can land in
+        // another bin at the tolerance): seated 10.10, lift 0.11: z + drop 9.99, 0.31 over the top (kept); the
+        // unseated lattice 9.97, 0.29 over it (hands over)
+        let mut gq = seat(0.30, -0.11);
+        let (_o4, st4) = zone(&soup, 1, &e, &gq, 4.0);
+        assert_eq!(st4.squares_h, 0, "{:?}", st4);
+        gq.pre = gq.drop.iter().map(|&d| if d < 0.0 { 9.97 } else { f64::NAN }).collect();
+        let (_o3, st3) = zone(&soup, 1, &e, &gq, 4.0);
+        assert!(st3.squares_h > 0, "{:?}", st3);
+    }
+
+    #[test]
+    fn the_seat_plan_is_the_zones_own_decision() {
+        // the deck's top 0.12 m over its ground at its end: the zone's undropped corners round it raised to the top;
+        // 1.5 m over it: the end kept whole, nothing raised
+        let e = road_ends();
+        let g = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
+        let (p, tops) = seat_plan(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g);
+        assert!(!p.is_empty());
+        assert!(p.iter().all(|&((i, _j), z)| (z - 10.12).abs() < 1e-9 && (i as f64) >= -1.0 && (i as f64) <= 2.0), "{:?}", p);
+        let mut q = p.clone();
+        q.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(p, q, "in node order");
+        assert!(seat_plan(&deck_soup(0.3, 40.0, 4.45, 11.5), 1, &e, &g).0.is_empty());
+        // a road joining at the end square to the deck keeps its ground there
+        let gnd2 = Part { pts: vec![[0.3, 0.2], [0.3, -30.0]], hw: 2.0 };
+        let mut e2 = road_ends();
+        e2.grounds.push(gnd2);
+        assert!(e2.seat_keeps(0, [1.0, -1.0]) && !e2.seat_keeps(0, [1.0, 3.9]));
+        // the seat band: the deck's first squares past its end line, its width; not the approach farther back
+        assert!(e.in_seat_band([1.0, 0.2]) && e.in_seat_band([0.0, 4.5]) && !e.in_seat_band([-3.0, 0.2]) && !e.in_seat_band([6.0, 0.2]));
+        // and the zone's own output is as it was; deciding by the plan's own tops it is the same again
+        let (a, _) = zone(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0);
+        let (b, _) = zone_tops(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, &tops);
+        assert_eq!(a.p, b.p);
+        // tops 1.5 m higher (another reading of the deck): the zone decides by them, not by its soup (kept whole)
+        let off: Tops = tops.iter().map(|(&k, v)| (k, v.map(|z| z + 1.5))).collect();
+        let (_c, sc) = zone_tops(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, &off);
+        assert_eq!(sc.squares_h, 0, "{:?}", sc);
+    }
+
+    #[test]
+    fn the_end_box_contains_the_entire_plan() {
+        let mut ends = road_ends();
+        let soup = deck_soup(0.3, 40.0, 4.45, 10.12);
+        for skew in [0.0, -0.75, 0.75] {
+            ends.ends[0].sk = skew;
+            let full = flat_grid(-80, -80, 161, 1.0, 10.0, &ends);
+            let expected = seat_plan(&soup, 1, &ends, &full);
+            assert!(!expected.0.is_empty());
+            let [x0, y0, x1, y1] = ends.boxes(2.0)[0];
+            let side = (x1.ceil() - x0.floor()).max(y1.ceil() - y0.floor()) as usize + 2;
+            let local = flat_grid(x0.floor() as i64, y0.floor() as i64, side, 1.0, 10.0, &ends);
+            assert_eq!(expected, seat_plan(&soup, 1, &ends, &local));
+        }
     }
 
     #[test]

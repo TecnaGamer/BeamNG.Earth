@@ -230,6 +230,8 @@ PREFETCH_WANT_FAR_M = 24000.0
 PREFETCH_WANT_KEEP_S = 900.0
 PREFETCH_WANT_TRIES = 3
 PREFETCH_RETRY_S = 60.0     # s before a cell whose read failed is read again
+SHORT_FIT_TTL_S = 20.0      # s a short lidar fit is taken again (its faults replayed) before it is measured anew: below
+                            # PREFETCH_RETRY_S, so the prefetch's retry measures it again (tq187 final review #2)
 WANT_DIR = "want"
 _tl = threading.local()     # .prefetch: this thread reads for the prefetch (its reads never stop: _read)
 
@@ -834,11 +836,20 @@ class RoadZ:
         os.replace(tmp, p)
         return True
 
+    def lidar_root(self):
+        """The answer-file root keyed by the DEM used for lidar datum fitting."""
+        if not self.dir:
+            return None
+        import dem
+        # (fitted on the live endpoint's heights: kept apart, and per start, dem.provenance_id)
+        return os.path.join(self.dir, dem.provenance_id())
+
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
-        "lidar" source) are kept under their build's folder (dedom.identity): an answer is never read for another
-        build. network false: None while the run's dedecks manifest is not decided."""
+        "lidar" source) are kept under their build's folder (dedom.identity). Lidar measurements also include the
+        elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
+        root = self.lidar_root() if src == "lidar" else self.dir
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:
@@ -855,7 +866,7 @@ class RoadZ:
                 return None                 # (BNE_ROADZ_TLM_DIR: read from that folder every run, never kept here,
                                             # so a cut finished, redone or replaced is what is read next)
             src = TLM_CELLS
-        return os.path.join(self.dir, src, str(key.z), str(key.x), f"{key.y}.npz") if self.dir else None
+        return os.path.join(root, src, str(key.z), str(key.x), f"{key.y}.npz") if root else None
 
     def lines(self, src, key, cdn_only=False):
         """The cell's Lines of source src (fetched and kept on disk the first time), or None when it could not be
@@ -907,8 +918,15 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz read %s: %s", p, e)
                     got = None
+            short = False
+            if got is None and src == "lidar":
+                got = self._short_fit(mk)
+                if got is not None:
+                    return got
             if got is None:
                 t0 = time.monotonic()
+                import revisit
+                f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
                 try:
                     try:
                         if src == "lidar":
@@ -933,6 +951,13 @@ class RoadZ:
                 with self._lock:
                     self.stats["cells"] += 1
                     self.stats["seconds"] += time.monotonic() - t0
+                # (a measurement whose datum fit read short heights, a stand-in for a failed elevation tile (its faults
+                # in this thread, dem._replay): this build's alone, neither kept on disk nor in memory, so a complete
+                # plan never takes it; tq187 review #3)
+                f1 = (revisit.thread_faults(), revisit.thread_lidar_faults())
+                short = src == "lidar" and f1 != f0
+                if short:
+                    p = None
                 if p:
                     try:
                         if src == "lidar":
@@ -949,11 +974,42 @@ class RoadZ:
                                           ignore_errors=True)
                     except Exception as e:
                         log.debug("roadz write %s: %s", p, e)
+            if short:
+                # (marked: another thread's reader, gap_answers' build threads, takes it for no answer, and _segments
+                # does not memoise its heights; round 2 #3)
+                got.short = True
+                with self._lock:    # (taken again for SHORT_FIT_TTL_S, its faults replayed: _short_fit)
+                    memo = self.__dict__.setdefault("_shortfits", OrderedDict())
+                    memo[mk] = (got, f1[0] - f0[0], f1[1] - f0[1], time.monotonic())
+                    memo.move_to_end(mk)
+                    while len(memo) > MEM_CELLS:
+                        memo.popitem(last=False)
+                return got
             with self._lock:
+                self.__dict__.get("_shortfits", {}).pop(mk, None)
                 self._mem[mk] = got
                 while len(self._mem) > MEM_CELLS:
                     self._mem.popitem(last=False)
             return got
+
+    def _short_fit(self, mk):
+        """The short fit of mk measured less than SHORT_FIT_TTL_S ago, its faults replayed in this thread (a short fit
+        is kept nowhere, so each gap_answers / observed call measured the cell again: point clouds and DEM reads for a
+        fit that comes out short again while the elevation tile is down; as seacarve._replay), else None."""
+        with self._lock:
+            memo = self.__dict__.get("_shortfits")
+            hit = memo.get(mk) if memo else None
+            if hit is not None and time.monotonic() - hit[3] >= SHORT_FIT_TTL_S:
+                memo.pop(mk, None)
+                hit = None
+        if hit is None:
+            return None
+        import revisit
+        if hit[1]:
+            revisit.fault(here=True)
+        if hit[2]:
+            revisit.fault(lidar=True)
+        return hit[0]
 
     def _fetch(self, url, headers=None, lane=None):
         res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane)
@@ -1164,18 +1220,7 @@ class RoadZ:
                                      self.stats["bytes"] / 1e6)
                         st["cv"].wait(PREFETCH_POLL_S)
                 st["busy"].add(k)
-            ok, missing = True, False
-            try:
-                la, lo = k.center()
-                for src in sources_at(la, lo, self.lidar):
-                    _tl.failed = None
-                    if self.lines(src, k) is None:
-                        ok = False
-                        missing = missing or _not_found(getattr(_tl, "failed", None))
-            except Exception as e:      # (asked again after PREFETCH_RETRY_S, or by the planning processes)
-                log.debug("roadz prefetch %s: %s: %s", k, type(e).__name__, e)
-                ok = False
-                missing = missing or _not_found(e)
+            ok, missing = self._pf_read(k)
             with st["cv"]:
                 st["busy"].discard(k)
                 st["last"] = time.monotonic()
@@ -1191,6 +1236,25 @@ class RoadZ:
                             del st["wanted"][k]     # (a 404, or tried enough: the want ends)
                     st["failed"][k] = st["last"]
                     st["queue"].setdefault(k, st["seq"])    # (again once PREFETCH_RETRY_S is past)
+
+    def _pf_read(self, k):
+        """The prefetch's read of cell k's sources: (ok, missing: a 404, the want ends)."""
+        ok, missing = True, False
+        try:
+            la, lo = k.center()
+            for src in sources_at(la, lo, self.lidar):
+                _tl.failed = None
+                ln = self.lines(src, k)
+                if ln is None or getattr(ln, "short", False):
+                    # (a short fit, read on a stand-in for a failed elevation tile, is kept nowhere: a failure,
+                    # measured again after PREFETCH_RETRY_S, never the cell done; tq187 final review #1)
+                    ok = False
+                    missing = missing or _not_found(getattr(_tl, "failed", None))
+        except Exception as e:      # (asked again after PREFETCH_RETRY_S, or by the planning processes)
+            log.debug("roadz prefetch %s: %s: %s", k, type(e).__name__, e)
+            ok = False
+            missing = missing or _not_found(e)
+        return ok, missing
 
     def _want(self, src, key):
         """Ask the server's prefetch for cell key's src (a want file in the run's decisions folder: _pf_wants)."""
@@ -1853,6 +1917,22 @@ class RoadZ:
             with self._lock:
                 got = self._off.get(mk, ...)
             if got is not ...:
+                if got is None:
+                    # Seated terrain and skins are retried within this session. Once the cell's
+                    # measurement arrives, even a tier without a late process can use it.
+                    import deckseat
+                    if deckseat.active():
+                        path = self._path(src, key, network=False)
+                        if path and os.path.isfile(path):
+                            try:
+                                lines = self.lines(src, key, cdn_only=True)
+                            except OSError:
+                                lines = None
+                            if lines is not None and not getattr(lines, "short", False):
+                                got = list(getattr(lines, "gaps", ()))
+                                with self._lock:
+                                    self._off[mk] = got
+                                    self._dropped.discard(str(key))
                 if got is None:             # (each build that takes the rule from it is not kept either)
                     import revisit
                     revisit.fault(lidar=True)   # (the session's answer: roads._FACTS_MEM keeps the facts made on it)
@@ -1860,19 +1940,28 @@ class RoadZ:
                 continue
             todo.append(key)
         if todo:
-            done = {}
+            done, short = {}, set()
 
             def build(key):
                 try:
                     ln = self.lines(src, key)
-                    done[str(key)] = None if ln is None else list(getattr(ln, "gaps", []))
+                    if getattr(ln, "short", False):
+                        # (a short fit's faults are this thread's, not the planner's: its gaps no answer, the rule
+                        # and its lidar fault below for this call alone, no decision recorded (short), so a later
+                        # call measures it again; round 2 #3, tq187 final review #1)
+                        short.add(str(key))
+                        done[str(key)] = None
+                    else:
+                        done[str(key)] = None if ln is None else list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s: %s: %s", src, key, type(e).__name__, e)
                     done[str(key)] = None
             def from_cdn(key):
                 try:
                     ln = self.lines(src, key, cdn_only=True)
-                    if ln is not None:
+                    if getattr(ln, "short", False):
+                        short.add(str(key))
+                    elif ln is not None:
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
@@ -1923,6 +2012,17 @@ class RoadZ:
             for t in cdn:
                 t.join(max(0.0, t0 + max(wait, lidarz.WAIT_S) - time.monotonic()))
             for key in todo:
+                if str(key) in short and done.get(str(key)) is None:
+                    # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
+                    # brief elevation failure would otherwise leave the cell on the rule in every process for the
+                    # whole run; another process's decision, when there is one, is taken; tq187 final review #1)
+                    p = self._decision(src, key)
+                    got = self._decide(key, None, src) if p and os.path.exists(p) else None
+                    if got is None:
+                        import revisit
+                        revisit.fault(lidar=True)
+                    out[key] = got
+                    continue
                 got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)
                 if got is None:
                     import revisit
@@ -1968,6 +2068,8 @@ class RoadZ:
         with self._lock:
             if mk in self._off:
                 return self._off[mk]
+        import revisit
+        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
         off = None
         if ln is not None and len(ln):
             ground = np.repeat(ln.level == 0, np.diff(ln.off)) & np.isfinite(ln.z)
@@ -1978,6 +2080,8 @@ class RoadZ:
                 d = ln.z[gi] - self._dem_raw(ln.lonlat[gi, 1], ln.lonlat[gi, 0])
                 d = d[np.isfinite(d)]
                 off = float(np.median(d)) if len(d) >= DATUM_NEAR_MIN else None
+        if getattr(ln, "short", False) or (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0:
+            return off      # (read on short heights, its faults this thread's: this call's alone, as lines'; final #3)
         with self._lock:
             self._off[mk] = off
         return off
@@ -1997,6 +2101,8 @@ class RoadZ:
         a = a[line_of_v[a] == line_of_v[a + 1]] if len(a) else a
         got = (np.ascontiguousarray(np.hstack([xy[a], xy[a + 1]])),
                np.ascontiguousarray(np.stack([ln.z[a], ln.z[a + 1]], 1)), line_of_v[a], xy)
+        if getattr(ln, "short", False):
+            return got                  # (a short fit's heights: this call's alone, never memoised; round 2 #3)
         with self._lock:
             self._enu[fk] = got
             while len(self._enu) > MEM_CELLS * 2:

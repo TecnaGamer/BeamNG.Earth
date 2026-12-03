@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import unittest.mock
@@ -86,10 +87,10 @@ class LruTest(Base):
         self.assertEqual(c.evict(), (0, 0), "under the cap: nothing")
 
     def test_elevation_tiles_outlast_the_rest_up_to_their_share(self):
-        """The raw elevation tiles (KEEP_PREFIXES) are passed over while they are at most KEEP_SHARE of the low-water
+        """The raw elevation tiles are passed over while they are at most KEEP_SHARE of the low-water
         target: older than every photo, they stay and the photos go; beyond the share their own oldest go."""
         for i in range(4):
-            put(self.root, f"dem/mapterhorn/15/1/{i}.webp", MB, T0 - (20 - i) * DAY)      # the oldest of all
+            put(self.root, f"dem/mapterhorn/0.0.13/15/1/{i}.webp", MB, T0 - (20 - i) * DAY)      # the oldest of all
         for i in range(8):
             put(self.root, f"imagery/usgs/16/1/{i}.jpg", MB, T0 - (10 - i) * DAY)
         self.clock.t += 7200
@@ -97,19 +98,36 @@ class LruTest(Base):
         n, b = c.evict()
         self.assertEqual((n, b), (3, 3 * MB))
         # the 4 MB of tiles are above the share: their two oldest go first (down to 2 MB), then the oldest photo
-        self.assertEqual([exists(self.root, f"dem/mapterhorn/15/1/{i}.webp") for i in range(4)],
+        self.assertEqual([exists(self.root, f"dem/mapterhorn/0.0.13/15/1/{i}.webp") for i in range(4)],
                          [False, False, True, True])
         self.assertEqual([exists(self.root, f"imagery/usgs/16/1/{i}.jpg") for i in range(8)], [False] + [True] * 7)
         # a smaller cap: a photo goes before the tiles left (2 MB, within 25 % of the 8.06 MB target)
         c.set_cap(0.00895)
         c.evict()
-        self.assertTrue(exists(self.root, "dem/mapterhorn/15/1/3.webp"))
-        self.assertTrue(exists(self.root, "dem/mapterhorn/15/1/2.webp"))
+        self.assertTrue(exists(self.root, "dem/mapterhorn/0.0.13/15/1/3.webp"))
+        self.assertTrue(exists(self.root, "dem/mapterhorn/0.0.13/15/1/2.webp"))
         self.assertEqual(c.usage()[0], 8 * MB)
         with unittest.mock.patch.object(cachemod, "KEEP_SHARE", 0.0):     # (as before: plain LRU)
             c.set_cap(0.004)
             c.evict()
-        self.assertFalse(exists(self.root, "dem/mapterhorn/15/1/2.webp"))
+        self.assertFalse(exists(self.root, "dem/mapterhorn/0.0.13/15/1/2.webp"))
+
+    def test_only_active_release_and_aws_keep_their_raw_tiles(self):
+        pinned = "dem/mapterhorn/1.0-%52%43/12/1/2.webp"
+        aws = "dem/aws-terrarium/12/1/2.png"
+        evictable = ["dem/mapterhorn/12/1/2.webp", "dem/mapterhorn/0.0.13/12/1/2.webp",
+                     "dem/mapterhorn/1.0-rc/12/1/2.webp"]
+        for key in (pinned, aws):
+            put(self.root, key, MB, T0 - 3 * DAY)
+        for key in evictable:
+            put(self.root, key, MB, T0 - 2 * DAY)
+        put(self.root, "imagery/usgs/12/1/2.jpg", 6 * MB, T0 - DAY)
+        c = self.make()
+        with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "1.0-RC"):
+            self.assertEqual(c.evict(target=8 * MB), (3, 3 * MB))
+        self.assertTrue(all(not exists(self.root, key) for key in evictable))
+        self.assertTrue(exists(self.root, pinned))
+        self.assertTrue(exists(self.root, aws))
 
     def test_a_disk_short_of_its_reserve_cuts_the_cache_back(self):
         """A cap larger than the disk's free space (or unlimited): when the disk has less than its reserve free, the
@@ -390,7 +408,8 @@ class LifetimeTest(Base):
         put(self.root, "imagery/eox2016/14/1/0.jpg", MB, T0 - 40 * DAY)
         put(self.root, "imagery/eox2016/14/1/1.jpg", MB, T0 - 10 * DAY)
         put(self.root, "imagery/usgs/16/1/0.jpg", MB, T0 - 400 * DAY)
-        self.assertEqual(cachemod.LIFETIMES, {}, "no source limits caching time today")
+        self.assertEqual([k for k in cachemod.LIFETIMES if not k.startswith("radio/")], [],
+                         "no map source limits caching time today (the radio directories keep their own days)")
         with mock.patch.dict(cachemod.LIFETIMES, {"imagery/eox2016/": 30 * DAY}):
             c = self.make()
         self.assertFalse(exists(self.root, "imagery/eox2016/14/1/0.jpg"))
@@ -636,6 +655,7 @@ class StubFetcher:
 
 
 class ProducerTest(Base):
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)
     def test_dem_hits_writes_markers_and_eviction(self):
         import io
         from PIL import Image
@@ -648,7 +668,7 @@ class ProducerTest(Base):
         self.assertIs(d.disk, cachemod.NONE, "no bookkeeping by default")
         d.disk = c
         d._download(demmod.MAPTERHORN, 12, 1, 2)
-        self.assertEqual(c._entries["dem/mapterhorn/12/1/2.webp"][0], len(buf.getvalue()))
+        self.assertEqual(c._entries["dem/mapterhorn/0.0.13/12/1/2.webp"][0], len(buf.getvalue()))
         self.assertIsNone(d._download(demmod.AWS, 13, 0, 0))
         e = c._entries["dem/aws-terrarium/13/0/_misses"]
         self.assertTrue(e[0] > 0 and not c._evictable("dem/aws-terrarium/13/0/_misses", e[0]),
@@ -656,17 +676,18 @@ class ProducerTest(Base):
         self.assertNotIn("dem/aws-terrarium/13/0/0.404", c._entries, "no marker file")
         self.clock.t += 100
         d._download(demmod.MAPTERHORN, 12, 1, 2)                # a disk hit: last use now
-        self.assertEqual((len(f.calls), c._entries["dem/mapterhorn/12/1/2.webp"][1]), (2, T0 + 100))
+        self.assertEqual((len(f.calls), c._entries["dem/mapterhorn/0.0.13/12/1/2.webp"][1]), (2, T0 + 100))
         self.clock.t += cachemod.PROTECT_S + 1
         c.evict(target=0)
-        self.assertFalse(exists(self.root, "dem/mapterhorn/12/1/2.webp"))
+        self.assertFalse(exists(self.root, "dem/mapterhorn/0.0.13/12/1/2.webp"))
         self.assertTrue(exists(self.root, "dem/aws-terrarium/13/0/_misses"), "a miss index is never evicted")
         d._download(demmod.MAPTERHORN, 12, 1, 2)                # evicted: downloaded again
         self.assertEqual(len(f.calls), 3)
         # an undecodable tile leaves the cache and the bookkeeping
+        Path(d._path(demmod.MAPTERHORN, 12, 1, 2)).write_bytes(b"junk")
         with self.assertRaises(netfetch.BadResponse):
             d._decode(demmod.MAPTERHORN, 12, 1, 2, b"junk")
-        self.assertNotIn("dem/mapterhorn/12/1/2.webp", c._entries)
+        self.assertNotIn("dem/mapterhorn/0.0.13/12/1/2.webp", c._entries)
         d.pool.shutdown()
 
     def test_imagery_hits_and_writes(self):
@@ -996,3 +1017,26 @@ class LinkedCacheTest(unittest.TestCase):
             os.symlink(target, os.path.join(root, "dem", "z", "1.webp"))
             self.assertFalse(cachemod._inside(os.path.join(root, "dem", "z", "1.webp"), root))
             self.assertTrue(cachemod._inside(os.path.join(root, "dem", "z", "2.webp"), root))
+
+
+class EndpointNamespacesTest(unittest.TestCase):
+    """Round 2 #17: past endpoint sessions' folders (another token, unused a day) are removed whole, empty ones too."""
+
+    def test_sweep(self):
+        import cache as cm
+        tok, cur = "s" + "1" * 24, "s" + "2" * 24
+        with tempfile.TemporaryDirectory() as d:
+            old_lakes = os.path.join(d, "seacarve", "v19", "r1", f"lakes-dem1-2-x-ep-{tok}")
+            old_fit = os.path.join(d, "roadz", "v3", f"dem1-2-x-ep-{tok}", "empty")
+            mine = os.path.join(d, "roadz", "v3", f"dem1-2-x-ep-{cur}")
+            pinned = os.path.join(d, "roadz", "v3", "dem1-2-x")
+            for p in (old_lakes, old_fit, mine, pinned):
+                os.makedirs(p)
+            open(os.path.join(old_lakes, "1.npz"), "wb").write(b"x" * 10)
+            now = time.time() + 2 * cm.ENDPOINT_NS_AGE_S
+            roots = [os.path.join(d, "seacarve"), os.path.join(d, "roadz")]
+            self.assertEqual(cm.prune_endpoint_namespaces(roots, cur, now=time.time()), (0, 0))   # (too recent)
+            self.assertEqual(cm.prune_endpoint_namespaces(roots, cur, now=now), (2, 10))
+            self.assertFalse(os.path.exists(old_lakes))
+            self.assertFalse(os.path.exists(os.path.dirname(old_fit)))
+            self.assertTrue(os.path.isdir(mine) and os.path.isdir(pinned))

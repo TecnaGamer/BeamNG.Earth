@@ -571,7 +571,7 @@ class StaleSwapTest(unittest.TestCase):
     of tiles the mod has is held back until 'swap_done'; a block that comes out the same is not sent; any failure is
     swap_abort and the older version whole."""
 
-    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1):
+    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1, oversized=False, legacy_update=False):
         import asyncio
         import collections
         import types
@@ -608,6 +608,7 @@ class StaleSwapTest(unittest.TestCase):
 
         class Tracker:
             geo = True
+            swap_error = None
 
             def __init__(self):
                 self.redo, self.building, self.swap, self.swap_staged, self.held = set(), set(), None, 0, []
@@ -622,6 +623,9 @@ class StaleSwapTest(unittest.TestCase):
                     conn.send({"type": "roads_skin", "key": f"g{i}", "swap": self.swap})
                     self.swap_staged += 1
                 self.held = [{"type": "roads_tile", "key": f"g{i}"} for i in range(contents)]
+
+            def seal_swap(self):
+                events.append(("sealed", self.swap))
 
             def swap_end(self, ok):
                 events.append(("tracker end", ok))
@@ -652,6 +656,53 @@ class StaleSwapTest(unittest.TestCase):
                 f.set_result(fn(*a))
                 return f
         server.ui_pool = Inline()
+        if legacy_update:
+            import geotiles, roads
+            conn.roads = tr = roads.GeoTracker()
+            self.addCleanup(tr.close)
+            frame = geodesy.EnuFrame(40., 10.)
+            target = geotiles.tile_of(40., 10.)
+            tr.aid, tr.frame = 7, frame
+            tr.sent.add(target)
+            tr.skins.add(target)
+            tr.info[target] = {"h": "A"}
+            def pose():
+                tr.on_pose(conn, 7, 0, 0, _Loop(),
+                           lambda *_: {"content": ("tile", 1, {"h": "B"}, []), "skin": ("skin", {"h": "B"})},
+                           frame=frame)
+            def legacy_send(m):
+                send(m)
+                if m["type"] == "swap_begin":
+                    loop.call_soon(pose)
+                if m["type"] == "swap_end":
+                    tr.again([target])
+                    tr.reskin([target])
+                    pose()
+            conn.send = legacy_send
+        if oversized:
+            import blockworker
+            import geotiles
+            import roads
+            conn.road_patch = True
+            server.vfs_dir = "/s"
+            conn.SWAP_BUILD_S = 0.5
+            conn.roads = tr = roads.GeoTracker()
+            self.addCleanup(tr.close)
+            frame = geodesy.EnuFrame(40., 10.)
+            target = geotiles.tile_of(40., 10.)
+            tr.aid, tr.frame = 7, frame
+            tr.sent.add(target)
+            tr.info[target] = {"h": "owned"}
+            def build(aid, gx, gy, content, skin, exact):
+                name = blockworker.geo_names(geotiles.key(gx, gy))["json"]
+                with open(os.path.join(d, name), "wb") as f:
+                    f.truncate((64 << 20) + 1)
+                return {"content": ("/s/" + name, 1, {"h": "large"}, [])}
+            def swap_send(m):
+                send(m)
+                if m["type"] == "swap_begin":
+                    loop.call_soon(lambda: tr.on_pose(conn, 7, 0, 0, _Loop(), build, frame=frame))
+            conn.send = swap_send
         ok = loop.run_until_complete(earthd.Connection.stale_swap(conn, anchor, gen, 0.0))
         return ok, anchor, server, conn, sent, events, key
 
@@ -680,6 +731,27 @@ class StaleSwapTest(unittest.TestCase):
         # the content, the trees and the signs only after the mod's commit
         self.assertLess(events.index(("tracker end", True)), events.index(("veg redo",)))
         self.assertEqual(sent.index(next(m for m in sent if m["type"] == "roads_tile")), len(sent) - 1)
+
+    def test_oversized_manifest_aborts_without_retry(self):
+        import earthd, roads
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            ok, anchor, _, conn, sent, _, _ = self.make(oversized=True)
+        self.assertFalse(ok)
+        self.assertEqual(sent[-1]["type"], "swap_abort")
+        self.assertEqual(getattr(anchor, "stale_terminal", None), "road manifest too large")
+        self.assertFalse(conn.roads.retry)
+        with self.assertRaisesRegex(RuntimeError, "manifest too large"):
+            earthd.Server.stale_wait_swap(None, anchor, 0, 0)
+
+    def test_legacy_sealed_before_final_count(self):
+        import roads
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            ok, _, _, conn, sent, _, _ = self.make(legacy_update=True)
+        self.assertTrue(ok)
+        final = next(m for m in sent if m["type"] == "swap_end")
+        staged = [m for m in sent if m["type"] == "roads_skin" and "swap" in m]
+        self.assertEqual(len(staged), final["skins"])
+        self.assertFalse(conn.roads.sent, "fuel invalidation becomes due after the acknowledgement")
 
     def test_a_block_that_did_not_change_is_not_sent(self):
         ok, anchor, server, conn, sent, events, key = self.make(block_same=True)

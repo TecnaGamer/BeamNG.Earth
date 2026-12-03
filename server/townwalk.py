@@ -69,15 +69,7 @@ def paving(frame, tile, md, walks, rings, carriageways, drives, margin, photo_ca
     photo = buildings.roof_photo(frame, x0, y0, x1, y1, photo_cache, online=False) if photo_cache else None
     ambiguous = [a[0] for a in areas if a[2] == plazas.US_AMBIGUOUS]
     fast.require(561, "town paving materials")
-    looks = plazas.us_looks(ambiguous, photo)
-    if ambiguous and photo is not None and buildings.brick_share(frame.lat0, frame.lon0) >= .7:
-        try:
-            colours = photo.colours(ambiguous)
-        except (ValueError, OSError):
-            colours = ()
-        for i, rgb in enumerate(colours):
-            if fast._ef.town_brick(rgb, True):
-                looks[i] = plazas.BRICK, plazas.BRICK_REPEAT_M
+    looks = plazas.us_looks(ambiguous, photo, plazas.brick_region(frame.lat0, frame.lon0))
     votes = iter(looks)
     mats = {"concrete": sidewalks.TOWN_MATERIALS.index("m_gm_concrete_plain"), plazas.PAVERS: sidewalks.TOWN_PAVERS, plazas.STONE: sidewalks.TOWN_SETT,
             (plazas.BRICK, plazas.BRICK_REPEAT_M): sidewalks.BRICK}

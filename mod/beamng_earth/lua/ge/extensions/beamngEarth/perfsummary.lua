@@ -385,7 +385,7 @@ M.GAME_SETTINGS = { 'GraphicOverallQuality', 'GraphicMeshQuality', 'GraphicTextu
 M.MOD_SETTINGS = { 'quality', 'trees', 'treeDistance', 'groundCover', 'groundCoverDensity', 'grassDistance', 'rocks',
   'nightLights', 'distantTraffic', 'distantTrafficQuality', 'viewDistanceMode', 'viewDistanceKm', 'terrainDetail',
   'buildingDistance', 'groundPhoto', 'objectDetail', 'roads', 'clouds', 'skyMode', 'mapStyle', 'framePacing',
-  'teleportPriority' }
+  'teleportPriority', 'groundSource' }
 
 local function short(v, n)
   if type(v) == 'boolean' or type(v) == 'number' then return v end

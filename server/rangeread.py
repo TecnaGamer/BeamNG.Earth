@@ -384,7 +384,7 @@ class RemoteFile:
                 out[i] = b
             else:
                 missing.append(i)
-        if not missing:
+        if not missing or kind == "cached_only":
             return out
         mine, theirs = [], []
         with self._lock:

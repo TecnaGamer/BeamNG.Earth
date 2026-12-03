@@ -5,12 +5,14 @@ read, keyed or applied and every photo and key is today's.
 The block's base photo and every far tile take the same snow term (earthfast.SnowLook, snowlook.rs), after their roads
 and rock, so the two agree at their seam: white where the snow state says so at the texel's own height (our DEM, the
 texture's height grid), lower on slopes facing the pole, none on steep rock, the forest's dark crowns mostly kept,
-already-white texels left alone, permanent snow above the climatic snowline in polar / alpine climates.
+already-white texels left alone. Permanent snow above the climatic snowline in polar / alpine climates only with a
+preset (the user, 2026-11-27: "snow should only be shown when its actually snowed"): the real state shows snow only
+where the kernel's forcing put it; mapped glaciers and ice are the terrain's own layer (natural.py, surface.py).
 
 The snow state: a FIELD of band tables per forcing cell (the interface with W1's kernel and W5's pack). A Table is up to
 8 rows (band elevation m, cover 0..8, depth bin 0..6, age 0..3), lowest first, linear in elevation between rows and
-held past the ends, and the road shares P0..P4 (eighths of the ground's cover a road of that plow class keeps: W3's
-hook; the photos get no road mask yet, so the roads take the ground's cover). A Field is a resolution (deg) and the
+held past the ends, and the road shares (eighths of the ground's cover a road keeps) per plow class P0..P4 and zone
+(W3, snowroad.py: lanes, wheel tracks, edge; five values: the lanes' share for every zone). A Field is a resolution (deg) and the
 tables by cell (ci, cj) = (floor((lon + 180) / res), floor((90 - lat) / res)), or one table everywhere. Where it comes
 from (BNE_SNOW):
   none                  nothing (the keys are today's exactly);
@@ -33,15 +35,18 @@ import numpy as np
 
 import fast
 
-ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "true")
+# (W1's presets too: BNE_WINTER=light / heavy / ice is the whole winter at that fixed state, its photos from the
+# preset's own band table through W1's provider)
+ON = os.environ.get("BNE_WINTER", "off").strip().lower() in ("on", "1", "yes", "true", "light", "heavy", "ice")
 MODE = (os.environ.get("BNE_SNOW", "") or ("real" if ON else "none")).strip().lower()
 # The look's own version: in every spec's key part (bump it with any change of PARAMS, the kernel's snow term or how a
 # spec is cut from a field)
-LOOK_VERSION = 1
+LOOK_VERSION = 2          # (2: W3's road zones)
 GEO_N = 9               # nodes a side of the geodetic grid over a texture (lat, lon, curvature drop, snowline)
 FIELD_PAD_CELLS = 1     # cells past the square a spec holds (the texels near its edge blend with them)
 
-# rows: ((z m, cover 0..8, depth 0..6, age 0..3), ...); road: 5 x 0..8; ice: 0..8, the share of still water (lakes,
+# rows: ((z m, cover 0..8, depth 0..6, age 0..3), ...); road: 15 x 0..8 (lanes P0..P4, tracks P0..P4, edges P0..P4;
+# or 5: the lanes', every zone alike); ice: 0..8, the share of still water (lakes,
 # ponds, reservoirs) frozen and snow-covered (W1: from freezing degree-days; W6 makes it drivable). Moving water (rivers,
 # canals) and the sea stay open whatever it says.
 Table = namedtuple("Table", "rows road ice", defaults=(0,))
@@ -51,9 +56,10 @@ NO_ROAD = (8, 8, 8, 8, 8)
 # of a storm in most snowy places (Minneapolis in January, Mapillary 2026-01-21: bare wet streets, white yards).
 PHOTO_ROAD_CLASS = 3            # 1..5 = P0..P4
 ROAD_MASK_ON = 128              # of road_mask's 0..255 coverage
-# preset road shares (eighths of the ground's cover, P0..P4): plowed main roads, packed side streets
-PLOWED = (1, 1, 2, 3, 6)
-BARE_ROADS = (0, 0, 0, 1, 3)    # a dusting does not lie on pavement
+# preset road shares (eighths of the ground's cover; lanes, wheel tracks, edges, each P0..P4): plowed main roads with
+# slush at their edges, packed side streets with grey tracks
+PLOWED = (1, 1, 2, 5, 6) + (0, 0, 0, 2, 3) + (5, 5, 6, 8, 8)
+BARE_ROADS = (0, 0, 0, 1, 3) + (0, 0, 0, 0, 1) + (1, 1, 2, 3, 5)    # a dusting does not lie on pavement
 
 # Debug presets (the plan's 2.11: "a preset is a fixed synthetic forcing record"; here the band table it leads to)
 PRESETS = {
@@ -133,19 +139,34 @@ class Field:
         return self.uniform if self.uniform is not None else self.cells.get((ci, cj))
 
 
+# The local weather S1 tables (snowfield.py, BNE_LOCAL_WEATHER=snowfield): rows of S1_COLS (z m on the absolute 150 m
+# grid, cover facing the pole 0..8, its depth bin, cover facing the equator, its depth bin, age 0..3), at most S1_ROWS,
+# only where the cell has ground; snowlook.rs reads them by the texel's aspect (S1_COLS of a spec's tables: an S1 field)
+S1_COLS = 6
+S1_ROWS = 40
+
+
+def _is_s1(t):
+    return t is not None and bool(t.rows) and len(t.rows[0]) == S1_COLS
+
+
 def _has_cover(t):
+    if _is_s1(t):
+        return any(int(r[1]) > 0 or int(r[3]) > 0 for r in t.rows)
     return t is not None and any(int(r[1]) > 0 for r in t.rows)
 
 
 _provider = None
+_provider_climate = False       # the provider is a preset's (W1's BNE_WINTER=light / heavy / ice): climatic snow too
 
 
-def set_provider(fn):
+def set_provider(fn, climate=False):
     """W1's snow state: fn(south, west, north, east) -> Field (or None: no snow known there) for BNE_SNOW=real. The
     Field it gives for a box must not change while a spec made from it is in use (the server makes a spec once per
-    texture); a change of state is a new spec, and the server re-renders what is shown (W1 / W5)."""
-    global _provider
-    _provider = fn
+    texture); a change of state is a new spec, and the server re-renders what is shown (W1 / W5). climate: a preset's
+    provider (permanent snow above the climatic snowline too, as BNE_SNOW's presets); the real state's is never."""
+    global _provider, _provider_climate
+    _provider, _provider_climate = fn, bool(climate) and fn is not None
 
 
 def set_mode(mode):
@@ -243,7 +264,7 @@ def credit_ids(spec):
 
 
 def _window(f, south, west, north, east):
-    """(res, ci0, cj0, idx, tables (n, 8, 4) int32, counts (n, 7) int32: rows, road shares, ice) of the field's cells
+    """(res, ci0, cj0, idx, tables (n, 8, 4) int32, counts (n, 17) int32: rows, road shares (15), ice) of the field's cells
     round the box, or None
     when none of them has any cover."""
     if f is None:
@@ -274,8 +295,10 @@ def _window(f, south, west, north, east):
                 idx[cj - cj0, ci - ci0] = seen[k]
         if not tabs:
             return None
+    if any(_is_s1(t) for t in tabs):
+        return _window_s1(res, ci0, cj0, idx, tabs)
     tables = np.zeros((len(tabs), 8, 4), np.int32)
-    counts = np.zeros((len(tabs), 7), np.int32)
+    counts = np.zeros((len(tabs), 17), np.int32)
     for n, t in enumerate(tabs):
         rows = sorted((int(z), int(c), int(d), int(a)) for z, c, d, a in t.rows)[:8]
         if not rows:
@@ -285,9 +308,42 @@ def _window(f, south, west, north, east):
                 raise ValueError(f"snow table row out of range: {row}")
             tables[n, r] = row
         counts[n, 0] = len(rows)
-        counts[n, 1:6] = [min(max(int(v), 0), 8) for v in tuple(t.road)[:5]]
-        counts[n, 6] = min(max(int(t.ice), 0), 8)
+        counts[n, 1:16] = road_slots(t.road)
+        counts[n, 16] = min(max(int(t.ice), 0), 8)
     return (res, ci0, cj0, idx, tables, counts)
+
+
+def _window_s1(res, ci0, cj0, idx, tabs):
+    """_window's arrays of S1 tables: tables (n, rows, S1_COLS) int32 (rows: the longest table's), counts as _window's.
+    A field mixes no table kinds (a W2 table among S1 ones is an error)."""
+    if not all(_is_s1(t) for t in tabs):
+        raise ValueError("snow field: S1 and W2 tables mixed")
+    nr = max(len(t.rows) for t in tabs)
+    if nr > S1_ROWS:
+        raise ValueError(f"snow table (S1) with {nr} rows, at most {S1_ROWS}")
+    tables = np.zeros((len(tabs), nr, S1_COLS), np.int32)
+    counts = np.zeros((len(tabs), 17), np.int32)
+    for n, t in enumerate(tabs):
+        rows = sorted(tuple(int(v) for v in r) for r in t.rows)
+        for r, row in enumerate(rows):
+            if not (0 <= row[1] <= 8 and 0 <= row[2] <= 6 and 0 <= row[3] <= 8 and 0 <= row[4] <= 6
+                    and 0 <= row[5] <= 3) or (r and row[0] <= rows[r - 1][0]):
+                raise ValueError(f"snow table (S1) row out of range or out of order: {row}")
+            tables[n, r] = row
+        counts[n, 0] = len(rows)
+        counts[n, 1:16] = road_slots(t.road)
+        counts[n, 16] = min(max(int(t.ice), 0), 8)
+    return (res, ci0, cj0, idx, tables, counts)
+
+
+def road_slots(road):
+    """A table's road shares as the 15 (zone, class) slots: 15 values as given, 5 (the lanes') for every zone."""
+    r = [min(max(int(v), 0), 8) for v in tuple(road)]
+    if len(r) == 5:
+        r = r * 3
+    if len(r) != 15:
+        raise ValueError(f"snow table road shares: 5 or 15, got {len(r)}")
+    return r
 
 
 def deep_possible():
@@ -295,6 +351,13 @@ def deep_possible():
     on, whatever the mode: a preset's depth or W1's state may reach D3 any time (set_mode, the state's hours), and the
     block processes that write the .ter do not follow a live mode change."""
     return ON
+
+
+def climate_snow():
+    """Is permanent snow above the climatic snowline (snow_ela, polar / alpine Koppen classes) drawn? Only with a preset
+    (BNE_SNOW's, or W1's preset provider): the real state draws snow only where its forcing put it (the user,
+    2026-11-27: "snow should only be shown when its actually snowed"; a Koppen class is the climate, not the day)."""
+    return ON and (MODE in PRESETS or (MODE == "real" and _provider is not None and _provider_climate))
 
 
 def perm_possible(south, west, north, east):
@@ -310,7 +373,7 @@ def spec_for_box(south, west, north, east):
     if not ON or MODE == "none":
         return None
     win = _window(field_for(south, west, north, east), south, west, north, east)
-    perm = perm_possible(south, west, north, east)
+    perm = climate_snow() and perm_possible(south, west, north, east)
     if win is None and not perm:
         return None
     leaf, wsh, credits, versions, trees = _pack_grids(south, west, north, east)
@@ -319,11 +382,42 @@ def spec_for_box(south, west, north, east):
                            wsh is not None)).encode())
     if win is not None:
         res, ci0, cj0, idx, tables, counts = win
-        h.update(repr((res, ci0, cj0, idx.shape)).encode())
+        # (an S1 field's tables carry their own shape: the kind is in the key, never one table read as the other)
+        h.update(repr((res, ci0, cj0, idx.shape) + (("s1", tables.shape) if tables.shape[2] == S1_COLS else ()))
+                 .encode())
         h.update(idx.tobytes())
         h.update(tables.tobytes())
         h.update(counts.tobytes())
     return Spec(("snow", h.hexdigest()[:20]), win, perm, leaf, wsh, credits, trees)
+
+
+def _look_of(win, roads):
+    """What of a field window (_window) a texture's snow look reads: the window as it is, or (roads False: texels too
+    coarse for the roads' plow classes, no road mask) without its road shares. None: no cover there."""
+    if win is None:
+        return None
+    res, ci0, cj0, idx, tables, counts = win
+    if not roads:
+        counts = counts.copy()
+        counts[:, 1:16] = 0
+    return (res, ci0, cj0, idx.shape, idx.tobytes(), tables.tobytes(), counts.tobytes())
+
+
+def look_changes(old, new, box, roads):
+    """Does a texture over box (south, west, north, east deg) look different under Field new than under Field old
+    (either None: no snow known)? Its spec's other parts (the permanent snow, the winter packs) are the same under both:
+    only the tables round it count, the road shares only with roads (its texels fine enough for them). No cover before
+    and after: no change (the server's snow_changed re-renders only where this is True)."""
+    return _look_of(_window(old, *box), roads) != _look_of(_window(new, *box), roads)
+
+
+def uniform_changes(old, new):
+    """(with roads, without) look_changes for two fields with one table everywhere (or None): the same for every
+    texture. None when either has tables by cell (then per texture)."""
+    if any(f is not None and f.uniform is None for f in (old, new)):
+        return None
+    box = (0.0, 0.0, 0.0, 0.0)          # (a uniform window's cell is the box's: the same one under both)
+    return look_changes(old, new, box, True), look_changes(old, new, box, False)
 
 
 def key_parts(spec):
@@ -356,7 +450,7 @@ def look(spec, frame, x0, y0, size, U, ux0, uy0, usp, road=None, water=None):
     U = np.ascontiguousarray(np.asarray(U, np.float64))
     if U.ndim != 2 or min(U.shape) < 2:
         return None
-    fast.require(625, "SnowLook")
+    fast.require(640, "SnowLook")      # (640: the road mask by (class, zone): 15 slots)
     t = np.linspace(0.0, 1.0, GEO_N)
     e, n = np.meshgrid(x0 + t * size, y0 + size - t * size)       # row 0 north
     lat, lon, h = frame.enu_to_geodetic(e.ravel(), n.ravel(), 0.0)
@@ -499,11 +593,15 @@ def masks(frame, x0, y0, size, px, surface=None, widths=None, md=None):
 
 
 def road_classes(frame, x0, y0, size, px, surface, widths=None):
-    """The plow class per texel (px x px uint8: 0 none, PHOTO_ROAD_CLASS on paved ground) of a photo over
-    [x0, x0 + size]^2 (surface.road_mask's carriageways, lots and pads, without the curb corners), or None (no surface,
+    """The road slot per texel (px x px uint8: 0 none, 1 + zone * 5 + class) of a photo over [x0, x0 + size]^2: with
+    W3 (snowroad.ON) the carriageways by plow class and zone (snowroad.photo_mask), else PHOTO_ROAD_CLASS's lanes on
+    all paved ground (surface.road_mask's carriageways, lots and pads, without the curb corners); None (no surface,
     texels coarser than surface.ROAD_MASK_MAX_TEXEL, no roads)."""
     if surface is None:
         return None
+    import snowroad
+    if snowroad.ON:
+        return snowroad.photo_mask(frame, x0, y0, size, px, surface, widths)
     import surface as surfacemod
     m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False)
     if m is None:

@@ -12,6 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import earthd  # noqa: E402
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class PhotoLawnsInUseTest(unittest.TestCase):
     def test_a_committed_block_is_left_alone(self):
         fake = SimpleNamespace(hm_committed=deque([(1, 0.0, 384.0)]), out_dir="/nowhere")

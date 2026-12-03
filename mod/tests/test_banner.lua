@@ -41,6 +41,16 @@ id, level, text = banner.compute(info({ net = 'connected', session = true, everC
   noteDetail = 'usgs unreachable; 3 tiles without imagery' }), 100)
 T.check(id == 'degraded' and level == 'warn' and text == 'Server OK, some internet data sources not answering: usgs unreachable; 3 tiles without imagery',
   'degraded: the server\'s note')
+-- this PC's own trouble is not "data sources not answering" (the user, 2026-11-26)
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, note = 'degraded',
+  noteDetail = 'your drive is nearly full: free some space (the download cache is cut back)' }), 100)
+T.check(id == 'degraded' and level == 'warn' and text == 'Server OK, but your drive is nearly full: free some space (the download cache is cut back)',
+  'degraded: a full drive alone does not blame the data sources')
+T.check(banner.degradedText('usgs unreachable (elevation); slow internet connection: new places take a few minutes to load')
+  == 'Server OK, some internet data sources not answering: usgs unreachable (elevation)\nslow internet connection: new places take a few minutes to load',
+  'degraded: data sources first, this PC\'s own trouble on its own line')
+T.check(banner.degradedText('the server is over its Max RAM') == 'Server OK, but the server is over its Max RAM',
+  'degraded: low RAM alone')
 -- the edge guard's line
 id, level, text = banner.compute(info({ everConnected = true, attempts = 2, edge = 'warn' }), 100)
 T.check(id == 'lost' and level == 'warn' and text:find('\nNear the edge of the loaded ground', 1, true)
@@ -52,6 +62,21 @@ T.check(id == 'edge' and level == 'error' and text == 'Paused at the edge of the
   'connected but not answering terrain: the edge line alone')
 id, _, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, stuck = true }), 100)
 T.check(id == 'ok' and text == '', 'not answering terrain, far from the edge: nothing to say yet')
+-- the server answers, the next block is late (tq187: a slow first visit read as a server failure): a calm info line, no
+-- red, no instruction to resume
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, building = 'hold' }), 100)
+T.check(id == 'building' and level == 'info' and text == 'Next ground is still building: paused until it is ready',
+  'answering, held at the edge: the building line ' .. tostring(id) .. ' ' .. tostring(level) .. ' ' .. tostring(text))
+T.check(not text:find('resume', 1, true) and not text:find('answers terrain requests', 1, true), '... no resume, no blame')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, building = 'warn' }), 100)
+T.check(id == 'building' and level == 'info' and text == 'Next ground is still building', 'answering, near the edge: info')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, note = 'degraded',
+  noteDetail = 'usgs unreachable', building = 'hold' }), 100)
+T.check(id == 'degraded' and level == 'warn' and text:find('\nNext ground is still building', 1, true) ~= nil,
+  'degraded + building: the building line under the note, the note\'s level kept')
+id, level, text = banner.compute(info({ net = 'connected', session = true, everConnected = true, stuck = true,
+  edge = 'hold', building = 'hold' }), 100)
+T.check(level == 'error' and not text:find('still building', 1, true), 'the edge line wins: never both')
 
 ------------------------------------------------------------------------------------------
 -- the server's note
@@ -107,6 +132,10 @@ T.check(s.id == 'offline', 'offline note wins over the connected line')
 i.note = nil
 s = banner.update(0.1, i)
 T.check(s.id == 'ok', 'offline -> fine: no connected line (the server never left)')
+s = banner.update(0.1, info({ net = 'connected', everConnected = true, session = true, building = 'hold' }))
+T.check(s.id == 'building' and s.level == 'info' and s.visible, 'update: the building line')
+s = banner.update(0.1, info({ net = 'connected', everConnected = true, session = true }))
+T.check(s.id == 'ok' and not s.visible, '... the block came: hidden, no "connected" line (the server never left)')
 -- a normal start: no "connected" line
 banner._reset()
 s = banner.update(0.1, info({ net = 'connected', everConnected = true, session = true }))
@@ -215,6 +244,10 @@ T.check(id == 'edge' and text:find('\nThe world is ' .. dl, 1, true) ~= nil, 'ed
 id, _, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, dropHold = true,
   download = dl }), 100)
 T.check(text == banner.DROP_HOLD_TEXT .. '\nThe world is ' .. dl, 'drop hold: its downloads ' .. tostring(text))
+id, level, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, building = 'hold',
+  download = dl }), 100)
+T.check(id == 'building' and level == 'info' and text == banner.BUILDING_TEXT.hold .. '\nThe world is ' .. dl,
+  'building: its downloads ' .. tostring(text))
 id, _, text = banner.compute(info({ net = 'connected', everConnected = true, session = true, download = dl }), 100)
 T.check(id == 'ok' and text == '', 'no hold: no download line (the loading line has it)')
 
