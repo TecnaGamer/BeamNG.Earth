@@ -80,13 +80,18 @@ class KeepTextureTest(_Cache):
 
 
 class GlobalWorkerTest(unittest.TestCase):
-    """far_global_tile runs in a far-tile process: what it read short reaches the server with its Built."""
+    """far_global_tile runs in a far-tile process: what it read short reaches the server with what it returns (round 2:
+    the texture carries the whole call's record, the Built its geometry's, as far_global_geometry stamps it)."""
 
     def call(self, geo_short=False, tex_short=False):
-        built = types.SimpleNamespace(size=100.0, grid=None)
-        geo = (lambda *a: built)
+        def geo(*a):        # (far_global_geometry: its Built stamped with its own scope's record)
+            with revisit.scope() as f0:
+                built = types.SimpleNamespace(size=100.0, grid=None)
+                if geo_short:
+                    revisit.fault(here=True)
+            return revisit.stamp(built, f0)
         render = (lambda *a, **k: (imagery.FarPhoto(np.zeros((4, 4, 3), np.uint8), None), {"eox2016": 16}))
-        with mock.patch.object(blockworker, "far_global_geometry", _short(geo) if geo_short else geo), \
+        with mock.patch.object(blockworker, "far_global_geometry", geo), \
                 mock.patch.object(blockworker, "_imagery", lambda tex: types.SimpleNamespace(render_merc=None)), \
                 mock.patch.object(imagery, "render_far", _short(render) if tex_short else render), \
                 mock.patch.object(imagery.FarPhoto, "write", lambda *a, **k: 77), \
@@ -95,17 +100,17 @@ class GlobalWorkerTest(unittest.TestCase):
                 mock.patch.object(blockworker, "_keep_fin_global", lambda *a, **k: None):
             got = blockworker.far_global_tile(9, 1, 2, 9, 10, ff.V131, {"path": "x.dds", "px": 4})
         self.assertEqual(got[1], (77, {"eox2016": 16}))
-        return got[0]
+        return got
 
     def test_faults_go_back_with_the_built(self):
-        with revisit.scope() as outer:
-            self.assertTrue(revisit.received(self.call()).complete, "a whole render: a complete record")
-        self.assertTrue(outer.complete)
-        for kw in ({"geo_short": True}, {"tex_short": True}):
+        for kw, geo_whole, tex_whole in (({}, True, True), ({"geo_short": True}, False, False),
+                                         ({"tex_short": True}, True, False)):
+            self.assertEqual(revisit.depth(), 0)
+            built, got = self.call(**kw)        # (as in the far-tile process: no scope of the server's open)
             with revisit.scope() as outer:
-                b = revisit.received(self.call(**kw))
-            self.assertFalse(b.complete, kw)
-            self.assertFalse(outer.complete, f"{kw}: the server's scope that took it is short too")
+                self.assertEqual(revisit.received(got).complete, tex_whole, f"{kw}: the texture, the whole call's")
+            self.assertEqual(outer.complete, tex_whole, f"{kw}: the server's scope that took it")
+            self.assertEqual(revisit.received(built).complete, geo_whole, f"{kw}: the Built, its geometry's")
 
     def test_a_built_without_a_record_is_short(self):
         self.assertFalse(revisit.received(types.SimpleNamespace()).complete)
@@ -218,16 +223,20 @@ class AdversarialTest(_ServerCase):
 
     def test_fault_in_one_of_the_pieces(self):
         s, a = self.server()
-        x0, y0, x1, y1 = ff.tile_of("3_0_1").bbox
+        # (a node whose own grid reads no DEM stand-in at the test place: 3_0_1's reads four, and a texture drawn on a
+        # short grid is not kept either way, test_rule_k2.GridTest)
+        x0, y0, x1, y1 = ff.tile_of("2_1_0").bbox
         xm = (x0 + x1) / 2
         qa, qb = (x0, y0, xm, y0, xm, y1, x0, y1), (xm, y0, x1, y0, x1, y1, xm, y1)
-        pa, pb = ff.Piece(3, 0, 1, 9, 3, 4, qa, qa), ff.Piece(3, 0, 1, 9, 4, 4, qb, qb)
+        pa, pb = ff.Piece(2, 1, 0, 9, 3, 4, qa, qa), ff.Piece(2, 1, 0, 9, 4, 4, qb, qb)
         whole = s.render_tile
         s.render_tile = _short(whole)
         s.make_tile(a, pa)
         node = pa.base
         tk = s.tex_key(a, node, s.tile_tex_px(a, pa), s.far_snow(a, pa))
-        self.assertIsNone(s.piece_parts[(a.id, node.key)]["tex"])
+        part = s.piece_parts[(a.id, node.key)]
+        self.assertEqual(part["built"].revisit_faults, (0, 0, None), "the node's grid itself whole")
+        self.assertIsNone(part["tex"])
         revisitpack.reset()
         self.assertIsNone(revisit.load(self.cache, "fartex", tk))
         s.render_tile = whole
