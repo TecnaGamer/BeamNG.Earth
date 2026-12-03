@@ -545,18 +545,24 @@ class RespawningPool:
         # busy or hung (overdue): its processes' CPU, read by the watchdog and result_running(pool=) while jobs run
         self.cpu = CpuWatch(every=min(CPU_SAMPLE_S, self.WATCH_S) if hung_s else CPU_SAMPLE_S)
         self._warned = weakref.WeakSet()    # jobs past their time whose waiting on was logged (once each)
-        # (a pool whose jobs can wait here, gated or tasks_per_child: its queue thread started now, never under _L, so no
-        # job waits without one; a thread that cannot start fails the pool's making: rule 7)
-        if self._THREAD and (self.over_limit_gate or self.tasks_per_child):
-            t = threading.Thread(target=self._pump, args=(True,), daemon=True, name=f"{name}-queue")
-            t.start()
-            self._thread = t
-        if hung_s:
-            threading.Thread(target=self._watch, name=f"{name} watchdog", daemon=True).start()
         # the memory watch (budget.ROTATE_MB: small machines): a worker over it has its pool rotated (rotate)
         self.rotations = 0
         self._last_rotate = time.monotonic()
-        threading.Thread(target=self._mem_watch, name=f"{name} memory", daemon=True).start()
+        # Its threads, every one started before it is stored and never under _L (rule 7). A pool whose jobs can wait
+        # here (gated, tasks_per_child) has its queue thread from now on, so no job waits without one. A thread that
+        # cannot start fails the pool's making (its caller's error) and leaves nothing running: what was started
+        # ends with the pool shut down here (the queue thread at SHUT, the watches at their next look: _ended).
+        try:
+            if self._THREAD and (self.over_limit_gate or self.tasks_per_child):
+                t = threading.Thread(target=self._pump, args=(True,), daemon=True, name=f"{name}-queue")
+                t.start()
+                self._thread = t
+            if hung_s:
+                threading.Thread(target=self._watch, name=f"{name} watchdog", daemon=True).start()
+            threading.Thread(target=self._mem_watch, name=f"{name} memory", daemon=True).start()
+        except BaseException:
+            self.shutdown(wait=False)
+            raise
 
     def _make(self):
         """A new executor: the one place this module makes one (it starts no process before its first job)."""
@@ -958,8 +964,16 @@ class RespawningPool:
         with self._low_cv:
             self._low.append((outer, fn, args, kwargs, make_args))
             if self._low_thread is None:
-                self._low_thread = threading.Thread(target=self._low_loop, daemon=True, name=f"{self.name}-low")
-                self._low_thread.start()
+                # (stored only once started: one that failed to start, stored, was taken for running by every later
+                # submit_low, whose jobs nobody handed over; the queue thread's bug of r248e, here too. This job is
+                # taken back and its caller gets the error; the next submit_low tries again)
+                t = threading.Thread(target=self._low_loop, daemon=True, name=f"{self.name}-low")
+                try:
+                    t.start()
+                except BaseException:
+                    self._low.pop()
+                    raise
+                self._low_thread = t
             self._low_cv.notify()
         return outer
 
@@ -1368,7 +1382,11 @@ class ElasticPool:
         # waiter wakes) and start the extras while driving
         self.want = None
         if self.extra_n and self.idle_s > 0:
-            threading.Thread(target=self._reap_loop, name=f"{name} reaper", daemon=True).start()
+            try:
+                threading.Thread(target=self._reap_loop, name=f"{name} reaper", daemon=True).start()
+            except BaseException:       # (not made: nothing of it left running)
+                self.base.shutdown(wait=False)
+                raise
 
     def draining(self):
         """How many processes of this pool's stopped bursts are still alive, those stopped DRAIN_BLOCK_S ago or more
@@ -1558,20 +1576,32 @@ class SlotPool:
         self.name, self.sched = name, sched
         self.workers = max(1, int(n))
         self.cls, self.low_cls = int(cls), int(low_cls)
-        self.slots = [RespawningPool(name, 1, *args, **kwargs) for _ in range(self.workers)]
-        # sched None (the v2 host off): the jobs in order of their submits, submit_low's after every other one waiting
-        # (RespawningPool's own order), one thread a slot taking the next; a slot is one process, so the memory
-        # watchdog replaces the processes one at a time, never a pool's whole backlog behind them (memwatch.py)
-        self.lane = sched.lane(lane or name, self.workers, adaptive, False) if sched is not None else None
         self._queue = (collections.deque(), collections.deque())       # (normal, low)
         self._queue_cv = threading.Condition()
         self._closing = False       # (shutdown: no new jobs; the loops end once the queue is empty)
         self._loops = []
-        if sched is None:
-            for i in range(self.workers):
-                t = threading.Thread(target=self._local_loop, daemon=True, name=f"{name}-slot{i}")
-                t.start()
-                self._loops.append(t)
+        self.slots = []
+        # sched None (the v2 host off): the jobs in order of their submits, submit_low's after every other one waiting
+        # (RespawningPool's own order), one thread a slot taking the next; a slot is one process, so the memory
+        # watchdog replaces the processes one at a time, never a pool's whole backlog behind them (memwatch.py).
+        # A slot or a loop that cannot be made fails the pool's making and leaves nothing running: the loops started
+        # end (closing, nothing queued), the slots made are shut down
+        try:
+            for _ in range(self.workers):
+                self.slots.append(RespawningPool(name, 1, *args, **kwargs))
+            self.lane = sched.lane(lane or name, self.workers, adaptive, False) if sched is not None else None
+            if sched is None:
+                for i in range(self.workers):
+                    t = threading.Thread(target=self._local_loop, daemon=True, name=f"{name}-slot{i}")
+                    t.start()
+                    self._loops.append(t)
+        except BaseException:
+            with self._queue_cv:
+                self._closing = True
+                self._queue_cv.notify_all()
+            for p in self.slots:
+                p.shutdown(wait=False)
+            raise
         self._free = collections.deque(range(self.workers))
         self._free_cv = threading.Condition()
         self.inflight = 0           # (under _L)
@@ -1754,7 +1784,7 @@ class SlotPool:
                 p.shutdown(wait=True)
         if wait:
             finish()
-        else:
+        else:           # (a thread that cannot start: its caller's error; a later shutdown runs finish again)
             threading.Thread(target=finish, daemon=True, name=f"{self.name}-shutdown").start()
 
 

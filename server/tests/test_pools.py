@@ -381,6 +381,81 @@ class LateShutdownTest(unittest.TestCase):
         self.assertEqual((p.submit(abs, -1).result(timeout=60), plain.submit(abs, -2).result(timeout=60)), (1, 2))
 
 
+class ThreadStartTest(unittest.TestCase):
+    """Every thread pools.py starts (rule 7's sweep): stored only once started, and one that cannot start fails its
+    caller and leaves nothing running or waiting (no job taken for handed over by a thread that never ran, no
+    executor or started thread of a pool that was not made)."""
+
+    def setUp(self):
+        import budget
+        self.real = threading.Thread.start
+        self.made = []
+        real_make = pools.RespawningPool._make
+
+        def make(pool):
+            ex = real_make(pool)
+            self.made.append(ex)
+            return ex
+        for patch in (unittest.mock.patch.object(pools.RespawningPool, "_make", make),
+                      unittest.mock.patch.object(pools.RespawningPool, "WATCH_S", 0.05),
+                      unittest.mock.patch.object(budget, "ROTATE_CHECK_S", 0.05)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def failing(self, suffix, prefix="ts-"):
+        real = self.real
+
+        def start(t):
+            if t.name.startswith(prefix) and t.name.endswith(suffix):
+                raise RuntimeError("can't start new thread")
+            return real(t)
+        return unittest.mock.patch.object(threading.Thread, "start", start)
+
+    def assert_nothing_left(self, what):
+        import time
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            left = [t.name for t in threading.enumerate() if t.name.startswith("ts-")]
+            if not left:
+                break
+            time.sleep(0.02)
+        self.assertEqual(left, [], f"{what}: its threads still running")
+        self.assertTrue(self.made, what)
+        self.assertEqual([ex._shutdown_thread for ex in self.made], [True] * len(self.made),
+                         f"{what}: an executor of a pool not made left open")
+        self.made.clear()
+
+    def test_a_pool_whose_thread_cannot_start_leaves_nothing_running(self):
+        cases = [("-queue", lambda: pools.RespawningPool("ts-q", 1, mp_context=SPAWN, tasks_per_child=5)),
+                 (" watchdog", lambda: pools.RespawningPool("ts-w", 1, mp_context=SPAWN, hung_s=60,
+                                                            over_limit_gate=True)),
+                 (" memory", lambda: pools.RespawningPool("ts-m", 1, mp_context=SPAWN, hung_s=60,
+                                                          tasks_per_child=5)),
+                 (" reaper", lambda: pools.ElasticPool("ts-e", 1, 2, mp_context=SPAWN, tasks_per_child=5)),
+                 ("-slot1", lambda: pools.SlotPool(None, "ts-s", 3, mp_context=SPAWN, hung_s=60)),
+                 (" memory", lambda: pools.SlotPool(None, "ts-t", 3, mp_context=SPAWN))]
+        for suffix, make in cases:
+            with self.subTest(suffix), self.failing(suffix):
+                with self.assertRaises(RuntimeError):
+                    make()
+            self.assert_nothing_left(suffix)
+
+    def test_a_low_thread_that_cannot_start_strands_no_job(self):
+        """submit_low's thread was stored before its start(): one that failed was taken for running by every later
+        submit_low, whose jobs nobody handed over (the queue thread's bug of r248e, a sibling site)."""
+        p = pools.RespawningPool("tl-low", 1, mp_context=SPAWN)
+        self.addCleanup(p.shutdown, wait=False, cancel_futures=True)
+        with self.failing("-low", "tl-"):
+            with self.assertRaises(RuntimeError):
+                p.submit_low(abs, -1)
+            with self.assertRaises(RuntimeError):
+                p.submit_low_lazy(abs, lambda: ((-2,), {}))
+        self.assertIsNone(p._low_thread)
+        self.assertEqual(len(p._low), 0, "the job its caller got the error for not left queued")
+        self.assertEqual(p.submit_low(abs, -3).result(timeout=60), 3)
+        self.assertTrue(p._low_thread.is_alive())
+
+
 class BusyTest(unittest.TestCase):
     def test_every_count_read_in_one_lock_step(self):
         """pools.busy (Server.live_busy, the saved areas' gate): every pool's inflight read inside ONE hold of _L, so no
