@@ -1048,10 +1048,25 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # buried the launcher's own (the user, 2026-10-17: 'easier to read')
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     keep_previous_log(log_path)
-    with open(log_path, "w", encoding="utf-8") as out:
+    # (once Popen returns, this returns the child's handle: nothing after the spawn raises out of here, so the first
+    # launch's cleanup and a restart's publication own the child; the console echo is best-effort, tq259 round 17,
+    # Codex r259w P3-2: a follower's failed Thread.start left a new server unowned, the restart on the old pid)
+    out = open(log_path, "w", encoding="utf-8")
+    try:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
         proc = ServerProc(subprocess.Popen(cmd, **kw))     # (its reaps and group signals under one lock)
-    threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
+    finally:
+        try:
+            out.close()         # (the child has its own handle of the log)
+        except OSError:
+            pass
+    try:
+        threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
+    except Exception as e:      # (RuntimeError "can't start new thread", MemoryError: the log file still has it all)
+        try:
+            row("World server", f"its warnings are not shown here ({type(e).__name__}); its log: {log_path}")
+        except Exception:
+            pass
     return proc
 
 

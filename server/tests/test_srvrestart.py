@@ -10,6 +10,7 @@
     stopping, at most MAX_RESTARTS) and start.py's loop, with fake processes.
 """
 import asyncio
+import contextlib
 import json
 import os
 import subprocess
@@ -1940,6 +1941,54 @@ class Round17OneSerializationTest(unittest.TestCase):
                 self.assertEqual(calls, 1)
                 self.assertEqual(env[cpupin.SNAPSHOT_ENV], "{}")
                 self.assertNotIn("BNGE_GROUND_SQUARE", env, "the {} applied, as published")
+
+
+
+class Round17SpawnOwnedTest(unittest.TestCase):
+    """tq259 round 17 (Codex r259w P3-2). Invariant: once the server's Popen returns, start_server returns its handle
+    (ServerProc): nothing after the spawn raises out of it, so the first launch's cleanup and a restart's publication
+    always own the child (Codex: a log follower's Thread.start failing after Popen left the new server unowned, the
+    restart still pointing at the old one). The console echo is best-effort."""
+
+    def start(self, thread=None, opener=None):
+        import launcher
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        child = FakeProc(None)
+        patches = [mock.patch.object(launcher.subprocess, "Popen", return_value=child),
+                   mock.patch.object(launcher.threading, "Thread", **(thread or {})),
+                   mock.patch.object(launcher, "say"), mock.patch.object(launcher, "row")]
+        if opener:
+            patches.append(mock.patch.object(launcher, "open", opener, create=True))
+        with contextlib.ExitStack() as st:
+            for p in patches:
+                st.enter_context(p)
+            proc = launcher.start_server(folder, [], os.path.join(folder, "server.log"),
+                                         read=({}, True, "{}", None))
+        self.assertIsInstance(proc, launcher.ServerProc)
+        self.assertIs(proc._p, child, "the handle of the child just started")
+
+    def test_follower_start_fails(self):
+        for exc in (RuntimeError("can't start new thread"), MemoryError()):
+            with self.subTest(exc=type(exc).__name__):
+                t = mock.MagicMock()
+                t.return_value.start.side_effect = exc
+                self.start(thread={"new": t})
+
+    def test_follower_construction_fails(self):
+        self.start(thread={"side_effect": MemoryError()})
+
+    def test_log_close_fails_after_spawn(self):
+        import io
+        real = open
+
+        def opener(path, mode="r", *a, **k):
+            if str(path).endswith("server.log") and "w" in mode:
+                f = io.StringIO()
+                f.close = mock.Mock(side_effect=OSError("disk gone"))
+                return f
+            return real(path, mode, *a, **k)
+        self.start(opener=opener)
 
 
 if __name__ == "__main__":
