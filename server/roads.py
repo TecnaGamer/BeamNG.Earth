@@ -4314,14 +4314,20 @@ TIE_LEVELS_ON = os.environ.get("BNE_TIE_LEVELS", "on") != "off"
 # level and its road another at the node they share is still its road's branch (Boston's Bowker ramps lost their tie and
 # stepped onto Storrow Drive's decks). A deck over or under another shares no node with it.
 TIE_NODE_M = 0.5
+TIE_OWN_END_M = 1.0     # m: a part's end this near an end of its own road's line on the ground is where that road goes
+                        # on from it (_tie_beside's own_ends; fixed()'s 1 m for an end shared with another part)
 
 
-def _tie_beside(lines, zs, specs, measured=None, levels=None):
+def _tie_beside(lines, zs, specs, measured=None, levels=None, own_ends=None):
     """zs with each branch (a ramp, else the narrower part) that leaves or joins another part (its end on that part's
     deck) held at
     that part's height while their slabs are joined (TIE_*), eased into its own profile after. lines: (k, >= 2) per
     part, zs: heights per point, specs: their Specs, levels: theirs (a part is tied to a part of its own level only).
-    Pure."""
+    own_ends: per part, (m, 2) the ends of its own road's lines on the ground (None: none known). An end of a part
+    where its own road goes on on the ground (within TIE_OWN_END_M of one of those) is that road's, its portal or
+    abutment: the solve's height stands there and the part is not tied from it. Tied at its portal to the wider tube
+    beside it, the Peripherique's trunk at Porte Maillot stood 12 cm over its own road going on from the portal, an
+    8.5 cm step in the ground before it (#347). Pure."""
     zs = [np.asarray(z, np.float64).copy() for z in zs]
     pts = [np.asarray(ln, np.float64)[:, :2] for ln in lines]
     n = len(pts)
@@ -4356,6 +4362,9 @@ def _tie_beside(lines, zs, specs, measured=None, levels=None):
         wi = float(specs[i].width)
         for e in (0, -1):
             p = pts[i][e]
+            ends = None if own_ends is None or own_ends[i] is None else np.asarray(own_ends[i], np.float64).reshape(-1, 2)
+            if ends is not None and len(ends) and float(dnp.hypot(*(ends - p).T).min()) <= TIE_OWN_END_M:
+                continue                # (its own road goes on on the ground from this end: the solve's height there)
             best = None
             for j in range(n):
                 if j == i or len(pts[j]) < 2:
@@ -4424,6 +4433,21 @@ def _tie_beside(lines, zs, specs, measured=None, levels=None):
                     break
                 zs[i][k] += _tie_ease(along, delta, slope, span, radius)
     return zs
+
+
+def _own_ground_ends(ground, fid):
+    """(m, 2): the ends of road fid's own lines on the ground in a chain's ground ({(fid, "g"): [lines]}), its lane
+    sections' too (one road), or None: none there."""
+    road = str(fid).partition("~lanes")[0]
+    out = []
+    for gk, lns in (ground or {}).items():
+        if not (isinstance(gk, tuple) and len(gk) == 2 and gk[1] == "g" and str(gk[0]).partition("~lanes")[0] == road):
+            continue
+        for ln in lns:
+            ln = np.asarray(ln, np.float64).reshape(-1, 2)
+            if len(ln) >= 2:
+                out += [ln[0], ln[-1]]
+    return np.asarray(out, np.float64) if out else None
 
 
 def _joined_lines(lines, joins):
@@ -9437,7 +9461,8 @@ class BridgeProfiles:
         reqs = {} if (roadshape.PROFILE and self.STRUCTURES) else None     # (v2 P3a's shadow: what the solve asked)
         zs = self._solve(comp, pool, ground) if reqs is None else self._solve(comp, pool, ground, req_out=reqs)
         zs = _tie_beside([pool[k][1] for k in comp], zs, [pool[k][0] for k in comp],     # (ramps beside their road)
-                         [k in tl.measured for k in comp], [pool[k][3] for k in comp])
+                         [k in tl.measured for k in comp], [pool[k][3] for k in comp],
+                         [_own_ground_ends(ground, k[0]) for k in comp])
         # STAGED until every read the chain depends on is done: the parts' piers (_precommit: the ground under them)
         # and the chain's structure (_structure: the cells round it) can still read something short, and a part
         # published before them was taken by a reader or an adopter in another thread as complete (review,
@@ -10889,16 +10914,24 @@ class TunnelProfiles(BridgeProfiles):
             else:
                 road_pts = (self._road_points(xy, s, ground, pool[k][0]) if BORE_FIT or BORE_DIP or shaped is not None
                             else road_pts)
-                if shaped is not None and len(road_pts[0]):
-                    # (a tube the 3D solve laid: its cover is what the solve laid over it too, the roads crossing over
-                    # it as graded, where they stand over the elevation's ground. Suedtiroler Platz's square lies 6 m
-                    # over the Guertel's tube and the elevation 1 m over its floor there (the square's lid left out of
-                    # it): read on the elevation alone the tube was an open road, and the square's streets crossing it
-                    # eased down onto its floor, 6.5 m steps across the square)
+                # (a tube's cover is the ground roads over it too, as graded, where they stand over the elevation's
+                # ground: a bare-earth elevation leaves their lid out. Suedtiroler Platz's square lies 6 m over the
+                # Guertel's tube and the elevation 1 m over its floor there: read on the elevation alone the tube was an
+                # open road, and the square's streets crossing it eased down onto its floor, 6.5 m steps across the
+                # square. Every tube, not only one the 3D solve laid: the Avenue de Neuilly over the Peripherique
+                # Interieur's tube at Porte Maillot, its road at 39.4 m, the elevation 33-35 m over a floor at 32.3 m,
+                # was an open section graded to its floor, a 7 m pit in the avenue (#292). A road crossing over it
+                # covers its carriageway and TUNNEL_ROAD_CLEAR_M past it along the tube (/ the sine of the crossing,
+                # _bore_crossings): read at its line alone, the cover stood at one sample, shorter than a section)
+                up = np.full(len(s), -np.inf)
+                if len(road_pts[0]):
                     q = np.clip(np.rint(dnp.interp(road_pts[0], s, np.arange(len(s)))).astype(np.int64), 0, len(s) - 1)
-                    up = np.full(len(s), -np.inf)
                     np.maximum.at(up, q, np.where(np.isfinite(road_pts[1]), road_pts[1], -np.inf))
-                    gc = np.maximum(gc, up)
+                for arc, reach, h in self._bore_crossings(xy, s, ground):
+                    if np.isfinite(h):
+                        up = np.where(np.abs(s - arc) <= reach, np.maximum(up, h), up)
+                if np.isfinite(up).any():
+                    gc = np.maximum(g if gc is None else gc, up)
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
                 low_h = low_tube_h(pool[k][0])
                 import roadlaws
