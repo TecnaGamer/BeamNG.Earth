@@ -873,6 +873,35 @@ class KernelTest(unittest.TestCase):
             fast._ef.roadsys_audit(b"nope")
 
 
+class KernelFloorTest(unittest.TestCase):
+    """The BNE_ROADSYS solve kernels' guards are ONE number, the newest roadsys line in fast.py's version notes, and no
+    higher than the native source's VERSION (tq259 round 15, Codex r259o B2: SURFACE_KERNEL stayed at 686 while the
+    solve it reads moved to 695, so a module between 686 and 694 passed the surface guard and failed later inside the
+    heights solve; a merge that bumps one guard and not another leaves the same gap). PIN_TAPER_KERNEL is included
+    when a branch defines it (roads-general-rule round 15 deleted it)."""
+
+    def test_one_floor_equal_to_the_newest_roadsys_native(self):
+        import re
+        import grading
+        import roadsys
+        floors = {"HEIGHTS_KERNEL": roadsys.HEIGHTS_KERNEL, "SURFACE_KERNEL": roadsys.SURFACE_KERNEL,
+                  "POOL_KERNEL": roadsys.POOL_KERNEL}
+        if hasattr(grading, "PIN_TAPER_KERNEL"):
+            floors["PIN_TAPER_KERNEL"] = grading.PIN_TAPER_KERNEL
+        self.assertEqual(len(set(floors.values())), 1, floors)
+        n = next(iter(floors.values()))
+        notes = [int(m.group(1)) for m in re.finditer(r"^# (\d{3})\b[^\n]*\broadsys\b", (HERE / "fast.py").read_text(),
+                                                      re.M)]
+        self.assertTrue(notes, "fast.py has no roadsys version line")
+        self.assertEqual(n, max(notes), "the guards are the newest roadsys native line in fast.py")
+        lib = HERE.parent / "native" / "earthfast" / "src" / "lib.rs"
+        if not lib.exists():
+            self.skipTest("no native source beside the server (a package)")
+        v = re.search(r'm\.add\("VERSION",\s*(\d+)\)', lib.read_text())
+        self.assertIsNotNone(v)
+        self.assertLessEqual(n, int(v.group(1)), "a guard above the native source's VERSION refuses every build")
+
+
 class SwitchTest(unittest.TestCase):
     def test_off_unless_set(self):
         import roadsys
@@ -1927,19 +1956,19 @@ class SquarePinsTest(unittest.TestCase):
 
     def test_pins_near_through_the_squares(self):
         """pins_near over _square_pins for real: the line's own low (0.2 against a 5 m today: dz -1), no other
-        argument (pins_near has no legacy parameter any more)."""
+        argument (pins_near has no legacy parameter any more). Asserted on roadsys.pins_near's own answer, not on what
+        it hands roadshape.pins_near (tq259 round 15, Codex r259o B2: roads-general-rule's pins_near body need not go
+        through that helper; the contract is the targets the grading reads)."""
         import inspect
         import roadsys
-        import roadshape
         self.assertNotIn("legacy", inspect.signature(roadsys.pins_near).parameters)
         env, (lat0, lon0, fid, frame, sq) = self._square_env()
-        seen = []
-        with env(), mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
-            roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
-                              lambda a, b: np.full(np.shape(a), 5.0))
-        self.assertEqual(len(seen), 1)
-        self.assertEqual(len(seen[0]), 1)
-        np.testing.assert_allclose(seen[0][0][2], [-1.0, -1.0])
+        with env():
+            got = roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                                    lambda a, b: np.full(np.shape(a), 5.0))
+        self.assertEqual(len(got), 1)
+        np.testing.assert_allclose(got[0][2], [-1.0, -1.0])
+        np.testing.assert_allclose(got[0][3], [5.0, 5.0])
 
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per

@@ -111,7 +111,7 @@ HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
 HEIGHTS_KERNEL = 695        # (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 686        # earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9)
+SURFACE_KERNEL = 695        # earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows
