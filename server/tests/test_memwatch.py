@@ -211,7 +211,9 @@ class WatchTest(unittest.TestCase):
             def __init__(self):
                 self.extra, self.stops, self.alive = object(), [], []
 
-            def stop_burst(self, why):
+            def stop_burst(self, why, burst=None):
+                if burst is not None and burst is not self.extra:
+                    return False
                 self.stops.append(why)
                 self.extra, self.alive = None, [21, 22]
                 return True

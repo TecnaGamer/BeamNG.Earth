@@ -337,14 +337,13 @@ class _Watch:
         over_s = now - self.over_since if self.over_since is not None else 0.0
         # (the background pools: one job at a time each meanwhile, pools.RespawningPool over_limit_gate)
         gate = self.gate.step(limit, total, eff, now)
-        with _Published():
-            budget.OVER_LIMIT, budget.GATE_RELAXED = gate
-        running = [b for b in bursts if getattr(b, "extra", None) is not None]
+        # Every decision of this sample made first, then its budget values published in ONE step (a burst's commit
+        # reads them under pools._L: never the gate of this sample with the room of the last, Codex r259-ram P2 6),
+        # then the actions carried out, each on what was sampled (the burst, the executor), never on what is there now
+        running = [(b, b.extra) for b in bursts if getattr(b, "extra", None) is not None]
         if limit and total >= eff and over_s >= HARD_HOLD_S and running:
             # (the burst's processes before any replacement: a replacement keeps the old processes beside the new ones
             # until their jobs are done, the burst's stop gives its memory back after them)
-            for b in running:
-                b.stop_burst(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s")
             action, idx = "burst", -1
         else:
             action, idx, eff = fast.ram_watch(w_limit, total, w_avail, reserve, over_s, now - self.last_shed,
@@ -369,10 +368,14 @@ class _Watch:
         room = (float(fast._ef.ram_burst_room_mb(eff, total, avail if avail is not None else -1.0, reserve,
                                                  not _state["setting"])) if limit else None)
         with _Published():
+            budget.OVER_LIMIT, budget.GATE_RELAXED = gate
             budget.ROOM_MB = room
             budget.OVER = room is not None and room <= 0.0     # (no far-tile burst processes at all)
             budget.POOL_MB = sizes
-        if action == "shed":
+        if action == "burst":
+            for b, burst in running:    # (refused when that burst is no longer the one running: stop_burst(burst=))
+                b.stop_burst(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s", burst=burst)
+        elif action == "shed":
             self.last_shed = now
             share = SHED_SHARE * eff / max(1, len(mbs))    # (the biggest processes: a shed costs a worker its warm caches)
             budget.shed_ask(share)
