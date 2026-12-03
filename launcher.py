@@ -1482,110 +1482,71 @@ def gpu_plan(mode, environ=None, scan=None):
                                 f"{boot[0]} one has {_gb(boot[2])})")
 
 
-# One VDF token per match, every character covered (the last alternative is any other character: an error), so the
-# document is read in one forward pass and nothing is skipped: whitespace, a // comment to the line end, a quoted
-# string (backslash escapes), a brace. (Codex r262: the old reader skipped anything that was not a string or a brace,
-# accepted a document cut short and raised AttributeError or TypeError on some shapes.)
-_VDF_TOKEN = re.compile(r'\s+|//[^\n]*|"((?:[^"\\]|\\.)*)"|([{}])|(.)', re.S)
-_VDF_ESC = re.compile(r"\\(.)", re.S)
-
-
 def _vdf(text):
-    """Steam's VDF format as a dict tree: "key" "value" pairs and "key" { ... } blocks, // comments; a duplicate key
-    keeps the last. ValueError for anything but one whole, well-formed document: an unquoted word or other
-    character, a block without a key, an unmatched or missing brace, a key without its value (a file cut short or
-    half rewritten by Steam is no config, never a partial one). Linear in the text (one pass, no recursion)."""
-    out = cur = {}
-    stack, key = [], None
-    for m in _VDF_TOKEN.finditer(text):
-        quoted, brace, bad = m.groups()
-        if bad is not None:
-            raise ValueError("not a VDF document")
+    """Steam's VDF format as a dict tree ("key" "value" pairs in { } braces; // comments; a duplicate key keeps
+    the last)."""
+    import re
+    text = re.sub(r"(^|\s)//[^\n]*", r"\1", text)
+    out, stack, key = {}, [], None
+    cur = out
+    for quoted, brace in re.findall(r'"((?:\\.|[^"\\])*)"|([{}])', text):
         if brace == "{":
-            if key is None:
-                raise ValueError("a block without a key")
             stack.append((cur, key))
             cur, key = {}, None
         elif brace == "}":
-            if key is not None or not stack:
-                raise ValueError("an unmatched brace")
-            done = cur
-            cur, k = stack.pop()
-            cur[k] = done
-        elif quoted is not None:
-            word = _VDF_ESC.sub(r"\1", quoted)
-            if key is None:
-                key = word
-            else:
-                cur[key] = word
-                key = None
-    if stack or key is not None:
-        raise ValueError("cut short")
+            done, (cur, key) = cur, stack.pop()
+            cur[key] = done
+            key = None
+        elif key is None:
+            key = re.sub(r"\\(.)", r"\1", quoted)
+        else:
+            cur[key] = re.sub(r"\\(.)", r"\1", quoted)
+            key = None
     return out
 
 
 def _vdf_apps_options(tree, appid):
-    """LaunchOptions of appid in a parsed VDF tree: the value under the first appid key's dict that has one, in the
-    file's order (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps); None when
-    there is none or it is not a string (a block there: no answer). Walked with a list, not recursion."""
-    todo = [iter(tree.items())] if isinstance(tree, dict) else []
-    while todo:
-        item = next(todo[-1], None)
-        if item is None:
-            todo.pop()
-            continue
-        k, v = item
-        if not isinstance(v, dict):
-            continue
-        if k == appid and "LaunchOptions" in v:
-            return v["LaunchOptions"] if isinstance(v["LaunchOptions"], str) else None
-        todo.append(iter(v.items()))            # (its children before the next sibling: the file's order)
-    return None
+    """LaunchOptions of appid in a parsed VDF tree: the value under the appid key's dict, wherever it nests
+    (config.vdf's InstallConfigStore/Software/Valve/Steam/apps, registry.vdf's HKCU/.../apps)."""
+    found = []
 
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        for k, v in node.items():
+            if k == appid and isinstance(v, dict) and "LaunchOptions" in v:
+                found.append(str(v["LaunchOptions"] or ""))
+            walk(v)
 
-def _read_vdf(path):
-    """A Steam VDF file as a tree (install.read_text: a regular file under install.VDF_MAX, never a FIFO), or None:
-    unreadable, not a regular file, too big, or not one whole VDF document (_vdf). Its values are never said or
-    logged."""
-    import install
-    try:
-        return _vdf(install.read_text(path, install.VDF_MAX))
-    except (OSError, ValueError):
-        return None
+    walk(tree)
+    return found[0] if found else ""
 
 
 def steam_launch_options(roots=None):
-    """The game's launch options line from Steam's config, "" for none, None when there is no Steam config here or
-    the configs disagree. Every Steam root's config.vdf apps and registry.vdf apps (an older client's per-game
-    settings, as before tq262; a current client's userdata/<id>/config/localconfig.vdf is NOT read) are read, each
-    bounded and never a FIFO (_read_vdf); an empty line is no answer. One line from all of them: that line. Two or
-    more different lines (several Steam clients or roots, an old file beside a new one): None, unknown (which client
-    the player uses is not guessed; Codex r262), so nothing of them is adopted. The line is never said or logged.
-    Steam writes the files when it saves the setting (a start through Steam applies the options itself, so only the
-    direct start adopts them; the Windows game always starts through Steam)."""
+    """The game's launch options line from Steam's config: config.vdf's apps (this client's per-game settings) and
+    registry.vdf's apps (an older client's, this machine's ~/.steam one too), "" for none, None when there is no
+    Steam config here. Steam writes the file when it saves the setting (a start through Steam applies the options
+    itself, so only the direct start adopts them; the Windows game always starts through Steam)."""
     import install
-    seen, lines = False, set()
+    seen = False
     for root in roots if roots is not None else install._steam_roots():
         for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
-            tree = _read_vdf(os.path.join(root, name))
-            if tree is None:
+            try:
+                # (dev's read, bounded: a regular file under install.VDF_MAX, never a FIFO; anything else is skipped
+                # like an unreadable file. tq262 r12: the lookup itself is dev's, Codex r262b)
+                tree = _vdf(install.read_text(os.path.join(root, name), install.VDF_MAX))
+            except OSError:
                 continue
             seen = True
             line = _vdf_apps_options(tree, APP_ID)
             if line:
-                lines.add(line)
-    if len(lines) == 1:
-        return lines.pop()
-    if lines:
-        return None
+                return line
     return "" if seen else None
 
 
 def steam_user_path(line):
     """The version folder of a -userpath in Steam's launch options line (quoted or not), or None: -userpath names the
-    folder the game puts its version folder in ("current"; a folder without one as it is). (Unchanged by tq262: the
-    first word -userpath anywhere in the line, as Steam's own start reads a quoted folder; no other option's value
-    is told apart.)"""
+    folder the game puts its version folder in ("current"; a folder without one as it is)."""
     import re
     m = re.search(r'(?:^|\s)-userpath\s+(?:"([^"]+)"|(\S+))', line or "")
     if not m:
@@ -1597,21 +1558,11 @@ def steam_user_path(line):
     return cur if os.path.isdir(cur) else p
 
 
-def options_summary(steam_args):
-    """What was adopted from Steam's launch options, in counts only: the line itself (folders, variables' values) is
-    never said or logged."""
-    env, wrapper, opts = steam_args
-    parts = [f"{n} {what}{'s' if n != 1 else ''}" for n, what in ((len(env), "variable"), (len(wrapper), "wrapper word"),
-                                                                  (len(opts), "game option")) if n]
-    return (", ".join(parts) or "none") + "  (the line itself is not shown)"
-
-
 def split_launch_options(line):
     """(env, wrapper, options) of Steam's launch options line: NAME=VALUE tokens before %command% are variables for
     the game's environment, other tokens before it are a command that wraps it (gamemoderun, mangohud), the tokens
     after it are the game's own options. Without %command% the whole line is the game's options (Steam needs
-    %command% to export variables too, so none was meant). Words are split at whitespace only: no quoting is
-    supported (a quoted folder with a space reaches the game as two words, as before tq262)."""
+    %command% to export variables too, so none was meant)."""
     import re
     pre, have_cmd, post = line.partition("%command%")
     if not have_cmd:
@@ -1735,7 +1686,7 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             env.update(steam_env)       # the launch options' variables (after the patch's: the player's win)
             row("Game", "starting" + ("  (with the grass patch)" if lib else ""))
             if wrapper or steam_opts:
-                row("Steam options", options_summary(steam_args))
+                row("Steam options", " ".join(wrapper + ["%command%"] + steam_opts))
             # -userpath is the folder the game puts its version folder in ("current"): the launcher's user folder is
             # that version folder, so the game gets its parent (a Flatpak Steam's folder, the user's report
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
@@ -1744,23 +1695,20 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             argv = native_game_argv(([*wrapper] if wrapper else []) +
                                     ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
                                     exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
-            try:
-                proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
-                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            except OSError as e:        # (as an attempt that ends at once: through Steam)
-                proc = None
-                say(f"the direct start failed ({e}); starting the game through Steam instead")
-            if proc is not None:
-                if meanwhile:
-                    meanwhile()
-                t0 = time.time()
-                while time.time() - t0 < DIRECT_FAIL_S:
-                    if proc.poll() is not None:
-                        break
-                    time.sleep(1)
-                if proc.poll() is None:
-                    return proc
-                say(f"the direct start ended (code {proc.returncode}); starting the game through Steam instead")
+            # (an OSError here - a wrapper or the runtime missing - stops the start with its own error, as on dev:
+            # never Steam's app id after the chosen copy was patched; Codex r262b #5)
+            proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            if meanwhile:
+                meanwhile()
+            t0 = time.time()
+            while time.time() - t0 < DIRECT_FAIL_S:
+                if proc.poll() is not None:
+                    break
+                time.sleep(1)
+            if proc.poll() is None:
+                return proc
+            say(f"the direct start ended (code {proc.returncode}); starting the game through Steam instead")
         elif exe:
             row("Game", "Steam is not running: starting through Steam (without the grass patch; --launch direct "
                         "starts the game without Steam)")
@@ -2921,7 +2869,9 @@ def run(args):
         user_dir = user_folder()
     tool = steam_compat_tool() if not IS_WIN and not args.user_dir else None
     # Steam's launch options line, read ONCE for this start: the profile's -userpath below and the direct start's
-    # words (steam_args) come from the same line (own pass F, Codex d262 5: two reads could straddle a save by Steam)
+    # words (steam_args) come from the same line (own pass F, Codex d262 5: two reads could straddle a save by Steam).
+    # Which line: dev's rule, unchanged by tq262 (steam_launch_options: the first non-empty one); which Steam client
+    # the player uses is not known (PRE-EXISTING, Codex r262b: the cost of keeping the lookup out of the flag change)
     want_profile = not args.user_dir and build != "proton"
     options_line = steam_launch_options() if want_profile or not IS_WIN else None
     if want_profile:
@@ -2937,7 +2887,7 @@ def run(args):
         if options_line:
             steam_args = split_launch_options(options_line)
             if any(steam_args):
-                row("Steam options", options_summary(steam_args))
+                row("Steam options", options_line)
         gpu_env, gpu_note = gpu_plan(args.gpu, environ=dict(os.environ, **steam_args[0]))
         if gpu_env:
             os.environ.update(gpu_env)      # the server inherits them too (its own GPU work: earthfast's compute)
