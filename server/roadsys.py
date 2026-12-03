@@ -139,6 +139,7 @@ TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
 TUNNELS_KERNEL = 695        # (695, tq259: one legacy question per tunnel range (tq[r] holds it twice), roadsys_tunnel_mouths 10-tuple) (694, tq257: tunnel_lines (wf, dbase, hand_m, questions, tuns, keep cases, blob), roadsys_pins_legacy by question flags) (693, tq255: tunnel_lines' keep groups, roadsys_pins_legacy kws / kbuilt / klegacy) (692, tq255: the record's joined0 / joined1 by tunnel_goes_on) (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel; 689: both take the keep weight kw)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
+POOL_KERNEL = 695           # (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
 
 FRAME_Z = 8                 # the region frames' Web-Mercator zoom
 CUT = (4000.0, 2000.0)       # strokes cut at a joint past every line of this grid (m, offset): net.rs Opts
@@ -400,16 +401,13 @@ def _deck_depth(ll, a, b):
     if roads.bridge_profile_mode() != "curve" or len(ll) < 2:
         return 0.0
     fr = geotiles.WorldFrame(float(ll[0, 1]), float(ll[0, 0]))
-    e, n, _u = fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
-    xy = np.column_stack((e, n))
-    import dnp
-    d = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    if d[-1] <= 0:
+    # (695, tq259, Codex r259-roadfix #1: the part the pool cuts, roads.sub_polyline's metric, then projected; was the
+    # projected line's own fractions, metres off the deck builder's part on a bent way)
+    pl = np.asarray(roads.sub_polyline(np.ascontiguousarray(ll[:, :2], np.float64), a, b), np.float64)
+    if len(pl) < 2:
         return 0.0
-    s0, s1 = a * d[-1], b * d[-1]
-    keep = (d > s0) & (d < s1)
-    part = np.vstack([[dnp.interp(s0, d, xy[:, 0]), dnp.interp(s0, d, xy[:, 1])], xy[keep],
-                      [dnp.interp(s1, d, xy[:, 0]), dnp.interp(s1, d, xy[:, 1])]])
+    e, n, _u = fr.geodetic_to_enu(pl[:, 1], pl[:, 0], 0.0)
+    part = np.column_stack((e, n))
     span, kind = 0.0, None
     try:
         import bridgetypes
@@ -515,6 +513,10 @@ def _segments(tables, frame, style, areas=None, fit=False, row_ids=None):
     if XSEC:                # (the cross-section model on: every stroke's strips; the texts in the segments' digests)
         fast.require(XSEC_KERNEL, "RoadsysSegments xsec")
         kw["xsec"] = xs
+    # (695, tq259, Codex r259-roadfix #1: the ranges are the pool's fractions; the kernel reads each where the pool cuts
+    # it, subpoly::pool_station, never as a fraction of the projected line's own length)
+    fast.require(POOL_KERNEL, "RoadsysSegments ll")
+    kw["ll"] = np.ascontiguousarray(ll[:, :2], np.float64)
     return fast._ef.RoadsysSegments(
         ids, cells, texts, np.asarray(nums, np.float64).reshape(-1, 4), np.asarray(ints, np.int64).reshape(-1, 9), pts,
         np.asarray(off, np.int64), np.asarray(con_seg, np.int64), con_id, np.asarray(con_v, np.int64),
@@ -1027,8 +1029,10 @@ def _run_lines(cell_fn, home, frame):
     round it (each feature once: home's copy first, then the cells as str() sorts them; single-part lines only).
     Memoised per frame and cell; None when a cell cannot be read."""
     import dnp
+    import fast
     import mapcells
     import roads
+    fast.require(POOL_KERNEL, "pool_stations")
     mk = (_frame_key(frame), str(home))
     with _memo_lock:
         got = _run_memo.get(mk)
@@ -1065,7 +1069,9 @@ def _run_lines(cell_fn, home, frame):
             if table is not None:
                 for r in table.rows(i):
                     nodes.append((float(table.start[r]) * L, _node_id(table.value[r])))
-            stops = sorted({float(u) * L for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
+            # (695, tq259, Codex r259-roadfix #1: a range end where the pool cuts it, subpoly::pool_station; was u * L)
+            us = sorted({float(u) for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
+            stops = sorted(set(fast._ef.pool_stations(np.ascontiguousarray(ll[:, :2], np.float64), xy, us))) if us else []
             index[fid] = len(lines)
             lines.append((xy, sorted(nodes), stops))
     got = (lines, index)

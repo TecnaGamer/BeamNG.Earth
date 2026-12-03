@@ -73,14 +73,19 @@ impl RoadsysSegments {
     /// edges' targets. Both on (617): the fit sets the carriageway's whole width and edges, the strips divide it.
     /// rails (626, M5): railway lines at ground level round the read [(points (n, 2) in the frame, clearance m)]: the floors
     /// of the structures crossing them.
-    #[pyo3(signature = (ids, cells, texts, nums, ints, pts, off, con_seg, con_id, con_v, rng_seg, rng, style, areas = None, fit = false, xsec = None, rails = None))]
+    /// ll (695, tq259, Codex r259-roadfix #1): the points' lon / lat ((n, 2), pts' rows): the ranges' fractions are the
+    /// pool's (roads.sub_polyline's metric, lon scaled by the cos of the mean lat), each read where the pool cuts it on
+    /// the projected line (subpoly::pool_station) and kept as that line's own fraction, so the square's ends and the
+    /// pool's parts are one point; None: the fractions are the projected line's already (tests, replays).
+    #[pyo3(signature = (ids, cells, texts, nums, ints, pts, off, con_seg, con_id, con_v, rng_seg, rng, style, areas = None, fit = false, xsec = None, rails = None, ll = None))]
     #[allow(clippy::too_many_arguments)]
     fn new(ids: Vec<String>, cells: Vec<String>, texts: Vec<(String, String, String, String, String)>,
            nums: PyReadonlyArray2<'_, f64>, ints: PyReadonlyArray2<'_, i64>, pts: PyReadonlyArray2<'_, f64>,
            off: PyReadonlyArray1<'_, i64>, con_seg: PyReadonlyArray1<'_, i64>, con_id: Vec<String>,
            con_v: PyReadonlyArray1<'_, i64>, rng_seg: PyReadonlyArray1<'_, i64>, rng: PyReadonlyArray2<'_, f64>,
            style: (String, String, f64, f64, f64, f64, (f64, f64), (f64, f64), (f64, f64), bool),
-           areas: Option<PyRef<'_, RoadsysAreas>>, fit: bool, xsec: Option<Vec<String>>, rails: Option<Vec<(Vec<(f64, f64)>, f64)>>) -> PyResult<Self> {
+           areas: Option<PyRef<'_, RoadsysAreas>>, fit: bool, xsec: Option<Vec<String>>, rails: Option<Vec<(Vec<(f64, f64)>, f64)>>,
+           ll: Option<PyReadonlyArray2<'_, f64>>) -> PyResult<Self> {
         let n = ids.len();
         let (nums, ints, pts, off) = (nums.as_array(), ints.as_array(), pts.as_array(), off.as_slice()?);
         if cells.len() != n || texts.len() != n || nums.nrows() != n || nums.ncols() != 4 || ints.nrows() != n
@@ -115,10 +120,35 @@ impl RoadsysSegments {
             let s = con_seg[k] as usize;
             if s < n { segs[s].cons.push((con_id[k].clone(), con_v[k].max(0) as usize)); }
         }
+        let ll = match &ll {
+            Some(x) => {
+                let x = x.as_array();
+                if x.nrows() != pts.nrows() || x.ncols() < 2 { return Err(PyValueError::new_err("RoadsysSegments: ll (n, 2), pts' rows")); }
+                Some(x)
+            }
+            None => None,
+        };
+        // (each segment's pool arc and its projected line's, made once for its ranges)
+        let mut arcs: BTreeMap<usize, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
         for k in 0..rng.nrows() {
             let s = rng_seg[k] as usize;
             if s >= n { continue; }
-            let (a, b, kind, v) = (rng[[k, 0]], rng[[k, 1]], rng[[k, 2]], rng[[k, 3]]);
+            let (mut a, mut b, kind, v) = (rng[[k, 0]], rng[[k, 1]], rng[[k, 2]], rng[[k, 3]]);
+            if let Some(x) = &ll {
+                if segs[s].pts.len() >= 2 && kind as i64 != 3 {
+                    let (o0, o1) = (off[s] as usize, off[s + 1] as usize);
+                    let (sa, d) = arcs.entry(s).or_insert_with(|| {
+                        let lon: Vec<f64> = (o0..o1).map(|i| x[[i, 0]]).collect();
+                        let lat: Vec<f64> = (o0..o1).map(|i| x[[i, 1]]).collect();
+                        (crate::subpoly::pool_arc(&lon, &lat), roadsys::geom::Line::new(segs[s].pts.clone()).s)
+                    });
+                    let dt = d[d.len() - 1];
+                    if dt > 0.0 {
+                        a = crate::subpoly::pool_station(sa, d, a) / dt;
+                        b = crate::subpoly::pool_station(sa, d, b) / dt;
+                    }
+                }
+            }
             // (kinds: 0 bridge, 1 tunnel, 2 level, 3 drawn depth, 4 (M5) a height limit, maxheight sign, of v m)
             match kind as i64 { 0 => segs[s].bridge.push((a, b)), 1 => segs[s].tunnel.push((a, b)), 3 => { if v > segs[s].depth { segs[s].depth = v; } }, 4 => segs[s].maxh.push((a, b, v)), _ => segs[s].level.push((a, b, v)) }
         }
@@ -183,6 +213,16 @@ impl RoadsysSegments {
 
     /// (segments kept, copies dropped, whole roads dropped for their sections, sections dropped for their road)
     fn counts(&self) -> (usize, usize, usize, usize) { (self.place.segs.len(), self.dropped.0, self.dropped.1, self.dropped.2) }
+    /// (695, tq259) The structure and tunnel ranges as the kernel reads them: (segment id, 0 bridge / 1 tunnel, a, b)
+    /// fractions of its projected line, segment by segment (tests: ll= remaps the pool's fractions, pool_station).
+    fn ranges(&self) -> Vec<(String, u8, f64, f64)> {
+        let mut out = Vec::new();
+        for s in &self.place.segs {
+            for &(a, b) in &s.bridge { out.push((s.fid.clone(), 0, a, b)); }
+            for &(a, b) in &s.tunnel { out.push((s.fid.clone(), 1, a, b)); }
+        }
+        out
+    }
 }
 
 fn opts(cut: (f64, f64)) -> roadsys::net::Opts { roadsys::net::Opts { cut_grid: cut.0, cut_offset: cut.1, ..Default::default() } }

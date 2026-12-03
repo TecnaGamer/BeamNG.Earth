@@ -761,7 +761,11 @@ impl Square {
             { let mut r = Rd { b: body, pos }; st.kcases = r.cases()?; let n = r.n(48)?; for _ in 0..n { st.tq.push([r.end()?, r.end()?]); } pos = r.pos; }
             // (695: the ranges' exact end points, one pair per question pair or none)
             let n = rd(&mut pos)? as usize;
-            if n != 0 && n != st.tq.len() { return Err("roadsys square: tunnel end points".into()); }
+            // (r259-roadfix #3: tpts and tq come together, one pair per range, and a range's two slots hold its ONE
+            // question (the producer's tend for both ends); a square otherwise would fall back to the chord's owner)
+            if n != st.tq.len() { return Err("roadsys square: tunnel end points".into()); }
+            let same = |a: &TunEnd, b: &TunEnd| a.feat == b.feat && a.p[0].to_bits() == b.p[0].to_bits() && a.p[1].to_bits() == b.p[1].to_bits();
+            if st.tq.iter().any(|q| !same(&q[0], &q[1])) { return Err("roadsys square: tunnel range questions".into()); }
             for _ in 0..n { st.tpts.push([[fl(&mut pos)?, fl(&mut pos)?], [fl(&mut pos)?, fl(&mut pos)?]]); }
             st.hand_m = fl(&mut pos)?;
             let n = rd(&mut pos)? as usize;
