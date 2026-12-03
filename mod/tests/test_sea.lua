@@ -225,4 +225,25 @@ do
   T.check(blocks()[sea.PREFIX .. 'f'] ~= nil, 'made again after a clear')
 end
 
+-- tq263 r263a: every change bumps setVer BEFORE its first write that can fail (a delete, a mapping), so a change cut
+-- short by an error (core pcalls each message) still wakes the passes, which finish it as dev's every-frame passes did.
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
+  sea.onMessage({ type = 'sea', anchorId = 6, tiles = { tile('g', 0, 0, 0, 512), tile('h', 512, 0, 0, 512) } })
+  sea.update(6, p0); sea.update(6, p0); sea.update(6, p0)
+  local g = blocks()[sea.PREFIX .. 'g']
+  T.check(g and blocks()[sea.PREFIX .. 'h'], 'failing delete: set made (test setup)')
+  local realDelete = g.delete
+  g.delete = function(self) self.delete = realDelete; error('injected delete failure') end
+  local ok = pcall(sea.onMessage, { type = 'sea', anchorId = 6, tiles = { tile('h', 512, 0, 0, 512), tile('i', 1024, 0, 0, 512) } })
+  T.check(not ok, 'failing delete: replan threw (test setup)')
+  sea.update(6, p0); sea.update(6, p0)
+  T.check(blocks()[sea.PREFIX .. 'g'] == nil, 'a replan cut short by a failing delete: the old tile still goes')
+  T.check(blocks()[sea.PREFIX .. 'i'] ~= nil, 'a replan cut short by a failing delete: the new tile is still made')
+  local rv, calls = sea.riversVersion, 0
+  local bad = { apply = function(_, x, y, z) calls = calls + 1; if calls == 3 then error('injected mapping failure') end; return x, y, z end }
+  T.check(not pcall(sea.transform, bad, 7), 'failing mapping: transform threw (test setup)')
+  T.check(sea.riversVersion ~= rv, 'a rebase cut short mid-mapping still bumps riversVersion (ambience\'s river sounds)')
+end
+
 T.done('test_sea')
