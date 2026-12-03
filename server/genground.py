@@ -434,7 +434,9 @@ def tree_floor(frame, x0, y0, size, px, veg, missing):
                 _ask_trees(veg, k)      # (every cell it waits for asked at once)
                 missing.append((k, TREES_LAYER))
                 waiting = True
-            continue            # (given up: its trees left out)
+            else:
+                revisit.fault(here=True)    # (given up: its trees left out, the floor not kept: rule K)
+            continue
         if waiting:
             continue
         try:
