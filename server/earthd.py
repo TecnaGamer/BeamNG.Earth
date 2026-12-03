@@ -8622,8 +8622,8 @@ class Server:
                     replacement["slotSerial"] = serial = next(self.slot_serial)
                     c.slot_holds[matslotsmod.MatSlots.number(info.material)] = serial
                 message["replacement"] = replacement
-            c.send(message)
-            self.retex_stats["sent"] += 1
+            if c.send(message) is not False:    # (refused: closing or over its buffer, not sent; Codex r259p nit)
+                self.retex_stats["sent"] += 1
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
     def schedule_prune(self, keep_from):

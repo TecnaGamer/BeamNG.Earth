@@ -781,6 +781,20 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual([n for n in names if os.path.exists(os.path.join(s.out_dir, n))], [])
         self.assertEqual(s.tex_rev[ck], 3)
 
+    def test_retex_sent_counts_only_sends_that_succeed(self):
+        """Round 15 nit (Codex r259p S2 diagnostic): a far_retex the connection refused (closing, over its send buffer:
+        Connection.send returns False) is not counted as sent."""
+        s = self.s
+        ck = self.add("0_1_0")
+        closed = Conn(1)
+        closed.shown[ck] = self.conn.shown[ck]
+        closed.send = lambda m: closed.msgs.append(m) or False
+        s.connections.add(closed)
+        s._send_retex(ck, replace(s.tiles[ck], texture=s.texture_name(1, "0_1_0", 1), rev=1))
+        self.assertEqual((len(self.conn.msgs), len(closed.msgs)), (1, 1))
+        self.assertEqual(s.retex_stats["sent"], 1, "a refused send was counted as sent")
+        self.assertEqual(self.starts, [])
+
     # --- round 15 S3 (Codex r259p): token retention. cm_waiting[rk] holds ck only while the slot's cached record lists
     # rk pending; cm_ready_seq keeps a report only while a lease admitted before it can still finish; a token complete
     # at creation keeps no state. Every test also bounds the renders (round 14's S3 regression was a render loop).
