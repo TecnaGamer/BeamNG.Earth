@@ -8792,7 +8792,8 @@ class Connection:
         self.send(out)
         if version != self.route_dl_version:
             return                      # (a newer route() came meanwhile: a late answer does not replace its route)
-        self.route_points_ver = route_ver
+        if "error" not in out or not same_route_dest(self.route_dest, msg):
+            self.route_points_ver = route_ver   # (a failed re-plan keeps the points, and with them their identity)
         if "error" not in out:
             self.route_points, self.route_dest = out["points"], (float(msg["lat1"]), float(msg["lon1"]))
         elif not same_route_dest(self.route_dest, msg):

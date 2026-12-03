@@ -84,10 +84,12 @@ class RouteRetryTest(unittest.TestCase):
         self.answers(self.PLANNED, netfetch.RateLimited("HTTP 429"))
         c, sent = connection()
         asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
+        ver = c.route_points_ver
         again = dict(self.MSG, id=3, lat0=63.81, lon0=-17.95, lat1=self.MSG["lat1"] + 1e-7)  # off route, re-planned
         asyncio.run(earthd.Connection.route(c, again))
         self.assertIn("error", sent[1])
         self.assertEqual(c.route_points, self.PLANNED["points"], "the route the map still draws")
+        self.assertEqual(c.route_points_ver, ver, "the same points: pre-cache's estimate of them still confirms")
         lats, lons = earthd.Connection._area_route(c, {"route": "current"})
         self.assertEqual(len(lats), 3, "pre-cache still sees it")
         self.assertEqual(c.downloads[1], self.PLANNED["points"], "its corridor prefetch goes on")
