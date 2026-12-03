@@ -172,7 +172,7 @@ class ShortPlansTest(unittest.TestCase):
         import grading
         g = grading._Planner.__new__(grading._Planner)
         g.lock = threading.Lock()
-        g.short, g.stage_short = {(14, 1, 2)}, {(14, 3, 4)}
+        g.short, g.stage_short = {(14, 1, 2): (True, False, False)}, {(14, 3, 4): (True, False, False)}
         with revisit.scope() as b:
             g._short_read([(14, 9, 9)])
         self.assertTrue(b.complete)
@@ -205,6 +205,91 @@ class LidarRuleMemoTest(unittest.TestCase):
             roads._cell_memo(g, "_x", lambda: ["clean"])
             roads._cell_memo(g, "_x", lambda: ["again"])
         self.assertTrue(b.complete)
+
+
+class StandInTest(unittest.TestCase):
+    """#222: a stand-in (an answer nothing in this run betters: the unversioned elevation endpoint's for a tile the
+    pinned archive lacks) keeps what is built on it out of the cache, but is not short: Popoli's road tiles, short of
+    stand-ins alone, were built again every 3 s for minutes and never shown."""
+
+    def test_a_stand_in_is_not_kept_and_not_short(self):
+        with revisit.scope() as b:
+            revisit.fault(here=True, standin=True)
+        self.assertEqual((b.n, b.standin, b.lidar), (1, 1, 0))
+        self.assertFalse(b.short)
+        self.assertFalse(b.complete)
+        self.assertFalse(b.kept_until()[0], "built on a stand-in: never kept")
+
+    def test_a_short_read_beside_a_stand_in_is_short(self):
+        for other in (dict(here=True), dict(lidar=True)):
+            with revisit.scope() as b:
+                revisit.fault(here=True, standin=True)
+                revisit.fault(**other)
+            self.assertTrue(b.short, other)
+
+    def test_marks_say_the_kind_again(self):
+        with revisit.scope() as made:
+            revisit.fault(here=True, standin=True)
+        marks = revisit.marks_of(made)
+        self.assertEqual(marks, (False, False, True))
+        with revisit.scope() as reader:
+            revisit.replay(marks)
+        self.assertFalse(reader.short)
+        self.assertFalse(reader.complete, "the reader of a kept stand-in is not kept either")
+        with revisit.scope() as made:
+            revisit.fault(here=True)
+        with revisit.scope() as reader:
+            revisit.replay(revisit.marks_of(made))
+        self.assertTrue(reader.short)
+        with revisit.scope() as clean:
+            pass
+        self.assertIsNone(revisit.marks_of(clean))
+
+    def test_stand_ins_carried_from_a_helper_thread(self):
+        got = {}
+
+        def helper():
+            s0, n0 = revisit.thread_standin_faults(), revisit.thread_faults()
+            revisit.fault(here=True, standin=True)
+            got["n"], got["s"] = revisit.thread_faults() - n0, revisit.thread_standin_faults() - s0
+        in_thread(helper)
+        with revisit.scope() as b:
+            revisit.carry(got["n"], 0, got["s"])
+        self.assertEqual((b.n, b.standin), (1, 1))
+        self.assertFalse(b.short)
+        self.assertFalse(b.complete)
+
+    def test_a_tasks_stand_in_reaches_its_taker(self):
+        with revisit.scope() as b:
+            fn, own = revisit.task(lambda: revisit.fault(here=True, standin=True))
+            in_thread(fn)
+            revisit.take(own)
+        self.assertEqual(b.n, b.standin)
+        self.assertGreater(b.standin, 0)
+        self.assertFalse(b.short)
+
+    def test_plans_made_on_a_stand_in_tell_other_processes_so(self):
+        import plancache
+        with tempfile.TemporaryDirectory() as d:
+            pc = plancache.PlanCache(d, "w1s1")
+            key = (14, 4705, 6245)
+            self.assertTrue(pc.store(key, [], [], [], [], persist=False, marks=(False, False, True)))
+            self.assertEqual(pc.is_short(key), (False, False, True))
+            self.assertTrue(pc.store(key, [], [], [], [], persist=False))
+            self.assertEqual(pc.is_short(key), (True, False, False), "short of something it does not say")
+
+    def test_reading_plans_made_on_a_stand_in(self):
+        import grading
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.short, g.stage_short = {(14, 1, 2): (False, False, True)}, {(14, 3, 4): (True, False, False)}
+        with revisit.scope() as b:
+            g._short_read([(14, 1, 2)])
+        self.assertFalse(b.short)
+        self.assertFalse(b.complete)
+        with revisit.scope() as b:
+            g._short_read([(14, 1, 2), (14, 3, 4)])
+        self.assertTrue(b.short)
 
 
 if __name__ == "__main__":

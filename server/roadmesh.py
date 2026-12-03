@@ -326,15 +326,21 @@ def tilted(left, right, z, bk, pts):
     """Heights at points pts (k, 2) beside a fixed deck ribbon's rows (edges left / right (k, 2), centre heights z):
     z + bk x each point's offset to the left of the row's centre line (bk: the cross slope, m per m toward the left;
     grading.bank's sign: + raises the left). Pure."""
+    mid, d = _row_dirs(left, right)
+    off = d[:, 0] * (pts[:, 1] - mid[:, 1]) - d[:, 1] * (pts[:, 0] - mid[:, 0])
+    return z + bk * off
+
+
+def _row_dirs(left, right):
+    """A ribbon's row centres (k, 2) and the unit direction of its centre line at each (central differences, one-sided
+    at the ends). Pure."""
     mid = (left + right) * 0.5
     d = np.empty_like(mid)
     if len(mid) > 2:
         d[1:-1] = mid[2:] - mid[:-2]
     d[0] = mid[1] - mid[0]
     d[-1] = mid[-1] - mid[-2]
-    d = d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
-    off = d[:, 0] * (pts[:, 1] - mid[:, 1]) - d[:, 1] * (pts[:, 0] - mid[:, 0])
-    return z + bk * off
+    return mid, d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
 
 
 SKEW_MIN_COS = 0.2      # an end line nearer than this (cos) to the ribbon's own direction is left square
@@ -918,6 +924,181 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     return out
 
 
+def _seg_gap(a, b, c, d):
+    """The plan distance between the segments a-b and c-d (2,). Pure."""
+    def side(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+    def to(p, q, r):
+        e = q - p
+        t = min(1.0, max(0.0, float(((r - p) * e).sum()) / max(float((e * e).sum()), 1e-12)))
+        return float(dnp.hypot(*(r - p - t * e)))
+    if side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0:
+        return 0.0
+    return min(to(a, b, c), to(a, b, d), to(c, d, a), to(c, d, b))
+
+
+def _in_slab(left, right, pts):
+    """Which of the points pts (n, 2) lie over the ribbon's road (the quads between its rows' edges). Pure."""
+    quads_ = np.stack([left[:-1], right[:-1], right[1:], left[1:]], 1)           # (k - 1, 4, 2)
+    e = np.roll(quads_, -1, axis=1) - quads_
+    delta = pts[:, None, None, :] - quads_[None]
+    cross = e[None, ..., 0] * delta[..., 1] - e[None, ..., 1] * delta[..., 0]     # (n, k - 1, 4)
+    return ((cross >= -1e-9).all(2) | (cross <= 1e-9).all(2)).any(1)
+
+
+def _top_at(left, right, z, bk, field, pts, gap=False):
+    """The top of a deck ribbon at the plan points pts (n, 2): its junction field's, else its rows' height at the point's
+    foot on the centre line (rows interpolated along it), each row's height at the point z + bk x the point's offset
+    to the left of that row (tilted()), the ends continued at their grade. gap: also each point's distance to the
+    centre line. Pure."""
+    if field is not None:
+        return field.at(pts)
+    mid, d = _row_dirs(left, right)
+    a, e = mid[:-1], np.diff(mid, axis=0)
+    raw = ((pts[:, None] - a) * e).sum(2) / np.maximum((e * e).sum(1), 1e-12)
+    t = np.clip(raw, 0, 1)
+    j = np.argmin(dnp.norm(pts[:, None] - a - t[:, :, None] * e, axis=2), axis=1)
+    at = np.arange(len(pts))
+    # (past an end the last segment goes on at its grade, as _JunctionSurface._height continues an approach)
+    f = np.where(((j == 0) & (raw[at, j] < 0)) | ((j == len(e) - 1) & (raw[at, j] > 1)), raw[at, j], t[at, j])
+    h = np.broadcast_to(z, (len(pts), len(z)))
+    if bk is not None:
+        off = d[:, 0] * (pts[:, 1:2] - mid[:, 1]) - d[:, 1] * (pts[:, 0:1] - mid[:, 0])
+        h = h + bk * off
+    top = h[at, j] + f * (h[at, j + 1] - h[at, j])
+    if not gap:
+        return top
+    return top, dnp.norm(pts - (a[j] + t[at, j][:, None] * e[j]), axis=1)
+
+
+def camber_joints(rb, context=(), shared=None):
+    """The deck ribbons rb ([(ribbon, chunk)], after trim_overlaps) with a deck that meets a longer one at a joint (an
+    end row of each within JUNCTION_JOIN_M in plan, their heights there within JUNCTION_JOIN_Z_M) taking the longer
+    one's top where the two lie over each other at nearly one height (under TRIM_DZ[0]: trim_overlaps leaves those
+    alone): the shorter deck's rows get the longer's height at their centres and its cross slope across their width (the
+    chunk's "bk", read by tilted()), so its slab, its skin and its parapets follow the segment going on, not a flat
+    fan of their own beside it, a step along the seam. Past the overlap the rows ease back to their own heights over
+    JUNCTION_PIN_R_M of the deck's length. The longer deck is left as it is, and a deck on a junction field (shared:
+    by fid) is, as its partner's surface. What lies on a moved deck (its sidewalks and markings: ribbons of its fid that
+    are no deck) moves with its top. The context (the decks around the tile) supplies partners.
+
+    Which decks a deck joins, and which is the longer, is a fact of the road net, not of a tile's window: a chunk from
+    roads._deck_chunks carries "cj", the fids of the longer whole parts that meet its part's own ends at a joint
+    (roads._camber_partners, read from the whole parts, the same in every tile), and the deck takes its top from those
+    (a piece of a part the window cut, a piece in the context, whichever of them lie over it). So a deck cut by a tile
+    edge is moved by the same joint, in the same way, on both sides of the cut. A chunk without "cj" (a list of ribbons
+    not made by the tile build) is judged by the ends and lengths of the ribbons given. Pure."""
+    shared = shared or {}
+    items = list(rb) + list(context)
+
+    def eligible(r, c):
+        return (r[5] is not None and c.get("deck") and not c.get("tunnel") and len(r[0]) >= 2
+                and np.isfinite(np.asarray(r[5], np.float64)).all())
+    ok = [eligible(r, c) for r, c in items]
+    if not any(ok[:len(rb)]):
+        return list(rb)
+    ends, ends_of, half = [], [], []
+    length = []
+    for n, (r, c) in enumerate(items):
+        if not ok[n]:
+            length.append(0.0)
+            continue
+        left, right = np.asarray(r[0], np.float64), np.asarray(r[1], np.float64)
+        mid = (left + right) / 2
+        length.append(float(dnp.hypot(*np.diff(mid, axis=0).T).sum()))
+        for e in (0, -1):
+            ends.append(mid[e])
+            ends_of.append((n, e))
+            half.append(float(dnp.hypot(*(left[e] - right[e]))) / 2)
+    ends, half = np.asarray(ends), np.asarray(half)
+    near = dnp.hypot(ends[:, None, 0] - ends[None, :, 0], ends[:, None, 1] - ends[None, :, 1]) \
+        <= half[:, None] + half[None, :] + JUNCTION_JOIN_M
+    partners = {}                       # target index -> the longer decks it meets at a joint
+    for p, q in zip(*np.nonzero(near)):
+        (a, ea), (b, eb) = ends_of[p], ends_of[q]
+        if a >= len(rb) or a == b or length[b] <= length[a] or items[a][1].get("cj") is not None:
+            continue
+        ca, cb = items[a][1], items[b][1]
+        if ca.get("fid") is not None and ca.get("fid") == cb.get("fid"):
+            continue
+        if ca.get("fid") in shared:
+            continue
+        ra, rb_ = items[a][0], items[b][0]
+        if abs(float(ra[5][ea]) - float(rb_[5][eb])) > JUNCTION_JOIN_Z_M:
+            continue
+        if _seg_gap(np.asarray(ra[0][ea], np.float64), np.asarray(ra[1][ea], np.float64),
+                    np.asarray(rb_[0][eb], np.float64), np.asarray(rb_[1][eb], np.float64)) <= JUNCTION_JOIN_M:
+            partners.setdefault(a, set()).add(b)
+    by_fid = {}
+    for n, (_r, c) in enumerate(items):
+        if ok[n]:
+            by_fid.setdefault(c.get("fid"), []).append(n)
+    for a in range(len(rb)):            # (a deck that came with its joints: roads._camber_partners, the whole parts' ends)
+        cj = items[a][1].get("cj")
+        if cj is None or not ok[a] or items[a][1].get("fid") in shared:
+            continue
+        got = [b for f in cj for b in by_fid.get(f, ()) if b != a]
+        if got:
+            partners[a] = got           # (in the order the deck's joints gave: the longest part first)
+    out = list(rb)
+    moved = {}
+    for a, bs in partners.items():
+        bs = bs if isinstance(bs, list) else sorted(bs, key=lambda i: -length[i])
+        r, c = items[a]
+        left, right, z = (np.asarray(r[0], np.float64), np.asarray(r[1], np.float64),
+                          np.asarray(r[5], np.float64).reshape(-1))
+        k = len(z)
+        mid = (left + right) / 2
+        width = np.maximum(dnp.hypot(*(left - right).T), 1e-9)
+        arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(mid, axis=0).T))]
+        own_bk = _bank_rows(c, k)
+        own_bk = np.zeros(k) if own_bk is None else own_bk
+        best, zc, bkc = np.zeros(k), z.copy(), own_bk.copy()
+        for b in bs:
+            rb_, cb = items[b]
+            bl, br, bz = (np.asarray(rb_[0], np.float64), np.asarray(rb_[1], np.float64),
+                          np.asarray(rb_[5], np.float64).reshape(-1))
+            field = shared.get(cb.get("fid"))
+            bbk = _bank_rows(cb, len(bz)) if field is None else None
+            over = _in_slab(bl, br, np.concatenate([mid, left, right]))
+            over = (over[:k] | over[k:2 * k] | over[2 * k:])
+            hm = _top_at(bl, br, bz, bbk, field, mid)
+            like = np.abs(z - hm) < TRIM_DZ[0]
+            src = over & like
+            if not src.any():
+                continue
+            gap = np.abs(arc[:, None] - arc[src][None]).min(1)
+            w = np.clip(1.0 - gap / JUNCTION_PIN_R_M, 0.0, 1.0)
+            w = np.where(src, 1.0, w * w * (3 - 2 * w)) * like
+            hl, hr = _top_at(bl, br, bz, bbk, field, left), _top_at(bl, br, bz, bbk, field, right)
+            take = w > best
+            zc[take] = z[take] + w[take] * (hm[take] - z[take])
+            slope = (hl - hr) / width
+            bkc[take] = own_bk[take] + w[take] * (slope[take] - own_bk[take])
+            best = np.where(take, w, best)
+        if best.any():
+            out[a] = ((r[0], r[1], r[2], r[3], r[4], zc), {**c, "bk": bkc.tolist()})
+            moved[a] = ((left, right), z, _bank_rows(c, k), zc, bkc)
+    # what lies on a deck that moved (its sidewalks and markings: ribbons of its fid on fixed heights, not decks
+    # themselves) moves with the deck's top at its rows by as much as the top moved there
+    for n, (r, c) in enumerate(rb):
+        if r[5] is None or c.get("deck") or len(r[0]) < 2 or c.get("fid") is None:
+            continue
+        pts = (np.asarray(r[0], np.float64) + np.asarray(r[1], np.float64)) / 2
+        best_gap, shift = np.inf, None
+        for a, ((left, right), z, bk, zc, bkc) in moved.items():
+            if items[a][1].get("fid") != c.get("fid"):
+                continue
+            was, gap = _top_at(left, right, z, bk, None, pts, gap=True)
+            now = _top_at(left, right, zc, bkc, None, pts)
+            if gap.min() < best_gap:
+                best_gap, shift = gap.min(), now - was
+        if shift is not None and np.abs(shift).max() > 0:
+            out[n] = ((r[0], r[1], r[2], r[3], r[4], np.asarray(r[5], np.float64) + shift), c)
+    return out
+
+
 def _slab_ribbons(chunks, ctx, junctions):
     """Original and trimmed ribbons of the slabs drawn by deck(), with fixed ribbon pairs as context."""
     raw = [(r, c) for r, c in ribbon_pairs([c for c in chunks if c.get("deck")]) if r[5] is not None]
@@ -1118,6 +1299,17 @@ def _reach_past(c, box):
 
 GRID_M = heightmap.SQUARE  # the terrain block's square (1 m; 2 m on the lighter ground): its samples on multiples of it, each square cut
                         # from its south-west corner to its north-east one (probed in-game 2026-10-20)
+GRID_DIAG_M = GRID_M * math.sqrt(2.0)     # a square's diagonal: the most a square reaches across a line, whatever its angle
+
+
+def jag_band(tx, ty):
+    """How far (m) either side of a slope break running along the unit direction (tx, ty) the terrain's lattice draws it
+    in teeth (arrays broadcast). The lattice is exact where the ground is planar across a square, so only the squares the
+    break crosses differ from the true ground; a square's extent across a line of unit normal (nx, ny) is
+    GRID_M (|nx| + |ny|) = GRID_M (|tx| + |ty|), and every square the line crosses lies within that of it: GRID_M for a
+    break along an axis of the lattice, GRID_DIAG_M at 45 degrees, the most (either diagonal of a square: the bound holds
+    for both). Pure."""
+    return GRID_M * (np.abs(tx) + np.abs(ty))
 
 
 FOLLOW_TOL_MIN = 0.008   # m: road_tol's finest
@@ -1617,6 +1809,7 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
     rbc = ribbon_pairs([c for c in chunks if not c.get("surface_ref")])                  # deck surfaces too: their asphalt over deck()'s concrete
     if any(r[5] is not None for r, _c in rbc):  # (trimmed as deck() trims their slabs: context, the decks around)
         rbc = _trim_skin_ribbons(rbc, slab_chunks, context, junctions)
+        rbc = camber_joints(rbc, [(r, c) for r, c in ribbon_pairs(list(context)) if r[5] is not None], junctions)
     if shells.ON:           # (the overlays on decks follow the deck surface and stop at its end: PR #987)
         rbc = _overlays_on_decks(rbc)
     # (each deck end with its layer and width: a ground ribbon's end takes the edges of a deck end of its own layer and
@@ -2184,17 +2377,22 @@ def _slabs_from_tops(P, T, UV, M, tops, side):
 
 
 def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=None, parapet_h=PARAPET_H,
-         low_parapet_decks=(), pads=()):
+         low_parapet_decks=(), pads=(), tunnel_floors=False):
     """The bridge decks of a tile as one colliding mesh: per "deck" chunk a slab of opaque concrete
     (DECK_SIDE) whose top is at the chunk's fixed heights (the road surface, drawn DECK_SKIN above it
     by build()), with sides and underside DECK_DEPTH below; the piers, and the truss beams (p, q, width, height:
     bridgetypes.truss_members) in painted steel (TRUSS_STEEL). (positions, tris, uvs, materials, tri
     material index) or None. ground: the tile's ground carriageways (roads.build_tile cover_out) for the parapet
-    test, drawn or not (with the roads painted into the ground the chunks have none). Pure."""
+    test, drawn or not (with the roads painted into the ground the chunks have none). A tunnel's floor (a "deck"
+    chunk that is a "tunnel" one) is the tube's, not a bridge's: tunnel() draws it into the tunnel mesh, its slab
+    alone (tunnel_floors: those floors only, tunnel()'s call). In the deck mesh, read as a bridge's, a tube's floor
+    under a bridge over it was taken for the bridge, cutting its own tube's walls (#269). Pure."""
+    chunks = [c for c in chunks if not c.get("deck") or bool(c.get("tunnel")) == bool(tunnel_floors)]
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     _, rb = _slab_ribbons(chunks, ctx, junctions)
+    rb = camber_joints(rb, ctx, junctions)
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None
@@ -3011,6 +3209,7 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
     ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     if _rb is None:
         _, rb = _slab_ribbons(chunks, ctx, junctions)
+        rb = camber_joints(rb, ctx, junctions)
     else:
         rb = _rb
     face_runs = [dict(run, deck=-1-i) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
@@ -3225,8 +3424,10 @@ def _retaining_walls(walls, origin, P, T, UV, M, nv):
         cop_hi = np.c_[b - tw * cop[:, None], top] - origin
         quads = [(face_lo, face_hi, foot, top, face_m), (face_hi, cop_hi, None, float(np.mean(cop)), face_m)]
         if (thick > cop + 0.01).any():          # the soil behind the coping (a parapet is all stone)
-            # (a mountain pass road's: the rocky ground of the slopes round it, WALL_SCREE; grass elsewhere)
-            quads.append((cop_hi, back_hi, None, float(np.mean(thick - cop)), 6 if w.get("mountain") else 4))
+            # (a mountain pass road's: the rocky ground of the slopes round it, WALL_SCREE; grass elsewhere; where two
+            # roads at other levels meet, the higher one's edge on it: its face's concrete, roads.retaining_walls)
+            quads.append((cop_hi, back_hi, None, float(np.mean(thick - cop)),
+                          face_m if w.get("carries") else 6 if w.get("mountain") else 4))
         if w.get("parapet"):                    # a parapet's back, seen from the valley
             bot = foot
         else:                                   # a retaining wall's back: down into the ground behind it (where the
@@ -3303,11 +3504,269 @@ def _retaining_walls(walls, origin, P, T, UV, M, nv):
     return nv
 
 
+ROOM_SKIN_M = 0.01         # m inside a tube's section its room begins (_room_prisms): the shell of a tube it is one room
+                           # with stays where it lies on this tube's own shell (two parts going on in one line)
+ROOM_OUT_M = 3.0           # m out of its mouth a joined tube's room runs on: the cover of the tube it joins
+                           # (portals.COVER_SIDE outside that tube's wall, crossed at 30 degrees or more) is open there too
+ROOM_FLOOR_M = 1.0         # m over and under a tube's floor its carriageway reaches as a room for another tube's
+                           # shoulders (_room_prisms lanes: more than roads.TUBE_JOIN_DZ and the floors' slopes across it)
+
+
+def _room_prisms(room, origin, lo, hi, lanes=False):
+    """The room of a tube that a chunk's tube joins (its "rooms", roads.tube_joins: {"n": the tube's line (k, 3), "w":
+    its road's width, "tunnel_h", "concrete", "out": [its start is a mouth, its end is one]}) as convex prisms, one per
+    segment of the line near the box lo..hi ((3,), tile-local): [(N (p, 3), D (p,), its box's low and high corner)], a
+    point x inside a prism where N @ x <= D for every plane. The room is the tube's clear space: ROOM_SKIN_M inside
+    its section (_tunnel_section, the shape tunnel() gives that tube) from ROOM_FLOOR_M under its floor up, between
+    its line's ends and ROOM_OUT_M out of an end that is a mouth, the prisms meeting on the bisector of each bend
+    (another tube's shoulders are not cut by it: by the lanes). lanes: its carriageway
+    instead (the road's width, ROOM_FLOOR_M over and under its floor, between its line's ends): where another tube's
+    shoulder would lie on its lanes. Pure."""
+    line = np.asarray(room["n"], np.float64) - origin
+    if len(line) < 2:
+        return []
+    th = float(room.get("tunnel_h") or TUNNEL_H)
+    hw = float(room["w"]) / 2 + TUNNEL_SHOULDER
+    low = th < TUNNEL_H - 0.05
+    stone = low and not room.get("concrete")
+    if lanes:
+        w2 = float(room["w"]) / 2
+        sec = np.array([(w2, -ROOM_FLOOR_M), (w2, ROOM_FLOOR_M), (-w2, ROOM_FLOOR_M), (-w2, -ROOM_FLOOR_M)])
+        skin, centre, mouths = 0.0, 0.0, (False, False)
+    else:
+        # (wall to wall over the vault, and back under the floor: a wall's foot left on the floor was a 5 cm sill
+        # across the lanes)
+        sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)[1:-1].copy()
+        sec[[0, -1], 1] = -ROOM_FLOOR_M
+        skin, centre, mouths = ROOM_SKIN_M, th / 2, room.get("out") or (False, False)
+    d = np.diff(line[:, :2], axis=0)
+    t = d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+    bis = np.empty((len(line), 2))
+    bis[0], bis[-1] = t[0], t[-1]
+    if len(t) > 1:
+        b_ = t[:-1] + t[1:]
+        bis[1:-1] = b_ / np.maximum(dnp.hypot(b_[:, 0], b_[:, 1]), 1e-9)[:, None]
+    up = np.array([0.0, 0.0, 1.0])
+    reach = 2 * hw + th + ROOM_OUT_M
+    out = []
+    for i in range(len(line) - 1):
+        a, b = line[i], line[i + 1]
+        if np.any(np.minimum(a, b) - reach > hi) or np.any(np.maximum(a, b) + reach < lo):
+            continue
+        u = np.array([-t[i][1], t[i][0], 0.0])
+        d3 = (b - a) / max(float(dnp.norm(b - a)), 1e-9)
+        q = a + u * sec[:, :1] + up * sec[:, 1:2]           # (the section at a: a closed convex outline)
+        mid = a + up * centre
+        N, D = [], []
+        for j in range(len(q)):
+            n = np.cross(q[(j + 1) % len(q)] - q[j], d3)
+            ln = float(np.sqrt(np.sum(n * n)))
+            if ln < 1e-9:
+                continue
+            n = n / ln
+            if float(dnp.vecdot(n, mid - q[j])) > 0:
+                n = -n
+            N.append(n)
+            D.append(float(dnp.vecdot(n, q[j])) - skin)
+        for n, p, more in ((np.array([-bis[i][0], -bis[i][1], 0.0]), a, i == 0 and mouths[0]),
+                           (np.array([bis[i + 1][0], bis[i + 1][1], 0.0]), b, i == len(line) - 2 and mouths[1])):
+            N.append(n)
+            D.append(float(dnp.vecdot(n, p)) + (ROOM_OUT_M if more else 0.0))
+        pts = np.concatenate([q, q + (b - a)])
+        out.append((np.array(N), np.array(D), pts.min(axis=0) - hw - ROOM_OUT_M, pts.max(axis=0) + hw + ROOM_OUT_M))
+    return out
+
+
+def _cut_outside(poly, N, D):
+    """The part of the convex polygon poly (k, c: x, y, z, then whatever its corners carry) outside the convex room
+    N @ x <= D, as convex polygons in poly's winding ([] when all of it is inside); None when no part of it is inside
+    (poly stays as it was). Pure."""
+    out, cur = [], poly
+    for n, d in zip(N, D):
+        s = dnp.vecdot(cur[:, :3], n) - d
+        if np.all(s <= 1e-9):
+            continue
+        if np.all(s >= -1e-9):
+            return None
+        front, back = [], []
+        k = len(cur)
+        for i in range(k):
+            j = (i + 1) % k
+            (front if s[i] > 0 else back).append(cur[i])
+            if (s[i] > 0) != (s[j] > 0):
+                x = cur[i] + (cur[j] - cur[i]) * (s[i] / (s[i] - s[j]))
+                front.append(x)
+                back.append(x)
+        if len(back) < 3:
+            return None
+        if len(front) >= 3:
+            out.append(np.array(front))
+        cur = np.array(back)
+    e = cur[1:, :3] - cur[0, :3]
+    if float(np.sum(dnp.norm(np.cross(e[:-1], e[1:]), axis=1))) < 1e-6:
+        return None                     # (it only touches the room)
+    return out
+
+
+def _room_cut(P, T, UV, M, nv, t0, floors, v0, rooms, origin):
+    """tunnel()'s lists with what a chunk's tube added (its triangle sets from T[t0] on, its vertices from v0 on) cut
+    out of the rooms of the tubes it joins (the chunk's "rooms", roads.tube_joins): a triangle inside a room is left
+    out, one that crosses its boundary is cut there (its corners' uvs with it), so the two tubes' shells meet along
+    the line where one passes through the other: an opening in each as wide and high as the other. The sets `floors`
+    (the tube's shoulders: floor) are cut out of the other tubes' carriageways only: a shoulder is floor beside a
+    joined tube's lanes, never a strip of concrete on them. Returns the new vertex count."""
+    if len(T) <= t0:
+        return nv
+    pts, uvs = np.concatenate(P), np.concatenate(UV)
+    own = pts[v0:]
+    box = own.min(axis=0), own.max(axis=0)
+    shell = [pr for r in rooms for pr in _room_prisms(r, origin, *box)]
+    lanes = [pr for r in rooms for pr in _room_prisms(r, origin, *box, lanes=True)]
+    for ti in range(t0, len(T)):
+        tri = T[ti]
+        prisms = lanes if ti in floors else shell
+        if not len(tri) or not prisms:
+            continue
+        V = np.concatenate([pts[tri], uvs[tri]], axis=2)       # (n, 3, 5)
+        lo, hi = V[:, :, :3].min(axis=1), V[:, :, :3].max(axis=1)
+        near = np.zeros(len(tri), bool)
+        for _N, _D, blo, bhi in prisms:
+            near |= ((hi >= blo) & (lo <= bhi)).all(axis=1)
+        whole, cut = np.ones(len(tri), bool), []
+        for i in np.flatnonzero(near):
+            polys, touched = [V[i]], False
+            for N_, D_, blo, bhi in prisms:
+                nxt = []
+                for pl in polys:
+                    got = None
+                    if not (np.any(pl[:, :3].max(axis=0) < blo) or np.any(pl[:, :3].min(axis=0) > bhi)):
+                        got = _cut_outside(pl, N_, D_)
+                    if got is None:
+                        nxt.append(pl)
+                    else:
+                        touched = True
+                        nxt.extend(got)
+                polys = nxt
+            if touched:
+                whole[i] = False
+                cut.extend(polys)
+        if whole.all():
+            continue
+        T[ti] = tri[whole]
+        fan = [pl[[0, j, j + 1]] for pl in cut for j in range(1, len(pl) - 1)]
+        if fan:
+            F = np.concatenate(fan)
+            P.append(F[:, :3])
+            UV.append(F[:, 3:5])
+            T.append(nv + np.arange(len(F), dtype=np.int64).reshape(-1, 3))
+            M.append(M[ti])
+            nv += len(F)
+    return nv
+
+
+FOOT_DIP_M = 0.03          # m under the floor's line a tube's footings and a mouth's floor in front lie: under the
+                           # ground where the terrain is kept (never a second surface at its height), a floor where
+                           # it is cut
+FOOT_OVER_M = 0.05         # m they reach past portals.HOLE_REACH (a cut square's farthest corner lies on them)
+
+
+def _foot_strip(P, T, UV, M, nv, a, b, away, origin):
+    """A strip of concrete (material 0) between the rows a and b ((k, 3) each) for tunnel()'s lists, its faces looking
+    away from the points away ((k, 3), one per row), its uvs by the metre. Returns the new vertex count."""
+    k = len(a)
+    i = np.arange(k - 1)
+    tri = np.concatenate([np.stack([i, k + i, k + i + 1], 1), np.stack([i, k + i + 1, i + 1], 1)])
+    pts = np.concatenate([a, b]) - origin
+    nrm = np.cross(pts[tri[:, 1]] - pts[tri[:, 0]], pts[tri[:, 2]] - pts[tri[:, 0]])
+    cen = (pts[tri[:, 0]] + pts[tri[:, 1]] + pts[tri[:, 2]]) / 3
+    flip = (nrm * (cen - (np.concatenate([away[i], away[i]]) - origin))).sum(1) < 0
+    tri[flip] = tri[flip][:, ::-1]
+    along = np.concatenate(([0.0], np.cumsum(dnp.hypot(*np.diff(a[:, :2], axis=0).T))))
+    P.append(pts)
+    UV.append(np.column_stack((np.concatenate((along, along)),
+                               np.concatenate((np.zeros(k), dnp.norm(b - a, axis=1))))) / CONCRETE_UV_M)
+    T.append(tri + nv)
+    M.append(0)
+    return nv + 2 * k
+
+
+def _tube_footings(P, T, UV, M, nv, mid, u, z, hw, origin):
+    """The footings of a tube: beside each wall, all along it, a strip of concrete floor from the wall's foot out to
+    portals.HOLE_REACH (and FOOT_OVER_M), FOOT_DIP_M under the floor's line, its outer edge down portals.COVER_FOOT.
+    Where the ground does not cover the tube the terrain's squares that touch it are cut (roads.tunnel_hole_mask), and
+    what of them lies outside the wall had nothing under it: an open pit beside the tube (GitHub fork #244,
+    2026-12-02). Under the hill they lie in the rock. mid, u (unit left), z: the tube's rows. Returns the new vertex
+    count."""
+    out = portals.HOLE_REACH + FOOT_OVER_M
+    zt = z - FOOT_DIP_M
+    axis = np.c_[mid, zt]
+    for sg in (1.0, -1.0):
+        foot = np.c_[mid + u * sg * hw, zt]                 # (the wall's foot, the footing's edge, its skirt's foot)
+        edge = np.c_[mid + u * sg * (hw + out), zt]
+        nv = _foot_strip(P, T, UV, M, nv, foot, edge, foot - (0.0, 0.0, 1.0), origin)
+        nv = _foot_strip(P, T, UV, M, nv, edge, edge - (0.0, 0.0, portals.COVER_FOOT), axis, origin)
+    return nv
+
+
+def _mouth_floor(P, T, UV, M, nv, p, zp, ul, outv, hw, rise, origin):
+    """The floor in front of a mouth: concrete from the mouth's line (p (2,) its middle, zp the floor there, ul unit
+    left, outv unit out of the tube) out to portals.HOLE_REACH (and FOOT_OVER_M), as wide as the tube's footings,
+    FOOT_DIP_M under the floor's line (rise: its height over the mouth's floor at that distance), its front and sides
+    down portals.COVER_FOOT. The terrain's squares that touch the tube reach that far in front of its mouth, and where the
+    ground rises beside the mouth they are cut that far out (roads.tunnel_hole_mask): the tunnel's floor began on the
+    mouth's line and they had nothing under them (GitHub fork #244, 2026-12-02). Returns the new vertex count."""
+    d = portals.HOLE_REACH + FOOT_OVER_M
+    half = hw + d
+    z0, z1 = zp - FOOT_DIP_M, zp + rise - FOOT_DIP_M
+    back = np.array([[*(p + ul * half), z0], [*(p - ul * half), z0]])           # (on the mouth's line: left, right)
+    front = np.array([[*(p + ul * half + outv * d), z1], [*(p - ul * half + outv * d), z1]])
+    nv = _foot_strip(P, T, UV, M, nv, back, front, back - (0.0, 0.0, 1.0), origin)
+    inside = np.tile(np.r_[p, zp - 0.5 * portals.COVER_FOOT], (2, 1))
+    for row in (front, np.array([back[0], front[0]]), np.array([back[1], front[1]])):   # (its front and its sides)
+        nv = _foot_strip(P, T, UV, M, nv, row, row - (0.0, 0.0, portals.COVER_FOOT), inside, origin)
+    return nv
+
+
 def tunnel(chunks, origin, walls=()):
-    """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
+    """The tunnels of a tile as one colliding mesh: the tubes (_tubes) and their floors' slabs (deck(...,
+    tunnel_floors=True): a tube's floor is the tunnel's, #269). (positions, tris, uvs, materials, tri material index)
+    or None. Pure."""
+    return merged(_tubes(chunks, origin, walls), deck(chunks, origin, tunnel_floors=True))
+
+
+def merged(*meshes):
+    """One mesh (positions, tris, uvs, materials, tri material index) of the meshes given (None: none), their materials
+    one list (each used one once, in the order met). None when none has a triangle. Pure."""
+    got = [m for m in meshes if m is not None and len(m[1])]
+    if not got:
+        return None
+    if len(got) == 1:
+        return got[0]
+    P, T, UV, mats, M, nv = [], [], [], [], [], 0
+    for p, t, uv, ms, mi in got:
+        mi = np.asarray(mi, np.int64)
+        P.append(np.asarray(p, np.float64))
+        T.append(np.asarray(t, np.int64) + nv)
+        UV.append(np.asarray(uv, np.float64))
+        remap = np.full(len(ms), -1, np.int64)
+        for k in np.unique(mi):
+            if ms[k] not in mats:
+                mats.append(ms[k])
+            remap[k] = mats.index(ms[k])
+        M.append(remap[mi])
+        nv += len(p)
+    return np.concatenate(P), np.concatenate(T), np.concatenate(UV), mats, np.concatenate(M)
+
+
+def _tubes(chunks, origin, walls=()):
+    """The tunnels' tubes of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
-    floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. (positions,
-    tris, uvs, materials, tri material index) or None. Pure."""
+    floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. A tube that
+    joins others inside the hill (its "rooms", roads.tube_joins) is one room with them: none of its walls, vault,
+    lamps or faces inside theirs, none of its shoulders on their lanes (_room_cut). A tube has a floor under
+    every square of terrain its holes can take (portals.HOLE_REACH): footings beside its walls (_tube_footings) and a
+    floor in front of each mouth (_mouth_floor). (positions, tris, uvs, materials, tri material index) or None.
+    Pure."""
     tc = [c for c in chunks if c.get("tunnel") and not c.get("no_tube")]     # (twins: one tube_only round both)
     rb = [(r, c) for r, c in zip(ribbons(tc), tc) if r[5] is not None] if tc else []
     if not rb and not walls:
@@ -3316,6 +3775,7 @@ def tunnel(chunks, origin, walls=()):
                                             # 4 soil)
     nv = _retaining_walls(walls, np.asarray(origin, np.float64), P, T, UV, M, 0) if walls else 0
     for (left, right, v, _, _, z), c in rb:
+        t0, v0, floor_sets = len(T), nv, set()      # (what this chunk adds: _room_cut)
         # a piece ending at a tile edge reaches TUNNEL_OVERLAP past it: the next tile's piece meets it there without a
         # hairline of daylight (2026-10-17, inside Eisenhower)
         portal = c.get("portal") or (False, False)
@@ -3383,6 +3843,8 @@ def tunnel(chunks, origin, walls=()):
             ax = np.concatenate([axis[i], axis[i]])
             flip = (nrm * (ax - cen)).sum(1) < 0
             tri[flip] = tri[flip][:, ::-1]
+            if j == 0 or j == m - 2:
+                floor_sets.add(len(T))              # (the shoulders: floor, cut out of a joined tube's lanes only)
             # a low arch is seen from outside too (where its thin cover is cut away: its stone, not a hole)
             T.append(np.concatenate([tri, tri[:, ::-1]]) if low and j >= 2 and j < m - 3 else tri)
             M.append(mat)
@@ -3392,6 +3854,21 @@ def tunnel(chunks, origin, walls=()):
             nv = _tunnel_lamps(P, T, UV, M, nv, mid, u, z, hw, origin)
         fits = c.get("fit") or (None, None)
         new_portal = portals.ON
+        if k >= 2:
+            # its footings and a floor in front of each mouth: under every square the terrain's holes can take. (Inside
+            # another tube's room they go as its walls do: _room_cut.) A low tube's too: the squares of its mouths are
+            # cut up to roads.TUNNEL_HOLE_MARGIN outside its walls (GitHub fork #248)
+            org = np.asarray(origin, np.float64)
+            nv = _tube_footings(P, T, UV, M, nv, mid, u, z, hw, org)
+            for e_, at in enumerate((0, k - 1)):
+                if not portal[e_]:
+                    continue
+                nb = 1 if at == 0 else k - 2
+                tt = mid[at] - mid[nb]
+                ln = max(float(dnp.hypot(*tt)), 1e-9)
+                # (on the floor's line, on out of the mouth: the road's own, whatever the ground beside it does)
+                rise = float(z[at] - z[nb]) / ln * (portals.HOLE_REACH + FOOT_OVER_M)
+                nv = _mouth_floor(P, T, UV, M, nv, mid[at], float(z[at]), u[at], tt / ln, hw, rise, org)
         if new_portal and not low and c.get("ground") is not None and len(c["ground"]) == len(c["n"]) and k >= 2:
             # the tube's outside where the ground does not cover it (portals.cover: a box, soil on its top); the
             # chunk's ground at the ribbon's rows, by the arc along it
@@ -3434,8 +3911,13 @@ def tunnel(chunks, origin, walls=()):
                     near, low), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
                 if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                     # a low arch's top over its mouth (the terrain is cut away there): at the ground behind the
-                    # headwall, as wide as the headwall
-                    soil = portals.crown_top(fitd, th, low) - portals.parapet(fitd, low)
+                    # headwall, as wide as the headwall; never under the soil the terrain keeps over the vault
+                    # (roads.arch_raise, ARCH_SOIL_MIN), whose cut's edges come down to it (roads.tunnel_cut_edges):
+                    # read from the headwall's ground alone it lay as low as the vault's top, the terrain's cut
+                    # standing up to 1.4 m over it, stairs over the box behind the A25's west portals at Popoli
+                    # (GitHub fork #245)
+                    import roads as roadsmod
+                    soil = max(portals.crown_top(fitd, th, low) - portals.parapet(fitd, low), th + roadsmod.ARCH_SOIL_MIN)
                     nv = _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, hw + min(float(fitd["sl"]), float(fitd["sr"])),
                                    soil + (LOW_PORTAL_UP - ARCH_CAP_OVER), th, origin,
                                    LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone_p else 0)
@@ -3470,6 +3952,8 @@ def tunnel(chunks, origin, walls=()):
             if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                 nv = _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, float(np.max(o[:, 0])), float(o[:, 1].max()), th, origin,
                                LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone else 0)
+        if c.get("rooms"):
+            nv = _room_cut(P, T, UV, M, nv, t0, floor_sets, v0, c["rooms"], np.asarray(origin, np.float64))
     allm = [TUNNEL_SIDE, TUNNEL_LIGHT, TUNNEL_STONE, TUNNEL_STONE_IN, TUNNEL_SOIL, TUNNEL_INNER, WALL_SCREE,
             PORTAL_COLLAR]
     Tall = np.concatenate(T)
@@ -3501,19 +3985,28 @@ def _add_blocks(P, T, UV, M, nv, mesh, face_mat, collar_mat=7):
 def _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, side, top, th, origin, depth=None, side_mat=2):
     """A low arch's stone top over its mouth (LOW_CAP_M back from the portal face at row `at`, side either way of
     the centre, `top` over the floor): its top, its sides down to the floor's level (outside the tube's walls) and
-    its back down to just over the vault (th), each face one-sided, facing out. Appended to P, T, UV, M; returns the new vertex count."""
+    its back down to just over the vault (th), each face one-sided, facing out. Its top follows the floor back from
+    the face (the floor's rows from `at` in, the last one's height past them), as the soil the terrain keeps over the
+    vault does (roads.arch_raise): flat at the face's height it stood under that soil where the floor climbs into the
+    tube. Appended to P, T, UV, M; returns the new vertex count."""
     nb = 1 if at == 0 else k - 2
     t = mid[nb] - mid[at]
     t = t / max(float(dnp.hypot(*t)), 1e-9)              # into the tube
     a = mid[at]
-    b = a + t * (LOW_CAP_M if depth is None else depth)
+    d = LOW_CAP_M if depth is None else depth
+    b = a + t * d
     ua = u[at]
-    z0 = float(z[at]) + top - (LOW_PORTAL_UP - ARCH_CAP_OVER)   # the soil's level (the face stands over it)
-    corners = np.array([[*(a + ua * side), z0], [*(a - ua * side), z0], [*(b - ua * side), z0], [*(b + ua * side), z0]])
+    rows = slice(None) if at == 0 else slice(None, None, -1)    # (the floor from the face in)
+    fm, fz = np.asarray(mid, np.float64)[rows], np.asarray(z, np.float64)[rows]
+    zb = float(dnp.interp(d, np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(fm, axis=0).T))], fz))
+    za = float(z[at])
+    z0 = top - (LOW_PORTAL_UP - ARCH_CAP_OVER)          # the soil's level over the floor (the face stands over it)
+    corners = np.array([[*(a + ua * side), za + z0], [*(a - ua * side), za + z0], [*(b - ua * side), zb + z0],
+                        [*(b + ua * side), zb + z0]])
     foot = corners.copy()
-    foot[:, 2] = float(z[at])
+    foot[:, 2] = (za, za, zb, zb)
     over = corners.copy()
-    over[:, 2] = float(z[at]) + th + 0.1
+    over[:, 2] = foot[:, 2] + th + 0.1
     quads = [corners,                                   # the top
              np.array([corners[3], corners[2], over[2], over[3]]),     # its back, toward the soil over the vault
              np.array([corners[0], corners[3], foot[3], foot[0]]),     # its sides

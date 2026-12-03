@@ -117,6 +117,11 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- AI traffic should appear in its own lane and at speed: a traffic car is put in a lane of its direction as the AI's
+  road graph lays the lanes out (driving on the left in Japan, the UK and the other left-hand countries), so it no
+  longer appears facing oncoming traffic where the game's own placement split the road at its centre; and every new or
+  respawned car now starts at about its road's speed (80-100 % of it, drawn per car), slower only when a vehicle ahead
+  in its lane or a signal or stop line ahead needs it, so traffic no longer runs into cars that appeared standing still.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until

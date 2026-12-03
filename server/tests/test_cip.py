@@ -187,7 +187,6 @@ class Archive(unittest.TestCase):
 
     def test_builder_packs_lidar_from_roadz_path(self):
         import netfetch
-        import roads
         import roadz
         tools = Path(__file__).resolve().parents[2] / "tools"
         with mock.patch.dict(os.environ), mock.patch.object(sys, "path", [str(tools), *sys.path]):
@@ -200,19 +199,21 @@ class Archive(unittest.TestCase):
         gaps = b'[["way", [1, 2], [3, 4]]]'
         lonlat = np.array([KEY.bounds()[:2], KEY.center()[::-1]])
         with mock.patch.object(roadz, "DE_ON", False):
-            for with_gaps, _, height in modes:
-                with mock.patch.object(roads, "LIDAR_GAPS_ON", with_gaps):
-                    path = rz._path("lidar", KEY)
-                    lines = roadz.Lines.build([(lonlat, [height, height + 1], 1, "", "")], corrected=True)
-                    lines.save(path)
-                    Path(path + ".gaps.json").write_bytes(gaps if with_gaps else b"[]")
+            for with_gaps, src, height in modes:
+                # (both of upstream's lidar sections in the build, as its own clients read either; the fork's roadz
+                # reads "lidar" alone, the map's ground stretches always on: lidar_gaps)
+                path = os.path.join(rz.lidar_root(), src, str(KEY.z), str(KEY.x), f"{KEY.y}.npz")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                lines = roadz.Lines.build([(lonlat, [height, height + 1], 1, "", "")], corrected=True)
+                lines.save(path)
+                Path(path + ".gaps.json").write_bytes(gaps if with_gaps else b"[]")
             with mock.patch.object(roadz, "PROVIDER", rz):
                 sections, lacks = build_cip.Builder.cell(builder, KEY)
             self.assertEqual(lacks, [])
             self.assertEqual(set(sections), {"z:lidar", "z:lidar.gaps", "z:lidar-nogaps", "z:lidar-nogaps.gaps"})
 
-            for with_gaps, src, height in modes:
-                with self.subTest(src=src), mock.patch.object(roads, "LIDAR_GAPS_ON", with_gaps):
+            for with_gaps, src, height in modes[:1]:      # (the fork's one lidar mode: with the gaps)
+                with self.subTest(src=src):
                     release, build = self._build({KEY: sections})
                     client_cache = os.path.join(self.tmp, src)
                     reader = cip.Reader(client_cache, netfetch.Fetcher(offline=True), release,

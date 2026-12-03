@@ -183,13 +183,13 @@ class DeckSeatTest(unittest.TestCase):
 
 class ContentTest(unittest.TestCase):
     def setUp(self):
-        from tests.test_roads import FRAME
+        from test_roads import FRAME
         self.bands = deckseat.ContentBands(FRAME, None)
         self.bands.nearby = True
         self.bands.window = lambda xy, pad: (FRAME, [(-2., -2., 2., 2.)])
 
     def test_full_track_crossing_band_between_vertices(self):
-        from tests.test_roads import features
+        from test_roads import features
         f = features([[(-180., 0.), (180., 0.)], [(-180., 65.), (180., 65.)], [(-180., 0.), (180., 0.)]],
                      ["tram", "standard_gauge", "primary"], subtypes=["rail", "rail", "road"])
         filtered, = self.bands.rail_cells([f])
@@ -200,8 +200,8 @@ class ContentTest(unittest.TestCase):
         import tempfile
         import blockworker
         import mapcells
-        from tests.test_blockworker import FakeMapData, FakeDem
-        from tests.test_roads import features
+        from test_blockworker import FakeMapData, FakeDem
+        from test_roads import features
 
         # Centre-to-centre fixture runs follow the observed cell displacements. Count
         # distinct roads cells in the pre-fix footprint too, with complete inputs.
@@ -271,8 +271,8 @@ class ContentTest(unittest.TestCase):
         from pathlib import Path
         import blockworker
         import mapcells
-        from tests.test_blockworker import FakeMapData, FakeDem
-        from tests.test_roads import features
+        from test_blockworker import FakeMapData, FakeDem
+        from test_roads import features
 
         home = mapcells.CellKey(14, 4826, 6157)
         local = {home, *home.neighbours()}
@@ -349,7 +349,7 @@ class ContentTest(unittest.TestCase):
 
     def test_missing_local_band_is_retried_in_the_next_tile_build(self):
         import mapcells
-        from tests.test_roads import FRAME
+        from test_roads import FRAME
         key = mapcells.cell_of(FRAME.lat0, FRAME.lon0)
         local = {key, *key.neighbours()}
         roadsys.clear_memory()
@@ -496,7 +496,7 @@ class SeatReadTest(unittest.TestCase):
         import geodesy
         import mapcells
         import roads
-        from tests.test_roads import features
+        from test_roads import features
 
         # A short bridge in the eastern half of the first geotile of a road cell.
         # The western neighbour is inside the geotile build window, outside the block.
@@ -626,7 +626,7 @@ class DeckBoundaryTest(unittest.TestCase):
         import roads
         import roadshape
         import roadsurf3
-        from tests.test_roads import features
+        from test_roads import features
 
         # The end at x=93 leads west onto two other strokes. The first 93 m can skew
         # along the waterway. The last stroke across the cell edge makes it a viaduct.
@@ -709,7 +709,7 @@ class DeckBoundaryTest(unittest.TestCase):
         import revisit
         import roads
         import structures
-        from tests.test_roads import features
+        from test_roads import features
 
         box = (65., -1., 66., 1.)
         self.assertNotIn(self.west, mapcells.cells_for_frame_box(self.frame, box, 60.))
@@ -770,7 +770,7 @@ class WireSeatTest(unittest.TestCase):
         import geodesy
         import mappedpoles
         import racedig
-        from tests.test_mapped_poles import infrastructure, pole, line
+        from test_mapped_poles import infrastructure, pole, line
 
         left = geotiles.geobox(65535, 64004)
         right = geotiles.geobox(65536, 64004)
@@ -818,7 +818,7 @@ class WireSeatTest(unittest.TestCase):
     def test_transmission_span_and_both_towers_across_tiles(self):
         import geodesy
         import powerlines
-        from tests.test_mapped_poles import infrastructure, line
+        from test_mapped_poles import infrastructure, line
 
         tiles = [geotiles.geobox(x, 64004) for x in (65535, 65536)]
         frame = geodesy.EnuFrame(tiles[0].frame.lat0, 0.)
@@ -848,8 +848,8 @@ class WireSeatTest(unittest.TestCase):
 
     def test_inferred_pole_shared_with_a_clear_span(self):
         import furniture
-        from tests.test_furniture import road
-        from tests.test_roads import FRAME
+        from test_furniture import road
+        from test_roads import FRAME
 
         spacing = furniture.POLE_SPACING
         end = (furniture._h01("c", "pphase") + 2.) * spacing + 1.
@@ -878,7 +878,7 @@ class ReviewTest(unittest.TestCase):
     def setUp(self):
         import tempfile
         from pathlib import Path
-        from tests.test_blockworker import FakeMapData, FakeDem
+        from test_blockworker import FakeMapData, FakeDem
         import blockworker
         import mapcells
 
@@ -897,7 +897,7 @@ class ReviewTest(unittest.TestCase):
         self.addCleanup(roadsys.clear_memory)
 
     def layer(self, line, cls="standard_gauge", **kw):
-        from tests.test_roads import features
+        from test_roads import features
         f = features([line], [cls], subtypes=["rail" if cls in ("standard_gauge", "tram") else "road"], **kw)
         la, lo, _ = self.frame.enu_to_geodetic(*np.asarray(line, float).T, 0.)
         f.lonlat[:] = np.column_stack((lo, la))
@@ -1065,7 +1065,7 @@ class ReviewTest(unittest.TestCase):
     def _tile(self, short):
         """A tile's worker result, built while the home cell's first roads read faults (short) or whole."""
         import blockworker
-        from tests.test_blockworker import FakeMapData
+        from test_blockworker import FakeMapData
         real = self.layer([(-40., 0.), (40., 0.)], "tram")
         ordinary = self.state.md = FakeMapData(real, self.home)
         calls = []
@@ -1284,7 +1284,7 @@ class ReviewTest(unittest.TestCase):
         import blockworker
         import pickle
         import mapgeom
-        from tests.test_blockworker import FakeMapData
+        from test_blockworker import FakeMapData
         real = self.layer([(-40., 0.), (40., 0.)], "tram")
         ordinary = self.state.md = FakeMapData(real, self.home)
         empty = mapgeom.empty("roads")
@@ -1384,8 +1384,8 @@ class ReviewTest(unittest.TestCase):
         import guardrails
         import mappedpoles
         import mapcells
-        from tests.test_mapped_poles import infrastructure, pole, line
-        from tests.test_guardrails import GuardrailForestTest
+        from test_mapped_poles import infrastructure, pole, line
+        from test_guardrails import GuardrailForestTest
 
         west, east = [geotiles.geobox(x, 64004) for x in (65535, 65536)]
         self.frame = geotiles.WorldFrame(west.frame.lat0, 0.)
@@ -1418,7 +1418,6 @@ class ReviewTest(unittest.TestCase):
 
     def test_skew_match_crossing_boundary_and_ordinary_warm_submissions(self):
         import blockworker
-        import gradesep
         import mapcells
         from unittest.mock import Mock
         self.tile = geotiles.geobox(65535, 64004)
@@ -1433,8 +1432,7 @@ class ReviewTest(unittest.TestCase):
         self.state.md.warm = Mock()
         self.state.md.first = west
         self.state.md.feats = self.layer([(-45., 0.), (45., 0.)], "tram")
-        with patch.object(roadsys, "SKEW", True), patch.object(gradesep, "ON", True), \
-                patch.object(blockworker, "_roads_cell", cell):
+        with patch.object(roadsys, "SKEW", True), patch.object(blockworker, "_roads_cell", cell):
             self.tile_build(skin=False)
             warm = {k for k, layer in self.state.md.warm.call_args.args[0] if layer == "roads"}
             self.assertEqual(len(warm), 30)  # dev's two ordinary z14 cells and two gradesep rings
@@ -1448,7 +1446,7 @@ class ReviewTest(unittest.TestCase):
 
     def test_exact_budget_is_independent_of_an_unrelated_end(self):
         import blockworker
-        from tests.test_roadsys import _ends, _deck
+        from test_roadsys import _ends, _deck
         def ends(ys):
             return _ends([([[0.3, y], [60., y]], 4.) for y in ys],
                          [([[-40., y], [0.3, y]], 4.) for y in ys])

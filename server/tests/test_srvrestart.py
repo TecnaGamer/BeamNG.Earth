@@ -54,10 +54,10 @@ class ViewTest(unittest.TestCase):
 
     def test_values_as_the_server_takes_them(self):
         v = srvrestart.view({"version": 3, "groundGrid": "2", "serverCores": "3", "serverPriority": "normal",
-                             "models3dmr": False, "expAiTunnels": True, "roadSigns": True})
+                             "models3dmr": False, "expRailCollide": True, "roadSigns": True})
         self.assertEqual((v["groundGrid"], v["serverCores"], v["serverPriority"], v["models3dmr"]),
                          ("2", "3", "normal", False))
-        self.assertTrue(v["expAiTunnels"] and v["roadSigns"])
+        self.assertTrue(v["expRailCollide"] and v["roadSigns"])
         self.assertEqual(srvrestart.view({"serverCores": "7"})["serverCores"], "auto", "not a choice: Auto, as cpupin")
         self.assertEqual(srvrestart.view({"quality": "low"})["groundGrid"], "2", "a file without it: its preset's")
         self.assertEqual(srvrestart.view({"quality": "low", "groundGrid": "1"})["groundGrid"], "1")
@@ -156,8 +156,8 @@ class ViewTest(unittest.TestCase):
 
     def test_set_by_hand_is_fixed(self):
         d = {"version": 3, "groundGrid": "2"}
-        part = json.loads(self.applied(d, base={"BNE_AI_TUNNELS": "on", srvrestart.GROUND_ENV: "1"})[srvrestart.START_ENV])
-        self.assertEqual(set(part["fixed"]), {"expAiTunnels", "groundGrid"}, "the page cannot change these")
+        part = json.loads(self.applied(d, base={"BNE_RAIL_COLLIDE": "on", srvrestart.GROUND_ENV: "1"})[srvrestart.START_ENV])
+        self.assertEqual(set(part["fixed"]), {"expRailCollide", "groundGrid"}, "the page cannot change these")
         # a dev's BNGE_SERVER_ENV override after the switches: not what the file asks for, fixed too
         env = {"BNE_CATENARY": "1"}
         srvrestart.supervisor_env(env, {"version": 3}, base_env={})
@@ -171,7 +171,7 @@ class ViewTest(unittest.TestCase):
             self.assertEqual("groundGrid" in json.loads(env[srvrestart.START_ENV])["fixed"], want, (square, grid))
         with tempfile.TemporaryDirectory() as folder:
             _v, fixed = srvrestart.start_view(folder, {srvrestart.START_ENV: json.dumps(part)}, hand=["serverCores"])
-            self.assertEqual(fixed, ["expAiTunnels", "groundGrid", "serverCores"])
+            self.assertEqual(fixed, ["expRailCollide", "groundGrid", "serverCores"])
 
     def test_values_match_the_mod_schema(self):
         # (the mod compares them with its settings as they are: srvrestart.lua pending; settings.lua SCHEMA's values)
@@ -507,16 +507,16 @@ class LauncherTest(unittest.TestCase):
                 rs = launcher.RestartingServer(
                     lambda: launcher.start_server(folder, [], os.path.join(folder, "server.log"),
                                                   restart_times=lim.times), 47613, None, limiter=lim)
-                write_settings(folder, {"version": 3, "expAiTunnels": True})     # (changed in the game meanwhile)
+                write_settings(folder, {"version": 3, "expRailCollide": True})     # (changed in the game meanwhile)
                 rs.poll()
                 rs.poll()
         self.assertEqual(len(envs), 2)
-        self.assertNotIn("BNE_AI_TUNNELS", envs[0])
-        self.assertEqual(envs[1].get("BNE_AI_TUNNELS"), "on", "the new switch in the restarted server")
+        self.assertNotIn("BNE_RAIL_COLLIDE", envs[0])
+        self.assertEqual(envs[1].get("BNE_RAIL_COLLIDE"), "on", "the new switch in the restarted server")
         for env in envs:
             self.assertEqual(env[srvrestart.ENV], "1")
-        self.assertFalse(json.loads(envs[0][srvrestart.START_ENV])["values"]["expAiTunnels"])
-        self.assertTrue(json.loads(envs[1][srvrestart.START_ENV])["values"]["expAiTunnels"])
+        self.assertFalse(json.loads(envs[0][srvrestart.START_ENV])["values"]["expRailCollide"])
+        self.assertTrue(json.loads(envs[1][srvrestart.START_ENV])["values"]["expRailCollide"])
         self.assertEqual(envs[0][srvrestart.TIMES_ENV], "", "the first start: no restarts yet")
         self.assertEqual(len(envs[1][srvrestart.TIMES_ENV].split(",")), 1, "the restarted server knows of one")
 

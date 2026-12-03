@@ -70,8 +70,14 @@ def folder(user_dir, name):
 
 
 def roots(user_dir):
-    return [os.path.join(user_dir, sub, "reports") for sub in SUBDIRS
-            if os.path.isdir(os.path.join(user_dir, sub, "reports"))]
+    """The reports folders there are, each once: on a disk that ignores case (Windows, the game's) SUBDIRS' two names
+    are one folder, and each report was pending twice."""
+    out = []
+    for sub in SUBDIRS:
+        p = os.path.join(user_dir, sub, "reports")
+        if os.path.isdir(p) and not any(os.path.samefile(p, q) for q in out):
+            out.append(p)
+    return out
 
 
 def user_names():

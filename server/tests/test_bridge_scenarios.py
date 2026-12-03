@@ -122,12 +122,13 @@ class LaneTaperScenarios(unittest.TestCase):
         f = chain([10.0, 16.0])
         self.assertAlmostEqual(width_at(f, 0, 0.0), 13.0, delta=0.05, msg="the narrow one widens to half way")
         self.assertAlmostEqual(width_at(f, 1, 0.0), 13.0, delta=0.05, msg="the wide one narrows to half way")
-        span = float(np.clip(6.0 * roads.TAPER_M_PER_M, *roads.TAPER_M))
+        span = roads.road_tapers(f)[0][0][3]        # (its speed's length: test_speed_tapers)
         self.assertAlmostEqual(width_at(f, 0, -span - 1), 10.0, delta=0.01, msg="its own width past the taper")
         self.assertAlmostEqual(width_at(f, 1, span + 1), 16.0, delta=0.01)
         ws = [width_at(f, 0, x) for x in np.linspace(-span, 0.0, 30)]
         self.assertTrue(np.all(np.diff(ws) >= -1e-9), "widening steadily")
-        self.assertLess(float(np.abs(np.diff(ws)).max()), 6.0 / 2 / 30 * 2.0, "no step (smoothstep: at most 1.5x the mean rate)")
+        self.assertLess(float(np.abs(np.diff(ws)).max()), 6.0 / 2 / 29 * 1.9,
+                        "no step (the quintic: at most 1.875x the mean rate)")
 
     def test_ground_road_meets_a_wider_deck_at_its_width(self):
         """The deck keeps its width (its parapets and collision): the road onto it takes all of the change."""
@@ -348,8 +349,47 @@ class RampTieScenarios(unittest.TestCase):
         self.assertTrue(np.all(np.diff(rz[sep:]) <= 1e-9), "then down, no step")
         g = np.abs(np.diff(rz)) / np.hypot(*np.diff(ramp, axis=0).T)
         self.assertLessEqual(float(g.max()), 0.05 + roads.TIE_EASE_GRADE + 1e-6)
-        far = xs > xs[sep] + max(roads.TIE_EASE_MIN_M, (12.0 - ramp_z[sep]) / roads.TIE_EASE_GRADE) + 1
+        far = xs > xs[sep] + roads._tie_span(12.0 - ramp_z[sep], 0.05, rspec) + 1
         np.testing.assert_allclose(rz[far], ramp_z[far], err_msg="its own profile past the easing")
+
+    def test_eased_into_a_joint_by_its_laws(self):
+        # a part tied above its own profile beside its road up to near its joint with the next part (the Peripherique's
+        # trunk at Porte Maillot into its bridge part, #316): eased back by its road's laws, its vertical curve no
+        # tighter than its class allows, no corner at either end of the ease
+        import roadlaws
+        import types
+        xs = np.arange(0.0, 121.0, 4.0)
+        main = np.c_[xs[xs <= 80.0], np.zeros(int((xs <= 80.0).sum()))]     # (it goes on beside the part to x = 80)
+        part = np.c_[xs, np.full(len(xs), -5.0)]
+        nxt = np.c_[np.arange(120.0, 200.0, 4.0), np.full(20, -5.0)]
+        main_z = 32.0 + 0.0066 * main[:, 0]
+        part_z = 32.4 - 0.005 * xs
+        mspec = roads.Spec(width=10.0, kind="paved", urban=False, cls="trunk", oneway=True)
+        pspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="trunk", oneway=True)
+        _, pz, _ = roads._tie_beside([main, part, nxt], [main_z, part_z, 32.4 - 0.005 * nxt[:, 0]],
+                                     [mspec, pspec, pspec])
+        self.assertAlmostEqual(float(pz[-1]), float(part_z[-1]), places=6, msg="its joint at its own height")
+        self.assertAlmostEqual(float(pz[0]), float(main_z[0]), places=6, msg="tied to its road at the fork")
+        _grade, radius = roadlaws.laws(types.SimpleNamespace(cls="trunk", kmh=None))
+        bend = np.abs(np.diff(np.diff(pz) / 4.0)) / 4.0
+        self.assertLessEqual(float(bend.max()), 1.0 / radius * 1.05, "no tighter than the trunk's vertical curve")
+
+    def test_end_where_its_own_road_goes_on_keeps_its_height(self):
+        # (#347) a narrower tube beside a wider one, both from their portals: its own road goes on on the ground from
+        # its portal, so the tie leaves that end at the solve's height (Porte Maillot: tied there to the wider tube,
+        # 12 cm over its own road, an 8.5 cm step in the ground before the portal)
+        xs = np.arange(0.0, 121.0, 4.0)
+        wide = np.c_[xs[xs <= 40.0], np.zeros(int((xs <= 40.0).sum()))]    # (beside it for its first 40 m)
+        part = np.c_[xs, np.full(len(xs), -7.5)]           # (its slab joined to the wide one's, its end on it)
+        wz = np.full(len(wide), 32.57)
+        pz = 32.44 - 0.004 * xs
+        wspec = roads.Spec(width=14.2, kind="paved", urban=False, cls="trunk", oneway=True)
+        pspec = roads.Spec(width=8.3, kind="paved", urban=False, cls="trunk", oneway=True)
+        _, tied = roads._tie_beside([wide, part], [wz, pz], [wspec, pspec])
+        self.assertAlmostEqual(float(tied[0]), 32.57, places=6, msg="without its own road there: tied at the fork")
+        own = np.array([[-40.0, -7.5], [0.0, -7.5]])          # (its road on the ground, ending at the portal)
+        _, kept = roads._tie_beside([wide, part], [wz, pz], [wspec, pspec], own_ends=[None, own])
+        np.testing.assert_allclose(kept, pz, err_msg="its portal is its own road's: the solve's heights stand")
 
     def test_abutment_beside_the_road_keeps_its_height(self):
         # a ramp running beside its road the whole way from the fork to its own abutment, climbing from the ground
@@ -393,6 +433,62 @@ class RampTieScenarios(unittest.TestCase):
         np.testing.assert_allclose(rz, ramp_z, err_msg="the lidar's heights stand")
         _, rz = roads._tie_beside([main, ramp], [main_z, ramp_z + 1.6], [mspec, rspec], [False, True])
         self.assertAlmostEqual(float(rz[0]), 12.0, places=6, msg="a small gap at the fork still closed")
+
+
+class StackedRampTieScenarios(unittest.TestCase):
+    """Two mainlines of one viaduct 3 m apart in plan, one deck over the other (Daikoku Junction: the K5 line's two
+    levels), each with a ramp of its own level leaving it. The tie holds a ramp at its road's height beside it; it
+    never took the other level's deck for its road (the upper ramp dropped 5 m, the lower one rose 5 m, and the slabs
+    were cut where they met)."""
+
+    def stack(self, up_z=14.2, lo_z=12.4):
+        xs = np.arange(0.0, 401.0, 5.0)
+        n = len(xs)
+        up = np.c_[xs, np.zeros(n)]
+        lo = np.c_[xs, np.full(n, 3.0)]
+        ramp_up = np.c_[xs, 0.15 * xs]                      # leaves the upper road and drifts over the lower one's line
+        ramp_lo = np.c_[xs, 3.0 - 0.15 * xs]                # and the lower road's, toward the upper one's
+        zs = [np.full(n, up_z), np.full(n, lo_z), up_z - 0.01 * xs, lo_z - 0.01 * xs]
+        main = roads.Spec(width=12.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        link = roads.Spec(width=8.0, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
+        return [up, lo, ramp_up, ramp_lo], zs, [main, main, link, link], [3.0, 2.0, 3.0, 2.0]
+
+    def test_a_ramp_is_tied_to_its_own_level_only(self):
+        lines, zs, specs, levels = self.stack()
+        out = roads._tie_beside(lines, zs, specs, None, levels)
+        for k in range(2):
+            np.testing.assert_allclose(out[k], zs[k], err_msg="the roads as solved")
+        self.assertTrue((out[2] >= zs[2] - 1e-6).all(), "the upper ramp never drops")
+        self.assertLessEqual(float(out[3].max()), float(zs[1].max()) + 1e-6, "the lower ramp never rises over its road")
+        np.testing.assert_allclose(out[2][:3], zs[0][:3], atol=1e-6, err_msg="held at its own road's height")
+        np.testing.assert_allclose(out[3][:3], zs[1][:3], atol=1e-6)
+        # (the separation of the two ramps is what it was or more, beside each other)
+        self.assertTrue((out[2] - out[3] >= zs[2] - zs[3] - 1e-6).all())
+
+    def test_it_pulled_a_ramp_to_the_other_level_without_the_levels(self):
+        lines, zs, specs, levels = self.stack()
+        out = roads._tie_beside(lines, zs, specs, None, None)
+        self.assertLess(float(out[2][0]), float(zs[2][0]) - 1.0, "(the case the levels are for)")
+
+    def test_the_switch(self):
+        lines, zs, specs, levels = self.stack()
+        old = roads.TIE_LEVELS_ON
+        try:
+            roads.TIE_LEVELS_ON = False
+            out = roads._tie_beside(lines, zs, specs, None, levels)
+        finally:
+            roads.TIE_LEVELS_ON = old
+        self.assertLess(float(out[2][0]), float(zs[2][0]) - 1.0)
+
+    def test_a_part_of_another_level_is_never_the_road(self):
+        # the lower mainline, narrower than the upper one it lies under, is no branch of it either (it was tied to it,
+        # 5 m up, with the ramp on it)
+        lines, zs, specs, levels = self.stack()
+        specs[0] = roads.Spec(width=18.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        out = roads._tie_beside(lines, zs, specs, None, levels)
+        np.testing.assert_allclose(out[1], zs[1], err_msg="the lower road as solved")
+        out = roads._tie_beside(lines, zs, specs, None, None)
+        self.assertGreater(float(np.abs(out[1] - zs[1]).max()), 1.0, "(the case the levels are for)")
 
 
 class EndJoinScenarios(unittest.TestCase):
@@ -496,3 +592,23 @@ class DeckTaperScenarios(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RampTieNodeScenarios(unittest.TestCase):
+    """A ramp mapped at another layer than its road is still tied to it where its end is a node of that road: the layer
+    tags at a junction's shared node disagree often; a deck stacked over another shares no node with it."""
+
+    def case(self, ramp_y0):
+        xs = np.arange(0.0, 801.0, 5.0)
+        main = np.c_[xs, np.zeros_like(xs)]
+        ramp = np.c_[xs, ramp_y0 - 0.08 * xs]
+        main_z, ramp_z = np.full(len(xs), 12.0), 12.0 - 0.05 * xs - 1.5
+        mspec = roads.Spec(width=15.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        rspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
+        return roads._tie_beside([main, ramp], [main_z, ramp_z], [mspec, rspec], levels=[2, 1])[1]
+
+    def test_a_ramp_of_another_layer_on_its_roads_node_is_tied(self):
+        self.assertAlmostEqual(float(self.case(0.0)[0]), 12.0, places=6)
+
+    def test_a_ramp_of_another_layer_ending_off_its_nodes_is_not(self):
+        self.assertAlmostEqual(float(self.case(2.5)[0]), 10.5, places=6)

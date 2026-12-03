@@ -573,7 +573,7 @@ def memory_mb(private=False):
 
 
 def _win_memory():
-    """(working set, private bytes) of this process in bytes (Windows), or None."""
+    """(working set, private bytes, peak working set) of this process in bytes (Windows), or None."""
     if sys.platform != "win32":
         return None
     try:
@@ -596,7 +596,7 @@ def _win_memory():
         k32.K32GetProcessMemoryInfo.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD)
         k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
         if k32.K32GetProcessMemoryInfo(k32.GetCurrentProcess(), ctypes.byref(c), c.cb):
-            return c.WorkingSetSize, c.PrivateUsage
+            return c.WorkingSetSize, c.PrivateUsage, c.PeakWorkingSetSize
     except Exception:
         pass
     return None
@@ -613,6 +613,18 @@ def resident_mb():
         pass
     win = _win_memory()
     return win[0] / 2 ** 20 if win else None
+
+
+def peak_mb():
+    """The most of this process's memory ever in RAM at once, in MB (POSIX: getrusage's ru_maxrss, KB on Linux, bytes
+    on macOS; Windows: the peak working set), or None."""
+    try:
+        import resource
+    except ImportError:         # (Windows)
+        win = _win_memory()
+        return win[2] / 2 ** 20 if win else None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / 2 ** 20 if sys.platform == "darwin" else peak / 1024.0
 
 
 def process_mb(pid):

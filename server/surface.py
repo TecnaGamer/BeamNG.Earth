@@ -214,6 +214,8 @@ def _lonlat_boxes(feats):
 ROAD_EDGE_M = 0.5 * heightmap.SQUARE  # m past a carriageway's edge its material reaches: a square whose centre is at most this far out
                      # is road (a 1 m square reaches back up to 0.7 m; at 2 m squares this was 1.0: at 0.5 a wheel 0.2 m
                      # inside a 9 m road's edge was on dirt; the grain beyond lies under the edge decal, roads.EDGE_DECAL)
+CUT_REACH_M = 40.0      # m past a painted square (or a group of them) a road's line is asked where it is narrowed
+                        # (roads.cut_fn): its half width, its verge and its sidewalks reach in from there
 
 
 @profile_step('Surface road paint')
@@ -272,13 +274,37 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
             half = np.asarray(half, np.float64)         # (per point where the road tapers: each segment's mean)
             dst[1].append(np.full(len(c) - 1, half / square) if half.ndim == 0 else (half[:-1] + half[1:]) / 2 / square)
 
-    def line(x, y, spec, aisle, tapers=()):
+    import geodesy
+    cfr = geodesy.EnuFrame(la_c, lo_c)
+    # (each side of a carriageway where its shoulder fits after the solve, #161: roads.cut_fn; not a stand-in's)
+    cut_of = None if quick else roadsmod.cut_fn(cfr, False)
+    ce, cn, _ = cfr.geodetic_to_enu(np.asarray(lat, np.float64)[[0, 0, -1, -1], [0, -1, 0, -1]],
+                                    np.asarray(lon, np.float64)[[0, 0, -1, -1], [0, -1, 0, -1]], 0.0)
+    cut_box = (float(np.min(ce)) - CUT_REACH_M, float(np.min(cn)) - CUT_REACH_M,      # (the square, and what reaches it)
+               float(np.max(ce)) + CUT_REACH_M, float(np.max(cn)) + CUT_REACH_M)
+
+    def line(x, y, spec, aisle, tapers=(), fid=None):
         width, kind = spec.width, roadsmod.surface_material_kind(spec)
         ws = roadsmod.taper_widths(spec.width, tapers, x, y)     # (its width along it where it tapers: road_tapers)
-        if ws is not None:
+        if ws is not None:                      # (along its taper's curve, as its asphalt and lines: roads.line_points)
+            te, tn, _ = cfr.geodetic_to_enu(np.asarray(y, np.float64), np.asarray(x, np.float64), 0.0)
+            lp, (ws,) = roadsmod.line_points(np.c_[te, tn, np.zeros(len(te))], cfr, (
+                lambda lo_, la_: roadsmod.taper_widths(spec.width, tapers, lo_, la_),))
+            la_t, lo_t, _ = cfr.enu_to_geodetic(lp[:, 0], lp[:, 1], np.zeros(len(lp)))
+            x, y = np.asarray(lo_t, np.float64), np.asarray(la_t, np.float64)
             width = ws
         if aisle:
             width += 2 * AISLE_STALLS_M         # the stalls either side (parking.aisle_spots): no grass under cars
+        x0, y0, half, edges = x, y, width / 2, (width / 2, width / 2)
+        cut = None
+        if cut_of is not None and fid is not None and len(x) >= 2:
+            e, n, _ = cfr.geodetic_to_enu(np.asarray(y, np.float64), np.asarray(x, np.float64), 0.0)
+            cut = cut_of(fid, spec, np.c_[e, n], cut_box)
+        if cut is not None:                     # (the line moved by half the difference, its half width by half the sum)
+            moved, take = roadsmod.cut_line(np.c_[e, n, np.zeros(len(e))], cut)
+            la2, lo2, _ = cfr.enu_to_geodetic(moved[:, 0], moved[:, 1], np.zeros(len(moved)))
+            x, y = np.asarray(lo2, np.float64), np.asarray(la2, np.float64)
+            half, edges = width / 2 - take, (width / 2 - cut[0], width / 2 - cut[1])
         walks = roadsmod.has_sidewalks(spec)
         street = getattr(spec, "street", None)
         band = 0.0
@@ -296,30 +322,29 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
             / square + 2
         if c.max() < -reach or c.min() > w + reach or r.max() < -reach or r.min() > h + reach:
             return
-        add(segs[kind], c, r, width / 2 + ROAD_EDGE_M)
+        add(segs[kind], c, r, half + ROAD_EDGE_M)
         if band:
-            add(footpaths, c, r, (width + band) / 2 + ROAD_EDGE_M)
+            add(footpaths, c, r, half + band / 2 + ROAD_EDGE_M)
         if street is not None:
             for side, walk in street.walks():
                 # Independent strips leave the setback to the original ground.
-                ll = np.c_[x, y]
-                scale = np.array([111320. * dmath.cos(math.radians(float(np.mean(y)))), 110540.])
-                offset = side * (width / 2 + walk.setback + walk.width / 2)
+                ll = np.c_[x0, y0]
+                scale = np.array([111320. * dmath.cos(math.radians(float(np.mean(y0)))), 110540.])
+                offset = side * (edges[0 if side > 0 else 1] + walk.setback + walk.width / 2)
                 xy = roadsmod.offset_polyline(np.c_[(ll - ll[0]) * scale, np.zeros(len(ll))], offset)
                 wc, wr = to_px(*(xy[:, :2] / scale + ll[0]).T)
                 add(footpaths, wc, wr, walk.width / 2 + .15)
             if not street.walks():
-                add(verge, c, r, width / 2 + ROAD_EDGE_M + .45)
+                add(verge, c, r, half + ROAD_EDGE_M + .45)
         elif not walks:
-            add(verge, c, r, width / 2 + ROAD_EDGE_M + VERGE_M)    # (VERGE_M past the road's material)
+            add(verge, c, r, half + ROAD_EDGE_M + VERGE_M)    # (VERGE_M past the road's material)
         if eastern and kind == "paved" and spec.cls in europewalks.STREETS and not spec.link and not spec.median:
             mid = len(x) // 2
             country = europewalks.country_for(float(x[mid]), float(y[mid]))
             if europewalks.grassy_verges(country, float(x[mid]), float(y[mid])):
-                add(grass_verge, c, r, width / 2 + ROAD_EDGE_M + 2.6)
+                add(grass_verge, c, r, half + ROAD_EDGE_M + 2.6)
 
     copies = roadsmod.copies_of(feats_list)     # (each joint's taper from its own cell: roads.joint_desc)
-    import geodesy
     placement = roadsmod.placement_context(feats_list, urban_fn, widths)   # (where the road tiles draw them)
     pfr = geodesy.EnuFrame(la_c, lo_c) if placement.on else None
 
@@ -364,7 +389,7 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
                 if pfr is not None:
                     ring = placement.ring(pfr, feats, i, ring, specs[i], fid)
                 line(ring[:, 0], ring[:, 1], specs[i], aisle,
-                     () if quick else roadsmod.joint_desc(copies.get(fid, [(feats, i)]), taper_of))
+                     () if quick else roadsmod.joint_desc(copies.get(fid, [(feats, i)]), taper_of), fid)
                 if ms is not None and mw > roadsmod.MEDIAN_SLAB_M and len(ring) >= 2:
                     # the median's ground: lawn (report #48, Boston Street, 2026-10-17)
                     sc = np.array([111320.0 * dmath.cos(math.radians(float(ring[0, 1]))), 110540.0])

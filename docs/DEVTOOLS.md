@@ -75,8 +75,7 @@ player right now, e.g.:
   Open-Meteo.com", far "Far imagery: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH
   (Contains modified Copernicus Sentinel data 2016 & 2017)". Checked after poses and swaps at most once a
   second, sent only on change, re-sent on hello. `earthd --credits on|off` (default on);
-  `Server()` has none, so the golden message streams (test_cli_default, test_v131_default) are
-  unchanged. Agreement table, server/README.md protocol table.
+  `Server()` has none, so test_cli_default's golden message stream is unchanged. Agreement table, server/README.md protocol table.
 - **Mod** `beamngEarth/credits.lua` (driven by core.lua): one background-draw-list rectangle
   (black, 30 %) and one `ImDrawList_AddText1` per frame (white, 80 %, the UI font at its own size),
   no window; the text is wrapped (line breaks between words) and measured with `CalcTextSize` only
@@ -272,6 +271,37 @@ level after a console teleport).
   or a new hello). Bridge: `beamngEarth_settings.uiCacheClear()` -> `{ ok, error }` (error "server not connected", or
   "the server has no download cache" when it sent no `cache` after its hello: no answer would come);
   `uiState().status.cache` = `{ line, clears, clearedBytes, clearedText }`.
+
+## Junction tour (`tour.lua`, fork issue #224; moved from the BeamNG.Dakar rally mod)
+
+A console script with no UI. It drives every junction of the eval set (`server/evals/junctions.json`) with the AI, one
+after the other, for one recording.
+- `beamngEarth_tour.start()` starts the tour, lightest junctions first. `beamngEarth_tour.start('popoli_sr17_aldo_moro')`
+  starts from that junction on.
+- `beamngEarth_tour.status()` shows where it is; `beamngEarth_tour.stop()` stops it.
+
+At start the mod asks the server for the set (`junctions`; the reply is `junctions_result`). Release zips leave out
+`server/evals/`, so there the reply is an error and no tour starts.
+
+For each junction the tour:
+1. teleports there;
+2. waits for the roads round it (`roads.readyAround`, up to 300 s) and for the current anchor's navgraph (up to 60 s
+   more);
+3. picks a drive through it, about 160 m either side, and a second drive on another level if there is one. A graph
+   with no way through the junction (a dead end, a tunnel cut out of the graph) has none later either, so the tour
+   goes to the next junction at once;
+4. puts the car in a legal lane on the road surface the game has;
+5. sets Earth's GPS to the drive's end and turns on its autodrive.
+
+The game's log (`beamng.log`, lines of `beamngEarth.tour`) tells each wait in seconds (fork issue #241):
+- `the roads round it in N s after the teleport (...)`, with the seconds of each stage the tiles within 200 m were at
+  (`roads.unreadyAround`): tiles the server had not sent, colliders being imported, colliders not made, colliders made
+  but not solid before the next collision rebuild;
+- `the navgraph in N s after the roads`;
+- `the car put at ... N s after the drive was picked` (the wait for the road's surface at the start);
+- `the car going N s after its route was asked` (the GPS route and the AI's start).
+
+The tests are `mod/tests/test_tour.lua` and `server/tests/test_junctions_request.py`.
 
 ## Visual benchmark (tools/benchmark.py; built offline 2026-10-11, in-game run pending)
 ROADMAP "Automated visual checks" and "Principle: improvements must generalise": every tuning

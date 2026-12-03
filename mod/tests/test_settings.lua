@@ -764,8 +764,8 @@ files[settings.FILE] = nil
 -- the hidden switch's default), a version-3 file's choice kept
 do
   local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
-    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expCliffWalls',
-    'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
+    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expTerrainBumps', 'expCliffWalls',
+    'expTunnelLids', 'expSubseaTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder = {}
@@ -776,6 +776,13 @@ do
     T.check(inOrder[k] and not settings.HIDDEN[k], 'experimental ' .. k .. ': on the settings page')
   end
   T.check(settings.VERSION >= 3, 'settings version 3: road signs a real switch')
+  -- (Traffic through tunnels left the page on 2026-12-03: the AI drives through every tunnel built, GitHub fork #242;
+  -- an old file's choice is ignored without a warning)
+  T.check(settings.SCHEMA.expAiTunnels == nil and not inOrder.expAiTunnels and settings.RETIRED.expAiTunnels,
+    'expAiTunnels retired')
+  files[settings.FILE] = { version = 3, expAiTunnels = true }
+  local _, retiredWarnings = settings.load()
+  T.check(#retiredWarnings == 0, 'a file that chose it: no warning')
   files[settings.FILE] = nil
   T.check(settings.load().roadSigns == false and settings.load().expRoadBumps == false, 'no file: all off')
   files[settings.FILE] = { version = 2, roadSigns = true, expRoadBumps = true }

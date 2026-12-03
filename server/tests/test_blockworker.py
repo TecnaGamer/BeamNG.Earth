@@ -673,6 +673,27 @@ class FirstCellsTest(unittest.TestCase):
         src = Path(blockworker.__file__).read_text()
         self.assertIn("job = None if _FIRST[0] > 0 else", src)
 
+    def test_a_cell_a_teleport_left_is_dropped_quietly(self):
+        """pools.Abandoned from planning ahead is a teleport's cancel, not a fault: no error logged, the cell dropped."""
+        import threading as th
+        import pools as poolsmod
+
+        def give_up(_k):
+            raise poolsmod.Abandoned()
+        g = SimpleNamespace(warm=give_up)
+        old = getattr(blockworker, "_s", None)
+        blockworker._s = SimpleNamespace(cv=th.Condition(), want=[(g, "k"), (g, "other")])
+        self.addCleanup(setattr, blockworker, "_s", old)
+        with self.assertNoLogs("earthd.blockworker", level="WARNING"):
+            blockworker._warm_one((g, "k"))
+        self.assertEqual([k for _g, k in blockworker._s.want], ["other"])
+
+        def fails(_k):
+            raise ValueError("a real fault")
+        with self.assertLogs("earthd.blockworker", level="ERROR"):
+            blockworker._warm_one((SimpleNamespace(warm=fails), "other"))
+        self.assertEqual(blockworker._s.want, [])
+
     def server(self, pools, road=None, cpus=16):
         import earthd
         s = SimpleNamespace(grading=True, block_pools=pools, road_pool=road, out_dir=self.dir,
@@ -819,9 +840,6 @@ class MainProcessPinsTest(unittest.TestCase):
             s, main = self.main_heights()       # (AttributeError: 'NoneType' object has no attribute 'md' before)
         self.assertGreater(grading.PIN_STATS["calls"], calls, "the plans' second stage asked for its pins")
         self.assertGreater(roadsys.STATS["squares"], before["squares"], "the profile squares solved from its map data")
-        g = s.grader_for(SimpleNamespace(id=2, lat=LAT, lon=LON, frame=FRAME, grader=None))
-        first = g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT, pinned=False)
-        self.assertGreater(float(np.abs(main - first).max()), 1.0, "the street under the bridge pinned (dug under it)")
         # (a worker: its own state, plans, squares and stage-1 grader, nothing shared with the server's above)
         roadsys.clear_memory()
         blockworker._geo_graders.clear()

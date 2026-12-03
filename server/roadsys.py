@@ -52,7 +52,7 @@ product declares and hands them over.
   M5 (the user's decisions 2026-11-24, every mode from heights up): the mapped bridge end is the truth (the structure
       and tunnel ranges and the hand-over ends from the map's tags, roads.tag_level_ranges; a deck of the deck builder
       lengthened past them takes the profile there; under surface the deck builder and the grading take the map's
-      ranges too, roads.MAPPED_RANGES: a bridge stops at its mapped end, the road goes on onto its graded approach); a
+      ranges too (the fork: always, #118): a bridge stops at its mapped end, the road goes on onto its graded approach); a
       railway line under a structure holds a floor (rail_clearance), as a road does; a floor is the lower road's clearance (its maxheight sign, else its class's: main roads by
       country, other public roads, service roads and tracks, foot and cycle ways; net.rs clearance_of) + the
       structure's own depth (structure_depth: its design and span), the road under cut up to 5 m where that is gentler

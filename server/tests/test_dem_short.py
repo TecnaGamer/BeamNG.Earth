@@ -208,6 +208,48 @@ class KeptStandInTest(unittest.TestCase):
             self.assertIn((12, 4, 4), dem._lru)
             self.assertNotIn((12, 4, 4), dem._lru_short)
 
+    def test_siblings_wait_for_one_ancestor_load(self):
+        """The descendants of one z12 tile made side by side load their ancestor once: the others wait for that load
+        and are woken at its end (#217: each made it again, after polling the first one's mirror claim). A stand-in
+        made so is short for every one of them, and is not kept: the next reader makes it again."""
+        anc = (12, 2, 2)
+        kids = [(13, 4, 4), (13, 4, 5), (13, 5, 4), (13, 5, 5), (14, 8, 8), (14, 9, 9), (14, 10, 11), (14, 11, 10)]
+        for failing in (False, True):
+            with self.subTest(stand_in=failing), tempfile.TemporaryDirectory() as d:
+                hold = threading.Event()
+                dem = StandInDem(d, failing={anc} if failing else (), hold=hold)
+                if not failing:
+                    real = dem._load_tile
+
+                    def held(key, real=real):
+                        hold.wait(10.0)
+                        return real(key)
+                    dem._load_tile = held
+                res = {}
+
+                def child(k):
+                    res[k] = revisit.scoped_call(lambda: dem._from_ancestor(k[0], k[1], k[2], 12))
+                ts = [threading.Thread(target=child, args=(k,)) for k in kids]
+                for t in ts:
+                    t.start()
+                for _ in range(200):        # (the first load under way, the others waiting for it)
+                    if dem.loaded and anc in dem._inflight:
+                        break
+                    threading.Event().wait(0.01)
+                threading.Event().wait(0.1)
+                hold.set()
+                for t in ts:
+                    t.join(10.0)
+                self.assertEqual(dem.loaded, [anc])
+                self.assertEqual(len(res), len(kids))
+                self.assertNotIn(anc, dem._inflight)
+                for k in kids:
+                    self.assertEqual(res[k][1].complete, not failing, k)
+                    self.assertTrue(np.all(res[k][0] == (0.0 if failing else 2.0)), k)
+                self.assertEqual(anc in dem._lru, not failing)
+                in_thread(lambda: dem._from_ancestor(13, 4, 4, 12))
+                self.assertEqual(len(dem.loaded), 2 if failing else 1)
+
     def test_superseded_load_does_not_publish(self):
         """A load whose key another load took over (the urgent lane's reload) publishes nothing when it finishes."""
         from concurrent.futures import Future
@@ -457,6 +499,50 @@ except (TypeError, ValueError) as e:
             lon = np.frombuffer(b"\0" + np.array([-73.9, -73.8]).tobytes(), np.float64, 2, 1)
             self.assertFalse(lat.flags.aligned)
             np.testing.assert_array_equal(dem.sample(lat, lon, z), dem.sample(lat.copy(), lon.copy(), z))
+
+
+class EndpointStandInTest(unittest.TestCase):
+    """#222: a tile the pinned Mapterhorn archive lacks, read from the unversioned endpoint (Dem._endpoint_standin): what
+    is built on it is not kept, but not short, whichever thread reads it and whenever (the kept copy's marks)."""
+
+    class Unversioned(demmod.Dem):
+        def __init__(self, cache_dir, endpoint=(), failing=()):
+            super().__init__(cache_dir, fetch_workers=4)
+            self.endpoint, self.failing = set(endpoint), set(failing)
+
+            class Fetcher:
+                @staticmethod
+                def get(url, kind=None):
+                    return type("R", (), {"body": None})()
+            self.fetcher = Fetcher()
+
+        def _load_tile(self, key):
+            if key in self.endpoint:
+                self._endpoint_standin(("mapterhorn",) + key, "https://example.invalid/%d/%d/%d" % key, "demand")
+            if key in self.failing:
+                revisit.fault()
+            return np.full((T, T), float(key[1]), np.float32)
+
+    def test_a_stand_in_tile_is_not_kept_and_not_short(self):
+        key = (12, 5, 7)
+        with tempfile.TemporaryDirectory() as d:
+            dem = self.Unversioned(d, endpoint={key})
+            _r, first = in_thread(lambda: dem.tiles([key]))
+            self.assertFalse(first.complete)
+            self.assertFalse(first.short)
+            _r, later = in_thread(lambda: dem.tiles([key]))
+            self.assertFalse(later.complete, "the kept copy's reader is not kept either")
+            self.assertFalse(later.short, "the kept copy's reader is not short")
+
+    def test_a_failed_read_beside_a_stand_in_is_short(self):
+        key = (12, 5, 7)
+        with tempfile.TemporaryDirectory() as d:
+            dem = self.Unversioned(d, endpoint={key}, failing={key})
+            _r, first = in_thread(lambda: dem.tiles([key]))
+            self.assertTrue(first.short)
+            _r, later = in_thread(lambda: dem.tiles([key]))
+            self.assertTrue(later.short)
+
 
 if __name__ == "__main__":
     unittest.main()

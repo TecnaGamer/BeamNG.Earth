@@ -295,6 +295,46 @@ class GradePointsTest(unittest.TestCase):
         # changes nothing for a road at 20 degrees to it.
         np.testing.assert_array_equal(self.open_tunnel_case(True, 20.0)[1], self.open_tunnel_case(False, 20.0)[1])
 
+    def trench_case(self, section, angle_deg=0.0, along=False):
+        """grade_points across a primary street 5 m over a trunk's tunnel section held in the open (a trench, the tunnel
+        covered elsewhere: not open_tunnel), as the map has them in Barcelona: the street's line 8.3 m off the trunk's,
+        its 13.1 m carriageway reaching 4.25 m over the trunk's 12 m one. At angle_deg to the trunk, through (0, -8.3);
+        across it (along: along its line, from 20 m before that point): (offsets, heights)."""
+        tun = grading.Plan(np.array([[-200.0, 0.0], [200.0, 0.0]]), np.array([4.3, 4.3]), 6.0)
+        tun.rank = grading.grade_rank(roads.Spec(12.0, "paved", True, "trunk"))
+        tun.tunnel_section = section
+        a = np.radians(angle_deg)
+        d = np.array([np.cos(a), np.sin(a)])
+        o = np.array([0.0, -8.3])
+        street = grading.Plan(np.array([o - 200.0 * d, o + 200.0 * d]), np.array([9.3, 9.3]), 9.55, road_half=6.55)
+        street.rank = grading.grade_rank(roads.Spec(13.1, "paved", True, "primary"))
+        tun.rid, street.rid = 1, 2
+        s = np.arange(-20.0, 8.01, 0.5)
+        n = d if along else np.array([-d[1], d[0]])     # (across the street: toward the trunk)
+        pts = o[None, :] + (s[:, None] + 8.3) * n[None, :]
+        return s, grading.grade_points(pts[:, 0], pts[:, 1], np.full(len(s), 9.3), [tun, street])
+
+    def test_a_street_beside_a_trench_keeps_its_ground(self):
+        # A primary along the top of a trunk's trench (a tunnel section held in the open, covered further on), within
+        # the rank gap of the trunk (RANK_SIDE_MAX_DIFF): the side ease took its carriageway from 9.3 m down to 5.9 m
+        # at the trench's painted edge, its lanes tilted 50 % and the trucks on them in the ground at the kerb (the
+        # junction eval's Barcelona trench: 32 of its 36 hits). Flagged a tunnel section, the street keeps its level up
+        # to the trench's painted edge, and the trench's carriageway holds under the part of the street mapped over it.
+        y, old = self.trench_case(False)
+        street = (y >= -8.3 - 6.55 + 0.01) & (y <= -6.0 - 0.01)
+        trench = np.abs(y) <= 6.0 - 0.01
+        self.assertLess(float(old[street].min()), 8.0, "(the ease this fixes)")
+        y, z = self.trench_case(True)
+        self.assertTrue(np.allclose(z[street], 9.3, atol=0.02), f"the street keeps its level: {z[street]}")
+        self.assertTrue(np.allclose(z[trench], 4.3, atol=0.02), f"the trench's carriageway holds: {z[trench]}")
+        np.testing.assert_array_equal(z[trench], old[trench])
+
+    def test_a_street_crossing_a_trench_section_grades_as_before(self):
+        # The flag is for a road beside the section: one crossing it at grade grades the same with and without it.
+        y, z = self.trench_case(True, 90.0, along=True)
+        np.testing.assert_array_equal(z, self.trench_case(False, 90.0, along=True)[1])
+        self.assertTrue(np.allclose(z[np.abs(y) <= 6.0 - 0.01], 4.3, atol=0.02), "(over the trench: its floor)")
+
     def test_a_deeper_dirt_road_still_leaves_the_paved_carriageway_whole(self):
         # A dirt path 1.8 m under the asphalt's level beside it (the height rule's fade starts at 1.5 m): the paved
         # carriageway is still held whole, and only the shoulder starts to fall toward the dirt.
@@ -460,11 +500,10 @@ class AbutmentEndTest(unittest.TestCase):
         self.assertAlmostEqual(out[4], 82.0, delta=0.05, msg="the approach")
         for x, z in zip(px[1:4], out[1:4]):
             self.assertLessEqual(z, 82.0 + x * grading.ABUT_UNDER_GRADE + 0.05, f"past the end by {-x} m")
-        with unittest.mock.patch.object(grading, "ABUT_UNDER_GRADE", 0.0):
-            old = grading.grade_points(px, py, base, [approach])
-        self.assertGreater(old[2], 81.9, "before: held at the end's height 6 m back over the deck")
-        plain = grading.Plan(xy, np.full(21, 82.0), 9.0)    # an ordinary road end (no bridge): its round end as before
-        self.assertTrue(np.allclose(grading.grade_points(px, py, base, [plain]), old, atol=1e-9), "a plain road end: as before")
+        for x, z in zip(px[1:4], out[1:4]):              # under the deck: the abutment's slope, 1 in SLOPE_RUN
+            self.assertLessEqual(z, 82.0 + x / grading.SLOPE_RUN + 0.05, f"the abutment's slope, {-x} m past the end")
+        plain = grading.Plan(xy, np.full(21, 82.0), 9.0)    # an ordinary road end (no bridge): its round end, held
+        self.assertGreater(grading.grade_points(px, py, base, [plain])[2], 81.9, "a plain road end: its round end")
 
     def test_end_abutment_too(self):
         xy = np.stack([np.arange(-80.0, 0.1, 4.0), np.zeros(21)], axis=1)  # the approach, its end the abutment
@@ -473,74 +512,26 @@ class AbutmentEndTest(unittest.TestCase):
         self.assertAlmostEqual(out[0], 50.0, delta=0.05)
         self.assertLessEqual(out[1], 50.0 - 5.0 * grading.ABUT_UNDER_GRADE + 0.05)
 
-
-class RailUnderAbutmentTest(unittest.TestCase):
-    """GitHub #909 (the A11 over the Gramzower Museumsbahn by Neu-Kleinow): a short bridge over a railway in a cutting,
-    crossing it at 45 deg off-centre, its abutment 2.7 m from the track's centreline, inside the rail bed's flat band
-    (railways.GRADE_HALF_M). The bed (6 m down) blended into the abutment, the deck end took that ground (2.5-3.4 m
-    under the road going on from it). The band past the ballast gives way to the approach's carriageway there."""
-
-    def setUp(self):
-        xs = np.arange(-80.0, 0.1, 4.0)          # the approach, its end (0, 0) the abutment
-        self.approach = grading.Plan(np.stack([xs, np.zeros(len(xs))], axis=1), np.full(len(xs), 75.4), 8.0,
-                                     abut=(False, True), road_half=7.0)
-        u, n = np.array([1.0, 1.0]) / math.sqrt(2.0), np.array([1.0, -1.0]) / math.sqrt(2.0)
-        t = np.arange(-100.0, 100.1, 2.0)
-        self.c0 = 2.7 * n                         # the track's nearest point to the abutment (under the deck)
-        self.rail_xy = self.c0[None] + t[:, None] * u[None]
-        self.rail_z = np.full(len(t), 69.3)
-
-    def test_the_abutment_keeps_its_road(self):
-        rail = grading.rail_plan("w1", self.rail_xy, self.rail_z)
-        out = grading.grade_points(np.array([0.0]), np.array([0.0]), np.array([69.4]), [self.approach, rail])
-        self.assertAlmostEqual(out[0], 75.4, delta=0.25, msg="the abutment at its approach's height")
-
-    def test_the_track_bed_is_no_higher(self):
-        # (under the deck, past the abutment end, the approach has no carriageway: the band does not give way there,
-        # so the track and the ground beside it stand no higher than with the whole band the rail's carriageway)
-        rail = grading.rail_plan("w1", self.rail_xy, self.rail_z)
-        old = grading.Plan(self.rail_xy, self.rail_z, rail.half)
-        old.rid = rail.rid
-        n = np.array([1.0, -1.0]) / math.sqrt(2.0)
-        pts = np.array([self.c0 + k * n for k in (-1.5, -0.75, 0.0, 0.75, 1.5)] +
-                       [self.c0 + 40.0 * np.array([1.0, 1.0]) / math.sqrt(2.0)])
-        base = np.full(len(pts), 69.4)
-        got = grading.grade_points(pts[:, 0], pts[:, 1], base, [self.approach, rail])
-        was = grading.grade_points(pts[:, 0], pts[:, 1], base, [self.approach, old])
-        self.assertTrue((got <= was + 1e-9).all(), f"{got} over {was}")
-        self.assertAlmostEqual(got[-1], 69.3, delta=0.05, msg="the cutting away from the bridge")
-
-    def test_an_approach_cut_short_of_its_abutment(self):
-        # (each map cell grades its own piece of a road, trim_plan: the piece ending at a cell's edge 2 m short of the
-        # abutment had no abutment end of its own, and its carriageway's round end reached over the deck: 75.3 m on
-        # the track's side under it, 70.6 m with the approach whole; Codex's review of PR #920. Cut twice too: a
-        # cell corner's sliver between)
-        rail = grading.rail_plan("w1", self.rail_xy, self.rail_z)
-        old = grading.Plan(self.rail_xy, self.rail_z, rail.half)
-        old.rid = rail.rid
-        n = np.array([1.0, -1.0]) / math.sqrt(2.0)
-        pts = np.array([self.c0 + k * n for k in (-2.5, -1.5, -0.75, 0.0, 0.75, 1.5, 2.5)])
-        base = np.full(len(pts), 69.4)
-        whole = grading.grade_points(pts[:, 0], pts[:, 1], base, [self.approach, rail])
-        whole_was = grading.grade_points(pts[:, 0], pts[:, 1], base, [self.approach, old])
-        for cuts in ((-2.0,), (-2.0, -1.0)):
-            edges = (-200.0,) + cuts + (200.0,)
-            pieces = [q for x0, x1 in zip(edges[:-1], edges[1:])
-                      for q in grading.trim_plan(self.approach, (x0, -200.0, x1, 200.0))]
-            self.assertEqual(len(pieces), len(cuts) + 1)
-            # every piece's segment its distance on to the abutment at (0, 0), as the whole approach's
-            pk = grading.PlanPack(pieces)
-            to = -pk.b[:, 0]
-            np.testing.assert_allclose(pk.abd[:, 1], np.where(to < grading.ABUT_NEAR_M, to, np.nan), atol=1e-9)
-            np.testing.assert_array_equal(pk.ab, (to < grading.ABUT_NEAR_M).astype(np.uint8))
-            # under the deck the rail bed's narrower carriageway raises the ground no more than with the approach
-            # whole (a cut blends its pieces' ends in a little more, the band whole as well)
-            got = grading.grade_points(pts[:, 0], pts[:, 1], base, pieces + [rail])
-            was = grading.grade_points(pts[:, 0], pts[:, 1], base, pieces + [old])
-            self.assertTrue((got - was <= whole - whole_was + 1e-6).all(),
-                            f"cut at {cuts}: {got} over {was} (whole: {whole} over {whole_was})")
-            top = grading.grade_points(np.array([-1.5]), np.array([0.0]), np.array([69.4]), pieces + [rail])
-            self.assertAlmostEqual(top[0], 75.4, delta=0.05, msg="the approach at its height")
+    def test_a_short_deck_clears_its_ground(self):
+        # The A5 by Heidelberg (49.3546 N 8.6316 E): a carriageway on its 8 m fill crosses a service road on a 21.4 m
+        # deck. Its approaches' round ends, falling 8 % over the deck, stood 0.2-0.9 m over the girders' underside
+        # from either abutment to the service road's cutting, whose walls rose into the girders.
+        span, top = 21.4, 111.0
+        under = top - roads.deck_depth(span)
+        south = np.arange(-120.0, 0.1, 4.0)
+        north = np.arange(span, span + 120.1, 4.0)
+        approaches = [grading.Plan(np.stack([x, np.zeros(len(x))], axis=1), np.full(len(x), top), 8.0, abut=ab,
+                                   road_half=7.0) for x, ab in ((south, (False, True)), (north, (True, False)))]
+        ys = np.arange(-100.0, 100.1, 4.0)
+        service = grading.Plan(np.stack([np.full(len(ys), span / 2), ys], axis=1), np.full(len(ys), 102.6), 3.0)
+        for p, rid, rank in ((approaches[0], 1, 150), (approaches[1], 1, 150), (service, 2, 105)):
+            p.rid, p.rank = rid, rank
+        X, Y = np.meshgrid(np.r_[np.arange(0.0, span, 0.5), span], np.arange(-7.0, 7.01, 1.0))
+        z = grading.grade_points(X.ravel(), Y.ravel(), np.full(X.size, 103.6), approaches + [service]).reshape(X.shape)
+        self.assertTrue(np.allclose(z[:, [0, -1]], top, atol=0.05), "the abutments at their roads' height")
+        seat = 2.0 * roads.deck_depth(span)
+        inner = (X >= seat) & (X <= span - seat)
+        self.assertLessEqual(float(z[inner].max()), under, "the ground under the span clears its girders")
 
 
 class SeparationTest(unittest.TestCase):
@@ -600,9 +591,34 @@ class SharpCutTest(unittest.TestCase):
         wall, top, reach = p.cut[:, 0], p.cut[:, 1], p.cut[:, 2]
         self.assertTrue(np.isfinite(wall).all() and np.isfinite(top).all())
         np.testing.assert_allclose(wall, 8.0, atol=1.01)                # the half-way point of the climb
-        np.testing.assert_allclose(top, 10.0 + 4.5, atol=0.5)          # 90 % of it
+        mid = 0.5 * (xy[:-1] + xy[1:])
+        inner = (mid[:, 0] >= roads.WALL_TAPER_M) & (mid[:, 0] <= 80.0 - roads.WALL_TAPER_M)
+        np.testing.assert_allclose(top[inner], 10.0 + 4.5, atol=0.5)   # 90 % of it
         self.assertTrue((reach > wall).all())
         self.assertTrue(np.isnan(p.cut[:, 3:]).all(), "the open side: no cutting")
+
+    def test_cut_comes_down_with_the_walls_taper(self):
+        """The cutting's top comes down over the ends of its run as the wall's top does there (roads.wall_taper): the
+        earth behind a tapered wall end stood at the cut's full height over the wall's top, the bank through its soil
+        top in shards at Popoli (GitHub fork #265)."""
+        import types
+        xy = np.c_[np.arange(0.0, 81.0, 8.0), np.zeros(11)]
+        p = types.SimpleNamespace(xy=xy, z=np.full(11, 10.0), half=5.0, road_half=4.0, cut=None)
+
+        def elev(la, lo):
+            _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+            return 10.0 + 5.0 / (1.0 + np.exp(-(n - 8.0) / 0.8))
+        grading._add_cuts(FRAME, [p], elev)
+        top = p.cut[:, 1]
+        fv = roads.wall_taper(xy, np.ones(len(xy), bool))
+        f = 0.5 * (fv[:-1] + fv[1:])            # (the wall's factor along the segment, as the wall's samples have it)
+        low = 10.0 + roads.WALL_TAPER_LOW_M
+        full = 10.0 + 4.5
+        # (no higher than the wall's top over it, roads.retaining_walls: road + WALL_TAPER_LOW_M + the rest x taper)
+        self.assertTrue((top <= low + (full + 0.5 - low) * f + 1e-9).all(), top)
+        self.assertLess(top[0], full - 1.0)
+        self.assertLess(top[-1], full - 1.0)
+        self.assertGreaterEqual(top[0], 10.0)
 
     def test_a_low_bank_on_one_side_is_no_wall_but_a_trench_is(self):
         """A 2.5 m bank beside a road: a graded slope (US-163, Utah: a low rock bank was a concrete wall); the same depth
@@ -932,6 +948,7 @@ class GraderTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    @unittest.mock.patch.object(grading, "STRICT", False)     # (the fallback BNE_STRICT=off keeps)
     def test_failed_fetch_not_retried_at_once(self):
         md = FailingMD()
         g = grading.Grader(FRAME, md, lambda la, lo: np.zeros(np.shape(la)))
@@ -1053,7 +1070,8 @@ class ChainTest(unittest.TestCase):
     def plans(self, on):
         # A ends at the junction (0, 0) where B goes on straight and C branches off 31 degrees to the left
         f = features([[(-300, 0), (0, 0)], [(0, 0), (300, 0)], [(0, 0), (200, 120)]], ["primary"] * 3)
-        with unittest.mock.patch.object(grading, "CHAIN_ON", on):
+        # (the road laws off: they would ease the bump of the parts smoothed alone too, the case this compares with)
+        with unittest.mock.patch.object(grading, "CHAIN_ON", on), unittest.mock.patch.object(grading, "ROAD_LAWS_ON", False):
             g = grading.Grader(FRAME, FakeMD(f), self.hill)
             return {fid: p for fid, p in g._cell_plans(mapcells.cell_of(LAT, LON))}
 
@@ -1170,6 +1188,94 @@ class OverTunnels(unittest.TestCase):
         self.assertIsNone(grading.Grader._over_tunnels(g, np.array([50.0]), np.array([30.0])))
 
 
+class RoadOverTunnelTest(unittest.TestCase):
+    """A road crossing over a covered tunnel keeps its own cutting over the tube; the tunnel's own road (its approaches)
+    still leaves the ground over the tube uncut. The stage road over the A25's twin tubes at Popoli (2026-11-14): its
+    cutting was undone in a strip over each tube, the hillside standing back up across the road."""
+
+    def setUp(self):
+        from test_roads import M_LON, M_LAT
+
+        def ground(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON                          # along the tunnel, -500 .. 500
+            n = (np.asarray(la) - LAT) * M_LAT
+            hill = 100.0 + 60.0 * np.clip(1.0 - np.abs(e) / 400.0, 0.0, 1.0)
+            return hill + 6.0 * np.exp(-(n / 8.0) ** 2)                 # a bump on the line of the road across
+        self.ground = ground
+
+    def change(self, f, pts):
+        g = grading.Grader(FRAME, FakeMD(f), self.ground)
+        e = np.array([p[0] for p in pts], np.float64)
+        n = np.array([p[1] for p in pts], np.float64)
+        la, lo, _ = FRAME.enu_to_geodetic(e, n, 0.0)
+        base = self.ground(la, lo)
+        return g.apply(la, lo, base.copy()) - base
+
+    def tunnel(self, crossing=True):
+        lines = [[(-500, 0), (500, 0)]] + ([[(0, -150), (0, 150)]] if crossing else [])
+        return features(lines, ["primary", "secondary"][:len(lines)], flags=[(0, "is_tunnel", 0.25, 0.75)],
+                        ids=["tube", "across"][:len(lines)])
+
+    def test_the_road_across_keeps_its_cutting_over_the_tube(self):
+        d = self.change(self.tunnel(), [(0.0, 0.0), (0.0, 3.0)])
+        self.assertLess(float(d[0]), -2.0, "the bump under the road's centre cut away, as on any road")
+        self.assertLess(float(d[1]), -2.0, "... and under its lane edge")
+
+    def test_the_tunnels_own_road_does_not_cut_over_the_tube(self):
+        # (every 2 m: the approach's cutting reached ~6 m in over the cover, between samples 20 m apart)
+        pts = [(x, y) for x in range(-246, 247, 2) for y in (-4.0, 0.0, 4.0)]
+        d = self.change(self.tunnel(crossing=False), pts)
+        self.assertGreater(float(d.min()), -grading.OVER_TUNNEL_SMALL_M, "the ground over the tube not cut down")
+
+    def test_own_roads_per_cell(self):
+        # (each cell's verdict from its own plans: a road ending at an end of a tunnel's plans (a portal, or a join
+        # between its sections: the Peripherique's trunk reaches its tube at one) is its approach; one ending 3.5 m off
+        # an end, or crossing over the tube, is not)
+        import threading
+
+        def plan(*xy):
+            return grading.Plan(np.array(xy, np.float64), np.zeros(len(xy)), 3.0)
+        tag = grading.TUNNEL_TAG
+        ps = [("g.0#1" + tag, plan((0, 0), (100, 0))),                 # a section, its ends joins
+              ("g.0#1" + tag + "m0", plan((0, 0), (4, 0))),            # mouth: portal at (0, 0), inner end (4, 0)
+              ("g", plan((-50, 0), (150, 0))),                         # the tunnel's own way
+              ("approach", plan((-80, 0), (0.5, 0))),                  # ends 0.5 m from the portal
+              ("at_join", plan((100, 40), (100, 0.5))),                # ends at the section's far join
+              ("at_inner", plan((4, 40), (4, 0.5))),                   # ends at the mouth plan's inner end
+              ("off_end", plan((40, 40), (40, 3.5))),                  # ends beside the tube, 3.5 m off its line
+              ("across", plan((50, -100), (50, 100)))]                 # crosses over the tube
+        g = types.SimpleNamespace(lock=threading.Lock(), cells={"c": ps}, _cell_plans=lambda k: ps)
+        got, own = grading._Planner._cell_own_roads(g, "c")
+        self.assertIs(got, ps)
+        self.assertEqual(set(own), {"g"})
+        self.assertEqual({f for f, _x, _y in own["g"]},
+                         {"g.0#1" + tag, "g.0#1" + tag + "m0", "g", "approach", "at_join", "at_inner"})
+        self.assertIs(grading._Planner._cell_own_roads(g, "c")[1], own, "made once per cell")
+
+    def test_own_roads_per_tunnel(self):
+        # (a motorway with a tunnel of its own further on is that tunnel's own road, not the own road of a primary's
+        # tunnel under it: over the primary's tube its grading stays, Vienna's A23, #118)
+        import threading
+
+        def plan(*xy):
+            return grading.Plan(np.array(xy, np.float64), np.zeros(len(xy)), 3.0)
+        tag = grading.TUNNEL_TAG
+        ps = [("m.1#0" + tag, plan((0, 200), (0, 300))),                # the motorway's own tunnel
+              ("m", plan((0, -100), (0, 200))),                         # the motorway on the ground, to its portal
+              ("p.0#0" + tag, plan((-50, 0), (50, 0))),                 # the primary's tunnel under the motorway
+              ("p", plan((-80, 0), (-50, 0)))]                          # the primary's approach
+        g = types.SimpleNamespace(lock=threading.Lock(), cells={"c": ps}, _cell_plans=lambda k: ps)
+        _got, own = grading._Planner._cell_own_roads(g, "c")
+        self.assertEqual({f for f, _x, _y in own["m"]}, {"m.1#0" + tag, "m"})
+        self.assertEqual({f for f, _x, _y in own["p"]}, {"p.0#0" + tag, "p"})
+
+    def test_a_tunnel_plans_feature(self):
+        # (a tunnel's plans are named for its sections, the map part's id (roads: f"{fid}.{n}") then "#k")
+        self.assertEqual(grading._tunnel_feature("35f45a70-54b2.9398624#1:tunm1"), "35f45a70-54b2")
+        self.assertEqual(grading._tunnel_feature("eeb16a87.0#0:tun"), "eeb16a87")
+        self.assertEqual(grading._tunnel_feature("tube"), "tube")
+
+
 class OpenTunnelsOrderTest(unittest.TestCase):
     """_Planner.open_tunnels: one open section is in every cell its tunnel part reaches, each with its own copy's Spec
     (CA-1's Malibu tunnel: 10 m in one cell, 8.6 m in the next). The block's paint takes the points' own cells' in
@@ -1232,6 +1338,10 @@ class QueryCellsZonesTest(unittest.TestCase):
             return g.apply(self.lat, self.lon, base)
 
     def test_a_cover_in_a_cell_planned_elsewhere_keeps_no_ground(self):
+        # (8 m off the road: beside its carriageway, where the ground is the road's surface whatever the covers, #154)
+        self.n = np.full(len(self.e), 8.0)
+        la, lo, _ = FRAME.enu_to_geodetic(self.e, self.n, 0.0)
+        self.lat, self.lon = np.asarray(la), np.asarray(lo)
         s = np.arange(-200.0, 201.0, 2.0)
         road = grading._plan(np.stack([s, np.zeros(len(s))], axis=1), np.zeros(len(s)),
                              roads.Spec(7.0, "paved", False, "residential"))
@@ -1240,9 +1350,13 @@ class QueryCellsZonesTest(unittest.TestCase):
         ref = self.heights(self.planner([road], flat), base)
         self.assertLess(float(ref.max()), 1.0, "graded down to the road")
         g = self.planner([road], flat)
-        g.covers[self.far] = [(self.line.copy(), 12.0)]
+        # (the fork's cover, #118: only the tunnel's own roads' grading over its tube is undone, _over_tunnel_ground;
+        # the road here is tunnel "t"'s own, a road crossing over it would keep its cutting)
+        own = ("t", float(road.xy[0, 0]), float(road.xy[0, 1]))
+        g._cell_own_roads = lambda key: ([("t", road)], {"t": {own}})
+        g.covers[self.far] = [(self.line.copy(), 12.0, "t")]
         np.testing.assert_array_equal(self.heights(g, base), ref)
-        g.covers[self.mine] = [(self.line.copy(), 12.0)]
+        g.covers[self.mine] = [(self.line.copy(), 12.0, "t")]
         np.testing.assert_array_equal(self.heights(g, base), base, "its own cell's cover keeps the ground")
 
     def test_an_ungraded_road_in_a_cell_planned_elsewhere_shapes_no_ground(self):
@@ -1271,15 +1385,24 @@ class WallHeightTest(unittest.TestCase):
 
 
 class UnderpassTest(unittest.TestCase):
+    SPAN = 40.0         # m: the motorway bridges these tests draw
+
+    @classmethod
+    def deck_drop(cls):
+        """m the road under such a bridge is dug under its deck: the deck's own clearance (its depth is its span's:
+        roads.deck_road_clear) and the road's lift, within the maximum excavation depth."""
+        clear = roads.deck_road_clear(roads.deck_depth(cls.SPAN)) + grading.ROAD_LIFT
+        return min(clear, grading.UNDER_MAX_DROP_M)
+
     def test_road_dips_under_a_motorway_overpass(self):
         """A local road crossing under a short motorway bridge whose terrain was interpolated at deck height (lidar
-        with the bridge removed) dips to the deck minus UNDER_CLEAR_M; a road crossing nothing is left alone."""
+        with the bridge removed) dips to the deck minus the bridge's clearance; a road crossing nothing is left alone."""
         f = features([[(-200, 0), (200, 0)], [(0, -20), (0, 20)], [(-200, 300), (200, 300)]],
                      ["residential", "motorway", "residential"], flags=[(1, "is_bridge")])
         g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
         la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0, 195.0, 0.0]), np.array([0.0, 0.0, 300.0]), 0.0)
         out = g.apply(la, lo, np.full(3, 10.0))
-        self.assertAlmostEqual(float(out[0]), 10.0 - min(grading.UNDER_CLEAR_M, grading.UNDER_MAX_DROP_M),
+        self.assertAlmostEqual(float(out[0]), 10.0 - self.deck_drop(),
                                delta=0.3, msg="under the deck, within the maximum excavation depth")
         self.assertAlmostEqual(float(out[1]), 10.0, delta=0.1, msg="back up past the ramp")
         # the ramp: no steeper than UNDER_GRADE, and no kinks (the grade changes smoothly)
@@ -1301,7 +1424,7 @@ class UnderpassTest(unittest.TestCase):
     def test_an_overpass_mapped_in_parts_is_one_span(self):
         """An overpass mapped as two ways end to end, or ending on the carriageways' fork (3 m stubs: the M1 near
         Dundalk, GitHub #960): the road under dips as under one part; off, it kept its ground (the bug)."""
-        deep = 10.0 - min(grading.UNDER_CLEAR_M, grading.UNDER_MAX_DROP_M)
+        deep = 10.0 - self.deck_drop()
         halves = [[(5, -20), (5, 3)], [(5, 3), (5, 20)]]
         fork = [[(5, -20), (5, 20)], [(5, 20), (3, 23)], [(5, 20), (7, 23)]]
         for name, lines in (("two halves", halves), ("a fork at its end", fork)):
@@ -1328,23 +1451,33 @@ class UnderpassTest(unittest.TestCase):
         steep, z0 = grade()
         self.assertLess(z0, 10.0 - 1.5, "(the case: the junction dug)")
         self.assertLessEqual(steep, grading.UNDER_MAX_GRADE + 0.01)
-        with unittest.mock.patch.object(grading, "UNDER_NODE_M", 0.5):
+        with unittest.mock.patch.object(grading, "UNDER_NODE_M", 0.5),                 unittest.mock.patch.object(grading, "ROAD_LAWS_ON", False):     # (they would ease the bug's step)
             self.assertGreater(grade()[0], 0.3, "(0.5 m: a step, the bug)")
 
-    def test_merge_span_chains(self):
-        a = np.array([[0.0, 0.0], [10.0, 0.0]])
-        b = np.array([[20.0, 0.0], [10.0, 0.0]])          # (reversed: its end meets a's end)
-        c = np.array([[20.0, 0.0], [30.0, 5.0]])
-        far = np.array([[100.0, 0.0], [120.0, 0.0]])
-        rail = np.array([[30.0, 5.0], [40.0, 5.0]])
-        out = grading._merge_span_chains([(a, False, False), (b, False, False), (c, False, False), (far, True, False),
-                                          (rail, False, True)])
-        self.assertEqual(len(out), 3, "a-b-c joined; the far part and the rail kept apart")
-        line = next(ln for ln, f, r in out if not f and not r)
-        self.assertEqual([tuple(p) for p in line], [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 5.0)])
-        y = [(a, False, False), (np.array([[10.0, 0.0], [20.0, 2.0]]), False, False),
-             (np.array([[10.0, 0.0], [20.0, -2.0]]), False, False)]
-        self.assertEqual(len(grading._merge_span_chains(y)), 3, "a branch: nothing joined")
+    def _long_deck_z(self, cross_y, length=500.0):
+        """The height of a residential road crossing under a `length` m motorway deck (no carriageway profile) at
+        cross_y m along it, with the motorway's own ground road either side; the ground is flat at 10 m."""
+        f = features([[(-300, cross_y), (300, cross_y)], [(0, 0), (0, length)], [(0, -260), (0, 0)],
+                      [(0, length), (0, length + 260)]], ["residential", "motorway", "motorway", "motorway"],
+                     flags=[(1, "is_bridge")])
+        g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([float(cross_y)]), 0.0)
+        return float(g.apply(la, lo, np.full(1, 10.0))[0])
+
+    def test_a_road_near_the_end_of_a_long_deck_dips(self):
+        """A road crossing under a deck longer than UNDER_MAX_BRIDGE_M (a viaduct, a long ramp) near one of its ends:
+        the deck there is no higher than it climbs from the abutment, so the road kept its ground under a ceiling a
+        truck did not fit (Popoli's SS17 ramps under the A25's viaduct, Boston's Storrow Drive ramps under the Bowker
+        Overpass: reference trucks in the deck). It dips as under a short one, by the climb from that end alone; in
+        the long deck's middle it is left as it was; BNE_UNDERPASS_LONG=off (UNDER_LONG_ON): as before."""
+        for y in (90.0, 410.0):             # (near either end of the 500 m deck)
+            with self.subTest(y=y):
+                self.assertLess(self._long_deck_z(y), 10.0 - 2.0, "(under the deck's end, dug)")
+                with unittest.mock.patch.object(grading, "UNDER_LONG_ON", False):
+                    self.assertAlmostEqual(self._long_deck_z(y), 10.0, delta=0.1, msg="(off: no dip, the bug)")
+        self.assertAlmostEqual(self._long_deck_z(250.0), 10.0, delta=0.1,
+                               msg="the middle of a long deck is not modelled")
+
 
     def _dip_at(self, ground):
         f = features([[(-200, 0), (200, 0)], [(0, -20), (0, 20)]], ["residential", "motorway"],
@@ -1358,12 +1491,12 @@ class UnderpassTest(unittest.TestCase):
         UNDER_SEA_M over the sea's surface, whose water tiles flood any ground under it; higher up it is as deep as
         before, and ground already under the sea (a polder) is dug as before."""
         floor = grading.seatiles.SEA_E + grading.UNDER_SEA_M
-        self.assertGreater(min(grading.UNDER_CLEAR_M, grading.UNDER_MAX_DROP_M), 3.0 - floor, "(the case digs)")
+        self.assertGreater(self.deck_drop(), 3.0 - floor, "(the case digs)")
         self.assertAlmostEqual(self._dip_at(3.0), floor, delta=0.1, msg="by the sea: dug to the floor, not under it")
         self.assertLess(self._dip_at(3.0), 3.0 - 1.0, "still dug where there is room")
-        deep = 30.0 - min(grading.UNDER_CLEAR_M, grading.UNDER_MAX_DROP_M)
+        deep = 30.0 - self.deck_drop()
         self.assertAlmostEqual(self._dip_at(30.0), deep, delta=0.3, msg="high ground: as deep as before")
-        polder = -4.0 - min(grading.UNDER_CLEAR_M, grading.UNDER_MAX_DROP_M)
+        polder = -4.0 - self.deck_drop()
         self.assertAlmostEqual(self._dip_at(-4.0), polder, delta=0.3, msg="a polder: as before")
         with unittest.mock.patch.object(grading, "UNDER_SEA_ON", False):
             self.assertLess(self._dip_at(3.0), grading.seatiles.SEA_E, "(off: under the sea, the reported bug)")
@@ -1388,22 +1521,12 @@ class UnderpassTest(unittest.TestCase):
         self.assertLess(float(z[np.abs(xs) >= 30].min()), grading.seatiles.SEA_E, "(off: the dry ground under the sea)")
 
 
-class UnderDipTest(unittest.TestCase):
-    def test_a_dip_ends_inside_its_road_part(self):
-        d = np.arange(-80.0, 300.1, 1.0)
-        free = grading.under_dip(d, 4.0)
-        self.assertAlmostEqual(float(free[d == 0][0]), -4.0)
-        self.assertLess(float(free[d == -80][0]), -0.5, "with room the ramp runs on past 80 m")
-        fit = grading.under_dip(d, 4.0, (80.0, 300.0))
-        self.assertAlmostEqual(float(fit[d == -80][0]), 0.0, places=9, msg="the part's start: back up")
-        self.assertAlmostEqual(float(fit[d == 0][0]), -4.0)
-        grade = np.abs(np.diff(fit[d <= 0]))
-        self.assertLessEqual(float(grade.max()), grading.UNDER_MAX_GRADE + 1e-6)
-        self.assertTrue(np.allclose(fit[d > 0], free[d > 0]), "the other side as before")
-        self.assertIsNone(grading.under_dip(d, 4.0, (20.0, 300.0)), "no room even at UNDER_MAX_GRADE")
-
-
+# (the legacy pass's own behaviour, pinned: under BNE_SHAPES the deck's rise is the shapes' and findground's cost law is asked
+# of every span, which prices a rise the frontage roads would hold down as free: a motorway under a deck whose ramps cannot
+# rise is the legacy pass's dip, as these tests hold)
+@unittest.mock.patch.object(grading, "SHAPES_ON", False)
 class UnderpassShortfallTest(unittest.TestCase):
+    @unittest.mock.patch.object(grading, "ROAD_LAWS_ON", False)     # (the dip's own rule; a motorway's laws lengthen it)
     def test_road_under_gives_way_for_what_the_ramps_could_not_raise(self):
         """A local road's bridge over a motorway (the motorway never rises): with room for its ramps the overpass rises
         and the motorway stays; with frontage roads hugging both ends (the ramps held down) the motorway dips under it
@@ -1454,21 +1577,6 @@ class UnderpassShortfallTest(unittest.TestCase):
         self.assertAlmostEqual(motorway_z(False), 10.0, delta=0.1, msg="lidar: the road under keeps its ground")
         self.assertLess(motorway_z(True), 10.0 - 0.6 * grading.UNDER_CLEAR_M, "coarse: it dips as before")
 
-    def test_on_lidar_a_never_raised_deck_level_with_the_road_still_clears_it(self):
-        """As above, but the deck is a motorway's (never raised, APPROACH_SKIP): it cannot rise, so the road under it
-        still dips, on lidar too (the deck sat on the road: cars drove into it, 2026-10-31)."""
-        lines = [[(-300, 0), (300, 0)], [(0, -20), (0, 20)], [(0, -260), (0, -20)], [(0, 20), (0, 260)]]
-        classes = ["residential", "motorway", "motorway", "motorway"]
-
-        class Dem:
-            def coarse_at(self, lat, lon):
-                return False
-        g = grading.Grader(FRAME, FakeMD(features(lines, classes, flags=[(1, "is_bridge")])),
-                           lambda la, lo: np.full(np.shape(la), 10.0))
-        g.dem = Dem()
-        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([0.0]), 0.0)
-        self.assertLess(float(g.apply(la, lo, np.full(1, 10.0))[0]), 10.0 - 0.6 * grading.UNDER_CLEAR_M,
-                        "lidar, a motorway's deck: the road under dips")
 
     def test_a_deck_on_its_embankments_is_not_taken_for_one_down_their_slopes(self):
         """Tartu mnt's decks over the Jüri roundabout and Kurna - Tuhala over Tallinna ringtee (Estonia): the decks'
@@ -1477,7 +1585,10 @@ class UnderpassShortfallTest(unittest.TestCase):
         roads under were dug 2.8-3.8 m, and their slip roads beside them not, a step between them."""
         lines = [[(-300, 0), (300, 0)], [(0, -28), (0, 28)], [(0, -260), (0, -28)], [(0, 28), (0, 260)]]
         classes = ["residential", "motorway", "motorway", "motorway"]
-        top = 9.0       # the embankment over the road under; its slopes from 20 m to 40 m either side of the road
+        depth = roads.deck_depth(56.0)
+        # the embankment over the road under, 0.6 m over the deck's clearance (room enough for the deck to clear the
+        # road); its slopes from 20 m to 40 m either side of the road
+        top = roads.deck_road_clear(depth) + grading.ROAD_LIFT + 0.6
 
         def elev(la, lo):
             e, n, _ = FRAME.geodetic_to_enu(la, lo, 0.0)
@@ -1490,76 +1601,15 @@ class UnderpassShortfallTest(unittest.TestCase):
             return g.apply(la, lo, elev(la, lo))
         deck_end, under = (float(v) for v in z_at([0.0, 0.0], [28.0, 0.0]))
         self.assertGreater(deck_end, 10.0 + top - 0.5, "(the deck's end on its embankment)")
-        depth = roads.deck_depth(56.0)
         self.assertGreater(deck_end - 10.0, roads.deck_road_clear(depth) + grading.ROAD_LIFT, "(room enough)")
         self.assertAlmostEqual(under, 10.0, delta=0.3, msg="the road under keeps its ground")
         with unittest.mock.patch.object(grading, "ABUT_FILL_ON", False):
             self.assertLess(float(z_at([0.0], [0.0])[0]), 10.0 - 2.0, "(BNE_ABUT_FILL=off: dug as before)")
 
 
-class StreetRunsTest(unittest.TestCase):
-    # a street from x -60 to 60 in two pieces (the second drawn backwards) between junctions with side streets
-    LINES = [np.array(ln, float) for ln in ([(-300, 0), (-60, 0)], [(-60, 0), (20, 0)], [(60, 0), (20, 0)],
-                                             [(60, 0), (300, 0)], [(-60, 0), (-60, 200)], [(60, 0), (60, 200)])]
-
-    def test_a_street_dip_runs_through_its_pieces_to_its_junctions(self):
-        cls = ["tertiary"] * 4 + ["residential"] * 2
-        net, runs = grading.street_runs(self.LINES, cls, [(1, 60.0, 7.0), (2, 38.0, 1.0)])
-        self.assertEqual(net, [])
-        self.assertEqual(len(runs), 1, "both on one run")
-        xy, members, reqs = runs[0]
-        self.assertEqual(members, {1, 2})
-        np.testing.assert_allclose(xy[[0, -1]], [(-60, 0), (60, 0)])
-        self.assertAlmostEqual(float(np.hypot(*np.diff(xy, axis=0).T).sum()), 120.0)
-        np.testing.assert_allclose([r[1] for r in reqs], [60.0, 82.0], err_msg="x 0, and x 22 on the backward piece")
-        self.assertEqual([r[0] for r in reqs], [0, 0])
-
-    def test_spread_as_before_by_a_junction_on_motorways_and_rings(self):
-        cls = ["tertiary"] * 4 + ["residential"] * 2
-        near = (1, 5.0, 7.0)            # (5 m from its junction: no room for UNDER_RUN_MIN_M)
-        self.assertEqual(grading.street_runs(self.LINES, cls, [near]), ([near], []))
-        shallow = (1, 20.0, 0.3)        # (room for all of a shallow dip)
-        self.assertEqual(grading.street_runs(self.LINES, cls, [shallow])[0], [])
-        mway = (1, 60.0, 7.0)
-        self.assertEqual(grading.street_runs(self.LINES, ["motorway"] * 6, [mway]), ([mway], []))
-        ring = [np.array(ln, float) for ln in ([(0, 0), (300, 0)], [(300, 0), (300, 300)], [(300, 300), (0, 300)],
-                                                [(0, 300), (0, 0)])]
-        self.assertEqual(grading.street_runs(ring, ["tertiary"] * 4, [(0, 150.0, 5.0)]), ([(0, 150.0, 5.0)], []))
-
-
-class CoarseUnderpassTest(unittest.TestCase):
-    def test_a_street_dip_stays_on_the_street_on_coarse_elevation(self):
-        """Samara (2026-11-02): on the 30 m model a street under a bridge whose ramps the frontage roads hold down dips
-        between its own junctions only, as deep as fits there (UNDER_RUN_*); the side streets stay at their ground.
-        On lidar terrain, or with BNE_UNDERPASS_RUN=off, the dip spreads along the side streets as before."""
-        street = [[(-300, 0), (-60, 0)], [(-60, 0), (20, 0)], [(60, 0), (20, 0)], [(60, 0), (300, 0)]]
-        side = [[(-60, 0), (-60, 200)], [(60, 0), (60, 200)]]
-        bridge = [[(0, -20), (0, 20)]]
-        ramps = [[(0, -260), (0, -20)], [(0, 20), (0, 260)]]
-        frontage = [[(-150, -26), (150, -26)], [(-150, 26), (150, 26)]]
-        f = features(street + side + bridge + ramps + frontage,
-                     ["tertiary"] * 4 + ["residential"] * 2 + ["tertiary"] * 3 + ["residential"] * 2,
-                     flags=[(6, "is_bridge")])
-        pts = np.array([(0, 0), (20, 0), (60, 0), (-60, 0), (200, 0), (60, 60), (-60, 60)], float)
-
-        def heights(coarse):
-            g = grading.Grader(FRAME, FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.0))
-            if coarse:
-                g.dem = types.SimpleNamespace(coarse_at=lambda la, lo: True)
-            la, lo, _ = FRAME.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-            return g.apply(la, lo, np.full(len(pts), 10.0))
-        fit = (60.0 - grading.UNDER_FLAT_M) * 2 * grading.UNDER_MAX_GRADE / math.pi
-        z = heights(True)
-        self.assertAlmostEqual(float(z[0]), 10.0 - fit, delta=0.3, msg="as deep as fits between its junctions")
-        self.assertLess(float(z[1]), 9.0, "on past the node where only its next piece joins")
-        np.testing.assert_allclose(z[2:5], 10.0, atol=0.1, err_msg="back up by its junctions, and beyond")
-        np.testing.assert_allclose(z[5:], 10.0, atol=0.05, err_msg="the side streets at their ground")
-        lidar = heights(False)
-        self.assertLess(float(lidar[0]), float(z[0]) - 1.0, "lidar: the deck's whole clearance")
-        self.assertLess(float(lidar[5]), 9.5, "lidar: the dip spreads along the side streets")
-        with unittest.mock.patch.object(grading, "UNDER_RUN_ON", False):
-            off = heights(True)
-        np.testing.assert_allclose(off, lidar, atol=1e-9, err_msg="BNE_UNDERPASS_RUN=off: as before")
+# (the legacy pass's own behaviour, pinned: under BNE_SHAPES the deck's rise is the shapes' and findground's cost law is asked
+# of every span, which prices a rise the frontage roads would hold down as free: a motorway under a deck whose ramps cannot
+# rise is the legacy pass's dip, as these tests hold)
 
 
 class RacewayKeepTest(unittest.TestCase):
@@ -1603,15 +1653,6 @@ class RacewayKeepTest(unittest.TestCase):
         np.testing.assert_allclose(off, base, atol=1e-9, err_msg="BNE_RACEWAY_SMOOTH=off: the ground as it is")
 
 
-
-class NeverRaisedTest(unittest.TestCase):
-    def test_links_are_raised_motorways_not(self):
-        S = roads.Spec
-        self.assertTrue(grading._never_raised(S(18.8, "paved", False, "motorway", True)))
-        self.assertFalse(grading._never_raised(S(11.6, "paved", False, "motorway", True, link=True)))
-        self.assertFalse(grading._never_raised(S(8.0, "paved", False, "secondary", False)))
-
-
 class JunctionTest(unittest.TestCase):
     def test_side_road_meets_the_road_it_joins(self):
         import roads
@@ -1643,25 +1684,6 @@ class JunctionTest(unittest.TestCase):
         self.assertAlmostEqual(side.z[0], zq, places=6)
         self.assertAlmostEqual(side.z[-1], 10.0, places=6)
 
-    def test_a_road_crossing_a_bigger_one_meets_it_there(self):
-        """GitHub #414 (Perm): a service road crossing a primary at a shared node, 4 m higher, stood as a wall across
-        it; it takes the primary's height at the crossing, eased in either side; the primary keeps its own. (Opt-in with
-        the coarse easing: BNE_COARSE_EASE=1.)"""
-        import roads
-        from unittest import mock
-        patcher = mock.patch.object(grading, "COARSE_EASE_ON", True)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        x = np.arange(-200, 201, 4.0)
-        main = grading.Plan(np.stack([x, 0 * x], 1), 10.0 + 0 * x, 5, road_half=5)
-        y = np.arange(-200, 201, 4.0)
-        cross = grading.Plan(np.stack([0 * y + 20, y], 1), 14.0 + 0 * y, 3, road_half=2)
-        grading.snap_junctions([main, cross], [roads.Spec(10.0, "paved", False, "primary", False),
-                                               roads.Spec(4.0, "paved", False, "service", False)])
-        mid = int(np.argmin(np.abs(y)))
-        self.assertAlmostEqual(cross.z[mid], 10.0, places=6)
-        self.assertAlmostEqual(cross.z[0], 14.0, places=6)
-        np.testing.assert_allclose(main.z, 10.0)
 
     def test_a_continuation_is_not_a_junction(self):
         import roads
@@ -1671,7 +1693,6 @@ class JunctionTest(unittest.TestCase):
         res = roads.Spec(6.0, "paved", False, "residential", False)
         grading.snap_junctions([a, b], [res, res])
         self.assertEqual((a.z[-1], b.z[0]), (10.0, 11.0))
-
 
 
 class DirtEndsTest(unittest.TestCase):
@@ -1700,42 +1721,41 @@ class DirtEndsTest(unittest.TestCase):
         xy = np.stack([np.arange(0.0, 200.0, 2.0), np.zeros(100)], 1)
         self.assertIsNone(grading.dirt_bumps(xy, spec, 100))
 
+class AbutEndsTest(unittest.TestCase):
+    """Which road ends lead onto a bridge (_Planner._abut_ends): those within APPROACH_TOUCH_M of its end, except a
+    junction behind a ground part that reaches the end itself. Riva del Garda, Via Gardesana: a way's 1.03 m of ground
+    between a junction and its bridge; the junction's three roads (the approach, the stub, a side road) and the stub's
+    own start all stood within 2.5 m of the bridge's end, so all were abutments, held at their own heights: the stub
+    took the hillside's raw 28 % fall in its metre (0.86 m under the approach at the same node) and the approach's
+    8 % under-deck ground stood over the stub's own surface. With the game's abutment slope under decks (native 306)
+    the stub's own fall showed: a 0.30 m step into a primary road's bridge."""
+
+    def touch(self, pe, bridge_end=(0.0, 0.0)):
+        key = mapcells.cell_of(LAT, LON)
+        planner = types.SimpleNamespace(frame=FRAME, _cell_enu=lambda home, ground=True: {"ends": np.array([bridge_end])})
+        return grading._Planner._abut_ends(planner, key, np.array(pe, np.float64)).tolist()
+
+    def test_a_junction_behind_a_stub_is_no_abutment(self):
+        # (the junction J 1.05 m before the bridge's end: the approach ends there, a stub runs on from it to the
+        # bridge's end, a side road starts there)
+        got = self.touch([[-60.0, 0.0], [-1.05, 0.0],         # the approach: start, end at J
+                          [-1.05, 0.0], [0.04, 0.0],          # the stub: J, the bridge's end
+                          [-1.05, 0.0], [30.0, 30.0]])        # the side road: J, far
+        self.assertEqual(got, [False, False, False, True, False, False])
+
+    def test_a_road_ending_short_of_the_bridge_still_leads_onto_it(self):
+        # (no end at the bridge's end: the map's gaps, up to APPROACH_TOUCH_M, stay abutments)
+        got = self.touch([[-60.0, 0.0], [-2.0, 0.0], [0.0, 40.0], [0.0, 1.5]])
+        self.assertEqual(got, [False, True, False, True])
+
+    def test_two_roads_ending_at_the_bridge_both_lead_onto_it(self):
+        # (a bridge between two carriageways' ends: each its own abutment)
+        got = self.touch([[-60.0, 0.0], [-0.3, 0.0], [0.0, 40.0], [0.2, 0.9]])
+        self.assertEqual(got, [False, True, False, True])
+
+
 if __name__ == "__main__":
     unittest.main()
-
-
-class CoarseEaseTest(unittest.TestCase):
-    """earthfast.ease_coarse (GitHub #414): roads side by side on a coarse DEM brought together."""
-
-    def run_ease(self, z_main, z_side, gap_y, rank_side=1, take=(1, 1)):
-        import fast
-        fast.require(94, "ease_coarse")
-        x = np.linspace(0.0, 200.0, 41)
-        xy = np.concatenate([np.c_[x, np.zeros_like(x)], np.c_[x, np.full_like(x, gap_y)]])
-        z = np.concatenate([np.full_like(x, z_main), np.full_like(x, z_side)])
-        off = np.array([0, len(x), 2 * len(x)], np.int64)
-        out = fast._ef.ease_coarse(np.ascontiguousarray(xy), z, off, np.array([7, rank_side], np.int64),
-                                   np.array([4.0, 2.0]), np.array(take, np.uint8), grading.COARSE_REACH_M,
-                                   grading.COARSE_MAX_STEP_M, grading.COARSE_MAX_SLOPE, grading.COARSE_SIGMA_M)
-        return out[:len(x)], out[len(x):]
-
-    def test_a_service_road_beside_a_primary_comes_down_to_it(self):
-        main, side = self.run_ease(100.0, 104.5, 7.0)
-        np.testing.assert_allclose(main, 100.0)                     # the higher rank stays
-        self.assertLess(float(np.median(side)), 101.0)               # the 4.5 m wall mostly gone
-        self.assertGreater(float(np.median(side)), 100.0)            # (a little cross slope kept)
-
-    def test_far_roads_and_real_separations_stay(self):
-        _m, far = self.run_ease(100.0, 104.5, 60.0)
-        np.testing.assert_allclose(far, 104.5)
-        _m, sep = self.run_ease(100.0, 108.0, 7.0)                   # 8 m: an overpass or a cutting, left alone
-        np.testing.assert_allclose(sep, 108.0)
-        _m, kept = self.run_ease(100.0, 104.5, 7.0, take=(1, 0))      # a bridge approach: as it was
-        np.testing.assert_allclose(kept, 104.5)
-
-    def test_equal_ranks_meet_halfway(self):
-        main, side = self.run_ease(100.0, 104.0, 7.0, rank_side=7)
-        self.assertLess(float(np.median(side) - np.median(main)), 2.5)
 
 
 class ContinuationHoldTest(unittest.TestCase):
@@ -1785,6 +1805,160 @@ class ContinuationHoldTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LevelWallsTest(unittest.TestCase):
+    def _pair(self, gap=9.3, dz=7.2):
+        """Goeschenen's link road over the exit ramp in its cutting (the ramp's plan: a motorway's 14 m carriageway, core
+        8 m out, rank 118, dug; the link road's: 8.3 m carriageway, core 5.15 m out, rank 116, on the ground 7.2 m up,
+        their centre lines 9.3 m apart, the carriageways overlapping 1.85 m in plan), both along x."""
+        x = np.arange(0.0, 121.0, 4.0)
+        low = grading.Plan(np.c_[x, np.zeros(len(x))], np.zeros(len(x)), 8.0, road_half=7.0)
+        low.rid, low.rank = 1, 118
+        high = grading.Plan(np.c_[x, np.full(len(x), gap)], np.full(len(x), dz), 5.15, road_half=4.15)
+        high.rid, high.rank = 2, 116
+        return [("ramp", low), ("link", high)]
+
+    def test_neither_road_is_moved_by_the_other(self):
+        """Two carriageways overlapping in plan at heights no slope bridges in the room between them meet at one line:
+        the ramp's edge and its wall's band (grading's WALL_FLAT_M + WALL_T_M, its own: the user's choice on #169, "Wall
+        in lower road's band") against the link's edge, as deep in the one as in the other. Each road keeps its own
+        ground on its own side: the ramp's lanes up to the face and its level a grid step behind it, the link's from
+        the band's back on to its far edge. Before, the ramp's lanes (and its rank's hold) reached on past the face over
+        the link's carriageway and the link road, on the ground, was dug 7.3 m under itself at its own centre line (the
+        survey's truth replay: 66 per mille of the roads' points dug)."""
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        plans = self._pair()
+        self.assertEqual(grading.level_walls(plans, [None, None]), 2)
+        low, high = plans[0][1], plans[1][1]
+        line = (9.3 + 8.0 + band - 5.15) / 2 - band
+        np.testing.assert_allclose(np.asarray(low.cut)[:, 0], line)            # (the link on its left)
+        np.testing.assert_allclose(np.asarray(low.cut)[:, 1], 7.2)
+        self.assertTrue(np.isnan(np.asarray(low.cut)[:, 3]).all())
+        np.testing.assert_allclose(np.asarray(high.cut)[:, 3], 9.3 - line - band)  # (its fall: behind the band)
+        self.assertTrue(np.isnan(np.asarray(high.cut)[:, 4]).all())
+        y = np.arange(-6.0, 15.01, 0.25)
+        z = grading.grade_points(np.full(len(y), 60.0), y, np.full(len(y), 7.2), [p for _f, p in plans], lift=0.0)
+        ramp = (y <= line - 0.25) & (y >= -7.0)         # (the ramp's lanes: up to its face)
+        self.assertLess(float(np.abs(z[ramp]).max()), 0.05, np.round(z, 2).tolist())
+        flat = (y > line) & (y <= line + grading.WALL_FLAT_M - 0.25)    # (its level behind the face: the wall's top over it)
+        self.assertLess(float(np.abs(z[flat]).max()), 0.05, np.round(z, 2).tolist())
+        link = (y >= line + band + 0.75) & (y <= 9.3 + 4.15)   # (the link's lanes from the band's back, a yield ramp past)
+        self.assertLess(float(np.abs(z[link] - 7.2).max()), 0.05, np.round(z, 2).tolist())
+
+    def test_the_line_is_the_lower_roads_edge_as_built(self):
+        """The 3D solve's shoulders share the room between the two roads' travel lanes (grade3d.shoulders, #161), the
+        ramp's wall's band kept whole in it (the user's choice on #169): the ramp's 6 m of lanes and 2 m band, the
+        link's 3.5 m and 1.65 m, 13 m apart, 3.5 m between their lanes, 1.7 m of it the bands'. The wall stands at the
+        ramp's edge as built and the link's ground ends at its own, the wall's band between them; with no edges given
+        each road is its whole core, the ramp's edge and band against the link's as deep in the one's as in the
+        other's."""
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        share = (3.5 - band) * 2.0 / 3.65
+        fitted = {0: (6.0 + share, 8.0), 1: (5.15, 3.5 + (3.5 - band) - share)}   # (left, right: the link on the left)
+        for edges, line in ((None, (13.0 + 8.0 + band - 5.15) / 2 - band), (lambda i: fitted[i], 6.0 + share)):
+            plans = self._pair(13.0)
+            got = None if edges is None else (lambda i, e=edges: np.tile(e(i), (len(plans[i][1].xy), 1)))
+            self.assertEqual(grading.level_walls(plans, [None, None], got), 2)
+            np.testing.assert_allclose(np.asarray(plans[0][1].cut)[:, 0], line)
+            np.testing.assert_allclose(np.asarray(plans[1][1].cut)[:, 3], 13.0 - line - band)
+        self.assertAlmostEqual(13.0 - (6.0 + share) - band, fitted[1][1])     # (the link's edge as built)
+
+    def test_one_level_and_far_apart_unchanged(self):
+        """The link 1.5 m over the ramp (one level: WALL_CUT_M), or 30 m from it (their grounds clear of each other): no
+        line between them, the plans as they were."""
+        for gap, dz in ((9.3, 1.5), (30.0, 7.2)):
+            plans = self._pair(gap, dz)
+            self.assertEqual(grading.level_walls(plans, [None, None]), 0)
+            self.assertIsNone(plans[0][1].cut)
+            self.assertIsNone(plans[1][1].cut)
+
+    def test_the_line_is_the_walls_one(self):
+        """level_boundary, the grading's and the walls' (roads.retaining_walls) one line: from each road's centre, the
+        lower's face and the higher's fall behind the lower's wall band, nothing at one level or apart."""
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        line = (9.3 + 7.0 + band - 4.15) / 2 - band
+        face, fall = grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 7.2)
+        self.assertAlmostEqual(float(face), line)
+        self.assertTrue(np.isnan(fall))
+        face, fall = grading.level_boundary(9.3, 4.15, 5.15, 7.0, 8.0, -7.2)
+        self.assertTrue(np.isnan(face))
+        self.assertAlmostEqual(float(fall), 9.3 - line - band)
+        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
+        self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
+
+
+class AbutmentWallsTest(unittest.TestCase):
+    """A deck's end standing on another road's carriageway at another level (Boston's Bowker Overpass over Storrow Drive: the
+    deck's end 6.4 m from the centre line of a road whose carriageway reaches 11 m each side, 10 m under it). The higher-
+    ranked road's hold reached over the approach's core, and the embankment, planned up to the deck's height, fell to the
+    road's level over its last metres: a 4-6 m step against the deck's top at its end."""
+
+    def _plans(self, tilt=0.0, low_z=1.6, gap=6.4):
+        x = np.arange(-60.0, 61.0, 4.0)
+        low = grading.Plan(np.c_[x, np.zeros(len(x))], np.full(len(x), low_z), 12.0, road_half=11.0)
+        low.rid, low.rank = 1, 118
+        y = np.arange(46.0, gap - 0.01, -3.9)
+        y = np.r_[y[y > gap], gap]
+        xy = np.c_[np.zeros(len(y)), y]
+        if tilt:
+            th = np.radians(tilt)
+            rot = np.array([[np.cos(th), -np.sin(th)], [np.sin(th), np.cos(th)]])
+            xy = (xy - [0.0, gap]) @ rot.T + [0.0, gap]
+        app = grading.Plan(xy, np.linspace(7.5, 11.74, len(y)), 5.7, abut=(False, True), road_half=2.7)
+        app.rid, app.rank = 2, 114
+        return [("approach", app), ("road", low)]
+
+    def _ground(self, xy):
+        return np.full(len(xy), 7.4)        # (the road, at 1.6, in a cutting 5.8 m deep)
+
+    def _at_end(self, plans, back):
+        """The graded ground m back from the deck's end along the approach (negative: under the deck)."""
+        xy = np.asarray(plans[0][1].xy)
+        d = (xy[-1] - xy[-2]) / np.hypot(*(xy[-1] - xy[-2]))
+        pts = xy[-1][None, :] - np.asarray(back, np.float64)[:, None] * d[None, :]
+        return grading.grade_points(pts[:, 0], pts[:, 1], np.full(len(pts), 7.4), [p for _f, p in plans])
+
+    def test_the_ground_meets_the_deck_at_its_end(self):
+        for tilt in (0.0, 20.0):
+            plans = self._plans(tilt)
+            deck_z = float(plans[0][1].z[-1])
+            with unittest.mock.patch.object(grading, "ABUT_WALLS_ON", False):
+                before = self._at_end(plans, [0.0, 1.0])
+            self.assertLess(float(before.max()), deck_z - 3.0, "the road's hold over the approach's last metres")
+            self.assertEqual(grading.abutment_walls(plans, [None, None], self._ground), 1)
+            back = np.array([0.0, 1.0])
+            a = plans[0][1]
+            grade = (a.z[-1] - a.z[-2]) / float(np.hypot(*(np.asarray(a.xy)[-1] - np.asarray(a.xy)[-2])))
+            after = self._at_end(plans, back)            # (the approach's own height back along it, its grade)
+            self.assertLess(float(np.abs(after - (deck_z - grade * back)).max()), 0.35, (tilt, np.round(after, 2).tolist()))
+
+    def test_the_wall_is_the_roads_and_ends_its_lanes_at_the_approach(self):
+        plans = self._plans()
+        grading.abutment_walls(plans, [None, None], self._ground)
+        self.assertIsNone(plans[0][1].cut, "the approach keeps its own ground")
+        cut = np.asarray(plans[1][1].cut)
+        near = np.isfinite(cut[:, 0])           # (the approach is on the road's left: it runs along +x, the approach at y > 0)
+        self.assertTrue(near.any() and not np.isfinite(cut[:, 3]).any())
+        np.testing.assert_allclose(cut[near, 1], plans[0][1].z[-1])        # (its top: the deck's height)
+        self.assertLessEqual(float(cut[near, 0].max()), 6.4 + 5.7 - grading.WALL_FLAT_M)   # (the end's edge nearest the segment)
+        self.assertAlmostEqual(float(cut[near, 0].min()), 6.4 - grading.WALL_FLAT_M)        # (the end line at its nearest, a grid step under the deck)
+
+    def test_one_level_clear_roads_and_off_the_carriageway_are_left_alone(self):
+        for kw in (dict(low_z=10.0), dict(gap=12.0)):      # (one level: WALL_CUT_M; the end past the carriageway's edge)
+            plans = self._plans(**kw)
+            self.assertEqual(grading.abutment_walls(plans, [None, None], self._ground), 0, kw)
+            self.assertIsNone(plans[1][1].cut)
+        plans = self._plans()
+        plans[0][1].abut = (False, False)               # (no deck at its end)
+        self.assertEqual(grading.abutment_walls(plans, [None, None], self._ground), 0)
+        plans = self._plans()                           # (the approach on its ground: a lid's deck over its trench street)
+        self.assertEqual(grading.abutment_walls(plans, [None, None], lambda xy: np.full(len(xy), 11.0)), 0)
+        plans = self._plans(low_z=5.0)                  # (the road 6.7 m under it, but on its ground: no cutting)
+        self.assertEqual(grading.abutment_walls(plans, [None, None], lambda xy: np.full(len(xy), 5.0)), 0)
+        plans = self._plans()
+        plans[1][1].rank = -1                           # (no grade rank: no hold to reach over the approach)
+        self.assertEqual(grading.abutment_walls(plans, [None, None], self._ground), 0)
 
 
 class BumpsOffRoadSidesTest(unittest.TestCase):

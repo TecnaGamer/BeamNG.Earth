@@ -145,10 +145,6 @@ class _State:
                 finally:
                     _dem_t.v = getattr(_dem_t, "v", 0.0) + time.perf_counter() - t0
             self.dem.tiles = _timed
-        import railways as _railways    # (coarse elevation: rail decks raised over the roads under them)
-        _railways.COARSE_AT = self.dem.coarse_at
-        # (and no separation in the ground under a rail bridge: railways.flat_rail_crossing)
-        _railways.RAW_ELEV = lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM)
         # runways graded in (--airports on): the copy the server loaded, never refreshed here
         self.airports = load_airports(cache_dir, self.dem) if airports else None
         md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
@@ -203,8 +199,6 @@ class _State:
         budget.register_shed(_roads.clear_placements)
         import roadsys
         budget.register_shed(roadsys.clear_memory)
-        import railprofile
-        budget.register_shed(railprofile.clear_memory)
 
     def _clear_chunks(self):
         with self.lock:
@@ -618,6 +612,8 @@ def _take_warm(aid, lat, lon, keys, rest):
         return
     with _s.cv:
         _s.want = [(g, k) for k in keys]
+        # (the anchor the list is for, and the server's folder of its abandoned anchors: _warm_loop's own cancel)
+        _s.warm_of = (aid, rest[1] if len(rest) > 1 else None)
         # (earthd.Server.warm_roads: this process only reads them while it builds a block, _warm_loop)
         _s.warm_read_only = bool(rest and rest[0])
         _s.cv.notify()
@@ -678,18 +674,27 @@ def _warm_loop():
                     # (the cells other processes are planning now are looked at again: no pose may come to say so)
                     # ... nor that this process's block is built: the cells left are planned here then)
                     _s.cv.wait(WARM_RECHECK_S if _FIRST[0] > 0 or any(not g.planned(k) for g, k in _s.want) else None)
-        try:
-            t0 = time.perf_counter()
-            job[0].warm(job[1])
-            log.debug("road plans ahead: %s in %.2f s", job[1], time.perf_counter() - t0)
-        except pools.Abandoned:
-            log.debug("road plans ahead for %s: abandoned (a teleport left its place)", job[1])
-            with _s.cv:
-                _s.want = [w for w in _s.want if w[1] != job[1]]
-        except Exception:
-            log.exception("road plans ahead for %s", job[1])
-            with _s.cv:
-                _s.want = [w for w in _s.want if w[1] != job[1]]
+        _warm_one(job)
+
+
+def _warm_one(job):
+    """Plan one cell ahead (job: (grader, cell key)). A cell that fails, or that a teleport left (pools.Abandoned: its plans no
+    longer wanted, quietly: a traceback was read as a fault while driving), is dropped from the wanted."""
+    import pools
+    aid, out_dir = getattr(_s, "warm_of", (None, None))
+    # (its own check: the process's job-wide one is another anchor's job's, or none)
+    xproc.set_thread_cancel((lambda a=aid, o=out_dir: abandoned(o, a)) if out_dir is not None else (lambda: False))
+    try:
+        t0 = time.perf_counter()
+        job[0].warm(job[1])
+        log.debug("road plans ahead: %s in %.2f s", job[1], time.perf_counter() - t0)
+        return
+    except pools.Abandoned:         # (a teleport left the anchor: its cells are not wanted now)
+        log.debug("road plans ahead for %s: given up, a teleport left anchor %s", job[1], aid)
+    except Exception:
+        log.exception("road plans ahead for %s", job[1])
+    with _s.cv:
+        _s.want = [w for w in _s.want if w[1] != job[1]]
 
 
 
@@ -1043,12 +1048,29 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                             (cx - half_, cy - half_, cx + half_, cy + half_))
         part_s["seat"] += time.perf_counter() - t1
         return u
+    cut_post = None
+    if ter_name is not None and getattr(_s, "md", None) is not None and not provisional:
+        def cut_post(u, keep_):
+            """The deck seats' heights (seat_post), then the edges of the block's tunnel holes brought down onto the
+            tubes (roads.block_cut_edges): the holes _tunnel_holes cuts in the heights written are the same."""
+            if seat is not None:
+                u = seat_post(u, keep_)
+            t1 = time.perf_counter()
+            try:
+                u = roadsmod.block_cut_edges(tun, cell_fn, frame, {"lat": keep_["lat"], "lon": keep_["lon"], "u": u},
+                                             cx, cy, heightmap.SQUARE, rail_parts=_rail_tunnel_parts(frame))
+            except Exception:           # (as the holes themselves: the heights as they were rather than no block)
+                log.exception("tunnel holes' edges of block (%s, %s)", cx, cy)
+                import revisit
+                revisit.fault()         # (one without them is not kept: blockcache.py)
+            part_s["cutEdges"] = time.perf_counter() - t1
+            return u
 
     def heights():
         info = heightmap.generate(frame, gen, os.path.join(out_dir, name), cx, cy, q=q, size=size, keep=keep,
                                   chunks=chunks, ground_at=tuple(ground_at),
                                   post=(l0roads.post_for(frame, _s.surface, cx, cy, size, l0_st) if provisional
-                                        else seat_post if seat is not None else None),
+                                        else cut_post or (seat_post if seat is not None else None)),
                                   disk=bc.disk if bc is not None else None)
         stages = {"heights": time.perf_counter() - t0, "grading": grade_s[0], **part_s, "anchor": anchor_s, "plan": plan_s,
                   "newShare": float(keep.get("new_share", 1.0)), **l0_st}
@@ -1101,7 +1123,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     info = fast._ef.build_block(heights, paint, None if provisional else holes, frame, (cx, cy), _s.surface,
                                 None if provisional else getattr(_s, "sea", None), bc, g, keep, out_dir,
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
-    if seat is not None and seat.key is None:
+    if seat is not None and seat.inputs_short:
         info["seatComplete"] = False
     info["started"], info["finished"] = started, time.time()
     return info
@@ -1838,12 +1860,13 @@ def _dem_warm(frame, box, zoom):
 @profile_step('Road tile assembly')
 def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                 q, rkey, centre, skin_margin=0.0, walks_raw=None, cache_dir=None, out_dir=None, vfs_dir=None, pole_profile=None,
-                de_junctions=False, towns_on=False, wear=None, seat=None):
+                de_junctions=False, towns_on=False, wear=None, aid=None, seat=None):
     """A road tile's parts in frame: tile (tx, ty) of an anchor, or a geotiles.GeoBox (its own frame, no anchor in
     it). g: the frame's grading.Grader view (None: no grading); q: the height quantum the sidewalks' curbs are put on
     (None: the ground as it is: a geotile's content); rkey: the railways' ground cache key; centre (lat, lon): the
     place's (the brick pavement's region). skin_margin, walks_raw: roads.build_tile's (a geotile's skin pieces).
-    out_dir, vfs_dir: where the town signs' faces are written (town_signs; None: no town signs)."""
+    out_dir, vfs_dir: where the town signs' faces are written (town_signs; None: no town signs). aid: the anchor's id
+    (the clearance log's lines name it; None for a geotile)."""
     import parking as parkingmod
     import rails as railsmod
     import roadmesh as roadmeshmod
@@ -2015,6 +2038,15 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     town_faces = {}                     # the town signs' faces the tile's props use (towns_on)
     towns = (town_signs(frame, tx, ty, out_dir, vfs_dir, town_faces)
              if towns_on and props is not None and out_dir is not None else None)
+    import railways
+    rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
+    if bands:
+        rcells = bands.rail_cells(rcells)
+    rground = railways.point_ground(frame, elev, rkey)
+    rfar = railways.point_ground(frame, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
+                                 ("raw",) + tuple(rkey))
+    rbed = getattr(getattr(_s, "plan_store", None), "elev", None)
+    runder = ((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy)) if _bridge_fps else None)
     import roadshape
     if roadshape.SHEET and roadshape.DEBUG:     # (v2 P2a: the cells' fork records beside the build, a debug aid only)
         roadshape.shadow_forks(cell_keys, cell_fn, _s.cache_dir)
@@ -2026,7 +2058,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     if roadsurf3.ON:
         cell_fn.lanes_md = _s.md        # (its home cells' lane graphs kept on disk too: roadsurf3.LANES_DISK)
         v3 = {"cell_fn": cell_fn, "signal_fn": lambda keys: furniture.signals_for(_s.md, frame, keys)}
+    # (the railways' bridge decks before the road tile's retaining walls: they stand under them as under a road's deck)
     chunks = roadsmod.build_tile(frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=bridges, widths=_s.widths,
+                                 rail_decks=railways.tile_decks(frame, tx, ty, rcells, rground, far_ground=rfar, load=cell_fn,
+                                                                bed_elev=rbed, under=runder),
                                  sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                  v3=v3,
                                  # (the stations' made-up driveways: no sidewalk across them; nor along a square's
@@ -2056,10 +2091,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.town_faces = town_faces
     mark("build_tile")
     import railways
+    rail_tracks = []                # (the tracks drawn, with their beds: the clearance check's wagons stand on them)
     rail_cells = bands.rail_cells(cells) if bands else cells
-    rcells = [road_cell(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
-    if bands:
-        rcells = bands.rail_cells(rcells)
     rail_rec = rail_early = None    # (BNE_RAIL_ROAD_FIT: one record of the level crossings, the track made first from it,
     if railways.RAIL_ROAD_FIT:      # the decks here for the parts it drew)
         _rground = railways.point_ground(frame, elev, rkey)
@@ -2072,7 +2105,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         rail_early = railways.tile_mesh(frame, tx, ty, rcells, _rground, far_ground=_rfar, return_decks=True,
                                         load=road_cell, bed_elev=_rbed, furniture=rail_early_props,
                                         under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                               if _bridge_fps else None), records=rail_rec)
+                                               if _bridge_fps else None), records=rail_rec,
+                                        tracks_out=rail_tracks)
     chunks += railsmod.tile_chunks(frame, tx, ty, rail_cells, country, urban,      # railway and tram tracks on the ground
                                    records=rail_rec)
     mark("rails")
@@ -2154,6 +2188,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     # Share the bridge mesh's exact parapet geometry with the tile builder.
     # (the junction pads on the bridges round the tile: their decks' parapets stop at them; the tile draws its own:
     # roads.deck_pads)
+    pad_parts = []                  # (the bridges' parts with their lateral shifts: the clearance check's decks too)
     try:
         pad_parts = list(bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
         pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(frame, cells, urban, _s.widths, left_hand))
@@ -2227,8 +2262,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             source_elev=lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
             settings=cliff_settings, defer_strips=hasattr(tile, "box"))
         mark("cliffs")
-    rground = railways.point_ground(frame, elev, rkey)
-    fra_kits = None                 # (the US: the FRA inventory's gates and lamps, else the road classes')
+    # (rcells and rground: made above, before the decks, as the fork's rail road fit needs them)
+    fra_kits = None                # (the US: the FRA inventory's gates and lamps, else the road classes')
     if getattr(_s, "fra", None) is not None:
         try:
             fra_kits = _s.fra.kits(frame, roadsmod.cells_of_tile(frame, tx, ty))
@@ -2258,13 +2293,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         (P.rmesh, rail_decks), rail_props = rail_early, rail_early_props
     else:
         P.rmesh, rail_decks = railways.tile_mesh(frame, tx, ty, rcells, rground,
-                                   far_ground=railways.point_ground(
-                                       frame, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
-                                       ("raw",) + tuple(rkey)),
-                                   return_decks=True, load=road_cell,
-                                   bed_elev=getattr(getattr(_s, "plan_store", None), "elev", None), furniture=rail_props,
-                                   under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
-                                          if _bridge_fps else None), records=rail_rec)
+                                   far_ground=rfar, return_decks=True, load=cell_fn, bed_elev=rbed,
+                                   furniture=rail_props, under=runder, records=rail_rec,
+                                   tracks_out=rail_tracks)
     if rail_props:
         props = (props or []) + rail_props
     mark("railways")
@@ -2417,7 +2448,31 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         P.surface_short = True  # Later skins also consume the provisional rail and tram chunks.
     P.turbines = turbine_rows
     P.scene = _scene
+    P.roads, P.deck_parts, P.rail_tracks = near_roads, pad_parts, rail_tracks
+    _clearance_log(P, frame, tx, ty, box, cells, tunnels, q, aid)
+    mark("clearance")
     return P
+
+
+def _clearance_log(P, frame, tx, ty, box, cells, tunnels, q, aid):
+    """The clearance log's check of a finished road tile (clearance.py): reference trucks and wagons stood on its roads, decks,
+    tunnels and tracks, what the terrain or the other meshes put in their bodies one line each in the server's log.
+    Here, where the tile's plans, its meshes and the neighbouring tiles' ground are all at hand, and in the worker that builds
+    the tile: off the event loop. It only logs: nothing the tile is made of changes."""
+    import clearance
+    if not clearance.enabled():
+        return
+    import railways
+    import roadmesh as roadmeshmod
+    import roads as roadsmod
+
+    def build():
+        tparts = list(tunnels.parts(cells, box)) if tunnels is not None else []
+        lines = clearance.tile_lines(P.roads, P.deck_parts, tparts, P.rail_tracks, railways.RAIL_TOP_M)
+        meshes = clearance.tile_meshes(P.origin, deck=P.dmesh, tunnel=P.tmesh, rail=P.rmesh)
+        return (lines, lambda x, y: roadsmod.box_owns(box, x, y),
+                lambda x, y: roadmeshmod.drawn_ground(frame, P.drawn, np.c_[x, y], q), meshes)
+    clearance.run(build, frame, tx.key if hasattr(tx, "key") else f"{tx}_{ty}", aid)
 
 
 def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
@@ -2431,7 +2486,7 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
     P = _tile_parts(mark, frame, (tx, ty), zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
                     country, q, (aid, lat, lon), (lat, lon),
                     pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
-                    de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
+                    de_junctions=de_junctions, towns_on=towns_on, wear=wear, aid=aid, seat=seat)
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
                              context=P.ctx)
     mark("mesh")
@@ -2847,7 +2902,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                             pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
                             vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
             P.walks_raw = walks_raw
-            P.surface_short = getattr(P, "surface_short", False) or bool(f0.n or f0.lidar)
+            P.surface_short = getattr(P, "surface_short", False) or f0.short       # (a stand-in: not short, #222)
             P.surface_until = f0.until
             path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
@@ -2890,7 +2945,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             if name != names["json"]:
                 _write_bytes(os.path.join(out_dir, name), data)
         _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
-        if P.surface_short or f0.n or f0.lidar:
+        if P.surface_short or f0.short:       # (built on a stand-in: not kept (keep), complete for this run, #222)
             info["complete"] = False
     return path, n, info, P.fuel_pads
 
@@ -3000,6 +3055,11 @@ def _map_chunks(src, dst, chunks):
             if ov is not None:
                 o = np.asarray(ov, np.float64)
                 out[k][f"ov{e}"] = geotiles.world_map(src, dst, np.c_[o[:, :2], np.zeros(len(o))])[:, :2].tolist()
+    # (the rooms of the tubes a tube joins, roads.tube_joins: their lines mapped as its nodes are)
+    for k, c in enumerate(chunks):
+        if c.get("rooms"):
+            out[k]["rooms"] = [{**r, "n": geotiles.world_map(src, dst, np.asarray(r["n"], np.float64)).tolist()}
+                               for r in c["rooms"]]
     # (road revamp v2 P2b, BNE_ROADSHAPE=sheet: an exit's union's outer edge mapped as the nodes are)
     for k, c in enumerate(chunks):
         if c.get("sx"):
@@ -3146,7 +3206,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
         except Exception as ex:
             res[1]["complete"] = False
             log.debug("revisit: skin of geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
-        if f0.n or f0.lidar or (seat is not None and seat.key is None):
+        if f0.short or (seat is not None and seat.inputs_short):     # (a stand-in's: not kept, complete, #222)
             res[1]["complete"] = False
         for p in sorted(Path(private).iterdir(), key=lambda p: (p.name == names["json"], p.name)):
             if p.is_file():
@@ -3455,11 +3515,12 @@ HANDOVER_GRID_MAX = 400_000     # lattice nodes one deck's hand-over may read (b
 def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=None):
     """The deck's exact variant (blob: its sheared shape) rebuilt round its ground ends on anchor aid's terrain lattice
     (BNE_ROADSYS=structures, native/roadsys handover.rs zone): the lattice nodes round each end (roadsys.ends_for_box)
-    read as the anchor's terrain blocks read them (heightmap.surface over its drawn ground, quantised by q; their drop,
-    roadsys.handover_drop, from the same points), the shape placed rigidly in the anchor's world as the mod places it
-    (geotiles.placement), rebuilt there and placed back. Returns the new shape's bytes, or None (no ground end near it,
-    a shape it does not take). follow: a list (old tops, new tops) is appended to, the drivable tops' up faces (k, 3, 3)
-    in the anchor's world before and after (_skin_follow: the road drawn over them follows the rebuilt slab)."""
+    read as the anchor's terrain blocks read them (heightmap.surface over its drawn ground, despiked, quantised by q;
+    their drop, roadsys.handover_drop, from the same points), the shape placed rigidly in the anchor's world as the mod
+    places it (geotiles.placement), rebuilt there and placed back. Returns the new shape's bytes, or None (no ground end
+    near it, a shape it does not take). follow: a list (old tops, new tops) is appended to, the drivable tops' up
+    faces (k, 3, 3) in the anchor's world before and after (_skin_follow: the road drawn over them follows the rebuilt
+    slab)."""
     import cdae
     import fast
     import geotiles
@@ -3703,9 +3764,11 @@ def _handover_group(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, bo
             # (M5: a node the ceiling lowers is the deck's as a dropped one is; 666: the lattice as without the seat,
             # through the terrain's own path and quantisation, then the seat's raise at its planned nodes, exactly as
             # the terrain block's final pass raises them; the zone decides by the unseated one, zpre)
-            el, u = heightmap.surface(fr, pre.unseated, xs, ys, keep)
+            # (both despiked, as the block's lattice is: heightmap.generate; a spike the block takes out is no lowering)
+            el, u = heightmap.surface(fr, heightmap.despiked(fr, pre.unseated), xs, ys, keep)
             u = np.asarray(u, np.float64)
-            low = np.asarray(pre(np.asarray(keep["lat"], np.float64), np.asarray(keep["lon"], np.float64)),
+            low = np.asarray(heightmap.despiked(fr, pre)(np.asarray(keep["lat"], np.float64),
+                                                         np.asarray(keep["lon"], np.float64)),
                              np.float64).reshape(u.shape) - np.asarray(el, np.float64).reshape(u.shape)
             R = np.zeros(u.shape)
             for (i, j), d in rais.items():
@@ -3718,7 +3781,7 @@ def _handover_group(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, bo
                     zp = np.full((ny, nx), np.nan)
                 zp[b0:b1 + 1, a0:a1 + 1] = np.where(R > 0.0, np.rint(u * (1.0 / q)) * q, np.nan)
         else:
-            _el, u = heightmap.surface(fr, drawn, xs, ys, keep)
+            _el, u = heightmap.surface(fr, heightmap.despiked(fr, drawn), xs, ys, keep)    # (despiked: the block's)
             zq = np.rint(np.asarray(u, np.float64) * (1.0 / q)) * q
             dr = roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])
             if roadsmod.MOUTH_HANDOVER:     # (a node a box's mouth lowers is its floor slab's, as a dropped one is the deck's)
@@ -3843,7 +3906,7 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             with revisit.scope() as exact_reads:
                 out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow,
                                           result=out if isolated else None)
-            if exact_reads.n or exact_reads.lidar:
+            if exact_reads.short:
                 out["exact_short"] = True
             if not isolated and follow and skin and out.get("skin") is not None:
                 # (t1k: the road drawn over the deck follows its hand-over's rebuilt top: the skin written just now,
@@ -4130,12 +4193,31 @@ def _station_collision(frame, box, elev, md):
             if rail:
                 import plazas
                 import railstationmesh
-                rc = railstationmesh.collision(frame, tuple(box), rail, elev, (float(box[0]), float(box[1]), 0.0))
+                rc = railstationmesh.collision(frame, tuple(box), rail, elev, (float(box[0]), float(box[1]), 0.0),
+                                               bed=_rail_beds(frame, box, md))
                 if rc[0] is not None:
                     got = rc if got is None else (plazas.merge(got[0], rc[0]), list(got[1]) + list(rc[1]))
         except Exception:
             log.exception("rail station collision of the tile at %s", tuple(round(float(v), 1) for v in box[:2]))
     return got
+
+
+def _rail_beds(frame, box, md):
+    """bed(track id or None, xy (k, 2)) -> (the rail's own bed there (railways.track_beds: the profile the track mesh draws, the
+    plans' heights, taken to frame's heights as the mesh's are: railways.frame_up), NaN where that line has no part;
+    whether that part is a bridge): what a station's platforms stand by (railstationmesh.reference, _slab). None without
+    a map, a grader or a rail near the box."""
+    store = getattr(_s, "plan_store", None)
+    if md is None or store is None or getattr(store, "elev", None) is None:
+        return None
+    import railways
+    load = lambda key: md.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
+    rails, beds, _worn = railways.track_beds(frame, [load(k) for k in railways.cells_near(frame, box)], tuple(box),
+                                             store.elev, load)
+    if not rails:
+        return None
+    beds = [railways.frame_up(frame, xy, zb) for (_fid, _c, _kind, xy), zb in zip(rails, beds)]
+    return lambda fid, xy: railways.bed_at(rails, beds, xy, fid, bridge=True)
 
 
 def _with_rail_stations(mesh, frame, box, elev, origin, md, quad=None, drawn_fn=None):
@@ -4155,7 +4237,7 @@ def _with_rail_stations(mesh, frame, box, elev, origin, md, quad=None, drawn_fn=
         import railstationmesh
         sm = railstationmesh.mesh(frame, tuple(box),  stations,
                                   busstationmesh.DrawnGround(drawn_fn) if drawn_fn is not None else elev, origin,
-                                  overlap=quad is not None)
+                                  overlap=quad is not None, bed=_rail_beds(frame, box, md))
         log.info("rail stations: %s in the tile at %s: %d triangles", [s.name or "?" for s in stations],
                  tuple(round(float(v)) for v in box[:2]), 0 if sm is None else len(sm[1]))
         if quad is not None:
@@ -4265,7 +4347,8 @@ def _rail_tunnel_parts(frame):
 
 def tunnel_profiles(aid, frame, elev, g=None):
     """The anchor's view of this process's tunnel chains (road tiles and the blocks' terrain holes share them): their
-    ground read at grading.PROFILE_ZOOM (raw; ends: graded), as in every other process."""
+    ground read at grading.PROFILE_ZOOM (raw: the plans' tunnel ground, Grader.tunnel_ground; ends: graded), as in
+    every other process."""
     import roads as roadsmod
     if getattr(_s, "tunnels", None) is None:        # (a state made without it: tests)
         _s.tunnels = {}
@@ -4274,11 +4357,16 @@ def tunnel_profiles(aid, frame, elev, g=None):
         sea = getattr(_s, "sea", None)
         t.wet = sea.depth if sea is not None else None
         t.water = sea.water if sea is not None else None
-        t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))  # noqa: E731
+        raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))  # noqa: E731
+        t.raw = raw
         if g is not None:
-            t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
+            # (the cover read with the bridges under mapped decks taken out, as the plans read it: one ground for the
+            # plans' tunnel networks and these; the portals graded from the elevation as read, apply takes them out)
+            t.raw = g.tunnel_ground
+            t.ends = lambda la, lo, base=None: g.apply(la, lo, raw(la, lo) if base is None else base,
+                                                       gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
             # (the safety net's road stage: point by point, as the grading's own store reads it)
-            t.stage = lambda la, lo: gradingmod.roads_ground_points(g, la, lo, t.raw(la, lo))    # noqa: E731
+            t.stage = lambda la, lo: gradingmod.roads_ground_points(g, la, lo, raw(la, lo))    # noqa: E731
     return roadsmod.ChainView(_chain_store("tunnels", roadsmod.TunnelProfiles, elev, setup), frame)
 
 

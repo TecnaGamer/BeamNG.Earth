@@ -16,6 +16,13 @@ thread of its own) is the process's: every build running then is not kept. Until
 process's: on a first visit the lidar rule's (roads.level_ranges, 100k-500k a visit) and the worker processes' other
 threads' kept nearly nothing, and a place was warm only on its third visit.
 
+A stand-in (fault(standin=True)) is a fault whose answer nothing in this run can better: the elevation of a tile the
+pinned Mapterhorn archive lacks, read from the unversioned endpoint (dem._endpoint_standin). What is built on it is not
+kept (a later visit builds it again and reads the data if it has come), but it is not short either (Build.short): it
+is sent and not built again in this run, where nothing it lacks will come in (#222: Popoli's road tiles, rebuilt every
+3 s for minutes and never shown). A stand-in counts as a fault too (Build.n), so a memo that keeps a fault's mark without
+its stand-in count reads it as short: built again as before, never kept.
+
 The key holds the server's code (code_key: a hash of its source files and native module), so any change to how things
 are built starts afresh.
 
@@ -65,13 +72,24 @@ class Build:
     """One build's faults (scope / begin): fault() in the thread it runs in and in the pool tasks it submitted or whose
     results it took (task). complete: none, and no fault of the process's (an uncovered thread's) meanwhile, and
     nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then."""
-    __slots__ = ("n", "lidar", "orphans0", "sites", "until")
+    __slots__ = ("n", "lidar", "standin", "orphans0", "sites", "until")
 
     def __init__(self):
-        self.n = self.lidar = 0
+        self.n = self.lidar = self.standin = 0
         self.orphans0 = _orphans[0]
         self.sites = {} if SITES else None
         self.until = None
+
+    @property
+    def short(self):
+        """Did it read something short that a build again in this run may read whole: a fault other than a stand-in
+        (n counts the stand-ins too), or the lidar rule's? A stand-in's build is not short, only not kept."""
+        return self.n > self.standin or self.lidar > 0
+
+    @property
+    def process_short(self):
+        """short, or a fault of the process's (an uncovered thread's) since it began."""
+        return self.short or _orphans[0] != self.orphans0
 
     @property
     def inputs_complete(self):
@@ -95,7 +113,7 @@ class Build:
         parts = [f"{k} x{v}" for k, v in sorted((self.sites or {}).items(), key=lambda kv: -kv[1])[:6]]
         if _orphans[0] != self.orphans0:
             parts.append(f"process x{_orphans[0] - self.orphans0}")
-        return ", ".join(parts) or f"{self.n} faults, {self.lidar} lidar"
+        return ", ".join(parts) or f"{self.n} faults ({self.standin} stand-ins), {self.lidar} lidar"
 
 
 def _stack():
@@ -170,15 +188,18 @@ def _site():
     return "<".join(out) or "?"
 
 
-def fault(lidar=False, here=False):
+def fault(lidar=False, here=False, standin=False):
     """Something a build read failed or was not there yet (lidar: built on the lidar rule for want of the lidar): the
     builds whose scope this thread is in are not kept (and the thread's own count: thread_faults, thread_lidar_faults).
     In a thread no scope covers: the process's (every build running now), unless lidar or here: said where the short
     thing is read, in the reader's thread (the lidar rule in level_ranges, plans made short of something), so nothing
-    else read it."""
+    else read it. standin: a fault whose answer nothing in this run can better (the module's doc): counted in n and in
+    standin (thread_standin_faults), not kept, not short (Build.short)."""
     _faults[0] += 1
     if not lidar:
         _tl.n = getattr(_tl, "n", 0) + 1
+        if standin:
+            _tl.standin = getattr(_tl, "standin", 0) + 1
     else:
         _tl.lidar = getattr(_tl, "lidar", 0) + 1
     st = getattr(_tl, "stack", None)
@@ -189,6 +210,8 @@ def fault(lidar=False, here=False):
                 b.lidar += 1
             else:
                 b.n += 1
+                if standin:
+                    b.standin += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
     elif not (lidar or here):
@@ -203,10 +226,10 @@ def fault(lidar=False, here=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    __slots__ = ("n", "lidar", "sites", "until")
+    __slots__ = ("n", "lidar", "standin", "sites", "until")
 
     def __init__(self):
-        self.n = self.lidar = 0
+        self.n = self.lidar = self.standin = 0
         self.sites = {} if SITES else None
         self.until = None
 
@@ -262,6 +285,7 @@ def take(own):
             continue
         b.n += own.n
         b.lidar += own.lidar
+        b.standin += own.standin
         b.until = _min_until(b.until, own.until)
         if b.sites is not None and own.sites:
             for k, v in own.sites.items():
@@ -287,15 +311,39 @@ def bind(fut, own):
     return fut
 
 
-def carry(n, lidar=0):
-    """This thread takes the faults (thread_faults, thread_lidar_faults) a helper thread counted for work it did for it
-    (grading's cells' bridge tables made side by side): its scopes too."""
+def marks_of(b):
+    """The faults of a making (a Build or _Task) as a memo keeps them with what it made, for replay to say again to
+    each later reader of the kept answer: (short, lidar, standin): a fault other than a stand-in, the lidar rule's, a
+    stand-in; None when it had none."""
+    if not (b.n or b.lidar):
+        return None
+    return (b.n > b.standin, b.lidar > 0, b.standin > 0)
+
+
+def replay(marks):
+    """A kept answer's marks (marks_of) said again in the reading thread (here: its own builds alone): what is built
+    on it is short, or not kept, as the making was."""
+    if marks:
+        if marks[0]:
+            fault(here=True)
+        if marks[2]:
+            fault(here=True, standin=True)
+        if marks[1]:
+            fault(lidar=True)
+
+
+def carry(n, lidar=0, standin=0):
+    """This thread takes the faults (thread_faults, thread_lidar_faults, thread_standin_faults: standin of the n) a
+    helper thread counted for work it did for it (grading's cells' bridge tables made side by side): its scopes too."""
     if n:
         _tl.n = getattr(_tl, "n", 0) + n
+    if standin:
+        _tl.standin = getattr(_tl, "standin", 0) + standin
     if lidar:
         _tl.lidar = getattr(_tl, "lidar", 0) + lidar
     for b in getattr(_tl, "stack", None) or ():
         b.n += n
+        b.standin += standin
         b.lidar += lidar
 
 
@@ -307,6 +355,11 @@ def faults():
 def thread_faults():
     """This thread's faults (fault): what a computation done in this thread alone read short (roads._cell_ranges)."""
     return getattr(_tl, "n", 0)
+
+
+def thread_standin_faults():
+    """This thread's stand-ins (fault(standin=True)), of its thread_faults."""
+    return getattr(_tl, "standin", 0)
 
 
 def thread_lidar_faults():
@@ -332,20 +385,45 @@ _IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[\w.]*[ \t]+import\b|im
 STORAGE_ONLY = ("revisitpack",)
 
 
+def _sources(here):
+    """{module: [(file name, path)]} of the server's modules beside each other in `here`: a .py file, and a package (a
+    folder with an __init__.py: grade3d) under the folder's name with every .py file in it, its folders' too. A file's
+    name is its path from `here` with forward slashes, the same on every system."""
+    out = {}
+    for name in sorted(os.listdir(here)):
+        path = os.path.join(here, name)
+        if name.endswith(".py"):
+            out[name[:-3]] = [(name, path)]
+        elif os.path.isfile(os.path.join(path, "__init__.py")):
+            files = []
+            for root, dirs, names in os.walk(path):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                rel = os.path.relpath(root, here).replace(os.sep, "/")
+                files += [(f"{rel}/{n}", os.path.join(root, n)) for n in sorted(names) if n.endswith(".py")]
+            out[name] = sorted(files)
+    return out
+
+
 def source_closure(here):
     """The server modules (file names) whose code the cached items depend on: the ones that make or read them (a
     revisit.key / load / store or _revisit_tile call), and every server module they import, anywhere in their code (a
-    function's own imports too), and so on. The rest (earthd, its pools and schedulers, the UI's helpers: ~25 of 118
-    modules) changes nothing the cache keeps: an update of those alone kept every place's cache, where any change
-    of any module made every place a first visit again (a dev build each push; 2026-11-02)."""
+    function's own imports too), and so on. A package one of them imports is in it with all its files (grade3d, the 3D
+    solve the plans are made with: until 2026-12-01 only the .py files beside revisit.py were looked at, so a change of
+    grade3d/decks.py alone, #190, kept every plan, road tile and block made before it: #193). The rest (earthd, its
+    pools and schedulers, the UI's helpers: ~25 of 118 modules) changes nothing the cache keeps: an update of those
+    alone kept every place's cache, where any change of any module made every place a first visit again (a dev build
+    each push; 2026-11-02)."""
+    files = _sources(here)
     srcs = {}
-    for name in os.listdir(here):
-        if name.endswith(".py"):
-            try:
-                with open(os.path.join(here, name), encoding="utf-8") as f:
-                    srcs[name[:-3]] = f.read()
-            except (OSError, UnicodeDecodeError):
-                pass
+    for m, fs in files.items():
+        try:
+            text = []
+            for _name, path in fs:
+                with open(path, encoding="utf-8") as f:
+                    text.append(f.read())
+            srcs[m] = "\n".join(text)
+        except (OSError, UnicodeDecodeError):
+            pass
     todo = [m for m, src in srcs.items() if m != "revisit" and _PRODUCES.search(src)]
     seen = set()
     while todo:
@@ -358,7 +436,8 @@ def source_closure(here):
                 if n in srcs and n not in seen and n not in STORAGE_ONLY:
                     todo.append(n)
     seen.add("revisit")
-    return sorted(f"{m}.py" for m in seen)
+    # (revisit itself where the folder has no revisit.py names nothing: source_id hashes the files that are there)
+    return sorted(name for m in seen for name, _path in files.get(m, ()))
 
 
 def source_id(here):
@@ -367,7 +446,7 @@ def source_id(here):
     names = source_closure(here) + sorted(n for n in os.listdir(here) if n.startswith("earthfast"))
     for name in names:
         try:
-            with open(os.path.join(here, name), "rb") as f:
+            with open(os.path.join(here, *name.split("/")), "rb") as f:
                 h.update(name.encode() + b"\0" + f.read())
         except OSError:
             pass
@@ -375,14 +454,13 @@ def source_id(here):
 
 
 def all_source_id(here):
-    """A fingerprint of every server source (server/*.py; CRLF read as LF: a Windows checkout is the same code): a
-    packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where no earthd.py is beside it.
-    (Compute sharing v1's peerwork.source_id until 2026-11-16: the same bytes.)"""
+    """A fingerprint of every server source (server/*.py and its packages' files, _sources; CRLF read as LF: a Windows
+    checkout is the same code): a packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where
+    no earthd.py is beside it. (Compute sharing v1's peerwork.source_id until 2026-11-16: the same bytes.)"""
     h = hashlib.sha256()
-    for name in sorted(os.listdir(here)):
-        if name.endswith(".py"):
-            with open(os.path.join(here, name), "rb") as f:
-                h.update(name.encode() + b"\0" + f.read().replace(b"\r\n", b"\n"))
+    for name, path in sorted(f for fs in _sources(here).values() for f in fs):
+        with open(path, "rb") as f:
+            h.update(name.encode() + b"\0" + f.read().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
 
@@ -403,6 +481,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_FIRST_FANOUT", "BNE_STAGE_SHARE",
                 # (an older version shown while this one is built: what is kept is this version's either way)
                 "BNE_STALE_REVISIT", "BNE_STALE_DAYS",
+                # (the clearance log only writes log lines: the tiles are the same with it on or off)
+                "BNE_CLEARANCE_LOG",
                 # (where the home cells' lane graphs and the decoded roads layers are kept and when they are written:
                 # the same graphs and layers either way, roadsurf3.LANES_DISK, roadlayercache.ASYNC)
                 "BNE_LANES_DISK", "BNE_ROADS_DEC_ASYNC",
@@ -843,7 +923,6 @@ PLAN_NEUTRAL = {
     "BNE_WATERTIGHT": "shells.ON: closed collision / building / deck meshes (cdae, buildings, roadmesh): tiles only",
     "BNE_CATENARY": "catenary.ENABLED: masts and wires in the road tiles (blockworker), nothing planned",
     "BNE_WEAR_STRIPS": "roadwear.STRIPS_ON: the wear strips drawn on the road tiles' surface",
-    "BNE_AI_TUNNELS": "navgraph.AI_TUNNELS: the AI graph through tunnels (navgraph reads the plans, never writes them)",
     "BNE_RAIL_COLLIDE": "railways.RAIL_COLLIDE: the rails' own collision boxes in the rail tiles (collision_mesh)",
     "BNE_PRIORITY_STOPS": "furniture.PRIORITY_STOPS: stop signs / AI right of way at junctions (props, AI graph)",
     "BNE_CLIFF_WALLS": "roads.CLIFF_WALLS_ON: rock faces for tall rural cuts' walls (road tiles' retaining_walls)",

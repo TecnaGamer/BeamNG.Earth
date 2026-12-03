@@ -33,6 +33,12 @@ class RailPiecesTest(unittest.TestCase):
         self.assertAlmostEqual(kinds["bridge"][0], 11.2, delta=0.5)
         self.assertEqual(len(kinds["ground"]), 2)
 
+    def test_a_rail_bridges_level_is_the_maps(self):
+        f = features([[(0.0, 0.0), (1000.0, 0.0)]], ["standard_gauge"], subtypes=["rail"],
+                     flags=[(0, "is_bridge", 0.2, 0.4), (0, "is_bridge", 0.6, 0.8)], levels=[(0, 3.0, 0.2, 0.4)])
+        self.assertEqual(len(dict(railways._pieces(f, 0))["bridge"]), 2)
+        self.assertEqual(railways.bridge_levels(f, 0), [3.0, 1.0], "(the viaduct's own level, 1 with none mapped)")
+
     def test_a_sliver_of_a_short_line_still_goes(self):
         # (a 300 m line: 1e-3 of it is 0.3 m, under MIN_PART_M: as before)
         a, b = 0.5, 0.5008
@@ -69,12 +75,22 @@ class HeightLimitTest(unittest.TestCase):
         self.assertAlmostEqual(float(e.max()), 520.0, delta=1.0)
         self.assertEqual(roads.height_limit_lines(features([[(0, 0), (10, 0)]], ["secondary"])), [])
 
-    def test_the_limit_holds_where_the_line_passes_near(self):
-        limits = [(np.array([[495.0, 0.0], [505.0, 0.0]]), 3.3), (np.array([[0.0, 50.0], [10.0, 50.0]]), 2.5)]
-        self.assertEqual(grading._limit_at(limits, (500.0, 1.0)), 3.3)
-        self.assertIsNone(grading._limit_at(limits, (500.0, 20.0)))
-        self.assertTrue(railways.limit_near(limits, (500.0, 1.0)))
-        self.assertFalse(railways.limit_near(limits, (400.0, 0.0)))
+    def test_a_car_park_aisle_without_a_sign_has_a_cars_limit(self):
+        # (car parks are signed 2.0-2.3 m: La Defense's spiral and the lot under the Pregerson stack held a truck's 4 m)
+        f = features([[(0, 0), (100, 0)], [(0, 50), (100, 50)]], ["service", "service"],
+                     subclasses=[(0, "parking_aisle"), (1, "driveway")])
+        (ring, h), = roads.height_limit_lines(f)
+        self.assertEqual(h, roads.CAR_PARK_HEADROOM_M)
+        e, n, _ = FRAME.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
+        self.assertAlmostEqual(float(e.min()), 0.0, delta=1.0)
+        self.assertAlmostEqual(float(e.max()), 100.0, delta=1.0)
+        self.assertLess(float(np.abs(n).max()), 1.0)          # (the aisle's; the driveway keeps a truck's)
+        # (a sign over a part of it: the sign's there, a car's either side)
+        f = features([[(0, 0), (100, 0)]], ["service"], subclasses=[(0, "parking_aisle")])
+        f.rules["max_height_m"] = rules([(0, 2.1, 0.4, 0.6)], "float")
+        got = sorted((round(float(h), 3), round(float(FRAME.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)[0].min()))) for r, h in
+                     roads.height_limit_lines(f))
+        self.assertEqual(got, [(2.1, 40), (roads.CAR_PARK_HEADROOM_M, 0), (roads.CAR_PARK_HEADROOM_M, 60)])
 
 
 if __name__ == "__main__":

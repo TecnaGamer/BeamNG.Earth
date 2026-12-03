@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import grading  # noqa: E402
+import portals  # noqa: E402
 import roadmesh  # noqa: E402
 import roads  # noqa: E402
 
@@ -98,8 +99,11 @@ class Mesh(unittest.TestCase):
         pts = np.c_[line(0, 40), np.full(11, 5.0)]
         ch = roads._chunk({**roads.TUNNEL, "deck": True, "tunnel": True}, 7.0, pts)
         ch.update(fixed=True, deck=True, tunnel=True, portal=[True, False])
-        P, T, UV, mats, M = roadmesh.tunnel([ch], (0.0, 0.0, 0.0))
-        self.assertEqual(mats, [roadmesh.TUNNEL_SIDE, roadmesh.TUNNEL_LIGHT, roadmesh.TUNNEL_INNER])   # (the inside darker)
+        whole = roadmesh.tunnel([ch], (0.0, 0.0, 0.0))
+        self.assertEqual(whole[3], [roadmesh.TUNNEL_SIDE, roadmesh.TUNNEL_LIGHT, roadmesh.TUNNEL_INNER])   # (the inside darker)
+        # (its floor's slab in the tunnel mesh too, under the floor: the tube's, #269)
+        self.assertTrue(np.isclose(whole[0][:, 2], 5.0 - roadmesh.DECK_DEPTH).any())
+        P, T, UV, mats, M = roadmesh._tubes([ch], (0.0, 0.0, 0.0))       # (the tube itself)
         lamp = T[M == 1]
         self.assertGreater(len(lamp), 0)                          # the lamps: on both walls, faced into the tube
         self.assertTrue((P[lamp][:, :, 2] < 5.0 + roadmesh.TUNNEL_WALL_H).all())
@@ -110,9 +114,17 @@ class Mesh(unittest.TestCase):
         self.assertAlmostEqual(P[:, 2].max(), 5.0 + roadmesh.TUNNEL_H + roadmesh.PORTAL_FRAME, places=3)
         tube = P[P[:, 0] > 1.0]                                   # past the portal face
         self.assertAlmostEqual(tube[:, 2].max(), 5.0 + roadmesh.TUNNEL_H, places=3)
-        self.assertAlmostEqual(np.abs(tube[:, 1]).max(), 3.5 + roadmesh.TUNNEL_SHOULDER, places=3)
+        # (its shell: what stands from the floor up; under the floor's line its footings, HolesHaveFloors)
+        shell = tube[tube[:, 2] > 5.0 - roadmesh.FOOT_DIP_M / 2]
+        self.assertAlmostEqual(np.abs(shell[:, 1]).max(), 3.5 + roadmesh.TUNNEL_SHOULDER, places=3)
+        foot = tube[tube[:, 2] <= 5.0 - roadmesh.FOOT_DIP_M / 2]
+        self.assertAlmostEqual(np.abs(foot[:, 1]).max(),
+                               3.5 + roadmesh.TUNNEL_SHOULDER + portals.HOLE_REACH + roadmesh.FOOT_OVER_M, places=3)
+        self.assertAlmostEqual(np.abs(foot[:, 1]).min(), 3.5 + roadmesh.TUNNEL_SHOULDER, places=3)
+        self.assertAlmostEqual(foot[:, 2].max(), 5.0 - roadmesh.FOOT_DIP_M, places=6)
         # tube faces look inward: towards the axis
-        tri = T[(P[T[:, 0], 0] > 1.0) & (P[T[:, 1], 0] > 1.0) & (P[T[:, 2], 0] > 1.0)]
+        tri = T[(P[T[:, 0], 0] > 1.0) & (P[T[:, 1], 0] > 1.0) & (P[T[:, 2], 0] > 1.0)
+                & (P[T, 2].min(axis=1) > 5.0 - roadmesh.FOOT_DIP_M / 2)]
         nrm = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
         cen = P[tri].mean(axis=1)
         to_axis = np.c_[np.zeros(len(cen)), -cen[:, 1], 5.0 + roadmesh.TUNNEL_H / 2 - cen[:, 2]]
@@ -137,6 +149,27 @@ class OpenUnderpass(unittest.TestCase):
         self.assertFalse(any(c.get("tunnel") for c in ch), "no tube or portals")
         self.assertTrue(any(c["m"] == roads.LOOK["paved"]["m"] for c in ch), "the road on the ground")
 
+    def test_a_road_crossing_over_it_is_its_cover(self):
+        # Porte Maillot (#292): the bare-earth elevation at the trench's floor all along the Peripherique's tube, the
+        # Avenue de Neuilly crossing over it graded 7 m higher (its lid left out of the elevation). Read on the
+        # elevation alone the tube was an open road and the grading dug the avenue down to its floor; the road over it
+        # covers it under its carriageway and TUNNEL_ROAD_CLEAR_M past it, the rest stays open
+        from test_roads import features, FRAME, LON, M_LON
+        f = features([[(-100, 0), (100, 0)], [(0, -60), (0, 60)]], ["trunk", "primary"], flags=[(0, "is_tunnel")])
+
+        def graded(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            return 10.0 + np.where(np.abs(e) < 6.0, 7.0, 0.0)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, graded)
+        tp.raw = lambda la, lo: np.full(np.shape(la), 10.0)
+        tube = [np.asarray(c["n"])[:, 0] for c in roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0))
+                if c.get("tunnel")]
+        self.assertTrue(tube, "a tube under the road")
+        lo, hi = min(x.min() for x in tube), max(x.max() for x in tube)
+        self.assertLess(lo, -6.0 - roads.TUNNEL_ROAD_CLEAR_M + 1e-6)
+        self.assertGreater(hi, 6.0 + roads.TUNNEL_ROAD_CLEAR_M - 1e-6)
+        self.assertLess(hi - lo, 60.0, "open away from the road")
+
     def test_under_a_hill_keeps_its_tube(self):
         from test_roads import LON, M_LON
 
@@ -148,7 +181,6 @@ class OpenUnderpass(unittest.TestCase):
 
 
 class LowArch(unittest.TestCase):
-    @mock.patch.object(roads, "MAPPED_RANGES", lambda: False)     # (the default mode's arch: t1k's clearance rule aside)
     def test_a_park_bridge_is_a_low_stone_arch(self):
         # 5 m of ground over a short 'tunnel' (Central Park's West Drive over the 86th Street Transverse): a tube that
         # fits under it (ground - TUNNEL_SOIL_M), of stone, straight between its portals; no lamps
@@ -170,7 +202,7 @@ class LowArch(unittest.TestCase):
             c["portal"] = [True, True]
         P, T, UV, mats, M = roadmesh.tunnel(tube, (0.0, 0.0, 0.0))
         self.assertIn(roadmesh.TUNNEL_STONE, mats)
-        self.assertNotIn(1, set(M.tolist()), "no lamps under an arch")
+        self.assertNotIn(roadmesh.TUNNEL_LIGHT, [mats[i] for i in set(M.tolist())], "no lamps under an arch")
         # its face to just over the ground over the portal (15 m here; the entrance's headwall a parapet over it,
         # portals.LOOKS), its top stone under that
         import portals
@@ -193,6 +225,116 @@ class LowArch(unittest.TestCase):
         _P, _T, _UV, mats, M = roadmesh.tunnel(tube, (0.0, 0.0, 0.0))
         used = {mats[i] for i in set(M.tolist())}
         self.assertFalse(used & {roadmesh.TUNNEL_STONE, roadmesh.TUNNEL_STONE_IN}, used)
+
+
+class BoreFitPiece(unittest.TestCase):
+    """Popoli: a street over the A25's two tubes 12-20 m inside their portals, 5.2 m over the floor; the tunnels 870 m
+    long, one full section each, too long for BORE_FIT: their 6.8 m tubes stood 1-1.7 m through the street."""
+
+    def solve(self, at_x):
+        from test_roads import features, FRAME, LON, M_LON
+        # a 600 m motorway tunnel through a ridge rising 0.26 m per m from its portals (x = +-300), a street across it
+        f = features([[(-300, 0), (300, 0)], [(at_x, -60), (at_x, 60)]], ["motorway", "residential"],
+                     flags=[(0, "is_tunnel")])
+
+        def ridge(la, lo):
+            e = (np.asarray(lo) - LON) * M_LON
+            return 10.0 + np.clip((300.0 - np.abs(e)) * 0.26, 0.0, 60.0)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, ridge)
+        parts = tp.parts([f], (-320.0, -64.0, 320.0, 64.0))
+        out = []
+        for fid, spec, xy, z, _lon in parts:
+            xy = np.asarray(xy, np.float64)[:, :2]
+            out.append((xy[:, 0].min(), xy[:, 0].max(), float(np.min(z)), tp.height(fid)))
+        return sorted(out)
+
+    def test_the_tube_under_a_street_near_its_portal_fits_under_it(self):
+        # the street 20 m inside the east portal, 5.2 m over the floor: the piece under it a box no taller than the
+        # room under the street allows (MAJOR_LOW_H at the least), the rest of the tunnel its full tube
+        got = self.solve(280.0)
+        under = [g for g in got if g[0] <= 280.0 <= g[1]]
+        self.assertTrue(under, got)
+        floor = under[0][2]
+        self.assertLessEqual(under[0][3], max(10.0 + 20 * 0.26 - floor - roads.BORE_FIT_M, roads.MAJOR_LOW_H) + 1e-6,
+                             got)
+        self.assertGreaterEqual(under[0][1], 299.0, "carried on to the portal: no tube's stub between")
+        self.assertTrue(any(h >= roadmesh.TUNNEL_H - 1e-6 and x1 - x0 > 400.0 for x0, x1, _z, h in got),
+                        "the tunnel inside the hill keeps its full tube")
+
+    def test_a_street_high_over_it_leaves_the_tube(self):
+        got = self.solve(200.0)         # 26 m over the floor
+        self.assertTrue(all(h >= roadmesh.TUNNEL_H - 1e-6 for x0, x1, _z, h in got if x0 <= 200.0 <= x1), got)
+
+
+class ShapedFloor(unittest.TestCase):
+    """Vienna's A23 at Erzherzog-Karl-Strasse: a 280 m motorway tube under a rail yard at grade, an underpass its
+    interchange's shape solved 7.15 m under the tracks. The tube took its floor from the ground's hull between its
+    portals instead (the shape's cut had lowered one portal, and under 4 m of cover the hull was not buried): 1.5 m
+    over the shape's, its vault in the tracks."""
+
+    def floor(self, hook):
+        from test_roads import features, FRAME, LON, M_LON
+        f = features([[(-140, 0), (140, 0)]], ["motorway"], flags=[(0, "is_tunnel")])
+
+        def yard(la, lo):       # the yard at 160 m, the portals' approaches down to 155 m (west) and 153.5 m (east)
+            e = (np.asarray(lo) - LON) * M_LON
+            return np.where(e < -120.0, 155.0 + (e + 140.0) * 0.25,
+                            np.where(e > 120.0, 160.0 - (e - 120.0) * 0.325, 160.0))
+        with mock.patch.object(roads, "TUNNEL_Z_HOOK", hook):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, yard)
+            parts = tp.parts([f], (-160.0, -64.0, 160.0, 64.0))
+        xy = np.concatenate([np.asarray(p[2], np.float64)[:, :2] for p in parts])
+        z = np.concatenate([np.asarray(p[3], np.float64) for p in parts])
+        return xy, z
+
+    @staticmethod
+    def dip(x):
+        """The shape's: down at 6 % from the portals to 7.15 m under the tracks."""
+        return np.maximum(160.0 - 7.15, np.maximum(155.0 - 0.06 * (x + 140.0), 153.5 - 0.06 * (140.0 - x)))
+
+    def test_the_tube_s_floor_is_the_shape_s(self):
+        calls = []
+
+        def hook(frame, lines, fids):
+            calls.append(list(fids))
+            return [self.dip(np.asarray(ln, np.float64)[:, 0]) for ln in lines]
+        xy, z = self.floor(hook)
+        self.assertTrue(calls)
+        self.assertAlmostEqual(float(z.min()), 160.0 - 7.15, delta=0.05)
+        self.assertTrue((z <= self.dip(xy[:, 0]) + 0.05).all(), "never over the shape: the tracks keep their clearance")
+
+    def test_no_shape_the_hull(self):
+        _xy, z = self.floor(lambda frame, lines, fids: [None for _ln in lines])
+        self.assertGreater(float(z.min()), 153.4)       # (the hull between the portals, as before)
+
+class CoverRoadsMouth(unittest.TestCase):
+    """Popoli: the street over the A25's west tube 6.9 m inside its low arch's portal face, the arch carried on 2 m past
+    the street's carriageway (4 m half width) to the face; its mouth band, the ground at the floor 3-4.5 m in from the
+    face, stood 4.5 m from the street's line, the arch's corner 3.3 m: a 5.6 m drop at the street's edge, the cliff's
+    terrain through the arch's roof (the crossing cut)."""
+
+    def test_the_mouth_band_stays_clear_of_a_road_crossing_near_the_portal(self):
+        import math
+        s = np.arange(0.0, 60.1, 3.27)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s <= 20.0, 1, 0).astype(np.int64)      # a low arch, open from 20 m on
+        ang = math.radians(82.0)
+        c = 22.0                                                # the street across it at 22 m, 82 degrees
+        d = np.array([math.cos(ang), math.sin(ang)])
+        street = np.array([[c, 0.0] - 60 * d, [c, 0.0] + 60 * d])
+        out = roads.cover_roads(xy, s, kinds, [street], [4.0])
+        face = float(s[out > 0].max())
+        band = roads.LOW_HOLE_M + roads.LOW_HOLE_STEP          # (the ground over the last of it at the floor)
+        self.assertGreaterEqual(band, grading.MOUTH_PLAN_M)     # (grading's floor plan into the mouth within it)
+        # the mouth band's inner edge, across the street from its line: past its carriageway and the clearance
+        self.assertGreaterEqual((face - band - c) * math.sin(ang), 4.0 + roads.TUNNEL_ROAD_CLEAR_M - 1e-6, face)
+
+    def test_a_road_far_from_the_portal_carries_nothing_on(self):
+        s = np.arange(0.0, 90.1, 3.0)
+        xy = np.c_[s, np.zeros_like(s)]
+        kinds = np.where(s <= 30.0, 1, 0).astype(np.int64)
+        street = np.array([[75.0, -60.0], [75.0, 60.0]])      # 45 m past the face: over the open cut, out of reach
+        np.testing.assert_array_equal(roads.cover_roads(xy, s, kinds, [street], [4.0]), kinds)
 
 
 class PortalCover(unittest.TestCase):
@@ -229,7 +371,6 @@ class PortalCover(unittest.TestCase):
                          [2, 2, 2, 2, 2])
         self.assertEqual(roads.portal_cover(kinds, cover, trunk, np.array([0.0, 30.0, 34.0, 38.0, 42.0]))[0], 1,
                          "a long one stays a low arch")
-
 
 
 class ArchRaise(unittest.TestCase):
@@ -287,7 +428,6 @@ class Sections(unittest.TestCase):
         _f, k = roads.tunnel_sections(s, g)
         self.assertTrue((k[(s > 204) & (s < 296)] == 2).all())
 
-    @mock.patch.object(roads, "MAPPED_RANGES", lambda: False)     # (the default mode's arch: t1k's clearance rule aside)
     def test_one_line_three_parts(self):
         from test_roads import features, FRAME, LON, M_LON
         f = features([[(-200, 0), (200, 0)]], ["residential"], flags=[(0, "is_tunnel")])
@@ -519,25 +659,15 @@ class PortalClearTest(unittest.TestCase):
             out.append([((p[0] - LON) * M_LON, (p[1] - LAT) * M_LAT) for p in (ring[0], ring[-1])])
         return out
 
-    def test_end_under_a_road_carried_past_it(self):
-        with mock.patch.object(roads, "MAPPED_RANGES", lambda: False):     # (the default mode's rule)
-            (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
-        hw = roads.carriageway("trunk", "paved", False) / 2
-        self.assertAlmostEqual(a[1], -40.0, delta=0.1, msg="the far end stays")
-        self.assertGreaterEqual(b[1], hw + grading.T_MAX - 0.1, "past the road's graded ground")
-        self.assertLessEqual(b[1], 7.0 + roads.PORTAL_EXTEND_MAX_M + 0.1)
-        self.assertAlmostEqual(b[0], 0.0, delta=0.1, msg="straight on")
-
     def test_road_beside_it_not_over_it(self):
         (a, b), = self.ends([[(0, -60), (0, -10)], [(8, -100), (8, 100)]], ["service", "trunk"], [(0, "is_tunnel")])
         self.assertAlmostEqual(a[1], -60.0, delta=0.1)
         self.assertAlmostEqual(b[1], -10.0, delta=0.1)
 
     def test_mapped_ranges_keep_the_mapped_end(self):
-        """(t1k) BNE_ROADSYS=surface (roads.MAPPED_RANGES: the map's tag strictly): the end under the road stays where
-        it is mapped (it was carried 11 m on over the road beside it, Mysen's E18 underpass)."""
-        with mock.patch.object(roads, "MAPPED_RANGES", lambda: True):
-            (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
+        """(t1k) The map's tag strictly (the fork's one rule, #118): the end under the road stays where it is mapped (it
+        was carried 11 m on over the road beside it, Mysen's E18 underpass)."""
+        (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
         self.assertAlmostEqual(a[1], -40.0, delta=0.1)
         self.assertAlmostEqual(b[1], 7.0, delta=0.1)
 
@@ -570,6 +700,39 @@ class KeepEdgesTest(unittest.TestCase):
         w_lo2, w_hi2 = widths([{**lo, "keep_edges": True}, hi])
         self.assertAlmostEqual(w_lo2, 8.0, places=6)
         self.assertAlmostEqual(w_hi2, w_hi, places=6)
+
+    def test_a_tunnel_s_parts_end_to_end_keep_their_floors_width(self):
+        """GitHub fork #248 (the replay of casagranda_portal, 2026-12-02): an 8 m low piece leads into its full tube on
+        a 9 % grade, at a bend of 9 degrees. Each part's floor counted as a deck overlapping the other's where they
+        lie 0.3 m apart or more: the left edges pulled in by 1.1 to 3.1 m, the lane's terrain cut and no floor. In
+        every mode a floor in its own tube keeps its width."""
+        sp = Spec(10.0, "paved", False, "primary")
+        d = np.array([-math.sin(math.radians(9.0)), math.cos(math.radians(9.0))])
+        a = ("f.0#0", sp, np.array([[0.0, -8.0], [0.0, 0.0]]), np.array([90.72, 90.0]), 0.0)
+        b = ("f.0#1", sp, np.array([[0.0, 0.0], [*(80.0 * d)]]), np.array([90.0, 82.8]), 0.0)
+        tun = types.SimpleNamespace(parts=lambda cells, box: [a, b])
+        ch = roads._tunnel_chunks(tun, [], (-60.0, -60.0, 60.0, 120.0))
+        floors = [c for c in ch if c.get("tunnel") and c.get("deck")]
+        self.assertEqual(len(floors), 2)
+        self.assertTrue(all(c.get("keep_edges") for c in floors))
+
+        def uncovered(chunks):
+            m = roadmesh.deck(chunks, (0.0, 0.0, 0.0), tunnel_floors=True)
+            tris = np.asarray(m[0], np.float64)[np.asarray(m[1], np.int64)]
+            pts, zs = [], []
+            for s in np.arange(-7.5, 0.0, 1.0):                 # (the low piece: across its lanes)
+                for off in np.arange(-4.9, 4.91, 0.7):
+                    pts.append((off, s))
+                    zs.append(90.0 - 0.09 * s)
+            for s in np.arange(0.5, 14.0, 1.0):                 # (the tube's first metres)
+                for off in np.arange(-4.9, 4.91, 0.7):
+                    pts.append(tuple(s * d + off * np.array([d[1], -d[0]])))
+                    zs.append(90.0 - 0.09 * s)
+            pts, zs = np.array(pts), np.array(zs)
+            return int((~HolesHaveFloors.floors(tris, pts, zs - 0.3, zs + 0.3)).sum())
+        self.assertEqual(uncovered(ch), 0, "the lanes have their floor from wall to wall")
+        self.assertGreater(uncovered([{k: v for k, v in c.items() if k != "keep_edges"} for c in ch]), 5,
+                           "pulled in without it: the case is measured")
 
 
 class LanesInBoxTest(unittest.TestCase):
@@ -1041,31 +1204,6 @@ class Underwater(unittest.TestCase):
         self.assertEqual(roads.wet_run_inside(xy, w), 0.0)              # at an end: a portal on a bank
 
 
-class PortalDecks(unittest.TestCase):
-    """roads._portal_decks: a short ground gap between a tunnel's portal and a bridge of the same road is bridge (CA-1's
-    northbound Tom Lantos bore: 18 m of ground between them graded as a 22 % drop onto the bridge, 2026-11-09)."""
-
-    def feats(self, gap_m, side_road=False):
-        from test_roads import features
-        # 1000 m west-east: tunnel 0-0.5, then gap_m of ground, then a bridge to 0.8
-        a = 0.5 + gap_m / 1000.0
-        lines, classes = [[(-500, 0), (500, 0)]], ["trunk"]
-        if side_road:                           # (a road ending in the gap: a junction there)
-            lines.append([(gap_m / 2, 0), (gap_m / 2, 50)])
-            classes.append("residential")
-        return features(lines, classes, flags=[(0, "is_tunnel", 0.0, 0.5), (0, "is_bridge", a, 0.8)])
-
-    def ranges(self, f):
-        return [(round(a, 3), round(b, 3), k) for a, b, k in roads._portal_decks(f, 0, roads.tag_level_ranges(f, 0))]
-
-    def test_a_short_gap_is_bridge(self):
-        self.assertEqual(self.ranges(self.feats(18.0)), [(0.0, 0.5, "tunnel"), (0.5, 0.8, "bridge")])
-
-    def test_a_long_gap_or_a_junction_stays_ground(self):
-        self.assertEqual(self.ranges(self.feats(60.0)), [(0.0, 0.5, "tunnel"), (0.56, 0.8, "bridge")])
-        self.assertEqual(self.ranges(self.feats(18.0, side_road=True)), [(0.0, 0.5, "tunnel"), (0.518, 0.8, "bridge")])
-
-
 class SplitRanges(unittest.TestCase):
     """roads.tag_level_ranges joins a segment's tunnel ranges only where one source way runs on
     through the gap (2026-11-08, Potaarde under the R0 at Strombeek-Bever: three underpasses of a track, 24 m and 8 m
@@ -1306,6 +1444,432 @@ class MouthHandover(unittest.TestCase):
         tun.parts = None                # (never asked)
         with mock.patch.object(roads, "MOUTH_HANDOVER", False):
             self.assertIsNone(roads.mouth_ends(tun, lambda key: None, None, (0.0, 0.0, 1.0, 1.0)))
+
+
+class TubeJunction(unittest.TestCase):
+    """GitHub fork #244 (Galleria Casagranda, 2026-12-02): a short service tunnel leaves a main tunnel's line inside its
+    tube. It was built as a tube of its own from the main road's centre line: its wall stood across a lane."""
+
+    MAIN = ("main.0#0", Spec(8.6, "paved", False, "primary"), np.array([[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]]),
+            np.array([10.0, 10.0, 10.0]), 0.0)
+
+    def stub(self, z=10.0, x=100.0, fid="stub.0#0"):
+        return (fid, Spec(4.0, "paved", False, "service"), np.array([[x, 0.0], [x, -9.0]]), np.array([z, z]), 0.0)
+
+    def tunnels(self, parts):
+        return types.SimpleNamespace(parts=lambda cells, box: parts)
+
+    def test_an_end_on_another_tube_s_side_joins_it(self):
+        self.assertEqual(roads.tube_joins([self.MAIN, self.stub()]), {(1, 0): {0}})
+        self.assertEqual(roads.tube_joins([self.MAIN, self.stub(z=16.0)]), {}, "a tunnel over it: no junction")
+        self.assertEqual(roads.tube_joins([self.MAIN, self.stub(x=260.0)]), {}, "apart")
+
+    def test_two_parts_end_to_end_are_one_tube_and_three_a_junction(self):
+        sp = Spec(8.6, "paved", False, "primary")
+        a = ("a.0#0", sp, np.array([[0.0, 0.0], [100.0, 0.0]]), np.array([10.0, 10.0]), 0.0)
+        b = ("b.0#0", sp, np.array([[100.0, 0.0], [200.0, 10.0]]), np.array([10.0, 10.0]), 0.0)
+        c = ("c.0#0", sp, np.array([[100.0, 0.0], [200.0, -40.0]]), np.array([10.0, 10.0]), 0.0)
+        self.assertEqual(roads.tube_joins([a, b]), {})
+        self.assertEqual(roads.tube_joins([a, b, c]), {(0, 1): {1, 2}, (1, 0): {0, 2}, (2, 0): {0, 1}})
+
+    def test_no_mouth_where_it_joins_and_each_tube_knows_the_other_s_room(self):
+        ch = roads._tunnel_chunks(self.tunnels([self.MAIN, self.stub()]), [], (-50.0, -50.0, 250.0, 50.0))
+        tubes = {round(float(c["w"]), 1): c for c in ch if c.get("tunnel") and c.get("deck")}
+        self.assertEqual(tubes[4.0]["portal"], [False, True], "the stub's end in the main tube is no mouth")
+        self.assertEqual(tubes[8.6]["portal"], [True, True])
+        self.assertEqual([r["w"] for r in tubes[4.0]["rooms"]], [8.6])
+        self.assertEqual([(r["w"], r["out"]) for r in tubes[8.6]["rooms"]], [(4.0, [False, True])])
+
+    def test_twin_bores_are_no_junction(self):
+        sp = Spec(11.0, "paved", False, "trunk")
+        a = ("a", sp, np.array([[0.0, 0.0], [220.0, 0.0]]), np.array([10.0, 11.0]), 0.0)
+        b = ("b", sp, np.array([[215.0, 5.0], [5.0, 5.0]]), np.array([10.98, 10.02]), 0.0)    # (its ends in a's tube)
+        self.assertTrue(roads.tube_joins([a, b]))
+        ch = roads._tunnel_chunks(self.tunnels([a, b]), [], (-50.0, -50.0, 300.0, 300.0))
+        self.assertTrue(any(c.get("tube_only") for c in ch), "one tube round both")
+        self.assertFalse(any(c.get("rooms") for c in ch))
+        self.assertTrue(all(c["portal"] == [True, True] for c in ch if c.get("tube_only")))
+
+    def hits(self, parts, chunks):
+        import clearance
+        lines = clearance.tile_lines([], [], parts, [], 0.0)
+        meshes = clearance.tile_meshes((0.0, 0.0, 0.0), tunnel=roadmesh.tunnel(chunks, (0.0, 0.0, 0.0)))
+        return [(lines[h.line].fid, h.what) for h in
+                clearance.find(lines, lambda x, y: np.ones(np.shape(x), bool), None, meshes)]
+
+    def test_no_wall_of_either_tube_in_the_other_s_room(self):
+        parts = [self.MAIN, self.stub()]
+        box = (-50.0, -50.0, 250.0, 50.0)
+        with mock.patch.object(roads, "tube_joins", lambda parts: {}):
+            before = roads._tunnel_chunks(self.tunnels(parts), [], box)
+        self.assertIn(("main.0#0", "tunnel"), self.hits(parts, before), "without the rule: a wall across the main lanes")
+        ch = roads._tunnel_chunks(self.tunnels(parts), [], box)
+        self.assertEqual(self.hits(parts, ch), [], "a truck passes on each road")
+        P, T = roadmesh._tubes(ch, (0.0, 0.0, 0.0))[:2]        # (the tubes: their floors' slabs aside)
+        tri = P[T]
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
+
+        def crossing(x0, x1, y0, y1, z0, z1):
+            return int(((hi[:, 0] > x0) & (lo[:, 0] < x1) & (hi[:, 1] > y0) & (lo[:, 1] < y1)
+                        & (hi[:, 2] > z0) & (lo[:, 2] < z1)).sum())
+        hw = 4.3 + roadmesh.TUNNEL_SHOULDER
+        # the main tube's wall is open where the stub leaves it (the stub's carriageway, a truck's height) ...
+        self.assertEqual(crossing(98.5, 101.5, -hw - 0.2, -hw + 0.2, 10.5, 14.0), 0)
+        # ... and whole beside the opening and on the other side
+        self.assertGreater(crossing(80.0, 90.0, -hw - 0.2, -hw + 0.2, 10.5, 14.0), 0)
+        self.assertGreater(crossing(98.5, 101.5, hw - 0.2, hw + 0.2, 10.5, 14.0), 0)
+        # the stub's own tube goes on outside the main tube's wall
+        self.assertGreater(crossing(96.0, 97.2, -8.5, -6.5, 10.5, 14.0), 0)
+        # no shoulder of the stub on the main road's lanes, none of the main tube's across the stub's lanes; both where
+        # neither road's lanes are (the stub's beside its lanes under the main tube's shoulder and beyond)
+        self.assertEqual(crossing(96.0, 104.0, -4.2, 4.2, 9.9, 10.1), 0)
+        self.assertEqual(crossing(98.2, 101.8, -hw + 0.1, -4.4, 9.9, 10.1), 0)
+        self.assertGreater(crossing(102.2, 103.0, -hw + 0.1, -4.4, 9.9, 10.1), 0)
+        self.assertGreater(crossing(102.2, 103.0, -8.5, -6.0, 9.9, 10.1), 0)
+        self.assertAlmostEqual(float(P[:, 2].min()), 10.0 - 2.0, places=3, msg="the mouths' faces to their feet")
+
+    def test_a_tube_over_another_keeps_its_wall(self):
+        parts = [self.MAIN, self.stub(z=20.0)]
+        ch = roads._tunnel_chunks(self.tunnels(parts), [], (-50.0, -50.0, 250.0, 50.0))
+        self.assertFalse(any(c.get("rooms") for c in ch))
+        self.assertTrue(all(c["portal"] == [True, True] for c in ch if c.get("tunnel") and c.get("deck")))
+
+    def test_the_rooms_move_with_the_chunk_s_frame(self):
+        import blockworker
+        import geodesy
+        src, dst = geodesy.EnuFrame(45.0, 10.0), geodesy.EnuFrame(45.001, 10.001)
+        ch = [c for c in roads._tunnel_chunks(self.tunnels([self.MAIN, self.stub()]), [], (-50.0, -50.0, 250.0, 50.0))
+              if c.get("rooms")]
+        out = blockworker._map_chunks(src, dst, ch)
+        for a, b in zip(ch, out):
+            ra, rb = np.asarray(a["rooms"][0]["n"]), np.asarray(b["rooms"][0]["n"])
+            self.assertGreater(float(np.abs(ra - rb).max()), 50.0)
+            # the room keeps its place against the chunk's own line
+            da = np.asarray(a["n"], np.float64)[0, :2] - ra[0, :2]
+            db = np.asarray(b["n"], np.float64)[0, :2] - rb[0, :2]
+            self.assertLess(abs(float(np.hypot(*da)) - float(np.hypot(*db))), 0.01)
+
+
+class CutEdgesMeetTheTube(unittest.TestCase):
+    """GitHub fork #244 (Galleria Casagranda's north mouth, the real rebuild of 2026-12-03): where the ground over a tube
+    rises steeply the squares whose lowest corner reaches into the tube are cut, and the kept squares beside them stood
+    up to 26 m over its cover, teeth of terrain with the sky seen between them and the tube's cover. The rule: every
+    sample on the edge of a tube's holes stands no higher than the height at which its squares are kept (the vault's
+    top and roads.TUNNEL_HOLE_MARGIN), the holes cut in the lowered ground the same, whatever the tube's direction and
+    wherever the block's lattice lies; another road's carriageway is left as it is."""
+    SPEC = Spec(10.0, "paved", False, "primary")
+
+    def place(self, ang, ox, oy):
+        """A full tube from its mouth at the origin 60 m into a cliff (2.5:1 up from the mouth) on a side-hill (1:1.5
+        across it), in direction ang, on a lattice offset by (ox, oy) squares. (part, tube, u, x0, y0, n, unit along)"""
+        sq = roadmesh.GRID_M
+        t = np.array([math.cos(ang), math.sin(ang)])
+        xy = np.array([0.0 * t, 30.0 * t, 60.0 * t])
+        z = np.array([10.0, 10.6, 11.2])
+        part = ("f.0#0", self.SPEC, xy, z, 0.0)
+        tube = (xy, z, self.SPEC.width / 2 + roadmesh.TUNNEL_SHOULDER, roadmesh.TUNNEL_H)
+        n = 128
+        x0, y0 = ox * sq - n * sq / 2, oy * sq - n * sq / 2
+        gx, gy = np.meshgrid(x0 + np.arange(n) * sq, y0 + np.arange(n) * sq)
+        s, w = gx * t[0] + gy * t[1], gy * t[0] - gx * t[1]
+        u = 10.0 + 0.01 * s + np.clip(2.5 * s, -0.5, 60.0) + np.clip(w / 1.5, -3.0, 30.0)
+        return part, tube, u, x0, y0, n, t
+
+    def edges(self, mask):
+        out = np.zeros(mask.shape, bool)
+        for a in (mask, ~mask):
+            got = a.copy()
+            got[1:, :] |= a[:-1, :]
+            got[:, 1:] |= a[:, :-1]
+            got[1:, 1:] |= a[:-1, :-1]
+            out = got if a is mask else out & got
+        return out
+
+    def test_the_edges_come_down_onto_the_tube_and_the_holes_stay(self):
+        sq = roadmesh.GRID_M
+        worst_before = 0.0
+        for deg in (0.0, 33.0, 45.0, 90.0, 151.0):
+            for ox, oy in ((0.0, 0.0), (0.37, 0.81), (0.9, 0.13)):
+                part, tube, u, x0, y0, n, t = self.place(math.radians(deg), ox, oy)
+                cx, cy = x0 + n * sq / 2, y0 + n * sq / 2
+                mask = roads.tunnel_hole_mask([part], u, cx, cy, sq, {}, {"f.0#0": (True, True)})
+                self.assertGreater(int(mask.sum()), 20, "the mouth is cut")
+                u2 = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [tube])
+                at = "direction %g, lattice (%g, %g)" % (deg, ox, oy)
+                again = roads.tunnel_hole_mask([part], u2, cx, cy, sq, {}, {"f.0#0": (True, True)})
+                self.assertTrue((again == mask).all(), "%s: the holes are the same in the lowered ground" % at)
+                self.assertTrue((u2 <= u).all(), at)
+                edge = self.edges(mask)
+                self.assertTrue((u2[~edge] == u[~edge]).all(), "%s: only the holes' edges move" % at)
+                # (over the tube: within its walls and the squares' reach, from the mouth's line in)
+                iy, ix = np.nonzero(edge)
+                p = np.c_[x0 + ix * sq, y0 + iy * sq]
+                s, w = (p * t).sum(axis=1), (p * np.array([-t[1], t[0]])).sum(axis=1)
+                over = (s > portals.HOLE_REACH) & (s < 60.0) & (np.abs(w) < tube[2] + portals.HOLE_REACH)
+                self.assertGreater(int(over.sum()), 10, at)
+                top = 10.0 + 0.02 * np.clip(s[over], 0.0, 60.0) + roadmesh.TUNNEL_H + roads.TUNNEL_HOLE_MARGIN
+                worst_before = max(worst_before, float((u[iy, ix][over] - top).max()))
+                self.assertLessEqual(float((u2[iy, ix][over] - top).max()), roads.CUT_EDGE_OVER_M + 0.02, at)
+        self.assertGreater(worst_before, 3.0, "the edges stood metres over the tube before: the case is measured")
+
+    def test_another_road_s_carriageway_is_left_as_it_is(self):
+        import fast
+        sq = roadmesh.GRID_M
+        part, tube, u, x0, y0, n, t = self.place(0.0, 0.37, 0.81)
+        cx, cy = x0 + n * sq / 2, y0 + n * sq / 2
+        mask = roads.tunnel_hole_mask([part], u, cx, cy, sq, {}, {"f.0#0": (True, True)})
+        # (a road across the tube 6 m inside its mouth, on the ground over it)
+        road = ("other", 3.0, np.array([[6.0, -30.0], [6.0, 30.0]]))
+        u2 = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [tube], fast.Others([road]))
+        gx = x0 + np.arange(n) * sq
+        on = np.abs(gx - 6.0) <= 3.0 + roads.HOLE_ROAD_MARGIN
+        free = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [tube])
+        self.assertTrue((free[:, on] < u[:, on]).any(), "without the road its samples there come down: measured")
+        self.assertTrue((u2[:, on] == u[:, on]).all())
+
+
+class LowMouthsMeetTheirCap(unittest.TestCase):
+    """GitHub fork #245 (the A25's west portals at Popoli, the real rebuild of 2026-12-03): a low arch's mouth is cut
+    by where it lies (the squares from its flat band up to the soil over its vault), and the kept squares behind the
+    cut stood on the hill up to metres over the stone top laid over the mouth (roadmesh._arch_cap), a staircase over
+    the box with its roof seen between the steps. The rule: the cut's edges at a low arch's mouth stand no higher than
+    the soil kept over its vault (roads.ARCH_SOIL_MIN), the cap's top; the holes the same; and the cap's top follows
+    the floor back from the face, never under that soil."""
+    SPEC = Spec(10.0, "paved", False, "primary")
+    TH = 5.0
+
+    def place(self, ang, ox, oy):
+        sq = roadmesh.GRID_M
+        t = np.array([math.cos(ang), math.sin(ang)])
+        xy = np.array([0.0 * t, 20.0 * t, 40.0 * t])
+        z = np.array([10.0, 10.8, 11.6])
+        part = ("f.0#0", self.SPEC, xy, z, 0.0)
+        n = 96
+        x0, y0 = ox * sq - n * sq / 2, oy * sq - n * sq / 2
+        gx, gy = np.meshgrid(x0 + np.arange(n) * sq, y0 + np.arange(n) * sq)
+        s, w = gx * t[0] + gy * t[1], gy * t[0] - gx * t[1]
+        u = 10.0 + np.clip(0.9 * s, -0.5, 40.0) + np.clip(w / 4.0, -2.0, 6.0)
+        u = roads.arch_raise([part], {"f.0#0": self.TH}, gx.ravel(), gy.ravel(), u.ravel()).reshape(u.shape)
+        hw = self.SPEC.width / 2 + roadmesh.TUNNEL_SHOULDER + roads.TUNNEL_HOLE_MARGIN
+        return part, (xy, z, hw, self.TH, True, True), u, x0, y0, n, t
+
+    def test_the_edges_come_down_to_the_soil_over_the_vault(self):
+        sq = roadmesh.GRID_M
+        edges = CutEdgesMeetTheTube.edges
+        worst_before = 0.0
+        for deg in (0.0, 30.0, 45.0, 120.0):
+            for ox, oy in ((0.0, 0.0), (0.37, 0.81)):
+                part, arch, u, x0, y0, n, t = self.place(math.radians(deg), ox, oy)
+                cx, cy = x0 + n * sq / 2, y0 + n * sq / 2
+                heights = {"f.0#0": self.TH}
+                mask = roads.tunnel_hole_mask([part], u, cx, cy, sq, heights, {"f.0#0": (True, True)})
+                self.assertGreater(int(mask.sum()), 5, "the mouth is cut")
+                u2 = roads.tunnel_cut_edges(u, cx, cy, sq, mask, [], None, [arch])
+                at = "direction %g, lattice (%g, %g)" % (deg, ox, oy)
+                again = roads.tunnel_hole_mask([part], u2, cx, cy, sq, heights, {"f.0#0": (True, True)})
+                self.assertTrue((again == mask).all(), at)
+                self.assertTrue((u2 <= u).all(), at)
+                edge = edges(self, mask)
+                self.assertTrue((u2[~edge] == u[~edge]).all(), "%s: only the holes' edges move" % at)
+                iy, ix = np.nonzero(edge)
+                p = np.c_[x0 + ix * sq, y0 + iy * sq]
+                s = np.clip((p * t).sum(axis=1), 0.0, 40.0)
+                soil = 10.0 + 0.04 * s + self.TH + roads.ARCH_SOIL_MIN
+                worst_before = max(worst_before, float((u[iy, ix] - soil).max()))
+                self.assertLessEqual(float((u2[iy, ix] - soil).max()), 1e-6, at)
+                # (the soil over the vault is never dug: arch_raise's height stays)
+                self.assertTrue((u2[iy, ix] >= np.minimum(u[iy, ix], soil) - 1e-6).all(), at)
+        self.assertGreater(worst_before, 1.0, "the edges stood over the soil before: the case is measured")
+
+    def test_the_cap_follows_the_floor(self):
+        mid = np.array([[0.0, 0.0], [4.0, 0.0], [8.0, 0.0]])
+        u = np.array([[0.0, 1.0]] * 3)
+        z = np.array([10.0, 10.4, 10.8])
+        P, T, UV, M = [], [], [], []
+        top = 6.0
+        roadmesh._arch_cap(P, T, UV, M, 0, mid, u, z, 0, 3, 6.0, top, 5.0, np.zeros(3), depth=6.0)
+        cap = P[0]
+        soil = top - (roadmesh.LOW_PORTAL_UP - roadmesh.ARCH_CAP_OVER)
+        np.testing.assert_allclose(cap[:2, 2], 10.0 + soil)
+        np.testing.assert_allclose(cap[2:, 2], 10.6 + soil)
+        np.testing.assert_allclose(P[1][2:, 2], 10.6 + 5.0 + 0.1)
+
+
+class HolesHaveFloors(unittest.TestCase):
+    """GitHub fork #244 (Galleria Casagranda's north portal, 2026-12-02): the terrain was cut where the road tile built
+    nothing: squares up to 1.9 m outside the tube's wall (the cover's sides stand 1.5 m out) and up to 1.4 m in front
+    of the mouth's line (the floor began on it): open pits beside the portal, 5.9 m2 of them there. The rule: every
+    square of terrain a tube's holes take has a floor of the tile under all of it, whatever the tube's direction and
+    wherever the block's lattice lies."""
+
+    def tube(self, ang):
+        """A primary road's tunnel through a ridge, in the direction ang, its approaches graded (in front of each
+        mouth the ground at the road's level across the road, the cut's sides rising 1:1 beside it).
+        (unit along, the ground (x, y) -> z, the tile's chunks, the tunnel's parts, heights, mouths)."""
+        from test_roads import FRAME, features
+        t = np.array([math.cos(ang), math.sin(ang)])
+        f = features([[tuple(-100 * t), tuple(100 * t)]], ["primary"], flags=[(0, "is_tunnel")])
+        cut = []                    # (once the mouths are known: the first mouth, the far one, the cut's half width)
+
+        def ground(x, y):
+            s = x * t[0] + y * t[1]
+            g = 10.0 + np.clip((50.0 - np.abs(s)) * 0.8, 0.0, 40.0)
+            if cut:
+                side = 10.0 + np.maximum(0.0, np.abs(y * t[0] - x * t[1]) - cut[2])
+                g = np.where((s < cut[0]) | (s > cut[1]), np.minimum(g, side), g)
+            return g
+
+        def elev(la, lo):
+            e, n, _ = FRAME.geodetic_to_enu(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0)
+            return ground(np.asarray(e), np.asarray(n))
+        for _ in range(2):
+            tp = roads.TunnelProfiles(FRAME, lambda key: f, elev)
+            ch = roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0))
+            parts = [p for p in tp.parts([f], (-128.0, -128.0, 128.0, 128.0)) if np.isfinite(np.asarray(p[3])).all()]
+            with tp.lock:
+                heights, mouths = dict(tp.heights), dict(tp.mouths)
+            if not cut:
+                s = [float(np.asarray(p[2])[i] @ t) for p in parts for i in (0, -1)]
+                cut[:] = [min(s), max(s), parts[0][1].width / 2 + roadmesh.TUNNEL_SHOULDER + 1.0]
+        return t, ground, ch, parts, heights, mouths
+
+    @staticmethod
+    def floors(tris, pts, lo, hi):
+        """Per point (n, 2): has it a face of tris (m, 3, 3) looking up over it, at a height in lo..hi (n,)?"""
+        nrm = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        out = np.zeros(len(pts), bool)
+        for a, b, c in tris[nrm[:, 2] > 0.5 * np.linalg.norm(nrm, axis=1)]:
+            v0, v1, v2 = b[:2] - a[:2], c[:2] - a[:2], pts - a[:2]
+            den = v0[0] * v1[1] - v1[0] * v0[1]
+            if abs(den) < 1e-12:
+                continue
+            p = (v2[:, 0] * v1[1] - v1[0] * v2[:, 1]) / den
+            q = (v0[0] * v2[:, 1] - v2[:, 0] * v0[1]) / den
+            zz = a[2] + p * (b[2] - a[2]) + q * (c[2] - a[2])
+            out |= (p >= -1e-9) & (q >= -1e-9) & (p + q <= 1 + 1e-9) & (zz >= lo) & (zz <= hi)
+        return out
+
+    def test_every_square_the_terrain_loses_has_a_floor_under_it(self):
+        sq = roadmesh.GRID_M
+        f4 = (np.arange(4) + 0.5) / 4
+        fx, fy = (v.ravel() for v in np.meshgrid(f4, f4))
+        cx4, cy4 = np.array([0.0, 1.0, 0.0, 1.0]), np.array([0.0, 0.0, 1.0, 1.0])
+        seen_front = seen_side = 0
+        for deg in (0.0, 33.0, 45.0, 90.0):
+            t, ground, ch, parts, heights, mouths = self.tube(math.radians(deg))
+            meshes = [m for m in (roadmesh.tunnel(ch, (0.0, 0.0, 0.0), ()), roadmesh.deck(ch, (0.0, 0.0, 0.0))) if m]
+            tris = np.concatenate([np.asarray(m[0], np.float64)[np.asarray(m[1], np.int64)] for m in meshes])
+            hw = parts[0][1].width / 2 + roadmesh.TUNNEL_SHOULDER
+            xy = np.concatenate([np.asarray(p[2], np.float64)[:, :2] for p in parts])
+            s_ = xy @ t
+            z_ = np.concatenate([np.asarray(p[3], np.float64) for p in parts])
+            o = np.argsort(s_)
+            xy, s_, z_ = xy[o], s_[o], z_[o]
+            seg = np.diff(xy, axis=0)
+            keep = np.hypot(*seg.T) > 1e-6
+            a_, seg = xy[:-1][keep], seg[keep]              # (the tube's own line, as the map's tile holds it)
+            out0, out1 = -seg[0] / np.hypot(*seg[0]), seg[-1] / np.hypot(*seg[-1])
+            for ox, oy in ((0.0, 0.0), (0.37, 0.81), (0.9, 0.13)):
+                n = 256
+                x0, y0 = ox * sq - n * sq / 2, oy * sq - n * sq / 2
+                gx, gy = x0 + np.arange(n) * sq, y0 + np.arange(n) * sq
+                u = ground(*np.meshgrid(gx, gy))
+                mask = roads.tunnel_hole_mask(parts, u, x0 + n * sq / 2, y0 + n * sq / 2, sq, heights, mouths)
+                iy, ix = np.nonzero(mask)
+                self.assertGreater(len(ix), 40, "the mouths are cut")
+                at = "direction %g, lattice (%g, %g)" % (deg, ox, oy)
+                # no square further from the tube than the tile builds
+                cor = np.c_[(gx[ix][:, None] + sq * cx4).ravel(), (gy[iy][:, None] + sq * cy4).ravel()]
+                front = np.maximum((cor - xy[0]) @ out0, (cor - xy[-1]) @ out1)
+                rel = cor[:, None, :] - a_[None, :, :]
+                along = np.clip((rel * seg[None]).sum(-1) / (seg * seg).sum(-1)[None], 0.0, 1.0)
+                side = np.hypot(*np.moveaxis(rel - along[..., None] * seg[None], -1, 0)).min(axis=1) - hw
+                self.assertLessEqual(float(front.max()), portals.HOLE_REACH + 1e-6, at)
+                self.assertLessEqual(float(side.max()), portals.HOLE_REACH + 1e-6, at)
+                seen_front += int((front > 0.3).sum())
+                seen_side += int((side > 0.3).sum())
+                # a floor under all of each
+                pts = np.c_[(gx[ix][:, None] + sq * fx).ravel(), (gy[iy][:, None] + sq * fy).ravel()]
+                fl = np.interp(np.clip(pts @ t, s_[0], s_[-1]), s_, z_)
+                ok = self.floors(tris, pts, fl - 1.0, fl + 0.6)
+                self.assertTrue(ok.all(), "%s: %.2f m2 of cut terrain with no floor under it" % (
+                    at, float((~ok).sum()) * (sq / 4) ** 2))
+        self.assertGreater(seen_front, 20, "squares in front of a mouth's line were cut: the case is measured")
+        self.assertGreater(seen_side, 20, "squares outside the walls were cut: the case is measured")
+
+    def test_the_floor_in_front_and_the_footings_lie_under_the_road_s_line(self):
+        """Where the terrain is kept they are under it: FOOT_DIP_M under the floor's line, never a second surface at
+        the road's height."""
+        t, ground, ch, parts, heights, mouths = self.tube(0.0)
+        m = roadmesh.tunnel(ch, (0.0, 0.0, 0.0), ())
+        tris = np.asarray(m[0], np.float64)[np.asarray(m[1], np.int64)]
+        hw = parts[0][1].width / 2 + roadmesh.TUNNEL_SHOULDER
+        x_mouth = min(float(np.asarray(p[2])[:, 0].min()) for p in parts)
+        z_mouth = float(np.asarray(parts[0][3])[0])
+        reach = portals.HOLE_REACH + roadmesh.FOOT_OVER_M
+        nrm = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+        up = tris[nrm[:, 2] > 0.5 * np.linalg.norm(nrm, axis=1)]
+        cen = up.mean(axis=1)
+        front = up[(cen[:, 0] < x_mouth - 0.01) & (np.abs(cen[:, 2] - z_mouth) < 0.3) & (np.abs(cen[:, 1]) < hw + reach)]
+        self.assertEqual(len(front), 2, "one floor in front of the mouth")
+        # (to the centimetre: the line as the map's tile holds it is not on the x axis to the millimetre)
+        self.assertAlmostEqual(float(front[..., 0].min()), x_mouth - reach, places=2)
+        self.assertAlmostEqual(float(np.abs(front[..., 1]).max()), hw + reach, delta=0.05)
+        self.assertTrue((front[..., 2] <= z_mouth - roadmesh.FOOT_DIP_M + 1e-9).all())
+        self.assertTrue((front[..., 2] >= z_mouth - roadmesh.FOOT_DIP_M - 0.02).all())
+        beside = up[(cen[:, 0] > x_mouth + 0.01) & (np.abs(cen[:, 1]) > hw) & (np.abs(cen[:, 1]) < hw + reach)
+                    & (np.abs(cen[:, 2] - z_mouth) < 0.3)]
+        self.assertGreaterEqual(len(beside), 4, "the footings, both sides")
+        self.assertTrue((beside[..., 2] <= z_mouth - roadmesh.FOOT_DIP_M + 0.02).all())
+
+    def test_a_low_tube_s_mouths_too(self):
+        """GitHub fork #248: a low tube's mouths are cut by their own rule (the squares from the flat band at the
+        floor up to the soil over the vault, up to roads.TUNNEL_HOLE_MARGIN outside its walls): 1.6 m2 of them had no
+        floor beside the walls of the low piece at Casagranda's south mouth (the replay of casagranda_portal)."""
+        sq = roadmesh.GRID_M
+        f4 = (np.arange(4) + 0.5) / 4
+        fx, fy = (v.ravel() for v in np.meshgrid(f4, f4))
+        sp = Spec(10.0, "paved", False, "primary")
+        hw = sp.width / 2 + roadmesh.TUNNEL_SHOULDER
+        seen_side = 0
+        for deg in (0.0, 33.0, 61.0):
+            t = np.array([math.cos(math.radians(deg)), math.sin(math.radians(deg))])
+            part = ("f.0#0", sp, np.array([-20.0 * t, 20.0 * t]), np.array([10.0, 10.0]), 0.0)
+            tun = types.SimpleNamespace(parts=lambda cells, box, part=part: [part], height=lambda fid: 5.0)
+            ch = roads._tunnel_chunks(tun, [], (-64.0, -64.0, 64.0, 64.0))
+            meshes = [m for m in (roadmesh.tunnel(ch, (0.0, 0.0, 0.0), ()), roadmesh.deck(ch, (0.0, 0.0, 0.0))) if m]
+            tris = np.concatenate([np.asarray(m[0], np.float64)[np.asarray(m[1], np.int64)] for m in meshes])
+            for ox, oy in ((0.0, 0.0), (0.37, 0.81), (0.9, 0.13)):
+                n = 128
+                x0, y0 = ox * sq - n * sq / 2, oy * sq - n * sq / 2
+                gx, gy = x0 + np.arange(n) * sq, y0 + np.arange(n) * sq
+                u = np.full((n, n), 10.0)
+                mask = roads.tunnel_hole_mask([part], u, x0 + n * sq / 2, y0 + n * sq / 2, sq, {"f.0#0": 5.0},
+                                              {"f.0#0": (True, True)})
+                iy, ix = np.nonzero(mask)
+                self.assertGreater(len(ix), 8, "the mouths are cut")
+                pts = np.c_[(gx[ix][:, None] + sq * fx).ravel(), (gy[iy][:, None] + sq * fy).ravel()]
+                seen_side += int((np.abs(pts @ np.array([-t[1], t[0]])) > hw + 0.05).sum())
+                ok = self.floors(tris, pts, np.full(len(pts), 9.0), np.full(len(pts), 10.6))
+                self.assertTrue(ok.all(), "direction %g, lattice (%g, %g): %.2f m2 of cut terrain with no floor under it"
+                                % (deg, ox, oy, float((~ok).sum()) * (sq / 4) ** 2))
+        self.assertGreater(seen_side, 10, "squares outside the walls were cut: the case is measured")
+
+    def test_no_footing_inside_a_tube_it_joins(self):
+        """A tube that joins another inside the hill (roads.tube_joins) has no footings in the other's room."""
+        main = TubeJunction.MAIN
+        stub = TubeJunction.stub(None)
+        tun = types.SimpleNamespace(parts=lambda cells, box: [main, stub])
+        ch = roads._tunnel_chunks(tun, [], (-50.0, -50.0, 250.0, 50.0))
+        m = roadmesh.tunnel(ch, (0.0, 0.0, 0.0), ())
+        tris = np.asarray(m[0], np.float64)[np.asarray(m[1], np.int64)]
+        cen = tris.mean(axis=1)
+        hw_main = main[1].width / 2 + roadmesh.TUNNEL_SHOULDER
+        low = (tris[..., 2].max(axis=1) < 10.0 - roadmesh.FOOT_DIP_M / 2) & (tris[..., 2].min(axis=1) > 9.5)
+        inside = low & (np.abs(cen[:, 1]) < hw_main - 0.05) & (np.abs(cen[:, 0] - 100.0) < 8.0)
+        self.assertEqual(int(inside.sum()), 0)
+        outside = low & (cen[:, 1] < -hw_main - 0.05) & (np.abs(cen[:, 0] - 100.0) < 8.0)
+        self.assertGreater(int(outside.sum()), 0, "its footings beside its own walls, outside the room")
 
 
 def types_none():

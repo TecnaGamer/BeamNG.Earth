@@ -44,6 +44,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict
+from concurrent.futures import Future
 from pathlib import Path
 from runtimeprofiler import ThreadPoolExecutor
 
@@ -694,12 +695,20 @@ def _stale(marks):
 
 
 def _replay(marks):
-    """A kept tile's marks (Dem._load_marked) said again in the reading thread: its builds are short too."""
+    """A kept tile's marks (Dem._load_marked) said again in the reading thread: its builds are short too, or not kept
+    when every fault of its making was a stand-in (revisit.fault(standin=True))."""
     if marks:
-        if marks[0]:
+        if marks[0] > marks[3]:
             revisit.fault(here=True)
+        if marks[3]:
+            revisit.fault(here=True, standin=True)
         if marks[1]:
             revisit.fault(lidar=True)
+
+
+def _standin_only(marks):
+    """Were the faults of a kept tile's making (Dem._load_marked's marks) all stand-ins?"""
+    return bool(marks) and marks[0] == marks[3] and not marks[1]
 
 
 class Dem:
@@ -1170,7 +1179,9 @@ class Dem:
                 xproc.release(lock)
 
     def _endpoint_standin(self, mk, url, kind):
-        """An unversioned demand answer. Even a cached 404 can affect a ground filter or an ancestor choice."""
+        """An unversioned demand answer. Even a cached 404 can affect a ground filter or an ancestor choice. Nothing in
+        this run answers it better (the pinned archive lacks the tile): a stand-in (revisit.fault(standin=True)), what
+        is built on it not kept but not short either (#222)."""
         if kind in SPECULATIVE + ("predownload",):
             raise Unpinned(f"no pinned Mapterhorn tile for {self.release}", url, netfetch.host_of(url))
         if revisit.endpoint_session():
@@ -1179,7 +1190,7 @@ class Dem:
             # switch (revisit.ENDPOINT_ENV); still never on disk, never mirrored)
             self._local.partial = True
         else:
-            self._partial()
+            self._partial(standin=True)
         with self._lock:
             entry = self._standins.get(mk)
         if entry is not None and time.monotonic() < entry[0]:
@@ -1743,12 +1754,13 @@ class Dem:
             if total <= 0.8 * MIRROR_MB * 1e6:
                 break
 
-    def _partial(self):
+    def _partial(self, standin=False):
         """This load used a stand-in (a failed fetch): its tile is not mirrored, and the builds reading it are short
         (revisit.fault: a source whose failure is no failed download, a lidar sheet that raised OSError, said nothing
-        before, and the stand-in went into the LRU unmarked)."""
+        before, and the stand-in went into the LRU unmarked). standin: an answer nothing in this run betters (the
+        unversioned endpoint's, or a tile made from one): not kept, not short (revisit.fault(standin=True))."""
         self._local.partial = True
-        revisit.fault(here=True)
+        revisit.fault(here=True, standin=standin)
 
     def _load_tile(self, key):
         """A decoded tile: from the mirror, else made (_make_tile) and, when it is all Mapterhorn's data as it will
@@ -1913,26 +1925,57 @@ class Dem:
         d = z - z0
         ax, ay = x >> d, y >> d
         key = (z0, ax, ay)
+        fut = run = None
         with self._lock:
             anc = self._lru.get(key)
             marks = self._lru_short.get(key)
             if anc is not None and _stale(marks):
                 anc = None
+            if anc is None:
+                # (one load of an ancestor at a time in this process: a z12 tile's descendants are made side by side,
+                # and each made it again, the others' mirror claims polled CLAIM_WAIT_S and their raw download's xproc
+                # lock polled too, #217. A load running is waited for, woken at its end; none: this thread's, a
+                # future of the key others wait for. One queued in the pool, not started, is not waited for (a pool
+                # worker waiting on the pool could deadlock): loaded here as below, owning no future of the key)
+                fut = self._inflight.get(key)
+                if fut is None:
+                    run, own = revisit.task(self._load_marked)
+                    fut = self._inflight[key] = revisit.bind(Future(), own)
+                    fut.set_running_or_notify_cancel()
+                elif not (fut.running() or fut.done()):
+                    fut = None
         if anc is not None:
             _replay(marks)
             if marks:           # (an ancestor kept short: the tile made from it is a stand-in too, never mirrored)
-                self._partial()
+                self._partial(standin=_standin_only(marks))
         else:
-            # (in this thread: a pool worker waiting on the pool could deadlock). It owns no future of the key, so it
-            # publishes a complete tile only: a stand-in stays this descendant's (its faults are this reader's, and the
-            # descendant is partial: _load_tile), not put in the LRU, where tiles() would hand it out ahead of the
-            # owner's healthy load still pending
-            anc, marks = self._load_marked(key)
+            # (made in this thread, its own or with no future of the key). It publishes a complete tile only: a
+            # stand-in stays its readers' (their faults: run's scopes and the future's takers; the descendant is
+            # partial: _load_tile), not put in the LRU, where tiles() would hand it out ahead of an owner's healthy load
+            # still pending
+            if fut is None:
+                anc, marks = self._load_marked(key)
+            elif run is None:
+                anc, marks = fut.result()       # (its faults are this reader's: revisit.bind)
+            else:
+                try:
+                    anc, marks = run(key)
+                except BaseException as e:
+                    with self._lock:
+                        if self._inflight.get(key) is fut:
+                            del self._inflight[key]
+                    fut.set_exception(e)
+                    raise
             if marks is None:
                 with self._lock:
                     self._lru_put(key, anc, marks)
-            else:
-                self._partial()     # (the descendant made from it is a stand-in too: never mirrored)
+            if run is not None:
+                with self._lock:
+                    if self._inflight.get(key) is fut:
+                        del self._inflight[key]
+                fut.set_result((anc, marks))
+            if marks:
+                self._partial(standin=_standin_only(marks))     # (the descendant is a stand-in too: never mirrored)
         fast.require(565, "DEM ancestor resampling")
         return fast._ef.dem_ancestor(anc, d, x, y)
 
@@ -2027,12 +2070,12 @@ class Dem:
             self._lru_short.pop(self._lru.popitem(last=False)[0], None)
 
     def _load_marked(self, key):
-        """(_load_tile(key), its marks): (faults, lidar rule faults) when making it read something short (a stand-in
-        for a failed download), else None. Its faults reach this thread's builds as they happen (its own scope is
-        inside theirs)."""
+        """(_load_tile(key), its marks): (faults, lidar rule faults, when made, stand-ins of the faults) when making it
+        read something short (a stand-in for a failed download, the unversioned endpoint's answer), else None. Its
+        faults reach this thread's builds as they happen (its own scope is inside theirs)."""
         with revisit.scope() as made:
             a = self._load_tile(key)
-        return a, ((made.n, made.lidar, time.monotonic()) if made.n or made.lidar else None)
+        return a, ((made.n, made.lidar, time.monotonic(), made.standin) if made.n or made.lidar else None)
 
     def block_max(self, z, x, y, block):
         """Highest elevation in every block x block pixel square of tile (z, x, y): a (TILE / block)²

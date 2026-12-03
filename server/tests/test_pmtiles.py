@@ -848,9 +848,16 @@ class MapDataTest(Base):
         c = mapdata._bare_error(e)
         self.assertEqual((type(c), str(c), c.errno, c.strerror, c.filename), (type(e), str(e), 2, e.strerror,
                                                                                 "/data/x.parquet"))
-        e2 = OSError(18, "Invalid cross-device link", "/a", None, "/b")
+        # (filename2 set, not passed: the constructor's 4th argument is winerror, on Windows "[WinError None]")
+        e2 = OSError(18, "Invalid cross-device link", "/a")
+        e2.filename2 = "/b"
         c2 = mapdata._bare_error(e2)
         self.assertEqual((type(c2), str(c2), c2.filename, c2.filename2), (type(e2), str(e2), "/a", "/b"))
+        # (an error as Windows raises it, its winerror in its text: elsewhere the argument is ignored)
+        e3 = FileNotFoundError(2, "The system cannot find the path specified", "C:/x/a", 3, "C:/x/b")
+        c3 = mapdata._bare_error(e3)
+        self.assertEqual((type(c3), str(c3), getattr(c3, "winerror", None), c3.filename, c3.filename2),
+                         (type(e3), str(e3), getattr(e3, "winerror", None), "C:/x/a", "C:/x/b"))
         try:
             raise netfetch.Offline("offline: u", "u", "h")
         except netfetch.Offline as raised:
