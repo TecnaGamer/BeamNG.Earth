@@ -6140,15 +6140,23 @@ def cut_outside(pts, blockers, spacing=2.0, min_piece=None):
 class _TileRoads:
     """A tile's roads [(fid, spec, pts, lon)] packed once as blockers (their centre lines xy, in order): segs (m, 4),
     starts (R + 1,) (a line of < 2 points: none), boxes (R, 4) (earthfast.road_cut_boxes), and the per-road arrays
-    build_tile's cut lists are made of (masks of them: _RoadCuts)."""
+    build_tile's cut lists are made of (masks of them: _RoadCuts). halves: per road its drawn half width per segment
+    ((k - 1,), its tapers: build_tile's) or None (its own all along): dseg (m,), each segment's change of its road's
+    half (a cut is where the road is drawn: GitHub fork #331)."""
 
-    def __init__(self, roads):
+    def __init__(self, roads, halves=None):
         import fast
         fast.require(240, "road_cut_boxes")
         self.lines = [p2[:, :2] for _f2, _s2, p2, _l2 in roads]
         self.fids = np.empty(len(roads), object)
         self.fids[:] = [f2 for f2, _s2, _p2, _l2 in roads]
         self.half = np.array([s2.width / 2 for _f2, s2, _p2, _l2 in roads], np.float64)
+        self.halves = list(halves) if halves is not None else [None] * len(roads)
+        self.dseg = None
+        if any(hv is not None for hv in self.halves):
+            self.dseg = np.ascontiguousarray(np.concatenate(
+                [np.zeros(len(ln) - 1) if hv is None else np.asarray(hv, np.float64) - h0
+                 for hv, h0, ln in zip(self.halves, self.half.tolist(), self.lines) if len(ln) >= 2]))
         self.index = {}
         for j, f2 in enumerate(self.fids.tolist()):
             self.index.setdefault(f2, []).append(j)
@@ -6214,7 +6222,11 @@ class _RoadCuts:
         """(n,) bool: the points (n, 2) within a cut's half width of its line."""
         import fast
         r = self.roads
-        out = np.asarray(fast._ef.inside_road_cuts(pts, r.segs, r.starts, r.boxes, self.keep, self.hw))
+        if r.dseg is None:
+            out = np.asarray(fast._ef.inside_road_cuts(pts, r.segs, r.starts, r.boxes, self.keep, self.hw))
+        else:                           # (each segment where its road is drawn: its tapers)
+            fast.require(685, "inside_road_cuts (dseg)")
+            out = np.asarray(fast._ef.inside_road_cuts(pts, r.segs, r.starts, r.boxes, self.keep, self.hw, r.dseg))
         if self.extra:
             segs, starts, hws = _blocker_segments(self.extra)
             out = out | np.asarray(fast._ef.inside_blockers(pts, segs, starts, hws))
@@ -6931,7 +6943,7 @@ def join_walk_ends(runs, carriageways):
             continue                            # opposite sides of the streets: not one sidewalk
         gap_pts = np.linspace(pi_[-1], pj_[0], max(2, int(L / 2.0) + 2))[1:-1]
         hw = 0.25 * (ri["w"] + rj["w"])
-        if any(_seg_dist_min(cl, q[:2]) < h + hw * 0.5 for cl, h in carriageways for q in gap_pts):
+        if any(_inside_half(cl, h, q[:2], hw * 0.5) for cl, h in carriageways for q in gap_pts):
             continue                            # the gap would cross a road
         used.update((a, b))
         pts = np.vstack([pi_, gap_pts, pj_]) if len(gap_pts) else np.vstack([pi_, pj_])
@@ -6948,6 +6960,21 @@ def join_walk_ends(runs, carriageways):
         runs[kj] = None
         alias[kj] = ki
     return [r for r in runs if r is not None]
+
+
+def _inside_half(line, half, p, margin=0.0):
+    """Whether p lies within half + margin of the polyline line (k, 2): half a number, or per segment ((k - 1,): a
+    road's drawn half along it, build_tile's)."""
+    if np.ndim(half) == 0:
+        return _seg_dist_min(line, p) < float(half) + margin
+    a = np.asarray(line, np.float64)[:, :2]
+    if len(a) < 2:
+        return False
+    d = a[1:] - a[:-1]
+    l2 = np.maximum((d * d).sum(1), 1e-12)
+    t = np.clip(((p[0] - a[:-1, 0]) * d[:, 0] + (p[1] - a[:-1, 1]) * d[:, 1]) / l2, 0.0, 1.0)
+    dist = dnp.hypot(p[0] - (a[:-1, 0] + t * d[:, 0]), p[1] - (a[:-1, 1] + t * d[:, 1]))
+    return bool(np.any(dist < np.asarray(half, np.float64) + margin))
 
 
 def _seg_dist_min(line, p):
@@ -17168,10 +17195,21 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     import franceroads
     paint_continuations = franceroads.continuations(roads) if franceroads.ON else set()
     paint_joins = rampmerges.through_joins(roads, going_on)
+    # (each road's tapers and its drawn width along it: road_tapers)
+    road_tp, road_ws = [], []
+    for fid, spec, pts, _lon in roads:
+        tp, ws = None, None
+        if fid in seen:
+            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
+            if tp:
+                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                ws = taper_widths(spec.width, tp, tlo, tla)
+        road_tp.append(tp)
+        road_ws.append(ws)
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
-    # and road was O(roads^2) a tile, each packed again for the kernel)
+    # and road was O(roads^2) a tile, each packed again for the kernel; each where it is drawn, its tapers)
     if roads:
-        tr = _TileRoads(roads)
+        tr = _TileRoads(roads, [None if ws is None else (ws[:-1] + ws[1:]) / 4 for ws in road_ws])
         fids_l = tr.fids.tolist()
         straight_of, stems_of, going_of = _pairs_of(straight), _pairs_of(stems), _pairs_of(going_on)
         paintc_of, cornered_of = _pairs_of(paint_continuations), _pairs_of(cornered)
@@ -17195,13 +17233,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if roadwear.tier_of(wear) > 0:
             grassy, leaves = roadwear.verges(frame, roads, cover_fn, has_sidewalks,
                                              roadwear.fall_of(wear, frame.lat0) if roadwear.tier_of(wear) >= 2 else 0.0)
-    for fid, spec, pts, lon in roads:
-        ws = None                               # (tapered where it meets a road of another width: road_tapers)
-        if fid in seen:
-            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
-            if tp:
-                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                ws = taper_widths(spec.width, tp, tlo, tla)
+    for (fid, spec, pts, lon), tp, ws in zip(roads, road_tp, road_ws):
+        # (ws: tapered where it meets a road of another width, road_tapers)
         half = spec.width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4  # surface paints each segment at its mean
         traffic_lines.append((half, pts))
         sh = None                               # (its lines shifted at a merge / split: lane_shifts)
@@ -17376,7 +17409,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             exclude=lambda a, b: ((a, b) in straight or rampmerges.related(a, b, merge_layouts)
                                   or rampmerges.continuation(a, spec_of[a], b, spec_of[b], paint_joins))))
     if walks is not None:
-        runs_near = join_walk_ends(runs_near, [(p2[:, :2], s2.width / 2) for _, s2, p2, _ in roads]
+        runs_near = join_walk_ends(runs_near, [(p2[:, :2], s2.width / 2 if hv is None else hv)
+                                               for (_, s2, p2, _), hv in zip(roads, tr.halves if roads else ())]
                                    + list(walk_cuts) + rail_cuts    # (a cut's gap stays open: a driveway, a railway)
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks])
         for fid, run, style in mapped_walks:

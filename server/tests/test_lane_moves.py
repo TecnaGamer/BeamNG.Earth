@@ -226,6 +226,28 @@ class LaneLinesGoOnTest(unittest.TestCase):
         self.assertEqual(list(roads.lane_moves(f)), [(), ()])
 
 
+class SidewalksGoOnTest(unittest.TestCase):
+    def test_sidewalks_run_through_the_joint(self):
+        """In town the 1 + 1 road's sidewalks go on into the 2 + 1 road's: each road cuts the other's walks only where
+        it is drawn (its taper at the joint: 3.3 m from its line there, not its own 4.95; _TileRoads' halves), so no
+        gap opens either side of the joint (Popoli, the first build of #331: 4 to 5 m each side)."""
+        f = road_pair((2, 3), (None, {"lanes:forward": "2", "lanes:backward": "1"}))
+        town = lambda la, lo: np.ones(np.shape(la), bool)       # noqa: E731
+        self.assertTrue(roads.has_sidewalks(roads.road_specs(f, town)[0]))
+        walks = []
+        for ty in (-1, 0):
+            roads.build_tile(FRAME, 1, ty, [f], flat, urban_fn=town, walks=walks, terrain_paint=False)
+        for side_y in (1.0, -1.0):          # (the north walks, then the south)
+            spans = sorted((float(np.min(p[:, 0])), float(np.max(p[:, 0])))
+                           for p in (np.asarray(w["pts"], np.float64) for w in walks if "pts" in w)
+                           if np.sign(np.mean(p[:, 1])) == side_y)
+            reach = JOINT - 40.0            # (the runs' union from 40 m before the joint)
+            for a, b in spans:
+                if a <= reach + 0.5:
+                    reach = max(reach, b)
+            self.assertGreater(reach, JOINT + 40.0, (side_y, "a gap", spans))
+
+
 class LinePointsTest(unittest.TestCase):
     def test_a_line_follows_its_taper_between_the_maps_points(self):
         """An 85 m way of two points whose lines move over its last 38 m (the SR17 at Popoli): the lines are laid at

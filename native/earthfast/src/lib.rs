@@ -8108,7 +8108,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // width; a road with lanes the one it meets has not tapers even at one width, as long as its added lanes ask; rows
     // (T, 7) with the road met and its end
     // 685: road_tapers by sides (GitHub fork #331): attrs (n, 16) with each road's offset at its ends, a one-way
-    // road's added side and whether it is laid by lanes; rows (T, 8) with the joint's centre
+    // road's added side and whether it is laid by lanes; rows (T, 8) with the joint's centre; inside_road_cuts' dseg
+    // (each segment's drawn half width)
     m.add("VERSION", 685)?;
     Ok(())
 }
