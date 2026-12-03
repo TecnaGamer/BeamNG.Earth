@@ -1017,15 +1017,34 @@ def generation():
     import blockcache
     import plancache
     g = {"code": code_key(), "block": blockcache._code_id(), "plans": plancache.plans_format(),
-         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version())}
+         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version()),
+         "names": sorted(k for k in os.environ if keyed_env(k))}
     g["id"] = hashlib.sha1(repr((g["code"], g["block"], g["plans"])).encode()).hexdigest()[:16]
     return g
 
 
+# (tq259 round 15, Codex r259o-roadfix B1) The plan-format parts of RETIRED outputs (plancache.plans_format once
+# appended them; no code makes those outputs any more): "rst" (".rst1" - ".rst7", BNE_ROADSYS_TUNNELS, the road system's
+# tunnel record, removed in round 14). A generation whose plans carry one is never an older version to show: its road
+# tiles and terrain blocks (their stored hole masks) are the retired output's. Add a part here when its output goes.
+RETIRED_PLAN_PARTS = ("rst",)
+
+
+def retired(gen):
+    """Does generation gen carry a key part of an output this code no longer makes: a retired plan part
+    (RETIRED_PLAN_PARTS) or, when its record names its build switches ("names"), one retired since (NOT_SWITCHES)?"""
+    toks = str(gen.get("plans", "")).split(".")
+    if any(re.fullmatch(re.escape(p) + r"\d*", t) for p in RETIRED_PLAN_PARTS for t in toks):
+        return True
+    names = gen.get("names")
+    return isinstance(names, list) and any(n in NOT_SWITCHES for n in names)
+
+
 def readable(gen, kind):
-    """Can this code (and the mod) read generation gen's items of kind?"""
+    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()):
+    every older item read goes through here (_alias for each kind, blockcache.Build.stale_hit for a block)."""
     r = gen.get("read") or {}
-    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version()
+    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and not retired(gen)
 
 
 def _gens_path(cache_dir):
@@ -1065,18 +1084,22 @@ def register(cache_dir, now=None):
 
 def older(cache_dir, now=None):
     """The generations a stale scope may fall back to: those of the file that are not this one, were the server's own
-    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most. [] with the switch off, the
-    revisit cache off or a pinned world."""
+    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most; never a retired one
+    (retired(): a key part of an output no code makes, whatever the override). [] with the switch off, the revisit cache
+    off or a pinned world."""
     if not (STALE_ON and ON):
         return []
     now = time.time() if now is None else now
     cur = generation()
     keep_s = stale_days() * 86400.0
     # (BNGE_STALE_ANY_SWITCHES: tests only, a generation of other build switches counts too: a real change of
-    # the roads and the ground to swap, made with a switch instead of an update)
+    # the roads and the ground to swap, made with a switch instead of an update. Only one whose record names its
+    # switches, none retired: a record written before generations named theirs is of unknown switches, and a switch
+    # retired since keys as unset here, so its generation's items are an output nothing makes now; tq259 round 15)
     any_switches = bool(os.environ.get("BNGE_STALE_ANY_SWITCHES"))
     gens = [g for g in _read_gens(cache_dir)
-            if g["id"] != cur["id"] and (any_switches or g["switches"] == cur["switches"]) and now - g["t"] <= keep_s]
+            if g["id"] != cur["id"] and not retired(g) and now - g["t"] <= keep_s
+            and (g["switches"] == cur["switches"] or (any_switches and isinstance(g.get("names"), list)))]
     gens.sort(key=lambda g: -g["t"])
     return gens[:STALE_GENS]
 
