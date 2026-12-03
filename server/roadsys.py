@@ -1136,10 +1136,13 @@ def _run_lines(cell_fn, home, frame):
     """approach_run's neighbourhood of map cell home: (lines [(points (n, 2) in frame, [(arc m, connector id)], [arc m
     of each tagged structure or tunnel range's ends])], {feature: line index}) of every road line in the 3 x 3 cells
     round it (each feature once: home's copy first, then the cells as str() sorts them; single-part lines only).
-    Memoised per frame and cell; None when a cell cannot be read."""
+    Memoised per frame and cell only when complete (tq259 r12, Codex r259e P2 2, I2: a read that faulted, or a cell's
+    stand-in layer (_bnge_fallback), is answered this once, revisit.fault(here=True), and read again by the next call:
+    never cached as a complete result); None when a cell cannot be read."""
     import dnp
     import mapcells
     import roads
+    import revisit
     mk = (_frame_key(frame), str(home))
     with _memo_lock:
         got = _run_memo.get(mk)
@@ -1149,11 +1152,18 @@ def _run_lines(cell_fn, home, frame):
     keys = [mapcells.CellKey(home.z, (home.x + dx) % n, home.y + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
             if 0 <= home.y + dy < n]
     keys = [home] + sorted((k for k in keys if str(k) != str(home)), key=str)
+    with revisit.scope() as rd:
+        feats_of = []
+        for k in keys:
+            feats = cell_fn(k)
+            if feats is None:
+                return None
+            feats_of.append(feats)
+    stand = any("_bnge_fallback" in getattr(f, "__dict__", {}) for f in feats_of)
+    if stand:
+        revisit.fault(here=True)
     lines, index = [], {}
-    for k in keys:
-        feats = cell_fn(k)
-        if feats is None:
-            return None
+    for feats in feats_of:
         if not len(feats):
             continue
         table = feats.rules.get("connectors")
@@ -1180,10 +1190,11 @@ def _run_lines(cell_fn, home, frame):
             index[fid] = len(lines)
             lines.append((xy, sorted(nodes), stops))
     got = (lines, index)
-    with _memo_lock:
-        if len(_run_memo) > 64:
-            _run_memo.clear()
-        _run_memo[mk] = got
+    if rd.complete and not stand:
+        with _memo_lock:
+            if len(_run_memo) > 64:
+                _run_memo.clear()
+            _run_memo[mk] = got
     return got
 
 
@@ -1389,7 +1400,10 @@ def chain_heights(store, comp, parts, ground_ll=None):
         ep = np.asarray(ends_ll, np.float64)
         la, lo, _ = sf.enu_to_geodetic(ep[:, 0], ep[:, 1], 0.0)
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        g = np.asarray(store.elev(la, lo), np.float64).reshape(-1)
+        # (tq259 r12, Codex r259e P2 2, I2: by station_reads, one run per end: an end whose ground is not at hand is
+        # NaN, as an elev returning NaN there (that end kept on its profile), the build not kept; 8802dd9cf's raise
+        # discarded the whole chain's profile)
+        g = station_reads(store.elev, (la, lo), np.arange(len(la) + 1))
         gu = np.asarray(sf.geodetic_to_enu(la, lo, g)[2], np.float64)
         gu = np.where(np.isfinite(gu), gu, np.nan)
         # (M5: an end whose approach point lies on another deck of the chain is no abutment: the deck goes on there
@@ -1725,9 +1739,12 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
 
 def _legacy_asked(legacy, feat, la, lo):
     """(tq259 r259d sweep, Codex P2 1's scope) pins_near's legacy(feat, la, lo) for one tunnel range: a read not at
-    hand there (dem.DemUnavailable, netfetch.FetchError: the tunnel store's cells or solve) is that range not asked, the
-    record's own (as a range whose mouth point did not convert, or past LEGACY_REACH_M), the build faulted (here: not
-    kept, asked again); it raised to blockworker._profile_pins and every pin of the query was lost."""
+    hand there (dem.DemUnavailable, netfetch.FetchError: the tunnel store's cells or solve) is answered legacy (True),
+    the build faulted (here: not kept, asked again). (tq259 r12, Codex r259e P2 2, I2: ONE answer for an unavailable
+    record, whether its read raised or returned an unavailable square: roads.feature_legacy's None square (tunnelrec
+    builds nothing) is legacy, and so is the solver's fallback without a record: the floor the build draws. r259d
+    answered a raise False, the record's own, which the build did not draw.) It raised to blockworker._profile_pins
+    before r259d and every pin of the query was lost. Any other exception is not data: raised."""
     import dem
     import netfetch
     import revisit
@@ -1735,7 +1752,7 @@ def _legacy_asked(legacy, feat, la, lo):
         return bool(legacy(feat, la, lo))
     except (dem.DemUnavailable, netfetch.FetchError):
         revisit.fault(here=True)
-        return False
+        return True
 
 
 def _box_out(la, lo, g0, g1, h0, h1):
