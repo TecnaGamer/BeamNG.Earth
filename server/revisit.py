@@ -141,8 +141,52 @@ def scoped_call(fn, *a, **k):
 
 
 def all_complete(builds):
-    """Every Build of builds (None: not checked) complete."""
-    return all(b is None or b.complete for b in builds)
+    """Every Build of builds complete (saveable; None: no fault record, not complete)."""
+    return all(saveable(b) for b in builds)
+
+
+def saveable(b):
+    """Rule K (tq265): bytes a render made may be kept for reuse (a revisit item, a memo) only with its fault record,
+    complete: b its Build (scope / begin / received). None (not checked) is not saveable."""
+    return b is not None and b.complete
+
+
+def record(b):
+    """b's fault record as plain numbers (n, lidar, until): what a value made in b's scope carries across a handoff
+    (stamp; read back with received / taken): the faults of the process's uncovered threads meanwhile count
+    (Build.complete)."""
+    return int(b.n + (_orphans[0] - b.orphans0)), int(b.lidar), b.until
+
+
+class Stamped(tuple):
+    """A tuple result with its fault record (stamp): .revisit_faults pickles with it (a pool process's result)."""
+
+
+def stamp(obj, b):
+    """Rule K round 2 (tq265), carry: obj (a value made in b's scope that crosses into another: a pool process's
+    result, a memo entry, a Built handed to a later render) with b's record (record); a tuple becomes a Stamped.
+    The consumer takes it (received) inside the scope that keeps what it shapes."""
+    if type(obj) is tuple:
+        obj = Stamped(obj)
+    obj.revisit_faults = record(b)
+    return obj
+
+
+def taken(rec):
+    """A Build of a value's record rec (record; None: a value with no record, short: not checked is not kept), its
+    faults also this thread's open scopes' (take): call it where the value is taken, inside the consuming scope."""
+    n, lidar, until = (1, 0, None) if rec is None else rec
+    own = _Task()
+    own.n, own.lidar, own.until = int(n), int(lidar), until
+    take(own)
+    b = Build()
+    b.n, b.lidar, b.until = own.n, own.lidar, own.until
+    return b
+
+
+def received(obj):
+    """taken(obj's record): obj made in another scope or process (stamp: obj.revisit_faults)."""
+    return taken(getattr(obj, "revisit_faults", None))
 
 
 class scope:
