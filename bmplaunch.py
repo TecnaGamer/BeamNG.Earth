@@ -554,12 +554,35 @@ def wait_ready(proc, timeout=READY_S):
     return False
 
 
+def taskkill_tree(pid, timeout=10):
+    """Windows: stop pid with its process tree (taskkill /T /F), threadless and bounded (tq259 round 16, Codex r259t
+    P2-1): one Popen with stdin/stdout/stderr DEVNULL and a wait with a deadline. Not subprocess.run(capture_output=
+    True): CPython 3.12 starts a reader thread per PIPE on Windows before it checks the timeout, and run()'s
+    communicate() after a timeout has no deadline; launcher.taskkill_tree's twin (bmplaunch imports no launcher).
+    After the timeout: the taskkill itself is killed and waited for once more (1 s), never without a deadline.
+    Returns taskkill's exit code, or None (not started, or still running)."""
+    try:
+        p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return None
+    try:
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+            return p.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+
 def stop(proc):
     if proc is None or proc.poll() is not None:
         return
     try:
         if IS_WIN:      # (with what it started: a self-updated launcher runs on as its child, GitHub #727)
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+            if taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
+                raise subprocess.TimeoutExpired("taskkill", 10)
         else:
             proc.terminate()
         proc.wait(timeout=10)

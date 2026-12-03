@@ -264,6 +264,28 @@ def clear_cache(given):
 
 # --- the server -----------------------------------------------------------------------------------
 
+def taskkill_tree(pid, timeout=10):
+    """Windows: stop pid with its process tree (taskkill /T /F), threadless and bounded (tq259 round 16, Codex r259t
+    P2-1): one Popen with stdin/stdout/stderr DEVNULL and a wait with a deadline. Not subprocess.run(capture_output=
+    True): CPython 3.12 starts a reader thread per PIPE on Windows before it checks the timeout, and run()'s
+    communicate() after a timeout has no deadline; on the parent watcher's path either kept the stop from its _exit.
+    After the timeout: the taskkill itself is killed and waited for once more (1 s), never without a deadline.
+    Returns taskkill's exit code, or None (not started, or still running)."""
+    try:
+        p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return None
+    try:
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+            return p.wait(timeout=1)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+
 def _aside_channel():
     """A way to say the parent watcher's lines that never blocks or starts anything on the watcher's own path (tq259
     round 9, Codex r259n P2 #3; round 6, r259e #1 before it): a queue drained by a thread of its own, started here,
@@ -370,9 +392,9 @@ def watch_parent(world_server=False):
                         cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
                 except Exception:
                     pass
-                try:            # (bounded: a taskkill that never returns cannot keep _exit away)
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True,
-                                   timeout=10)
+                try:            # (bounded and threadless: a taskkill that never returns cannot keep _exit away,
+                    # its output is not read, round 16)
+                    taskkill_tree(os.getpid(), timeout=10)
                 except Exception:
                     pass
             else:
@@ -1248,7 +1270,8 @@ def stop_server(proc):
                     return
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+            if taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
+                raise subprocess.TimeoutExpired("taskkill", 10)
         else:
             signal_group(proc, signal.SIGTERM)  # (only while unreaped: a follower may reap it meanwhile, round 8)
         proc.wait(15)

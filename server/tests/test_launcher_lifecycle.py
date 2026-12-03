@@ -135,18 +135,17 @@ class ServerReadinessTest(unittest.TestCase):
     def test_windows_server_gets_time_to_flush_before_forced_stop(self):
         with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "row"), \
                 mock.patch.object(launcher._srvrestart(), "request_stop", return_value=True) as stop, \
-                mock.patch.object(launcher.subprocess, "run") as taskkill:
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=taskkill_double(log := [])):
             proc = mock.Mock(pid=1234)
             proc.poll.return_value = None
             launcher.stop_server(proc)
             stop.assert_called_once_with(1234)
             proc.wait.assert_called_once_with(15)
-            taskkill.assert_not_called()
+            self.assertEqual(log, [], "no taskkill")
 
             proc.wait.side_effect = [subprocess.TimeoutExpired("earthd", 15), 0]
             launcher.stop_server(proc)
-            taskkill.assert_called_once_with(["taskkill", "/T", "/F", "/PID", "1234"],
-                                            capture_output=True, timeout=10)
+            check_taskkill(self, log, 1234)     # (bounded, threadless: round 16, Codex r259t P2-1)
 
     def test_os_selected_port_accepts_only_a_valid_bound_port(self):
         import tempfile
@@ -523,8 +522,8 @@ class Round7StopOrderTest(unittest.TestCase):
                 mock.patch.object(launcher.os, "getppid", return_value=1), \
                 mock.patch.object(launcher.os, "getpgid", return_value=77, create=True), \
                 mock.patch.object(launcher.os, "killpg", create=True, side_effect=lambda *a: order.append("killpg")), \
-                mock.patch.object(launcher.subprocess, "run",
-                                  side_effect=taskkill or (lambda *a, **k: order.append(("taskkill", k.get("timeout"))))), \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=taskkill_as_popen(
+                    taskkill or (lambda *a, **k: order.append(("taskkill", k.get("timeout")))))), \
                 mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: order.append("exit")), \
                 mock.patch.object(launcher.time, "sleep"), \
                 mock.patch.object(threading.Thread, "start", start), \
@@ -616,8 +615,8 @@ class Round8WindowsParentDeathTest(Round7StopOrderTest):
                 mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
                 mock.patch("ctypes.WinDLL", create=True, return_value=k32), \
                 mock.patch.object(launcher, "_srvrestart", return_value=sr), \
-                mock.patch.object(launcher.subprocess, "run",
-                                  side_effect=lambda *a, **k: order.append(("taskkill", k.get("timeout")))), \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=taskkill_as_popen(
+                    lambda *a, **k: order.append(("taskkill", k.get("timeout"))))), \
                 mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: order.append("exit")), \
                 mock.patch.object(launcher.time, "sleep"), \
                 mock.patch.object(threading.Thread, "start", start), \
@@ -755,7 +754,8 @@ class Round9WatcherNoThreadTest(unittest.TestCase):
                 mock.patch.object(launcher.os, "getppid", return_value=1), \
                 mock.patch.object(launcher.os, "getpgid", return_value=77, create=True), \
                 mock.patch.object(launcher.os, "killpg", create=True), \
-                mock.patch.object(launcher.subprocess, "run", side_effect=taskkill or (lambda *a, **k: None)), \
+                mock.patch.object(launcher.subprocess, "Popen",
+                                  side_effect=taskkill_as_popen(taskkill or (lambda *a, **k: None))), \
                 mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: done.append("exit")), \
                 mock.patch.object(launcher.time, "sleep"), \
                 mock.patch.object(threading.Thread, "start", start), \
@@ -795,6 +795,235 @@ class Round9WatcherNoThreadTest(unittest.TestCase):
     def test_windows_access_denied_retry(self):
         self.check(*self.watch(True, open_errors=(5, 87)), ["cannot confirm launcher state (Windows error 5)",
                                                             "the launcher is gone"])
+
+
+def taskkill_double(log, wait=None, spawn=None):
+    """A subprocess.Popen double for the Windows taskkill (tq259 round 16, Codex r259t P2-1). subprocess.run itself is
+    NOT replaced: a run(capture_output=True) shows here as its stdout/stderr PIPEs and its communicate() (the reader
+    threads CPython 3.12 starts on Windows, and the deadline-free communicate() after a timeout)."""
+    def make(args, *a, **kw):
+        log.append(("popen", list(args), dict(kw)))
+        if spawn:
+            spawn(args, kw)
+        p = mock.MagicMock(pid=999, returncode=None, stdin=None, stdout=None, stderr=None)
+        p.__enter__.return_value = p
+        p.__exit__.return_value = False
+
+        def w(timeout=None):
+            log.append(("wait", timeout))
+            return wait(timeout) if wait else 0
+        p.wait.side_effect = w
+        p.communicate.side_effect = lambda *a, **k: (log.append(("communicate", k.get("timeout"))), (None, None))[1]
+        p.kill.side_effect = lambda: log.append(("kill",))
+        p.poll.side_effect = lambda: 0
+        return p
+    return make
+
+
+def taskkill_as_popen(fn):
+    """The older tests' taskkill fakes, fn(args, timeout=...) as they were for subprocess.run, behind a Popen double
+    (round 16: the taskkill is a Popen and a bounded wait): fn runs at the first wait with that wait's timeout, so
+    what it raises (OSError, TimeoutExpired) comes from there; the wait after the kill returns."""
+    def make(args, *a, **kw):
+        waits = []
+
+        def wait(timeout):
+            waits.append(timeout)
+            if len(waits) == 1:
+                fn(args, timeout=timeout)
+            return 1
+        return taskkill_double([], wait)(args, *a, **kw)
+    return make
+
+
+def check_taskkill(case, log, pid, timed_out=False):
+    """One threadless, bounded taskkill: Popen with stdin/stdout/stderr DEVNULL (no capture_output, no PIPE), never
+    communicate(), every wait with a timeout of at most 10 s; after a timeout, kill and one more bounded wait."""
+    popens = [e for e in log if e[0] == "popen"]
+    case.assertEqual(len(popens), 1, log)
+    _, args, kw = popens[0]
+    case.assertEqual(args, ["taskkill", "/T", "/F", "/PID", str(pid)])
+    for name in ("stdin", "stdout", "stderr"):
+        case.assertIs(kw.get(name), subprocess.DEVNULL, (name, kw))
+    case.assertNotIn("capture_output", kw)
+    case.assertNotIn(subprocess.PIPE, kw.values(), kw)
+    case.assertFalse([e for e in log if e[0] == "communicate"], log)
+    waits = [e[1] for e in log if e[0] == "wait"]
+    case.assertTrue(waits, log)
+    for t in waits:
+        case.assertIsNotNone(t, log)
+        case.assertTrue(0 < t <= 10, log)
+    if timed_out:
+        case.assertIn(("kill",), log)
+        case.assertEqual(len(waits), 2, log)
+
+
+class Round16TaskkillTest(unittest.TestCase):
+    """tq259 round 16 (Codex r259t P2-1): nothing on the parent-death path starts a thread or blocks unbounded. The
+    Windows taskkill (the watcher's, the launcher's stop, BeamMP's stop) is one Popen with stdin/stdout/stderr DEVNULL
+    and a bounded wait: no capture_output (CPython 3.12 starts a reader thread per PIPE on Windows before it checks
+    the timeout, and run()'s communicate() after a timeout has no deadline)."""
+
+    def watch(self, wait=None, spawn=None, world_server=False):
+        import threading
+        import time as _t
+        log, done, made = [], [], []
+        real_start = threading.Thread.start
+
+        def start(t):
+            made.append((threading.current_thread().name, t.name))
+            real_start(t)
+        k32 = mock.MagicMock()
+        k32.OpenProcess.return_value = 0
+        with mock.patch.object(launcher, "IS_WIN", True), \
+                mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=taskkill_double(log, wait, spawn)), \
+                mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: done.append("exit")), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(threading.Thread, "start", start), \
+                mock.patch.object(launcher, "print", create=True), \
+                mock.patch("ctypes.WinDLL", create=True, return_value=k32), \
+                mock.patch("ctypes.get_last_error", create=True, return_value=87):
+            launcher.watch_parent(world_server=world_server)
+            end = _t.monotonic() + 3
+            while not done and _t.monotonic() < end:
+                _t.sleep(0.01)
+            for t in threading_threads("watch-parent"):
+                t.join(3)
+        self.assertEqual(done, ["exit"])
+        self.assertEqual([m for m in made if m[0] == "watch-parent"], [], "no thread started by the watcher")
+        return log
+
+    def test_parent_death_taskkill(self):
+        for ws in (False, True):
+            check_taskkill(self, self.watch(world_server=ws), os.getpid())
+
+    def test_parent_death_taskkill_timeout(self):
+        calls = []
+
+        def wait(timeout):
+            calls.append(timeout)
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired("taskkill", timeout)
+            return 1
+        check_taskkill(self, self.watch(wait=wait), os.getpid(), timed_out=True)
+
+    def test_parent_death_kill_wait_that_times_out_too(self):
+        def wait(timeout):
+            raise subprocess.TimeoutExpired("taskkill", timeout)
+        check_taskkill(self, self.watch(wait=wait), os.getpid(), timed_out=True)
+
+    def test_parent_death_taskkill_not_started(self):
+        def spawn(args, kw):
+            raise OSError("no taskkill")
+        log = self.watch(spawn=spawn)
+        self.assertEqual([e[0] for e in log], ["popen"], log)
+
+    def test_launcher_stop(self):
+        log = []
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "row"), \
+                mock.patch.object(launcher._srvrestart(), "request_stop", return_value=False), \
+                mock.patch.object(launcher.subprocess, "Popen", side_effect=taskkill_double(log)):
+            proc = mock.Mock(pid=1234)
+            proc.poll.return_value = None
+            launcher.stop_server(proc)
+        check_taskkill(self, log, 1234)
+        proc.wait.assert_called_once_with(15)
+
+    def test_bmp_stop(self):
+        import bmplaunch
+        log = []
+        with mock.patch.object(bmplaunch, "IS_WIN", True), \
+                mock.patch.object(bmplaunch.subprocess, "Popen", side_effect=taskkill_double(log)):
+            proc = mock.Mock(pid=4242)
+            proc.poll.return_value = None
+            bmplaunch.stop(proc)
+        check_taskkill(self, log, 4242)
+        proc.wait.assert_called_once_with(timeout=10)
+
+    def test_real_child_bounded_and_threadless(self):
+        """The helper with a REAL child (a sleeper in taskkill's place; subprocess itself not replaced): the bounded
+        wait times out, the child is killed and reaped within a bound, and no thread is started."""
+        import threading
+        import time as _t
+        import bmplaunch
+        real_popen = subprocess.Popen
+        children, made = [], []
+
+        def sleeper(args, **kw):
+            p = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+            children.append(p)
+            return p
+        real_start = threading.Thread.start
+
+        def start(t):
+            made.append(t.name)
+            real_start(t)
+        for mod in (launcher, bmplaunch):
+            with self.subTest(mod=mod.__name__), \
+                    mock.patch.object(mod.subprocess, "Popen", side_effect=sleeper), \
+                    mock.patch.object(threading.Thread, "start", start):
+                t0 = _t.monotonic()
+                mod.taskkill_tree(1234, timeout=0.3)
+                self.assertLess(_t.monotonic() - t0, 5)
+            self.assertEqual(made, [], "no thread started")
+            self.assertIsNotNone(children[-1].poll(), "the child was killed and reaped")
+
+
+class Round16PathSweepTest(unittest.TestCase):
+    """tq259 round 16 (Codex r259t P2-1), a source sweep of the parent-death and stop paths (launcher.watch_parent with
+    its nested functions, _aside_channel, stop_server, taskkill_tree; bmplaunch.stop, taskkill_tree): no
+    subprocess.run/call/check_output (their timeout path waits without a deadline), no PIPE or capture_output, every
+    Popen with stdin/stdout/stderr DEVNULL, no communicate(), no wait()/join() without a timeout; and the literal
+    taskkill command only inside taskkill_tree in both modules (no site bypasses the helper)."""
+
+    PATHS = {"launcher.py": ("watch_parent", "_aside_channel", "stop_server", "taskkill_tree"),
+             "bmplaunch.py": ("stop", "taskkill_tree")}
+
+    def funcs(self, name):
+        import ast
+        src = Path(__file__).resolve().parents[2].joinpath(name).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        return tree, {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+    def test_no_pipe_or_unbounded_call_on_the_path(self):
+        import ast
+        for name, wanted in self.PATHS.items():
+            _, fs = self.funcs(name)
+            for fn in wanted:
+                self.assertIn(fn, fs, (name, fn))
+                for node in ast.walk(fs[fn]):
+                    if isinstance(node, ast.Attribute) and node.attr in ("PIPE", "capture_output"):
+                        self.fail(f"{name}:{node.lineno} {fn} uses {node.attr}")
+                    if not isinstance(node, ast.Call):
+                        continue
+                    f = node.func
+                    attr = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+                    kws = {k.arg: k.value for k in node.keywords}
+                    where = f"{name}:{node.lineno} {fn}"
+                    self.assertNotIn("capture_output", kws, where)
+                    if attr in ("run", "call", "check_call", "check_output", "getoutput", "getstatusoutput") and \
+                            isinstance(f, ast.Attribute) and getattr(f.value, "id", "") == "subprocess":
+                        self.fail(f"{where}: subprocess.{attr}")
+                    if attr == "communicate":
+                        self.fail(f"{where}: communicate()")
+                    if attr == "Popen":
+                        for std in ("stdin", "stdout", "stderr"):
+                            v = kws.get(std)
+                            self.assertTrue(isinstance(v, ast.Attribute) and v.attr == "DEVNULL", (where, std))
+                    if attr in ("wait", "join") and not node.args and "timeout" not in kws:
+                        self.fail(f"{where}: {attr}() without a timeout")
+
+    def test_taskkill_only_in_the_helper(self):
+        import ast
+        for name in self.PATHS:
+            tree, fs = self.funcs(name)
+            self.assertIn("taskkill_tree", fs, name)
+            inside = {id(n) for n in ast.walk(fs["taskkill_tree"])}
+            for node in ast.walk(tree):     # (a command list naming taskkill; TimeoutExpired("taskkill") is a label)
+                if isinstance(node, ast.List) and node.elts and isinstance(node.elts[0], ast.Constant) and \
+                        node.elts[0].value == "taskkill":
+                    self.assertIn(id(node), inside, f"{name}:{node.lineno} taskkill outside taskkill_tree")
 
 
 @unittest.skipIf(os.name == "nt", "POSIX process groups")
