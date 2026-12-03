@@ -5,9 +5,13 @@ pytest-xdist worker for hours: one test of a full run that passes alone in secon
 run's log waited with it. Now each test (setup, call and teardown together) has a limit in seconds:
 
   the default            DEFAULT_S (60 s); BNGE_TEST_TIMEOUT sets another (0: no limits, for a debugger)
-  a longer one           an entry of LONG below, or @pytest.mark.max_seconds(N) on the test (a test file must not import
-                         pytest: tools/run_tests.py runs them with unittest too, hence the table); per test, so each case
-                         of a parametrised test has its own
+  a longer one           an entry of LONG below, or @pytest.mark.max_seconds(N) on the test; per test, so each case of a
+                         parametrised test has its own. (The rule that a test file must not import pytest, because
+                         tools/run_tests.py ran the modules with unittest, is retired: the runner runs every module with
+                         pytest since 2026-12-03, #261, after it had left 16 pytest-only modules unchecked: test_grade3d_
+                         decks, _ground, _laws, _layers, _network, _outputs, _region, _samples, _shoulders, _solve,
+                         test_gradeshapes, test_lane_surface, test_linenet, test_no_gpu_in_tests, test_truth and
+                         test_under_decks.)
   no test runs longer than MAX_S (300 s), whatever the table, a marker or the environment says: a test that needs more is
   too slow, to be split or sped up, and fails (the list is in the PR that put the limits in)
 

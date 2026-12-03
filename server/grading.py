@@ -3927,27 +3927,44 @@ class _Planner:
         """[(line (k, 3): x, y and its top's height in the frame, half width of its slab)] of the decks of cell key's
         roads as the 3D solve laid them (its "deck" pieces, _shape_region): what the ground stays under (under_decks,
         #195), kept with the cell's plans (_plan_cell, plancache). The slab is the deck builder's (the road's width
-        and roadmesh.PARAPET_W each side)."""
+        and roadmesh.PARAPET_W each side). A deck the solve makes of a road on the ground over a tube (grade3d.decks:
+        its "set" piece's points on the deck, cell_profiles' on) is one of them: left out, the ground stood over it,
+        the slope of the road beside the Peripherique's trunk at Porte Maillot 0.6 m over the deck the solve made of it
+        over the tube under it (#339)."""
         from grade3d import outputs as _g3o
-        half = {}       # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
+        half, ghalf = {}, {}    # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
         for m in self._shape_members(key):
-            if m.kind == "deck":
+            if m.kind in ("deck", "ground"):
                 road = _g3o.fid_of(m).partition("~lanes")[0]
-                half[road] = max(half.get(road, 0.0), float(m.half))
-        if not half:
+                into = half if m.kind == "deck" else ghalf
+                into[road] = max(into.get(road, 0.0), float(m.half))
+        if not half and not ghalf:
             return []
         reg = self._shape_region(key)
         out = []
+
+        def add(xy, z, h):
+            if len(xy) >= 2 and np.isfinite(z).all() and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
+                out.append((np.ascontiguousarray(np.c_[xy, z]), h + roadsmod.roadmesh.PARAPET_W))
+
         for fid in sorted(reg):
             road = fid.partition("~lanes")[0]
-            if road not in half:
-                continue
             for it in reg[fid]:
                 xy, z = np.asarray(it[0], np.float64)[:, :2], np.asarray(it[1], np.float64)
-                if it[2] != "deck" or len(xy) < 2 or not np.isfinite(z).all():
-                    continue
-                if float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
-                    out.append((np.ascontiguousarray(np.c_[xy, z]), half[road] + roadsmod.roadmesh.PARAPET_W))
+                if it[2] == "deck" and road in half:
+                    add(xy, z, half[road])
+                elif it[2] == "set" and len(it) > 5 and road in ghalf:
+                    on = np.asarray(it[5], bool)
+                    i = 0
+                    while i < len(on):      # (each run of the piece's points on a deck, as its own deck)
+                        if not on[i]:
+                            i += 1
+                            continue
+                        j = i
+                        while j + 1 < len(on) and on[j + 1]:
+                            j += 1
+                        add(xy[i:j + 1], z[i:j + 1], ghalf[road])
+                        i = j + 1
         return out
 
     def _cell_unders(self, key):
@@ -7378,10 +7395,13 @@ class Grader:
         keys = self._keys(lat, lon)
         got = {}
         for key in keys:
-            for fid_part, p in self._cell_plans(key):
+            # (keyed by where each plan starts in its region's frame, as _plan_set keys them: by its start in this
+            # frame two plans of one road part level in x there were ordered by the anchor's rotation)
+            region = self.store.planner_of_cell(key)._cell_plans(key)
+            for (fid_part, r), (_fid, p) in zip(region, self._cell_plans(key)):
                 if roads_only and TUNNEL_TAG in fid_part:
                     continue
-                got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+                got.setdefault((fid_part, float(r.xy[0, 0]), float(r.xy[0, 1])), p)
         return [got[k] for k in sorted(got)]
 
     def prepare(self, lat, lon):

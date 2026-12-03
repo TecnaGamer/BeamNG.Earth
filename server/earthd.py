@@ -227,7 +227,7 @@ SERVER_LIST_URL = os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforeve
 # 32-cell tiles), 4 = 64-cell tiles down to L-1 (farfield.CONTENT_FORMAT). A mod's hello.format is
 # the newest format it reads (it reads every older one from 3: core.lua FORMATS), so a mod older
 # than the server's format gets the mismatch status.
-# Server(cells=...) default: the v1.3.1 layout (library and tests; test_v131_default pins it).
+# Server(cells=...) default: the v1.3.1 layout (library and tests; test_server's test_default_is_v131 pins it).
 # The command line defaults to 64 cells in mesh mode since the in-game gate P8 passed
 # (2026-10-10: 64-cell textured imports 4.0 ms at 256 px, 4.2 ms at 512 px; at 90 m/s the exact
 # level was under the car 100 % of frames, queue max 35, vs 26 % / 2442 with 32 cells;
@@ -274,7 +274,7 @@ def map_imagery(server, args):
 
 def resolve_horizon(horizon, near_visual):
     """--horizon / --no-horizon, else on in mesh mode (the owner's choice, 2026-10-11) and off in
-    terrain mode. Server() keeps horizon=False (test_v131_default / test_cli_default)."""
+    terrain mode. Server() keeps horizon=False (test_cli_default)."""
     if horizon is not None:
         return horizon
     return near_visual in MESH_LAYOUT
@@ -872,7 +872,7 @@ FOLLOW_RULES = {
 }
 BLOCK_SIZES = tuple(int(m / heightmap.SQUARE) for m in sorted(FOLLOW_RULES))    # samples per edge (1024, 2048)
 TERRAIN_BLOCK = farfield.TERRAIN_BLOCK     # terrain mode's frozen 2 km block
-BLOCK_DEFAULT = heightmap.SIZE  # Server()'s block (1 km) (test_v131_default.py pins the library default)
+BLOCK_DEFAULT = heightmap.SIZE  # Server()'s block (1 km)
 # The command line's block in mesh mode: 1 km (M4: in-game 2026-10-10, the 512² block at 2 m; since 2026-11-01 the
 # same kilometre at 1 m, 1024² samples: the stock maps' resolution, a .ter swap of ~29 ms on the Stelvio)
 CLI_BLOCK_MESH = heightmap.SIZE     # (512² at 2 m: BNGE_GROUND_SQUARE, the lighter ground)

@@ -2244,9 +2244,8 @@ def pier_obstacles(frame, cells, box, reach=PIER_OBST_REACH_M):
     sidewalks) and footway near box, what a bridge's piers keep off. The level crossings' list (crossers: the roads the
     track's own ground parts cross) has none of the roads under a bridge: a pier stood on the kerb of Caledonian Road
     under the North London line (the user's report, London 2026-11-12). A road in its tunnel under the bridge too, its
-    tube's width (the carriageway and roadmesh.TUNNEL_SHOULDER each side): a pier reaches PIER_FOOT_M into the ground,
-    through the roof of a tube under it (Wien Hauptbahnhof's tracks over its car parks' service tunnels, the piers 0.7-1
-    m into five tubes, #269)."""
+    tube's width (the carriageway and roadmesh.TUNNEL_SHOULDER each side): a pier stands outside a tunnel's room, never
+    on its roof (Wien Hauptbahnhof's tracks over its car parks' service tunnels, the piers 0.7-1 m into five tubes, #269)."""
     fast.require(584, "rail_pier_obstacles")
     a, b, half = fast._ef.rail_pier_obstacles(frame, cells, box, reach)
     ta, tb, th = _tunnel_obstacles(frame, cells, box, reach)
