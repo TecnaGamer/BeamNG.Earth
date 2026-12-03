@@ -148,6 +148,37 @@ class PadsShortTest(unittest.TestCase):
             self.assertEqual(b.complete, whole, pads)
 
 
+    def test_worker_paints_the_collected_rings(self):     # (round 4: the gas station pads with the runways short)
+        import roads as roadsmod
+        import surface as surfacemod
+        built = types.SimpleNamespace(grid=None)
+        ring = (np.zeros(3), np.zeros(3))
+        seen = []
+
+        def paint(rgb, *a, pads=None, **k):
+            seen.append(pads)
+            return rgb
+        for pads, whole, want in (((blockworker.PADS_SHORT, [ring]), False, [ring]), ([ring], True, [ring]),
+                                  (blockworker.PADS_SHORT, False, ())):
+            seen.clear()
+            with mock.patch.object(blockworker, "_far_geometry", lambda *a: built), \
+                    mock.patch.object(blockworker, "_imagery",
+                                      lambda tex: types.SimpleNamespace(quick_all=False, render=None)), \
+                    mock.patch.object(blockworker, "_paint_surface", lambda: None), \
+                    mock.patch.object(blockworker, "_s", types.SimpleNamespace(widths=None)), \
+                    mock.patch.object(imagery, "render_far",
+                                      mock.Mock(return_value=(np.zeros((8, 8, 3), np.uint8), ()))), \
+                    mock.patch.object(roadsmod, "ROADS_IN_GROUND", True), \
+                    mock.patch.object(surfacemod, "paint_square", paint), \
+                    mock.patch.object(gg, "write_far_dds", lambda *a: 1):
+                with revisit.scope() as b:
+                    blockworker._far_tile_(1, 0.0, 0.0, ff.tile_of(NODE), 14, None, None, False, ff.V131,
+                                           {"px": 8, "pads": pads, "path": "x"}, None)
+            self.assertEqual(b.complete, whole, pads)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(len(seen[0]), len(want), pads)
+
+
 @mock.patch.object(gg, "ON", False)
 class SiblingTokenTest(_ServerCase):
     """A piece's texture handed to its sibling keeps the quick render's photo token, analyses off (P2-5)."""
@@ -359,6 +390,27 @@ class Round3Test(unittest.TestCase):
                 mock.patch.object(surfacemod, "PHOTO_ROADS_MAX_TEXEL", 1e12):
             got = earthd.Server.tile_pads(server, anchor, ff.tile_of(NODE), 8)
         self.assertEqual(got, blockworker.PADS_SHORT, "the far-tile process told")
+
+    def test_extra_pads_raise_keeps_rings(self):    # C6 round 4: the pads collected before the runways failed
+        import geodesy
+        import roads as roadsmod
+        import surface as surfacemod
+        ring = (np.array([0.0, 1e-5, 0.0]), np.array([0.0, 0.0, 1e-5]))
+        stub = self._pads_stub()
+        stub.fuel_pad_items = lambda la, lo: [("gas:1", [ring])]
+        with revisit.scope() as b:
+            self.assertEqual(len(surfacemod.Surface.fuel_pads(stub, np.zeros(2), np.zeros(2))), 1)
+        self.assertFalse(b.complete, "the gas station pad painted, the runways not: not kept")
+        server = types.SimpleNamespace(surface=stub)
+        anchor = types.SimpleNamespace(frame=geodesy.EnuFrame(test_server.LAT, test_server.LON))
+        with mock.patch.object(roadsmod, "ROADS_IN_GROUND", True), \
+                mock.patch.object(surfacemod, "PHOTO_ROADS_MAX_TEXEL", 1e12):
+            with revisit.scope() as b:
+                got = earthd.Server.tile_pads(server, anchor, ff.tile_of(NODE), 8)
+        self.assertFalse(b.complete)
+        self.assertIsInstance(got, tuple)
+        self.assertEqual(got[0], blockworker.PADS_SHORT, "the far-tile process told")
+        self.assertEqual(len(got[1]), 1, "with the gas station pad collected before the runways failed")
 
     def test_winter_pack_short(self):          # C7
         import geodesy
