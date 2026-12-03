@@ -457,6 +457,141 @@ class GraphTest(unittest.TestCase):
                 self.assertLess(e[7], 5.35 - navgraph.TUNNEL_AI_WALL_M - abs(off) + 0.33)
         self.assertEqual({e[7] for e in in_tube(wide)}, {road}, "a tube with room for it: the road's own")
 
+    @staticmethod
+    def _tube_road(cls, subclass=None, width=None):
+        """A 300 m road of class cls through a tunnel from x 60 to 240 (its feature, its spec), one-way if a link."""
+        f = features([[(0, 0), (300, 0)]], [cls], widths=[(0, width, 0.0, 1.0)] if width else [],
+                     levels=[(0, -1.0, 0.2, 0.8)])
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
+        if subclass:
+            f.rules["subclass"] = rules([(0, subclass, 0.0, 1.0)])
+            f.rules["oneway"] = rules([(0, 1.0, 0.0, 1.0)], "float")
+        return f, roads.road_specs(f)[0]
+
+    @staticmethod
+    def _through(g, x0=70.0, x1=230.0):
+        """The graph's edges inside the tube, and whether a way runs from one end of the road to the other."""
+        links = {}
+        for e in g["edges"]:
+            links.setdefault(e[0], set()).add(e[1])
+            if not e[2]:
+                links.setdefault(e[1], set()).add(e[0])
+        seen, todo = {"cA"}, ["cA"]
+        while todo:
+            for nxt in links.get(todo.pop(), ()):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    todo.append(nxt)
+        inside = [e for e in g["edges"] if x0 < (g["nodes"][e[0]][0] + g["nodes"][e[1]][0]) / 2 < x1]
+        return inside, "cB" in seen
+
+    def test_a_one_lane_ramp_is_the_ais_through_its_tube(self):
+        """GitHub fork #276 (the user, 2026-12-03: "yes"): a one-lane motorway ramp, 4.8 m of driving width, drawn 8.3 m
+        wide, is the AI's through the tube the road tiles build for it (inside half width: its road's and shoulders',
+        tunnel_floors). A width minimum (5 m of lanes) kept it the minimap's at Vienna's A23 and Capitol Crossing."""
+        import roadmesh
+        f, sp = self._tube_road("motorway", "link")
+        self.assertAlmostEqual(navgraph.driving_width(sp), 4.8, places=3)
+        half = sp.width / 2 + roadmesh.TUNNEL_SHOULDER
+        fid = str(f.ids[0])
+        for off in (0.0, 1.0):          # (on the road's line / 1 m off it)
+            tube = (np.array([[60.0, off], [240.0, off]]), np.array([3.0, 3.0]), half)
+            g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]})
+            inside, way = self._through(g)
+            self.assertTrue(inside and way and not g["lines"], f"the AI's through it ({off} m off)")
+            for e in inside:
+                for nm in e[:2]:
+                    r = navgraph.end_radius(e, nm)
+                    room = half - abs(g["nodes"][nm][1] - off)
+                    self.assertAlmostEqual(r, min(2.4, room - navgraph.TUNNEL_AI_WALL_M), delta=0.011, msg=(off, e))
+                    self.assertGreaterEqual(room - r, navgraph.TUNNEL_AI_WALL_M - 0.011, "its room to the walls")
+                    if 61 < g["nodes"][nm][0] < 239:        # (a portal node is on the ground outside)
+                        self.assertAlmostEqual(g["nodes"][nm][2], 3.0, delta=0.05, msg="on the tube's floor")
+
+    def test_a_tube_too_narrow_for_a_car_with_room_stays_the_minimaps(self):
+        """GitHub fork #276: the one rule, no width minimum. The AI's road in a tube keeps TUNNEL_AI_WALL_M off the walls
+        on both sides, its half width narrowed to that; a tube that leaves it less than a car's half width (CAR_HALF_M,
+        a road narrower than that: its own) is too narrow for a car with room on both sides, and the stretch is the
+        minimap's alone: a 4 m service road's tube (Capitol Crossing's and Torbole's, inside half width 3.2 m), a 3.5 m
+        track's (Casagranda's) and a 3.4 m one-lane tunnel's (the Park Avenue Tunnel's)."""
+        import roadmesh
+        wall, car = navgraph.TUNNEL_AI_WALL_M, navgraph.CAR_HALF_M
+        cases = (   # (class, mapped width, the tube's inside half width, the AI's half width there, None: left out)
+            ("primary", None, wall + car + 0.01, car + 0.01),       # (an 8 m road narrowed to a car's half width)
+            ("primary", None, wall + car - 0.01, None),
+            ("primary", None, wall + 1.47, 1.47),                   # (Südtiroler Platz's, Vienna: in by 0.37 m)
+            ("track", None, wall + 1.95, 1.75),                     # (3.5 m: its own)
+            ("track", None, 3.5 / 2 + roadmesh.TUNNEL_SHOULDER, None),       # (its own tube: 2.95 m)
+            ("service", None, 4.0 / 2 + roadmesh.TUNNEL_SHOULDER, None),     # (3.2 m)
+            ("service", 3.4, 3.4 / 2 + roadmesh.TUNNEL_SHOULDER, None),      # (Park Avenue's 3.4 m)
+            ("track", 2.0, wall + 1.01, 1.0),                       # (narrower than a car's: its own)
+            ("track", 2.0, wall + 0.99, None),
+        )
+        for cls, width, half, want in cases:
+            f, sp = self._tube_road(cls, width=width)
+            fid = str(f.ids[0])
+            tube = (np.array([[60.0, 0.0], [240.0, 0.0]]), np.array([3.0, 3.0]), half)
+            g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]})
+            inside, way = self._through(g)
+            msg = (cls, width, round(half, 2))
+            if want is None:
+                self.assertFalse(inside or way, msg)
+                self.assertTrue(any(60 < (ln[0] + ln[2]) / 2 < 240 for ln in g["lines"]), msg)
+            else:
+                self.assertTrue(inside and way and not g["lines"], msg)
+                self.assertEqual({round(navgraph.end_radius(e, nm), 2) for e in inside for nm in e[:2]}, {want}, msg)
+
+    def test_the_ais_road_keeps_its_room_between_its_nodes(self):
+        """GitHub fork #276 (the replays of Porte Maillot and the Bowker Overpass: 2.21 m): the AI's road runs straight
+        from node to node, a tube that bends between them comes nearer its middle than its ends. The room is read
+        along the AI's road, every TUNNEL_ROOM_STEP_M, not only at its nodes."""
+        f, _sp = self._tube_road("primary")
+        fid = str(f.ids[0])
+        line = np.array([[60.0, 0.0], [150.0, -1.5], [240.0, 0.0]])
+        tube = (line, np.array([3.0, 3.0, 3.0]), 7.0)
+        g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]})
+        inside, way = self._through(g)
+        self.assertTrue(inside and way and not g["lines"])
+        self.assertFalse(any(abs(n[0] - 150.0) < 5.0 for n in g["nodes"].values()), "(no node at the bend)")
+        least = np.inf
+        for e in inside:
+            a, b = g["nodes"][e[0]], g["nodes"][e[1]]
+            for t in np.linspace(0.0, 1.0, 41):
+                x, y = a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t
+                r = navgraph.end_radius(e, e[0]) * (1 - t) + navgraph.end_radius(e, e[1]) * t
+                least = min(least, navgraph._wall_room([tube], x, y) - r)
+        self.assertGreaterEqual(least, navgraph.TUNNEL_AI_WALL_M - 0.02)
+        self.assertLess(least, navgraph.TUNNEL_AI_WALL_M + 0.1, "(the road narrowed to it)")
+
+    def test_a_ramps_approach_narrows_to_its_tube_at_the_portal(self):
+        """GitHub fork #276: a one-lane ramp whose tube leaves its AI less than its own half width narrows to the tube's
+        at the portal over PORTAL_LEAD_M (portal_taper), as the wide roads do: the AI meets the portal on the tube's
+        line, inside its room, not at an angle off the wider approach into the portal's pier (the Park Avenue Tunnel,
+        2026-11-05)."""
+        f, sp = self._tube_road("motorway", "link")
+        fid = str(f.ids[0])
+        # (a tube narrower than the ramp's own: its AI's 1.9 m, from its lanes' line, off the road's by its shoulders)
+        half = navgraph.TUNNEL_AI_WALL_M + 1.9 + abs(roads.driving_offset(sp))
+        tube = (np.array([[60.0, 0.0], [240.0, 0.0]]), np.array([3.0, 3.0]), half)
+        g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]})
+        inside, way = self._through(g)
+        self.assertTrue(inside and way and not g["lines"])
+        radii = []          # (x, half width) at each end of every edge, along the road
+        for e in g["edges"]:
+            for nm in e[:2]:
+                radii.append((g["nodes"][nm][0], navgraph.end_radius(e, nm)))
+        for x, r in radii:
+            if 60 - 0.5 <= x <= 240 + 0.5:
+                self.assertAlmostEqual(r, 1.9, delta=0.011, msg=f"in the tube and at its portals: x {x}")
+            elif 60 - x < navgraph.PORTAL_LEAD_M and x - 240 < navgraph.PORTAL_LEAD_M:
+                lead = max(60 - x, x - 240)
+                self.assertAlmostEqual(r, 1.9 + (2.4 - 1.9) * lead / navgraph.PORTAL_LEAD_M, delta=0.02, msg=x)
+            else:
+                self.assertAlmostEqual(r, 2.4, delta=0.011, msg=x)
+        for nm, n in g["nodes"].items():
+            if abs(n[0] - 60) < 0.5 or abs(n[0] - 240) < 0.5:
+                self.assertLessEqual(n[3], 1.9 + 0.011, "the portal node's own radius: the tube's")
+
     def test_floor_parts_joined_end_to_end_are_one_floor(self):
         """GitHub fork #242 (Capitol Crossing's replay, Washington): a tube built in parts, one of them a few metres long
         (or a short dry open section between two tubes). An edge's three floor checks fall on the parts either side of
@@ -530,7 +665,7 @@ class GraphTest(unittest.TestCase):
         tube = [[f"n{k}", f"n{k + 1}", 0, 2, 2, 25.0, 1.0, 4.0] for k in (4, 5)]
         side = ["n9", "n0", 0, 1, 1, 10.0, 1.0, 3.0]         # a narrower road: never widened
         nodes["n9"] = [-200.0, 50.0, 0.0, 3.0]
-        navgraph.portal_taper(nodes, edges + tube + [side], {id(e) for e in tube}, {"n5"})
+        navgraph.portal_taper(nodes, edges + tube + [side], {id(e) for e in tube})
 
         def r(e):
             return e[7], (e[8] if len(e) > 8 else e[7])
@@ -545,7 +680,7 @@ class GraphTest(unittest.TestCase):
         # a road narrower than the tube: nothing changes
         n2 = {k: list(v) for k, v in nodes.items()}
         e2 = [[f"n{k}", f"n{k + 1}", 0, 1, 1, 25.0, 1.0, 3.0] for k in range(4)]
-        navgraph.portal_taper(n2, e2 + tube, {id(e) for e in tube}, {"n5"})
+        navgraph.portal_taper(n2, e2 + tube, {id(e) for e in tube})
         self.assertTrue(all(len(e) == 8 for e in e2))
 
     def test_nodes_on_a_bridge_take_its_deck(self):
