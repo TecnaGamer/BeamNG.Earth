@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import dnp  # noqa: E402
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import mapdata  # noqa: E402
 import mapgeom  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -126,7 +127,8 @@ def _keep_near(data, prefix, frame, keep_m):
 
 
 def load(name, prefix="interchange", keep_m=None):
-    """SimpleNamespace(frame, cells {key str: Features}, sample(lat, lon) -> raw z, origin (lat, lon)) of
+    """SimpleNamespace(frame, cells {key str: Features}, water {key str: Features}, sample(lat, lon) -> raw z, origin
+    (lat, lon), md: the map data as the server's MapData.cell hands it on, its roads and water layers) of
     fixtures/PREFIX_NAME.npz; keep_m: only the roads within this of the place (_keep_near)."""
     with np.load(FIXTURES / f"{prefix}_{name}.npz", allow_pickle=False) as a:
         data = {k: _structured(k, a[k]) for k in a.files}
@@ -141,6 +143,12 @@ def load(name, prefix="interchange", keep_m=None):
         k = mapcells.CellKey(*(int(v) for v in str(key).split("/")))
         clat, clon = k.center()
         cells[str(k)] = mapgeom.Features.from_arrays("roads", data, f"cell{i}.").localize(geodesy.EnuFrame(clat, clon))
+    water = {}          # (the cells and those round them, as captured: a cell's sea reads its neighbours')
+    for i, key in enumerate(data.get("water_cells", ())):
+        if f"water{i}.ids" in data:
+            k = mapcells.CellKey(*(int(v) for v in str(key).split("/")))
+            clat, clon = k.center()
+            water[str(k)] = mapgeom.Features.from_arrays("water", data, f"water{i}.").localize(geodesy.EnuFrame(clat, clon))
     fine = (data["fine_axis"], unpack_heights(data["fine_first"], data["fine_steps"]))
     coarse = (data["coarse_axis"], unpack_heights(data["coarse_first"], data["coarse_steps"]))
 
@@ -154,12 +162,14 @@ def load(name, prefix="interchange", keep_m=None):
         return z.reshape(a.shape)
     # (each cell's roads as the server's map data hands them on (mapdata.MapData.cell): with the cells round it)
     import neighbours
-    md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": cells.get(str(key))}),
+    # (a cell asked for as MapData.cell takes it: a CellKey, a (z, x, y) tuple (seacarve's) or 'z/x/y', mapdata._key)
+    md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": cells.get(str(mapdata._key(key))),
+                                                                        "water": water.get(str(mapdata._key(key)))}),
                          dem=SimpleNamespace(sample=sample))
     for name_, f in cells.items():
         k = mapcells.CellKey(*(int(v) for v in name_.split("/")))
         f.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, k)
-    return SimpleNamespace(frame=frame, cells=cells, sample=sample, origin=(lat, lon))
+    return SimpleNamespace(frame=frame, cells=cells, water=water, sample=sample, origin=(lat, lon), md=md)
 
 
 def _crossings(a, b):
@@ -218,7 +228,7 @@ def measure(name):
     import roads
     with mock.patch.object(revisit, "ON", False):
         site = load(name)
-        md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": site.cells.get(str(key))}))
+        md = site.md
         store = grading.PlanStore(md, site.sample)
         store.frame_of = lambda region: site.frame
         grader = grading.Grader(site.frame, md, site.sample, store=store)

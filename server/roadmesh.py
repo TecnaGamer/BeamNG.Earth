@@ -2384,9 +2384,9 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     bridgetypes.truss_members) in painted steel (TRUSS_STEEL). (positions, tris, uvs, materials, tri
     material index) or None. ground: the tile's ground carriageways (roads.build_tile cover_out) for the parapet
     test, drawn or not (with the roads painted into the ground the chunks have none). A tunnel's floor (a "deck"
-    chunk that is a "tunnel" one) is the tube's, not a bridge's: drawn by tunnel() into the tunnel mesh, its slab
-    alone (tunnel_floors: those floors only, tunnel()'s call); the deck mesh read as a bridge's took a tube's floor
-    under a bridge over it for the bridge, cutting its own tube's walls (#269). Pure."""
+    chunk that is a "tunnel" one) is the tube's, not a bridge's: tunnel() draws it into the tunnel mesh, its slab
+    alone (tunnel_floors: those floors only, tunnel()'s call). In the deck mesh, read as a bridge's, a tube's floor
+    under a bridge over it was taken for the bridge, cutting its own tube's walls (#269). Pure."""
     chunks = [c for c in chunks if not c.get("deck") or bool(c.get("tunnel")) == bool(tunnel_floors)]
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)

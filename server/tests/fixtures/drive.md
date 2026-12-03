@@ -6,6 +6,8 @@ default `--cells-m 1200`, the GitHub issues' places with `--cells-m 400` (the me
 Südtiroler Platz 400 m and 1200 m measured the same, at a third of the size). Same format as
 [interchanges.md](interchanges.md); `server/tests/drivability.py` measures them (with the interchange
 replays) and `test_drivability.py` holds them to `drivability_baseline.json`.
+On 2026-12-03 every capture was given its cells' water layer (`--add-water`, #366), its roads and
+elevation byte for byte as they were.
 
 | file | reported | point (lat, lon) |
 |---|---|---|
@@ -28,6 +30,7 @@ replays) and `test_drivability.py` holds them to `drivability_baseline.json`.
 | `drive_paris_maillot_ax_1083.npz` | GitHub #1083 (8): Rue du Général Anselin over Voie AX | 48.87570, 2.27796 |
 | `drive_dc_capitol_crossing_1083.npz` | GitHub #1083 (9): F Street over I-395 at Capitol Crossing | 38.89715, -77.0142 |
 | `drive_fuji_subaru_235.npz` | #235: "bit of earth leakage over road", on a bridge's deck at its end, Mount Fuji's Subaru Line | 35.39279, 138.72339 |
+| `drive_marseille_vieux_port.npz` | fork #378: the quays' roads into the tunnels under the Vieux-Port, by the sea, where the 3D solve's sea floor binds (#355); captured 2026-12-03 with its water, release 2026-11-18.0 | 43.2952, 5.3675 |
 
 Road geometry: © OpenStreetMap contributors, Overture Maps Foundation, ODbL-1.0 (data from TomTom).
 Elevation: Mapterhorn (see mapterhorn.com/attribution). See the project's CREDITS.md.
