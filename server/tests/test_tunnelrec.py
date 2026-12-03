@@ -1034,6 +1034,62 @@ class LoneBore(unittest.TestCase):
         code = "\n".join(ln.split("#", 1)[0] for ln in src.splitlines())
         self.assertNotIn("BNE_ROADSYS_TUNNELS", code)
 
+    def test_the_switch_is_set_nowhere_in_the_repo(self):
+        """(own pass) ... and by no launcher, mod, build, packaging, hosting or CI file: outside the server's code, the
+        native sources (comments) and the docs the name is only in two corpus files' notes; in the server no line
+        both names it and sets an environment or a value to on."""
+        import os
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        if not os.path.isdir(os.path.join(root, "mod")):
+            self.skipTest("not a checkout")
+        skip = {".git", "native", "docs", "server", "target", "node_modules", "__pycache__", "cache", ".claude"}
+        notes = {os.path.join("tools", "gallerycorpus.json"), os.path.join("tools", "tunnelcorpus.json")}
+        found = []
+        for d, dirs, files in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if not (d == root and x in skip) and x not in (".git", "__pycache__", "target"))
+            for f in sorted(files):
+                p = os.path.join(d, f)
+                rel = os.path.relpath(p, root)
+                try:
+                    if rel in notes or os.path.islink(p) or os.path.getsize(p) > (4 << 20):
+                        continue
+                    with open(p, "rb") as fh:
+                        if b"ROADSYS_TUNNELS" in fh.read():
+                            found.append(rel)
+                except OSError:
+                    continue
+        self.assertEqual(found, [], "the experimental switch named outside the server")
+        sets = []
+        sdir = os.path.join(root, "server")
+        for f in sorted(os.listdir(sdir)):
+            if f.endswith(".py"):
+                with open(os.path.join(sdir, f), encoding="utf-8") as fh:
+                    for n, ln in enumerate(fh, 1):
+                        code = ln.split("#", 1)[0]
+                        if "ROADSYS_TUNNELS" in code and any(w in code for w in ("environ", "putenv", "setdefault", '"on"', "'on'")):
+                            sets.append((f, n))
+        self.assertEqual(sets, [], "the experimental switch set by the server's own code")
+
+    def test_a_cell_read_short_is_never_alone(self):
+        """(own pass) _alone's cells read short (a fault in the read's scope): not alone, and the caller's build is
+        marked too (a short map is never "nothing there"); read whole: alone."""
+        import revisit
+        a = np.array([[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]])
+        A = ("a", 0)
+        st = self.Map({A: (self.SP, a)})
+        with revisit.scope() as b:
+            self.assertTrue(tunnelrec._alone(st, A, {A: (self.SP, a)}))
+        self.assertTrue(b.complete)
+        whole = st._cell_entries
+
+        def short(ck):
+            revisit.fault(here=True)
+            return whole(ck)
+        st._cell_entries = short
+        with revisit.scope() as b:
+            self.assertFalse(tunnelrec._alone(st, A, {A: (self.SP, a)}))
+        self.assertFalse(b.complete)
+
 
 class FreeEnds(unittest.TestCase):
     """(695, tq259, Codex r259-roadfix #1) A covered part end that owns no record portal and meets no other end of the
