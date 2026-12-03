@@ -843,9 +843,13 @@ class BridgeLookTest(unittest.TestCase):
     def test_tunnel_floor_is_a_slab(self):
         d = self.deck(0.0, "a")
         d["tunnel"] = True
-        P = roadmesh.deck([d], (0.0, 0.0, 0.0))[0]
+        P = roadmesh.deck([d], (0.0, 0.0, 0.0), tunnel_floors=True)[0]
         self.assertAlmostEqual(P[:, 2].max(), 20.0)
         self.assertAlmostEqual(P[:, 2].min(), 20.0 - roadmesh.DECK_DEPTH)
+        # (the tube's, drawn into the tunnel mesh: none of it in the bridges' deck mesh, #269)
+        self.assertIsNone(roadmesh.deck([d], (0.0, 0.0, 0.0)))
+        T = roadmesh.tunnel([d], (0.0, 0.0, 0.0))
+        self.assertAlmostEqual(T[0][:, 2].min(), 20.0 - roadmesh.DECK_DEPTH)
 
     def test_piers_reach_the_ground(self):
         p = (25.0, 0.0, 1.0, 0.0, 17.8, 3.0, 8.0)
