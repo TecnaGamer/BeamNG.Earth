@@ -1,5 +1,6 @@
 """skypatch.py: the sky's haze from above the atmosphere, patched from the game's own shader into the installed mod."""
 import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -33,36 +34,35 @@ float4 After() { return float4(0.0, 0.0, 0.0, 1.0); }
 """
 
 
+
 def closed():
     return False
 
 
-class CacheTest(unittest.TestCase):
-    def test_patch_sets_the_shader_cache_aside(self):
-        with tempfile.TemporaryDirectory() as d:
-            game, mod, bak, user = (os.path.join(d, n) for n in ("game", "mod", "bak", "user"))
-            src = os.path.join(game, *skypatch.SHADER.split("/"))
-            os.makedirs(os.path.dirname(src))
-            with open(src, "w") as fh:
-                fh.write(SHADER)
-            with open(os.path.join(game, *skypatch.MAIN.split("/")), "w") as fh:
-                fh.write("x\n")
-            db = os.path.join(user, "temp", "shaders", "shaders.vk.db")
-            os.makedirs(os.path.dirname(db))
-            with open(db, "w") as fh:
-                fh.write("old")
-            self.assertEqual(skypatch.apply(game, mod, bak, user, running=closed), "patched")
-            self.assertFalse(os.path.exists(db))
-            self.assertTrue(os.path.exists(db + ".bnge-old"))
-            with open(db, "w") as fh:
-                fh.write("new")
-            self.assertEqual(skypatch.apply(game, mod, bak, user, running=closed), "current")
-            self.assertTrue(os.path.exists(db))            # (patched already: the cache is the patched one)
+def snapshot(root):
+    """Every entry under root (links not followed): relative path -> (kind, inode, link count, content or target,
+    mtime). A change anywhere shows."""
+    out = {}
+    for dirpath, dirnames, filenames in os.walk(root):
+        for name in dirnames + filenames:
+            p = os.path.join(dirpath, name)
+            st = os.lstat(p)
+            if stat.S_ISREG(st.st_mode):
+                with open(p, "rb") as fh:
+                    what = ("file", fh.read())
+            elif stat.S_ISLNK(st.st_mode):
+                what = ("link", os.readlink(p))
+            elif stat.S_ISDIR(st.st_mode):
+                what = ("dir", None)
+            else:
+                what = ("other", stat.S_IFMT(st.st_mode))
+            out[os.path.relpath(p, root)] = (what, st.st_ino, st.st_nlink, st.st_mtime_ns)
+    return out
 
 
 class CacheFixture:
     """A game patched by an earlier launcher (the marker line without a patch id), a user folder with every
-    graphics API's cache."""
+    graphics API's cache, and a folder elsewhere that must never change."""
 
     ALL = ("shaders.db", "shaders.d3d12.db", "pipelinecache.d3d12.db", "shaders.vk.db", "pipelinecache.vk.db")
     SKY_SRC = "float4 main(Conn In) : SV_Target\n{\n    " + skypatch.SKY_OLD + "\n    return 0;\n}\n"
@@ -76,6 +76,9 @@ class CacheFixture:
         os.makedirs(self.shaders)
         os.makedirs(self.bak)
         self.fill("old")
+        self.elsewhere = os.path.join(d, "elsewhere")
+        os.makedirs(self.elsewhere)
+        self.fill("precious", self.elsewhere)
 
     def tearDown(self):
         self._d.cleanup()
@@ -101,18 +104,6 @@ class CacheFixture:
     def caches(self, folder=None):
         return sorted(n for n in os.listdir(folder or self.shaders) if n.lower() in skypatch.CACHE_FILES)
 
-    def go(self, game=None, user=None, running=closed):
-        cache = {}
-        state = skypatch.apply(game or self.game, self.mod, self.bak, user or self.user, running=running, cache=cache)
-        return state, cache
-
-    def record(self, folder=None):
-        try:
-            with open(os.path.join(folder or self.shaders, skypatch.RECORD)) as fh:
-                return fh.read().strip()
-        except OSError:
-            return None
-
     def game_text(self, rel, game=None):
         try:
             with open(os.path.join(game or self.game, *rel.split("/")), newline="") as fh:
@@ -123,93 +114,46 @@ class CacheFixture:
     def patch_id(self, game=None):
         return skypatch._main_split(self.game_text(skypatch.MAIN, game) or "")[0]
 
+    def reset(self, alive=closed, user=None):
+        return skypatch.reset_cache(user or self.user, alive)
 
-class AllCachesTest(CacheFixture, unittest.TestCase):
-    """tq249: the compiled-shader caches of every graphics API set aside once per patch (a stale shaders.d3d12.db
-    kept the unpatched camera volume: objects black above the atmosphere on D3D12)."""
+    def assert_unchanged(self, before):
+        self.assertEqual(snapshot(self._d.name), before)
 
-    def test_every_api_set_aside_once(self):
-        state, cache = self.go()
-        self.assertEqual(state, "patched")                  # (the earlier launcher's line gets its patch id)
-        self.assertEqual((cache["state"], cache["moved"], cache["failed"]), ("reset", sorted(self.ALL), []))
-        self.assertEqual(self.names(), sorted([n + ".bnge-old" for n in self.ALL] + [skypatch.RECORD]))
-        self.assertIn("set aside", skypatch.cache_line(cache))
-        self.fill("new")
-        state, cache = self.go()
-        self.assertEqual((state, cache["state"], cache["moved"]), ("current", "done", []))
-        self.assertEqual(skypatch.cache_line(cache), "")
-        self.assertEqual(self.caches(), sorted(self.ALL))
+    def finishes(self, fn, *a, unblock=(), **k):
+        """fn(*a, **k) within 5 s (a reader blocked on a FIFO fails the test; the FIFOs in unblock are then opened
+        for writing so the run can end)."""
+        import threading
+        box = []
+        t = threading.Thread(target=lambda: box.append(fn(*a, **k)), daemon=True)
+        t.start()
+        t.join(5)
+        if t.is_alive():
+            for f in unblock:
+                try:
+                    os.close(os.open(f, os.O_WRONLY | os.O_NONBLOCK))
+                except OSError:
+                    pass
+            t.join(5)
+            self.fail(f"{fn.__name__} blocked")
+        return box[0]
 
-    def test_record_is_in_the_folder_it_speaks_for(self):
-        self.go()
-        self.assertEqual(self.record(), skypatch.cache_key(self.game))
-        self.assertEqual([n for n in os.listdir(self.bak) if "reset" in n], [])
 
-    def test_backups_not_accumulated(self):
-        self.go()
-        self.fill("second")
-        os.remove(os.path.join(self.shaders, skypatch.RECORD))
-        self.assertEqual(self.go()[1]["state"], "reset")
-        self.assertEqual(len(self.names()), len(self.ALL) + 1)
-        with open(os.path.join(self.shaders, "shaders.db.bnge-old")) as fh:
-            self.assertEqual(fh.read(), "second")
+class ApplyTouchesNoCacheTest(CacheFixture, unittest.TestCase):
+    """C0 (tq259, Codex d258): patching the game never touches the user folder; the caches are only told about."""
 
-    def test_only_known_names_in_temp_shaders_touched(self):
-        other = os.path.join(self.shaders, "other.db")
-        sub = os.path.join(self.shaders, "sub")
-        os.makedirs(sub)
-        up = os.path.join(self.user, "temp", "shaders.db")
-        for p in (other, os.path.join(sub, "shaders.db"), up):
-            with open(p, "w") as fh:
-                fh.write("x")
-        self.go()
-        for p in (other, os.path.join(sub, "shaders.db"), up):
-            self.assertTrue(os.path.isfile(p))
+    def test_patch_and_restore_leave_the_user_folder_alone(self):
+        user_before = snapshot(self.user)
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak), "patched")    # (the old line gets its id)
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak), "current")
+        self.assertEqual(skypatch.restore(self.game, self.mod), "restored")
+        self.assertEqual(snapshot(self.user), user_before)
 
-    def test_names_in_any_case(self):
-        """Codex r249b P2: Wine's lookups ignore case: Shaders.D3D12.db is the game's cache, set aside under its
-        own spelling; Temp/Shaders is the folder (never a second one made beside it)."""
-        os.rename(os.path.join(self.shaders, "shaders.d3d12.db"), os.path.join(self.shaders, "Shaders.D3D12.db"))
-        os.rename(self.shaders, os.path.join(self.user, "temp", "Shaders"))
-        os.rename(os.path.join(self.user, "temp"), os.path.join(self.user, "Temp"))
-        folder = os.path.join(self.user, "Temp", "Shaders")
-        self.assertEqual(self.go()[1]["state"], "reset")
-        self.assertEqual(os.listdir(self.user), ["Temp"])
-        self.assertIn("Shaders.D3D12.db.bnge-old", self.names(folder))
-        self.assertEqual(self.caches(folder), [])
-
-    def test_two_folders_of_one_name_refused(self):
-        os.makedirs(os.path.join(self.user, "Temp", "shaders"))
-        state, cache = self.go()
-        self.assertEqual(cache["state"], "failed")
-        self.assertEqual(self.caches(), sorted(self.ALL))
-
-    def test_no_temp_shaders_yet_is_made_and_recorded(self):
-        import shutil
-        shutil.rmtree(os.path.join(self.user, "temp"))
-        state, cache = self.go()
-        self.assertEqual((cache["state"], cache["moved"]), ("reset", []))
-        self.assertEqual(self.names(), [skypatch.RECORD])
-        self.fill("built from the patched files")
-        self.assertEqual(self.go()[1]["state"], "done")
-        self.assertEqual(self.caches(), sorted(self.ALL))
-
-    def test_no_user_folder_nothing_made(self):
-        import shutil
-        shutil.rmtree(self.user)
-        self.assertEqual(self.go()[1]["state"], "none")
-        self.assertFalse(os.path.exists(self.user))
-        self.assertEqual(skypatch.reset_cache(self.game, None, closed)["state"], "none")
-
-    def test_unsupported_touches_nothing(self):
-        """No descriptor-relative calls (Windows): the shaders are patched, the caches and the folder untouched,
-        the manual step said."""
-        before = self.names()
-        with mock.patch.object(skypatch, "_fd_ok", return_value=False):
-            state, cache = self.go()
-        self.assertEqual((state, cache["state"]), ("patched", "unsupported"))
-        self.assertEqual(self.names(), before)
-        self.assertIn("delete the .db files", skypatch.cache_line(cache))
+    def test_no_cache_api_left_in_apply(self):
+        import inspect
+        self.assertEqual(list(inspect.signature(skypatch.apply).parameters), ["game_dir", "mod_dir", "backup_dir"])
+        for gone in ("RECORD", "cache_key", "cache_line", "WRITTEN"):
+            self.assertFalse(hasattr(skypatch, gone), gone)
 
     def test_game_build_and_api(self):
         self.assertEqual(skypatch.game_build(self.game), "0.40.6.0 (buildbot 1)")
@@ -240,144 +184,286 @@ class AllCachesTest(CacheFixture, unittest.TestCase):
 
 
 @unittest.skipUnless(skypatch._fd_ok(), "descriptor-relative calls (POSIX)")
-class TreeTest(CacheFixture, unittest.TestCase):
-    """Invariant I1 (Codex r249a #1, r249b #1 #2, r249c #1): every cache operation and the record act on the one
-    directory that was listed; nothing is renamed out of it, written through a link, or recorded for another tree."""
+class StaleTest(CacheFixture, unittest.TestCase):
+    """stale_caches: a hint, read only, in every case."""
 
-    def elsewhere(self):
-        e = os.path.join(self._d.name, "elsewhere")
-        os.makedirs(e)
-        self.fill("precious", e)
-        return e
+    def age(self, names, seconds):
+        for n in names:
+            p = os.path.join(self.shaders, n)
+            st = os.lstat(p)
+            os.utime(p, (st.st_atime - seconds, st.st_mtime - seconds), follow_symlinks=False)
 
-    def assert_untouched(self, e):
-        self.assertEqual(self.names(e), sorted(self.ALL))
+    def test_states(self):
+        before = snapshot(self._d.name)
+        out = skypatch.stale_caches(self.game, self.user, True)
+        self.assertEqual((out["state"], out["names"]), ("may", sorted(self.ALL)))
+        self.assertIn(skypatch.RESET_FLAG, skypatch.stale_line(out))
+        self.assertEqual(skypatch.stale_caches(self.game, self.user, False)["state"], "none")   # (all newer)
+        self.assert_unchanged(before)
+        self.age(["shaders.d3d12.db"], 3600)
+        out = skypatch.stale_caches(self.game, self.user, False)
+        self.assertEqual((out["state"], out["names"]), ("may", ["shaders.d3d12.db"]))
+        self.assertEqual(skypatch.stale_line({"state": "none"}), "")
+        for rel in (skypatch.SHADER, skypatch.MAIN):
+            os.remove(os.path.join(self.game, *rel.split("/")))
+        self.assertEqual(skypatch.stale_caches(self.game, self.user, False)["state"], "unknown")
 
-    def test_linked_shaders_refused(self):
+    def test_nothing_there(self):
         import shutil
-        e = self.elsewhere()
-        shutil.rmtree(self.shaders)
-        os.symlink(e, self.shaders)
-        cache = self.go()[1]
-        self.assertEqual(cache["state"], "failed")
-        self.assertIn("link", skypatch.cache_line(cache))
-        self.assert_untouched(e)
+        for n in self.ALL:
+            os.remove(os.path.join(self.shaders, n))
+        self.assertEqual(skypatch.stale_caches(self.game, self.user, True)["state"], "none")
+        shutil.rmtree(os.path.join(self.user, "temp"))
+        self.assertEqual(skypatch.stale_caches(self.game, self.user, True)["state"], "none")
+        self.assertFalse(os.path.exists(os.path.join(self.user, "temp")))        # (nothing made)
+        self.assertEqual(skypatch.stale_caches(self.game, None, True)["state"], "none")
+        shutil.rmtree(self.user)
+        self.assertEqual(skypatch.stale_caches(self.game, self.user, True)["state"], "none")
 
-    def test_linked_temp_refused(self):
-        e = self.elsewhere()
-        real = os.path.join(self._d.name, "realtemp")
-        os.rename(os.path.join(self.user, "temp"), real)
-        os.makedirs(os.path.join(e, "shaders"))
-        self.fill("precious", os.path.join(e, "shaders"))
-        os.symlink(e, os.path.join(self.user, "temp"))
-        self.assertEqual(self.go()[1]["state"], "failed")
-        self.assertEqual(self.names(os.path.join(e, "shaders")), sorted(self.ALL))
+    def test_odd_objects_read_only_and_never_blocking(self):
+        """Links, FIFOs, hard links, folders where the caches or their folders are: looked at with lstat only,
+        never opened, never blocking, nothing changed anywhere."""
+        for case in [c for c, _ in odd_objects(self)]:
+            with self.subTest(case=case):
+                fifos = dict(odd_objects(self))[case]()
+                before = snapshot(self._d.name)
+                out = self.finishes(skypatch.stale_caches, self.game, self.user, True, unblock=fifos)
+                self.assertIn(out["state"], ("may", "none", "unknown"))
+                self.assert_unchanged(before)
+                self.tearDown()
+                self.setUp()
 
-    def test_plain_file_where_a_folder_should_be(self):
-        import shutil
-        shutil.rmtree(self.shaders)
-        open(self.shaders, "w").close()
-        self.assertEqual(self.go()[1]["state"], "failed")
+    def test_unsupported(self):
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False):
+            out = skypatch.stale_caches(self.game, self.user, True)
+        self.assertEqual(out["state"], "unsupported")
+        self.assertIn("delete the .db files", skypatch.stale_line(out))
+
+
+def odd_objects(t):
+    """(case, make) pairs: each make() puts one odd object into t's user folder and returns the FIFOs it made."""
+    sh, temp = t.shaders, os.path.join(t.user, "temp")
+    ext = os.path.join(t.elsewhere, "shaders.db")
+
+    def replace(p, fn):
+        def make():
+            import shutil
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            elif os.path.lexists(p):
+                os.remove(p)
+            fn(p)
+            return [p] if stat.S_ISFIFO(os.lstat(p).st_mode) else []
+        return make
+
+    def linked_temp(p):
+        os.makedirs(os.path.join(t.elsewhere, "shaders"))
+        t.fill("precious", os.path.join(t.elsewhere, "shaders"))
+        os.symlink(t.elsewhere, p)
+
+    def case_twins():
+        os.makedirs(os.path.join(t.user, "Temp", "shaders"))
+        return []
+
+    def file_twins():
+        with open(os.path.join(sh, "SHADERS.DB"), "w") as fh:
+            fh.write("twin")
+        return []
+
+    db = os.path.join(sh, "shaders.vk.db")
+    return [("linked shaders", replace(sh, lambda p: os.symlink(t.elsewhere, p))),
+            ("linked temp", replace(temp, linked_temp)),
+            ("file for shaders", replace(sh, lambda p: open(p, "w").close())),
+            ("fifo for shaders", replace(sh, os.mkfifo)),
+            ("fifo for temp", replace(temp, os.mkfifo)),
+            ("linked cache", replace(db, lambda p: os.symlink(ext, p))),
+            ("dangling link cache", replace(db, lambda p: os.symlink(os.path.join(t.elsewhere, "none"), p))),
+            ("fifo cache", replace(db, os.mkfifo)),
+            ("folder cache", replace(db, os.mkdir)),
+            ("hard link to elsewhere", replace(db, lambda p: os.link(ext, p))),
+            ("hard link inside", replace(db, lambda p: os.link(os.path.join(sh, "shaders.db"), p))),
+            ("folder twins", case_twins),
+            ("cache twins", file_twins)]
+
+
+@unittest.skipUnless(skypatch._fd_ok(), "descriptor-relative calls (POSIX)")
+class ResetTest(CacheFixture, unittest.TestCase):
+    """reset_cache, the player's explicit reset: the whole invariant (only renames of plain one-link cache files to
+    fresh names inside the held temp/shaders; never with the game possibly running; nothing else anywhere)."""
+
+    def assert_only_moved(self, before, moved):
+        """The tree is `before` except that each cache name in moved now lives under its new name in temp/shaders,
+        the same inode and bytes (a rename, nothing written)."""
+        after = snapshot(self._d.name)
+        rel = os.path.relpath(self.shaders, self._d.name)
+        expect = dict(before)
+        for name, dst in moved:
+            self.assertTrue(dst.startswith(name + skypatch.ASIDE_MARK), dst)
+            self.assertRegex(dst[len(name + skypatch.ASIDE_MARK):], r"^[0-9a-f]{12}$")
+            what, ino, nlink, mtime = expect.pop(os.path.join(rel, name))
+            expect[os.path.join(rel, dst)] = (what, ino, nlink, mtime)
+        folder = os.path.join(rel)
+        self.assertEqual({k: v for k, v in after.items() if k != folder}, {k: v for k, v in expect.items() if k != folder})
+
+    def test_moves_every_cache_and_nothing_else(self):
+        other = os.path.join(self.shaders, "other.db")
+        os.makedirs(os.path.join(self.shaders, "sub"))
+        for p in (other, os.path.join(self.shaders, "sub", "shaders.db"), os.path.join(self.user, "temp", "shaders.db"),
+                  os.path.join(self.shaders, "shaders.vk.db.bnge-old")):     # (dev's set-aside name: not ours now)
+            with open(p, "w") as fh:
+                fh.write("x")
+        before = snapshot(self._d.name)
+        out = self.reset()
+        self.assertEqual((out["state"], out["failed"]), ("reset", []))
+        self.assertEqual(sorted(n for n, _ in out["moved"]), sorted(self.ALL))
+        self.assert_only_moved(before, out["moved"])
+        self.assertIn("moved aside", skypatch.reset_line(out))
+        self.assertEqual(self.reset()["state"], "reset")       # (nothing left: nothing moved, nothing else either)
+
+    def test_names_in_any_case(self):
+        """Wine's lookups ignore case: Temp/Shaders/Shaders.D3D12.db is the game's cache, moved under its own
+        spelling; nothing made beside it."""
+        os.rename(os.path.join(self.shaders, "shaders.d3d12.db"), os.path.join(self.shaders, "Shaders.D3D12.db"))
+        os.rename(self.shaders, os.path.join(self.user, "temp", "Shaders"))
+        os.rename(os.path.join(self.user, "temp"), os.path.join(self.user, "Temp"))
+        self.shaders = os.path.join(self.user, "Temp", "Shaders")
+        before = snapshot(self._d.name)
+        out = self.reset()
+        self.assertEqual(out["state"], "reset")
+        self.assertIn("Shaders.D3D12.db", [n for n, _ in out["moved"]])
+        self.assert_only_moved(before, out["moved"])
+
+    def test_refused_while_the_game_may_run(self):
+        def boom():
+            raise RuntimeError("query failed")
+        for alive in (lambda: True, lambda: None, lambda: 1, boom, None):
+            with self.subTest(alive=alive):
+                before = snapshot(self._d.name)
+                out = self.reset(alive)
+                self.assertEqual((out["state"], out["moved"]), ("running", []))
+                self.assert_unchanged(before)
+                self.assertIn("running", skypatch.reset_line(out))
+
+    def test_game_asked_once_after_the_checks_before_any_rename(self):
+        calls = []
+        real = os.rename
+
+        def rename(*a, **k):
+            calls.append("rename")
+            return real(*a, **k)
+
+        def alive():
+            calls.append("alive")
+            return False
+
+        with mock.patch.object(skypatch.os, "rename", rename):
+            self.reset(alive)
+        self.assertEqual(calls, ["alive"] + ["rename"] * len(self.ALL))
+
+    def test_odd_objects_refused_with_nothing_changed(self):
+        """Every odd object (link, FIFO, hard link, folder, case twins, a link or FIFO for a folder): 'refused' (or
+        nothing to do), never blocking, nothing changed anywhere, the game not even asked."""
+        for case in [c for c, _ in odd_objects(self)]:
+            with self.subTest(case=case):
+                fifos = dict(odd_objects(self))[case]()
+                before = snapshot(self._d.name)
+                asked = []
+                out = self.finishes(self.reset, lambda: asked.append(1) or False, unblock=fifos)
+                self.assertEqual((out["state"], out["moved"]), ("refused", []), out)
+                self.assertEqual(asked, [])
+                self.assert_unchanged(before)
+                self.assertIn("left alone", skypatch.reset_line(out))
+                self.tearDown()
+                self.setUp()
 
     def test_linked_user_folder_is_the_players_own(self):
         link = os.path.join(self._d.name, "userlink")
         os.symlink(self.user, link)
-        self.assertEqual(self.go(user=link)[1]["state"], "reset")
-        self.assertEqual(self.go()[1]["state"], "done")     # (one folder under either name: one record)
+        before = snapshot(self._d.name)
+        out = self.reset(user=link)
+        self.assertEqual(out["state"], "reset")
+        self.assert_only_moved(before, out["moved"])
 
-    def test_entry_that_is_not_a_plain_file_all_or_nothing(self):
-        e = self.elsewhere()
-        cases = {"link": lambda p: os.symlink(os.path.join(e, "shaders.db"), p),
-                 "folder": os.mkdir,
-                 "fifo": os.mkfifo}
-        for what, make in cases.items():
-            for slot in ("", ".bnge-old"):
-                with self.subTest(what=what, slot=slot):
-                    p = os.path.join(self.shaders, "shaders.vk.db" + slot)
-                    if os.path.lexists(p):
-                        os.remove(p)
-                    make(p)
-                    cache = self.go()[1]
-                    self.assertEqual((cache["state"], cache["moved"]), ("failed", []))
-                    self.assertEqual([n for n, _ in cache["failed"]], ["shaders.vk.db"])
-                    self.assertIsNone(self.record())
-                    self.assertEqual(len(self.caches()), len(self.ALL))
-                    self.assert_untouched(e)
-                    os.rmdir(p) if what == "folder" else os.remove(p)
-                    with open(os.path.join(self.shaders, "shaders.vk.db"), "w") as fh:
-                        fh.write("old")
+    def test_no_folder_nothing_made(self):
+        import shutil
+        shutil.rmtree(os.path.join(self.user, "temp"))
+        before = snapshot(self._d.name)
+        self.assertEqual(self.reset()["state"], "none")
+        self.assert_unchanged(before)
+        shutil.rmtree(self.user)
+        self.assertEqual(self.reset()["state"], "none")
+        self.assertFalse(os.path.exists(self.user))
+        self.assertEqual(skypatch.reset_cache(None, closed)["state"], "none")
+        self.assertIn("nothing to move", skypatch.reset_line({"state": "none"}))
 
-    def test_record_slot(self):
-        """Something else where the record goes: a link is never read or written through, a FIFO never blocks, and
-        what cannot be removed stops the reset before any rename (no reset repeated at every start)."""
-        victim = os.path.join(self._d.name, "victim")
-        slot = os.path.join(self.shaders, skypatch.RECORD)
-        with open(victim, "w") as fh:
-            fh.write(skypatch.cache_key(self.game))         # (even a link to the right key is not "done")
-        os.symlink(victim, slot)
-        state, cache = self.go()
-        self.assertEqual(cache["state"], "reset")
-        self.assertFalse(os.path.islink(slot))
-        self.assertEqual(self.record(), skypatch.cache_key(self.game))
-        os.remove(slot)
-        os.mkfifo(slot)
-        self.fill("old")
-        self.assertEqual(self.go()[1]["state"], "reset")
-        self.assertTrue(os.path.isfile(slot))
-        os.remove(slot)
-        os.mkdir(slot)
-        self.fill("old")
-        cache = self.go()[1]
-        self.assertEqual((cache["state"], cache["moved"]), ("failed", []))
-        self.assertEqual(self.caches(), sorted(self.ALL))
+    def test_unsupported_touches_nothing(self):
+        before = snapshot(self._d.name)
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False):
+            out = self.reset()
+        self.assertEqual(out["state"], "unsupported")
+        self.assert_unchanged(before)
+        self.assertIn("delete the .db files", skypatch.reset_line(out))
 
-    def test_folder_replaced_after_a_reset_is_not_done(self):
-        """Codex r249c P1 #1: another shaders folder at the path (moved aside and replaced, a restored backup)
-        holds no record: its caches are set aside."""
-        self.assertEqual(self.go()[1]["state"], "reset")
-        os.rename(self.shaders, self.shaders + ".away")
-        os.makedirs(self.shaders)
-        self.fill("stale")
-        cache = self.go()[1]
-        self.assertEqual((cache["state"], cache["moved"]), ("reset", sorted(self.ALL)))
-        os.rename(os.path.join(self.user, "temp"), os.path.join(self.user, "temp.away"))
-        os.makedirs(self.shaders)
-        self.fill("stale")
-        self.assertEqual(self.go()[1]["state"], "reset")
+    def test_destination_never_replaced(self):
+        """The fresh name is checked free: an entry already there (any kind) is never replaced."""
+        taken = "pipelinecache.d3d12.db" + skypatch.ASIDE_MARK + "a" * 12     # (the first name in order)
+        os.mkfifo(os.path.join(self.shaders, taken))
+        before = snapshot(self._d.name)
+        tokens = iter(["a" * 12] + ["b" * 12, "c" * 12, "d" * 12, "e" * 12, "f" * 12] * 2)
+        with mock.patch.object(skypatch.secrets, "token_hex", lambda n: next(tokens)):
+            out = self.reset()
+        self.assertEqual(out["state"], "reset")
+        self.assertNotIn(taken, [d for _, d in out["moved"]])
+        self.assert_only_moved(before, out["moved"])
 
-    def test_folder_replaced_during_a_reset_is_not_certified(self):
-        """The same at every point of a reset (each question to the game, each rename, each listing, the record):
-        whatever folder is at the path afterwards is either the one whose caches were set aside, or has no record."""
-        points = ["known", "set_aside", "certify", "forget", "record", "why_not"]
-        for point in points:
-            for level in ("shaders", "temp", "user"):
-                with self.subTest(point=point, level=level):
-                    self.tearDown()
-                    self.setUp()
-                    done = []
-                    real = getattr(skypatch._Shaders, point)
+    def test_listing_error_is_failed_not_none(self):
+        real = os.scandir
 
-                    def hook(tree, *a, _real=real, _level=level):
-                        if not done:
-                            done.append(1)
-                            target = {"shaders": self.shaders, "temp": os.path.join(self.user, "temp"),
-                                      "user": self.user}[_level]
-                            os.rename(target, target + ".away")
-                            os.makedirs(self.shaders)
-                            self.fill("stale")
-                        return _real(tree, *a)
+        def scandir(p="."):
+            if isinstance(p, int) and os.path.samestat(os.fstat(p), os.stat(self.shaders)):
+                raise PermissionError(13, "Permission denied")
+            return real(p)
 
-                    with mock.patch.object(skypatch._Shaders, point, hook):
-                        self.go()
-                    self.assertTrue(done)
-                    self.assertIsNone(self.record())                    # (the folder at the path: no record)
-                    self.assertEqual(self.caches(), sorted(self.ALL))   # (and not one of its files touched)
-                    cache = self.go()[1]
-                    self.assertEqual((cache["state"], cache["moved"]), ("reset", sorted(self.ALL)))
+        before = snapshot(self._d.name)
+        with mock.patch.object(skypatch.os, "scandir", scandir):
+            out = self.reset()
+        self.assertEqual(out["state"], "failed")
+        self.assert_unchanged(before)
 
-    def test_no_user_folder_path_resolved_twice(self):
-        """The whole invariant by its mechanism: after the one open of the user folder, no call of a reset names a
-        path inside it (each is relative to a held descriptor), in every mode and outcome."""
+    def test_listing_bounded(self):
+        for i in range(12):
+            open(os.path.join(self.shaders, f"f{i}"), "w").close()
+        before = snapshot(self._d.name)
+        with mock.patch.object(skypatch, "ENTRY_MAX", 10):
+            out = self.reset()
+            stale = skypatch.stale_caches(self.game, self.user, True)
+        self.assertEqual((out["state"], stale["state"]), ("refused", "unknown"))
+        self.assert_unchanged(before)
+
+    def test_rename_error_and_reappearing_name_reported(self):
+        real = os.rename
+
+        def rename(src, dst, **k):
+            if src == "shaders.vk.db":
+                raise PermissionError(13, "Permission denied")
+            real(src, dst, **k)
+            if src == "shaders.db":                         # (written again at once: a game started meanwhile)
+                with open(os.path.join(self.shaders, "shaders.db"), "w") as fh:
+                    fh.write("again")
+
+        with mock.patch.object(skypatch.os, "rename", rename):
+            out = self.reset()
+        self.assertEqual(out["state"], "failed")
+        self.assertEqual(sorted(n for n, _ in out["failed"]), ["shaders.db", "shaders.vk.db"])
+        self.assertEqual(len(out["moved"]), len(self.ALL) - 1)
+        line = skypatch.reset_line(out)
+        self.assertIn("shaders.vk.db", line)
+        self.assertIn("there again", line)
+
+    def test_no_path_inside_the_user_folder_resolved_twice_and_nothing_written(self):
+        """The mechanism: after the one open of the user folder, every call names an entry relative to a held
+        descriptor; no call that writes, truncates, removes, links or makes anything is made at all (reset and
+        hint, every outcome)."""
         seen = []
 
         def spy(name):
@@ -388,210 +474,41 @@ class TreeTest(CacheFixture, unittest.TestCase):
                 return real(*a, **k)
             return mock.patch.object(skypatch.os, name, call)
 
-        runs = [("certify", closed), ("certify", lambda: True), ("forget", closed), ("aside", closed)]
-        for mode, running in runs:
-            for prepared in (False, True):
-                with self.subTest(mode=mode, prepared=prepared):
-                    self.fill("old")
-                    if prepared:
-                        with open(os.path.join(self.shaders, skypatch.RECORD), "w") as fh:
-                            fh.write("another key\n")
-                    del seen[:]
-                    names = ("open", "stat", "lstat", "rename", "replace", "unlink", "remove", "mkdir", "listdir",
-                             "rmdir", "chmod", "symlink", "link", "makedirs", "scandir", "truncate")
-                    ctx = [spy(n) for n in names]
+        names = ("open", "stat", "lstat", "rename", "replace", "unlink", "remove", "mkdir", "listdir", "rmdir",
+                 "chmod", "fchmod", "symlink", "link", "makedirs", "scandir", "truncate", "ftruncate", "write",
+                 "utime")
+        runs = [("reset", closed), ("reset", lambda: True), ("hint", True), ("hint", False)]
+        for what, arg in runs:
+            with self.subTest(what=what, arg=arg):
+                self.fill("old")
+                del seen[:]
+                ctx = [spy(n) for n in names]
+                for c in ctx:
+                    c.start()
+                try:
+                    if what == "reset":
+                        skypatch.reset_cache(self.user, arg)
+                    else:
+                        skypatch.stale_caches(self.game, self.user, arg)
+                finally:
                     for c in ctx:
-                        c.start()
-                    try:
-                        skypatch.reset_cache(self.game, self.user, running, mode)
-                    finally:
-                        for c in ctx:
-                            c.stop()
-                    inside = [(n, a) for n, a, k in seen for x in a
-                              if isinstance(x, (str, bytes)) and os.fsdecode(x).startswith(self.user)]
-                    self.assertEqual(inside, [("open", (self.user, skypatch._DIR))])
-                    for n, a, k in seen:        # (every other call on a bare name carries a descriptor)
-                        if isinstance(a[0], str) and not os.path.isabs(a[0]):
-                            self.assertTrue(any(isinstance(k.get(x), int) for x in ("dir_fd", "src_dir_fd")), (n, a))
-
-    def test_listing_error_leaves_reset_pending(self):
-        """Codex r249a #2: a folder that cannot be listed is reported, never taken as "no caches"."""
-        real = os.listdir
-
-        def listdir(p="."):
-            if isinstance(p, int) and os.path.samestat(os.fstat(p), os.stat(self.shaders)):
-                raise PermissionError(13, "Permission denied")
-            return real(p)
-
-        with mock.patch.object(skypatch.os, "listdir", listdir):
-            cache = self.go()[1]
-        self.assertEqual(cache["state"], "failed")
-        self.assertEqual(cache["failed"][0][0], skypatch.CACHE_DIR)
-        self.assertIsNone(self.record())
-        self.assertEqual(self.go()[1]["state"], "reset")
-
-    def test_rename_error_reported_and_no_record(self):
-        real = os.rename
-
-        def rename(a, b, **k):
-            if a == "shaders.d3d12.db":
-                raise PermissionError(13, "Permission denied", a)
-            return real(a, b, **k)
-
-        with mock.patch.object(skypatch.os, "rename", rename):
-            cache = self.go()[1]
-        self.assertEqual(cache["state"], "failed")
-        self.assertEqual(cache["failed"], [("shaders.d3d12.db", "Permission denied")])
-        self.assertEqual(len(cache["moved"]), len(self.ALL) - 1)
-        self.assertIsNone(self.record())
-        self.assertIn("shaders.d3d12.db (Permission denied)", skypatch.cache_line(cache))
-
-    def test_record_not_written_is_failed(self):
-        with mock.patch.object(skypatch._Shaders, "certify", lambda tree, key: False):
-            cache = self.go()[1]
-        self.assertEqual(cache["state"], "failed")
-        self.assertEqual(cache["failed"][0][0], skypatch.RECORD)
-
-    def test_two_resets_at_once(self):
-        """A second launcher: a cache already moved by the other is 'gone', its record of the same key is ours."""
-        real = skypatch._Shaders.certify
-
-        def certify(tree, key):
-            real(tree, key)
-            return real(tree, key)                          # (EEXIST: the record read back)
-
-        with mock.patch.object(skypatch._Shaders, "certify", certify):
-            self.assertEqual(self.go()[1]["state"], "reset")
-        self.fill("old")
-        with open(os.path.join(self.shaders, skypatch.RECORD), "w") as fh:
-            fh.write("")
-        real_forget = skypatch._Shaders.forget
-        with mock.patch.object(skypatch._Shaders, "forget", lambda tree: True):     # (an emptied record stays)
-            self.assertEqual(self.go()[1]["state"], "failed")
-        self.assertEqual(real_forget.__name__, "forget")
+                        c.stop()
+                inside = [(n, a) for n, a, k in seen for x in a
+                          if isinstance(x, (str, bytes)) and os.fsdecode(x).startswith(self.user)]
+                self.assertEqual(inside, [("open", (self.user, skypatch._DIR))])
+                for n, a, k in seen:
+                    self.assertIn(n, ("open", "stat", "scandir", "rename"), n)
+                    if n == "open":
+                        self.assertEqual(a[1] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC), 0)
+                    if isinstance(a[0], str) and not os.path.isabs(a[0]):
+                        self.assertTrue(any(isinstance(k.get(x), int) for x in ("dir_fd", "src_dir_fd")), (n, a))
+                    if n == "rename":
+                        self.assertEqual(k.get("src_dir_fd"), k.get("dst_dir_fd"))
 
 
-@unittest.skipUnless(skypatch._fd_ok(), "descriptor-relative calls (POSIX)")
-class RunningTest(CacheFixture, unittest.TestCase):
-    """Invariant I2 (Codex r249a #3, r249b #4, r249c #2): a record is written only when no game that could hold or
-    write back a cache from before the renames exists."""
-
-    def test_running_nothing_moved(self):
-        for answer in (True, None, "boom"):
-            with self.subTest(answer=answer):
-                def running():
-                    if answer == "boom":
-                        raise RuntimeError("process query")
-                    return answer
-                state, cache = self.go(running=running)
-                self.assertEqual((cache["state"], cache["moved"]), ("running", []))
-                self.assertEqual(self.caches(), sorted(self.ALL))
-                self.assertIsNone(self.record())
-                self.assertIn("next start", skypatch.cache_line(cache))
-        self.assertEqual(self.go(running=None)[1]["state"], "running")      # (no way to ask: not "closed")
-        self.assertEqual(self.go()[1]["state"], "reset")
-
-    def test_done_needs_no_question(self):
-        self.go()
-        self.assertEqual(self.go(running=lambda: self.fail("asked"))[1]["state"], "done")
-
-    def test_question_after_the_checks_and_no_lookup_between_it_and_the_renames(self):
-        """Codex r249c P1 #2: nothing but renames between the first question and the second."""
-        log = []
-        for name in ("known", "why_not", "set_aside", "certify", "record", "forget"):
-            real = getattr(skypatch._Shaders, name)
-            p = mock.patch.object(skypatch._Shaders, name,
-                                  lambda tree, *a, _n=name, _r=real: (log.append(_n), _r(tree, *a))[1])
-            p.start()
-            self.addCleanup(p.stop)
-        self.go(running=lambda: (log.append("ask"), False)[1])
-        n = len(self.ALL)
-        self.assertEqual(log, ["record", "forget", "known"] + ["why_not"] * n + ["ask"] + ["set_aside"] * n +
-                         ["ask", "known", "certify"])
-
-    def test_every_game_timeline(self):
-        """Every start / write-back / exit of a game at every step of a reset: with a record at the end there is no
-        cache from before the renames under a cache name, and no game alive that started before the last rename.
-        Steps: 0 before the listing, 1 at the first question, 2-6 before each rename, 7 at the second question,
-        8 before the last listing, 9 before the record."""
-        n = len(self.ALL)
-        last = 9
-        timelines = [(None, None, None)]
-        for s in range(last + 1):
-            for w in [None] + list(range(s, last + 1)):
-                for e in [None] + list(range(w if w is not None else s, last + 1)):
-                    timelines.append((s, w, e))
-        real = {name: getattr(skypatch._Shaders, name) for name in ("known", "set_aside", "certify")}
-        records = 0
-        for s, w, e in timelines:
-            import shutil
-            shutil.rmtree(self.shaders)
-            os.makedirs(self.shaders)
-            self.fill("old")
-            game = {"alive": False, "calls": {"known": 0, "set_aside": 0, "ask": 0}}
-
-            def step(i, game=game, s=s, w=w, e=e):
-                if i == s:
-                    game["alive"] = True
-                if i == w:              # (a game from before the last rename writes what it loaded back, by path)
-                    with open(os.path.join(self.shaders, "shaders.d3d12.db"), "w") as fh:
-                        fh.write("stale" if s <= 1 + n else "clean")
-                if i == e:
-                    game["alive"] = False
-
-            def count(what, game=game):
-                game["calls"][what] += 1
-                return game["calls"][what]
-
-            def known(tree, step=step, count=count):
-                step(0 if count("known") == 1 else 8)
-                return real["known"](tree)
-
-            def set_aside(tree, name, step=step, count=count):
-                step(1 + count("set_aside"))
-                return real["set_aside"](tree, name)
-
-            def certify(tree, key, step=step):
-                step(9)
-                return real["certify"](tree, key)
-
-            def running(game=game, step=step, count=count):
-                step(1 if count("ask") == 1 else 7)
-                return game["alive"]
-
-            with mock.patch.object(skypatch._Shaders, "known", known), \
-                    mock.patch.object(skypatch._Shaders, "set_aside", set_aside), \
-                    mock.patch.object(skypatch._Shaders, "certify", certify):
-                cache = skypatch.reset_cache(self.game, self.user, running)
-            with self.subTest(start=s, write=w, exit=e, state=cache["state"]):
-                stale_game = s is not None and s <= 1 + n
-                if self.record() is not None:
-                    records += 1
-                    self.assertEqual(cache["state"], "reset")
-                    for name in self.caches():
-                        with open(os.path.join(self.shaders, name)) as fh:
-                            self.assertEqual(fh.read(), "clean", name)
-                    self.assertFalse(stale_game and game["alive"])
-                else:
-                    self.assertNotEqual(cache["state"], "reset")
-                if s is None:
-                    self.assertEqual(cache["state"], "reset")
-                if s is not None and s <= 1 and (e is None or e > 1):
-                    self.assertEqual(cache["moved"], [])        # (seen at the first question: nothing moved)
-        self.assertGreater(records, 10)                         # (the table is not vacuous)
-
-    def test_running_at_start_then_closed(self):
-        state, cache = self.go(running=lambda: True)
-        self.assertEqual((state, cache["state"]), ("patched", "running"))
-        state, cache = self.go()
-        self.assertEqual((state, cache["state"], cache["moved"]), ("current", "reset", sorted(self.ALL)))
-
-
-@unittest.skipUnless(skypatch._fd_ok(), "descriptor-relative calls (POSIX)")
 class PatchIdTest(CacheFixture, unittest.TestCase):
-    """The key follows every write of a game file (Codex r249a P2, r249b P2, r249c P2 #3: a record surviving a
-    rewrite, a partial patch, another build in between): a new patch id is written before any game file, so no
-    earlier record - in any user folder - is this key."""
+    """The patch id: written new before any other game file, in the game's copy only (Codex r249a-c: every write of
+    a game file gives the compute shader a text no build of it had)."""
 
     STOCK_MAIN = "x\n"
 
@@ -612,6 +529,7 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
     def test_every_start_state_and_write_failure(self):
         rels = (skypatch.MAIN, skypatch.SHADER, skypatch.SKY)
         real = skypatch._write
+        user_before = snapshot(self.user)
         for shader in ("stock", "patched", "unknown"):
             for sky in ("stock", "patched", "unknown", "absent"):
                 for main in ("stock", "old", "id", "absent"):
@@ -619,7 +537,7 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
                         with self.subTest(shader=shader, sky=sky, main=main, fail=fail):
                             self.set_game(shader, sky, main)
                             before = {rel: self.game_text(rel) for rel in rels}
-                            key, old_id = skypatch.cache_key(self.game), self.patch_id()
+                            old_id = self.patch_id()
                             wrote = []
 
                             def write(path, text, fail=fail, wrote=wrote):
@@ -631,7 +549,7 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
                                 return real(path, text)
 
                             with mock.patch.object(skypatch, "_write", write):
-                                state = skypatch._apply(self.game, self.mod, self.bak)
+                                state = skypatch.apply(self.game, self.mod, self.bak)
                             after = {rel: self.game_text(rel) for rel in rels}
                             changed = [rel for rel in rels if after[rel] != before[rel]]
                             self.assertEqual(sorted(changed), sorted(wrote))
@@ -639,10 +557,8 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
                                 self.assertEqual(wrote[0], skypatch.MAIN)       # (the id first)
                                 new_id = self.patch_id()
                                 self.assertTrue(new_id and new_id != old_id)
-                                self.assertNotEqual(skypatch.cache_key(self.game), key)
                                 self.assertIn(state, ("patched", "failed"))
                             else:
-                                self.assertEqual(skypatch.cache_key(self.game), key)
                                 self.assertIn(state, ("current", "skipped", "failed"))
                             if state == "current":
                                 self.assertEqual((shader, main), ("patched", "id"))
@@ -656,11 +572,11 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
                                 self.assertEqual(changed, [])
                             if fail is None and main != "absent":
                                 self.assertNotEqual(state, "failed")
-                            # the game's own text is all that restore() leaves
-                            if state in ("patched", "current"):
+                            if state in ("patched", "current"):       # (the game's own text is all restore leaves)
                                 skypatch.restore(self.game, self.mod)
                                 self.assertEqual(self.game_text(skypatch.MAIN), self.STOCK_MAIN)
                                 self.assertEqual(self.game_text(skypatch.SHADER), SHADER)
+        self.assertEqual(snapshot(self.user), user_before)              # (never the user folder)
 
     def test_marker_line_forms(self):
         self.assertEqual(skypatch._main_split("x\n"), (None, "x\n"))
@@ -673,139 +589,19 @@ class PatchIdTest(CacheFixture, unittest.TestCase):
         both = skypatch.MAIN_MARK + skypatch._main_line("ab" * 8) + "x\n"     # (an earlier launcher run in between)
         self.assertEqual(skypatch._main_split(both), ("", "x\n"))
 
-    def test_steam_repair_then_repatch_resets_every_user_folder(self):
-        user2 = os.path.join(self._d.name, "user2")
-        os.makedirs(os.path.join(user2, "temp", "shaders"))
-        self.assertEqual(self.go()[1]["state"], "reset")
-        self.assertEqual(self.go(user=user2)[1]["state"], "reset")
-        self.set_game("stock", "absent", "stock")           # (Steam's repair; the game then run without us)
-        self.fill("stale")
-        self.fill("stale", os.path.join(user2, "temp", "shaders"))
-        state, cache = self.go()
-        self.assertEqual((state, cache["state"], cache["moved"]), ("patched", "reset", sorted(self.ALL)))
-        cache = self.go(user=user2)[1]
-        self.assertEqual((cache["state"], cache["moved"]), ("reset", sorted(self.ALL)))
-
-    def test_restore_then_repatch_resets(self):
-        self.go()
-        self.fill("patched builds")
-        self.assertEqual(skypatch.restore(self.game, self.mod, self.user, running=closed), "restored")
-        self.assertEqual(self.caches(), [])                 # (set aside, no record)
-        self.assertIsNone(self.record())
-        self.fill("stock builds")
-        state, cache = self.go()
-        self.assertEqual((state, cache["state"], cache["moved"]), ("patched", "reset", sorted(self.ALL)))
-
-    def test_restore_with_the_game_running_moves_nothing(self):
-        self.go()
-        self.fill("patched builds")
-        self.assertEqual(skypatch.restore(self.game, self.mod, self.user), "restored")
-        self.assertEqual(self.caches(), sorted(self.ALL))
-        self.assertIsNone(self.record())                    # (the record goes either way)
-
-    def test_compute_shader_rewrite_resets(self):
-        self.go()
-        self.fill("new")
-        with open(os.path.join(self.game, *skypatch.MAIN.split("/")), "w") as fh:
-            fh.write("x\n")                                 # (only that file came back stock)
-        state, cache = self.go()
-        self.assertEqual((state, cache["state"], cache["moved"]), ("patched", "reset", sorted(self.ALL)))
-
-    def other_game(self, patched_copy=True):
-        game2 = os.path.join(self._d.name, "game2")
-        self.make_game(game2, build="0.41.0.0")
-        if not patched_copy:
-            with open(os.path.join(game2, *skypatch.SHADER.split("/")), "w") as fh:
-                fh.write("// a newer game: other code\n")
-        return game2
-
-    def test_other_build_then_back_resets(self):
-        """A -> B -> A with one user folder, B reset, deferred (the game running), skipped (code we do not know)
-        or failed: B's start leaves no record of A, so A's caches are set aside again."""
-        for what in ("reset", "running", "skipped", "failed"):
-            with self.subTest(b=what):
-                self.tearDown()
-                self.setUp()
-                self.assertEqual(self.go()[1]["state"], "reset")
-                key_a = self.record()
-                game2 = self.other_game(patched_copy=what != "skipped")
-                self.fill("a's builds")
-                if what == "failed":
-                    with mock.patch.object(skypatch, "_write", side_effect=PermissionError(13, "denied")):
-                        state, cache = self.go(game=game2)
-                    self.assertEqual(state, "failed")
-                else:
-                    state, cache = self.go(game=game2, running=(lambda: True) if what == "running" else closed)
-                    if what != "skipped":
-                        self.assertEqual(cache["state"], what)
-                self.assertNotEqual(self.record(), key_a)
-                self.fill("b's builds")
-                state, cache = self.go()
-                self.assertEqual((state, cache["state"], cache["moved"]), ("current", "reset", sorted(self.ALL)))
-
-    def test_record_of_another_build_not_removable_is_reported(self):
-        """Codex r249c P2 #3: a record that cannot be removed is never passed over in silence: 'failed', named,
-        nothing moved; emptied where it cannot be unlinked."""
-        self.go()
-        game2 = self.other_game()
-        real_unlink, real_open = os.unlink, os.open
-
-        def unlink(p, **k):
-            if p == skypatch.RECORD:
-                raise PermissionError(13, "Permission denied", p)
-            return real_unlink(p, **k)
-
-        def no_trunc(p, flags, *a, **k):
-            if p == skypatch.RECORD and flags & os.O_TRUNC:
-                raise PermissionError(13, "Permission denied", p)
-            return real_open(p, flags, *a, **k)
-
-        self.fill("a's builds")
-        with mock.patch.object(skypatch.os, "unlink", unlink), mock.patch.object(skypatch.os, "open", no_trunc):
-            state, cache = self.go(game=game2)
-        self.assertEqual((cache["state"], cache["moved"]), ("failed", []))
-        self.assertEqual(cache["failed"][0][0], skypatch.RECORD)
-        self.assertIn(skypatch.RECORD, skypatch.cache_line(cache))
-        with mock.patch.object(skypatch.os, "unlink", unlink):      # (not unlinked, but emptied)
-            state, cache = self.go(game=game2)
-        self.assertEqual(self.record(), "")
-        self.fill("b's builds")
-        cache = self.go()[1]
-        self.assertEqual((cache["state"], cache["moved"]), ("reset", sorted(self.ALL)))
-
-    def test_sky_write_failure_no_record(self):
-        for volume in ("patched", "stock"):
-            with self.subTest(volume=volume):
-                self.set_game(volume, "stock", "old")
-                real = skypatch._write
-
-                def write(path, text):
-                    if os.path.basename(path) == os.path.basename(skypatch.SKY):
-                        raise PermissionError(13, "Permission denied", path)
-                    return real(path, text)
-
-                with mock.patch.object(skypatch, "_write", write):
-                    state, cache = self.go()
-                self.assertEqual((state, cache["state"]), ("failed", "none"))
-                self.assertEqual(self.caches(), sorted(self.ALL))
-                self.assertIsNone(self.record())
+    def test_marker_lines_parsed_in_linear_time(self):
+        """r249d: a compute shader of many marker lines (up to READ_MAX) is split in linear time."""
+        import time
+        n = (8 << 20) // len(skypatch.MAIN_MARK)
+        text = skypatch.MAIN_MARK * n + "x\n"
+        t = time.monotonic()
+        self.assertEqual(skypatch._main_split(text), ("", "x\n"))
+        self.assertLess(time.monotonic() - t, 5.0)
 
 
 class BoundedReadTest(CacheFixture, unittest.TestCase):
-    """Codex r249a P1: the launcher's reads (the game's log, integrity.json, the record, the shaders hashed for the
-    key, Steam's app manifest) never block on a FIFO and never read without a bound."""
-
-    def finishes(self, fifo, fn, *a, **k):
-        import threading
-        box = []
-        t = threading.Thread(target=lambda: box.append(fn(*a, **k)), daemon=True)
-        t.start()
-        t.join(5)
-        if t.is_alive():                    # (unblock the reader so the run can end)
-            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
-            t.join(5)
-            self.fail(f"{fn.__name__} blocked on the FIFO {os.path.basename(fifo)}")
-        return box[0]
+    """Codex r249a P1: the launcher's reads (the game's log, integrity.json, the shaders, Steam's app manifest)
+    never block on a FIFO and never read without a bound."""
 
     def fifo(self, path):
         if os.path.exists(path):
@@ -815,25 +611,19 @@ class BoundedReadTest(CacheFixture, unittest.TestCase):
 
     def test_fifo_log(self):
         f = self.fifo(os.path.join(self.user, "beamng.log"))
-        self.assertEqual(self.finishes(f, skypatch.graphics_api, self.user), "unknown")
+        self.assertEqual(self.finishes(skypatch.graphics_api, self.user, unblock=[f]), "unknown")
 
     def test_fifo_integrity(self):
         f = self.fifo(os.path.join(self.game, "integrity.json"))
-        self.assertEqual(self.finishes(f, skypatch.game_build, self.game), "")
-
-    def test_fifo_record(self):
-        f = self.fifo(os.path.join(self.shaders, skypatch.RECORD))
-        out = self.finishes(f, skypatch.reset_cache, self.game, self.user, closed)
-        self.assertEqual(out["state"], "reset")         # (not read; removed, the record created in its place)
-        self.assertTrue(os.path.isfile(f))
+        self.assertEqual(self.finishes(skypatch.game_build, self.game, unblock=[f]), "")
 
     def test_fifo_shader(self):
         for rel in (skypatch.SKY, skypatch.MAIN, skypatch.SHADER):
             with self.subTest(rel=rel):
                 f = self.fifo(os.path.join(self.game, *rel.split("/")))
-                self.finishes(f, skypatch.cache_key, self.game)
-                self.finishes(f, skypatch.apply, self.game, self.mod, self.bak, self.user, closed)
-                self.finishes(f, skypatch.restore, self.game, self.mod, self.user, closed)
+                self.finishes(skypatch.apply, self.game, self.mod, self.bak, unblock=[f])
+                self.finishes(skypatch.restore, self.game, self.mod, unblock=[f])
+                self.finishes(skypatch.stale_caches, self.game, self.user, False, unblock=[f])
 
     def test_fifo_manifest(self):
         """Codex r249c P2: Steam's app manifest is read like every other file here."""
@@ -843,7 +633,7 @@ class BoundedReadTest(CacheFixture, unittest.TestCase):
         os.makedirs(os.path.join(lib, "steamapps"))
         f = self.fifo(os.path.join(lib, "steamapps", "appmanifest_%s.acf" % launcher.APP_ID))
         with mock.patch.object(install, "_steam_roots", return_value=[lib]):
-            self.assertIsNone(self.finishes(f, launcher.proton_game_dir))
+            self.assertIsNone(self.finishes(launcher.proton_game_dir, unblock=[f]))
 
     def test_renderer_line_past_the_first_mib(self):
         with open(os.path.join(self.user, "beamng.log"), "w") as fh:
@@ -859,13 +649,10 @@ class BoundedReadTest(CacheFixture, unittest.TestCase):
         head, tail = skypatch._read_regular(p, 100, tail=100)
         self.assertEqual((head, tail), (b"a" * 100, b"b" * 100))
         self.assertIsNone(skypatch._read_regular(self._d.name, 100))     # (a folder: not read)
-        with open(os.path.join(self.shaders, skypatch.RECORD), "wb") as fh:
-            fh.write(b"k" * 5000)
-        tree = skypatch._Shaders(self.user, False)
-        try:
-            self.assertEqual(len(tree.record()), skypatch.RECORD_MAX)
-        finally:
-            tree.close()
+        with open(os.path.join(self.game, *skypatch.MAIN.split("/")), "wb") as fh:
+            fh.write(b"x" * (skypatch.READ_MAX + 1))                    # (over a shader's size: not patched)
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak), "failed")
+        self.assertEqual(os.path.getsize(os.path.join(self.game, *skypatch.MAIN.split("/"))), skypatch.READ_MAX + 1)
 
 
 class GameCopyTest(CacheFixture, unittest.TestCase):
@@ -941,6 +728,7 @@ class GameCopyTest(CacheFixture, unittest.TestCase):
             self.assertIsNone(launcher.sky_game_dir(None, "proton"))
 
 
+
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the
     origin), patched, upgraded on an already patched game, backed up and restored."""
@@ -958,14 +746,14 @@ class SkyColourTest(unittest.TestCase):
             sky = os.path.join(game, *skypatch.SKY.split("/"))
             with open(sky, "w") as fh:
                 fh.write(sky_src)
-            self.assertEqual(skypatch.apply(game, mod, bak, user, running=closed), "patched")
+            self.assertEqual(skypatch.apply(game, mod, bak), "patched")
             with open(sky) as fh:
                 text = fh.read()
             self.assertIn(skypatch.SKY_NEW, text)
             self.assertNotIn(skypatch.SKY_OLD, text)
             self.assertTrue(any(n.startswith("skyLutSkyP.") for n in os.listdir(bak)))
-            self.assertEqual(skypatch.apply(game, mod, bak, user, running=closed), "current")
-            self.assertEqual(skypatch.restore(game, mod, user), "restored")
+            self.assertEqual(skypatch.apply(game, mod, bak), "current")
+            self.assertEqual(skypatch.restore(game, mod), "restored")
             with open(sky) as fh:
                 self.assertEqual(fh.read(), sky_src)
 
