@@ -93,7 +93,7 @@ class GridTest(_ServerCase):
         built = types.SimpleNamespace(grid=None)
         geo = (lambda *a: built)
         with mock.patch.object(blockworker, "_far_geometry", _short(geo)), \
-                mock.patch.object(blockworker, "_imagery", lambda tex: None), \
+                mock.patch.object(blockworker, "_imagery", lambda tex: types.SimpleNamespace(quick_all=False, render=None)), \
                 mock.patch.object(imagery, "render_far", mock.Mock(side_effect=imagery.ImageryError("not on disk"))):
             with revisit.scope():
                 got = blockworker._far_tile_(1, 0.0, 0.0, ff.tile_of("2_1_0"), 14, None, None, False, ff.V131,
@@ -101,7 +101,7 @@ class GridTest(_ServerCase):
         self.assertIsNone(got[1])
         self.assertFalse(revisit.received(got[0]).complete, "its grid read short: the record goes with it")
         with mock.patch.object(blockworker, "_far_geometry", geo), \
-                mock.patch.object(blockworker, "_imagery", lambda tex: None), \
+                mock.patch.object(blockworker, "_imagery", lambda tex: types.SimpleNamespace(quick_all=False, render=None)), \
                 mock.patch.object(imagery, "render_far", mock.Mock(side_effect=imagery.ImageryError("not on disk"))):
             got = blockworker._far_tile_(1, 0.0, 0.0, ff.tile_of("2_1_0"), 14, None, None, False, ff.V131,
                                          {"px": 8}, None)
@@ -117,7 +117,8 @@ class SiblingTokenTest(_ServerCase):
         self.assertIsNone(s.colormatch)
         self.assertIsNone(s.deshadow)
         token = (imagery.IMG_PENDING, 7)
-        s.connections = [types.SimpleNamespace(map_open=True, map_view=True)]
+        s.connections = [types.SimpleNamespace(map_open=True, map_view=True, active=None, cam=None, loop=None,
+                                               vel=(0.0, 0.0), lod_ramp=1.0, eye_clearance=lambda: 0.0)]
         s.imagery.fetch_later = lambda *a, **k: [token]
         pa, pb = _piece("3_0_1", 0), _piece("3_0_1", 1)
         ia = s.make_tile(a, pa)
@@ -139,7 +140,17 @@ class BasePhotoWorkerTest(unittest.TestCase):
         old = blockworker._s
         self.addCleanup(setattr, blockworker, "_s", old)
         blockworker._s = types.SimpleNamespace(dem=None, md=None, cache_dir=None, imagery=None, widths=None)
-        stub = types.SimpleNamespace(block_base_photo=lambda rgb, can, px, prepare, detail: (rgb, can))
+        import fast
+        real = fast._ef
+
+        class Ef:       # (the real native module, block_base_photo aside: geodesy uses it too)
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+            @staticmethod
+            def block_base_photo(rgb, can, px, prepare, detail):
+                return rgb, can
+        stub = Ef()
         with mock.patch.object(gg, "ON", False), \
                 mock.patch.object(blockworker, "_imagery", lambda tex: types.SimpleNamespace(render=render)), \
                 mock.patch("fast.require", lambda *a: None), mock.patch("fast._ef", stub), \
