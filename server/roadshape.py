@@ -1000,7 +1000,8 @@ def _pin_stations(xy, two):
 
 def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame, ground):
     """profile_chain's built outputs of a solved chain: {"deck_z": {part key: heights per vertex of its line as
-    published}, "pins": [(lat (n,), lon (n,), dz (n,), height today (n,), half width, fade (n,), share (n,))],
+    published}, "pins": [(lat (n,), lon (n,), dz (n,), height today (n,), half width, fade (n,), share (n,))] (tq259: a
+    station without the solve's or the ground's height a missing knot, roadsys.MISSING_MARK in dz, height, fade, share),
     "digest": the pins' sha256 (hex, 16), "knots": each deck's built heights back on its knots}. halves: the decks' half widths (an
     approach's road's: its deck's). An approach's pins (P3c): at _pin_stations, today's height read there (ground(xy):
     the store's graded ground, ENU up; geodetic in the pins, as the graded ground reads them), the solve's linear

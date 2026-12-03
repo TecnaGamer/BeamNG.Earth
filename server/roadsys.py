@@ -1454,7 +1454,8 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
 
 def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, legacy=None):
     """grading.PROFILE_PINS under BNE_ROADSYS=heights: the terrain targets of the profile squares within pad_m of the box
-    (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share[, taper])]:
+    (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share[, taper])]
+    (tq259: a missing knot's dz, height, fade, share and taper MISSING_MARK, its two segments out natively):
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares. (694, Codex r252r P1) A line that can dig anywhere along it is a member whatever part of it the box
