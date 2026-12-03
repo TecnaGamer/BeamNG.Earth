@@ -246,4 +246,23 @@ do
   T.check(sea.riversVersion ~= rv, 'a rebase cut short mid-mapping still bumps riversVersion (ambience\'s river sounds)')
 end
 
+-- (adversarial pass: a clear cut short by a failing delete; the next updates still remove the rest, and a later set
+-- is made: removeAll bumps first, and update's anchor check retries it)
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
+  sea.clear()
+  sea.onMessage({ type = 'sea', anchorId = 8, tiles = { tile('j', 0, 0, 0, 512), tile('k', 512, 0, 0, 512) } })
+  sea.update(8, p0); sea.update(8, p0); sea.update(8, p0)
+  local j = blocks()[sea.PREFIX .. 'j']
+  T.check(j and blocks()[sea.PREFIX .. 'k'], 'failing clear: set made (test setup)')
+  local realDelete = j.delete
+  j.delete = function(self) self.delete = realDelete; error('injected delete failure') end
+  T.check(not pcall(sea.clear), 'failing clear: clear threw (test setup)')
+  sea.update(8, p0)
+  T.check(next(blocks()) == nil, 'a clear cut short by a failing delete: the next update removes every tile')
+  sea.onMessage({ type = 'sea', anchorId = 8, tiles = { tile('j', 0, 0, 0, 512) } })
+  sea.update(8, p0); sea.update(8, p0)
+  T.check(blocks()[sea.PREFIX .. 'j'] ~= nil, 'and the next set is made')
+end
+
 T.done('test_sea')
