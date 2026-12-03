@@ -727,6 +727,36 @@ class PoolMetricTest(unittest.TestCase):
         self.assertEqual(len(stops), 2)
         self.assertAlmostEqual(stops[1], 890.56, delta=0.05)
 
+    def test_long_leg_bend_is_the_stated_bound(self):
+        """(Codex r259c-roadfix #3) A two-vertex east-west leg of 0.2 degrees at 60 degrees latitude: the pool's cut
+        (the interpolated lon/lat, projected) and the remapped station's point on the projected chord agree ALONG the
+        line and part ACROSS it by L^2 tan(lat) / 8R (subpoly::pool_station's note): 4.2 m at the middle, Codex's
+        4.22 m. Over tunnelrec.OWN_M: such a portal owns nothing and the network takes the legacy solve
+        (test_tunnelrec.FreeEnds); under 1 m on any single segment shorter than sqrt(8R / tan(lat))."""
+        import tunnelrec
+        R = 6371000.0
+        for lat, dlon in ((60.0, 0.2), (60.0, 0.05), (30.0, 0.2), (-60.0, 0.2)):
+            ll = np.asarray([(10.0, lat), (10.0 + dlon, lat)], np.float64)
+            fr, xy = self._frame(ll)
+            L = self._at(xy, 0.0)[1]
+            bound = L * L * np.tan(np.radians(abs(lat))) / (8.0 * R)
+            worst = along = 0.0
+            for f in (0.1, 0.25, 0.5, 0.75, 0.9):
+                st = float(fast._ef.pool_stations(np.ascontiguousarray(ll), xy, [f])[0])
+                q, _L = self._at(xy, st)
+                d = self._pool_pt(fr, ll, f) - q
+                t = (xy[1] - xy[0]) / L
+                along = max(along, abs(float(d @ t)))
+                worst = max(worst, abs(float(d[0] * t[1] - d[1] * t[0])))
+            self.assertLess(along, 0.02, "the station is right along the line (3 mm on 11 km at 60, 1.1 cm on 19 km at 30)")
+            self.assertLess(worst, bound * 1.02)
+            self.assertGreater(worst, bound * 0.95, "reached at the middle")
+            self.assertEqual(worst > tunnelrec.OWN_M, L > np.sqrt(8.0 * R / np.tan(np.radians(abs(lat)))))
+        ll = np.asarray([(10.0, 60.0), (10.2, 60.0)], np.float64)
+        fr, xy = self._frame(ll)
+        q, _L = self._at(xy, float(fast._ef.pool_stations(np.ascontiguousarray(ll), xy, [0.5])[0]))
+        self.assertAlmostEqual(float(np.hypot(*(self._pool_pt(fr, ll, 0.5) - q))), 4.22, delta=0.1)
+
     def test_pool_stations_edge_cases(self):
         """A ring of no length keeps f of the projected line (sub_polyline gives its first point, no part); NaN stays
         NaN; fractions past the ends clamp to them; xy must be the ring's points."""

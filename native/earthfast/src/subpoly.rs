@@ -89,9 +89,17 @@ fn arc(lon: &[f64], lat: &[f64], buffered: bool) -> Vec<f64> {
 /// at f * s[k-1] of the ring's arc s (`arc`, this module's metric), on segment i at u of it (np.interp: the last i with
 /// s[i] <= that, the ends clamped), so the same point of the projected line is at d[i] + u (d[i+1] - d[i]). The pool
 /// (sub_polyline) and roadsys (RoadsysSegments' ranges, roadsys._run_lines' stops) read a range end only through
-/// this, so the square's tunnel end and the pool part's end are one point (the projection's bend inside one segment
-/// aside: L^2 tan(lat) / 8R, 3 cm on a 1 km segment at 60 degrees). A ring with no length (sub_polyline: its first
-/// point alone, no part) keeps f of the projected line; a NaN stays NaN.
+/// this, so the square's tunnel end and the pool part's end are one STATION. One point too, up to the projection's
+/// bend inside one segment (Codex r259c-roadfix #3): the pool projects the interpolated lon/lat (a point of the
+/// parallel / loxodrome between the two vertices), roadsys interpolates the projected chord. Along the line the two
+/// agree (3 mm on 11 km at 60 degrees, 1.1 cm on 19 km at 30); ACROSS it they part by at most L^2 tan|lat| / 8R at the segment's middle (L the segment's
+/// length, R the earth's radius): 3 cm on 1 km at 60 degrees, 4.2 m on an 11 km two-vertex leg there; over 1 m
+/// (tunnelrec.OWN_M, the squares' ROAD_MATCH_M) only on a single segment longer than sqrt(8R / tan|lat|): 5.4 km at
+/// 60 degrees, 3 km at 80, 9.4 km at 30. No remap removes it (the chord and the pool's curve are two lines); it is
+/// gated, not hidden: a portal whose owner point lies over OWN_M off its part's end owns nothing and the network
+/// stays on the legacy solve (tunnelrec._free_ends), a pool vertex over ROAD_MATCH_M off every stroke reads
+/// "unmatched" (the same fallback). A ring with no length (sub_polyline: its first point alone, no part) keeps f of
+/// the projected line; a NaN stays NaN.
 pub fn pool_station(s: &[f64], d: &[f64], f: f64) -> f64 {
     let k = d.len();
     if k == 0 {
