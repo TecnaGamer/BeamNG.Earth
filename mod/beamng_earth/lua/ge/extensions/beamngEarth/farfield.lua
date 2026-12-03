@@ -1567,7 +1567,10 @@ local function shownAt(set, sess, a, x, y)
       k = c[3]
     else
       k = l .. '_' .. ix .. '_' .. iy
-      if a == nil and ix ~= 0 and iy ~= 0 then liveKeys[l] = { ix, iy, k } end
+      if a == nil and ix ~= 0 and iy ~= 0 then
+        local e = liveKeys[l]
+        if e then e[1], e[2], e[3] = ix, iy, k else liveKeys[l] = { ix, iy, k } end
+      end
     end
     local inst = set[a ~= nil and oldKey(sess, a, k) or k]
     if inst and inst.shown and not inst.failed and not inst.doomed then return inst end
