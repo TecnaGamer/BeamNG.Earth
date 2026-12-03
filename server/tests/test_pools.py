@@ -1245,6 +1245,27 @@ class LocalSlotsShutdownTest(unittest.TestCase):
         self.assertFalse(any(t.is_alive() for t in p._loops))
         self.assertEqual(p.inflight, 0)
 
+    def test_cancelled_jobs_callbacks_run_outside_the_queue_lock(self):
+        """shutdown(cancel_futures=True) cancels the queued jobs after _queue_cv is released: a cancel runs its
+        caller's callbacks, which may take a lock of the caller's that another thread holds while it submits here
+        (waiting for _queue_cv: both stopped for good). The same rule as pools._L's rule 3."""
+        import time
+        p = pools.SlotPool(None, "test", 1, mp_context=SPAWN)
+        self.addCleanup(p.shutdown, wait=False)
+        p.submit(abs, -1).result(timeout=60)
+        running = p.submit(time.sleep, 0.5)
+        deadline = time.monotonic() + 30
+        while not (running.running() or running.done()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        under = []
+        queued = [p.submit(abs, -i) for i in range(3)]
+        for f in queued:
+            f.add_done_callback(lambda _f: under.append(p._queue_cv._is_owned()))
+        p.shutdown(wait=False, cancel_futures=True)
+        self.assertTrue(all(f.cancelled() for f in queued))
+        self.assertEqual(under, [False] * 3, "a cancelled job's callback ran under _queue_cv")
+        self.assertIsNone(running.result(timeout=60))
+
 
 class TasksPerChildTest(unittest.TestCase):
     """The lean memory tiers' road process replaced after so many jobs (pools.tasks_per_child_kw): every job still

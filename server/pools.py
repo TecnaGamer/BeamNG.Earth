@@ -1735,13 +1735,16 @@ class SlotPool:
             for p in self.slots:
                 p.shutdown(wait=wait, cancel_futures=cancel_futures)
             return
+        dropped = []
         with self._queue_cv:
             self._closing = True
             if cancel_futures:
                 for q in self._queue:
                     while q:
-                        q.popleft()[0].cancel()
+                        dropped.append(q.popleft()[0])
             self._queue_cv.notify_all()
+        for fut in dropped:             # (after _queue_cv: a cancel runs its callers' callbacks, rule 3's shape)
+            fut.cancel()
 
         def finish():
             for t in self._loops:
