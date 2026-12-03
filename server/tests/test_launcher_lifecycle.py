@@ -773,7 +773,9 @@ class SpawnSitesTest(unittest.TestCase):
     fails here until it is checked for being a game start); only start_game and direct_start build a native game's
     argv (native_game_argv) and spawn it (_spawn_native_game), and nothing else calls those. Own pass F: every
     REFERENCE to a spawn function counts, not only a direct call (`run = run or subprocess.run` then `run([...])`
-    hid three spawns), and every top-level module of the app plus the server modules the launcher imports."""
+    hid three spawns), and every top-level module of the app plus the server modules the launcher imports. r262 cut 5:
+    EACH reference is counted per function (a second Popen beside a known one fails), not (function, API) pairs. Not
+    covered: a second call through an alias (`run = run or subprocess.run; run(a); run(b)` is one reference)."""
     FILES = tuple(sorted(p.name for p in Path(launcher.__file__).parent.glob("*.py"))) + \
         tuple(f"server/{m}.py" for m in ("selfupdate", "srvrestart", "updates", "experimental", "overturepick",
                                           "netfetch", "npyguard"))
@@ -783,50 +785,52 @@ class SpawnSitesTest(unittest.TestCase):
                                   "execlp", "execle", "execlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe", "spawnl",
                                   "spawnle", "spawnlp", "spawnlpe", "posix_spawn", "posix_spawnp", "fork",
                                   "forkpty")})
-    KNOWN = {   # (file, function, call): what it starts
-        ("launcher.py", "watch_parent.run", "subprocess.run"): "tasklist (Windows parent check)",
-        ("launcher.py", "start_server", "subprocess.Popen"): "the world server",
-        ("launcher.py", "stop_server", "subprocess.run"): "taskkill",
-        ("launcher.py", "windows_game_main_pids", "subprocess.run"): "PowerShell process list",
-        ("launcher.py", "game_pids", "subprocess.run"): "pgrep / tasklist",
-        ("launcher.py", "steam_launch", "os.startfile"): "Steam link (Windows)",
-        ("launcher.py", "steam_launch", "subprocess.Popen"): "steam -applaunch / xdg-open (Steam)",
-        ("launcher.py", "windows_steam_running", "subprocess.run"): "tasklist",
-        ("launcher.py", "windows_direct_start", "subprocess.Popen"): "Windows BeamNG.drive.exe (phase 1: unflagged)",
-        ("launcher.py", "windows_steam_start.ask", "os.startfile"): "Steam link (Windows)",
-        ("launcher.py", "windows_steam_start.retry", "subprocess.Popen"): "steam.exe -applaunch",
-        ("launcher.py", "windows_steam_start.retry", "os.startfile"): "Steam link (Windows)",
-        ("launcher.py", "_spawn_native_game", "subprocess.Popen"): "THE native Linux game spawn (flagged argv)",
-        ("launcher.py", "start_game", "subprocess.Popen"): "Windows own-folder BeamNG.drive.exe (phase 1: unflagged)",
-        ("launcher.py", "start_game", "_spawn_native_game"): "native Linux game (flagged)",
-        ("launcher.py", "direct_start", "subprocess.Popen"): "Windows direct (phase 1: unflagged)",
-        ("launcher.py", "direct_start", "_spawn_native_game"): "native Linux game, --launch direct (flagged)",
-        ("launcher.py", "game_launcher_running", "subprocess.run"): "process list",
-        ("launcher.py", "open_terminal", "subprocess.Popen"): "a terminal running the launcher again",
-        ("launcher.py", "hand_over", "subprocess.Popen"): "the updated launcher",
-        ("launcher.py", "start_replaced", "subprocess.Popen"): "the replaced launcher",
-        ("bmplaunch.py", "start", "subprocess.Popen"): "BeamMP's launcher (--no-launch: it never starts the game)",
-        ("bmplaunch.py", "stop", "subprocess.run"): "taskkill",
-        ("start.py", "server_flags", "subprocess.run"): "python -c (server flags)",
-        ("start.py", "run_logged", "subprocess.call"): "the world server (source run)",
-        ("start.py", "run_logged", "subprocess.Popen"): "the world server (source run)",
-        ("install.py", "setup_venv", "subprocess.run"): "python -m venv / pip",
+    KNOWN = {   # (file, function, call): (how many references, what it starts)
+        ("launcher.py", "watch_parent.run", "subprocess.run"): (1, "tasklist (Windows parent check)"),
+        ("launcher.py", "start_server", "subprocess.Popen"): (1, "the world server"),
+        ("launcher.py", "stop_server", "subprocess.run"): (1, "taskkill"),
+        ("launcher.py", "windows_game_main_pids", "subprocess.run"): (1, "PowerShell process list"),
+        ("launcher.py", "game_pids", "subprocess.run"): (1, "pgrep / tasklist"),
+        ("launcher.py", "steam_launch", "os.startfile"): (1, "Steam link (Windows)"),
+        ("launcher.py", "steam_launch", "subprocess.Popen"): (1, "steam -applaunch / xdg-open (Steam)"),
+        ("launcher.py", "windows_steam_running", "subprocess.run"): (1, "tasklist"),
+        ("launcher.py", "windows_direct_start", "subprocess.Popen"): (1, "Windows BeamNG.drive.exe (phase 1: unflagged)"),
+        ("launcher.py", "windows_steam_start.ask", "os.startfile"): (1, "Steam link (Windows)"),
+        ("launcher.py", "windows_steam_start.retry", "subprocess.Popen"): (1, "steam.exe -applaunch"),
+        ("launcher.py", "windows_steam_start.retry", "os.startfile"): (1, "Steam link (Windows)"),
+        ("launcher.py", "_spawn_native_game", "subprocess.Popen"): (1, "THE native Linux game spawn (flagged argv)"),
+        ("launcher.py", "start_game", "subprocess.Popen"): (1, "Windows own-folder BeamNG.drive.exe (phase 1: unflagged)"),
+        ("launcher.py", "start_game", "_spawn_native_game"): (1, "native Linux game (flagged)"),
+        ("launcher.py", "direct_start", "subprocess.Popen"): (1, "Windows direct (phase 1: unflagged)"),
+        ("launcher.py", "direct_start", "_spawn_native_game"): (1, "native Linux game, --launch direct (flagged)"),
+        ("launcher.py", "game_launcher_running", "subprocess.run"): (1, "process list"),
+        ("launcher.py", "open_terminal", "subprocess.Popen"): (1, "a terminal running the launcher again"),
+        ("launcher.py", "hand_over", "subprocess.Popen"): (1, "the updated launcher"),
+        ("launcher.py", "start_replaced", "subprocess.Popen"): (1, "the replaced launcher"),
+        ("bmplaunch.py", "start", "subprocess.Popen"): (1, "BeamMP's launcher (--no-launch: it never starts the game)"),
+        ("bmplaunch.py", "stop", "subprocess.run"): (1, "taskkill"),
+        ("start.py", "server_flags", "subprocess.run"): (1, "python -c (server flags)"),
+        ("start.py", "run_logged", "subprocess.call"): (2, "the world server (source run)"),
+        ("start.py", "run_logged", "subprocess.Popen"): (1, "the world server (source run)"),
+        ("install.py", "setup_venv", "subprocess.run"): (3, "python -m venv / pip"),
         # (own pass F: spawns reached through an alias, and the other modules)
-        ("launcher.py", "update_popup", "subprocess.run"): "zenity / kdialog / message box (alias)",
-        ("bmplaunch.py", "build_linux", "subprocess.run"): "podman / docker building BeamMP's launcher (alias)",
-        ("bmplaunch.py", "system_too_old", "subprocess.run"): "BeamMP's launcher --help (alias; never the game)",
-        ("apppaths.py", "pick", "subprocess.run"): "a folder picker (zenity / kdialog / PowerShell; alias)",
-        ("server/npyguard.py", "_child", "subprocess.run"): "python -I -c (numpy check)",
-        ("server/npyguard.py", "has_avx512", "subprocess.run"): "sysctl (macOS)",
-        ("server/updates.py", "open_page", "os.startfile"): "the default browser (Windows)",
-        ("server/updates.py", "open_page", "subprocess.Popen"): "xdg-open / open (the default browser; alias)",
+        ("launcher.py", "update_popup", "subprocess.run"): (1, "zenity / kdialog / message box (alias)"),
+        ("bmplaunch.py", "build_linux", "subprocess.run"): (1, "podman / docker building BeamMP's launcher (alias)"),
+        ("bmplaunch.py", "system_too_old", "subprocess.run"): (1, "BeamMP's launcher --help (alias; never the game)"),
+        ("apppaths.py", "pick", "subprocess.run"): (1, "a folder picker (zenity / kdialog / PowerShell; alias)"),
+        ("server/npyguard.py", "_child", "subprocess.run"): (1, "python -I -c (numpy check)"),
+        ("server/npyguard.py", "has_avx512", "subprocess.run"): (1, "sysctl (macOS)"),
+        ("server/updates.py", "open_page", "os.startfile"): (1, "the default browser (Windows)"),
+        ("server/updates.py", "open_page", "subprocess.Popen"): (1, "xdg-open / open (the default browser; alias)"),
     }
 
-    def sites(self):
+    def sites(self, texts=None):
+        """{(file, function, name): [line of each reference]} over FILES (or texts: {file: source})."""
         import ast
         out = {}
-        for fn in self.FILES:
-            tree = ast.parse((Path(launcher.__file__).parent / fn).read_text(encoding="utf-8"))
+        texts = texts or {fn: (Path(launcher.__file__).parent / fn).read_text(encoding="utf-8") for fn in self.FILES}
+        for fn, text in texts.items():
+            tree = ast.parse(text)
 
             def walk(node, stack):
                 for ch in ast.iter_child_nodes(node):
@@ -853,10 +857,26 @@ class SpawnSitesTest(unittest.TestCase):
             walk(tree, [])
         return out
 
+    @staticmethod
+    def unknown(found, known):
+        """[(site, references found, references known)] that differ: a new site, a gone one, or another count."""
+        got = {k: len(v) for k, v in found.items() if k[2] != "native_game_argv"}
+        return sorted((k, got.get(k, 0), known[k][0] if k in known else 0) for k in set(got) | set(known)
+                      if got.get(k, 0) != (known[k][0] if k in known else 0))
+
     def test_every_spawn_site_known(self):
-        found = {k for k in self.sites() if k[2] != "native_game_argv"}
-        self.assertEqual(sorted(found - set(self.KNOWN)), [], "a new process spawn: is it a game start? (tq262)")
-        self.assertEqual(sorted(set(self.KNOWN) - found), [], "a known spawn site is gone: update KNOWN")
+        self.assertEqual(self.unknown(self.sites(), self.KNOWN), [],
+                         "a new process spawn, a gone one, or another count in a function: is it a game start? (tq262)")
+
+    def test_each_spawn_counted(self):
+        # (Codex r262 P3, INTRODUCED: (function, API) pairs were compared, so a second Popen in a function that had
+        # one already passed; each reference counts now)
+        one = "import subprocess\ndef f(a):\n    return subprocess.Popen(a)\n"
+        two = one + "def g(a):\n    subprocess.Popen(a)\n    return subprocess.Popen(a + ['-x'])\n"
+        known = {("m.py", "f", "subprocess.Popen"): (1, "f"), ("m.py", "g", "subprocess.Popen"): (1, "g")}
+        self.assertEqual(self.unknown(self.sites({"m.py": two}), known), [(("m.py", "g", "subprocess.Popen"), 2, 1)])
+        self.assertEqual(self.unknown(self.sites({"m.py": one}), known), [(("m.py", "g", "subprocess.Popen"), 0, 1)])
+        self.assertEqual(self.unknown(self.sites({"m.py": one}), {("m.py", "f", "subprocess.Popen"): (1, "f")}), [])
 
     def test_only_two_native_game_builders(self):
         s = self.sites()
