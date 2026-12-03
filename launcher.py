@@ -197,11 +197,22 @@ def cache_dir_arg(given, dd=None):
     return path if isinstance(path, str) and path else None
 
 
+def options_cache(extra, default):
+    """(the download cache a server started with options extra uses, whether they say --offline), from earthd's own
+    parse of them (server_profile; tq259 round 7 own pass: a scan of their text missed "--cache-d X" and "--off"):
+    their --cache-dir in any form earthd takes, home expanded, relative to its folder ROOT, else default. Options earthd
+    refuses: (default, False) (no server starts with them: both supervisors exit on the refusal)."""
+    import overturepick
+    parsed = server_profile("", [str(x) for x in extra])
+    if parsed.refused is not None or parsed.args.cache_dir is None:
+        return overturepick.cache_dir_of([], default, ROOT), parsed.refused is None and bool(parsed.args.offline)
+    return os.path.abspath(os.path.join(ROOT, os.path.expanduser(parsed.args.cache_dir))), bool(parsed.args.offline)
+
+
 def pick_cache_dir(given, extra, dd=None):
     """The download cache the server will use, without saving anything (cache_dir_arg saves), by the server's own
-    rules (overturepick.cache_dir_of: the last --cache-dir in its options, relative to its folder ROOT), else
+    rules (options_cache: the --cache-dir earthd's parse of its options takes, relative to its folder ROOT), else
     --cache-dir (given), else the saved folder, else the server's default."""
-    import overturepick
     default = apppaths.default_cache_dir()
     if given is not None and given.strip().lower() not in ("", "default"):
         default = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
@@ -209,7 +220,7 @@ def pick_cache_dir(given, extra, dd=None):
         saved = app_settings(dd).get("cacheDir")
         if isinstance(saved, str) and saved:
             default = saved
-    return overturepick.cache_dir_of(extra, default, ROOT)
+    return options_cache(extra, default)[0]
 
 
 def overture_pick(args):
@@ -221,7 +232,7 @@ def overture_pick(args):
         import overturepick
         extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
         return overturepick.Pick(pick_cache_dir(getattr(args, "cache_dir", None), extra),
-                                 offline="--offline" in extra)
+                                 offline=options_cache(extra, None)[1])     # (earthd's parse: "--off" too)
     except Exception as e:              # (never in the way of a start)
         say(f"(map data release: the build's own: {type(e).__name__}: {e})")
         return None

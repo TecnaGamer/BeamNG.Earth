@@ -219,7 +219,8 @@ def overture_pick(extra):
         import apppaths         # (earthd's rules: the last --cache-dir, relative to its folder ROOT, else the saved one)
         saved = apppaths.app_settings().get("cacheDir")
         default = saved if isinstance(saved, str) and saved else apppaths.default_cache_dir()
-        return overturepick.Pick(overturepick.cache_dir_of(extra, default, ROOT), offline="--offline" in extra)
+        from launcher import options_cache      # (earthd's parse of the options, not their text: round 7 own pass)
+        return overturepick.Pick(*options_cache(extra, default))
     except Exception:
         return None
 
