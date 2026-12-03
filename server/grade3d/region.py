@@ -440,26 +440,25 @@ def cell_profiles(planner, home):
             item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
                     narrow[near])
         prof.setdefault(outputs.fid_of(m), []).append(item)
-        if m.kind == "tunnel":
-            # (its ceiling, outputs.ceilings: each block's where it has one, blended as the heights are; none where no
-            # block has one, never filled in from the points beside)
-            cz = _blended(got, outputs.fid_of(m), "ceil", xy)
-            if np.isfinite(cz).any():
-                prof[outputs.fid_of(m)].append((xy, cz, "ceil", np.zeros((len(xy), 2))))
+    for fid in sorted({outputs.fid_of(net.members[i]) for i, *_r in solved if net.members[i].kind == "tunnel"}):
+        if fid in prof:         # (its ceiling, outputs.ceilings: none where no block has one)
+            prof[fid].extend(_ceilings_held(got, fid))
     return prof
 
 
-def _blended(got, fid, mode, xy):
-    """The heights of (fid, mode) at the points xy (k, 2) of a piece: the blocks' (got: {(bx, by): Block}) where they
-    have them, weighted as cell_profiles weighs them (solve.blend_weight); NaN where none has."""
-    tan = _tangents(xy)
-    num, den = np.zeros(len(xy)), np.zeros(len(xy))
+def _ceilings_held(got, fid):
+    """[(xy (2, 2), z (2,), "ceil", narrow)] of tunnel fid's ceiling (outputs.ceilings): each block's segments as it
+    has them, each from the block whose core holds its middle (a crossing's, as decks_at takes a deck from the block
+    whose core holds the crossing). Never resampled at other points: a run of the ceiling read at the cell's points
+    and again at the tube's lost its ends at each, and the footprint of a track at a run's end with them (#269)."""
+    out = []
     for blk in got.values():
-        w = solve.blend_weight(xy, blk.core, RAMP_M)
-        if not (w > 0).any():
+        seg = blk.prof.get((fid, "ceil"))
+        if seg is None:
             continue
-        zb = z_at(blk, fid, mode, xy, tan)
-        ok = (w > 0) & np.isfinite(zb)
-        num[ok] += w[ok] * zb[ok]
-        den[ok] += w[ok]
-    return np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
+        a, b, za, zb = seg
+        mid = 0.5 * (a + b)
+        own = ((mid >= blk.core[0]) & (mid < blk.core[1])).all(axis=1)
+        for k in np.flatnonzero(own):
+            out.append((np.stack([a[k], b[k]]), np.array([za[k], zb[k]]), "ceil", np.zeros((2, 2))))
+    return out

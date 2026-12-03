@@ -106,16 +106,33 @@ def ceilings(network, samples, problem, z):
         m = network.members[i]
         if m.kind != "tunnel":
             continue
-        # (the piece's points: its path's samples on it and its two ends; an end not at a sample has no ceiling of its
-        # own, not one interpolated from its neighbours')
+        # (the piece's points: its path's samples on it and its two ends. Each run of points under an upper reaches one
+        # point on either side (an end of the piece too), at its end's ceiling, never one interpolated over a gap: the
+        # solve couples the samples within the upper's reach, and read between them (segments join finite points only)
+        # the footprint of a track over the tube fell short of it, the tube's vault on under the Rome-Pescara line's
+        # second track at Popoli, through its span, #269)
         sl = samples.of(p)
         s, c = samples.s[sl], ceil[sl]
         k = np.clip(np.searchsorted(s, ss), 0, len(s) - 1)
         k = np.where((k > 0) & (np.abs(s[np.maximum(k - 1, 0)] - ss) < np.abs(s[k] - ss)), k - 1, k)
-        cz = np.where(np.abs(s[k] - ss) <= 1e-6, c[k], np.nan)
+        cz = _reach_one(np.where(np.abs(s[k] - ss) <= 1e-6, c[k], np.nan))
         if np.isfinite(cz).any():
             prof.setdefault(fid_of(m), []).append((xy, cz, "ceil"))
     return prof
+
+
+def _reach_one(c):
+    """c (a path's per-sample ceilings, NaN where none) with every NaN sample beside a finite one given its finite
+    neighbour's (the lower of two). Pure."""
+    c = np.asarray(c, np.float64)
+    out = c.copy()
+    fin = np.isfinite(c)
+    left = np.r_[False, fin[:-1]]
+    right = np.r_[fin[1:], False]
+    nb = np.fmin(np.r_[np.nan, c[:-1]], np.r_[c[1:], np.nan])
+    fill = ~fin & (left | right)
+    out[fill] = nb[fill]
+    return out
 
 
 def summary(prof):
