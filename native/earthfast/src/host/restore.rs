@@ -3,16 +3,18 @@
 //! under a restore lease of its own (server/farowner.py): a chunk publishes a slot only
 //! while its lease still holds it, and the batch's end releases its own leases only.
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 type Obj<'py> = Bound<'py, PyAny>;
 
 /// The far slot lease interface (server/farowner.py FAR_LEASE_ABI), by name: the VERSION
 /// counter could not identify it (pr1588-fix numbered other kernels 682, Codex r259 #1).
 pub(super) const FAR_LEASE_ABI: u32 = 1;
 
-/// Does the server's Python speak this interface (Server.FAR_LEASE_ABI)? Checked before an
-/// entry that calls its lease callbacks changes anything: an older server with this module
-/// stops there with this message, not at a missing callback halfway through.
+/// Does the server's Python speak this interface (Server.FAR_LEASE_ABI)? Checked FIRST by
+/// every entry that holds or reads lease state (here, renewal.rs, matslots reclaim_server,
+/// farstate reserve_restore, farselect pvs_reveal), before its arguments are read and before
+/// it changes anything: an older server with this module stops there with this message, not
+/// at a TypeError on its old call shape nor at a missing callback halfway through.
 pub(super) fn lease_abi(s: &Obj<'_>) -> PyResult<()> {
     let have = s.getattr("FAR_LEASE_ABI").ok().and_then(|v| v.extract::<u32>().ok());
     if have == Some(FAR_LEASE_ABI) {
@@ -25,6 +27,21 @@ pub(super) fn lease_abi(s: &Obj<'_>) -> PyResult<()> {
     )))
 }
 
+/// The entry's arguments after the server, read only once lease_abi passed: a typed signature
+/// converted them before the body ran, so dev's Python (other call shapes: no `publish`, no
+/// `leases`, a list of keys) got a TypeError ahead of the named interface error, and its
+/// keys stayed reserved (tq259 r259 step 4).
+fn args<'py, const N: usize>(what: &str, args: &Bound<'py, PyTuple>) -> PyResult<[Obj<'py>; N]> {
+    let given = args.len();
+    args.iter().collect::<Vec<_>>().try_into().map_err(|_| {
+        pyo3::exceptions::PyTypeError::new_err(format!(
+            "{what}() takes {} positional arguments but {} were given",
+            N + 1,
+            given + 1
+        ))
+    })
+}
+
 fn wake(s: &Obj<'_>) -> PyResult<()> {
     for c in s.getattr("connections")?.try_iter()? {
         c?.getattr("wake")?.call_method0("set")?;
@@ -35,13 +52,11 @@ fn wake(s: &Obj<'_>) -> PyResult<()> {
 /// The batch's end (its future done): the leases no chunk published released (their
 /// slots go to the usual build; a lease that went already changes nothing).
 #[pyfunction]
-pub(super) fn restore_finished(
-    s: &Obj<'_>,
-    leases: &Bound<'_, PyDict>,
-    future: &Obj<'_>,
-    log: &Obj<'_>,
-) -> PyResult<()> {
+#[pyo3(signature = (s, *rest))]
+pub(super) fn restore_finished(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResult<()> {
     lease_abi(s)?;
+    let [leases, future, log] = args::<3>("restore_finished", rest)?;
+    let leases = leases.cast::<PyDict>()?;
     if !future.call_method0("cancelled")?.is_truthy()? {
         let error = future.call_method0("exception")?;
         if !error.is_none() {
@@ -64,13 +79,11 @@ pub(super) fn restore_finished(
 /// woken even when one slot's publication raises (the first error is returned after): a
 /// release that freed a slot must always wake the native restore_wait (Codex r259 #3).
 #[pyfunction]
-pub(super) fn restore_publish(
-    s: &Obj<'_>,
-    cks: &Obj<'_>,
-    infos: &Bound<'_, PyDict>,
-    leases: &Bound<'_, PyDict>,
-) -> PyResult<()> {
+#[pyo3(signature = (s, *rest))]
+pub(super) fn restore_publish(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResult<()> {
     lease_abi(s)?;
+    let [cks, infos, leases] = args::<3>("restore_publish", rest)?;
+    let (cks, infos, leases) = (&cks, infos.cast::<PyDict>()?, leases.cast::<PyDict>()?);
     let one = |ck: Obj<'_>, loop_: &Obj<'_>| -> PyResult<()> {
         let Some(lease) = leases.get_item(&ck)? else {
             return Ok(());
@@ -108,19 +121,15 @@ pub(super) fn restore_publish(
     }
 }
 
+/// (s, anchor, tiles, loop, globals, first, chunk, publish)
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn restore_batches<'py>(
-    s: &Obj<'py>,
-    anchor: &Obj<'py>,
-    tiles: &Bound<'py, PyList>,
-    loop_: &Obj<'py>,
-    globals: &Bound<'py, PyDict>,
-    first: usize,
-    chunk: usize,
-    publish: &Obj<'py>,
-) -> PyResult<()> {
+#[pyo3(signature = (s, *rest))]
+pub(super) fn restore_batches<'py>(s: &Obj<'py>, rest: &Bound<'py, PyTuple>) -> PyResult<()> {
     lease_abi(s)?;
+    let [anchor, tiles, loop_, globals, first, chunk, publish] = args::<7>("restore_batches", rest)?;
+    let (anchor, loop_, publish) = (&anchor, &loop_, &publish);
+    let (tiles, globals) = (tiles.cast::<PyList>()?, globals.cast::<PyDict>()?);
+    let (first, chunk): (usize, usize) = (first.extract()?, chunk.extract()?);
     let py = s.py();
     let n = s.call_method0("fin_name_len")?;
     if !n.is_truthy()? || tiles.is_empty() {

@@ -1003,6 +1003,7 @@ class LeaseInterface(unittest.TestCase):
     call the lease callbacks (Server.FAR_LEASE_ABI) before they change anything: a mixed install fails with a named
     message, never halfway through a lease."""
     ENTRIES = ("restore_batches", "restore_publish", "restore_finished", "start_renewal", "reclaim_server")
+    NATIVE_ONLY = ("reserve_restore", "pvs_reveal")     # (native methods of FarState, reached from Python's own sites)
 
     def test_numbers_and_names_agree(self):
         # (at least 696, not exactly: a later branch renumbers on top at merge, roadgen to 697; adversarial pass)
@@ -1016,37 +1017,71 @@ class LeaseInterface(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertGreaterEqual(int(found[0]), fast.MIN_VERSION)
 
-    def test_old_python_with_this_binary_fails_at_its_first_lease_entry(self):
-        """LIMIT, pinned (adversarial pass): dev's Python (no Server.FAR_LEASE_ABI, the old call shapes) with this
-        module fails at its first lease entry without calling a lease callback, but the three restore entries fail on
-        argument conversion (TypeError: the new 'publish' / 'leases' parameters) before lease_abi can name the
-        interface; start_renewal and reclaim_server name it. A native fix (optional parameters checked after
-        lease_abi) needs a rebuild: OPEN in p259."""
+    def test_old_python_with_this_binary_gets_the_named_error_and_reserves_nothing(self):
+        """dev's Python (no Server.FAR_LEASE_ABI, its old call shapes: restore_batches without 'publish',
+        restore_publish without 'leases', restore_finished with a list of keys) with this module: every lease entry
+        names the interface (RuntimeError) before it reads its arguments or calls back, and the restore path's first
+        entry (FarState.reserve_restore) refuses before it reserves, so no key stays in `restoring` (before, the
+        three restore entries failed on argument conversion, TypeError, and the reserved keys stayed: Codex-style
+        finding of the r259 adversarial pass, fixed natively)."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         srv = earthd.Server(tmp.name, tmp.name)
         self.addCleanup(lambda: [p.shutdown(wait=True) for p in (srv.tile_pool, srv.hm_pool, srv.restore_pool)])
         calls = []
-        old = SimpleNamespace(connections=[], tiles={}, restoring=set(), tile_inflight={}, names_in_use=lambda: set())
+        old = SimpleNamespace(connections=[], tiles={}, restoring=set(), restore_tried=set(), tile_inflight={},
+                              coarse_keys=set(), names_in_use=lambda: set(), map_on=lambda: False, pvs_on=True)
         for name in ("_far_release", "_far_admit", "_far_join", "_tile_done", "_renew_slot", "fin_name_len",
-                     "_restored"):
-            setattr(old, name, lambda *a, _n=name: calls.append(_n) or 0)
+                     "_restored", "far_stale", "_retex_pump"):
+            setattr(old, name, lambda *a, _n=name: calls.append(_n) or 1)
         done = concurrent.futures.Future()
         done.set_result(None)
         ef = fast._ef
         ck = (1, "k")
-        for name, call, err in (
-                ("restore_batches", lambda: ef.restore_batches(old, None, [], None, {}, 1, 1), TypeError),
-                ("restore_publish", lambda: ef.restore_publish(old, [ck], {}), TypeError),
-                ("restore_finished", lambda: ef.restore_finished(old, [ck], done, earthd.log), TypeError),
-                ("start_renewal", lambda: ef.start_renewal(old, ck, None, None, None), RuntimeError),
-                ("reclaim_server", lambda: srv.matslots.reclaim_server(old), RuntimeError)):
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        conn = SimpleNamespace(active=1, first_ramp=None)
+        anchor = SimpleNamespace(id=1, lat=0.0, lon=0.0)
+        entries = {         # (dev's call shapes, earthd.py at 6de4fa08e)
+            "reserve_restore": lambda: far.reserve_restore(conn, old, anchor, 1),
+            "restore_batches": lambda: ef.restore_batches(old, anchor, [], None, {}, 1, 1),
+            "restore_publish": lambda: ef.restore_publish(old, [ck], {ck: None}),
+            "restore_finished": lambda: ef.restore_finished(old, [ck], done, earthd.log),
+            "start_renewal": lambda: ef.start_renewal(old, ck, None, anchor, None),
+            "reclaim_server": lambda: srv.matslots.reclaim_server(old),
+            "pvs_reveal": lambda: far.pvs_reveal(conn, old),
+        }
+        self.assertEqual(sorted(entries), sorted(self.ENTRIES + self.NATIVE_ONLY))
+        for name, call in entries.items():
             with self.subTest(entry=name):
-                with self.assertRaises(err) as got:
+                with self.assertRaisesRegex(RuntimeError, "far slot lease interface 1, the server's Python none"):
                     call()
-                if err is RuntimeError:
-                    self.assertIn("far slot lease interface", str(got.exception))
+                self.assertEqual(calls, [], "called back before the interface check")
+                self.assertEqual((old.restoring, old.restore_tried), (set(), set()), "a key reserved")
+                self.assertFalse(hasattr(conn, "_restore_q"), "reserve_restore acted before the check")
+
+    def test_restore_entries_read_their_arguments_after_the_check(self):
+        """With the interface, the restore entries still refuse a wrong call shape (TypeError, nothing called back):
+        the arguments are only read later, not dropped."""
+        calls = []
+        s = SimpleNamespace(FAR_LEASE_ABI=1, connections=[], tiles={}, far_owner={})
+        for name in ("_far_release", "_tile_done", "fin_name_len"):
+            setattr(s, name, lambda *a, _n=name: calls.append(_n) or 0)
+        done = concurrent.futures.Future()
+        done.set_result(None)
+        ef = fast._ef
+        for name, call in (
+                ("restore_batches", lambda: ef.restore_batches(s, None, [], None, {}, 1, 1)),
+                ("restore_batches", lambda: ef.restore_batches(s, None, (), None, {}, 1, 1, print)),
+                ("restore_publish", lambda: ef.restore_publish(s, [(1, "k")], {})),
+                ("restore_publish", lambda: ef.restore_publish(s, [(1, "k")], [], {})),
+                ("restore_finished", lambda: ef.restore_finished(s, [(1, "k")], done, earthd.log)),
+                ("restore_finished", lambda: ef.restore_finished(s, {}, done))):
+            with self.subTest(entry=name):
+                with self.assertRaises(TypeError):
+                    call()
                 self.assertEqual(calls, [])
+        ef.restore_batches(s, None, [], None, {}, 1, 1, print)      # (the right shape: it acts, fin_name_len 0)
+        self.assertEqual(calls, ["fin_name_len"])
 
     def test_require_far_lease_wants_the_named_interface(self):
         def ef(**kw):
@@ -1086,8 +1121,12 @@ class LeaseInterface(unittest.TestCase):
             "restore_finished": lambda s: ef.restore_finished(s, {(1, "k"): "lease"}, done, earthd.log),
             "start_renewal": lambda s: ef.start_renewal(s, (1, "k"), None, None, None),
             "reclaim_server": lambda s: srv.matslots.reclaim_server(s),
+            "reserve_restore": lambda s: far.reserve_restore(conn, s, SimpleNamespace(id=1), 1),
+            "pvs_reveal": lambda s: far.pvs_reveal(conn, s),
         }
-        self.assertEqual(sorted(entries), sorted(self.ENTRIES))
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        conn = SimpleNamespace(active=1, first_ramp=None)
+        self.assertEqual(sorted(entries), sorted(self.ENTRIES + self.NATIVE_ONLY))
         for abi in (None, 0, 2):
             for name, call in entries.items():
                 with self.subTest(entry=name, abi=abi):

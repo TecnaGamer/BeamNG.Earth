@@ -1069,7 +1069,9 @@ impl FarState {
     }
 
     /// Connection.pvs_reveal: far tiles a new far PVS no longer hides re-rendered (far_retex).
+    /// (It reads the lease table, server/farowner.py: the interface is checked first.)
     fn pvs_reveal(&self, conn: &Bound<'_, PyAny>, server: &Bound<'_, PyAny>) -> PyResult<()> {
+        super::restore::lease_abi(server)?;
         self.pvs_reveal_impl(conn, server)
     }
 
@@ -1203,6 +1205,9 @@ impl FarState {
     /// publishes its results later. A retry of the same queue generation schedules nothing.
     fn reserve_restore<'py>(&self, py: Python<'py>, conn: &Bound<'py, PyAny>, server: &Bound<'py, PyAny>,
                             anchor: &Bound<'py, PyAny>, min_batch: usize) -> PyResult<Option<(Bound<'py,PyList>,Bound<'py,PyList>)>> {
+        // The restore path's first entry: an older server's Python (no lease interface) stops here, before a key is
+        // reserved, so none stays in `restoring` behind entries that refuse it (restore.rs lease_abi, tq259).
+        super::restore::lease_abi(server)?;
         let generation = self.lock(py)?.queue_gen;
         if conn.getattr("_restore_q").is_ok_and(|v| v.extract::<u64>().ok() == Some(generation)) { return Ok(None); }
         conn.setattr("_restore_q", generation)?;
