@@ -1,6 +1,8 @@
 // node --test mod/tests/test_mapstops.mjs — the map's GPS stops (mapstops.js): the list, the setRoute call, the legs.
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import * as st from '../beamng_earth/ui/ui-vue/mods/beamngEarth/mapstops.js'
+import * as mm from '../beamng_earth/ui/ui-vue/mods/beamngEarth/mapmath.js'
 
 const dest = { lat: 40, lon: -75, name: 'Home' }
 const a = { lat: 40.1, lon: -75, name: 'Charger' }
@@ -123,3 +125,127 @@ assert.match(st.checkDest([a, b], { lat: b.lat, lon: b.lon }).error, /Stop 2/, '
 assert.equal(st.checkDest([a, b], { lat: 40.5, lon: -75 }).error, undefined, 'elsewhere: taken')
 assert.equal(st.checkDest([], { lat: 40.1, lon: -75 }).error, undefined, 'no stops: anything')
 assert.ok(st.checkDest([a], { lat: null, lon: 1 }).error, 'not a place')
+
+// tq266 (Codex v266f P2): the Pre-cache confirmation's answers (the add, its result polls) come for the dialog of their
+// areaSeq only: after Cancel (still enabled while busy) or a newer estimate, a late answer neither reopens the old
+// dialog nor replaces the newer estimate. The real EarthMap.vue saved-areas handlers, run with stubs.
+{
+  const source = readFileSync(new URL('../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthMap.vue', import.meta.url), 'utf8')
+  const script = source.split('<script setup>')[1].split('</script>')[0]
+  const from = script.indexOf('// ---- saved areas '), to = script.indexOf('const metricUnits')
+  assert.ok(from > 0 && to > from, 'the saved-areas section found')
+  const section = script.slice(from, to)
+  const harness = () => {
+    let timerId = 0
+    const timers = new Map(), calls = []
+    const ref = value => ({ value })
+    const panelOpen = ref(false), state = ref({ gps: { name: 'Home' } })
+    const factory = new Function('ref', 'computed', 'watch', 'onUnmounted', 'setTimeout', 'clearTimeout', 'setInterval',
+      'clearInterval', 'engineLua', 'padMode', 'playersPanel', 'closePlayers', 'followingPlayer', 'follow', 'localXY',
+      'view', 'mm', 'w', 'h', 'screen', 'panelOpen', 'cacheOn', 'toArray', 'stored', 'store', 'state', 'luaStr',
+      section + '\nreturn { askArea, askRoute, confirmArea, cancelSelect, areaAsk, areaMsg }')
+    const api = factory(ref, fn => ({ get value() { return fn() } }), () => {}, () => {},
+      (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId }, id => timers.delete(id), () => 0, () => {},
+      (script, cb) => calls.push({ script, cb }), ref(false), ref(false), () => {}, () => false, ref(false),
+      () => ({ x: 0, y: 0 }), ref({ lat: 40, lon: -75, z: 10 }), mm, ref(800), ref(600),
+      (lat, lon) => ({ x: lon * 1000, y: -lat * 1000 }), panelOpen, ref(false), x => Array.isArray(x) ? x : [],
+      (k, d) => d, () => {}, state, JSON.stringify)
+    const call = re => { const c = calls.filter(c => re.test(c.script)).pop(); assert.ok(c, `a call ${re}`); return c }
+    const run = delay => { const j = [...timers].find(([, t]) => t.delay === delay); assert.ok(j, `timer ${delay}`); timers.delete(j[0]); j[1].fn() }
+    const box = { s: 40, w: -75.1, n: 40.1, e: -75 }
+    // an estimate answered: the box's (askArea) or the route's (askRoute), its plan ok
+    const estimate = route => {
+      if (route) api.askRoute(805); else api.askArea(box)
+      call(route ? /uiRoutePlan\(/ : /uiAreaPlan\(/).cb({ id: 1, gpsRev: 4 })
+      run(100)
+      call(/uiAreaPlanResult\(/).cb({ ok: true, routeVer: 7 })
+      assert.ok(api.areaAsk.value.plan.ok)
+    }
+    return { ...api, calls, timers, call, run, estimate, panelOpen, box }
+  }
+  for (const route of [false, true]) {
+    const add = route ? /uiRouteAdd\(/ : /uiAreaAdd\(/
+    // the add's answer after Cancel: an error, a stale leg, an id: the dialog stays closed, nothing polled
+    for (const reply of [{ error: 'Offline' }, null, { stale: true }, { id: 9 }]) {
+      const h = harness()
+      h.estimate(route); h.confirmArea(); assert.ok(h.areaAsk.value.busy)
+      h.cancelSelect()
+      const n = h.calls.length
+      h.call(add).cb(reply)
+      assert.equal(h.areaAsk.value, null, `the add's late answer (${JSON.stringify(reply)}) after Cancel: no dialog`)
+      assert.equal(h.calls.length, n, 'no estimate asked again')
+      assert.ok(![...h.timers.values()].some(t => t.delay === 100), 'no result poll started')
+    }
+    // the result poll after Cancel: the timer, and each answer (none yet, stale, an error, saved)
+    for (const res of [null, { ok: false, stale: true }, { ok: false, error: 'Full' }, { ok: true }]) {
+      const h = harness()
+      h.estimate(route); h.confirmArea(); h.call(add).cb({ id: 9 }); h.run(100)
+      const poll = h.call(/uiAreaResult\(/)
+      h.cancelSelect()
+      poll.cb(res)
+      assert.equal(h.areaAsk.value, null, `the result's late answer (${JSON.stringify(res)}) after Cancel: no dialog`)
+      assert.equal(h.panelOpen.value, false, 'the panel not opened by an old confirmation')
+      assert.equal(h.areaMsg.value, '', 'no message from an old confirmation')
+      assert.ok(![...h.timers.values()].some(t => t.delay === 150), 'no poll again')
+    }
+    {
+      const h = harness()
+      h.estimate(route); h.confirmArea(); h.call(add).cb({ id: 9 })
+      h.cancelSelect()
+      const n = h.calls.length
+      h.run(100)
+      assert.equal(h.calls.length, n, 'the poll timer after Cancel asks nothing')
+    }
+    // a newer estimate opened while the confirmation was pending: the old answers leave it alone
+    for (const [where, reply] of [['add', { error: 'Offline' }], ['add', { stale: true }], ['result', { ok: false, error: 'Full' }],
+      ['result', { ok: false, stale: true }], ['result', { ok: true }], ['result', null]]) {
+      const h = harness()
+      h.estimate(route); h.confirmArea()
+      let pending = h.call(add)
+      if (where === 'result') { pending.cb({ id: 9 }); h.run(100); pending = h.call(/uiAreaResult\(/) }
+      h.estimate(!route)                                  // the other kind, so a stale retry would show
+      const newer = h.areaAsk.value, n = h.calls.length
+      pending.cb(reply)
+      assert.equal(h.areaAsk.value, newer, `${where} ${JSON.stringify(reply)}: the newer estimate kept`)
+      assert.equal(h.calls.length, n, 'no old estimate asked again')
+      assert.equal(h.panelOpen.value, false)
+    }
+  }
+  // the normal answers still work: an error shown, a stale leg estimated again, a save closes the dialog
+  for (const route of [false, true]) {
+    const add = route ? /uiRouteAdd\(/ : /uiAreaAdd\(/
+    {
+      const h = harness()
+      h.estimate(route); h.confirmArea(); h.call(add).cb({ error: 'Offline' })
+      assert.equal(h.areaAsk.value.error, 'Offline'); assert.equal(h.areaAsk.value.busy, false)
+    }
+    {
+      const h = harness()
+      h.estimate(route); h.confirmArea(); h.call(add).cb({ id: 9 }); h.run(100)
+      h.call(/uiAreaResult\(/).cb(null); h.run(150)
+      h.call(/uiAreaResult\(/).cb({ ok: false, error: 'Full' })
+      assert.equal(h.areaAsk.value.error, 'Full', 'a result error shown after a retry')
+    }
+    {
+      const h = harness()
+      h.estimate(route); h.confirmArea(); h.call(add).cb({ id: 9 }); h.run(100)
+      h.call(/uiAreaResult\(/).cb({ ok: true })
+      assert.equal(h.areaAsk.value, null, 'saved: the dialog closed')
+      assert.equal(h.panelOpen.value, true)
+      assert.match(h.areaMsg.value, route ? /along the route/ : /the area/)
+    }
+    if (route) {
+      const h = harness()
+      h.estimate(true); h.confirmArea()
+      const n = h.calls.length
+      h.call(add).cb({ stale: true })
+      assert.equal(h.calls.length, n + 1); assert.match(h.calls[n].script, /uiRoutePlan\(805/, 'stale: estimated again')
+      const h2 = harness()
+      h2.estimate(true); h2.confirmArea(); h2.call(add).cb({ id: 9 }); h2.run(100)
+      const m = h2.calls.length
+      h2.call(/uiAreaResult\(/).cb({ ok: false, stale: true })
+      assert.match(h2.calls[m].script, /uiRoutePlan\(805/, 'a stale result: estimated again')
+    }
+  }
+}
+console.log('test_mapstops ok')

@@ -1625,6 +1625,9 @@ const areaMsg = ref(""), areaMsgError = ref(false)
 const confirmAreaId = ref(null)
 let areaSeq = 0, areaTimer = null, confirmAreaTimer = null
 const areaList = computed(() => toArray(areas.value && areas.value.areas))
+// an answer for the dialog of this areaSeq (an estimate, its polls, the Pre-cache confirmation and its polls): Cancel and
+// a newer estimate bump areaSeq, so a late answer leaves the dialog shown since alone
+function areaLive(seq) { return seq === areaSeq && !!areaAsk.value }
 const selectHint = computed(() => (areaAsk.value ? "X: pre-cache this area · B: cancel"
   : padMode.value ? (boxStart.value ? "A: the other corner · B: cancel" : "A: one corner of the area · B: cancel")
     : "Drag a box over the area to download · Esc: cancel"))
@@ -1724,14 +1727,14 @@ function askRoute(half) {
   areaAsk.value = { route: true, half, plan: null, error: "" }
   areaName.value = state.value.gps && state.value.gps.name ? String(state.value.gps.name).slice(0, 60) : ""
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiRoutePlan and beamngEarth_settings.uiRoutePlan(${half}, ${luaStr(areaMode())}) or nil`, r => {
-    if (seq !== areaSeq || !areaAsk.value) return
+    if (!areaLive(seq)) return
     if (!r || r.error || !r.id) { areaAsk.value = { ...areaAsk.value, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
     areaAsk.value = { ...areaAsk.value, gpsRev: r.gpsRev }     // (the GPS leg it estimates: confirmArea sends it back)
     let tries = 0
     const poll = () => {
-      if (seq !== areaSeq || !areaAsk.value) return
+      if (!areaLive(seq)) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaPlanResult(${r.id}) or nil`, res => {
-        if (seq !== areaSeq || !areaAsk.value) return
+        if (!areaLive(seq)) return
         if (!res) {
           if (++tries < 200) setTimeout(poll, 150)
           else areaAsk.value = { ...areaAsk.value, error: "No answer from the companion server" }
@@ -1752,13 +1755,13 @@ function askArea(again) {
   areaAsk.value = { box: b, plan: null, error: "" }
   if (!again) areaName.value = ""
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaPlan and beamngEarth_settings.uiAreaPlan(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaMode())}) or nil`, r => {
-    if (seq !== areaSeq || !areaAsk.value) return
+    if (!areaLive(seq)) return
     if (!r || r.error || !r.id) { areaAsk.value = { ...areaAsk.value, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
     let tries = 0
     const poll = () => {
-      if (seq !== areaSeq || !areaAsk.value) return
+      if (!areaLive(seq)) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaPlanResult(${r.id}) or nil`, res => {
-        if (seq !== areaSeq || !areaAsk.value) return
+        if (!areaLive(seq)) return
         if (!res) {
           if (++tries < 100) setTimeout(poll, 150)
           else areaAsk.value = { ...areaAsk.value, error: "No answer from the companion server" }
@@ -1777,19 +1780,23 @@ const areaHosts = computed(() => {
 function confirmArea() {
   const a = areaAsk.value
   if (!a || !a.plan || !a.plan.ok || a.busy) return
+  const seq = areaSeq      // (Cancel stays enabled while busy: its answers then come too late, as do a newer estimate's)
   areaAsk.value = { ...a, busy: true }
   const b = a.box
   const call = a.route
     ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"})`
     : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"})`
   engineLua(`beamngEarth_settings and ${call} or nil`, r => {
-    if (r && r.stale && a.route && areaAsk.value) { askRoute(a.half); return }   // (the GPS changed: estimated again)
+    if (!areaLive(seq)) return
+    if (r && r.stale && a.route) { askRoute(a.half); return }   // (the GPS changed: estimated again)
     if (!r || r.error) { areaAsk.value = { ...a, busy: false, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
     let tries = 0
     const poll = () => {
+      if (!areaLive(seq)) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaResult(${r.id}) or nil`, res => {
+        if (!areaLive(seq)) return
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: "No answer from the companion server" }; return }
-        if (!res.ok && res.stale && a.route && areaAsk.value) { askRoute(a.half); return }   // (another leg since: estimated again)
+        if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
         if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
         cancelSelect()
         panelOpen.value = true
