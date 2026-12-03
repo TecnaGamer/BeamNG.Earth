@@ -274,4 +274,25 @@ do
   sm.update, sm.active, sm.holdSpec, W.LIGHTNING = oU, oA, oH, oL
 end
 
+-- 10. adversarial (tq265): winter loaded with the real road state wet (W1). The road wetness stays in wetlook in Off
+-- (not shown: wetOf gives 0 with the look off), but wetlook's between-checks answer leaves it out, so weather.lua stops
+-- calling it once the look is down: Off stays idle (no wetlook call, no level lookup per frame)
+do
+  package.loaded['beamngEarth/winter'] = { _state = function() return { roads = { {}, {}, { 'wet' } } }, 2 end }
+  W.setMode('preset')
+  run(30, 0.05)
+  check(wl.roadWetness() ~= nil and wl.active(), 'winter wet road, weather on: the road wetness kept: '
+    .. tostring(wl.roadWetness()))
+  W.setMode('manual')
+  run(600, 0.1)
+  check(wl.level() == 0, 'Off, winter wet road: the look down: level ' .. tostring(wl.level()))
+  local calls, oU = 0, wl.update
+  wl.update = function(...) calls = calls + 1; return oU(...) end
+  local w10 = window(2, 0.005)
+  wl.update = oU
+  check(w10.lookups == 0 and w10.allocNoCall == 0 and calls == 0, 'Off, winter wet road: idle: ' .. w10.lookups
+    .. ' lookups, ' .. w10.allocNoCall .. ' allocating frames, ' .. calls .. ' wetlook calls')
+  package.loaded['beamngEarth/winter'] = nil
+end
+
 T.done('test_weather_off')
