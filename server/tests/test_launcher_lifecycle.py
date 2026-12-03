@@ -627,6 +627,87 @@ class Round8WindowsParentDeathTest(Round7StopOrderTest):
         self.assertEqual(order[-1], "exit")
 
 
+class Round9RestartClaimTest(unittest.TestCase):
+    """tq259 round 9 (Codex r259n P3 #4): one server generation's exit is decided once, by the first observer to claim
+    it (poll or wait, any thread): at most one start() for it, one refusal notice; every other observer of that
+    generation sees the decision (the published successor, or the end) and never starts or publishes another."""
+
+    def server(self, allow=True, start_gate=None):
+        import threading
+        old = mock.Mock(pid=1)
+        old.poll.return_value = 3
+        old.wait.return_value = 3
+        made = []
+
+        def start():
+            if made:                # (the replacements: started after the first)
+                if start_gate is not None:
+                    start_gate.wait(5)
+                new = mock.Mock(pid=10 + len(made))
+                new.poll.return_value = None
+                made.append(new)
+                return new
+            made.append(old)
+            return old
+        sr = mock.Mock(EXIT_CODE=3, MAX_RESTARTS=3, WINDOW_S=600)
+        sr.wants_restart.side_effect = lambda c: c == 3
+        sr.Limiter.return_value = mock.Mock(allow=mock.Mock(return_value=allow))
+        self.patches = [mock.patch.object(launcher, "_srvrestart", return_value=sr),
+                        mock.patch.object(launcher, "row"),
+                        mock.patch.object(launcher, "problem"),
+                        mock.patch.object(launcher, "server_port_busy", return_value=False)]
+        self.mocks = [p.start() for p in self.patches]
+        self.addCleanup(lambda: [p.stop() for p in reversed(self.patches)])
+        rs = launcher.RestartingServer(start)
+        return rs, made, threading
+
+    def observe(self, rs, threading, calls):
+        out = []
+        ts = [threading.Thread(target=lambda c=c: out.append(c(rs))) for c in calls]
+        for t in ts:
+            t.start()
+        return ts, out
+
+    def test_two_polls_one_restart(self):
+        import threading as th
+        gate = th.Event()
+        rs, made, threading = self.server(start_gate=gate)
+        ts, out = self.observe(rs, threading, [lambda r: r.poll(), lambda r: r.poll()])
+        import time as _t
+        _t.sleep(0.2)               # (both observers saw the exit; the first is inside start())
+        gate.set()
+        for t in ts:
+            t.join(5)
+        self.assertEqual(len(made), 2, f"one replacement for one exit: {len(made) - 1} started")
+        self.assertIs(rs.proc, made[1])
+        self.assertEqual(out, [None, None])
+        self.assertEqual(rs.restarts, 1)
+
+    def test_poll_and_wait_one_restart(self):
+        import threading as th
+        gate = th.Event()
+        rs, made, threading = self.server(start_gate=gate)
+        ts, out = self.observe(rs, threading, [lambda r: r.poll(), lambda r: r.wait()])
+        import time as _t
+        _t.sleep(0.2)
+        for m in made[1:]:
+            m.wait.return_value = 0
+        gate.set()
+        for t in ts:
+            t.join(5)
+        self.assertEqual(len(made), 2, f"one replacement for one exit: {len(made) - 1} started")
+
+    def test_refused_restart_said_once(self):
+        rs, made, threading = self.server(allow=False)
+        ts, out = self.observe(rs, threading, [lambda r: r.poll(), lambda r: r.poll()])
+        for t in ts:
+            t.join(5)
+        self.assertEqual(sorted(out), [3, 3])
+        self.assertEqual(len(made), 1)
+        self.assertEqual(self.mocks[2].call_count, 1, "the refusal said once for one exit")
+        self.assertEqual(rs.limiter.allow.call_count, 1, "the budget asked once for one exit")
+
+
 class Round9WatcherNoThreadTest(unittest.TestCase):
     """tq259 round 9 (Codex r259n P2 #3): the parent watcher creates no thread on any path from its start to _exit
     (Linux after the group's SIGTERM, Windows after a failed or timed-out taskkill, the Windows access-denied retry);
@@ -802,6 +883,7 @@ class Round8ReapRaceTest(unittest.TestCase):
         old, new = mock.Mock(pid=1), mock.Mock(pid=2)
         rs = launcher.RestartingServer.__new__(launcher.RestartingServer)
         rs.port, rs.log_path, rs.restarts, rs.stopping, rs.proc = 1, None, 0, False, old
+        rs._claim, rs._ended = __import__("threading").RLock(), None
         rs.limiter = mock.Mock(allow=mock.Mock(return_value=True))
 
         def start():
