@@ -1209,7 +1209,7 @@ local function localWeatherBadge()
 end
 
 local mapPolledAt = nil    -- when the map last asked for its state (MAP_LOST_S)
-function M.uiMapState()
+function M.uiMapState(drivenSeq, drivenEpoch)
   mapPolledAt = os.clock()
   local core = ext('beamngEarth_core')
   local st = core and core._state and core._state() or nil
@@ -1228,7 +1228,14 @@ function M.uiMapState()
     gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
     weather = localWeatherBadge(),
+    roadsDriven = require('beamngEarth/roads_driven').uiState(drivenSeq, drivenEpoch),
   }
+end
+
+-- Full roads driven snapshot requested only on init / recovery (Issue #365)
+function M.uiDrivenLines()
+  local ok, res = pcall(function() return require('beamngEarth/roads_driven').uiSnapshot() end)
+  return ok and res or {}
 end
 
 -- Teleport from the map (the page asked "Teleport here?" first); recorded in the recent places.
