@@ -58,6 +58,30 @@ def test_an_order_by_the_levels_alone_near_an_end_is_a_merge():
     assert layers.summary([x]) == {"merge": 1}
 
 
+def _meeting(road_end, tram_end, tram_level=1.0):
+    """A road on its deck (level 1) along x landing on its ground at x = road_end, and a tram along y off its deck (of
+    tram_level) onto its ground at y = -tram_end: the two cross at (0, 0), the road's deck over the tram's ground."""
+    ms = [_m("rd", _line(-100, 0, road_end, 0), "deck", 1.0), _m("rg", _line(road_end, 0, 200, 0)),
+          _m("td", _line(0, -200, 0, -tram_end), "rail_deck", tram_level), _m("tg", _line(0, -tram_end, 0, 200), "rail")]
+    net = network.build(ms)
+    return net, [x for x in layers.order(net) if {str(net.members[x.a].key), str(net.members[x.b].key)} == {"rd", "tg"}]
+
+
+def test_an_order_by_the_kinds_where_both_come_off_their_structures_at_one_level_is_a_merge():
+    # (a tram in a boulevard's median off the boulevard's bridge 8 m before the crossing, the crossing road's bridge of
+    # the same level landing 12 m past it: they meet at grade on one structure, the B branch and Route 2 at the BU
+    # Bridge's Commonwealth Ave intersection, #318)
+    _net, (x,) = _meeting(12.0, 8.0)
+    assert x.upper is None and x.why == "merge"
+
+
+def test_an_order_by_the_kinds_holds_off_another_level_or_past_the_structures_ends():
+    for road_end, tram_end, level in ((12.0, 8.0, 2.0), (40.0, 8.0, 1.0), (12.0, 30.0, 1.0)):
+        net, (x,) = _meeting(road_end, tram_end, level)
+        u, _su, _d, _sd = x.over()
+        assert x.why == "kinds" and str(net.members[u].key) == "rd", (road_end, tram_end, level)
+
+
 def test_a_member_end_inside_a_path_is_no_end():
     # (the viaduct split into two members at the crossing: its path goes on, the order by the levels holds)
     ms = [_m("v1", _line(-200, 0, 10, 0), "deck", 2.0), _m("v2", _line(10, 0, 200, 0), "deck", 2.0),
