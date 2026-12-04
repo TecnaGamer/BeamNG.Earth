@@ -5015,7 +5015,10 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        mask[1] if mask else 0, tuple(tex["chain"]), tex["tone"], tex["leaf_on"],
                        seasonmod.season_key(tex["season_mode"], lat), *snowcover.key_parts(tex.get("snow")),
                        bool(tex.get("online")), _s.widths is not None, _s.surface is not None,
-                       *((tuple(sorted(tex["fin"].items())),) if tex.get("fin") else ()), *surf)
+                       *((tuple(sorted(tex["fin"].items())),) if tex.get("fin") else ()), *surf,
+                       # (the gas station / bus yard / runway pads painted: the server's snapshot handed in with the
+                       # job, earthd.Server.tile_pads; a render before a station's road tile is another texture, tq276)
+                       ("pads", surfacemod.pads_key(tex.get("pads"))))
 
 
 def _keep_fin(k, built, tex, mask, got, lat, lon, faults=None):
@@ -5216,7 +5219,8 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
     if mask:                            # (earthd.Server.write_road_mask)
         try:
             import surface as surfacemod
-            m = surfacemod.road_mask(frame, *sq, mask[1], _paint_surface(), _s.widths)
+            # (the job's pad snapshot, as the photo's: the one in its key, tq276)
+            m = surfacemod.road_mask(frame, *sq, mask[1], _paint_surface(), _s.widths, pads=pads or ())
             if m is not None:
                 imagerymod.write_dds(mask[0], np.repeat(m[..., None], 3, axis=2))
         except Exception as e:      # (no road mask: not kept, rule K)

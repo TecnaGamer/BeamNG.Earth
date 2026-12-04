@@ -990,6 +990,26 @@ class PadsShort(Exception):
         self.rings = rings
 
 
+def pads_key(pads):
+    """The far texture keys' part for a far tile's pad snapshot (earthd.Server.tile_pads: [(lat, lon)] rings, None,
+    or blockworker's PADS_SHORT forms): a hash of the rings in their order (the painters draw them so; float64
+    bytes, the same on every platform). None and [] are one constant: nothing painted either way (and the bulk
+    restore's spec, farrestore, carries no pads). blockworker._far_tile_key, earthd.Server.tex_key (tq276)."""
+    import hashlib
+    h = hashlib.sha256(b"pads1")
+    rings = pads or ()
+    if isinstance(pads, str):           # (PADS_SHORT: painted without them, not kept)
+        h.update(b"|short:" + pads.encode())
+        rings = ()
+    elif isinstance(pads, tuple) and pads and isinstance(pads[0], str):     # ((PADS_SHORT, rings): the runways short)
+        h.update(b"|short:" + pads[0].encode())
+        rings = pads[1] or ()
+    for la, lo in rings:
+        h.update(b"|" + np.ascontiguousarray(la, np.float64).tobytes() + b";"
+                 + np.ascontiguousarray(lo, np.float64).tobytes())
+    return h.hexdigest()
+
+
 def _square_pads(frame, x0, y0, size, surface, strict=False):
     """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits; strict:
     the runways failing raises PadsShort with the others)."""
@@ -1017,14 +1037,16 @@ def road_mask_name(texture):
     return re.sub(r"(_r\d+)?\.dds$", "_road.dds", texture)
 
 
-def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True):
+def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None):
     """The built carriageways' coverage (px x px uint8, 255 on the road, antialiased) of a tile photo's square
     [x0, x0 + size]² (its gutter included: the mask lines up with it on UV0), or None (texels coarser than
     ROAD_MASK_MAX_TEXEL, no roads, no cell cached). corners: with the junctions' curb corners (corner_pads: 60 % of
-    a city block's mask time; the generated ground's regions go without them, genground.py)."""
+    a city block's mask time; the generated ground's regions go without them, genground.py). pads: the gas station
+    pads [(lat, lon)] drawn (a far tile's snapshot, earthd.Server.tile_pads, the one its texture and keys have);
+    None: the surface's own (_square_pads)."""
     if surface is None or size / max(px, 1) > ROAD_MASK_MAX_TEXEL:
         return None
-    pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface))
+    pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface) if pads is None else pads)
     lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface))
     feats = _square_roads(frame, x0, y0, size, surface)
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, px, px) if feats else None
