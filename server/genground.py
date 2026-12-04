@@ -1094,7 +1094,7 @@ def _digest(a):
 
 def _occluder_stamps(md, keys):
     """[(cell, buildings stamp, canopy stamp)] of the cells _occluders reads, or None when one is not on disk, the map data
-    cannot say (a stand-in), or one lies in BD TOPO's area (fit_disk_key)."""
+    cannot say (a stand-in), or one lies in BD TOPO's or the Lands Department's area (fit_disk_key)."""
     if md is None:
         return []
     stamp = getattr(md, "layer_stamp", None)
@@ -1104,6 +1104,10 @@ def _occluder_stamps(md, keys):
         if getattr(md, "bdtopo", None) is not None:
             import bdtopo
             if any(bdtopo.covers(k.bounds()) for k in keys):
+                return None
+        if getattr(md, "hkbuildings", None) is not None:
+            import hkbuildings
+            if any(hkbuildings.covers(k.bounds()) for k in keys):
                 return None
         out = []
         for k in keys:
