@@ -249,6 +249,10 @@ class LeadTest(unittest.TestCase):
         # (no node of its own at the end: the road runs on past its structure, on the ground)
         _xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 90.0, 0.0)]})
         self.assertEqual(len(z), dv.LEAD_M)
+        # (a short structure: its other end's node, a junction, lies within reach too; the end's own node decides)
+        short = self.deck("road1", 0.0, 9.0)
+        xy, z = dv._lead(short, False, [short], ground, {"road1": [(1, 0.0, 0.0), (2, 9.0, 0.0)], "road2": [(1, 0.0, 0.0)]})
+        self.assertEqual(len(z), 0)
 
 
 if __name__ == "__main__":

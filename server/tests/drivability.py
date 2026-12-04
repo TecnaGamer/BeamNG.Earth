@@ -521,9 +521,11 @@ def _dead_end(feature, end, nodes):
     no other road's. A map's road has a node at each of its ends and where another road joins it, which that road holds
     too: a node of its own alone is where it stops. No car drives past it, and its lead (the ground straight on) measured
     terrain no road is on: the mountain over the Galleria Adige-Garda's mapped end at Torbole, the cliff past an 11 m
-    gallery off the Galleria Casagranda (#481). A road going on past the structure with no node there keeps its lead."""
-    near = {c for c, x, y in nodes.get(feature, ()) if math.hypot(x - end[0], y - end[1]) <= JOIN_SAME_M}
-    return bool(near) and not any(c in near for f, held in nodes.items() if f != feature for c, _x, _y in held)
+    gallery off the Galleria Casagranda (#481). A road going on past the structure with no node there keeps its lead.
+    Its node there is the nearest of its own: the 11 m gallery's other end, the junction, lies 10 m off too."""
+    own = [(math.hypot(x - end[0], y - end[1]), c) for c, x, y in nodes.get(feature, ())]
+    d, node = min(own, default=(math.inf, None))
+    return d <= JOIN_SAME_M and not any(c == node for f, held in nodes.items() if f != feature for c, _x, _y in held)
 
 
 def _every_metre(xy, z):
