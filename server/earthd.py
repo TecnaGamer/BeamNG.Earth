@@ -1251,6 +1251,9 @@ class _SentLog(deque):
         super().append(key)
 
 
+_STORE_LOCK = threading.RLock()     # (the process's plan store made once: store())
+
+
 class Server:
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
 
@@ -1621,6 +1624,9 @@ class Server:
         if mapdata is not None and getattr(mapdata, "dem", 0) is None:
             mapdata.dem = self.dem  # (gradesep's ground)
         self.grading = bool(grading) and mapdata is not None   # ground graded under roads (grading.py)
+        if self.grading:
+            # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
+            mapdata.plan_store_fn = self.store
         # the lids a bare-earth DEM leaves out over a tunnel under a ground road (tunnellids.py, GitHub #1083)
         import tunnellids
         self.lids = (tunnellids.Lids(mapdata, lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
@@ -3606,7 +3612,6 @@ class Server:
         cover = []                      # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
         marks = []                  # stall lines along parking aisles (parking.finish_markings adds the lot polygons')
         near_roads = []             # the ground carriageways near the tile (the median barriers': medians.tile_rows)
-        near_drawn = []             # (their drawn widths: build_tile drawn_out)
         nkeys = roadsmod.cells_of_tile(anchor.frame, tx, ty, blockworker.SIGNALS_MARGIN_M)
         # (Germany's mapped nodes too: its junction signs on, the junctions it decides reach into Germany)
         de_nodes = designsmod.reads_here(designsmod.enabled(self.dej_on), anchor.frame, designsmod.tile_reach(box))
@@ -3656,7 +3661,7 @@ class Server:
                                      ground=lambda x, y: roadmeshmod.drawn_ground(anchor.frame, drawn, np.c_[x, y],
                                                                                   self.anchor_q(anchor)),
                                      terrain_paint=self.surface is not None, cover_out=cover, marks=marks,
-                                     roads_out=near_roads, drawn_out=near_drawn, roadside_jobs=roadside_jobs, signals=furnituremod.signals_for(self.mapdata, anchor.frame, nkeys),
+                                     roads_out=near_roads, roadside_jobs=roadside_jobs, signals=furnituremod.signals_for(self.mapdata, anchor.frame, nkeys),
                                      driveways_out=mapped_drives,
                                      nodes=sign_nodes, clearance_out=clearance,
                                      development=developmentmod.for_tile(self.mapdata, anchor.frame, tx, ty), towns=towns,
@@ -3768,7 +3773,7 @@ class Server:
         guardrail_rows = medianbarriers.mapped_rows(guardrail_rows, barrier_chunks)
         guardrail_rows = guardrail_rows + blockworker._median_rows(
             anchor.frame, near_roads, box, elev, self.left_hand(anchor), self.country(anchor), guardrail_rows, tx, ty,
-            deck_parts, barrier_chunks, near_drawn)
+            deck_parts, barrier_chunks)
         guardrail_rows = guardrail_rows + blockworker._drop_rows(
             anchor.frame, near_roads, box, elev, guardrail_rows, tx, ty, guardrail_decks)
         wide = {}                       # (the wider cells' ways, both of these want the same)
@@ -4293,20 +4298,28 @@ class Server:
             z = self.sea.carve(la, lo, z)
         return z
 
+    def store(self):
+        """The process's grading.PlanStore (--grading on), made on first use: every anchor's view of one store, the
+        plans being the planning regions', whatever the anchor; the build's roads layer reads the 3D solve through it
+        (MapData.plan_store_fn)."""
+        with _STORE_LOCK:
+            got = self.__dict__.get("plan_store")
+            if got is None:
+                got = self.plan_store = gradingmod.PlanStore(
+                    self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
+                    else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths,
+                    self.surface.urban if getattr(getattr(self, "surface", None), "urban", None) else None)
+                if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
+                    got.delegate = self.plan_elsewhere
+            return got
+
     def grader_for(self, anchor):
         """The anchor's grading.Grader (--grading on), else None."""
         if not self.grading:
             return None
         with self.grader_lock:
             if anchor.grader is None:
-                # (every anchor's view of one store: the plans are the planning regions', whatever the anchor)
-                if getattr(self, "plan_store", None) is None:
-                    self.plan_store = gradingmod.PlanStore(
-                        self.mapdata, self._plan_elev if getattr(self, "lids", None) is not None
-                        else (lambda la, lo: self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM)), self.road_widths,
-                        self.surface.urban if getattr(getattr(self, "surface", None), "urban", None) else None)
-                    if PLAN_ELSEWHERE and getattr(self, "plan_elsewhere", None) is not None:
-                        self.plan_store.delegate = self.plan_elsewhere
+                self.store()
                 # (plan_elsewhere: an anchor for the worker's store settings)
                 self._plan_anchor = tuple(getattr(anchor, n, None) for n in ("id", "lat", "lon"))
                 grader = gradingmod.Grader(anchor.frame, self.mapdata, self.plan_store.elev, self.road_widths,

@@ -33,13 +33,15 @@ def add(frame,roads,box,french,mesh,ground=None,data=None):
     data=bundled(euguardrails.enabled()) if data is None else data;x0,y0,x1,y1=box;posts=[];records=[]
     la,lo,_=frame.enu_to_geodetic(np.array([x0-50,x1+50]),np.array([y0-50,y1+50]),np.zeros(2))
     near=data.nearby((float(min(lo)),float(min(la)),float(max(lo)),float(max(la))))
-    lines=[(r[1].width/2,np.asarray(r[2])[:,:2]) for r in roads if len(r[2])>=2]
+    import roads as roadsmod
+    # (roads.near_road's, each where it is drawn: its tapers, GitHub fork #411)
+    lines=[(hw,ln) for ln,hw in roadsmod.near_blockers([r for r in roads if len(r[2])>=2])]
     occupied=set(); support_rows={}
     for s in near:
         x,y,_=frame.geodetic_to_enu(s['lat'],s['lon'],0);xy=np.array([x,y])
         hit=_nearest(xy,roads)
         if hit is None:continue
-        _,spec,p,tangent,fid=hit
+        _,spec,p,tangent,fid,half=hit
         if hit[0][1]>25:continue
         ox,oy,_=frame.geodetic_to_enu(s['origin'][1],s['origin'][0],0)
         tx,ty,_=frame.geodetic_to_enu(s['towards'][1],s['towards'][0],0)
@@ -51,7 +53,7 @@ def add(frame,roads,box,french,mesh,ground=None,data=None):
         p=p.copy();p[:2]=xy
         if any(f._seg_dist_min(xy,line)<half+.6 for half,line in lines):
             right=np.array([tangent[1],-tangent[0]])
-            candidates=[hit[2][:2]+side*right*(spec.width/2+1.5)+tangent*along
+            candidates=[hit[2][:2]+side*right*(half+1.5)+tangent*along
                         for along in (0,3,-3,6,-6) for side in (1,-1)]
             chosen=next((q for q in candidates if all(f._seg_dist_min(q,line)>=half+.65 for half,line in lines)),None)
             if chosen is None:continue

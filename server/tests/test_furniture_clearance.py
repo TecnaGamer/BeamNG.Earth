@@ -262,15 +262,15 @@ class DevelopmentContextTest(unittest.TestCase):
         elev = lambda la, lo: np.zeros(np.shape(la))
         tile, near = [], []
         roads.build_tile(FRAME, 0, 0, [f], elev, urban_fn=urban, clearance_out=tile, roads_out=near)
-        fid, spec, pts, lon = near[0]
+        fid, spec, pts, lon, _half = near[0]
         self.assertEqual(spec.width, 12.)
         self.assertAlmostEqual(tile[0].half[0], 5., delta=.02, msg='endpoint widths 12 and 8 paint a 10 m road')
         walks = [{'fid': fid, 'pts': pts + [0., 6.35, 0.], 'side': 1, 'w': 2.5}]
         box = (0., 0., 256., 256.)
-        lamps = [r for r in furniture.place([near[0]], walks, box, curb_h=0., clearance=tile[0])
+        lamps = [r for r in furniture.place([near[0][:4]], walks, box, curb_h=0., clearance=tile[0])
                  if r[0] == furniture.G_LAMP]
         self.assertTrue(lamps, 'the 5.6 m pivot clears a painted 5 m road edge')
-        self.assertFalse(any(r[0] == furniture.G_LAMP for r in furniture.place([near[0]], walks, box, curb_h=0.)),
+        self.assertFalse(any(r[0] == furniture.G_LAMP for r in furniture.place([near[0][:4]], walks, box, curb_h=0.)),
                          'the obsolete nominal 12 m half-width would delete this lamp')
         lamp = lamps[0]
         self.assertAlmostEqual(lamp[2] - pts[0, 1], 5.6, delta=.02)

@@ -58,16 +58,19 @@ def tile_rows(frame, near_roads, box, elev, country, mapped=()):
     x0, y0, x1, y1 = box
     rails = medians._mapped_segments(mapped)
     out = []
-    for fid, spec, pts, *_ in near_roads:
+    import roads
+    # (each road where it is drawn, its tapers: roads.near_road's, GitHub fork #411)
+    for fid, spec, pts, _lon, half in near_roads:
         if not wanted(spec) or len(pts) < 2:
             continue
-        others = [(p2[:, :2], s2.width / 2 + medians.OPENING_M) for f2, s2, p2, *_ in near_roads
-                  if f2 != fid and s2.cls != spec.cls and s2.cls in motesfri.OPEN_CLASSES and len(p2) >= 2]
-        others += [(p2[:, :2], s2.width / 2 + PAVEMENT_M) for f2, s2, p2, *_ in near_roads      # the other carriageway
-                   if f2 != fid and s2.cls == spec.cls and len(p2) >= 2]
+        others = [(line, h + medians.OPENING_M) for line, h in roads.near_blockers(
+            [r for r in near_roads if r[0] != fid and r[1].cls != spec.cls and r[1].cls in motesfri.OPEN_CLASSES])]
+        others += [(line, h + PAVEMENT_M) for line, h in roads.near_blockers(      # the other carriageway
+            [r for r in near_roads if r[0] != fid and r[1].cls == spec.cls])]
         p, t = stations(np.asarray(pts, np.float64)[:, :2])
+        hs = roads.half_near(pts, half, p)
         for side in (1.0, -1.0):        # (+1 left of the geometry)
-            q = p + np.c_[-t[:, 1], t[:, 0]] * side * (spec.width / 2 + OUT_M)
+            q = p + np.c_[-t[:, 1], t[:, 0]] * side * (hs + OUT_M)[:, None]
             bands = getattr(elev, "content_bands", None)
             if bands and bands.intersects(q, 1.0):
                 continue

@@ -167,16 +167,12 @@ def _in_outlines(rings, pts):
 
 
 def _on_road(points, z, roads):
-    """Which XY points (at heights z) stand on a carriageway of roads (build_tile's (fid, spec, centreline (k, 3), _))
-    at their own level (WALL_LEVEL_M): within its half width + WALL_ON_ROAD_M. Pure."""
+    """Which XY points (at heights z) stand on a carriageway of roads (build_tile's roads_out: roads.near_road's) at
+    their own level (WALL_LEVEL_M): within its drawn half width there (its tapers) + WALL_ON_ROAD_M. Pure."""
     hit = np.zeros(len(points), bool)
     for r in roads:
-        try:
-            pts = np.asarray(r[2] if len(r) > 2 else r, np.float64)
-            wide = float(getattr(r[1] if len(r) > 1 else None, "width", 0.0) or 0.0)
-        except (TypeError, ValueError):
-            continue
-        if pts.ndim != 2 or pts.shape[1] < 3 or len(pts) < 2 or wide <= 0:
+        pts, half = np.asarray(r[2], np.float64), np.asarray(r[4], np.float64)
+        if pts.ndim != 2 or pts.shape[1] < 3 or len(pts) < 2 or not (half > 0).any():
             continue
         a, b = pts[:-1, :2], pts[1:, :2]
         d = b - a
@@ -188,7 +184,8 @@ def _on_road(points, z, roads):
         k = np.argmin(dm, axis=1)
         rr = np.arange(len(points))
         zq = pts[k, 2] + t[rr, k] * (pts[k + 1, 2] - pts[k, 2])
-        hit |= (dm[rr, k] < wide / 2.0 + WALL_ON_ROAD_M) & (np.abs(zq - z) <= WALL_LEVEL_M)
+        hq = half[k] + t[rr, k] * (half[k + 1] - half[k])
+        hit |= (dm[rr, k] < hq + WALL_ON_ROAD_M) & (np.abs(zq - z) <= WALL_LEVEL_M)
     return hit
 
 
@@ -355,15 +352,17 @@ def _street_segments(carriageways):
     import roads
 
     starts, ends, widths, local = [], [], [], []
-    for _, spec, line, _ in carriageways:
+    for _, spec, line, _lon, half in carriageways:
         if spec.cls not in europewalks.STREETS or spec.kind != "paved" or spec.link or spec.median:
             continue
-        line = roads.simplify(line, .12)[:, :2]
+        simple = roads.simplify(line, .12)
+        hs = roads.half_near(line, half, simple[:, :2])     # (where it is drawn: roads.near_road's, its tapers)
+        line = simple[:, :2]
         if len(line) < 2:
             continue
         starts.extend(line[:-1])
         ends.extend(line[1:])
-        widths.extend([spec.width / 2] * (len(line) - 1))
+        widths.extend(roads.seg_halves(hs))
         local.extend([spec.cls in {"residential", "living_street", "unclassified"}] * (len(line) - 1))
     a, b = np.asarray(starts).reshape(-1, 2), np.asarray(ends).reshape(-1, 2)
     delta = b - a
@@ -417,9 +416,9 @@ def inferred_rows(frame, houses, rings, walks, carriageways, barriers, paved, gr
     streets = _street_segments(carriageways)
     if not houses or not len(streets[0]):
         return []
-    road_bands = [(road[:, :2], spec.width / 2) for _, spec, road, _ in carriageways]
+    road_bands = roads.near_blockers(carriageways)      # (each where it is drawn: roads.near_road's)
     road_blocks = roads._blocker_segments([(line, half + .30) for line, half in road_bands])
-    access = [(road[:, :2], spec.width / 2 + .3) for _, spec, road, _ in carriageways if spec.cls == "service"]
+    access = roads.near_blockers([c for c in carriageways if c[1].cls == "service"], .3)
     access.extend((np.asarray(d["n"])[:, :2], d["w"] / 2 + .3) for d in drives)
     access.extend((road[:, :2], spec.width / 2 + .3) for _, spec, road in driveways)
     access_blocks = roads._blocker_segments(access)
@@ -606,13 +605,12 @@ def french_rows(frame, infra_fn, box, elev, carriageways=()):
     centres = np.array([row[1] for row in fr_pending])
     offsets = np.array([row[2] * row[3] / 2 for row in fr_pending])
     if carriageways:
-        bounds = roads._blocker_segments([(np.asarray(line)[:, :2], max(.3, spec.width / 2 - .1))
-                                          for _, spec, line, *_ in carriageways])
+        bounds = roads._blocker_segments([(line, max(.3, half - .1)) for line, half in roads.near_blockers(carriageways)])
         cross = streetfront._road_overlap(np.stack((centres - offsets, centres + offsets), axis=1), bounds)
     else:
         cross = np.zeros(len(centres), bool)
     drawn = [_french_panel_row(style, centre, direction, length) for style, centre, direction, length in fr_pending]
-    bands = [(np.asarray(line)[:, :2], spec.width / 2) for _, spec, line, *_ in carriageways]
+    bands = roads.near_blockers(carriageways)
     pending = []
     for (style, _, _, length), bad, row in zip(fr_pending, cross, _clear_hedges(drawn, bands)):
         if row is None or (bad and style != "hedge"):
@@ -640,7 +638,7 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
     the nearest deck's height (guardrails.DECK_WIDE_REACH_M): the Stelling Road Overcrossing's noise wall and
     chain-link fence (OSM ways 921088133 / 921088134, layer=1) run along its outline (way 921088131) about 10 m
     from the 6.6 m road deck's centreline, its sidewalks mapped as footways (no deck), and stood on the road
-    under it. roads ((fid, spec, centreline (k, 3), lon), roads.build_tile's roads_out) and the decks: a noise
+    under it. roads (roads.build_tile's roads_out: roads.near_road's, each where drawn) and the decks: a noise
     wall is laid along the carriageway it runs along, WALL_EDGE_M beyond its painted edge and with its flat face
     toward it, whichever way the way is drawn (a wall farther from every carriageway than WALL_FIT_REACH_M keeps
     its mapped line; one drawn across the carriageway is left out). french (PR #505, a French tile with the European
@@ -724,19 +722,10 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
         # the road; the carriageway decides both.
         fits = []                   # (polyline, half width): the carriageways a wall can be laid along
         deck_fits = []              # ... the decks alone: a wall tagged on a bridge keeps its own level
-        for r in roads:
-            try:
-                pts = np.asarray(r[2] if len(r) > 2 else r, np.float64)
-                spec = r[1] if len(r) > 1 else None
-            except (TypeError, ValueError):
-                continue
-            if pts.ndim == 2 and pts.shape[1] >= 2 and len(pts) >= 2:
-                try:
-                    wide = float(getattr(spec, "width", 0.0) or 0.0)
-                except (TypeError, ValueError):
-                    wide = 0.0
-                if wide > 0:
-                    fits.append((pts, wide / 2.0, False))
+        for r in roads:             # (roads.near_road's: each with its drawn half width at each vertex, its tapers)
+            pts, half = np.asarray(r[2], np.float64), np.asarray(r[4], np.float64)
+            if pts.ndim == 2 and pts.shape[1] >= 2 and len(pts) >= 2 and (half > 0).any():
+                fits.append((pts, half, False))
         for d in decks:
             pts = np.asarray(d.get("n", ()), np.float64)
             if pts.ndim == 2 and pts.shape[1] >= 2 and len(pts) >= 2:
@@ -745,7 +734,7 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                 except (TypeError, ValueError):
                     wide = 0.0
                 if wide > 0:
-                    fits.append((pts, wide / 2.0, True))
+                    fits.append((pts, np.full(len(pts), wide / 2.0), True))
                     deck_fits.append((pts, wide / 2.0))
         walls = np.array([p[0] == G_WALL for p in pending], bool)
         if fits and walls.any():
@@ -840,11 +829,12 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                     zq = line[k, 2] + t[row, k] * (line[k + 1, 2] - line[k, 2])
                 else:
                     zq = ref
+                hq = half[k] + t[row, k] * (half[k + 1] - half[k])     # (its half width there)
                 lev = np.abs(zq - ref) <= WALL_LEVEL_M      # (not a road under a viaduct)
                 if is_deck:
                     # (a wall leaves a bridge at its mapped outline: an approach past it keeps its line; without
                     # an outline only the deck's own footprint counts, as in guardrails._surface_info)
-                    plan = (dm <= half + WALL_DECK_REACH_M) | (inside if inside is not None else False)
+                    plan = (dm <= hq + WALL_DECK_REACH_M) | (inside if inside is not None else False)
                 else:
                     plan = np.ones(len(pending), bool)
                 take = (dm < fd) & lev & plan
@@ -852,14 +842,14 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                     fd[take] = dm[take]
                     fv[take] = q[take, k[take]] - mid[take]
                     ft[take] = seg[take]
-                    fh[take] = half
+                    fh[take] = hq[take]
                 along = np.abs((wt * seg).sum(1))
                 take = (dm < pd) & (along >= par_min) & lev & plan   # (a crossing way must not steal the fit)
                 if take.any():
                     pd[take] = dm[take]
                     pv[take] = q[take, k[take]] - mid[take]
                     pt[take] = seg[take]
-                    ph[take] = half
+                    ph[take] = hq[take]
                     pz[take] = zq[take]
             near = walls & np.isfinite(pd) & (pd <= WALL_FIT_REACH_M)
             across = walls & np.isfinite(fd) & (fd <= WALL_FIT_REACH_M) & (fd <= fh + 1.0) \
@@ -907,7 +897,7 @@ def rows(frame, infra_fn, box, elev, decks=(), roads=(), french=False, carriagew
                         if line.shape[1] >= 3:
                             zq = line[k, 2] + t[r, k] * (line[k + 1, 2] - line[k, 2])
                             lev = np.abs(zq - kref) <= WALL_LEVEL_M
-                        on |= (dm[r, k] < half + WALL_ON_ROAD_M) & lev
+                        on |= (dm[r, k] < half[k] + t[r, k] * (half[k + 1] - half[k]) + WALL_ON_ROAD_M) & lev
                 for j in np.flatnonzero(on).tolist():
                     p = pending[keep_ix[j]]
                     pending[keep_ix[j]] = p[:9] + (False,) + p[10:]
@@ -1051,22 +1041,24 @@ def _resample(line, step):
 
 
 def _near_road(xy, roads):
-    """(n,) bool: the points within a ground road's half width + STONE_ROAD_GAP_M of its centre line."""
+    """(n,) bool: the points within STONE_ROAD_GAP_M of a ground road's edge where it is drawn (roads.near_road's)."""
     hit = np.zeros(len(xy), bool)
     lo, hi = xy.min(0), xy.max(0)
-    for _fid, spec, pts, *_r in roads:
+    for _fid, spec, pts, _lon, half in roads:
         line = np.asarray(pts, np.float64)[:, :2]
         if len(line) < 2:
             continue
-        reach = float(getattr(spec, "width", 0.0) or 0.0) / 2 + STONE_ROAD_GAP_M
+        reach = float(np.max(half)) + STONE_ROAD_GAP_M          # (its box's; each segment its own below)
+        hs = np.asarray(half, np.float64)
         if (line.min(0) > hi + reach).any() or (line.max(0) < lo - reach).any():
             continue
         a, d = line[:-1], np.diff(line, axis=0)
         dd = np.maximum((d * d).sum(1), 1e-12)
         t = np.clip(((xy[:, None, :] - a[None]) * d[None]).sum(2) / dd[None], 0.0, 1.0)
         foot = a[None] + t[..., None] * d[None]
-        dist = dnp.hypot(foot[..., 0] - xy[:, None, 0], foot[..., 1] - xy[:, None, 1]).min(1)
-        hit |= dist < reach
+        dist = dnp.hypot(foot[..., 0] - xy[:, None, 0], foot[..., 1] - xy[:, None, 1])
+        edge = hs[:-1][None] + t * (hs[1:] - hs[:-1])[None]      # (its drawn half width at each foot)
+        hit |= ((dist - edge).min(1) < STONE_ROAD_GAP_M)
     return hit
 
 
