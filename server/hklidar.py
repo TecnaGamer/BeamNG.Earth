@@ -21,10 +21,11 @@ import struct
 import threading
 import urllib.parse
 import zipfile
-import zlib
 from collections import OrderedDict
 
 import numpy as np
+
+import addonrun
 
 log = logging.getLogger("earthd.hklidar")
 
@@ -81,11 +82,11 @@ class Sheet:
         try:            # (a damaged download or kept copy is a ValueError as a bad one is, for both callers; tq273)
             with zipfile.ZipFile(io.BytesIO(zipped)) as z:
                 names = [n for n in z.namelist() if n.lower().endswith((".tif", ".tiff"))]
-                if len(names) != 1:
-                    raise ValueError(f"a LiDAR sheet holds one TIFF, not {len(names)}")
-                d = z.read(names[0])
-        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError) as e:
+                d = z.read(names[0]) if len(names) == 1 else None
+        except addonrun.ZIP_ERRORS as e:
             raise ValueError(f"not a readable LiDAR sheet zip: {type(e).__name__}: {e}") from e
+        if d is None:
+            raise ValueError(f"a LiDAR sheet holds one TIFF, not {len(names)}")
         if d[:4] != b"II*\x00":
             raise ValueError("not a classic little-endian TIFF")
         ifd = struct.unpack_from("<I", d, 4)[0]

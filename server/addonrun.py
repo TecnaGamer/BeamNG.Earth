@@ -39,11 +39,28 @@ STOCK_TOP = {"core", "ui", "gameplay", "career", "editor", "util", "freeroam", "
 CODE_MAX = 6000             # names sent at most (the Trucking mod has ~910)
 
 
-# What reading a zip someone else made can raise (tq273, Codex r273): a bad or truncated archive (BadZipFile, EOFError,
-# OSError), damaged compressed data (zlib.error), a CRC or size check (BadZipFile, RuntimeError: encrypted), a method
-# the zipfile module lacks (NotImplementedError), a name flagged UTF-8 that is not (UnicodeDecodeError, a ValueError).
-# Each one means "not a usable zip", never an exception for the caller.
-ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, ValueError)
+# What reading a zip someone else made can raise (tq273, Codex r273, r273b): a bad or truncated archive (BadZipFile,
+# EOFError, OSError), damaged compressed data (zlib.error, lzma.LZMAError, compression.zstd.ZstdError on Python 3.14),
+# a CRC or size check (BadZipFile, RuntimeError: encrypted), a method the zipfile module lacks (NotImplementedError), a
+# name flagged UTF-8 that is not (UnicodeDecodeError, a ValueError). Each one means "not a usable zip", never an
+# exception for the caller. The one tuple for addons, addonrun and hklidar; where one damaged entry must only skip
+# that entry (a manifest, a CRC test), the handler is `except Exception`.
+def _zip_errors():
+    out = [zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, ValueError]
+    try:
+        import lzma
+        out.append(lzma.LZMAError)
+    except ImportError:             # (a Python without _lzma: zipfile cannot read LZMA entries at all, NotImplemented)
+        pass
+    try:
+        from compression import zstd    # (Python 3.14+; the release runtime is 3.12, which has no Zstandard entries)
+        out.append(zstd.ZstdError)
+    except ImportError:
+        pass
+    return tuple(out)
+
+
+ZIP_ERRORS = _zip_errors()
 
 
 def mod_code(path, game_dir=None):
@@ -58,7 +75,7 @@ def mod_code(path, game_dir=None):
                 try:
                     raw = z.read("beamngEarth_addon.json")
                     manifest = json.loads(raw.decode("utf-8")) if len(raw) <= 64 * 1024 else None
-                except (KeyError,) + ZIP_ERRORS:        # (a damaged manifest alone: the code is still listed)
+                except Exception:       # (a damaged manifest alone, whatever it raises: the code is still listed)
                     manifest = None
     except ZIP_ERRORS:
         return {"extensions": [], "modules": [], "overrides": 0, "ui": False, "vehicle": False, "manifest": None}

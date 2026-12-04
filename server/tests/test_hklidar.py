@@ -53,21 +53,28 @@ class SheetTest(unittest.TestCase):
 
 
 class DamagedSheetTest(unittest.TestCase):
-    """tq273: a sheet zip with damaged compressed data is a ValueError (both callers drop a bad sheet on it)."""
+    """tq273 (Codex r273b P2): a sheet zip with damaged compressed data (zlib.error, LZMAError, ZstdError) is a
+    ValueError (both callers drop a bad sheet on it; Sheets.kept() returns None)."""
 
-    def test_zlib_damage(self):
+    def test_damaged_data(self):
         import io
         import struct
         import zipfile
-        b = io.BytesIO()
-        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr("s.tif", b"II*\x00" + bytes(2000))
-        raw = b.getvalue()
-        zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo("s.tif")
-        n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
-        at = zi.header_offset + 30 + n + m
-        with self.assertRaises(ValueError):
-            hklidar.Sheet(raw[:at] + b"\xff" * zi.compress_size + raw[at + zi.compress_size:])
+        methods = [("deflate", zipfile.ZIP_DEFLATED, 0), ("lzma", zipfile.ZIP_LZMA, 9)]
+        if hasattr(zipfile, "ZIP_ZSTANDARD"):       # (Python 3.14)
+            methods.append(("zstd", zipfile.ZIP_ZSTANDARD, 0))
+        for name, method, skip in methods:
+            with self.subTest(name):
+                b = io.BytesIO()
+                with zipfile.ZipFile(b, "w", method) as z:
+                    z.writestr("s.tif", b"II*\x00" + bytes(2000))
+                raw = b.getvalue()
+                zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo("s.tif")
+                n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+                at = zi.header_offset + 30 + n + m + skip
+                k = zi.compress_size - skip
+                with self.assertRaises(ValueError):
+                    hklidar.Sheet(raw[:at] + b"\xff" * k + raw[at + k:])
 
 
 class Fetcher:
