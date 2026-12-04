@@ -188,3 +188,38 @@ def test_beside_its_line_a_road_keeps_its_solved_surface_whatever_deck_is_over_t
     # where it has no solved line, is its last height ground as any other)
     z, share = _at([_plan(0.0, 10.0, 10.0)], [(60.0, 1.0), (70.0, -2.0)], decks=[_deck(50.0, 80.0, 9.0, 9.0, y=3.0)])
     assert np.allclose(z, 10.0) and np.allclose(share, 1.0)
+
+
+def _at_portals(plans, pts, tubes):
+    """(surface, share) at the points with the tunnels' lines tubes [(k, 2)] (their entrances: tunnel_entrances)."""
+    pts = np.asarray(pts, np.float64)
+    got = grading.lane_surface(pts[:, 0], pts[:, 1], grading.PlanPack(plans), 0.0, None,
+                               grading.tunnel_entrances(tubes))
+    return (np.full(len(pts), np.nan), np.zeros(len(pts))) if got is None else got
+
+
+def test_a_tunnel_s_entrances_are_its_ends_on_the_ground_not_its_joints():
+    a = np.array([[100.0, 0.0], [150.0, 0.0], [200.0, 0.0]])
+    b = np.array([[200.5, 0.0], [260.0, 0.0]])            # (goes on from a's end: a joint inside the tunnel)
+    c = np.array([[150.0, 30.0], [150.0, 0.6]])            # (joins a's line inside: a branch tube)
+    pts, inward = grading.tunnel_entrances([a, b, c])
+    assert np.allclose(pts, [[100.0, 0.0], [260.0, 0.0], [150.0, 30.0]])
+    assert np.allclose(inward, [[1.0, 0.0], [-1.0, 0.0], [0.0, -1.0]])
+
+
+def test_past_its_end_at_the_entrance_it_goes_on_into_a_road_holds_no_ground_over_the_tube():
+    # (#368: the road's last height laid round past its end cut the tube's cover; the portal's mouth plan holds it)
+    tube = np.array([[100.0, 0.0], [200.0, 0.0]])
+    z, share = _at_portals([_plan(0.0, 10.0, 10.0)], [(102.0, 0.0), (98.0, 0.0), (-2.0, 0.0)], [tube])
+    assert share[0] == 0.0                                  # (past the portal, over the tube)
+    assert share[1] == 1.0 and share[2] == 1.0             # (its own line, and its other end on the ground)
+
+
+def test_a_road_ending_by_another_tunnel_s_mouth_keeps_its_ground():
+    # (a bridge's abutment ending by a trench's mouth at Porte Maillot: the tube goes off sideways or back, not ahead
+    # of the road; its round end took the lanes and the ground fell 7.37 m into the trench, #368)
+    beside = np.array([[100.0, 0.0], [100.0, -100.0]])      # (the tube leaves at a right angle)
+    back = np.array([[100.0, 0.0], [0.0, -1.0]])            # (the tube leaves back along the road)
+    for tube in (beside, back):
+        _z, share = _at_portals([_plan(0.0, 10.0, 10.0)], [(102.0, 0.0)], [tube])
+        assert share[0] == 1.0

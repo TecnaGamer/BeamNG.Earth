@@ -4186,6 +4186,7 @@ class _Planner:
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         span_ll = []
         mouth_ll = []                   # (the ends of the tunnels' pieces, lon / lat, placed as the roads' are)
+        tube_ll = []                    # (... and their lines: tunnel_entrances)
         if f is not None and len(f):
             bs = roadsmod.bridge_specs(f)
             rs = roadsmod.road_specs(f, None, self.widths) if ground else [None] * len(f)
@@ -4222,6 +4223,7 @@ class _Planner:
                     ring = placement.ring(self.frame, f, i, np.asarray(ring, np.float64), ts[i], str(f.ids[i]))
                     if len(ring) >= 2:
                         mouth_ll += [ring[0], ring[-1]]
+                        tube_ll.append(np.asarray(ring, np.float64)[:, :2])
         # the rail bridges (railways.DRAWN lines' bridge pieces): the roads under them dip as under a road overpass
         # (_lower_underpasses), nothing else (no ramps, no abutments: a line's deck is never raised for a road).
         # (GitHub #311 / #345 / #364: the track lay across the road under a rail bridge)
@@ -4314,12 +4316,18 @@ class _Planner:
                 span_xy.append(sxy[k0:k0 + len(ring)])
                 k0 += len(ring)
         mouths = np.zeros((0, 2))
+        entrances = (np.zeros((0, 2)), np.zeros((0, 2)))
         if mouth_ll:
             ml = np.asarray(mouth_ll, np.float64)
             me, mn, _ = self.frame.geodetic_to_enu(ml[:, 1], ml[:, 0], 0.0)
             mouths = np.stack([np.asarray(me, np.float64), np.asarray(mn, np.float64)], axis=1)
-        return {"mouths": mouths, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids, "bridge_parts": bparts,
-                "bridge_levels": blevels,
+            tl = np.concatenate(tube_ll)
+            te, tn, _ = self.frame.geodetic_to_enu(tl[:, 1], tl[:, 0], 0.0)
+            txy = np.stack([np.asarray(te, np.float64), np.asarray(tn, np.float64)], axis=1)
+            cut = np.cumsum([len(r) for r in tube_ll])[:-1]
+            entrances = tunnel_entrances(np.split(txy, cut))
+        return {"mouths": mouths, "entrances": entrances, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids,
+                "bridge_parts": bparts, "bridge_levels": blevels,
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
                 "ground_lane": ground_lane, "ground_core": ground_core,
@@ -6430,7 +6438,9 @@ class _Planner:
             out = under_decks(e, n, out, decks)
         if plans:
             # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
-            portals = np.concatenate([np.zeros((0, 2))] + [self._cell_enu(k, ground=False)["mouths"] for k in keys])
+            ents = [self._cell_enu(k, ground=False)["entrances"] for k in keys]
+            portals = (np.concatenate([np.zeros((0, 2))] + [p for p, _d in ents]),
+                       np.concatenate([np.zeros((0, 2))] + [d for _p, d in ents]))
             lanes = lane_surface(e, n, pack, lift, decks, portals)
             if lanes is not None:
                 surf, share = lanes
@@ -7790,6 +7800,39 @@ LANE_HELD = 1.0e6       # m added to a road's depth where its line holds the poi
 LANE_LINE_M = 0.01      # m: a point this near a road's line is on it (_lane_pick's weights)
 
 
+def tunnel_entrances(lines):
+    """(points (k, 2), inward (k, 2)) of the tunnels' entrances among the ends of their pieces' lines [(m, 2)]: where a
+    tunnel meets the ground (AGENTS.md invariant 1), each end with the unit direction into its tube. An end within
+    roads.PORTAL_JOIN_M of another piece's line is a joint inside the tunnel (the piece goes on as that one, or joins
+    it), not an entrance; nor is a piece of one point. Pure."""
+    lines = [np.asarray(ln, np.float64).reshape(-1, 2) for ln in lines]
+    lines = [ln for ln in lines if len(ln) >= 2]
+    pts, dirs = [], []
+    for k, ln in enumerate(lines):
+        for end, nxt in ((ln[0], ln[1]), (ln[-1], ln[-2])):
+            joined = False
+            for j, other in enumerate(lines):
+                if j == k:
+                    continue
+                a, ab = other[:-1], np.diff(other, axis=0)
+                t = np.clip(((end - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0.0, 1.0)
+                q = a + t[:, None] * ab
+                if float(np.min(dnp.hypot(end[0] - q[:, 0], end[1] - q[:, 1]))) <= roadsmod.PORTAL_JOIN_M:
+                    joined = True
+                    break
+            if joined:
+                continue
+            d = nxt - end
+            n = float(dnp.hypot(d[0], d[1]))
+            if n <= 0.0:
+                continue
+            pts.append(end)
+            dirs.append(d / n)
+    if not pts:
+        return np.zeros((0, 2)), np.zeros((0, 2))
+    return np.asarray(pts, np.float64), np.asarray(dirs, np.float64)
+
+
 def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
     realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
@@ -7812,9 +7855,10 @@ def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     streets on its cover keep their ground (held as any road, it was their ground metres down, a 7 to 14 m step on the
     Porte Maillot's primaries, DC's Capitol Crossing and Vienna's Mooslacken). It holds beside its line only, not round
     past its ends, where the portal, the deck or the road it goes on into hold the ground. So does a road ending at a
-    tunnel's portal (portals: (k, 2), the tunnels' ends in the frame; a plan's end within roads.PORTAL_JOIN_M of one):
-    past it lies the tube's cover, and the portal's mouth plan holds the ground there. Its last height laid round past
-    its end cut the cover 1.33 m, 4 m in from the portal (#368).
+    tunnel's entrance it goes on into (portals: (points (k, 2), inward (k, 2)), tunnel_entrances in the frame; a plan's
+    end within roads.PORTAL_JOIN_M of one, the tube going on ahead of it): past it lies the tube's cover, and the
+    portal's mouth plan holds the ground there. Its last height laid round past its end cut the cover 1.33 m, 4 m in
+    from the portal (#368).
     Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
     its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
     the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
@@ -7879,7 +7923,7 @@ def _lane_pairs(px, py, a, b, reach):
 
 def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     """lane_surface's (surface, share) at the points from _lane_segments' segs, under the decks (a DeckPack or None),
-    with the tunnels' portals (k, 2) or None."""
+    with the tunnels' entrances (points (k, 2), inward (k, 2): tunnel_entrances) or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench = segs
@@ -7913,19 +7957,31 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held, beside, ended = (
         P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on], hs[on], rs[on], held[on], beside[on],
         ended[on])
-    # (past a segment's end that lies within PORTAL_JOIN_M of a tunnel's portal: the road goes on into the tube there,
-    # whether its plan stops at the portal or goes on as the tube's section (a segment after it, so "beside"), #368.
-    # Only where none of the road's segments has the point beside it: a road going on on the ground past a vertex by
-    # a portal keeps its lanes there)
+    # (past a segment's end at a tunnel's entrance it goes on into: the end within PORTAL_JOIN_M of the entrance, the
+    # tube going on ahead of the road (its inward direction and the road's past its end less than a right angle apart)
+    # and the point past the entrance, on the tube's side. The road's plan may stop at the portal or go on as the
+    # tube's section (a segment after it, so "beside"), #368. Only where none of the road's segments has the point
+    # beside it: a road going on on the ground past a vertex by a portal keeps its lanes there. Any tunnel's end near
+    # the road's end, not the one it goes into, also took the lanes of a bridge's abutment by the Voie AX's trench at
+    # Porte Maillot, and the ground fell 7.37 m into the trench there)
     portal = np.zeros(len(P), bool)
     tt = (qx * abx + qy * aby) / (ln * ln)
     inside = (tt >= 0.0) & (tt <= 1.0)
-    if portals is not None and len(portals):
+    if portals is not None and len(portals[0]):
         away = np.flatnonzero(~inside)
         if len(away):
-            pe = np.where((tt[away] < 0.0)[:, None], a[S[away]], b[S[away]])
-            pd = dnp.hypot(pe[:, None, 0] - portals[None, :, 0], pe[:, None, 1] - portals[None, :, 1])
-            portal[away] = (pd <= roadsmod.PORTAL_JOIN_M).any(axis=1)
+            at_a = tt[away] < 0.0
+            sa = S[away]
+            pe = np.where(at_a[:, None], a[sa], b[sa])
+            sgn = np.where(at_a, -1.0, 1.0) / ln[away]
+            ux, uy = abx[away] * sgn, aby[away] * sgn           # (the road's direction past its end)
+            ex, ey = portals[0][None, :, 0], portals[0][None, :, 1]
+            ix, iy = portals[1][None, :, 0], portals[1][None, :, 1]
+            wx, wy = qx[away] + a[sa, 0], qy[away] + a[sa, 1]   # (the point)
+            near = dnp.hypot(pe[:, None, 0] - ex, pe[:, None, 1] - ey) <= roadsmod.PORTAL_JOIN_M
+            ahead = ux[:, None] * ix + uy[:, None] * iy > 0.0
+            over = (wx[:, None] - ex) * ix + (wy[:, None] - ey) * iy > 0.0
+            portal[away] = (near & ahead & over).any(axis=1)
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S])
     past = np.flatnonzero(ended) if decks is not None else ()
