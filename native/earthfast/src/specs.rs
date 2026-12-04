@@ -257,6 +257,7 @@ struct Layer<'a> {
     has_w: Vec<bool>,
     wv: Vec<f64>,
     osm_w: Vec<f64>,
+    w_twin: Option<Vec<bool>>, // a one-way road's mapped width kept only for a twin to cap (roads.width_twin, #496)
     osm_lanes: Vec<f64>,
     osm_ms: Vec<f64>,
     has_ow: Vec<bool>,
@@ -317,7 +318,7 @@ impl<'a> Layer<'a> {
         Ok(Layer {
             n, ll, co: us(co), ro: us(ro), po,
             cls: col(d, "cls", n)?, elig: col(d, "elig", n)?, has_w: col(d, "has_w", n)?, wv: col(d, "wv", n)?,
-            osm_w: col(d, "osm_w", n)?, osm_lanes: col(d, "osm_lanes", n)?, osm_ms: col(d, "osm_ms", n)?,
+            osm_w: col(d, "osm_w", n)?, w_twin: opt_col(d, "w_twin", n)?, osm_lanes: col(d, "osm_lanes", n)?, osm_ms: col(d, "osm_ms", n)?,
             has_ow: col(d, "has_ow", n)?, owv: col(d, "owv", n)?, has_k: col(d, "has_k", n)?, kv: col(d, "kv", n)?,
             ncon: opt_col(d, "ncon", n)?, lens: col(d, "lens", n)?, over: col(d, "over", n)?, gen: col(d, "gen", n)?,
             ring: col(d, "ring", n)?, radius: col(d, "radius", n)?, link: col(d, "link", n)?,
@@ -1265,7 +1266,25 @@ impl RoadRules {
                 sp.urban = false;
                 sp.median = None;
             }
-            dual(&l, self, &prm, &mut out, european, left_hand);
+            let paired = dual(&l, self, &prm, &mut out, european, left_hand);
+            // a one-way road's mapped width its lanes reject, kept for a twin to cap (roads.width_twin): no twin paired
+            // it, so it is judged against its lanes as any road, its lanes' width (Boston's Bowker ramp, one way, mapped
+            // 33.5 m, the overpass structure's width over its roadways: the grading held it as a 16.75 m half
+            // carriageway over the link beside it, #496; Storrow Drive's and Commonwealth Avenue's twins cap theirs)
+            if let Some(tw) = l.w_twin.as_ref() {
+                for i in 0..n {
+                    if !tw[i] || paired[i] != 0 {
+                        continue;
+                    }
+                    let Some(sp) = out[i].as_mut() else { continue };
+                    if !sp.oneway || med_truthy(sp.median) {
+                        continue;
+                    }
+                    sp.width = self.cw(sp.cls, l.built(sp.kind), sp.urban, None, sp.oneway,
+                                       sp.lanes.map(|v| v as f64), sp.link).0;
+                    sp.w32 = false;
+                }
+            }
             // a primary's divided carriageways built up on one side only: rural (after the pairing)
             for j in 0..n {
                 let Some(sp) = out[j].as_ref() else { continue };
