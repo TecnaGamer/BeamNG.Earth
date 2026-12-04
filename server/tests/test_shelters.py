@@ -9,6 +9,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import geodesy
 import mapgeom
+import roads as roadsmod
 import shelters
 
 
@@ -53,7 +54,7 @@ class PlaceTest(unittest.TestCase):
     def road(self, width=8.0):
         spec = type("S", (), {"width": width})()
         pts = np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]])
-        return [("rd", spec, pts, 0.0)]
+        return [roadsmod.near_road("rd", spec, pts, 0.0)]
 
     def rows(self, feats, roads=(), box=(0.0, 0.0, 100.0, 100.0)):
         return shelters.rows(self.frame, lambda key: feats, box, lambda la, lo: np.full(np.shape(la), 5.0), roads)
@@ -76,7 +77,7 @@ class PlaceTest(unittest.TestCase):
 
     def test_no_post_stands_on_a_road_beside_the_one_it_faces(self):
         # an 8 m road along x and a 6 m lane across it at x = 52: every post clear of both
-        lane = ("lane", type("S", (), {"width": 6.0})(), np.array([[52.0, -50.0, 0.0], [52.0, 50.0, 0.0]]), None)
+        lane = roadsmod.near_road("lane", type("S", (), {"width": 6.0})(), np.array([[52.0, -50.0, 0.0], [52.0, 50.0, 0.0]]), None)
         roads = list(self.road()) + [lane]
         got = self.rows(self.stop([[50.0, 8.0]]), roads)
         self.assertEqual(len(got), 1)
@@ -97,7 +98,7 @@ class PlaceTest(unittest.TestCase):
 
     def road_across(self, x=50.0, width=6.0):
         spec = type("S", (), {"width": width})()
-        return ("across", spec, np.array([[x, -60.0, 0.0], [x, 60.0, 0.0]]), None)
+        return roadsmod.near_road("across", spec, np.array([[x, -60.0, 0.0], [x, 60.0, 0.0]]), None)
 
     def on_road(self, feats, roads, box=(0.0, -20.0, 100.0, 100.0)):
         """Rows, and the deepest body point of each in any carriageway."""
@@ -114,7 +115,7 @@ class PlaceTest(unittest.TestCase):
 
     def test_a_stop_on_the_centre_line_picks_the_side_with_room(self):
         # a service lane runs alongside, 2 m past the main road's edge on the +y side: the free side is -y
-        lane = ("lane", type("S", (), {"width": 4.0})(), np.array([[0.0, 7.0, 0.0], [100.0, 7.0, 0.0]]), None)
+        lane = roadsmod.near_road("lane", type("S", (), {"width": 4.0})(), np.array([[0.0, 7.0, 0.0], [100.0, 7.0, 0.0]]), None)
         roads = list(self.road()) + [lane]
         for fid in ("a", "b", "c", "d", "e", "f"):
             got, deep = self.on_road(self.stop([[50.0, 0.0]], fid=fid), roads)
@@ -125,8 +126,8 @@ class PlaceTest(unittest.TestCase):
     def test_a_stop_with_no_clear_spot_is_left_out(self):
         # two wide roads 1 m apart leave no room for a 1.5 m wide shelter between them
         spec = type("S", (), {"width": 40.0})()
-        roads = [("w", spec, np.array([[0.0, 20.5, 0.0], [100.0, 20.5, 0.0]]), None),
-                 ("e", spec, np.array([[0.0, -20.5, 0.0], [100.0, -20.5, 0.0]]), None)]
+        roads = [roadsmod.near_road("w", spec, np.array([[0.0, 20.5, 0.0], [100.0, 20.5, 0.0]]), None),
+                 roadsmod.near_road("e", spec, np.array([[0.0, -20.5, 0.0], [100.0, -20.5, 0.0]]), None)]
         self.assertEqual(self.rows(self.stop([[50.0, 0.0]]), roads, (0.0, -20.0, 100.0, 100.0)), [])
 
     def test_a_stop_position_node_without_a_shelter_tag_is_left_out(self):
@@ -205,7 +206,7 @@ class RegionTest(unittest.TestCase):
             attrs={"subtype": np.array(["transit"]), "class": np.array(["bus_stop"]),
                    "tags": np.array([json.dumps({"shelter": "yes"})])})
         spec = type("S", (), {"width": 8.0})()
-        road = [("rd", spec, np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]), 0.0)]
+        road = [roadsmod.near_road("rd", spec, np.array([[0.0, 0.0, 0.0], [100.0, 0.0, 0.0]]), 0.0)]
         got = shelters.rows(frame, lambda key: feats, (0.0, 0.0, 100.0, 100.0),
                             lambda la, lo: np.full(np.shape(la), 5.0), road, country="DE")
         self.assertEqual(len(got), 1)
