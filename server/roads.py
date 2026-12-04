@@ -6395,7 +6395,7 @@ def bore_smooth(s, floor, floor0, kinds, dips, grade, radius):
     return out
 
 
-def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M):
+def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M, soil=BORE_FIT_M):
     """kinds with the piece of a full tunnel section longer than BORE_FIT_MAX_M under each ground road crossing over
     it where the tube has no room (crossings [(arc m, reach m along the tunnel either side of it, the road's height)]:
     the road less the floor and BORE_FIT_M under roadmesh.TUNNEL_H) a low arch of its own (1), which the sections'
@@ -6403,7 +6403,8 @@ def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M):
     the tube would be left beyond it. A section is one height, so a long one was never fitted (one road near the
     Gotthard tunnel's portal made all 17 km of it a low arch), and its 6.8 m tube stood through the road: Popoli's
     street over the A25's two tubes 12-20 m inside their portals, 5.2 m over their floor, 1-1.7 m of tube through it.
-    Pure."""
+    soil: m kept between the vault and a crossing's height (a road's BORE_FIT_M; 0 for the underside of what the 3D
+    solve holds over the tube, TUNNEL_CEIL_HOOK's). Pure."""
     import roadmesh
     kinds = np.array(kinds, np.int64)
     s = np.asarray(s, np.float64)
@@ -6420,7 +6421,7 @@ def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M):
         for arc, reach, zr in crossings:
             if not s[a] < arc < s[b] or not np.isfinite(zr):
                 continue
-            if zr - float(dnp.interp(arc, s, floor)) - BORE_FIT_M >= roadmesh.TUNNEL_H:
+            if zr - float(dnp.interp(arc, s, floor)) - soil >= roadmesh.TUNNEL_H:
                 continue
             reach = max(float(reach), min_m / 2)
             lo, hi = arc - reach, arc + reach
@@ -6433,6 +6434,68 @@ def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M):
             q1 = min(b, int(np.searchsorted(s, hi, "left")))
             kinds[q0:q1 + 1] = 1
     return kinds
+
+
+def under_ceiling(s, kinds, floor, ceil, min_m=SECTION_MIN_M):
+    """(kinds, starts) of a tube's sections (at its samples' arcs s) as the builder lays them under the decks and
+    tracks the 3D solve holds over it (ceil: the underside of the lowest one per sample, TUNNEL_CEIL_HOOK; NaN where
+    none): the solver decides where the roads go and the tube conforms (the user's SOP). The tube goes on under them,
+    never opened, the deck or track its lid: each run of samples under one where a full tube has no room (its
+    underside less TUNNEL_H under the floor) is a low section of its own with a sample either side, at least min_m long
+    and carried on to its covered run's end where less than min_m would be left beyond it; starts: True where a section
+    begins that its kind alone does not begin (kinds' runs are the sections). The sections' sizing fits that one under
+    the ceiling and leaves the rest of the tube its height: a section is one height, and sized whole to the room under
+    a deck crossing it, the 57 m tube of the Peripherique's trunk under the Porte Maillot stood 4.0 m high from end to
+    end. Opened where the box had no room, the stretch was a cutting as deep as the ground over the tube, its earth up
+    to the carriageway's edge without a wall: the A25's tubes at Popoli under the street deck the solve made over them,
+    37 m of open road 10 m down in the hillside, ten trucks in its banks (#266, #269). Pure."""
+    import roadmesh
+    kinds = np.array(kinds, np.int64)
+    s = np.asarray(s, np.float64)
+    c = np.asarray(ceil, np.float64)
+    f = np.asarray(floor, np.float64)
+    n = len(kinds)
+    starts = np.zeros(n, bool)
+    on = np.isfinite(c) & (kinds > 0)
+    tight = on & (c - f < roadmesh.TUNNEL_H)
+    i = 0
+    while i < n:
+        if kinds[i] == 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and kinds[j + 1] > 0:
+            j += 1
+        pieces, q = [], i                   # (the runs under a ceiling in the covered run i..j with a tight sample)
+        while q <= j:
+            if not on[q]:
+                q += 1
+                continue
+            r = q
+            while r + 1 <= j and on[r + 1]:
+                r += 1
+            if tight[q:r + 1].any():
+                lo, hi = max(i, q - 1), min(j, r + 1)
+                if s[hi] - s[lo] < min_m:
+                    mid = 0.5 * (s[lo] + s[hi])
+                    lo = max(i, int(np.searchsorted(s, mid - min_m / 2, "right")) - 1)
+                    hi = min(j, int(np.searchsorted(s, mid + min_m / 2, "left")))
+                if s[lo] - s[i] < min_m:
+                    lo = i
+                if s[j] - s[hi] < min_m:
+                    hi = j
+                if pieces and lo <= pieces[-1][1] + 1:
+                    pieces[-1] = (pieces[-1][0], max(pieces[-1][1], hi))
+                else:
+                    pieces.append((lo, hi))
+            q = r + 1
+        for lo, hi in pieces:
+            kinds[lo:hi + 1] = 1
+            starts[lo] = lo > i
+            if hi < j:
+                starts[hi + 1] = True
+        i = j + 1
+    return kinds, starts
 
 
 def cover_roads(xy, s, kinds, lines, halves, cover=None):
@@ -8680,6 +8743,10 @@ NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook
                         # right (k,)) or None] per line of a deck (deck True) or of a road on the ground: m its band is
                         # narrowed by on its left and right there (its band less what fits: grade3d.shoulders), in the
                         # line's own direction, NaN where the solve has none
+TUNNEL_CEIL_HOOK = None     # grading sets it (the 3D solve): hook(frame, lines, fids) -> [ceiling (k,) or None] per tunnel
+                            # line: the underside of what the solve holds over it (frame up m), NaN where nothing is
+TUNNEL_CARRY_HOOK = None    # grading sets it (the 3D solve): as TUNNEL_CEIL_HOOK, of the tracks on the ground over it
+                            # alone: what rests on the tube's cover (a deck over it is its roof)
 TUNNEL_Z_HOOK = None    # grading sets it (BNE_SHAPES): hook(frame, lines, fids) -> [z (k,) or None] per tunnel line: the
                         # road's height its interchange's shape solved (TunnelProfiles._shaped), in the frame's up metres
 SHAPED_PORTALS = False      # grading sets it (the 3D solve, BNE_GRADE3D): a shaped tunnel's portals at the shape's height
@@ -11306,6 +11373,8 @@ class TunnelProfiles(BridgeProfiles):
                     g[0 if e == 0 else -1] = pz
                     pinned[e] = True
             shaped = None if underwater else self._shaped(k, xy)
+            ceil = None if shaped is None else self._ceiling(k, xy)
+            carry = None if shaped is None else self._ceiling(k, xy, carry=True)
             if shaped is not None:
                 # (an underpass its interchange's shape solved, gradeshapes: the floor the hull of the line the shape
                 # gives it, never over it, its ends as pinned, the cover read on the ground. The ground's hull alone
@@ -11360,6 +11429,15 @@ class TunnelProfiles(BridgeProfiles):
                 for arc, reach, h in self._bore_crossings(xy, s, ground):
                     if np.isfinite(h):
                         up = np.where(np.abs(s - arc) <= reach, np.maximum(up, h), up)
+                if carry is not None:
+                    # (and at least the underside of a track on the ground the solve holds over it (TUNNEL_CARRY_HOOK):
+                    # a track rests on the tube's cover, and over a road's tunnel the railways lay it on a span that
+                    # nothing grades the ground under. Under the A23 at Erzherzog-Karl-Strasse the elevation lies 0.4 m
+                    # over the floor where the solve laid the tracks 7.4 m over it: read on the ground, the tube opened
+                    # under them and the ballast fell 7 m into the trench (#269). A deck over the tube is its roof, not
+                    # its cover: read as cover, the stretches open under Capitol Crossing's decks were covered, their
+                    # floors laid again, 0.42 g lifts)
+                    up = np.maximum(up, np.where(np.isfinite(carry), carry, -np.inf))
                 if np.isfinite(up).any():
                     gc = np.maximum(g if gc is None else gc, up)
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
@@ -11410,10 +11488,13 @@ class TunnelProfiles(BridgeProfiles):
                 # (the 3D solve's line is the floor: it cleared what crosses over the tube itself; the sections' dips,
                 # fits and smoothing put Riva Pontera's floor 2.2 m under it at the portal, a 54x lift past the limit)
                 floor = np.where(np.isfinite(shaped), shaped, floor)
+            starts = np.zeros(len(kinds), bool)
+            if ceil is not None:
+                kinds, starts = under_ceiling(s, kinds, floor, ceil)
             secs, i = [], 0
             while i < len(kinds):
                 j = i
-                while j + 1 < len(kinds) and kinds[j + 1] == kinds[i]:
+                while j + 1 < len(kinds) and kinds[j + 1] == kinds[i] and not starts[j + 1]:
                     j += 1
                 secs.append((i, j, int(kinds[i])))
                 i = j + 1
@@ -11467,6 +11548,20 @@ class TunnelProfiles(BridgeProfiles):
                         room = min(room, fit)
                     if fit is not None and fit < th:
                         th = float(max(fit, low_h))
+                # (its first sample is the end of the section before, sized there: the last point under a deck that
+                # under_ceiling cut off as a section of its own is not the next one's)
+                a1 = a + 1 if n > 0 else a
+                up = None if ceil is None else ceil[a1:b + 1] - floor[a1:b + 1]
+                if up is not None and np.isfinite(up).any():
+                    # (the vault under the underside of every deck and track the 3D solve holds over the tube, never
+                    # through it, the deck or track the box's lid (the coordinator's rule on #269): sized from the ground
+                    # roads alone, Suedtiroler Platz's Guertel tube stood 0.7 m into a bridge's girders over it. Soil
+                    # kept between them (ARCH_SOIL_MIN) put its vault 4.4 m over the floor where the solve left 5 m, the
+                    # trucks on the bridges beside it in its lid, and a service road's under the Porte Maillot's street
+                    # deck 0.6 m under the solve's truck headroom)
+                    fit_c = float(np.min(up[np.isfinite(up)]))
+                    room = min(room, fit_c)
+                    th = min(th, fit_c)
                 if race_cap is not None:    # (no vault through a racetrack's surface: racedig.MIN_TUBE_H at least)
                     th = racedig.tube_height(th, race_cap, floor, a, b)
                 if roadsys.SURFACE and not underwater and not solved and th < roadmesh.TUNNEL_H - 0.05:
@@ -11517,6 +11612,17 @@ class TunnelProfiles(BridgeProfiles):
         (TUNNEL_Z_HOOK: an underpass, gradeshapes' dip), else None: one height for the tube, the grader's plans and the
         ground's holes, the one that clears what crosses over it."""
         hook = TUNNEL_Z_HOOK
+        if hook is None:
+            return None
+        got = hook(self.frame, [xy], [k[0]])
+        z = None if got is None else got[0]
+        return None if z is None else np.asarray(z, np.float64)
+
+    def _ceiling(self, k, xy, carry=False):
+        """The underside of what the 3D solve holds over part k (its line xy, this frame) per point, NaN where nothing
+        is (TUNNEL_CEIL_HOOK; carry: of the tracks on the ground alone, TUNNEL_CARRY_HOOK), or None: nothing anywhere
+        along it."""
+        hook = TUNNEL_CARRY_HOOK if carry else TUNNEL_CEIL_HOOK
         if hook is None:
             return None
         got = hook(self.frame, [xy], [k[0]])
@@ -11891,6 +11997,15 @@ class TunnelProfiles(BridgeProfiles):
                         if ROAD_CORE_HOOK is not None:
                             core[(str(feats.ids[i]), "g")] = float(ROAD_CORE_HOOK(rs[i]))
                         cls[(str(feats.ids[i]), "g")] = rs[i].cls
+                    elif (str(feats.ids[i]), "r") in ground:
+                        # (a track on the ground (_cell_entries' "r" lines) is over the tube as a road is: its bed rests
+                        # on the cover, so the cover is read under it and a covered section goes on under it; its
+                        # ballast's top is its carriageway, the ground graded flat to its bed its core. Left out, the
+                        # A23's busway tube at Erzherzog-Karl-Strasse was open under the seven tracks the solve laid
+                        # 7 m over it, the ballast falling 7 m into the trench onto the road, #269)
+                        import railways
+                        hw[(str(feats.ids[i]), "r")] = railways.BALLAST_TOP_M
+                        core[(str(feats.ids[i]), "r")] = railways.GRADE_HALF_M
         self._hw.update(hw)             # (this solve uses them either way)
         self._core.update(core)
         self._gcls.update(cls)
@@ -12836,10 +12951,55 @@ def arch_raise_over(arches, px, py, z, aprons=True):
             fast._ef.arch_raise_part(zk, np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k]), xy, zf, hw, th,
                                      float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1, *((0.0,) if ho else ()))
             z[k] = zk
+    z = _covers_over_bands(arches, px, py, z)
     if laid:
         fast.require(669, "tunnel_mouth_aprons")
         fast._ef.tunnel_mouth_aprons(z, base, px, py, np.asarray(laid, np.float64), float(LOW_HOLE_M))
     return z
+
+
+def _covers_over_bands(arches, px, py, z):
+    """z (arch_raise_over's, each arch's raise applied in turn) with the ground over every covered section, past its own
+    mouths' bands, at its soil at least (its vault + ARCH_SOIL_MIN, beside it too): another arch's mouth band, lowered
+    to that arch's floor, never stands inside it. Two tubes side by side with their boxes overlapping and their mouths
+    apart (the A25's at the Bussi exit: 7.4 m apart, 8.3 m roads, mouths 2.8 m apart) had the later one's band at its
+    floor 1.4 m off the other's line, inside its box, and the square from the band up to its soil a ramp in its tube
+    (#363). The band keeps its opening only where that soil would be under its own tube's vault and soil (the ground
+    in its opening never inside its tube either). Arches that are not handed over only; nothing where fewer than two
+    reach the points. Pure."""
+    import fast
+    near = []
+    for a in arches:
+        xy, zf, hw, th, m0, m1, lo, hi, ho = a
+        if ho:
+            continue
+        k = np.flatnonzero((px >= lo[0]) & (px <= hi[0]) & (py >= lo[1]) & (py <= hi[1]))
+        if len(k):
+            near.append((a, k))
+    if len(near) < 2:
+        return z
+    cover = np.full(len(z), -np.inf)
+    bands = []
+    for (xy, zf, hw, th, m0, m1, _lo, _hi, _ho), k in near:
+        pk, qk = np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k])
+        own = np.full(len(k), -np.inf)          # (its soil past its own mouths' bands)
+        fast._ef.arch_raise_part(own, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1)
+        cover[k] = np.maximum(cover[k], own)
+        if m0 or m1:
+            whole = np.full(len(k), -np.inf)    # (its soil over its whole footprint)
+            fast._ef.arch_raise_part(whole, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), False,
+                                     False)
+            band = np.full(len(k), np.inf)      # (finite: its mouths' bands)
+            fast._ef.arch_raise_part(band, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1)
+            on = np.isfinite(band)
+            bands.append((k[on], whole[on]))
+    keep = np.zeros(len(z), bool)
+    for kb, soil in bands:
+        keep[kb] |= np.isfinite(cover[kb]) & (cover[kb] < soil)
+    up = np.isfinite(cover) & ~keep
+    out = np.asarray(z, np.float64).copy()
+    out[up] = np.maximum(out[up], cover[up])
+    return out
 
 
 def arch_cover_over(arches, px, py, z):

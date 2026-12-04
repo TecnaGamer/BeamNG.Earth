@@ -866,6 +866,24 @@ class RoadUnderpassTest(unittest.TestCase):
                         subtypes=["rail"] * len(track) + ["road"],
                         flags=[(len(track), "is_tunnel")] if tunnel else [])
 
+    def test_the_ground_stays_under_a_span_over_a_road_tunnel_at_its_decks_underside(self):
+        """#269, the Rome-Pescara line over the SR17's tubes at Popoli: nothing graded the ground under the track's span
+        over the road's tunnel, and the bank stood over its ballast. span_undersides gives each span over a tunnel at
+        its deck's underside (what grading's under_decks holds the ground under); a track over no tunnel has none."""
+        f = self.features(cls="secondary")
+        box = roads.tile_bbox(0, 0)
+        level = lambda la, lo: np.full(np.shape(la), 10.0)
+        spans = railways.span_undersides(FRAME, [f], box, level)
+        self.assertTrue(spans, "the span over the tunnel")
+        rails, beds, _w = railways.track_beds(FRAME, [f], box, level)
+        bridge = [(xy, zb) for (_f, _c, kind, xy), zb in zip(rails, beds) if kind == "bridge"]
+        for xy, under in spans:
+            self.assertTrue((np.abs(xy[:, 0] - 120.0) < 30.0).all(), "over the road's tunnel")
+            zb = [b for x, b in bridge if len(x) == len(xy) and np.allclose(x, xy)][0]
+            np.testing.assert_allclose(under, zb + railways.BALLAST_H - railways.DECK_D)
+        self.assertEqual(railways.span_undersides(FRAME, [self.features(tunnel=False)], box, level), [],
+                         "no span where the road is on the ground")
+
     def test_over_a_streets_tunnel_the_track_stays_at_its_bed(self):
         """A railway over a road the map has in a short tunnel, not a trunk's or a motorway's: the track on its bed, the
         span and its deck still drawn over the road (grading dips the road under it: _lower_underpasses). Popoli, the

@@ -106,6 +106,9 @@ class _Planner:
     def _shape_region(self, key):
         return self._region
 
+    def _span_unders(self, key):        # (no tracks' spans over road tunnels here: railways.span_undersides, #269)
+        return []
+
 
 def _member(fid, kind, half):
     return SimpleNamespace(key=(fid, kind, 0, 0), kind=kind, half=half)
