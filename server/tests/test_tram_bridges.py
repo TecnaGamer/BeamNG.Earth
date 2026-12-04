@@ -63,7 +63,7 @@ class TramBridgeTest(unittest.TestCase):
         self.assertEqual([(c, kind) for _fid, c, kind, _xy in parts], [("tram", "bridge")])
         self.assertIsNone(railways.drawn(f, 0), "a tram is not a ballasted mainline")
         self.assertEqual(railways.crossing_props(FRAME, 0, 0, [f], lambda xy: np.full(len(xy), 10.0)), [])
-        grader = SimpleNamespace(frame=FRAME, widths=None,
+        grader = SimpleNamespace(frame=FRAME, widths=None, urban=None,
                                  md=SimpleNamespace(cell=lambda *args, **kw: SimpleNamespace(layers={"roads": f})))
         geometry = grading._Planner._cell_enu_calc(grader, None, True)
         self.assertEqual(len(geometry["rail_bridges"]), 1)

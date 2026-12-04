@@ -2,15 +2,24 @@
 whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' runs at once took 125.6 of the machine's
 131.9 GB, three eval builds dying of std::bad_alloc (2026-12-03): a run waits for the one before it instead.
 
-    take(what)      held from then until the process ends; a process started under a holder (the suite running
-                    test_drivability, a run's own workers) takes nothing (BNGE_HEAVY_LOCK, inherited)
+    take(what)      held from then until the process ends (or release()); a process started under a holder (the suite
+                    running test_drivability, a run's own workers) takes nothing (BNGE_HEAVY_LOCK, inherited)
+    turn(what)      a holder with a run queued behind it lets it go first, and queues again (an eval build between
+                    its junctions): True when it did
+    release()       the lock given back before the process ends
 
 A lock and not workers bounded by the memory free when each run starts: two runs starting together read the same free
 memory, and a run's workers reach their peak minutes after it started, so the later run's reading was the earlier's
 ramp, not its peak. The lock is the operating system's (msvcrt.locking on Windows, flock elsewhere) on one file in the
 temporary folder: released with the process however it ends (a kill, a crash), with no holder record to go stale. The
 holder's pid, run and start time are written beside it (.who) for the waiters' message. BNGE_HEAVY_LOCK_PATH: another
-file."""
+file.
+
+The waiters go first come, first served (#419): each takes a ticket in the queue folder beside the lock (.q, one file
+per waiter named by when it came and its pid) and only the oldest live one tries the lock; a ticket whose process is
+gone is dropped. Every waiter retrying the lock, whoever tried first after a release had it: drivability runs waited
+hours behind eval builds and probes that came after them (2.5 h, 2026-12-03). A run's own time limit counts from when
+it has the lock (drivability's --timeout), not from when it queued."""
 import json
 import os
 import sys
@@ -21,7 +30,7 @@ ENV = "BNGE_HEAVY_LOCK"         # set while held: a process started under the ho
 WAIT_S = 5.0                    # s between tries
 SAY_S = 60.0                    # s between the waiter's messages
 
-_held = None                    # the open lock file, kept until the process ends
+_held = None                    # the open lock file, kept until the process ends or release()
 
 
 def path():
@@ -52,20 +61,96 @@ def _who():
         return "another run"
 
 
+def _qdir():
+    return path() + ".q"
+
+
+def _alive(pid):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))   # (server/: xproc)
+    try:
+        import xproc
+    finally:
+        sys.path.pop(0)
+    return xproc.alive(pid)
+
+
+def _ticket(what):
+    """This process's ticket in the queue: its file name."""
+    os.makedirs(_qdir(), exist_ok=True)
+    name = "%020d-%d.json" % (time.time_ns(), os.getpid())
+    with open(os.path.join(_qdir(), name), "w", encoding="utf-8") as t:
+        json.dump({"pid": os.getpid(), "what": what, "since": time.strftime("%Y-%m-%d %H:%M:%S")}, t)
+    return name
+
+
+def queue():
+    """[(ticket, {pid, what, since})] of the runs waiting, the first come first; a ticket whose process is gone is
+    removed."""
+    out = []
+    try:
+        names = sorted(n for n in os.listdir(_qdir()) if n.endswith(".json"))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(_qdir(), n)
+        try:
+            pid = int(n[:-5].split("-")[1])
+        except (IndexError, ValueError):
+            continue
+        if pid != os.getpid() and not _alive(pid):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+            continue
+        try:
+            with open(p, encoding="utf-8") as t:
+                info = json.load(t)
+        except (OSError, ValueError):
+            info = {"pid": pid}
+        out.append((n, info))
+    return out
+
+
+def _drop(name):
+    try:
+        os.remove(os.path.join(_qdir(), name))
+    except OSError:
+        pass
+
+
 def take(what, out=sys.stderr):
-    """Hold the machine's heavy-run lock until this process ends, waiting for it as long as it takes (the caller's
-    own time limit bounds the wait). Nothing when this process or one it was started by holds it."""
+    """Hold the machine's heavy-run lock until this process ends (or release()), waiting in the queue for its turn as
+    long as it takes (the caller's own time limit, counted from here, bounds its run). Nothing when this process or one
+    it was started by holds it."""
     global _held
     if _held is not None or os.environ.get(ENV):
         return
     f = open(path(), "a+b")
+    mine = _ticket(what)
     said = None
-    while not _try(f):
-        now = time.monotonic()
-        if said is None or now - said >= SAY_S:
-            print("heavy-run lock %s held by %s: waiting" % (path(), _who()), file=out, flush=True)
-            said = now
-        time.sleep(WAIT_S)
+    try:
+        while True:
+            q = queue()
+            if mine not in [n for n, _i in q]:      # (removed under it: queued again, at the back)
+                mine = _ticket(what)
+                continue
+            if q[0][0] == mine and _try(f):
+                break
+            now = time.monotonic()
+            if said is None or now - said >= SAY_S:
+                ahead = [i for n, i in q[:[n for n, _i in q].index(mine)]]
+                print("heavy-run lock %s held by %s: waiting, %d of %d in the queue%s" % (
+                    path(), _who(), len(ahead) + 1, len(q),
+                    "".join("; ahead: pid %s (%s, since %s)" % (i.get("pid"), i.get("what"), i.get("since"))
+                            for i in ahead)), file=out, flush=True)
+                said = now
+            time.sleep(WAIT_S)
+    except BaseException:
+        f.close()
+        raise
+    finally:
+        _drop(mine)
     _held = f
     os.environ[ENV] = str(os.getpid())
     try:
@@ -75,3 +160,36 @@ def take(what, out=sys.stderr):
         pass
     if said is not None:
         print("heavy-run lock taken", file=out, flush=True)
+
+
+def release():
+    """Give the lock back (nothing when this process does not hold it)."""
+    global _held
+    if _held is None:
+        return
+    f, _held = _held, None
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    f.close()
+    if os.environ.get(ENV) == str(os.getpid()):
+        del os.environ[ENV]
+
+
+def turn(what, out=sys.stderr):
+    """When this process holds the lock and a run waits for it: let that run go first, and take the lock again after it
+    (queued behind it). True when it gave its turn. (An eval build between its junctions: a drivability run started
+    while it builds goes in between, not after the whole build.)"""
+    if _held is None or not queue():
+        return False
+    print("heavy-run lock: %d queued, giving them the turn" % len(queue()), file=out, flush=True)
+    release()
+    take(what, out)
+    return True

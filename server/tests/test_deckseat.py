@@ -1435,7 +1435,9 @@ class ReviewTest(unittest.TestCase):
         with patch.object(roadsys, "SKEW", True), patch.object(blockworker, "_roads_cell", cell):
             self.tile_build(skin=False)
             warm = {k for k, layer in self.state.md.warm.call_args.args[0] if layer == "roads"}
-            self.assertEqual(len(warm), 30)  # dev's two ordinary z14 cells and two gradesep rings
+            # the two cells either side of the boundary and their neighbours (dev's two gradesep rings went with
+            # gradesep, #118; #421)
+            self.assertEqual(warm, {west, *west.neighbours(), east, *east.neighbours()})
             self.assertEqual(read, {west, *west.neighbours()})
             read.clear()
             with revisit.scope() as reads:

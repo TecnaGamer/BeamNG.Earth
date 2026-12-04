@@ -254,7 +254,10 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                     None if deck => 0.0,
                     None => lanes_added(&at, i, e, j, ej),
                 };
-                if (w - wj).abs() < min_dw && added < 0.5 {
+                // (two roads laid by lanes whose centres differ there at one width and count: a placed one meeting one
+                // on its line; it eases to the joint's centre, no step)
+                let moves = matches!(by_sides, Some((_, c, _, _)) if (c - at[[i, 12 + e]]).abs() >= 1e-6);
+                if (w - wj).abs() < min_dw && added < 0.5 && !moves {
                     continue;
                 }
                 if meeting > 2 {
