@@ -853,7 +853,7 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "pp", "raised")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -4288,6 +4288,25 @@ ROAD_CLEAR_SKIP_SUB = ("driveway", "parking_aisle", "drive-through")    # (a gar
 # of 282 and 679 m2, 4.0 and 4.9 m from the track's centre line, stood on its asphalt). Only the clearance: a raceway
 # is still not a road that lifts a building over it (THROUGH_CLASSES).
 ROAD_CLEAR_CLASSES = THROUGH_CLASSES | {"service", "raceway"}
+# ... and a station building the roads run through, which no cut clears, that is the outline of the station's complex
+# (its tracks and platforms below the streets), not a building over them: left out, not split into pieces beside the
+# lanes (Lenox MARTA station, Atlanta: building=train_station drawn 137 x 197 m over the open junction of East Paces
+# Ferry Road and Lenox Road, the user's report 2026-11-21). Only on the map's own evidence of a complex
+# (_station_outline): a railway track inside it for STATION_TRACK_M and a mapped platform or station inside it
+# (station_marks), and the building not mapped over the ground (level >= 1, a min_height: a real concourse over a
+# street, Buckhead's over GA-400, level 1, keeps its passage). A failed trim or a road crossing alone keeps the passage /
+# pieces rule. BNE_ROAD_CLEAR_STATION=off: a passage as before.
+ROAD_CLEAR_STATION_ON = os.environ.get("BNE_ROAD_CLEAR_STATION", "on").strip().lower() not in ("off", "0", "false", "no")
+ROAD_CLEAR_STATION_CLASSES = {"train_station"}      # (not "transportation": bus terminals a road runs under)
+ROAD_CLEAR_STATION_MIN_M2 = 2500.0      # m2 an outline has at least (Lenox's: about 6,000 m2 in its 137 x 197 m
+                                        # box): a station building a road clips keeps its passage
+STATION_TRACK_M = 40.0      # m of railway track inside the outline (Lenox: the North Line's two tracks, its pocket
+                            # track and sidings run through it)
+STATION_MARK_CLASSES = {"platform", "subway_station", "railway_station", "railway_halt"}
+                            # (Overture infrastructure, subtype transit: a station's own features, not a stop_position a
+                            # bus shares)
+STATION_REACH_M = 300.0     # m round the tile the tracks and marks are taken (an outline whose centre is in the tile
+                            # reaches out past it: Lenox's 197 m)
 ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", landmarks.LANDMARK}
 
 
@@ -4378,7 +4397,89 @@ def _spec_copy(spec, **kw):
     return s
 
 
-def road_clearance(items, carriageways, frame, x0, y0, elev, stats=None, passages=None):
+def station_marks(frame, road_layers, infra_layers, x0, y0, margin=STATION_REACH_M, size=256.0):
+    """(tracks, marks) near the tile, relative to (x0, y0): the railway tracks at every level (polylines (k, 2): a
+    station's run in a cut or tunnel under its outline), trams left out, and the vertices (n, 2) of the mapped
+    platforms and stations (STATION_MARK_CLASSES): _station_outline's evidence. A feature in two cells is taken once."""
+    tracks, marks, seen = [], [], set()
+
+    def near(xy):
+        return not (xy[:, 0].max() < -margin or xy[:, 0].min() > size + margin or xy[:, 1].max() < -margin
+                    or xy[:, 1].min() > size + margin)
+    for f in road_layers:
+        if f is None or len(f.kind) == 0 or "subtype" not in f.attrs:
+            continue
+        sub, cls = f.attrs["subtype"].astype(str), f.attrs.get("class")
+        for i in np.flatnonzero(sub == "rail").tolist():
+            if (cls is not None and str(cls[i]) == "tram") or ("r", str(f.ids[i])) in seen:
+                continue
+            seen.add(("r", str(f.ids[i])))
+            for part in f.parts(i):
+                for line in part:
+                    if len(line) < 2:
+                        continue
+                    e, n = mapgeom.enu_xy(f, frame, np.asarray(line, np.float64))
+                    xy = np.stack([e - x0, n - y0], 1)
+                    if near(xy):
+                        tracks.append(xy)
+    for f in infra_layers:
+        if f is None or len(f.kind) == 0 or "class" not in f.attrs:
+            continue
+        cls = f.attrs["class"].astype(str)
+        for i in np.flatnonzero(np.isin(cls, sorted(STATION_MARK_CLASSES))).tolist():
+            if ("m", str(f.ids[i])) in seen:
+                continue
+            seen.add(("m", str(f.ids[i])))
+            for part in f.parts(i):
+                if not part or len(part[0]) < 1:
+                    continue
+                e, n = mapgeom.enu_xy(f, frame, np.asarray(part[0], np.float64))
+                xy = np.stack([e - x0, n - y0], 1)
+                if near(xy):
+                    marks.append(xy)
+    return tracks, (np.concatenate(marks) if marks else np.zeros((0, 2)))
+
+
+
+def _once(fn):
+    """fn (no arguments), called at most once: its first answer kept."""
+    got = []
+
+    def call():
+        if not got:
+            got.append(fn())
+        return got[0]
+    return call
+
+
+def _station_outline(spec, ring, stations):
+    """Whether footprint spec (its footprint ring (k, 2), not a pitched roof's drawn box), one the roads run through
+    and no cut clears, is the outline of a station's complex (ROAD_CLEAR_STATION): a station building of at least
+    ROAD_CLEAR_STATION_MIN_M2 on the ground (not raised: mapped level >= 1 or over a min_height) holding
+    STATION_TRACK_M of railway track and a mapped platform or station (stations: station_marks' (tracks, marks), or a
+    call that gives them, made only when a candidate gets this far)."""
+    if not ROAD_CLEAR_STATION_ON or stations is None or spec.ml or spec.raised \
+            or spec.cls not in ROAD_CLEAR_STATION_CLASSES or abs(_area2(ring)) / 2 < ROAD_CLEAR_STATION_MIN_M2:
+        return False
+    tracks, marks = stations() if callable(stations) else stations
+    if not tracks or not len(marks):
+        return False
+    from polygon import Path
+    pth = Path(np.asarray(ring, np.float64)[:, :2])
+    if not pth.contains_points(np.asarray(marks, np.float64)).any():
+        return False
+    inside = 0.0
+    for ln in tracks:
+        d = np.diff(ln, axis=0)
+        mid = (ln[:-1] + ln[1:]) / 2
+        seg = np.sqrt(d[:, 0] * d[:, 0] + d[:, 1] * d[:, 1])
+        inside += float(seg[pth.contains_points(mid)].sum())
+        if inside >= STATION_TRACK_M:
+            return True
+    return False
+
+
+def road_clearance(items, carriageways, frame, x0, y0, elev, stats=None, passages=None, stations=None):
     """items (tile_buildings') with every clearable footprint (_clearable) kept off the carriageways
     (carriageway_segments' (seg, half), tile-relative like the rings; the ground at new corners read again):
     - cut back to their edges where that takes at most ROAD_CLEAR_SHARE of it (ROAD_CLEAR_ML_SHARE of a machine-learned
@@ -4391,6 +4492,7 @@ def road_clearance(items, carriageways, frame, x0, y0, elev, stats=None, passage
       ROAD_CLEAR_PIECES_MIN of it (a shed or kiosk on the road's line: the map has one of them wrong).
     passages: (seg, half) of the open tunnels (_open_tunnels: a building passage on the street's level): a footprint
     one runs into is a passage as above, never cut back or left out (the map says the road goes under it).
+    stations: station_marks, a station's complex outline the roads run through is left out (_station_outline).
     stats: a dict that gets the counts per outcome."""
     if not items:
         return items
@@ -4402,7 +4504,7 @@ def road_clearance(items, carriageways, frame, x0, y0, elev, stats=None, passage
     if passages is not None:        # (first: a ground road joining the passage's mouth must not cut its arch away)
         items = _clear_passages(items, passages, frame, x0, y0, elev, count)
     if ROAD_CLEAR_ON and carriageways is not None:
-        items = _clear_roads(items, carriageways, frame, x0, y0, elev, count)
+        items = _clear_roads(items, carriageways, frame, x0, y0, elev, count, stations)
     return items
 
 
@@ -4435,7 +4537,7 @@ def _clear_passages(items, passages, frame, x0, y0, elev, count):
     return items + extra
 
 
-def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
+def _clear_roads(items, carriageways, frame, x0, y0, elev, count, stations=None):
     """road_clearance over the ground carriageways (its cut / left out / passage rules)."""
     seg, half = carriageways
     idx, rings, boxed, off = _clear_rings(items)
@@ -4459,6 +4561,9 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
         elif st and spec.ml:
             drop.add(k)
             count(spec, "dropped")
+        elif st and _station_outline(spec, spec.ring if spec.ring is not None else rings[j], stations):
+            drop.add(k)
+            count(spec, "station_dropped")
         elif st:
             split.append((k, rings[j], bool(boxed[j])))
     items = list(items)
@@ -5048,7 +5153,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None, structures=None):
+                   colours=None, structures=None, stations=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5066,7 +5171,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     takes the record's parts (its setbacks), drawn as the map's parts are. carriageways: carriageway_segments' roads,
     the footprints kept off them (road_clearance; clear_stats its counts). years: osmyears.Fetch, OSM's construction
     years by way (a building's _year, its parts' too: era, tower_era). colours: osmcolours.Fetch, OSM's colours by way
-    or relation, a building's or a part's facade_color / roof_color where Overture's is empty."""
+    or relation, a building's or a part's facade_color / roof_color where Overture's is empty. stations: station_marks
+    near the tile (road_clearance: a station's complex outline)."""
     year_idx = years.years() if years is not None else None
     col_idx = osmcolours.Index(colours.colours()) if colours is not None else None
     # building id -> [(ring in the anchor frame, (own height, bottom), own attrs)]
@@ -5156,6 +5262,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                   ("class", "subtype", "height", "num_floors", "min_height", "roof_shape", "roof_height", "name",
                    "facade_material", "facade_color", "roof_material", "roof_color", "roof_orientation",
                    "roof_direction", "height_src", "roof_rise")}
+            if lv is not None and np.isfinite(lv) and lv >= 1:
+                at["_raised"] = True    # (mapped over the ground: _station_outline)
             if row_cols is not None and row_cols[i] != (None, None):
                 at = osmcolours.fill_from(at, row_cols[i])
             if pp_records and a.get("src_record") is not None:
@@ -5554,6 +5662,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             spec.holes = at["_holes"]
         spec.portal = bool(at.get("portal"))
         spec.ml = bool(at.get("ml"))
+        spec.raised = bool(at.get("_raised")) or mh > 0.5
         i0, i1 = (ends[k - 1] if k else 0), ends[k]
         if not ok[i0:i1].all():
             continue
@@ -5587,7 +5696,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         if tun_passages[0]:
             passages = (np.ascontiguousarray(np.concatenate(tun_passages[0]), np.float64),
                         np.ascontiguousarray(np.concatenate(tun_passages[1]), np.float64))
-        out = road_clearance(out, carriageways, frame, x0, y0, elev, clear_stats, passages=passages)
+        out = road_clearance(out, carriageways, frame, x0, y0, elev, clear_stats, passages=passages,
+                             stations=stations)
     return out
 
 
@@ -6596,6 +6706,8 @@ def road_tile_items(
         carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0,
                                           urban_fn=urban_fn, widths=widths, left_hand=left_hand),
         clear_stats=clear_stats,
+        stations=_once(lambda: station_marks(frame, [c.layers.get("roads") for c in cds],
+                                             [c.layers.get("infrastructure") for c in cds], x0, y0, size=x1 - x0)),
     )
     custom = []
     if cache_dir is not None:
@@ -7109,7 +7221,10 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            ways_xy=way_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
                                                              x1 - x0, urban_fn=urban_fn, widths=widths,
-                                                             left_hand=left_hand))
+                                                             left_hand=left_hand),
+                           stations=_once(lambda: station_marks(frame, [c.layers.get("roads") for c in cds],
+                                                                [c.layers.get("infrastructure") for c in cds], x0,
+                                                                y0, size=x1 - x0)))
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
                       built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)

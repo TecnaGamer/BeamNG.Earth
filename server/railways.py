@@ -77,8 +77,17 @@ FOOTBRIDGES_ON = os.environ.get("BNE_FOOTBRIDGES", "on") != "off"     # (footbri
 # line is near, so a footbridge over a motorway near a railway saw no road under it and its slab stood 0.5-1.9 m over
 # the lanes (Brisbane's Ipswich Motorway, a 72 m footway over a secondary road near Hofheim). With BNE_FOOT_CLEAR=on it
 # gets every carriageway (and tunnel) near the tile: one that cannot clear them is left out, as footbridges.py
-# intends. Off by default until reviewed in game.
-FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "off") == "on"
+# intends. On by default: Decatur Street's sidewalk in Atlanta, mapped as its own bridge beside the street's over
+# the Downtown Connector, sloped from the Connector's cut up to the far abutment 0.3-4 m over its lanes (33.74975,
+# -84.38259), and the Buford-Spring Connector's at Peachtree (33.79905, -84.39162) the same. BNE_FOOT_CLEAR=off: the
+# rail's crossers only, as before. Rail tiles only (earthfast rail_tile_mesh reads foot_clear(), the planning never
+# does): plan-neutral, keyed only when off (revisit.PLAN_NEUTRAL, KEYED_ONLY_OFF; its "off" spellings the same).
+FOOT_CLEAR = os.environ.get("BNE_FOOT_CLEAR", "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def foot_clear():
+    """Is BNE_FOOT_CLEAR on (FOOT_CLEAR): does a rail tile's footbridge get every carriageway near the tile?"""
+    return FOOT_CLEAR
 # Worn railways (disused, abandoned; OSM railway=historic not drawn) cut at every road they cross on the ground (the
 # road revamp's R1, plan §2.2 LIFE; 1.9.0 cut them at motorways and, abandoned, trunk roads only: complaints of old
 # lines across country roads in South Wales, Rheinland-Pfalz, Indiana). BNE_RAIL_LIFECYCLE=on; off by default until
@@ -333,8 +342,11 @@ def parts(frame, cells, box, reach=REACH_M, clip=False, worn=None, gauges=None, 
         out = _cut_worn_at_motorways(out, wear_of, motorway_crossings(frame, cells, box, reach), kept, cut_ends)
     out = _drop_stubs(out)
     out = level_bridges(frame, cells, out, near)
-    return _span_clip(out, road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses,
-                      near if clip else None)
+    ups = road_underpasses(frame, cells, box, reach) if underpasses is None else underpasses
+    if not END_CLEAR_ON:
+        return _span_clip(out, ups, near if clip else None)
+    out = _carry_bridge_ends(_span_clip(out, ups), frame, cells)     # (before the cut: a ground part's whole end)
+    return _span_clip(out, (), near) if clip else out
 
 
 
@@ -755,6 +767,88 @@ def _span_clip(rails, tunnels, near=None):
             out.append(r if r[2] != "ground" or not tunnels else (r[0], r[1], r[2], xy[a:b + 1]))
         else:
             out.append((r[0], r[1], "bridge" if bridge else r[2], xy[a:b + 1]))
+    return out
+
+
+# A rail bridge whose mapped line ends over the motorway it spans: its ground part (the ballast's embankment, its foot
+# fanned FOOT_MAX_M out, the grading's fill under it) stood in the motorway's lanes, a wall of earth to the track's
+# height across the carriageway (the Norfolk Southern line over I-75 / I-85 at 17th Street, Atlanta, 33.79705,
+# -84.39455: the bridge's line stops at the freeway's shoulder, 0.5-4.5 m of embankment over the outer lanes; the
+# user's reports 2026-11-20 and 2026-12-02). From a bridge's end over a motorway's or trunk road's lanes or shoulder
+# (within its half width + END_CLEAR_SIDE_M, crossing it), the ground parts' points are made bridge while they are within a
+# motorway's half width + END_CLEAR_SIDE_M + FOOT_MAX_M + STEP_M and crossing it (railspans MIN_SIN: a line in
+# a motorway's median, Perth's along the Tonkin Highway, runs along it, not over it), END_CLEAR_MAX_M at most
+# (earthfast.rail_bridge_ends). A bridge whose mapped end is clear of the lanes keeps it (an end in the verge whose
+# embankment's foot reaches the lanes is left as mapped: carrying those moved a road bridge at Perth's Tonkin Highway,
+# whose line runs in the median, test_drivability's perth_915), and so do town streets, as PIER_SHOULDER.
+# BNE_RAIL_END_CLEAR=off: as mapped.
+END_CLEAR_ON = os.environ.get("BNE_RAIL_END_CLEAR", "on").strip().lower() not in ("off", "0", "false", "no")
+END_CLEAR_CLASSES = {"motorway", "trunk", "motorway_link", "trunk_link"}
+END_CLEAR_SIDE_M = 1.0      # m past the carriageway's half width (its shoulder line)
+END_CLEAR_MAX_M = 30.0      # m of a ground part made bridge at most from one end (a motorway's width and its verges)
+END_CLEAR_JOIN_M = 0.5      # m: a ground part's end this near a bridge part's end of the same class goes on from it
+
+
+def _spanned_roads(frame, cells, box):
+    """[(xy (k, 2), half width + END_CLEAR_SIDE_M)] of the END_CLEAR_CLASSES roads' ground parts in cells whose boxes hit
+    box (x0, y0, x1, y1), each once: their mapped widths (roads.road_specs), not the class's drawn default
+    (motorway_crossings': a 26 m Downtown Connector carriageway is wider than its style's)."""
+    out, seen = [], set()
+    for feats in cells:
+        if feats is None or not len(feats) or "class" not in feats.attrs:
+            continue
+        cand = np.flatnonzero(np.isin(feats.attrs["class"].astype(str), sorted(END_CLEAR_CLASSES)))
+        if not len(cand):
+            continue
+        hit = np.zeros(len(feats), bool)
+        hit[_box_hits(feats.boxes(frame), tuple(float(v) for v in box))] = True
+        cand = cand[hit[cand]]
+        if not len(cand):
+            continue
+        specs = roads.road_specs(feats)
+        for i in cand.tolist():
+            sp = specs[i]
+            if sp is None or sp.cls not in END_CLEAR_CLASSES:
+                continue
+            for ring in roads.ground_parts(feats, i):
+                e, n = mapgeom.enu_xy(feats, frame, ring)
+                xy = np.column_stack((e, n))
+                key = (str(feats.ids[i]), tuple(np.round(xy[[0, -1]].ravel(), 2))) if len(xy) else None
+                if len(xy) >= 2 and key not in seen:
+                    seen.add(key)
+                    out.append((xy, sp.width / 2 + END_CLEAR_SIDE_M))
+    return out
+
+
+def _carry_bridge_ends(rails, frame, cells):
+    """rails with the ground parts going on from a bridge part's end over a motorway's lanes (of any feature of the line:
+    a way split at the bridge, and on into the next where one is walked whole) made bridge from that end while they
+    stand over a motorway's band, END_CLEAR_MAX_M in all (END_CLEAR_*, earthfast.rail_bridge_ends): a bridge piece of
+    their own, the rest ground. The parts keep their sample lattice. (A window sees it where the bridge part is in its
+    selection: parts' callers with a reach under END_CLEAR_MAX_M (the level crossings' props and the tunnels' probes)
+    can see a carried stretch as ground; neither is drawn over a motorway.)"""
+    bridges = [r for r in rails if r[2] == "bridge" and len(r[3]) >= 2]
+    if not bridges or not any(r[2] == "ground" for r in rails):
+        return rails
+    pad = END_CLEAR_MAX_M + FOOT_MAX_M + STEP_M + 30.0
+    lo = np.min([xy.min(0) for *_, xy in bridges], axis=0) - pad
+    hi = np.max([xy.max(0) for *_, xy in bridges], axis=0) + pad
+    spanned = _spanned_roads(frame, cells, (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])))
+    if not spanned:
+        return rails
+    import fast
+    fast.require(699, "rail_bridge_ends")
+    pi, ai, bi, br = fast._ef.rail_bridge_ends(roads._lines64([xy for *_, xy in rails]),
+                                               [k == "bridge" for _f, _c, k, _x in rails],
+                                               [k == "ground" for _f, _c, k, _x in rails],
+                                               [str(c) for _f, c, _k, _x in rails],
+                                               roads._lines64([xy for xy, _h in spanned]),
+                                               [float(h) for _xy, h in spanned], FOOT_MAX_M + STEP_M,
+                                               END_CLEAR_MAX_M, END_CLEAR_JOIN_M)
+    out = []
+    for p, a, b, made in zip(pi.tolist(), ai.tolist(), bi.tolist(), br.tolist()):
+        fid, c, kind, xy = rails[p]
+        out.append((fid, c, "bridge" if made else kind, xy if a == 0 and b == len(xy) - 1 else xy[a:b + 1]))
     return out
 
 
@@ -1697,6 +1791,14 @@ def _sleepers(s, xy, u, top, i, j, gone=0.0):
 
 
 PIER_ROAD_M = 1.5           # m a pier keeps off a road's carriageway (its sidewalks included) or a footway under the bridge
+# ... and a motorway's or trunk road's PIER_ROAD_M off the flat verge graded beyond its carriageway (grading.shoulder;
+# its paved shoulders are inside spec.width already; earthfast rail_pier_obstacles reads these): the Norfolk Southern
+# bridges over I-75 / I-85 at 17th Street, Atlanta, stood their piers 1.5 m past the carriageway's edge, on that verge
+# beside the lanes ("railroad track support ... walls still obstructing the roadway"); now 2.5 m. BNE_PIER_SHOULDER=off:
+# the carriageway and sidewalks only.
+PIER_SHOULDER_ON = os.environ.get("BNE_PIER_SHOULDER", "on").strip().lower() not in ("off", "0", "false", "no")
+PIER_SHOULDER_CLASSES = {"motorway", "trunk", "motorway_link", "trunk_link"}     # (a town street's "shoulder" is its
+                            # sidewalk, already kept off)
 PIER_OBST_REACH_M = 60.0    # m round the tile the roads and footways the piers keep off are taken (a site moves up to
                             # 0.4 of a span along the deck: within reach of any tile that draws it)
 
@@ -1706,7 +1808,7 @@ def pier_obstacles(frame, cells, box, reach=PIER_OBST_REACH_M):
     sidewalks) and footway near box, what a bridge's piers keep off. The level crossings' list (crossers: the roads the
     track's own ground parts cross) has none of the roads under a bridge: a pier stood on the kerb of Caledonian Road
     under the North London line (the user's report, London 2026-11-12)."""
-    fast.require(584, "rail_pier_obstacles")
+    fast.require(699, "rail_pier_obstacles")
     return fast._ef.rail_pier_obstacles(frame, cells, box, reach)
 
 

@@ -162,7 +162,11 @@ def plans_format():
     rs = f".rsh{revisit.SWITCH_VERSIONS['BNE_ROADSYS']}" if roadsys.HEIGHTS else ""
     if roadsys.SURFACE:         # (the mapped ranges, roads.MAPPED_RANGES: other plans than heights' and structures')
         rs += ".rsm"
-    return f"{PLANS_FORMAT}.{roads.FACTS_FORMAT}" + profile + (".gg1" if grading.GUARD_ON else "") + ds \
+    # (BNE_RAIL_END_CLEAR, on: a rail bridge's ends carried over the motorway it spans, the rail beds' plans without
+    # the embankment that stood in its lanes; its own suffix, not a PLANS_FORMAT number another branch may hold)
+    import railways
+    rec = ".rec1" if railways.END_CLEAR_ON else ""
+    return f"{PLANS_FORMAT}.{roads.FACTS_FORMAT}" + rec + profile + (".gg1" if grading.GUARD_ON else "") + ds \
         + (".bv3" if grading.BATTER_ON else "") + rs
 
 
