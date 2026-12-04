@@ -461,7 +461,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   switch each stands for: server/experimental.py). **Road signs**, **Guard rails at drops** and **Rock faces in deep
   road cuts** are on by default (a settings file from before 1.11 gets them on once; an off chosen since is kept); the
   decision builder, the BeamMP helper and `tools/bake_area.py` use the same defaults, while tests, gates and the corpus
-  run with every switch off. The weather switches **Winter**, **Wet roads**, **Leaf cycle**, **Local snow** and
+  run with every switch off. The weather switches **Winter**, **Wet roads (server)** (not the Weather page's Wet road grip), **Leaf cycle**, **Local snow** and
   **Local road state** are on by default as well, from the same update (New puddles (server) stays off: it is in the
   shared world data's key), and so is the Weather page's **New puddle look**. With a switch away from its default, the server may build some places itself (the
   shared prebuilt world data is made for the defaults) and rebuilds places you visited. **Road signs** and **Dutch road
