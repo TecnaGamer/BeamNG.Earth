@@ -202,8 +202,8 @@ class TownTest(unittest.TestCase):
     def test_estimated_multiple_approaches_and_left_hand_shoulder(self):
         for lat,lon,code in ((52.5,13.4,'DE'),(52.0,-1.0,'GB')):
             frame=geodesy.EnuFrame(lat,lon);sp=roads.Spec(7.,'paved',False,'secondary',False)
-            rr=[('east',sp,np.array([[-500.,0,0],[500.,0,0]]),7.8),
-                ('north',sp,np.array([[0.,-500,0],[0.,500,0]]),7.8)]
+            rr=[roads.near_road('east',sp,np.array([[-500.,0,0],[500.,0,0]]),7.8),
+                roads.near_road('north',sp,np.array([[0.,-500,0],[0.,500,0]]),7.8)]
             la,lo,_=frame.enu_to_geodetic(0,0,0)
             data=townsigns.SignData({'signs':[],'places':[{'id':'test','name':'Test Village','country':code,'lat':float(la),'lon':float(lo)}]})
             def urban(a,b):
@@ -214,7 +214,7 @@ class TownTest(unittest.TestCase):
             self.assertLess(east['pos'][1],0) if code=='DE' else self.assertGreater(east['pos'][1],0)
     def test_foreign_nearby_place_not_used_across_border(self):
         frame=geodesy.EnuFrame(52.5,13.4);sp=roads.Spec(7.,'paved',False,'secondary',False)
-        rr=[('east',sp,np.array([[-500.,0,0],[500.,0,0]]),7.8)]
+        rr=[roads.near_road('east',sp,np.array([[-500.,0,0],[500.,0,0]]),7.8)]
         data=townsigns.SignData({'signs':[],'places':[{'id':'foreign','name':'Foreign','country':'PL','lat':52.5,'lon':13.4}]})
         def urban(a,b):
             x,y,_=frame.geodetic_to_enu(a,b,np.zeros_like(a));return x>0
