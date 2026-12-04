@@ -202,7 +202,6 @@ def shared(network, samples, couplings, laws):
     #                                      glim, the farthest that line can yield)])
 
     decked = np.array([m.kind in ("deck", "rail_deck") for m in network.members])
-    graded = np.array([m.kind in ("ground", "rail") for m in network.members])     # (a road or a railway on its ground)
 
     def reach_of(q, j, side, need):
         # (the lowest, side "over", or highest that line q's sample j can be: its ground where it is on the ground; a
@@ -210,7 +209,7 @@ def shared(network, samples, couplings, laws):
         # AGENTS.md 5), as high as it needs; else from its path's ground, its portals and abutments, as far as its grade
         # law goes)
         sl = samples.of(q)
-        on = graded[samples.member[sl]]
+        on = ground[samples.member[sl]]          # (a road on the ground keeps it, AGENTS.md 3; a railway's is the solve's)
         sq, tq = samples.s[sl], np.asarray(laws.t[sl])
         g = np.r_[laws.glim[sl.start:sl.stop - 1], laws.glim[max(sl.start, sl.stop - 2)]]
         if side == "under" and g[j] > 0:
