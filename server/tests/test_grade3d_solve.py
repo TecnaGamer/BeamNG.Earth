@@ -621,3 +621,83 @@ def test_a_road_on_ground_under_its_floor_is_not_lowered_and_a_polder_s_dips():
     _held(got)
     assert np.all(np.isneginf(lw.lo[sm.of(net.at[3][0])]))
     assert _z(net, sm, sol, "street", y=0.0) < grading.UNDER_POLDER_M - 3.0 - 0.5
+
+
+TIE_TOL_M = 0.02        # m: what the rule leaves free (#373: 0 at Maillot, 1.8 cm at most at Nanpu)
+
+
+def _viaduct_and_a_junction():
+    # (a residential deck 400 m long over a street, its curvature free to lie anywhere along it at one cost; 500 m off,
+    # a side street joined to a secondary at "j": rows that have nothing to do with the deck)
+    j = (("j", 300.0, 500.0),)
+    ms = [_m("w", _line(-600, 0, -200, 0, 61), cls="residential"),
+          _m("deck", _line(-200, 0, 200, 0, 81), "deck", cls="residential", level=1.0),
+          _m("e", _line(200, 0, 600, 0, 61), cls="residential"),
+          _m("under", _line(0, -300, 0, 300, 61), cls="residential"),
+          _m("main", _line(-600, 500, 600, 500, 121), cls="secondary", nodes=frozenset({"j"}), node_xy=j),
+          _m("side", _line(300, 500, 300, 800, 31), cls="residential", nodes=frozenset({"j"}), node_xy=j)]
+    net, sm, _lw, pr = _pose(ms)
+    deck = sm.of(net.at[[str(m.key) for m in net.members].index("deck")][0])
+    return net, sm, pr, deck
+
+
+def _vertex(pr):
+    """The heights of the first program alone: whichever least-cost answer HiGHS's path reaches."""
+    c, A, b, A_eq, b_eq, bounds, _g, n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
+    return solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds).x[:n]
+
+
+def _least_cost_width(pr, idx):
+    """How far each sample idx ranges over the least-cost answers (solve._face)."""
+    c, A, b, A_eq, b_eq, bounds, _g, _n, _lay = solve.program(pr.chains, pr.couplings, pr.why)
+    Au, bu, Ae, be, bn = solve._face(solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds),
+                                      c, A, b, A_eq, b_eq, bounds)
+    out = []
+    for k in idx:
+        g = np.zeros(len(c))
+        g[k] = 1.0
+        lo = solve.highs(g, A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn).x[k]
+        hi = solve.highs(-g, A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn).x[k]
+        out.append(hi - lo)
+    return np.array(out)
+
+
+def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
+    # (#373: the deck has many answers of its least cost; the rule takes one, the same one whatever order the rows come
+    # in, and it costs no more than the least)
+    _net, sm, pr, deck = _viaduct_and_a_junction()
+    on = np.flatnonzero(np.abs(sm.xy[deck][:, 0]) < 200.0)[::4]
+    assert _least_cost_width(pr, np.arange(len(sm.xy))[deck][on]).max() > 5 * TIE_TOL_M
+    sol = solve.solve(pr)
+    _held(solve.measure(pr, sol.z))
+    k = np.random.default_rng(0).permutation(len(pr.couplings))
+    again = solve.solve(problem.Problem(pr.chains, [pr.couplings[i] for i in k], [pr.why[i] for i in k], pr.names))
+    assert np.abs(again.z - sol.z).max() < 1e-4
+    assert abs(sol.diagnostics["objective"] - again.diagnostics["objective"]) < 1e-6 * sol.diagnostics["objective"]
+    assert solve.measure(pr, sol.z)["earthwork"] <= solve.measure(pr, _vertex(pr))["earthwork"] + 1e-6
+
+
+def test_an_unrelated_join_changed_moves_the_deck_no_more_than_the_rule_leaves_free():
+    # (#373: Porte Maillot's primary_link bridge ea7bf85b moved 0.07-0.16 m when a service road's join 70 m off changed
+    # (#362). Here the side street's join 500 m off is taken out: HiGHS's vertex moves the deck, the rule does not)
+    _net, sm, pr, deck = _viaduct_and_a_junction()
+    far = [k for k, (w, _i) in enumerate(pr.why) if w == "join"]
+    a = [sm.off[pr.couplings[k][0]] + pr.couplings[k][1] % len(pr.chains[pr.couplings[k][0]]["t"]) for k in far]
+    assert far and np.allclose(sm.xy[a], [300.0, 500.0], atol=1.0)
+    cut = problem.Problem(pr.chains, [c for k, c in enumerate(pr.couplings) if k not in far],
+                          [w for k, w in enumerate(pr.why) if k not in far], pr.names)
+    assert np.abs(solve.solve(cut).z[deck] - solve.solve(pr).z[deck]).max() <= TIE_TOL_M
+    assert np.abs(_vertex(cut)[deck] - _vertex(pr)[deck]).max() > TIE_TOL_M     # (what it was: luck)
+
+
+def test_a_deck_s_curvature_is_spread_along_it_not_piled_at_its_law():
+    # (the drive-law load: per curve sample its metres times u^2, u its grade change's share of its law)
+    _net, sm, pr, deck = _viaduct_and_a_junction()
+    p = int(np.searchsorted(sm.off, deck.start, side="right") - 1)
+    ds, R = np.asarray(pr.chains[p]["ds"]), np.asarray(pr.chains[p]["R"])[1:-1]
+    ell = (ds[:-1] + ds[1:]) / 2.0
+
+    def load(z):
+        u = np.abs(np.diff(np.diff(z[sm.of(p)]) / ds)) * R / ell
+        return float((ell * u * u)[R > 0].sum())
+    assert load(solve.solve(pr).z) < 0.9 * load(_vertex(pr))

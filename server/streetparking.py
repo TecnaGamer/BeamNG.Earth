@@ -44,10 +44,12 @@ def bay_kind(feats, i, tags):
 
 
 def _near_street(roads, point):
+    import roads as roadsmod
     best = None
-    for _, spec, line, _ in roads:
-        pos, tangent = furniture._at(line, furniture._project(line, point[None]))
-        gap = float(dnp.norm(point - pos[0, :2])) - spec.width / 2
+    for _, spec, line, _lon, half in roads:      # (roads.near_road's: its edge where it is drawn, its tapers)
+        at = furniture._project(line, point[None])
+        pos, tangent = furniture._at(line, at)
+        gap = float(dnp.norm(point - pos[0, :2])) - float(roadsmod.half_at(line, half, at)[0])
         if best is None or gap < best[0]:
             best = gap, pos[0, :2], tangent[0], spec
     return best
@@ -306,10 +308,10 @@ def tile_layout(frame, box, features, carriageways, driveways, walks, buildings,
     import europewalks
     import roads
 
-    streets = [(fid, sp, line, lon) for fid, sp, line, lon in carriageways
-               if sp.cls in europewalks.STREETS and sp.kind in roads.BUILT and not sp.link]
-    street_cuts = [(line[:, :2], max(.5, (sp.width - roads.parking_width(sp)) / 2 - .28))
-                   for _, sp, line, _ in streets]
+    streets = [c for c in carriageways         # (roads.near_road's: each where it is drawn, its tapers, GitHub fork #411)
+               if c[1].cls in europewalks.STREETS and c[1].kind in roads.BUILT and not c[1].link]
+    street_cuts = [(line, max(.5, h - roads.parking_width(c[1]) / 2 - .28))
+                   for c in streets for line, h in roads.near_blockers([c])]
     walk_cuts = [(np.asarray(w["pts"])[:, :2], max(.3, w["w"] / 2 - .08))
                  for w in walks if "pts" in w]
     cuts = street_cuts + walk_cuts

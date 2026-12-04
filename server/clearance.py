@@ -514,13 +514,13 @@ def run(build, frame, tile, aid=None, reporter=None):
 
 # ---- a road tile's parts -------------------------------------------------------------------------------------------------------
 def tile_lines(roads, decks, tunnels, tracks, rail_top_m):
-    """[Line] of a road tile's plans. roads: [(fid, spec, centre line (k, 3), lon)] its ground carriageways (roads.build_tile's
+    """[Line] of a road tile's plans. roads: its ground carriageways (roads.near_road's: a Line's width is spec.width, its lanes'; roads.build_tile's
     roads_out; z: the physics ground under them); decks, tunnels: [(fid, spec, xy (k, 2), z (k,), lon)] its bridge and tunnel
     parts (the decks' lateral shifts at merges applied); tracks: [(fid, class, kind, xy (k, 2), bed z (k,))] its railways
     (railways.tile_mesh tracks_out), rail_top_m: the rail head over the bed. Footways, tracks and the like carry no truck, trams
     no wagon."""
     out = []
-    for fid, spec, pts, _lon in roads or ():
+    for fid, spec, pts, *_ in roads or ():
         if spec.cls in NOT_TRUCK:
             continue
         out.append(Line(str(fid), spec.cls, "ground", np.asarray(pts, np.float64)[:, :3], float(spec.width), bool(spec.oneway),
@@ -550,7 +550,7 @@ def gap_lines(roads, decks, tunnels):
     stopping at one edge of a gorge and going on at the other's. The planned surface is the straight line between the two ends
     (the road's own heights there); a truck on it floats over a gorge or is buried in a ridge. Pure."""
     parts = {}
-    for fid, spec, pts, _lon in roads or ():
+    for fid, spec, pts, *_ in roads or ():
         pts = np.asarray(pts, np.float64)
         if len(pts) >= 2 and np.isfinite(pts[:, :3]).all() and spec.cls not in NOT_TRUCK:
             parts.setdefault(str(fid), []).append((spec, pts[:, :3]))

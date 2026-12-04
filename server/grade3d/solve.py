@@ -21,6 +21,17 @@ HiGHS gave such a tunnel whatever vertex it reached (a street mapped as a tunnel
 5.2 m, an open trench under the 8 m marsh, then 0.0 m, 8 m down in a tube, with four more rows elsewhere; the user
 agreed, #155). A thousandth of TIE: it moves the piece whole rather than bend it.
 
+One answer per problem, by rule, not by HiGHS's path (#373). The least cost is reached by many answers (a deck's
+curvature anywhere along it, a junction's lean either way): the same Maillot block with its rows in another order
+moved primary_link bridge ea7bf85b 0.10-0.17 m and other samples up to 0.95 m at one cost, and an unrelated join 70 m
+off moved it as far; the set of least-cost answers was 4.4 m wide at Maillot, 135 m at Nanpu. So a second program
+takes, among every least-cost answer (_face), the one of least drive-law load: per curve sample its metres of path
+times u^2, u its grade change's share of its curve law (a major road's law is laws.drive_radius: u is drivability's
+lift_g over laws.DRIVE_LIFT_G), u^2 as its chord over LOAD_BANDS equal bands (a linear program: the curvature spread
+along the road, not piled at its law as a vertex piles it). Among those, the one nearest its ground (GROUND_TIE per m
+of path and m off its terrain, every sample, a deck's and a tunnel's too). What that leaves free was 0 at Maillot,
+at most 1.8 cm at Nanpu; an unrelated join's change moved no sample over 50 m from it more than 4 mm (plain: 0.8 m).
+
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
 the ground (conflict: an irreducible set of its laws and clearances that cannot hold together with the joins, each by
@@ -42,6 +53,9 @@ from scipy.optimize import linprog
 
 TIE = 1.0e-3                # of the median sample's cost: per m of path and unit of grade change
 TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's mean height lies off its ground's (_free)
+LOAD_BANDS = 4              # equal bands of the share of its curve law a sample's grade change uses (_rule's load)
+GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's unit (_rule)
+FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is 0 (_face)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -256,12 +270,15 @@ def through(chains, couplings, off):
 
 
 def program(chains, couplings, why):
-    """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
-    (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
-    curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|), e (a "near"
-    coupling's metres past its value: the junctions' ground, problem.shared)]; groups one per A_ub row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
-    a row each, and Yokohama's block of 4,142 members took 25.4 s on 330,912 rows with them as two rows each, 3.3 s on
-    126,816 and 85,281 equalities as parts (#216). The same cost: the least sum of two parts is the |.|."""
+    """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n, lay), x = [z (n),
+    p, q (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at
+    each curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|), e (a "near"
+    coupling's metres past its value: the junctions' ground, problem.shared)]; groups one per A_ub row; lay {t, sl
+    (each sample's terrain and metres of path), vp, vq (the first column of each), ell, R (each curve sample's mean
+    segment length and radius)}: what the rule's second program reads (_rule). Each |.| of a sample is two parts of
+    one equality row, not a column over two rows: the dual simplex's basis is a row each, and Yokohama's block of 4,142
+    members took 25.4 s on 330,912 rows with them as two rows each, 3.3 s on 126,816 and 85,281 equalities as parts
+    (#216). The same cost: the least sum of two parts is the |.|."""
     off, ab = _flat(chains, couplings)
     n = int(off[-1])
     t = np.concatenate([np.asarray(c["t"], np.float64) for c in chains]) if chains else np.zeros(0)
@@ -357,7 +374,14 @@ def program(chains, couplings, why):
     # (a sample's floor, laws.lay's lo: the sea's, by its terrain; -inf none)
     lo = np.concatenate([np.asarray(c["lo"], np.float64) for c in chains]) if chains else np.zeros(0)
     bounds = [(None if not np.isfinite(v) else float(v), None) for v in lo] + [(0.0, None)] * (ncol - n)
-    return c, A, b, A_eq, b_eq, bounds, rows.g, n
+    # (each sample's metres of path: half of each segment it ends)
+    sl = np.zeros(n)
+    for p, ch in enumerate(chains):
+        ds = np.asarray(ch["ds"], np.float64)
+        sl[off[p]:off[p + 1] - 1] += ds / 2.0
+        sl[off[p] + 1:off[p + 1]] += ds / 2.0
+    lay = dict(t=t, sl=sl, vp=VP0, vq=VQ0, ell=(a_ds + b_ds) / 2.0, R=rad)
+    return c, A, b, A_eq, b_eq, bounds, rows.g, n, lay
 
 
 def _free(couplings, off, ab, n, w):
@@ -458,7 +482,7 @@ def _named(chains, couplings, why, names, core):
 
 def _solve(chains, couplings, why, names, what):
     """(z, diagnostics) of the chains and couplings; NotSolved naming what (where it is) when there is no answer."""
-    c, A, b, A_eq, b_eq, bounds, _groups, n = program(chains, couplings, why)
+    c, A, b, A_eq, b_eq, bounds, _groups, n, lay = program(chains, couplings, why)
     if n == 0:
         return np.zeros(0), dict(status="Solved", rows=0)
     res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
@@ -469,8 +493,67 @@ def _solve(chains, couplings, why, names, what):
                             _lp_time(res)))
     if res.status != 0:
         raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
-    return res.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
-                           objective=float(res.fun), lp=_lp_time(res))
+    one = _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res)
+    if one.status != 0:
+        raise NotSolved("grade3d: %s: no one answer among its least-cost answers (_rule): %s" % (what, one.message))
+    return one.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
+                           objective=float(res.fun), lp=_lp_time(res), rule=_lp_time(one))
+
+
+def _face(res, c, A, b, A_eq, b_eq, bounds):
+    """Every least-cost answer of a solved program, as a program of its own: (A_ub, b_ub, A_eq, b_eq, bounds). Read by
+    complementary slackness off the answer's prices (its dual): a column whose reduced cost is not 0 is at its bound in
+    every least-cost answer, and a row whose price is not 0 is at its limit in every one. Any least-cost dual says the
+    same set (an answer is least-cost iff it holds every row and is complementary to one), so the prices HiGHS happened
+    to reach do not matter. Not a row of cost <= the least: that row's slack, however small, could go anywhere in the
+    block (prices below FACE_TOL of the largest cost are 0: the solver's own tolerance)."""
+    tol = FACE_TOL * max(1.0, float(np.abs(c).max()))
+    lb = np.array([-np.inf if v[0] is None else v[0] for v in bounds], np.float64)
+    ub = np.array([np.inf if v[1] is None else v[1] for v in bounds], np.float64)
+    at_lo = np.asarray(res.lower.marginals, np.float64) > tol
+    at_up = np.asarray(res.upper.marginals, np.float64) < -tol
+    ub[at_lo] = lb[at_lo]
+    lb[at_up] = ub[at_up]
+    held = np.abs(np.asarray(res.ineqlin.marginals, np.float64)) > tol
+    eqs = [A[held]] if A_eq is None else [A_eq, A[held]]
+    beq = [b[held]] if A_eq is None else [b_eq, b[held]]
+    return (A[~held], b[~held], sp.vstack(eqs, format="csr"), np.concatenate(beq),
+            [(None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi)) for lo, hi in zip(lb, ub)])
+
+
+def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
+    """The one answer the rule takes among the least-cost answers of a solved program (res; _face): the least drive-law
+    load, then the least change from the ground (the module's docstring). A highs() result of the second program; its
+    x starts with the program's own columns."""
+    Au, bu, Ae, be, bn = _face(res, c, A, b, A_eq, b_eq, bounds)
+    N = len(c)
+    kv = len(lay["R"])
+    B = LOAD_BANDS
+    nl, ng = 2 * B * kv, 2 * n
+    # (new columns: each curve sample's grade change rising, then falling, in B bands of 1 / B of its law each [vp_k,
+    # vq_k], and each sample's height over, then under, its terrain [gp, gq])
+    cap = lay["ell"] / lay["R"] / B
+    Ik, In = sp.identity(kv, format="csr"), sp.identity(n, format="csr")
+
+    def at(col, M, width):
+        return [sp.csr_matrix((M.shape[0], col)), M, sp.csr_matrix((M.shape[0], N + nl + ng - col - width))]
+    rise = sp.hstack(at(lay["vp"], Ik, kv), format="csr") - sp.hstack(at(N, sp.hstack([Ik] * B), B * kv), format="csr")
+    fall = sp.hstack(at(lay["vq"], Ik, kv), format="csr") - sp.hstack(at(N + B * kv, sp.hstack([Ik] * B), B * kv),
+                                                                     format="csr")
+    ground = sp.hstack(at(0, In, n), format="csr") - sp.hstack(at(N + nl, sp.hstack([In, -In]), ng), format="csr")
+
+    def wide(M):
+        return sp.hstack([M, sp.csr_matrix((M.shape[0], nl + ng))], format="csr")
+    A2 = wide(Au)
+    Ae2 = sp.vstack([wide(Ae), rise, fall, ground], format="csr")
+    be2 = np.r_[be, np.zeros(2 * kv), lay["t"]]
+    # (the load ell u^2, u = |grade change| R / ell the share of its law: band k of u costs (2k + 1) / B per unit of u,
+    # the chord of u^2 through k / B and (k + 1) / B; per unit of grade change R (2k + 1) / B)
+    slope = np.concatenate([lay["R"] * (2 * k + 1) / B for k in range(B)])
+    c2 = np.r_[np.zeros(N), slope, slope, GROUND_TIE * lay["sl"], GROUND_TIE * lay["sl"]]
+    band = [(0.0, float(v)) for k in range(B - 1) for v in cap] + [(0.0, None)] * kv   # (the last: the curve row's)
+    bn2 = list(bn) + band + band + [(0.0, None)] * ng
+    return highs(c2, A_ub=A2, b_ub=bu, A_eq=Ae2, b_eq=be2, bounds=bn2)
 
 
 def _lp_time(res):
@@ -495,7 +578,7 @@ def conflict(problem, block=None):
     else:
         chains, couplings, why = _chains_of(problem, block), block.couplings, block.why
         names = [problem.names[p] for p, _a, _e in block.runs]
-    c, A, b, A_eq, b_eq, bounds, groups, n = program(chains, couplings, why)
+    c, A, b, A_eq, b_eq, bounds, groups, n, _lay = program(chains, couplings, why)
     if n == 0 or highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds).status != 2:
         return []
     return _named(chains, couplings, why, names, _irreducible(A, b, A_eq, b_eq, bounds, groups))

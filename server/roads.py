@@ -2317,6 +2317,55 @@ def taper_ease(taper, lon, lat):
     return np.asarray(w, np.float64).reshape(lon.shape)
 
 
+def near_road(fid, spec, pts, lon, widths=None):
+    """A ground carriageway as build_tile's roads_out gives it to the roadside (median barriers, drop rails, edge posts,
+    frontages, fences, signs, clearances): (fid, spec, centreline pts (k, 2+), lon, its drawn half width at each vertex
+    (k,)). widths: its drawn width at each vertex (taper_widths: a road widening at a lane-count change stands on its
+    narrower neighbour's line there, as wide as it, GitHub fork #331, #411), None its spec's all along."""
+    n = len(pts)
+    half = np.full(n, float(spec.width) / 2) if widths is None else np.asarray(widths, np.float64).reshape(n) / 2
+    return fid, spec, pts, lon, half
+
+
+def seg_halves(half):
+    """A near_road's drawn half width per segment (k - 1,) as a keep-out: the wider of its ends' (the ribbon's edge is
+    straight between its vertices, so nothing of it lies outside)."""
+    half = np.asarray(half, np.float64)
+    return np.maximum(half[:-1], half[1:])
+
+
+def half_at(pts, half, s):
+    """A near_road's drawn half width at arc lengths s (m) along its centreline pts (k, 2+)."""
+    pts = np.asarray(pts, np.float64)
+    arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T))]
+    return dnp.interp(s, arc, np.asarray(half, np.float64))
+
+
+def half_near(pts, half, q):
+    """A near_road's drawn half width at the points of its line nearest q (m, 2) (furniture._project)."""
+    import furniture
+    q = np.asarray(q, np.float64).reshape(-1, 2)
+    if not len(q):
+        return np.zeros(0)
+    return half_at(pts, half, furniture._project(np.asarray(pts, np.float64)[:, :2], q))
+
+
+def near_blockers(near, extra=0.0):
+    """Blockers [(centreline (m, 2), half width m)] (cut_outside, _blocker_segments) of near_roads near (near_road's)
+    where they are drawn: each road in runs of one drawn half width per segment (seg_halves; a road of one width all
+    along: one), that + extra."""
+    out = []
+    for item in near:
+        pts, half = np.asarray(item[2], np.float64), item[4]
+        if len(pts) < 2:
+            continue
+        h = seg_halves(half)
+        cut = np.flatnonzero(np.abs(np.diff(h)) > 1e-6) + 1
+        for a, b in zip(np.r_[0, cut], np.r_[cut, len(h)]):
+            out.append((pts[a:b + 1, :2], float(h[a]) + extra))
+    return out
+
+
 def taper_widths(width, tapers, lon, lat):
     """Per point (lon, lat arrays) the drawn width of a road width m wide with these tapers (road_tapers), eased from
     the width at each joint to its own over the taper's length (a joint's taper by its distance along the road, the
@@ -12969,10 +13018,16 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         parts = tunnels.parts(cells, box)
         if not parts or not tunnels.heights:
             return z
-        e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
-        return arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n),
-                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None),
-                          _subsea_of(tunnels) if MOUTH_HANDOVER else None).reshape(np.shape(z))
+        # (z is an elevation, as every caller's elev gives it, and the tubes' floors are the frame's heights: raised
+        # in the frame's heights and the change carried back to the elevation. Compared as they came, the ground over
+        # a low arch stood the earth's curvature short of its soil, 1.2 m at 3.9 km from the anchor: under the A25's
+        # decks at the Bussi exit the ground over 4.2 m boxes was 0.6 m inside their vaults, trucks in it, #363)
+        zf = np.asarray(z, np.float64).ravel()
+        e, n, up = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), zf)
+        up = np.asarray(up, np.float64)
+        raised = arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n), up, getattr(tunnels, "mouths", None),
+                            _subsea_of(tunnels) if MOUTH_HANDOVER else None)
+        return (zf + (raised - up)).reshape(np.shape(z))
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
         import revisit
@@ -15349,8 +15404,8 @@ class _Merged(np.ndarray):
 def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
     """[(ring (k, 3), centre (3,), walls [(pts (m, 3), out (m, 2))])] of the junction pads of the joints of decks
     [(fid, spec, xy (k, 2), z (k,))] (the bridge parts round tile box, as bridges.parts gives them) whose joint the box
-    owns (own False: every joint, the parapets' test round the tile); ground_roads [(fid, spec, pts (k, 2+), _)] the
-    ground carriageways near it (build_tile roads_out), the ground's heights ground_fn(xy) (the decks' abutments').
+    owns (own False: every joint, the parapets' test round the tile); ground_roads the ground carriageways near it
+    (build_tile roads_out: near_road's, each end its drawn half width there), the ground's heights ground_fn(xy) (the decks' abutments').
     Only endpoints at matching elevations share a pad; XY-coincident stacked roads stay separate.
     walls: the rim's railings (PAD_*). earthfast.deck_pad, deck_pad_rim. Pure given ground_fn."""
     if not PADS_ON or not decks:
@@ -15379,7 +15434,7 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
             if len(incident) == 1:
                 incident[0] = _abutment_end(incident[0], ground_fn)
     out = []
-    gl = [(np.asarray(pts, np.float64)[:, :2], spec.width / 2) for _fid, spec, pts, _ in ground_roads
+    gl = [(np.asarray(pts, np.float64)[:, :2], np.asarray(half, np.float64)) for _fid, spec, pts, _lon, half in ground_roads
           if spec is not None and len(pts) >= 2]
     # the ground roads' ends, each road's first then last ((2 len(gl), 2)): a joint's distances to all of them in one
     # dnp.hypot (the same bits as one call per end: elementwise; 21k scalar calls a cold Manhattan visit)
@@ -15425,8 +15480,8 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
                 continue
         near = np.flatnonzero(dnp.hypot(ends[:, 0] - q[0], ends[:, 1] - q[1]) < PAD_GROUND_M).tolist()
         for e in near:
-            line, half = gl[e >> 1]
-            ln = line if e & 1 == 0 else line[::-1]
+            line, hv = gl[e >> 1]
+            ln, half = (line, float(hv[0])) if e & 1 == 0 else (line[::-1], float(hv[-1]))
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
             keep = s <= PAD_REACH_M + 2 * PAD_STEP_M
             ln = ln[keep] if keep.sum() >= 2 else ln[:2]
@@ -16938,8 +16993,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                signals=None, marks=None, roads_out=None, skin_margin=0.0, walks_raw=None, nodes=None,
                clearance_out=None, development=None, pole_profile=None, signs=None,
                sign_obstacles=None, roadside_jobs=None, towns=None, mapped_poles=None, de_on=False, de_routes=(),
-               driveways_out=None, mapped_lamps=None, wear=None, cover_fn=None, sheet_marks=None, v3=None, rail_decks=(), drive=None,
-               drawn_out=None):
+               driveways_out=None, mapped_lamps=None, wear=None, cover_fn=None, sheet_marks=None, v3=None, rail_decks=(), drive=None):
     """The chunks of one tile. cells: the mapgeom.Features of the "roads" layer of every cell touching
     the tile; elev(lat, lon) -> metres (the DEM); urban_fn: as road_specs. Features in several cells are
     taken once (by id). The carriageways, then each road's sidewalks / gutters / markings (extras), cut
@@ -16950,7 +17004,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     chains among these cells. ground(x, y) -> z: the terrain block's drawn ground in the frame, the sidewalks' heights
     (drape_walks); None: elev's. walk_cuts: [(centreline (k, 2), half width)] where no sidewalk runs (a gas station's
     made-up driveway: gasstations.tile_sites cuts). roads_out: a list that gets the ground carriageways near the tile
-    ((fid, spec, centreline (k, 3), lon): the median barriers', medians.tile_rows). skin_margin (m, a geotile's content:
+    (near_road's (fid, spec, centreline (k, 3), lon, drawn half width at each vertex): the median barriers', the
+    roadside's). skin_margin (m, a geotile's content:
     blockworker.roads_geo): the draped surfaces' pieces (sidewalk runs and corners, markings, crosswalks, corner fills)
     taken this far past the tile's box, its own, the skin clipping them exactly at the tile's quad in the anchor's
     world (a seam-straddling crosswalk drawn by both tiles, each its half); walks_raw: a list that gets the sidewalk
@@ -16972,8 +17027,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     roads features} with BNE_ROADSURF_V3=surface (roadsurf3.py): the motorway / trunk ground surface as one mesh, read
     from the cells round the tile (not their carriageway chunks: its mesh instead). rail_decks: [{"n", "w", "under"}] the
     railways' bridge decks round the tile (railways.tile_decks): the retaining walls stand under them as under a road's deck.
-    drawn_out: a list that gets, per road roads_out gets, its drawn width at each vertex (its tapers: taper_widths), None
-    where it is its spec's all along (the median barriers', medians.tile_rows).
     Pure given its inputs (sorted by feature id)."""
     own_box = tile_bbox(tx, ty)                 # (a geotile's knows its own points: box_owns)
     x0, y0, x1, y1 = own_box
@@ -17061,8 +17114,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
                 mapped_walks.append((fid, run, style))
     chunks = []
-    if roads_out is not None:
-        roads_out.extend(roads)
     if driveways_out is not None and europewalks.enabled():
         for fid, spec, pts, _ in roads:
             if spec.cls != "service" or spec.kind not in BUILT:
@@ -17473,18 +17524,25 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     paint_continuations = franceroads.continuations(roads) if franceroads.ON else set()
     paint_joins = rampmerges.through_joins(roads, going_on)
     # (each road's tapers and its drawn width along it: road_tapers)
+    def drawn_at(fid, spec, pts):
+        """(its tapers, its drawn width at each vertex of pts or None: its spec's all along)."""
+        if fid not in seen:
+            return None, None
+        tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
+        if not tp:
+            return tp, None
+        tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        return tp, taper_widths(spec.width, tp, tlo, tla)
+
     road_tp, road_ws = [], []
     for fid, spec, pts, _lon in roads:
-        tp, ws = None, None
-        if fid in seen:
-            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
-            if tp:
-                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                ws = taper_widths(spec.width, tp, tlo, tla)
+        tp, ws = drawn_at(fid, spec, pts)
         road_tp.append(tp)
         road_ws.append(ws)
-    if drawn_out is not None:
-        drawn_out.extend(road_ws)
+    # (the roadside's: each with its drawn half width at each vertex, near_road; GitHub fork #411)
+    near_rows = [near_road(fid, spec, pts, lon, ws) for (fid, spec, pts, lon), ws in zip(roads, road_ws)]
+    if roads_out is not None:
+        roads_out.extend(near_rows)
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
     # and road was O(roads^2) a tile, each packed again for the kernel; each where it is drawn, its tapers)
     if roads:
@@ -17875,7 +17933,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 direction_margin = 200.0 if ring_data else 48.0
         # Short features need their neighbours to test a sustained town approach.
         # Context only: these lines never add carriageways, poles or junctions.
-        sign_context = list(roads)
+        sign_context = list(near_rows)
         own_fids = {r[0] for r in roads}
         for fid, (f, i, sp) in sorted(seen.items()):
             town_approach = sp.cls in townsigns.CLASSES and not sp.link
@@ -17896,7 +17954,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     continue
                 lon = float(np.mean(ring[:, 0]))
                 if town_approach:
-                    sign_context.append((fid, sp, np.c_[ex, ny, np.zeros(len(ex))], lon))
+                    pts_ = np.c_[ex, ny, np.zeros(len(ex))]
+                    sign_context.append(near_road(fid, sp, pts_, lon, drawn_at(fid, sp, pts_)[1]))
                 if advance_road:
                     advance_context.append((fid, sp, np.c_[ex, ny], ring, lon))
         if advance_context:
@@ -17914,7 +17973,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         else:
             roundabouts = ring_dir
         # (PR #597's town signs on, BNE_TOWNSIGNS: theirs, everywhere, instead of these boards)
-        sign_mesh, sign_posts, sign_records = (None, [], []) if towns is not None else townsigns.place(frame, roads, own_box, pole_profile,
+        sign_mesh, sign_posts, sign_records = (None, [], []) if towns is not None else townsigns.place(frame, near_rows, own_box, pole_profile,
                                                            ground=ground, urban=urban_fn, way_ids=way_ids,
                                                            context_roads=sign_context,
                                                            sign_obstacles=sign_obstacles, decks=sign_decks,

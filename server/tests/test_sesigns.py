@@ -289,7 +289,7 @@ class RampTest(unittest.TestCase):
 
 def street(fid, xy, cls="residential", oneway=False, dir_=1, width=6.0, median=None, urban=True):
     sp = roads.Spec(width, "paved", urban, cls, oneway, 2.5, dir_, 50.0, None, median)
-    return (fid, sp, np.c_[np.asarray(xy, np.float64), np.zeros(len(xy))], 18.0)
+    return roads.near_road(fid, sp, np.c_[np.asarray(xy, np.float64), np.zeros(len(xy))], 18.0)
 
 
 class OneWayTest(unittest.TestCase):
@@ -432,7 +432,7 @@ class LivingStreetTest(unittest.TestCase):
 
 
 class ZebraTest(unittest.TestCase):
-    NEAR = [("s", spec(8.0, "residential", False, 50.0, 2, urban=True), north(-100, 100))]
+    NEAR = [roads.near_road("s", spec(8.0, "residential", False, 50.0, 2, urban=True), north(-100, 100), 0.0)]
 
     def test_two_diagonal_signs_each_on_its_right(self):
         got = sesigns.zebra_signs(self.NEAR, [(0.0, 0.0)])
@@ -443,7 +443,7 @@ class ZebraTest(unittest.TestCase):
         self.assertGreater(float(sw.p[0]), 0)
 
     def test_none_on_a_fast_road(self):
-        self.assertEqual(sesigns.zebra_signs([("s", spec(8.0, "secondary", False, 70.0, 2), north(-100, 100))], [(0.0, 0.0)]), [])
+        self.assertEqual(sesigns.zebra_signs([roads.near_road("s", spec(8.0, "secondary", False, 70.0, 2), north(-100, 100), 0.0)], [(0.0, 0.0)]), [])
 
     def test_two_nodes_one_crossing(self):
         self.assertEqual(len(sesigns.zebra_signs(self.NEAR, [(0.0, 0.0), (0.0, 2.0)])), 2)
@@ -455,7 +455,7 @@ class ZebraTest(unittest.TestCase):
 class OnlySwedenTest(unittest.TestCase):
     """The whole of the check: nothing of this may reach another country's roads."""
     WAYS = [way("s", north(-1000, 0), SPLIT, spec(lanes=3)), way("c", north(0, 400), PLAIN, spec(lanes=2))]
-    NEAR = [("s", spec(8.0, "residential", False, 50.0, 2, urban=True), north(-100, 100))]
+    NEAR = [roads.near_road("s", spec(8.0, "residential", False, 50.0, 2, urban=True), north(-100, 100), 0.0)]
     NODES = {"zebras": [(0.0, 0.0)]}
 
     def rows(self, country):
@@ -489,7 +489,7 @@ class OnlySwedenTest(unittest.TestCase):
         import blockworker
         chunks = [{"m": "line_white", "n": [[0.0, 0.0, 0.0], [0.0, 9.0, 0.0]], "w": 0.1}]
         before = [dict(c) for c in chunks]
-        near = [("a", spec(), north(0, 9))]
+        near = [roads.near_road("a", spec(), north(0, 9), 0.0)]
         def boom(_):
             raise AssertionError("read a cell")
         self.assertEqual(blockworker._motesfri_rows(None, boom, near, (0, 0, 1, 1), None, None, None, False, "NO", [], 0, 0,
@@ -503,7 +503,7 @@ class HookTest(unittest.TestCase):
     def test_the_hooks_run_through_without_a_word(self):
         import blockworker
         frame = geodesy.EnuFrame(57.6, 12.9, 0.0)
-        near = [("a", spec(), north(0, 9))]
+        near = [roads.near_road("a", spec(), north(0, 9), 0.0)]
         box = roads.tile_bbox(0, 0)
         flat = lambda la, lo: np.zeros(np.shape(la))        # noqa: E731
         calls = []
@@ -533,7 +533,7 @@ class MooseTest(unittest.TestCase):
     def roads(self, **kw):
         sp = spec(8.0, kw.get("cls", "secondary"), kw.get("oneway", False), kw.get("kmh", 80.0), 2,
                   urban=kw.get("urban", False))
-        return [("r", sp, np.c_[np.zeros(9), np.linspace(0, kw.get("length", 3000.0), 9), np.zeros(9)], 13.0)]
+        return [roads.near_road("r", sp, np.c_[np.zeros(9), np.linspace(0, kw.get("length", 3000.0), 9), np.zeros(9)], 13.0)]
 
     def test_a_chosen_road_gets_one_each_way_facing_its_traffic(self):
         with unittest.mock.patch.object(sesigns, "MOOSE_SPACING_M", 1.0):

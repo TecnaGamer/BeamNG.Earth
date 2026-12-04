@@ -27,7 +27,7 @@ class TownApproachesTest(unittest.TestCase):
         x,y,_=self.frame.geodetic_to_enu(lat,lon,np.zeros_like(lat))
         return np.asarray(x)>150
     def rows(self,cls='secondary'):
-        return [(str(i),self.sp._replace(cls=cls),np.array([[x,100.,0.],[x+50,100.,0.]]),7.8)
+        return [roads.near_road(str(i),self.sp._replace(cls=cls),np.array([[x,100.,0.],[x+50,100.,0.]]),7.8)
                 for i,x in enumerate(range(-200,900,50))]
     def placed(self,box,rr=None):
         return townsigns.place(self.frame,rr or self.rows(),box,pp.FR_KIT,data=self.data,urban=self.urban)[2]
@@ -59,8 +59,8 @@ class TownApproachesTest(unittest.TestCase):
         record={'id':1,'lat':float(la),'lon':float(lo),'name':place['name'],
                 'centre':[place['lon'],place['lat']],'kind':'both'}
         data=townsigns.SignData({'signs':[record],'places':[]})
-        rr=[('main',self.sp,np.array([[-200.,100,0],[900.,100,0]]),7.8),
-            ('access',self.sp._replace(cls='track',width=3.5),np.array([[150.,80,0],[150.,98,0]]),7.8)]
+        rr=[roads.near_road('main',self.sp,np.array([[-200.,100,0],[900.,100,0]]),7.8),
+            roads.near_road('access',self.sp._replace(cls='track',width=3.5),np.array([[150.,80,0],[150.,98,0]]),7.8)]
         rec=townsigns.place(self.frame,rr,(0,0,512,256),pp.FR_KIT,data=data)[2]
         self.assertEqual(len(rec),1)
         self.assertGreater(abs(rec[0]['pos'][0]-150),5)
