@@ -43,7 +43,6 @@ import math
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import os
 import re
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -509,10 +508,24 @@ def _lead(st, start, structures, ground, nodes):
                 best = (gap, oxy[ahead][:LEAD_M], oz[ahead][:LEAD_M])
     if best is not None:
         xy, z = best[1], best[2]
+    elif _dead_end(feature, end, nodes):
+        xy, z = np.zeros((0, 2)), np.zeros(0)
     else:
         xy = end + np.arange(1, LEAD_M + 1)[:, None] * out
         z = ground(xy)
     return (xy[::-1], z[::-1]) if start else (xy, z)        # (from the joined end outwards: reversed before st)
+
+
+def _dead_end(feature, end, nodes):
+    """Whether the map continues no road past a structure's end: its road's own map node there (within JOIN_SAME_M) is
+    no other road's. A map's road has a node at each of its ends and where another road joins it, which that road holds
+    too: a node of its own alone is where it stops. No car drives past it, and its lead (the ground straight on) measured
+    terrain no road is on: the mountain over the Galleria Adige-Garda's mapped end at Torbole, the cliff past an 11 m
+    gallery off the Galleria Casagranda (#481). A road going on past the structure with no node there keeps its lead.
+    Its node there is the nearest of its own: the 11 m gallery's other end, the junction, lies 10 m off too."""
+    own = [(math.hypot(x - end[0], y - end[1]), c) for c, x, y in nodes.get(feature, ())]
+    d, node = min(own, default=(math.inf, None))
+    return d <= JOIN_SAME_M and not any(c == node for f, held in nodes.items() if f != feature for c, _x, _y in held)
 
 
 def _every_metre(xy, z):
@@ -571,14 +584,37 @@ def baseline_commit():
 
 
 def _head():
-    root = Path(__file__).resolve().parents[2]
+    return _commit(Path(__file__).resolve().parents[2])
+
+
+def _commit(root):
+    """The commit checked out at root, read from its files (no git binary: the shells here have none, and #476's
+    --update wrote null, #477): .git (a worktree's file names its gitdir), HEAD, the ref it names, loose or in
+    packed-refs (in the common dir a worktree's commondir names). 12 hex digits, or None when it cannot be read."""
     try:
-        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True, check=True).stdout
-        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=root,
-                               capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+        git = Path(root) / ".git"
+        gitdir = git
+        if git.is_file():
+            line = git.read_text(encoding="utf-8").strip()
+            gitdir = Path(line.split(":", 1)[1].strip())
+            gitdir = gitdir if gitdir.is_absolute() else (Path(root) / gitdir).resolve()
+        common = gitdir
+        if (gitdir / "commondir").is_file():
+            c = Path((gitdir / "commondir").read_text(encoding="utf-8").strip())
+            common = c if c.is_absolute() else (gitdir / c).resolve()
+        head = (gitdir / "HEAD").read_text(encoding="utf-8").strip()
+        sha = head
+        if head.startswith("ref:"):
+            ref = head[4:].strip()
+            loose = [d / ref for d in (gitdir, common) if (d / ref).is_file()]
+            if loose:
+                sha = loose[0].read_text(encoding="utf-8").strip()
+            else:
+                packed = (common / "packed-refs").read_text(encoding="utf-8").splitlines()
+                sha = next(ln.split()[0] for ln in packed if ln.endswith(" " + ref) and not ln.startswith(("#", "^")))
+    except (OSError, IndexError, StopIteration):
         return None
-    return sha.strip()[:12] + ("+dirty" if dirty.strip() else "")
+    return sha[:12] if re.fullmatch(r"[0-9a-f]{40}", sha) else None
 
 
 def compare(result, base):
