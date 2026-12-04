@@ -405,6 +405,32 @@ T.check(seen[1] == 0 and seen[2] == 0 and seen[3] == 1, 'the third update makes 
 trees.EVERY_N = 1
 trees.clear()
 
+-- the pass's quick reject: a tile scanned once whose every state-changing distance (the rings' boundaries, its
+-- groups' caps, the solid radius) lies beyond the car's and the view's reach is not scanned again - a drive's
+-- ~5,500 tiles are not all looked at every EVERY_N-th frame. Its settled far state is kept exactly: driving
+-- away in steps thins it at the ring boundaries as before, a big jump scans every tile that pass.
+trees.clear()
+tile('0_0', 4, 50)                       -- at (128, 128); car at (50, 50): all 50 made (want 1.0)
+tile('40_0', 4, 50)                      -- at (10368, 128): far, want 0.2: its first 20 ranks made
+trees.update(3, { x = 50, y = 50 })
+trees.update(3, { x = 50, y = 50 })
+T.check(count() == 70, 'near tile full, far tile at its far rank: ' .. count())
+trees.scanSkipped = 0
+trees.update(3, { x = 63, y = 50 })      -- 13 m: a pass runs (over RECHECK_M); the far tile is beyond 1500+512
+T.check(trees.scanSkipped == 1 and count() == 70, 'the far tile is not scanned again: skipped=' .. tostring(trees.scanSkipped))
+for x = 76, 3000, 13 do trees.update(3, { x = x, y = 50 }) end   -- away in 13 m steps (under the jump guard)
+T.check(count() == 40, 'the near tile thinned to its far rank at the 1500 m boundary, the far one kept: ' .. count())
+trees.update(3, { x = 50, y = 50 })      -- a ~3 km jump in one pass: every tile scanned (the guard), refilled
+T.check(count() == 70, 'a big jump scans all tiles, the near one refilled: ' .. count())
+trees.update(3, { x = 50, y = 50 }, { x = 10368, y = 128 })   -- the camera looks at the far tile
+T.check(count() == 100, 'the tile under the view is scanned and shown, not skipped: ' .. count())
+trees.setFoci({ { x = 10368, y = 128, r = 100, trees = true } })
+trees.scanSkipped = 0
+trees.update(3, { x = 50, y = 50 })      -- a focus within SOLID_M of the far tile: it is scanned (solid for it)
+T.check(trees.scanSkipped == 0, 'a tile near a collision focus is not skipped: skipped=' .. tostring(trees.scanSkipped))
+trees.setFoci({})
+trees.clear()
+
 -- origin rebase: a tile's Forest takes the rebase's transform and its items stay until the new anchor's tiles over it
 -- are filled (2026-10-17: every tree went at a rebase and came back over ~25 s)
 local shift = { apply = function(_, x, y, z) return x, y - 20, z end, beamngQuat = function() return 0, 0, 0, 1 end }

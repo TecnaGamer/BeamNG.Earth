@@ -1131,6 +1131,17 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   end
   t.id = key
   t.furn = tostring(tileKey):match('^[pg]g%d') ~= nil or tostring(tileKey):match('^p') ~= nil  -- (street furniture, rails)
+  -- the largest GROUP_MAX_M cap among its groups (the pass's quick reject: beyond it, band cannot change);
+  -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
+  -- always under the rings' largest finite boundary)
+  local mc = 0
+  local names = t.groups or GROUPS
+  for i = 1, #names do
+    local c = M.GROUP_MAX_M[names[i]]
+    if c and c > mc then mc = c end
+  end
+  t.maxCap = mc
+  t.everScanned = old and old.everScanned or nil
   setTile(key, t)
   dirty = true
   if M.onKeepupTile then M.onKeepupTile(key, t) end       -- (keepup.lua: a debug recorder, off unless a tool starts it)
@@ -1618,6 +1629,15 @@ function M.update(anchorId, player, view, frameMs, fill)
     return
   end
   dirty = false                           -- (set again below by anything this pass leaves undone)
+  -- (the quick reject below assumes the car and the view moved less than its margin since the last pass, so no
+  -- tile's distance crossed a boundary unseen; a bigger jump - a camera cut, a teleport the server has not
+  -- resent the tiles of yet - scans every tile this pass)
+  local prevPass = lastPass
+  local rejectOK = true
+  if prevPass and player then
+    if math.abs(player.x - prevPass.x) + math.abs(player.y - prevPass.y) > 256 then rejectOK = false end
+    if view and prevPass.vx and math.abs(view.x - prevPass.vx) + math.abs(view.y - prevPass.vy) > 256 then rejectOK = false end
+  end
   lastPass = player and { anchor = anchorId, x = player.x, y = player.y, vx = view and view.x, vy = view and view.y,
     clock = stopwatch.new() } or nil
   local budget = M.PER_FRAME * M.EVERY_N
@@ -1704,11 +1724,59 @@ function M.update(anchorId, player, view, frameMs, fill)
     leadM = math.min(M.PROP_LEAD_MAX_M, psp * M.PROP_LEAD_S)
     lhx, lhy = (player.vx or 0) / psp, (player.vy or 0) / psp
   end
+  -- the largest finite ring / cap boundary: beyond it a tile's want cannot change (the 1e9 ring's rank and the
+  -- last TILE_CAP's thinning are constant there); the pass's quick reject below measures against this
+  local ringMaxD = 0
+  for _, r in ipairs(M.RINGS) do if r[1] < 1e8 and r[1] > ringMaxD then ringMaxD = r[1] end end
+  for _, r in ipairs(M.TILE_CAP) do if r[1] < 1e8 and r[1] > ringMaxD then ringMaxD = r[1] end end
   local nOrder = 0
   for li = 1, #tileList do
     local key = tileList[li]
     local t = tiles[key]
     if (not t.geo and t.anchor ~= anchorId) or t.drop or t.flush then goto continue end     -- still being emptied
+    -- (quick reject: a tile scanned at least once, nothing pending or moved, no focus solid for, whose every
+    -- distance that can change its want / band / near - the rings' boundaries, its groups' caps plus the
+    -- furniture lead, the solid radius - lies beyond its radius from the car and the view, is in its settled
+    -- far state: skipping it changes nothing. The pass then scans a drive's ~5,500 tiles only out to that
+    -- radius, not all of them, every EVERY_N-th frame)
+    if rejectOK and t.everScanned and not t.moved and not t.pending and not t.byFocus then
+      local h = t.half or 128
+      local ax = math.abs(player.x - t.cx) - h
+      if ax < 0 then ax = 0 end
+      local ay = math.abs(player.y - t.cy) - h
+      if ay < 0 then ay = 0 end
+      local R = ringMaxD
+      local mc = t.maxCap or 0
+      if mc > R then R = mc end
+      if t.furn then R = R + M.PROP_LEAD_MAX_M end
+      R = R + 512                    -- (past the last boundary by two tile widths: a crossing is caught on the way)
+      if ax * ax + ay * ay > R * R then
+        local skip = not view
+        if view then
+          local vx = math.abs(view.x - t.cx) - h
+          if vx < 0 then vx = 0 end
+          local vy = math.abs(view.y - t.cy) - h
+          if vy < 0 then vy = 0 end
+          skip = vx * vx + vy * vy > R * R
+        end
+        if skip and #foci > 0 then
+          local fr = M.SOLID_M + M.SOLID_HYST_M
+          for _, f in ipairs(foci) do
+            if f.trees then
+              local fx = math.abs(f.x - t.cx) - h
+              if fx < 0 then fx = 0 end
+              local fy = math.abs(f.y - t.cy) - h
+              if fy < 0 then fy = 0 end
+              if fx * fx + fy * fy <= fr * fr then skip = false; break end
+            end
+          end
+        end
+        if skip then
+          M.scanSkipped = (M.scanSkipped or 0) + 1      -- (diagnostics)
+          goto continue
+        end
+      end
+    end
     do
       local dCar = boxDist(player, t)
       local dist = view and math.min(boxDist(view, t), dCar) or dCar
@@ -1884,6 +1952,7 @@ function M.update(anchorId, player, view, frameMs, fill)
       t.shown = want
       t.band = band
       t.near = near
+      t.everScanned = true
       if skipped then t.pending = true; t.scan = { from = skipped, want = want, band = band, near = near }; dirty = true end
     end
     ::nexttile::
