@@ -14415,7 +14415,8 @@ def _level_faces(info, roads, ground, narrow_fn=None):
             mine, theirs = np.full(len(xy), np.nan), np.full(len(xy), np.nan)
             mine[ok] = edge_at(fid, xy[ok], xy[ok] + out_n[ok])
             theirs[ok] = edge_at(f2, q[ok], xy[ok])
-            fc, _fall = grading.level_boundary(o, mine, halves[fid][1], theirs, halves[f2][1], zq - z)
+            fc, _fall = grading.level_boundary(o, mine, halves[fid][1], theirs, halves[f2][1], zq - z,
+                                               grading.level_runs(np.where(np.isfinite(off), zq - z, np.nan)))
             take = np.isfinite(fc) & ~(face <= fc)
             face[take] = fc[take]
             lfid[take] = f2

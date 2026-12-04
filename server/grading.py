@@ -9360,7 +9360,25 @@ def fill_abutment(z, at_end, step=PROFILE_STEP):
     return q[::-1] if at_end else q
 
 
-def level_boundary(o, edge, h, edge_o, h_o, dz):
+def level_runs(dz):
+    """bool (k,): where along one road beside another (dz (k,): the other's height less this one's at each of its
+    points in order, NaN where the other is not beside) a wall stands between them: the cutting wall's rule
+    (roads._wall_runs): it starts where the two stand more than WALL_CUT_M apart and goes on while they stay more than
+    roads.WALL_KEEP_M apart, each run of the other beside it at one side of it on its own. Point by point at WALL_CUT_M
+    a bank hovering round 2 m turned the wall on and off along the road, a step into the higher road's lanes where it
+    went (Boston's Bowker ramp beside its link, 2.10 to 1.91 m apart: #496). Pure."""
+    dz = np.asarray(dz, np.float64)
+    out = np.zeros(dz.shape, bool)
+    for sign in (1.0, -1.0):
+        keep = np.isfinite(dz) & (sign * dz > roadsmod.WALL_KEEP_M)
+        edges = np.flatnonzero(np.diff(np.r_[0, keep.astype(np.int8), 0]))
+        for a, b in zip(edges[::2], edges[1::2]):
+            if (sign * dz[a:b] > WALL_CUT_M).any():
+                out[a:b] = True
+    return out
+
+
+def level_boundary(o, edge, h, edge_o, h_o, dz, wall=None):
     """Where a road meets another running beside it at another level (LEVEL_WALLS_ON), per point (arrays broadcast): o
     the other's centre line's offset from this road's (m), edge / h this road's half width as built on the side facing
     the other (the edge the 3D solve's shoulders fit it to there: grade3d.shoulders, #161; h where they fit it whole)
@@ -9375,16 +9393,19 @@ def level_boundary(o, edge, h, edge_o, h_o, dz):
     and the higher road's edge meet or leave room between them; where they overlap all the same (travel lanes
     overlapping in plan: no band to share), the lower road's edge and band against the higher road's edge, as deep in
     the one's as in the other's. None where the two lie on each other (no ground left to one of them: a bridge the map
-    lacks, the painter's blend). Pure (the grading's level_walls and roads.retaining_walls: the same line)."""
+    lacks, the painter's blend). wall: where a wall stands between the two at all (level_runs along the road), None:
+    where they stand more than WALL_CUT_M apart. Pure (the grading's level_walls and roads.retaining_walls: the same
+    line)."""
     o, edge, h, edge_o, h_o, dz = np.broadcast_arrays(*(np.asarray(v, np.float64)
                                                         for v in (o, edge, h, edge_o, h_o, dz)))
+    wall = np.abs(dz) > WALL_CUT_M if wall is None else np.broadcast_to(np.asarray(wall, bool), dz.shape)
     band = WALL_FLAT_M + WALL_T_M
     near = o < h + h_o + band                           # (the lower road's core and band reach the other's core)
     mine = np.minimum((o + edge + band - edge_o) / 2.0, edge + band) - band     # (the face, this road the lower)
     theirs = np.minimum((o + edge_o + band - edge) / 2.0, edge_o + band) - band  # (the face, the other the lower)
-    face = np.where(near & (dz > WALL_CUT_M) & (mine > 0.0) & (o - mine - WALL_FLAT_M > 0.0), mine, np.nan)
+    face = np.where(near & wall & (dz > 0.0) & (mine > 0.0) & (o - mine - WALL_FLAT_M > 0.0), mine, np.nan)
     fall = o - theirs - band
-    fall = np.where(near & (dz < -WALL_CUT_M) & (theirs > 0.0) & (fall > 0.0), fall, np.nan)
+    fall = np.where(near & wall & (dz < 0.0) & (theirs > 0.0) & (fall > 0.0), fall, np.nan)
     return face, fall
 
 
@@ -9532,7 +9553,8 @@ def level_walls(plans, specs, edges=None):
             theirs = np.full(k, float(ej[0, 0]) if len(ej) else float(q_.half))
             if ok.any() and not (ej == ej[0, 0]).all():     # (one width all along: no need to find where)
                 theirs[ok] = edges_toward(q_.xy, ej, q[ok], mid[ok])
-            face, fall = level_boundary(np.abs(off), mine, p.half, theirs, q_.half, zq - zm)
+            face, fall = level_boundary(np.abs(off), mine, p.half, theirs, q_.half, zq - zm,
+                                         level_runs(np.where(np.isfinite(off), zq - zm, np.nan)))
             top = np.maximum(face + WALL_FLAT_M + WALL_T_M, float(p.road_half))
             for c0, sd in ((0, off > 0.0), (3, off < 0.0)):
                 for cw, row in ((face, (face, zq, top)), (fall, (fall, np.full(k, np.nan), np.full(k, np.nan)))):
