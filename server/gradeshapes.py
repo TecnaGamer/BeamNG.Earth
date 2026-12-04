@@ -234,12 +234,19 @@ def arclen(line):
 
 
 def _seg_hits(a, b):
-    """Plan crossings of polylines a and b: [(i, j, ta, tb, q)]."""
+    """Plan crossings of polylines a and b: [(i, j, ta, tb, q)]. Only b's segments whose box meets a's whole box are
+    tested pairwise (a segment that meets one of a's segments' boxes meets a's): _end_crossings asks a road end's few
+    segments against the other's whole line, and the (a x b) test of a long line was 5.6% of the 3D solve's time (#454)."""
+    if len(a) < 2 or len(b) < 2:
+        return []
     p, r = a[:-1], a[1:] - a[:-1]
     q, sv = b[:-1], b[1:] - b[:-1]
     lo_a, hi_a = np.minimum(a[:-1], a[1:]), np.maximum(a[:-1], a[1:])
     lo_b, hi_b = np.minimum(b[:-1], b[1:]), np.maximum(b[:-1], b[1:])
-    ii, jj = np.nonzero(((lo_a[:, None, :] <= hi_b[None, :, :]) & (hi_a[:, None, :] >= lo_b[None, :, :])).all(2))
+    cand = np.flatnonzero(((lo_b <= hi_a.max(0)) & (hi_b >= lo_a.min(0))).all(1))
+    lb, hb = lo_b[cand], hi_b[cand]
+    ii, jc = np.nonzero(((lo_a[:, None, :] <= hb[None, :, :]) & (hi_a[:, None, :] >= lb[None, :, :])).all(2))
+    jj = cand[jc]
     if not len(ii):
         return []
     R, S, D = r[ii], sv[jj], q[jj] - p[ii]
