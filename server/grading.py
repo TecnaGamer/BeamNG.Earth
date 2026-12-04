@@ -8220,9 +8220,9 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held, beside, decked, portal = (
+    P, z, d, S, r, hs, rs, held, beside, decked, portal, inside = (
         P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
-        decked[order], portal[order])
+        decked[order], portal[order], inside[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
     if portal.any():
         grp = np.cumsum(first) - 1

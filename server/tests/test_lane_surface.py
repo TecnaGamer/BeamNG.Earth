@@ -266,3 +266,22 @@ def test_a_road_ending_by_another_tunnel_s_mouth_keeps_its_ground():
     for tube in (beside, back):
         _z, share = _at_portals([_plan(0.0, 10.0, 10.0)], [(102.0, 0.0)], [tube])
         assert share[0] == 1.0
+
+
+def test_a_road_s_end_at_its_portal_is_its_own_whatever_the_order_of_the_roads_by_it():
+    # (#321: the pick sorted each point's roads but read "beside a road" in their unsorted order, so a road's end at its
+    # portal took another road's flag: Porte Maillot's trunk approaches held their floor round past their start over
+    # the tube's cover, a service road crossing there with 12 m steps)
+    tube = np.array([[100.0, 0.0], [200.0, 0.0]])
+
+    def by(y, rid):
+        x = np.linspace(60.0, 160.0, 21)
+        p = grading.Plan(np.c_[x, np.full_like(x, y)], np.full(len(x), 14.0), 5.0, road_half=3.5)
+        p.rank, p.rid = 5, rid
+        return p
+
+    pts = np.array([[101.0 + i * 0.5, y] for i in range(8) for y in (-2.0, 0.0, 2.0)])
+    for y in (5.0, 7.0):
+        (z0, s0), (z1, s1) = (_at_portals([_plan(0.0, 10.0, 10.0, rid=ra), by(y, rb)], pts, [tube])
+                              for ra, rb in ((5, 1), (1, 5)))
+        assert np.allclose(z0, z1, equal_nan=True) and np.array_equal(s0, s1), y
