@@ -6239,21 +6239,65 @@ def bore_pieces(s, kinds, floor, crossings, min_m=SECTION_MIN_M, soil=BORE_FIT_M
 
 
 def under_ceiling(s, kinds, floor, ceil, min_m=SECTION_MIN_M):
-    """kinds (a tube's sections, at its samples' arcs s) as the builder lays them under the decks and tracks the 3D
-    solve holds over it (ceil: the underside of the lowest one per sample, TUNNEL_CEIL_HOOK; NaN where none): the
-    solver decides where the roads go and the tube conforms (the user's SOP). The tube goes on under them, the piece of
-    a long full section under each a section of its own (bore_pieces), which the sections' sizing fits under it, the
-    deck or track its lid: never opened. The solve clears a road in a tunnel by a truck's headroom, not by the builder's box
-    (raising its clearance to the box made drivability worse elsewhere); opened where the box and its soil had no room,
-    the stretch was a cutting as deep as the ground over the tube, its earth up to the carriageway's edge without a
-    wall: the A25's tubes at Popoli under the street deck the solve made over them (4.1-4.9 m of room for a 5 m box
-    and its soil), 37 m of open road 10 m down in the hillside, ten trucks in its banks (#266, #269). Pure."""
+    """(kinds, starts) of a tube's sections (at its samples' arcs s) as the builder lays them under the decks and
+    tracks the 3D solve holds over it (ceil: the underside of the lowest one per sample, TUNNEL_CEIL_HOOK; NaN where
+    none): the solver decides where the roads go and the tube conforms (the user's SOP). The tube goes on under them,
+    never opened, the deck or track its lid: each run of samples under one where a full tube has no room (its
+    underside less TUNNEL_H under the floor) is a low section of its own with a sample either side, at least min_m long
+    and carried on to its covered run's end where less than min_m would be left beyond it; starts: True where a section
+    begins that its kind alone does not begin (kinds' runs are the sections). The sections' sizing fits that one under
+    the ceiling and leaves the rest of the tube its height: a section is one height, and sized whole to the room under
+    a deck crossing it, the 57 m tube of the Peripherique's trunk under the Porte Maillot stood 4.0 m high from end to
+    end. Opened where the box had no room, the stretch was a cutting as deep as the ground over the tube, its earth up
+    to the carriageway's edge without a wall: the A25's tubes at Popoli under the street deck the solve made over them,
+    37 m of open road 10 m down in the hillside, ten trucks in its banks (#266, #269). Pure."""
+    import roadmesh
     kinds = np.array(kinds, np.int64)
     s = np.asarray(s, np.float64)
     c = np.asarray(ceil, np.float64)
-    under = np.flatnonzero(np.isfinite(c) & (kinds > 0))
-    return bore_pieces(s, kinds, floor, [(float(s[q]), BORE_DIP_STEP_M, float(c[q])) for q in under],
-                       min_m=min_m, soil=0.0)
+    f = np.asarray(floor, np.float64)
+    n = len(kinds)
+    starts = np.zeros(n, bool)
+    on = np.isfinite(c) & (kinds > 0)
+    tight = on & (c - f < roadmesh.TUNNEL_H)
+    i = 0
+    while i < n:
+        if kinds[i] == 0:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and kinds[j + 1] > 0:
+            j += 1
+        pieces, q = [], i                   # (the runs under a ceiling in the covered run i..j with a tight sample)
+        while q <= j:
+            if not on[q]:
+                q += 1
+                continue
+            r = q
+            while r + 1 <= j and on[r + 1]:
+                r += 1
+            if tight[q:r + 1].any():
+                lo, hi = max(i, q - 1), min(j, r + 1)
+                if s[hi] - s[lo] < min_m:
+                    mid = 0.5 * (s[lo] + s[hi])
+                    lo = max(i, int(np.searchsorted(s, mid - min_m / 2, "right")) - 1)
+                    hi = min(j, int(np.searchsorted(s, mid + min_m / 2, "left")))
+                if s[lo] - s[i] < min_m:
+                    lo = i
+                if s[j] - s[hi] < min_m:
+                    hi = j
+                if pieces and lo <= pieces[-1][1] + 1:
+                    pieces[-1] = (pieces[-1][0], max(pieces[-1][1], hi))
+                else:
+                    pieces.append((lo, hi))
+            q = r + 1
+        for lo, hi in pieces:
+            kinds[lo:hi + 1] = 1
+            starts[lo] = lo > i
+            if hi < j:
+                starts[hi + 1] = True
+        i = j + 1
+    return kinds, starts
 
 
 def cover_roads(xy, s, kinds, lines, halves, cover=None):
@@ -11282,12 +11326,13 @@ class TunnelProfiles(BridgeProfiles):
                 # (the 3D solve's line is the floor: it cleared what crosses over the tube itself; the sections' dips,
                 # fits and smoothing put Riva Pontera's floor 2.2 m under it at the portal, a 54x lift past the limit)
                 floor = np.where(np.isfinite(shaped), shaped, floor)
+            starts = np.zeros(len(kinds), bool)
             if ceil is not None:
-                kinds = under_ceiling(s, kinds, floor, ceil)
+                kinds, starts = under_ceiling(s, kinds, floor, ceil)
             secs, i = [], 0
             while i < len(kinds):
                 j = i
-                while j + 1 < len(kinds) and kinds[j + 1] == kinds[i]:
+                while j + 1 < len(kinds) and kinds[j + 1] == kinds[i] and not starts[j + 1]:
                     j += 1
                 secs.append((i, j, int(kinds[i])))
                 i = j + 1
@@ -11341,7 +11386,10 @@ class TunnelProfiles(BridgeProfiles):
                         room = min(room, fit)
                     if fit is not None and fit < th:
                         th = float(max(fit, low_h))
-                up = None if ceil is None else ceil[a:b + 1] - floor[a:b + 1]
+                # (its first sample is the end of the section before, sized there: the last point under a deck that
+                # under_ceiling cut off as a section of its own is not the next one's)
+                a1 = a + 1 if n > 0 else a
+                up = None if ceil is None else ceil[a1:b + 1] - floor[a1:b + 1]
                 if up is not None and np.isfinite(up).any():
                     # (the vault under the underside of every deck and track the 3D solve holds over the tube, never
                     # through it, the deck or track the box's lid (the coordinator's rule on #269): sized from the ground

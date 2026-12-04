@@ -167,13 +167,24 @@ def test_under_a_deck_or_track_the_tube_goes_on_its_section_of_its_own():
     low = (s >= 140) & (s <= 152)           # (a deck 4.5 m over the floor: no room for a 5 m box and its soil)
     high = (s >= 300) & (s <= 312)          # (a track whose bed leaves 6 m)
     ceil[low], ceil[high] = 104.5, 106.0
-    got = roads.under_ceiling(s, kinds, floor, ceil)
+    got, starts = roads.under_ceiling(s, kinds, floor, ceil)
     assert (got > 0).all(), "never opened under them: no cutting in the hill beside the deck"
     assert (got[low] == 1).all() and (got[high] == 1).all(), "the piece under each a section of its own"
     assert (got[(s < 120) | (s > 330)] == 2).all() and (got[(s > 170) & (s < 280)] == 2).all()
     roomy = np.full(len(s), np.nan)
     roomy[low] = 100.0 + 7.0                # (a deck 7 m over the floor: a full tube fits under it, nothing split)
-    assert (roads.under_ceiling(s, kinds, floor, roomy) == 2).all()
+    got, starts = roads.under_ceiling(s, kinds, floor, roomy)
+    assert (got == 2).all() and not starts.any()
+    # (a low box 60 m long under one deck: the piece under it a section of its own, the rest of the box keeps its own
+    # height, never sized whole to the room under the deck)
+    box = np.where((s >= 100) & (s <= 160), 1, 0)
+    under = np.full(len(s), np.nan)
+    under[(s >= 128) & (s <= 132)] = 104.2
+    got, starts = roads.under_ceiling(s, box, floor, under)
+    assert (got == box).all(), "kinds as they were: the box goes on"
+    cut = np.flatnonzero(starts)
+    assert len(cut) == 2 and s[cut[0]] < 128 and s[cut[1]] > 132, "the piece under the deck begins and ends a section"
+    assert s[cut[1]] - s[cut[0]] >= roads.SECTION_MIN_M - 1e-9
 
 
 def test_a_track_over_what_passes_under_it_is_a_rail_decks_depth():
