@@ -159,6 +159,11 @@ class _State:
         import fra
         self.fra = fra.Crossings(cache_dir, net) if roads else None     # (the US's level crossings' devices)
         self.grading = bool(grading) and self.md is not None
+        # (a process that does not grade has no 3D solve to read: the roads it paints keep the map's own ranges, roads'
+        # "@map" mode, not grading's hook, which warned of a missing plan store from every such worker: TerrainDriveTest's
+        # --roads off failed on it, #456. The process's state says which, either way: a test's states one after another)
+        import roads as _roads
+        _roads.SOLVED_DECKS_HOOK = gradingmod._solved_decks_hook if self.grading else None
         if self.grading:
             # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
             self.md.plan_store_fn = self.store

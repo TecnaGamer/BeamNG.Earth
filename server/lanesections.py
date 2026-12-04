@@ -22,10 +22,11 @@ import mapgeom
 import railtags
 
 ON = os.environ.get("BNE_LANE_SECTIONS", "on").lower() not in ("off", "0", "false")
-VERSION = 4                 # (mapdata.versions(): the derived caches are built again when it changes; 2: a link's
+VERSION = 5                 # (mapdata.versions(): the derived caches are built again when it changes; 2: a link's
                             # mouth on its bridge or tunnel stays on its joint, _structure_mouth; 3: every section
                             # carries its road's most lanes, LANE_MAX; 4: every section on the map's line with its own
-                            # placement=*, laid by the build: GitHub fork #331)
+                            # placement=*, laid by the build: GitHub fork #331; 5: its profile's "base", the lanes its
+                            # road keeps: a divided road's cap leaves its added lanes be, roads._section_bases, #352)
 PROFILE = "lane_section_profile"
 LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave the road before it was split
                                 # (roads._lane_evidence of the unsplit layer): its mapped width is judged by them

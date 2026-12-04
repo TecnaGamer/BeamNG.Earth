@@ -493,11 +493,29 @@ class ServerSurfaceTest(unittest.TestCase):
         self.make(surface=off, mapdata=types.SimpleNamespace())
         self.assertFalse(off.gas_pads)
 
-    def test_block_worker_paints_pads(self):
+    def test_a_block_worker_that_does_not_grade_reads_the_maps_ranges(self):
+        # (no 3D solve in such a process: roads' "@map" mode, never grading's hook and its warning of a missing plan
+        # store, which failed TerrainDriveTest's --roads off, #456; a grading one's hook is grading's)
         import blockworker
+        import grading
+        import roads
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        st = blockworker._State(tmp.name, True, False, False, False, True, gas_stations=True)
+        self.addCleanup(setattr, roads, "SOLVED_DECKS_HOOK", roads.SOLVED_DECKS_HOOK)
+        blockworker._State(tmp.name, True, False, False, False, True)
+        self.assertIsNone(roads.SOLVED_DECKS_HOOK)
+        self.assertEqual(roads._mode(), "@map")
+        st = blockworker._State(tmp.name, True, True, True, False, False)
+        self.assertTrue(st.grading)
+        self.assertIs(roads.SOLVED_DECKS_HOOK, grading._solved_decks_hook)
+
+    def test_block_worker_paints_pads(self):
+        import blockworker
+        import roads
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(setattr, roads, "SOLVED_DECKS_HOOK", roads.SOLVED_DECKS_HOOK)    # (a worker that does not
+        st = blockworker._State(tmp.name, True, False, False, False, True, gas_stations=True)   # grade: none, #456)
         self.assertTrue(st.surface.gas_pads)
         old, blockworker._s = getattr(blockworker, "_s", None), st
         try:                            # (the server's pads for the block, taken in: build / base_photo fuel_pads)
