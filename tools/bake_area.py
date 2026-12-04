@@ -26,6 +26,10 @@ import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back be
 os.environ["BNE_ROADZ_HK"] = "off"
 os.environ["BNE_HKDTM"] = "off"
 os.environ["BNE_ROADZ_TLM"] = "off"
+# (the Experimental switches on by default, as a default player's launcher gives them, experimental.DEFAULT_ON: before
+# any planning module is imported, they read the switches at import; one set by hand kept)
+import experimental  # noqa: E402
+experimental.apply_defaults(os.environ)
 
 
 def _worker(args):

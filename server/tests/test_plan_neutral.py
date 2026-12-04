@@ -524,7 +524,8 @@ def _switch_env(var):
         return dict(PAGE_SWITCHES[var])
     for sid, env, needs in experimental.FEATURES:
         if var in env:
-            return experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})})
+            return experimental.env_for({"version": 5, **{d: False for d in experimental.DEFAULT_ON}, sid: True,
+                                          **({needs: True} if needs else {})})
     return {var: "on"}
 
 
@@ -879,7 +880,8 @@ class KeysTest(unittest.TestCase):
         base = self.keys({})
         seen = 0
         for sid, _env, needs in experimental.FEATURES:
-            env = experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})})
+            env = experimental.env_for({"version": 5, **{d: False for d in experimental.DEFAULT_ON}, sid: True,
+                                          **({needs: True} if needs else {})})
             if not set(env) <= set(revisit.PLAN_NEUTRAL):
                 continue
             seen += 1

@@ -4329,6 +4329,11 @@ function M.restartServer()
   if not st.restartable then
     return false, 'this world server was not started by the BeamNG.Earth app: restart it by hand'
   end
+  -- (the server reads a different user folder's settings file: a restart would start it with that file again, so a
+  -- choice made here stays pending; close the game and BeamNG.Earth and start again, Codex r277 #6)
+  if st.userDirMismatch then
+    return false, 'the world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again'
+  end
   -- (the key the server wrote in our own folder: only the game can ask, server srvrestart.write_key)
   local key = M.restartKey()
   if not key then

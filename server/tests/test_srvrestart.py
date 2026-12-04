@@ -50,8 +50,45 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(v["serverPriority"], "low")
         self.assertIs(v["models3dmr"], True)
         for sid in experimental.IDS:
-            self.assertIs(v[sid], False, sid)
+            self.assertIs(v[sid], sid in experimental.DEFAULT_ON, sid)      # (on by default: tq279)
         self.assertEqual(srvrestart.view(None), v, "no file: the defaults")
+
+    def test_a_run_without_a_supervisor_shows_what_it_runs(self):
+        # (earthd --user-dir by hand: the file's default-on switches were never applied, Codex r277 #5)
+        v, _ = srvrestart.start_view(None, environ={}, settings={"version": 5})
+        self.assertFalse(v["expDropRails"])
+        v, _ = srvrestart.start_view(None, environ={"BNE_DROP_RAILS": "on"}, settings={"version": 5})
+        self.assertTrue(v["expDropRails"])
+        # a supervisor's switch set by hand to off: fixed, published as it runs
+        part = srvrestart.supervisor_part({"version": 5}, {"BNE_DROP_RAILS": "off"}, {"BNE_DROP_RAILS": "off"})
+        self.assertIn("expDropRails", part["fixed"])
+        self.assertFalse(part["values"]["expDropRails"])
+
+    def test_default_on_switches_as_the_mod_holds_them(self):
+        # (tq279: the v5 migration; a version-5 file's false kept; experimental.value is the one rule)
+        for sid in ("roadSigns", "expDropRails", "expCliffWalls"):
+            self.assertIn(sid, experimental.DEFAULT_ON)
+            self.assertIs(srvrestart.view({"version": 4, sid: False})[sid], True, sid)
+            self.assertIs(srvrestart.view({"version": 5})[sid], True, sid)
+            self.assertIs(srvrestart.view({"version": 5, sid: False})[sid], False, sid)
+            self.assertIs(srvrestart.view({"version": 5, sid: "maybe"})[sid], True, "the mod's default: " + sid)
+        # a default file: nothing looks set by hand; a version-4 file's start view equals the mod's migrated values
+        d = {"version": 4, "expDropRails": False}
+        env = self.applied(d)
+        part = json.loads(env[srvrestart.START_ENV])
+        self.assertEqual(part["fixed"], [])
+        self.assertTrue(part["values"]["expDropRails"])
+        with tempfile.TemporaryDirectory() as folder:
+            write_settings(folder, d)
+            v, fixed = srvrestart.start_view(folder, env, square=1.0)
+            self.assertEqual(v, srvrestart.view(d, env), "no restart pending")
+        # turned off on the page (saved as version 5): pending until the restart, off after it
+        off = {"version": 5, "expDropRails": False}
+        self.assertNotEqual(srvrestart.view(off)["expDropRails"], part["values"]["expDropRails"])
+        env2 = self.applied(off)
+        self.assertNotIn("BNE_DROP_RAILS", env2)
+        self.assertFalse(json.loads(env2[srvrestart.START_ENV])["values"]["expDropRails"])
+        self.assertEqual(json.loads(env2[srvrestart.START_ENV])["fixed"], [])
 
     def test_values_as_the_server_takes_them(self):
         v = srvrestart.view({"version": 3, "groundGrid": "2", "serverCores": "3", "serverPriority": "normal",
@@ -62,8 +99,9 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(srvrestart.view({"serverCores": "7"})["serverCores"], "auto", "not a choice: Auto, as cpupin")
         self.assertEqual(srvrestart.view({"quality": "low"})["groundGrid"], "2", "a file without it: its preset's")
         self.assertEqual(srvrestart.view({"quality": "low", "groundGrid": "1"})["groundGrid"], "1")
-        # (road signs before settings version 3: the hidden switch's old default, not a choice: experimental.chosen)
-        self.assertIs(srvrestart.view({"version": 2, "roadSigns": True})["roadSigns"], False)
+        # (road signs before settings version 5: on, the default since then: experimental.value)
+        self.assertIs(srvrestart.view({"version": 2, "roadSigns": True})["roadSigns"], True)
+        self.assertIs(srvrestart.view({"version": 5, "roadSigns": False})["roadSigns"], False)
 
     def applied(self, settings, base=None):
         """A supervisor's environment for settings (as launcher.start_server / start.server_env build it)."""
@@ -119,27 +157,27 @@ class ViewTest(unittest.TestCase):
 
     def test_supervisor_part_and_start_view(self):
         with tempfile.TemporaryDirectory() as folder:
-            d = {"version": 3, "expDropRails": True, "serverCores": "2"}
+            d = {"version": 3, "expAiTunnels": True, "serverCores": "2"}
             write_settings(folder, d)
             env = self.applied(d)
             self.assertEqual(env[srvrestart.ENV], "1")
             self.assertEqual(env[srvrestart.TIMES_ENV], "100.000,200.500")
             part = json.loads(env[srvrestart.START_ENV])
             self.assertEqual(set(part["values"]), set(experimental.IDS), "only what the supervisor applies")
-            self.assertTrue(part["values"]["expDropRails"])
+            self.assertTrue(part["values"]["expAiTunnels"])
             self.assertEqual(part["fixed"], [], "nothing set by hand")
             self.assertTrue(srvrestart.restartable(env))
             self.assertFalse(srvrestart.restartable({}))
             # the player changes the file while the server starts: the switches are what the supervisor applied, the
             # server's own settings what it read itself
-            write_settings(folder, {"version": 3, "expDropRails": False, "serverCores": "4"})
+            write_settings(folder, {"version": 3, "expAiTunnels": False, "serverCores": "4"})
             v, fixed = srvrestart.start_view(folder, env, square=1.0)
-            self.assertTrue(v["expDropRails"])
+            self.assertTrue(v["expAiTunnels"])
             self.assertEqual((v["serverCores"], fixed), ("4", []))
             # a broken or odd hand-over changes nothing it should not
-            for bad in ("{broken", json.dumps({"values": {"serverCores": "8", "expDropRails": "yes"}, "fixed": [3, "x"]})):
+            for bad in ("{broken", json.dumps({"values": {"serverCores": "8", "expAiTunnels": "yes"}, "fixed": [3, "x"]})):
                 v, fixed = srvrestart.start_view(folder, {srvrestart.START_ENV: bad})
-                self.assertEqual((v["serverCores"], v["expDropRails"], fixed), ("4", False, []), bad)
+                self.assertEqual((v["serverCores"], v["expAiTunnels"], fixed), ("4", False, []), bad)
 
     def test_ground_grid_is_what_is_in_force(self):
         """Codex 2026-11-15: start.py never applied Ground grid, yet the hello reported the file's 2 m as active (the
@@ -600,7 +638,8 @@ class SettingsReadOnceTest(unittest.TestCase):
                 for p in reversed(ps):
                     p.stop()
         self.check(env, got)
-        self.assertEqual(ids, ["expAiTunnels"])
+        self.assertEqual(ids, ["roadSigns", "expDropRails", "expCliffWalls", "expAiTunnels"])   # (a version-4 file: the
+        # default-on switches on, tq279)
 
     def raising_reads(self):
         """experimental.read_settings raises first (RecursionError: a deeply nested file), A after (the page saved)."""
@@ -628,6 +667,10 @@ class SettingsReadOnceTest(unittest.TestCase):
         self.assertNotIn(srvrestart.GEN_GROUND_ENV, env)
         part = json.loads(env[srvrestart.START_ENV])
         self.assertFalse(part["values"].get("expAiTunnels"), "START_ENV of the same {} (not the later file)")
+        for sid, feature_env, _n in experimental.FEATURES:     # (the default-on switches: the defaults' on-values)
+            if sid in experimental.DEFAULT_ON:
+                self.assertTrue(part["values"][sid], sid)
+                self.assertTrue(all(env.get(k) == v for k, v in feature_env.items()), sid)
 
     def test_launcher_start_server_reader_raising(self):
         import launcher
@@ -659,7 +702,7 @@ class SettingsReadOnceTest(unittest.TestCase):
                 for p in reversed(ps):
                     p.stop()
         self.check_defaults(env, got)
-        self.assertEqual(ids, [])
+        self.assertEqual(ids, sorted(experimental.DEFAULT_ON, key=experimental.IDS.index), "the defaults' ids")
 
     def test_deeply_nested_file_is_unreadable_not_raising(self):
         import cpupin
@@ -683,7 +726,9 @@ class SettingsReadOnceTest(unittest.TestCase):
         self.assertIsInstance(args.settings_error, RecursionError)
         with mock.patch.object(experimental, "read_settings", side_effect=AssertionError("read again")):
             values, _fixed = srvrestart.start_view(None, environ={}, settings=args.settings_file)
-        self.assertEqual(values, srvrestart.view({}, {}) | {"groundSource": values["groundSource"]},
+        # (no supervisor's view here: the switches as the empty environment runs them, all off, Codex r277 #5)
+        self.assertEqual(values, srvrestart.view({}, {}) | {"groundSource": values["groundSource"]}
+                         | {sid: False for sid in experimental.IDS},
                          "the defaults' view")
 
 

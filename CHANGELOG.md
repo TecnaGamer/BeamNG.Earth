@@ -271,6 +271,13 @@ What changed in each release of BeamNG.Earth, newest first.
   without holding back the rest of the area.
 
 ### Changed
+- **Road signs**, **Guard rails at drops** and **Rock faces in deep road cuts** are now on by default (they were
+  Experimental switches, off by default). They should add ordinary road signs where the road data implies them (Ukraine,
+  Czechia, Poland and Germany so far), steel guard rails where the ground falls away beside paved country roads, and rock
+  faces in deep road cuts. They are still being tested: you can switch each off again under Settings > Experimental, from
+  the next world server restart. Settings saved by an earlier version had them off as the old default, so the update
+  turns them on once for existing players too; an off you choose from now on is kept. Places you visited before may be
+  built again once. They change no road plans, so the prebuilt shared world data should still be used.
 - With the weather set to Off, the mod should do much less weather work each frame: the per-frame level lookups stop once the
   active effects have finished winding down (the fog work, 4 times a second, can still run with a fixed view distance or
   in the high 3D map), and a wet look, aquaplaning or storm effect that fails should no longer

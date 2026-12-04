@@ -68,12 +68,8 @@ def view(settings, environ=None):
     out["serverCoreClass"] = core_class if core_class in cpupin.CORE_CLASSES else "auto"
     out["serverPriority"] = "normal" if str(d.get("serverPriority", "low")) == "normal" else "low"
     out["models3dmr"] = d.get("models3dmr") is not False
-    try:
-        version = int(d.get("version") or 1)
-    except (TypeError, ValueError, OverflowError):
-        version = 1
     for sid in experimental.IDS:
-        out[sid] = d.get(sid) is True and version >= experimental.SINCE_VERSION.get(sid, 0)
+        out[sid] = experimental.value(d, sid)     # (the one rule: the default-on switches and the v5 migration too)
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
@@ -141,6 +137,9 @@ def supervisor_part(settings, env, base_env):
         fixed.append("groundSource")    # (BNE_GEN_GROUND set by hand: the page cannot change it)
     import cliffsettings
     values = {sid: v[sid] for sid in experimental.IDS}
+    for sid in experimental.IDS:     # (one the page cannot change: as it runs, Codex r277 #5)
+        if sid in fixed:
+            values[sid] = experimental.env_value(env, sid)
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
     return {"values": values, "fixed": fixed}
@@ -182,6 +181,11 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
     except ValueError:
         given = {}
     fixed = {k for k in hand if k in out}
+    if not isinstance(given, dict) or not isinstance(given.get("values"), dict):
+        # (no supervisor's view, earthd run by hand: the switches as this process's environment has them, not the
+        # file's wish, which nothing applied; Codex r277 #5: a default-on switch would show on while it runs off)
+        for sid in experimental.IDS:
+            out[sid] = experimental.env_value(environ, sid)
     if isinstance(given, dict):
         values = given.get("values")
         if isinstance(values, dict):

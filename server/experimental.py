@@ -9,7 +9,9 @@ starts: launcher.start_server (the app) and start.py (a source install, run_serv
 the server's environment, never the server itself part way (a worker on, the main process off). A change on the page
 holds from the next start of BeamNG.Earth.
 
-Defaults: every switch off, as before, and NOTHING added to the environment for a switch that is off: every BNE_*
+Defaults: most switches off, and NOTHING added to the environment for a switch that is off; the switches of DEFAULT_ON
+are on by default (a default-on switch adds its on-values unless the player's settings file of DEFAULT_ON_SINCE or newer
+says false; an entry point without a settings file applies default_env()). Every BNE_*
 variable set is in the cache keys (revisit.code_key / switches_key: the road plans, cell facts, road tiles, blocks;
 decisions.vkey_doc: the shared decision archives, built with the default switches), so an "off" written out would make
 other keys for the same world and lose the archives. A variable already in the environment (set by hand) is kept.
@@ -101,6 +103,15 @@ IDS = tuple(f[0] for f in FEATURES)
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on
 # by default (and hidden) before version 3, its true then was the old default, not the player's choice
 SINCE_VERSION = {"roadSigns": 3}
+# The switches on by default (the user, 2026-12-04, tq279: the plan-neutral three, revisit.PLAN_NEUTRAL, so the plans'
+# and facts' keys and the shared archives stay the old default's). A settings file older than DEFAULT_ON_SINCE
+# (settings.lua M.VERSION 5) had these off as the old default, not as a choice: they count as on there (the v5
+# migration, settings.lua M.DEFAULT_ON); from that version a player's false is kept. Per switch (Codex r277 #8): a
+# switch made default-on in a later version gets that version here and in settings.lua M.DEFAULT_ON, so the v5 offs of
+# the earlier ones stay. On is "on" as the old opt-in was (the same keys); off adds nothing (the old default's keys).
+DEFAULT_ON_SINCE = {"roadSigns": 5, "expDropRails": 5, "expCliffWalls": 5}
+DEFAULT_ON = frozenset(DEFAULT_ON_SINCE)
+OFF_VALUES = ("", "off", "0", "no", "false")    # (an environment value that leaves a switch off: env_value)
 
 
 def read_settings(user_dir):
@@ -127,17 +138,47 @@ def read_settings(user_dir):
     return {}
 
 
+def _version(settings):
+    """The file's version as the mod reads it (settings.lua: tonumber(data.version) or 1): a number, or a string that
+    reads as one ("5", "5.0"); anything else 1 (Codex r277 #4: "5.0" was 1 here, 5 in the mod)."""
+    v = settings.get("version")
+    if isinstance(v, bool) or v is None:
+        return 1
+    if isinstance(v, str):
+        try:
+            v = float(v.strip())
+        except ValueError:
+            return 1
+    if not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+        return 1
+    return v
+
+
+def _is_off(v):
+    """A stored value the mod's settings.lua validate() reads as false (false, "false", 0)."""
+    return v is False or v == "false" or (type(v) in (int, float) and v == 0)
+
+
+def value(settings, sid):
+    """Whether the settings dict turns the switch sid on (its needed setting not checked): the one rule of the server
+    (chosen(), srvrestart.view) and the mod (settings.lua M.load). A default-off switch: on only for exactly true in a
+    file of SINCE_VERSION or newer. A default-on switch (DEFAULT_ON): on in a file older than DEFAULT_ON_SINCE (the v5
+    migration) and, from then, unless the value is one the mod reads as false (false, "false", 0); a missing key or a
+    value the mod rejects ("maybe") keeps the mod's default, on."""
+    if not isinstance(settings, dict):
+        settings = {}
+    version = _version(settings)
+    if sid in DEFAULT_ON:
+        if version < DEFAULT_ON_SINCE[sid]:
+            return True
+        return not _is_off(settings.get(sid))
+    return settings.get(sid) is True and version >= SINCE_VERSION.get(sid, 0)
+
+
 def chosen(settings):
-    """The ids of FEATURES the settings dict turns on (a value of exactly true; its needed setting on too)."""
-    try:
-        version = int(settings.get("version") or 1)
-    except (TypeError, ValueError, OverflowError):
-        version = 1
-
-    def on(sid):
-        return settings.get(sid) is True and version >= SINCE_VERSION.get(sid, 0)
-
-    return [sid for sid, _env, needs in FEATURES if on(sid) and (needs is None or on(needs))]
+    """The ids of FEATURES the settings dict turns on (value(); its needed setting on too)."""
+    return [sid for sid, _env, needs in FEATURES
+            if value(settings, sid) and (needs is None or value(settings, needs))]
 
 
 def env_for(settings):
@@ -147,6 +188,27 @@ def env_for(settings):
     for sid in chosen(settings):
         out.update(by_id[sid])
     return out
+
+
+def env_value(environ, sid):
+    """Whether environ (a server's environment) has the switch sid on: each of its variables set, to no off value (what
+    a server started without a supervisor's view runs with: srvrestart.start_view, supervisor_part's fixed ones)."""
+    by_id = {f[0]: f[1] for f in FEATURES}
+    return all(str(environ.get(k) or "").strip().lower() not in OFF_VALUES for k in by_id[sid])
+
+
+def default_env():
+    """{variable: value} of the default switches (a player with no settings file): what an entry point that plans for
+    default players without reading a settings file (tools/build_decisions.py, server/sharehelper.py,
+    tools/bake_area.py) puts into its environment with setdefault. Tests, gates and the corpus leave it out."""
+    return env_for({})
+
+
+def apply_defaults(environ):
+    """default_env() into environ, a variable already set there kept."""
+    for k, v in default_env().items():
+        environ.setdefault(k, v)
+    return environ
 
 
 def apply(environ, user_dir, d=None):

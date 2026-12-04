@@ -165,11 +165,11 @@ export const settingsSchema = [
   },
   {
     // the BNE_* build switches a player may turn on (server/experimental.py FEATURES: the launcher starts the server
-    // with them; settings.lua SCHEMA); all off by default
+    // with them; settings.lua SCHEMA); off by default but for settings.lua M.DEFAULT_ON (experimental.DEFAULT_ON_SINCE)
     name: "Experimental",
-    intro: "Features still being tested, all off by default. Each takes effect when the world server restarts (the Restart world server button at the top of the page; the game stays open). With any of them on, BeamNG.Earth builds every place itself (the prebuilt shared world data is made for the default settings) and builds places you visited again, so first visits load more slowly.",
+    intro: "Features still being tested. Most are off by default; the ones marked on by default are on unless you turn them off here. Each takes effect when the world server restarts (the Restart world server button at the top of the page; the game stays open). Changing a switch from its default can make BeamNG.Earth build some places itself (the prebuilt shared world data is made for the default settings) and build places you visited again, so first visits may load more slowly.",
     items: [
-      { id: "roadSigns", type: "bool", default: false, name: "Road signs", desc: "Experimental. Ordinary signs where the road data implies them: no entry, dead end, crossings, bends, roundabouts, give way and stop, tunnels, bus stops, in Ukraine, Czechia, Poland and Germany. Needs Roads. Turning it off applies at once.",
+      { id: "roadSigns", type: "bool", default: true, name: "Road signs", desc: "On by default and still being tested: turn it off here if it looks wrong. Ordinary signs where the road data implies them: no entry, dead end, crossings, bends, roundabouts, give way and stop, tunnels, bus stops, in Ukraine, Czechia, Poland and Germany. Needs Roads. Turning it off applies at once.",
         note: RESTART_NOTE },
       { id: "expNlRoadSigns", type: "bool", default: false, name: "Dutch road signs", desc: "Experimental. A first set of the Netherlands' own road signs, drawn by the Road signs above. Needs Road signs.",
         note: RESTART_NOTE, showIf: c => c.roadSigns === true },
@@ -181,7 +181,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expEuScenery", type: "bool", default: false, name: "French and European road scenery", desc: "Experimental. Across Europe: each country's own steel guardrails (also along motorway edges where none is mapped), sign faces, bus stops and street edges (kerbs and pavements). In France also: French road markings and edge paint on country roads, bend and traffic signs, speed cameras, utility poles and regional house styles (untyped small buildings in housing areas become houses). Partly estimated where the map has no data.",
         note: RESTART_NOTE },
-      { id: "expDropRails", type: "bool", default: false, name: "Guard rails at drops", desc: "Experimental. Steel guard rails along paved country roads wherever the ground falls away steeply beside the road (high embankments, cliffs, the valley side of mountain roads), where none is mapped.",
+      { id: "expDropRails", type: "bool", default: true, name: "Guard rails at drops", desc: "On by default and still being tested: turn it off here if it looks wrong. Steel guard rails along paved country roads wherever the ground falls away steeply beside the road (high embankments, cliffs, the valley side of mountain roads), where none is mapped.",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "Widened entrances", desc: "Experimental. Driveways and service roads widen where they meet the street, as real entrances and parking lot mouths do.",
         note: RESTART_NOTE },
@@ -199,7 +199,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expRoadFollow", type: "bool", default: false, name: "Roads follow the land", desc: "Experimental. Roads keep more of the real hills and dips in the ground under them instead of being smoothed flat. Best where the elevation comes from lidar (most of the US and much of Europe); on the coarse global elevation roads get bumpier. Motorways and trunk roads are unchanged.",
         note: RESTART_NOTE },
-      { id: "expCliffWalls", type: "bool", default: false, name: "Rock faces in deep road cuts", desc: "Experimental. Where a country road runs through a deep cutting, the sides become rock faces instead of dry-stone walls.",
+      { id: "expCliffWalls", type: "bool", default: true, name: "Rock faces in deep road cuts", desc: "On by default and still being tested: turn it off here if it looks wrong. Where a country road runs through a deep cutting, the sides become rock faces instead of dry-stone walls.",
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "Ground over shallow tunnels", desc: "Experimental. Puts back the ground or deck the elevation data leaves out over short tunnels under a road (cut-and-cover underpasses), so the road on top does not dip into a pit. Costs some world building time.",
         note: RESTART_NOTE },

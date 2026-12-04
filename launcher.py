@@ -732,17 +732,23 @@ def ground_square_setting(user_dir, settings=None):
 def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py: the BNE_* build switches the player turned
     on) into env, the server's environment, before it starts: its modules read them at import, in every process alike.
-    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); one set by hand
-    stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
+    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); a default-on switch
+    (experimental.DEFAULT_ON) adds its on-values unless the file says off; one set by hand stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
         ids = experimental.apply(env, user_dir, d=settings)
-    except Exception as e:      # (an unreadable file: the defaults)
-        say(f"The experimental settings were not read ({type(e).__name__}: {e}); they stay off.")
-        return []
+    except Exception as e:      # (an unreadable file: the defaults, the default-on switches too)
+        say(f"The experimental settings were not read ({type(e).__name__}: {e}); the defaults apply.")
+        try:
+            import experimental
+            experimental.apply_defaults(env)
+            return experimental.chosen({})
+        except Exception as e2:     # (experimental itself not importable: nothing can apply them)
+            say(f"The experimental switches could not be set up ({type(e2).__name__}: {e2}); they are all off.")
+            return []
     if ids:
         say("Experimental features on (the settings page): " + ", ".join(ids))
     return ids

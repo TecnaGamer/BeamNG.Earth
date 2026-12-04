@@ -126,7 +126,8 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   where the limit changes, past major junctions and motorway entrances, and as reminders on long roads; the US
   "SPEED LIMIT" panel, Canada's "MAXIMUM" panel, and elsewhere the round red-ring sign (mph in the UK). The Highway
   signs setting switches them too.
-- Road signs (experimental, off by default; Settings > Experimental > Road signs, from the next world server restart): no-entry signs where a one-way road ends, dead-end signs, pedestrian-crossing signs at marked crossings without signals, sharp-bend and double-bend warnings, roundabout signs, signal warnings, motorway and living-street signs, one-way signs, narrowing and side-road warnings, chevron boards, give way and stop, tunnel, bus stop, car park, pedestrian zone and cycle path signs, drawn from vectors on one atlas per sign system (Czechia, Germany, Poland, Ukraine so far); a sign stands only where the road data implies it.
+- Road signs (on by default and still being tested; turn them off under Settings > Experimental > Road signs, from the
+  next world server restart): no-entry signs where a one-way road ends, dead-end signs, pedestrian-crossing signs at marked crossings without signals, sharp-bend and double-bend warnings, roundabout signs, signal warnings, motorway and living-street signs, one-way signs, narrowing and side-road warnings, chevron boards, give way and stop, tunnel, bus stop, car park, pedestrian zone and cycle path signs, drawn from vectors on one atlas per sign system (Czechia, Germany, Poland, Ukraine so far); a sign stands only where the road data implies it.
   signs setting switches them too. In Germany, with the town signs on, the general limits are not posted, as there:
   no 50 at a town's entry sign (the sign itself sets the 50) or in town, no 100 outside towns, except where a lower
   limit ends.
@@ -455,9 +456,12 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   only the game itself can ask (with a key the server writes in the game's own folder), at most five restarts in ten
   minutes (then the button is refused for a while and the server keeps running); a setting forced in the server's
   environment by hand is not offered.
-- **Experimental** settings page: features still being tested, all off by default, each from the next world server
+- **Experimental** settings page: features still being tested, most off by default, each from the next world server
   restart (the app's launcher, or `start.py` for a source install, starts the world server with the `BNE_*`
-  switch each stands for: server/experimental.py). With any of them on, the server builds every place itself (the
+  switch each stands for: server/experimental.py). **Road signs**, **Guard rails at drops** and **Rock faces in deep
+  road cuts** are on by default (a settings file from before 1.11 gets them on once; an off chosen since is kept); the
+  decision builder, the BeamMP helper and `tools/bake_area.py` use the same defaults, while tests, gates and the corpus
+  run with every switch off. With a switch away from its default, the server may build some places itself (the
   shared prebuilt world data is made for the defaults) and rebuilds places you visited. **Road signs** and **Dutch road
   signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
   edges; in France also its markings, bend and traffic signs, speed cameras, utility poles and regional houses);

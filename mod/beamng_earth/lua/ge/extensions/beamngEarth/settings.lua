@@ -31,10 +31,17 @@ local credits = require('beamngEarth/credits')
 local places = require('beamngEarth/places')
 
 M.FILE = '/settings/beamngEarth.json'
-M.VERSION = 4     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
+M.VERSION = 5     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
                   -- 3: road signs off by default, a real switch (a version-2 file's roadSigns = true was the hidden default)
                   -- 4: the generated ground by default (groundSource; a version-3 file's expGenGround = false was the
                   --    Experimental switch's default, not a choice of the photos: server srvrestart.GROUND_SOURCE_SINCE)
+                  -- 5: road signs, guard rails at drops and rock faces on by default (M.DEFAULT_ON; a version-4-or-
+                  --    older file's false was the old default: server experimental.DEFAULT_ON / DEFAULT_ON_SINCE)
+-- The Experimental switches on by default, each with the version that made it so (tq279, the user 2026-12-04; server
+-- experimental.DEFAULT_ON_SINCE, the same table): a file older than that had it off as the old default, so M.load turns
+-- it on there once; a false saved in a file of that version or newer is the player's choice and stays. A switch made
+-- default-on later gets its own (higher) version here, so the earlier ones' saved offs stay (Codex r277 #8)
+M.DEFAULT_ON = { roadSigns = 5, expDropRails = 5, expCliffWalls = 5 }
 M.BUTTON_ID = 'beamngEarth-settings' -- index.js: the pause tab's first page button (earthSettingsStore.js pageId)
 M.LEVEL_ID = 'beamng_earth'
 
@@ -205,16 +212,17 @@ M.SCHEMA = {
   -- the 2D map pauses the game while it is open, as the game's own big map does (the user, 2026-11-28, report 5: "2d map
   -- should pause the game"); never in a BeamMP session (it would stop every car on the player's screen: simhold.lua)
   mapPause = { kind = 'bool', default = true, label = 'Pause the game while the map is open' },
-  -- ordinary road signs (server roadsigns.py): one of the Experimental switches below since 2026-11-15 (off by default:
-  -- the server's BNE_ROADSIGNS=on, set from this file when it starts; off again at once through the message road_signs)
-  roadSigns = { kind = 'bool', default = false, label = 'Road signs' },
+  -- ordinary road signs (server roadsigns.py): one of the Experimental switches below since 2026-11-15, on by default
+  -- since version 5 (M.DEFAULT_ON): the server's BNE_ROADSIGNS=on, set from this file when it starts; off again at
+  -- once through the message road_signs)
+  roadSigns = { kind = 'bool', default = true, label = 'Road signs' },
   -- the Experimental page (the user, 2026-11-15: "add the toggles for the features that can only be enabled via
-  -- environment variables"): each the server's BNE_* build switches (server/experimental.py FEATURES), all off by
-  -- default; the app's launcher (start.py for a source install) reads them from this file and starts the server with
+  -- environment variables"): each the server's BNE_* build switches (server/experimental.py FEATURES), off by
+  -- default but for M.DEFAULT_ON (experimental.DEFAULT_ON_SINCE); the app's launcher (start.py for a source install) reads them from this file and starts the server with
   -- them, so a change holds from the next start of BeamNG.Earth. Nothing here applies them in the game itself
   expNlRoadSigns = { kind = 'bool', default = false, label = 'Dutch road signs' },
   expEuScenery = { kind = 'bool', default = false, label = 'French and European road scenery' },
-  expDropRails = { kind = 'bool', default = false, label = 'Guard rails at drops' },
+  expDropRails = { kind = 'bool', default = true, label = 'Guard rails at drops' },
   expEntranceFlares = { kind = 'bool', default = false, label = 'Widened entrances' },
   expPriorityStops = { kind = 'bool', default = false, label = 'Right of way by road class' },
   expRoadBumps = { kind = 'bool', default = false, label = 'Bumpy road surfaces' },
@@ -223,7 +231,7 @@ M.SCHEMA = {
   expGradeGuard = { kind = 'bool', default = false, label = 'Road steepness limit' },
   expTerrainBumps = { kind = 'bool', default = false, label = 'Rougher land off the roads' },
   expRoadFollow = { kind = 'bool', default = false, label = 'Roads follow the land' },
-  expCliffWalls = { kind = 'bool', default = false, label = 'Rock faces in deep road cuts' },
+  expCliffWalls = { kind = 'bool', default = true, label = 'Rock faces in deep road cuts' },
   expTunnelLids = { kind = 'bool', default = false, label = 'Ground over shallow tunnels' },
   expSubseaTunnels = { kind = 'bool', default = false, label = 'More undersea tunnels' },
   expAiTunnels = { kind = 'bool', default = false, label = 'Traffic through tunnels' },
@@ -472,6 +480,12 @@ function M.load(path)
     -- (the generated ground became the default with version 4, 2026-11-27: a file from before had the Experimental
     -- switch's false as its default, not as a choice of the photos; the server reads it so too, srvrestart.ground_source)
     if (tonumber(data.version) or 1) < 4 then values.groundSource = 'generated' end
+    -- (road signs, guard rails at drops and rock faces became on by default with version 5, 2026-12-04: a file from
+    -- before had false as the old default, not as a choice; the server reads it so too, experimental.DEFAULT_ON_SINCE.
+    -- After the version-3 line above, which this overrides for road signs)
+    for k, since in pairs(M.DEFAULT_ON) do
+      if (tonumber(data.version) or 1) < since then values[k] = true end
+    end
   elseif ok and data ~= nil then
     warnings[#warnings + 1] = 'settings file is not an object'
   elseif not ok and data ~= nil then
@@ -882,13 +896,20 @@ function M.set(key, v)
     if M.PRESETS[val] then return M.setQuality(val) end
     if val == 'auto' then M.resolveAuto(); M.applyAll(); return { ok = true, value = values.quality, settings = M.getAll() } end
   end
+  local before = values[key]
   values[key] = val
   local follows = false
   for _, k in ipairs(M.PRESET_KEYS) do if k == key then follows = true end end
   if follows then values.quality = M.matchingPreset() or 'custom' end     -- (a knob moved: Custom, or the preset it now is)
-  M.save()
+  local saved = M.save()
+  if not saved and (key == 'roadSigns' or key:sub(1, 3) == 'exp') then
+    -- (an Experimental switch counts only through the file the server reads at its start: not written, the page keeps
+    -- the last saved value instead of showing one the next start would not apply, Codex r277 #6)
+    values[key] = before
+    return { ok = false, error = 'the settings file could not be written', value = before }
+  end
   M.apply(key)
-  return { ok = true, value = val, quality = values.quality }
+  return { ok = true, value = val, quality = values.quality, saved = saved or nil }
 end
 
 ------------------------------------------------------------------------------------------
