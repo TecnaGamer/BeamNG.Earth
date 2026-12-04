@@ -785,3 +785,20 @@ def test_a_deck_s_curvature_is_spread_along_it_not_piled_at_its_law():
         u = np.abs(np.diff(np.diff(z[sm.of(p)]) / ds)) * R / ell
         return float((ell * u * u)[R > 0].sum())
     assert load(solve.solve(pr).z) < 0.9 * load(_vertex(pr))
+
+
+def test_a_railway_over_a_road_on_the_ground_takes_the_clearance_the_road_keeps_its_ground():
+    # (#487, AGENTS.md 3 and 5: Perth's Ellenbrook Line crosses the Tonkin Hwy roundabout on a 24 m deck, on the ground
+    # either side; the ring, cheaper to move than the railway, was dug 2.9 m under it. The road keeps its ground, the
+    # railway rises from its deck's ends within its grade, filled under)
+    ms = [_m("road", _line(-300, 0, 300, 0, 121), cls="trunk"),
+          _m("r1", _line(0, -400, 0, -12, 41), "rail"), _m("rd", _line(0, -12, 0, 12, 7), "rail_deck", level=1.0),
+          _m("r2", _line(0, 12, 0, 400, 41), "rail")]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    road = sm.of(net.at[key.index("road")][0])
+    assert np.abs(sol.z[road] - 10.0).max() < 0.02, sol.z[road].min()
+    (pu, iu, pl, il, _k, need), = [c for c in pr.couplings if c[4] == "ge"][:1]
+    assert sol.z[sm.of(pu)][iu] - sol.z[sm.of(pl)][il] >= need - 1e-6

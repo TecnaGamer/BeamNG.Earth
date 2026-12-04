@@ -216,6 +216,40 @@ def stacked(network, samples):
     return out
 
 
+def rail_yields(network, samples, grade, R):
+    """(keep, free) bool (N,) each: where a road on the ground and a railway cross at two layers, the railway takes the
+    clearance and the road keeps its ground (AGENTS.md 3: a road neither an overpass nor a tunnel is not dug under its
+    ground, nor lifted off it, to make room for another structure; the coordinator, #487). keep: the road's samples of
+    the crossing (those stacked() frees), which keep their earthwork; free: the railway's within the reach its grade law
+    needs to make the clearance (the clearance over its grade, eased in and out on its vertical curve, along it either
+    side), which rise or sink at no cost,
+    filled under or cut, as a road's approach to its bridge does (AGENTS.md 5). Perth's Ellenbrook Line crosses the
+    Tonkin Hwy roundabouts on two 24 m decks, 68 m on the ground on the island between: the ring, cheaper to move than
+    the railway, was dug 2.9 m under it (its stacked samples cost nothing), its grade carrying the dip 1.1 m round the
+    loop to its slip lane."""
+    keep, free = np.zeros(len(samples), bool), np.zeros(len(samples), bool)
+    kind = [m.kind for m in network.members]
+    for pa, ia, pb, ib, lay in samples.crossings:
+        if lay.upper is None:
+            continue
+        ends = ((pa, ia, lay.a), (pb, ib, lay.b))
+        fam = [_network.family(kind[m]) for _p, _i, m in ends]
+        if sorted(fam) != ["rail", "road"]:
+            continue
+        (pr, ir, mr), (pl, il, ml) = ends if fam[0] == "road" else ends[::-1]
+        if kind[mr] != "ground":
+            continue
+        sl = samples.of(pr)
+        s = samples.s[sl]
+        k = _problem._reach(samples, pr, ir, pl, il, float(network.members[ml].half) + _problem.CLEAR_PAD_M)
+        keep[sl.start + np.flatnonzero((s >= s[k[0]] - STACK_M) & (s <= s[k[-1]] + STACK_M))] = True
+        sl = samples.of(pl)
+        s = samples.s[sl]
+        g, r = float(grade[sl.start + il]), float(R[sl.start + il])
+        reach = float(lay.need) / g + g * max(r, 0.0) if g > 0 else np.inf     # (its grade, eased in and out at its curve)
+        free[sl.start + np.flatnonzero(np.abs(s - s[il]) <= reach + STACK_M)] = True
+    return keep, free
+
 def lay(network, samples, ground, shore=None):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
     bool: the samples by the sea (region.shore; None: none)."""
@@ -223,7 +257,7 @@ def lay(network, samples, ground, shore=None):
     urban = np.zeros(N, bool)
     grade, R, kmh, drive = np.zeros(N), np.zeros(N), np.zeros(N), np.zeros(N)
     t = np.asarray(ground, np.float64).copy()
-    w, glim = np.zeros(N), np.zeros(N)
+    w, wall, glim = np.zeros(N), np.zeros(N), np.zeros(N)
     kind = np.array([m.kind for m in network.members], dtype=object)
     half = np.array([float(m.half) for m in network.members])
     for p in cities(network):           # (a track's city: where each of its samples is)
@@ -238,7 +272,8 @@ def lay(network, samples, ground, shore=None):
         ds = np.diff(samples.s[sl])
         span = np.r_[ds, 0.0] / 2 + np.r_[0.0, ds] / 2 if len(ds) else np.ones(1)   # (m of the path each sample stands for)
         on = earth[sl]
-        w[sl] = np.where(on, span * 2.0 * half[mem] * (kmh[sl] / REF_KMH) ** 2, 0.0)
+        wall[sl] = span * 2.0 * half[mem] * (kmh[sl] / REF_KMH) ** 2
+        w[sl] = np.where(on, wall[sl], 0.0)
         n = sl.stop - sl.start
         if n < 2:
             continue
@@ -268,6 +303,11 @@ def lay(network, samples, ground, shore=None):
         inner = on & (hk.max() > MIN_CHORD_M) & whole[near]
         own_r = own_k[near]
         R[sl] = np.where(inner & (R[sl] > 0), np.minimum(R[sl], own_r), R[sl])
+    # (a road on the ground crossed by a railway keeps its ground; the railway takes the clearance, #487)
+    keep, free = rail_yields(network, samples, grade, R)
+    keep &= np.isin(kind[samples.member], EARTH_KINDS)
+    w[keep] = wall[keep]
+    w[free & ~keep] = 0.0
     # (the sea's floor: every sample by the sea of a line on the ground, stacked or not, whose terrain is no polder's)
     lo = np.full(N, -np.inf)
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
