@@ -93,5 +93,84 @@ class HeightLimitTest(unittest.TestCase):
         self.assertEqual(got, [(2.1, 40), (roads.CAR_PARK_HEADROOM_M, 0), (roads.CAR_PARK_HEADROOM_M, 60)])
 
 
+def lonlat_box(e0, n0, e1, n1):
+    """A ring (5, 2) lon/lat of the box between ENU corners (e0, n0) and (e1, n1) in FRAME."""
+    e = np.array([e0, e1, e1, e0, e0], np.float64)
+    n = np.array([n0, n0, n1, n1, n0], np.float64)
+    la, lo, _ = FRAME.enu_to_geodetic(e, n, 0.0)
+    return np.stack([np.asarray(lo, np.float64), np.asarray(la, np.float64)], axis=1)
+
+
+def spans(lims):
+    """[(limit m, east min, east max)] of height_limit_lines' entries, rounded to the metre."""
+    out = []
+    for r, h in lims:
+        e, _n, _ = FRAME.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)
+        out.append((round(float(h), 3), round(float(e.min())), round(float(e.max()))))
+    return sorted(out)
+
+
+class CarParkTest(unittest.TestCase):
+    """A car park's own roads inside its storeys, its ramps the map does not tag as aisles, have a car's storey of
+    headroom (the user, 2026-12-04, #318: Barcelona's ramps stacked in a two-level car park held a truck's 4 m)."""
+
+    def assertSpans(self, got, want):
+        """spans(got) as want, its ends within a CAR_PARK_STEP_M (a car park's edge is read every step)."""
+        got = spans(got)
+        self.assertEqual([h for h, _a, _b in got], [h for h, _a, _b in want], got)
+        for (_h, a, b), (_w, wa, wb) in zip(got, want):
+            self.assertLessEqual(abs(a - wa), roads.CAR_PARK_STEP_M, got)
+            self.assertLessEqual(abs(b - wb), roads.CAR_PARK_STEP_M, got)
+
+    def test_the_service_road_inside_a_car_park_has_a_cars_limit(self):
+        f = features([[(0, 0), (100, 0)], [(0, 20), (100, 20)]], ["service", "primary"])
+        f.__dict__["_car_parks"] = [lonlat_box(30, -40, 70, 40)]
+        # (the service road's stretch inside it; the street across its outline keeps a truck's)
+        self.assertSpans(roads.height_limit_lines(f), [(roads.CAR_PARK_HEADROOM_M, 30, 70)])
+
+    def test_read_when_first_asked(self):
+        f = features([[(0, 0), (100, 0)]], ["service"])
+        asked = []
+        f.__dict__["_car_parks"] = lambda: asked.append(1) or [lonlat_box(30, -40, 70, 40)]
+        self.assertSpans(roads.height_limit_lines(f), [(roads.CAR_PARK_HEADROOM_M, 30, 70)])
+        self.assertEqual(asked, [1])
+
+    def test_a_sign_wins_and_an_aisle_is_not_read_twice(self):
+        f = features([[(0, 0), (100, 0)]], ["service"], subclasses=[(0, "parking_aisle", 0.0, 0.5)])
+        f.rules["max_height_m"] = rules([(0, 2.1, 0.6, 0.7)], "float")
+        f.__dict__["_car_parks"] = [lonlat_box(30, -40, 90, 40)]
+        self.assertSpans(roads.height_limit_lines(f), [(2.1, 60, 70), (roads.CAR_PARK_HEADROOM_M, 0, 50),
+                                                       (roads.CAR_PARK_HEADROOM_M, 50, 60),
+                                                       (roads.CAR_PARK_HEADROOM_M, 70, 90)])
+
+    def test_no_car_park_no_limit(self):
+        f = features([[(0, 0), (100, 0)]], ["service"])
+        self.assertEqual(roads.height_limit_lines(f), [])
+        f = features([[(0, 0), (100, 0)]], ["service"])
+        f.__dict__["_car_parks"] = [lonlat_box(300, -40, 370, 40)]
+        self.assertEqual(roads.height_limit_lines(f), [])
+
+    def test_the_car_parks_with_storeys(self):
+        import json
+        import mapgeom
+        tags = [{"amenity": "parking", "parking": "multi-storey"}, {"amenity": "parking", "building:levels": "2"},
+                {"amenity": "parking", "parking": "surface"}, {"amenity": "parking", "building:levels": "1"},
+                {"amenity": "parking", "parking": "multi-storey"}]
+        ring = lonlat_box(0, 0, 10, 10)
+
+        class Infra:
+            kind = np.array([mapgeom.POLYGON] * 4 + [mapgeom.LINE], np.uint8)
+            attrs = {"class": np.array(["parking"] * 5), "tags": np.array([json.dumps(t) for t in tags])}
+
+            def parts(self, i):
+                return [[ring]]
+
+            def __len__(self):
+                return 5
+        got = roads.car_park_rings(Infra())
+        self.assertEqual(len(got), 2, "(multi-storey, and a parking area of two levels; not a lot, one level, a line)")
+        self.assertIsNone(roads.car_park_rings(None) or None)
+
+
 if __name__ == "__main__":
     unittest.main()

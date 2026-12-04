@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import selfupdate  # noqa: E402
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 
 DATA = b"new BeamNG.Earth build" * 1000
 ELF = b"\x7fELF"
@@ -204,6 +205,7 @@ class DownloadTest(unittest.TestCase):
             self.assertTrue(Path(self.dir, selfupdate.STAGED + ".tmp").exists(), "a stray .tmp is left alone")
             self.assertTrue(os.path.isfile(self.key(self.me)))
 
+    @symlinks.needed
     def test_migration_deletes_only_what_it_verified_and_moved(self):
         with mock.patch.object(selfupdate, "IS_WIN", False):
             old = Path(self.dir, selfupdate.STAGED)

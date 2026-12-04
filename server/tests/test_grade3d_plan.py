@@ -135,21 +135,6 @@ def test_the_taper_limits_are_the_build_s_speed_taper_s_terms():
     assert np.isclose(bend, 0.5 / (50.0 / 3.6) ** 2)
 
 
-def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_map_s_own(monkeypatch):
-    from types import SimpleNamespace
-    import grading
-    import mapdata
-    import roads
-    monkeypatch.setattr(grading, "planned_roads", lambda store, md, key, f: ("planned", store, key, f))
-    md = SimpleNamespace(plan_store_fn=lambda: "store")
-    layer = [object()]
-    assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) == ("planned", "store", "16/1/2", layer)
-    with roads.map_only():
-        assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) is layer
-    assert mapdata.MapData._planned(md, "16/1/2", "buildings", layer) is layer
-    assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
-
-
 def _laws(ms):
     linenet.reset()
     net = network.build(ms)
@@ -187,7 +172,7 @@ def test_the_height_solve_keeps_a_room_law():
           dict(t=np.array([5.0, 5.0]), w=np.ones(2), R=np.zeros(2), ds=np.array([10.0]), glim=np.array([1.0]),
                xy=np.array([[0.0, 5.0], [10.0, 5.0]]), lo=np.full(2, -np.inf))]
     cp = [(0, 0, 1, 0, "within", 2.0), (0, 1, 1, 1, "within", 2.0)]
-    c, A, b, A_eq, b_eq, bounds, _g, n = solve.program(ch, cp, [("room", (0, 1))] * 2)
+    c, A, b, A_eq, b_eq, bounds, _g, n, _lay = solve.program(ch, cp, [("room", (0, 1))] * 2)
     res = solve.highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
     z = res.x[:n]
     assert res.status == 0 and np.all(np.abs(z[:2] - z[2:]) <= 2.0 + 1e-6)

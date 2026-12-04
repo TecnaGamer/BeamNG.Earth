@@ -1,6 +1,7 @@
 """Every data file the server ships in git goes into the frozen app (tools/build_app.py --add-data): 1.8.0's exe left
 out server/data/billboards.npz (a "billboards.npz is missing" warning per worker, no mapped billboards)."""
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,9 @@ NOT_DATA = {"server/README.md", "server/requirements.txt", "server/earthfast.abi
 
 
 class AppDataTest(unittest.TestCase):
+    # (git's list of the tracked files: a machine without the git command line, as the agents' Windows host by the
+    # user's decision, cannot run it, #428)
+    @unittest.skipUnless(shutil.which("git"), "needs the git command line for the tracked files (none on this machine)")
     def test_every_tracked_server_data_file_is_bundled(self):
         files = subprocess.run(["git", "ls-files", "server"], cwd=ROOT, capture_output=True, text=True,
                                check=True).stdout.split()

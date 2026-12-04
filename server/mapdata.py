@@ -48,6 +48,7 @@ CLI (development):  python3 server/mapdata.py --cell 39.2834,-76.5934 --dump --p
                     python3 server/mapdata.py --latest
 """
 import argparse
+import functools
 import hashlib
 import json
 import logging
@@ -665,6 +666,12 @@ class MapData:
             if cur is not None and cur[0] is feats:
                 self._mem[k] = (c, cur[1], cur[2])
         return c
+
+    def _car_parks(self, key):
+        """roads.car_park_rings of cell key's infrastructure: its car parks with storeys (a roads layer's, read when its
+        height limits are, roads.height_limit_lines)."""
+        import roads
+        return roads.car_park_rings(self.cell(key, layers=("infrastructure",)).layers.get("infrastructure"))
 
     def _drive(self, key, layer, feats):
         """The roads layer's road segments with the drive shards' way tags (drivetags.join: tracktype, ford, a way's
@@ -1966,6 +1973,9 @@ class MapData:
                         self._dec_store(key, layer, dec, f, ctx, vers)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
+                    # (the cell's car parks with storeys, read when a height limit is first asked of the roads:
+                    # roads.height_limit_lines, the storey's headroom of the roads inside them)
+                    f.__dict__["_car_parks"] = functools.partial(self._car_parks, key)
                 if layer == "buildings":
                     f = mapgeom.drop_huge(f, BUILDING_MAX_M2)
                     # (OpenStreetMap over machine-learned outlines where OSM maps the cell's buildings: osmml.py)

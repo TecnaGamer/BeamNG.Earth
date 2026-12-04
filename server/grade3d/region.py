@@ -46,7 +46,8 @@ class Block:
     """A solved block: core (lo, hi); prof {(fid, mode): (a (m, 2), b (m, 2), za (m,), zb (m,))} the segments of its
     pieces where it solved them; seconds; diagnostics (the solve's); decks [(fid, xy_a, xy_b)] the roads on the ground
     it makes decks over the tubes under them (decks.find), of the crossings in its core; moves {(fid, mode): (a, b,
-    va (m, 2), vb (m, 2))} the segments of the pieces it pushes aside in plan, each end's move (plan.moves, #319)."""
+    va (m, 2), vb (m, 2))} the segments of the pieces it pushes aside in plan, each end's move (plan.moves, #319; the
+    build reads them, grading.planned_roads)."""
     core: tuple
     prof: dict
     seconds: float
@@ -203,7 +204,8 @@ def _solve_block(planner, bx, by):
     prof = outputs.profiles(net, sm, z)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
     mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if b is not None else {}
-    diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
+    diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
+            "rule": d.get("rule")}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
 
 
@@ -257,8 +259,9 @@ def block(planner, bx, by):
                 dg = got.diagnostics
                 log.log(logging.WARNING if got.seconds > BLOCK_SLOW_S else logging.INFO,
                         "grading: 3D solve block (%d, %d) of region %s: %.1f s, %s (%s members, %s samples, %s rows, "
-                        "%d decks; LP %s)", bx, by, planner.region, got.seconds, dg.get("status"), dg.get("members"),
-                        dg.get("samples"), dg.get("rows"), len(got.decks), dg.get("lp"))
+                        "%d decks; LP %s, its rule's %s)", bx, by, planner.region, got.seconds, dg.get("status"),
+                        dg.get("members"), dg.get("samples"), dg.get("rows"), len(got.decks), dg.get("lp"),
+                        dg.get("rule"))
                 if dg.get("members") and dg.get("status") != "Solved":
                     log.warning("grading: 3D block (%d, %d) of region %s: its core has no solved heights (%s)",
                                 bx, by, planner.region, dg)
