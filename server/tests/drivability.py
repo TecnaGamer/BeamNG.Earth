@@ -54,6 +54,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import heavylock  # noqa: E402
 import interchanges  # noqa: E402
 import dmath  # noqa: E402
 import dnp  # noqa: E402
@@ -246,9 +247,10 @@ def measure_all(names, jobs=None):
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
     if jobs <= 1:
-        yield from map(measure, names)
+        with heavylock.held("drivability measure_all: %d sites, %s" % (len(names), _caller())):
+            yield from map(measure, names)
         return
-    with ProcessPoolExecutor(jobs) as pool:
+    with site_pool("drivability measure_all: %d sites" % len(names), jobs) as pool:
         yield from pool.map(measure, names)
 
 
@@ -258,6 +260,27 @@ def measure_guarded(names, jobs=None, timeout=None):
     sites still measuring are stopped. Every site is yielded exactly once."""
     names = list(names)
     jobs = min(len(names), jobs or int(os.environ.get("BNE_DRIVE_JOBS") or 0) or os.cpu_count() or 1)
+    with heavylock.held("drivability measure_guarded: %d sites, %s" % (len(names), _caller())):
+        yield from _guarded(names, jobs, timeout)
+
+
+@contextlib.contextmanager
+def site_pool(what, *args, **kwargs):
+    """A ProcessPoolExecutor(*args, **kwargs) to build sites in, used under the machine's heavy-run lock
+    (heavylock.held): every entry point that builds sites in worker processes, measure_all and the tests' own pools too.
+    A site's process takes ~1.6 GB: test_drivability's ~30 outside the lock, under a --changed run, left a locked
+    drivability run 23 of 33 sites dead of MemoryError (#455)."""
+    with heavylock.held("%s, %s" % (what, _caller())):
+        with ProcessPoolExecutor(*args, **kwargs) as pool:
+            yield pool
+
+
+def _caller():
+    """What started this process, for the heavy lock's waiters (a test module run by tools/run_tests.py, the script)."""
+    return " ".join(os.path.basename(a) for a in sys.argv[:3])[:80]
+
+
+def _guarded(names, jobs, timeout):
     deadline = time.monotonic() + timeout if timeout else None
     pool = ProcessPoolExecutor(max(1, jobs))
     site = {pool.submit(measure, n): n for n in names}
@@ -614,7 +637,6 @@ def main():
         print("\n".join(score_table((n, baseline[n], None) for n in names if n in baseline)))
         return 0
     report = sys.stderr if a.json else sys.stdout
-    import heavylock
     heavylock.take("drivability " + (" ".join(a.names) or "all sites"), report)
     print(f"baseline measured on {baseline_commit() or 'an unrecorded commit'}; measuring {_head()}", file=report,
           flush=True)
