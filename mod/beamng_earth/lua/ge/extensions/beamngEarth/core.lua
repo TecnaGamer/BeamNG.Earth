@@ -3642,7 +3642,10 @@ end
 -- The state the connection holds, kept over a level's start / end (resetState): the hello comes at the main menu, so
 -- the server's start-time settings and its restart capability (the settings page's "Restart world server") must
 -- outlive the level that starts after it, or the page never offers the button (the user, 2026-11-15).
-M._CONN_KEYS = { 'sessionId', 'nextRequestId', 'mapPort', 'startSettings', 'startFixed', 'restartable' }
+-- (userDirMismatch: the server's profile mismatch is the connection's, as its restart capability: a level start on the
+-- same socket keeps it; a disconnect clears it, core's onDisconnect. Codex r279-round2 P2)
+M._CONN_KEYS = { 'sessionId', 'nextRequestId', 'mapPort', 'startSettings', 'startFixed', 'restartable',
+  'userDirMismatch' }
 function M._resetKeepingConnection()
   local keep = {}
   for _, k in ipairs(M._CONN_KEYS) do keep[k] = st[k] end

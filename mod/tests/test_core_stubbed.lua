@@ -1377,6 +1377,10 @@ T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM
   'restart: a user-folder mismatch hides the button and says relaunch')
 local okM, whyM = core.restartServer()
 T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+-- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
+core._resetKeepingConnection()
+T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
+  'restart: a level transition on a live connection keeps the user-folder mismatch')
 core.reconnect()                              -- (the connection drops: the mismatch was that connection's)
 T.check(core._state().userDirMismatch == nil, 'restart: a disconnect forgets the user-folder mismatch')
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
