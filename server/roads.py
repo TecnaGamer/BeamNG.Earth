@@ -15278,6 +15278,9 @@ def _cornered(jcuts, roads):
     return out
 
 
+_CLEARANCE_ONLY = object()
+
+
 def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=None, widths=None, props=None,
                lines=None, wires=None, town=None, park=None, left_hand=False, structures=(), mph=True, tunnels=None,
                buried=0.0, lamp_region=None, country=None,
@@ -15303,7 +15306,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     world (a seam-straddling crosswalk drawn by both tiles, each its half); walks_raw: a list that gets the sidewalk
     pieces before they are put on the ground (the skin drapes them on its anchor's). clearance_out: a list that gets
     the shared furniture.RoadClearance for this tile's tapered ground roads and generated bridge decks (not tunnel
-    vaults), also used by powerlines.tile_lines. sheet_marks: a list that gets deck_pads' skip (BNE_ROADSHAPE=sheet:
+    vaults), also used by powerlines.tile_lines. build_clearance returns that index for a support in another tile.
+    sheet_marks: a list that gets deck_pads' skip (BNE_ROADSHAPE=sheet:
     the forks' nodes round the tile, _sheet_marks). development: a local context (development.py) sampled only by
     furniture.place for the street trees, hydrants, benches and bins on these sidewalks. towns(roads, box,
     left_hand, rings) -> prop rows: the town entry and exit signs among props (townentry.Towns.maker; BNE_TOWNSIGNS;
@@ -15322,6 +15326,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     own_box = tile_bbox(tx, ty)                 # (a geotile's knows its own points: box_owns)
     x0, y0, x1, y1 = own_box
     import furniture
+    clearance_only = clearance_out is _CLEARANCE_ONLY
     traffic_context = clearance_out is not None or (props is not None and walks is not None)
     context_m = max(NEAR_M, furniture.POLE_SPACING + 32.0) if traffic_context else NEAR_M
     box = (x0 - OVERLAP, y0 - OVERLAP, x1 + OVERLAP, y1 + OVERLAP)
@@ -15431,13 +15436,13 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # no smooth ribbon over rough ground — but only where the ground layer will paint it (--surface on); with the
     # surface pass off there is no ROCK/GRASS mask, and the road would otherwise vanish entirely
     rough = (lambda sp: terrain_paint and terrain_surface(sp) is not None)     # noqa: E731
-    strip_ends = _strip_open_ends(roads, rings, seen, near, rough) if DIRT_STRIPS else {}
-    paved_segs = _built_segments(roads) if DIRT_STRIPS else None
+    strip_ends = _strip_open_ends(roads, rings, seen, near, rough) if DIRT_STRIPS and not clearance_only else {}
+    paved_segs = _built_segments(roads) if DIRT_STRIPS and not clearance_only else None
     import roadsurf3
     v3_on = v3 is not None and roadsurf3.ON
     if v3_on:
         v3["lane_memo"] = {}
-    for k_road, (fid, spec, pts, _) in enumerate(roads):
+    for k_road, (fid, spec, pts, _) in enumerate(() if clearance_only else roads):
         # the carriageway painted into the ground (surface.photo_roads); a dirt or gravel road's strip over it
         # (DIRT_LOOK)
         if ROADS_IN_GROUND and not (DIRT_STRIPS and spec.kind in DIRT_LOOK):
@@ -15477,6 +15482,17 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             deck_walk[fid] = dwk
     deck_shift = deck_shift_fn(frame, cells, urban_fn, widths, left_hand)   # (a deck at a merge / split)
     road_copies = copies_of(cells)              # (a joint's taper / shift from its own cell: joint_desc)
+    tapered, traffic_lines = [], []
+    for fid, spec, pts, _ in roads:
+        ws = None                               # (tapered where it meets a road of another width: road_tapers)
+        if fid in seen:
+            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
+            if tp:
+                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+                ws = taper_widths(spec.width, tp, tlo, tla)
+        tapered.append(ws)
+        half = spec.width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4  # surface paints each segment at its mean
+        traffic_lines.append((half, pts))
     deck_width = deck_width_fn(frame, cells)    # (a deck tapering into another deck)
     def bridge_context(source_cells):
         # Eligibility must use the same complete source cells as the incident profiles.
@@ -15506,6 +15522,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             chunks.append(ch)
         elif deck_context is not None:          # the decks around the tile (roadmesh.deck's parapet test)
             deck_context.append(ch)
+    if clearance_only:
+        return furniture.RoadClearance(traffic_lines, traffic_decks, bounds=own_box)
     if roadsys.SURFACE and bridges is not None and bridge_out:
         # (M4: the decks drawn from the road system's own faces; today's deck chunks of those features stay for the
         # tile's other users, drawn by neither the road mesh nor the deck mesh)
@@ -15801,7 +15819,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     stems |= sec_stems
     whole |= sec_whole
     going_on |= sec_straight
-    traffic_lines = []
     import franceroads
     paint_continuations = franceroads.continuations(roads) if franceroads.ON else set()
     paint_joins = rampmerges.through_joins(roads, going_on)
@@ -15832,15 +15849,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if roadwear.tier_of(wear) > 0:
             grassy, leaves = roadwear.verges(frame, roads, cover_fn, has_sidewalks,
                                              roadwear.fall_of(wear, frame.lat0) if roadwear.tier_of(wear) >= 2 else 0.0)
-    for fid, spec, pts, lon in roads:
-        ws = None                               # (tapered where it meets a road of another width: road_tapers)
-        if fid in seen:
-            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
-            if tp:
-                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                ws = taper_widths(spec.width, tp, tlo, tla)
-        half = spec.width / 2 if ws is None else (ws[:-1] + ws[1:]) / 4  # surface paints each segment at its mean
-        traffic_lines.append((half, pts))
+    for (fid, spec, pts, lon), ws in zip(roads, tapered):
         sh = None                               # (its lines shifted at a merge / split: lane_shifts)
         if fid in seen and fid not in jinternal:
             ls = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: lane_shifts(f, urban_fn, widths, left_hand))
@@ -16337,6 +16346,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      signal_fn=v3.get("signal_fn"))
         v3["short"] = v3.get("deck_short", False) or not surface_build.kept_until()[0]
     return roadmarkings.paint(chunks)
+
+
+# Owner tiles need only the road and deck index to validate a pole or wire.
+build_clearance = functools.partial(build_tile, clearance_out=_CLEARANCE_ONLY)
 
 
 def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False, records=None, bands=None):

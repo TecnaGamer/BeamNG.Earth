@@ -3394,8 +3394,7 @@ class Server:
                                           getattr(self, "lids", None))
 
     def geo_prebuilt(self, gx, gy):
-        """Is geotile (gx, gy)'s road content in the revisit cache (no worker; no network but Germany's border data
-        once, geo_content_key)? -> its key or None."""
+        """Probe the road content cache without a worker. Expired Mapillary observations may refresh in the background."""
         k = self.geo_content_key(gx, gy)
         return k if k is not None and revisitmod.has(self.cache_dir, "roadsg", k) else None
 
@@ -3890,8 +3889,25 @@ class Server:
                                                            roadsmod.SOUND_GARAGE)
             oil_wells = oilwells.tile_wells(anchor.frame, tx, ty, elev)     # (the mod's pump jacks)
             import powerlines
+            remote_clear = powerlines.adjacent_clearance(anchor.frame, tx, cell_fn, elev, anchor.bridges, urban,
+                                                         self.road_widths, self.left_hand(anchor), self.country(anchor),
+                                                         Server.pole_profile(self, anchor))
             powerlines.tile_lines(anchor.frame, tx, ty, self.mapdata, elev, props, wires,
-                                  clearance=clearance[0] if clearance else None)    # high-voltage lines
+                                  clearance=clearance[0] if clearance else None, remote_clear=remote_clear)
+            import mappedpoles
+            import polishpoles
+            pole_box = roadsmod.tile_bbox(tx, ty)
+            if self.mapdata is not None and mappedpoles.EVERYWHERE and polishpoles.bounds(anchor.frame, pole_box, 260.):
+                try:
+                    layers = mappedpoles._layers(self.mapdata, anchor.frame, tx, ty,
+                                                 mappedpoles.EVERYWHERE_MAX_SPAN_M + 5.)
+                    mappedpoles.place(anchor.frame, pole_box, layers, elev, props, wires, None, everywhere=True,
+                                      clearance=clearance[0] if clearance else None, only_poland=True)
+                except (poolsmod.Abandoned, fast.NativeMissing):
+                    raise
+                except Exception as ex:
+                    revisitmod.fault()
+                    log.warning("mapped poles: tile %s_%s left out: %s: %s", tx, ty, type(ex).__name__, ex)
             import fences
             try:
                 props.extend(fences.rows(anchor.frame, infra_fn, box, elev, decks=[
@@ -3918,7 +3934,6 @@ class Server:
                     anchor.frame, self.mapdata, box))
             except Exception as ex:
                 log.warning("shelters: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
-            import fast
             import areaprops as places
             try:       # (mapped benches, bins, hydrants ...: furniture.place's guessed ones give way to them)
                 mapped = {}
@@ -10129,9 +10144,8 @@ class Connection:
 
     async def area_plan(self, msg):
         """{"id", "s", "w", "n", "e"} or {"id", "route": "current", "half"} -> area_plan_result {"id", "ok", km2, items,
-        missing, downloadBytes, diskBytes, seconds, days, hosts, excluded, km? (a route's length), "error"?}
-        (areas.Areas.plan / plan_route, in an executor thread: no network, but a box near Germany fetches Germany's
-        border data once, geo_content_key)."""
+        missing, downloadBytes, diskBytes, seconds, days, hosts, excluded, km? (a route's length), "error"?}.
+        Runs the saved-area cache probes in an executor thread (areas.Areas.plan / plan_route)."""
         out = {"type": "area_plan_result", "id": msg.get("id"), "ok": False}
         if self.s.areas is None:
             out["error"] = "saved areas need the download cache"
