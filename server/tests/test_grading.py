@@ -1883,6 +1883,20 @@ class LevelWallsTest(unittest.TestCase):
         self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
         self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
 
+    def test_the_wall_runs_as_the_cutting_wall_does(self):
+        """level_runs: the wall between two roads at other levels starts where they stand more than WALL_CUT_M apart
+        and goes on while they stay more than roads.WALL_KEEP_M apart (#496: Bowker's ramp and its link, 2.10 to 1.91 m
+        apart along the road, had the wall on and off at 2 m, a 1.1 m step into the ramp's lanes where it went)."""
+        keep, cut = grading.roadsmod.WALL_KEEP_M, grading.WALL_CUT_M
+        dz = np.array([np.nan, 1.0, cut + 0.1, cut - 0.1, keep + 0.1, keep - 0.1, cut - 0.1, np.nan])
+        self.assertEqual(grading.level_runs(dz).tolist(), [False, False, True, True, True, False, False, False])
+        self.assertEqual(grading.level_runs(-dz).tolist(), grading.level_runs(dz).tolist())     # (either road the lower)
+        self.assertFalse(grading.level_runs(np.full(5, cut - 0.1)).any())       # (never over WALL_CUT_M: a slope)
+        # (the run's wall where it went on under WALL_CUT_M, as where it started; none without a run)
+        face, _fall = grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, cut - 0.1, wall=True)
+        self.assertTrue(np.isfinite(face))
+        self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, cut + 0.1, wall=False)).all())
+
 
 class AbutmentWallsTest(unittest.TestCase):
     """A deck's end standing on another road's carriageway at another level (Boston's Bowker Overpass over Storrow Drive: the
