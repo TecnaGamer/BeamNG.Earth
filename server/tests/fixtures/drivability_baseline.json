@@ -1,5 +1,5 @@
 {
- "_measured_on": "d8ef16998d0d",
+ "_measured_on": "a955dcd96cf3",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -698,7 +698,7 @@
     "lift_g": 0.2108
    },
    "ground:f222a26e-6b74-4b4e-9143-6899669082af": {
-    "step_m": 3.9261,
+    "step_m": 4.7251,
     "grade": 0.019,
     "lift_g": 0.1444
    },
@@ -1352,7 +1352,7 @@
     "lift_g": 0.5185
    },
    "ground:ce590ac8-ef29-4688-af6d-2bb2052cc5f3": {
-    "step_m": 0.2213,
+    "step_m": 0.1367,
     "grade": 0.0524,
     "lift_g": 0.186
    },
@@ -1587,7 +1587,7 @@
     "lift_g": 0.2225
    },
    "ground:2ead720d-768f-45da-8a21-0b22567f7d5f": {
-    "step_m": 0.0702,
+    "step_m": 0.0477,
     "grade": 0.0184,
     "lift_g": 0.2667
    },
@@ -1662,9 +1662,9 @@
   "steps": 40,
   "parts": {
    "bridge:19582d0c-f16b-46e9-8a72-eef94ebcba25": {
-    "step_m": 0.1298,
-    "grade": 0.0422,
-    "lift_g": 0.4711
+    "step_m": 0.1305,
+    "grade": 0.0423,
+    "lift_g": 0.4728
    },
    "bridge:56a2dde7-7a8e-4139-ac21-caf76e41afb5": {
     "step_m": 0.0123,
