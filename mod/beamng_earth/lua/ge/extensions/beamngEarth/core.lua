@@ -4346,14 +4346,15 @@ function M.restartServer()
   return true
 end
 M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.'
--- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's; order: theirs),
+-- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's, as in effect;
+-- order: theirs; needs: settings.NEEDS),
 -- whether the button can be offered (never while this connection's server reads another user folder's settings file:
 -- the page shows relaunch, the full relaunch it needs; restartServer refuses too, Codex r279-flip3 #4), and a restart
 -- under way.
-function M.restartState(values, order)
+function M.restartState(values, order, needs)
   local r, sr = M._restart, M._srvrestart
   local mem = M._memoryInfo
-  return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed),
+  return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
     relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),

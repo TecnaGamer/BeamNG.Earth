@@ -48,6 +48,22 @@ M.DEFAULT_ON = { roadSigns = 5, expDropRails = 5, expCliffWalls = 5,
 -- expPuddlesV2, stays off: a keyed build switch, on by default it would move the decision archives' key. Not server
 -- switches but on by default from the same version, with the same migration: the Weather page's New puddle look)
 M.CLIENT_DEFAULT_ON = { weatherPuddleLook = 5 }
+-- The Experimental switches that need another (server experimental.NEEDS, FEATURES' third field; server
+-- tests/test_srvrestart.py checks the two): with the needed one off (Winter; Road signs for the Dutch signs) they are not
+-- in effect, their own choice kept for when it is on again; the page hides their rows and the restart status compares
+-- the values in effect (Codex r279-weather P2).
+M.NEEDS = { expNlRoadSigns = 'roadSigns', expLeafCycle = 'expWinter', expLocalSnow = 'expWinter',
+  expLocalRoadState = 'expWinter' }
+-- Pure: a copy of values with each M.NEEDS switch as in effect (off while the switch it needs is off): what the world
+-- server reports at its start (srvrestart.view: experimental.effective), so the two compare alike.
+function M.effectiveValues(values)
+  local out = {}
+  for k, v in pairs(values or {}) do out[k] = v end
+  for k, need in pairs(M.NEEDS) do
+    if out[k] ~= nil and out[need] == false then out[k] = false end
+  end
+  return out
+end
 M.BUTTON_ID = 'beamngEarth-settings' -- index.js: the pause tab's first page button (earthSettingsStore.js pageId)
 M.LEVEL_ID = 'beamng_earth'
 
@@ -1071,7 +1087,7 @@ function M.uiState()
   status.paths = core and core.appPathState and core.appPathState() or nil
   -- the settings waiting for a world server restart, and a restart under way (core.restartState, srvrestart.lua)
   status.cliffsAvailable = core and core.cliffsAvailable and core.cliffsAvailable() or false
-  status.restart = core and core.restartState and core.restartState(values, M.ORDER) or nil
+  status.restart = core and core.restartState and core.restartState(M.effectiveValues(values), M.ORDER, M.NEEDS) or nil
   local schema = {}
   for _, k in ipairs(M.ORDER) do
     local s = M.SCHEMA[k]

@@ -37,15 +37,22 @@ function M.new() return { phase = nil } end
 
 -- The ids (in order) whose value in values differs from the server's start-time value (start: hello.startSettings),
 -- but those set by hand in the server's environment (fixed: hello.startFixed; a restart would not change them), and
--- 'maxRamGb' when the server says Max RAM changed since its start (memRestart). Pure.
-function M.pending(values, start, memRestart, order, fixed)
+-- 'maxRamGb' when the server says Max RAM changed since its start (memRestart). needs (settings.NEEDS: a dependent
+-- switch -> the one it needs): values as in effect (settings.effectiveValues), a dependent switch whose needed one is
+-- pending is not named too (Winter's restart covers its rows, hidden while it is off). Pure.
+function M.pending(values, start, memRestart, order, fixed, needs)
   local out = {}
   local skip = {}
   for _, k in pairs(type(fixed) == 'table' and fixed or {}) do skip[k] = true end
   if type(values) == 'table' and type(start) == 'table' then
+    local differs = {}
     for _, k in ipairs(order or {}) do
       local s, v = start[k], values[k]
-      if s ~= nil and v ~= nil and v ~= s and k ~= 'maxRamGb' and not skip[k] then out[#out + 1] = k end
+      if s ~= nil and v ~= nil and v ~= s and k ~= 'maxRamGb' and not skip[k] then differs[k] = true end
+    end
+    needs = type(needs) == 'table' and needs or {}
+    for _, k in ipairs(order or {}) do
+      if differs[k] and not differs[needs[k] or false] then out[#out + 1] = k end
     end
   end
   if memRestart then out[#out + 1] = 'maxRamGb' end

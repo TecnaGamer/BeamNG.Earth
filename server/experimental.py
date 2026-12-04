@@ -198,10 +198,24 @@ def value(settings, sid):
     return saved_bool(settings.get(sid)) is True and version >= SINCE_VERSION.get(sid, 0)
 
 
+# The switch each dependent switch needs (FEATURES' third field: Leaf cycle, Local snow and Local road state need Winter,
+# the Dutch road signs need Road signs;
+# the mod's settings.lua M.NEEDS is the same map, tests/test_srvrestart.py checks it).
+NEEDS = {f[0]: f[2] for f in FEATURES if f[2] is not None}
+
+
+def effective(settings, sid):
+    """Whether the switch sid is in effect by the settings dict: value() and its needed switch's value() (Winter off: its
+    dependent switches off whatever their own saved choice, kept for when Winter is on again). The value the restart
+    status compares (srvrestart.view; the mod's settings.lua M.effectiveValues), so a choice that cannot take effect is
+    never a pending restart (Codex r279-weather P2)."""
+    needs = NEEDS.get(sid)
+    return value(settings, sid) and (needs is None or value(settings, needs))
+
+
 def chosen(settings):
-    """The ids of FEATURES the settings dict turns on (value(); its needed setting on too)."""
-    return [sid for sid, _env, needs in FEATURES
-            if value(settings, sid) and (needs is None or value(settings, needs))]
+    """The ids of FEATURES the settings dict turns on (effective(): value() and its needed setting on too)."""
+    return [sid for sid in IDS if effective(settings, sid)]
 
 
 def env_for(settings):
@@ -304,6 +318,13 @@ def env_value(environ, sid):
     return all(env_on(environ, k) for k in by_id[sid])
 
 
+def env_effective(environ, sid):
+    """Whether the switch sid is in effect in environ: env_value() and its needed switch's env_value() (BNE_WINTER=off by
+    hand: the dependent switches off, as apply() leaves their variables out)."""
+    needs = NEEDS.get(sid)
+    return env_value(environ, sid) and (needs is None or env_value(environ, needs))
+
+
 def default_env():
     """{variable: value} of the default switches (a player with no settings file): what an entry point that plans for
     default players without reading a settings file (tools/build_decisions.py, server/sharehelper.py,
@@ -324,7 +345,13 @@ def apply(environ, user_dir, d=None):
     read_settings read it (a supervisor's one read of a start, shared with its other settings), else read now."""
     if d is None:
         d = read_settings(user_dir)
-    ids = chosen(d)
-    for k, v in env_for(d).items():
-        environ.setdefault(k, v)
+    by_id = {sid: env for sid, env, _needs in FEATURES}
+    ids = []
+    for sid in chosen(d):       # (FEATURES' order: a needed switch before the ones that need it)
+        needs = NEEDS.get(sid)
+        if needs is not None and not env_value(environ, needs):
+            continue            # (its needed switch off by hand, BNE_WINTER=off: nothing of it set, Codex r279-weather P2)
+        for k, v in by_id[sid].items():
+            environ.setdefault(k, v)
+        ids.append(sid)
     return ids

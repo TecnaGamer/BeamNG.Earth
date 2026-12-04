@@ -1088,4 +1088,19 @@ do
   T.check(r.id and sent[2] == 5, 'from the current revision: sent, with its routeVer')
   package.loaded['beamngEarth/gps'], beamngEarth_core = savedGps, savedCore
 end
+do  -- the dependent switches as in effect (M.NEEDS, server experimental.NEEDS; Codex r279-weather P2)
+  local v = { expWinter = false, expLeafCycle = true, expLocalSnow = true, expLocalRoadState = false, roadSigns = true,
+    expNlRoadSigns = true, trees = 'high' }
+  local e = settings.effectiveValues(v)
+  T.check(e.expLeafCycle == false and e.expLocalSnow == false and e.expLocalRoadState == false and e.expWinter == false,
+    'Winter off: its rows off in effect')
+  T.check(v.expLeafCycle == true and v.expLocalSnow == true, 'the saved choices themselves kept')
+  T.check(e.expNlRoadSigns == true and e.trees == 'high', 'the others as they are')
+  e = settings.effectiveValues({ roadSigns = false, expNlRoadSigns = true, expWinter = true, expLeafCycle = true })
+  T.check(e.expNlRoadSigns == false and e.expLeafCycle == true, 'Road signs off: the Dutch signs off in effect')
+  T.check(next(settings.effectiveValues(nil)) == nil, 'no values: none')
+  for k, need in pairs(settings.NEEDS) do
+    T.check(settings.SCHEMA[k] ~= nil and settings.SCHEMA[need] ~= nil, 'NEEDS names settings: ' .. k)
+  end
+end
 T.done('test_settings')

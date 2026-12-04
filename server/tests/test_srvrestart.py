@@ -2146,5 +2146,66 @@ class Round279Test(unittest.TestCase):
                 | set(experimental.IDS) | {"maxRamGb"})
         self.assertEqual(keys, want)
 
+    def test_mod_needs_are_the_servers(self):
+        import re
+        lua = (Path(__file__).resolve().parents[2] / "mod" / "beamng_earth" / "lua" / "ge" / "extensions" /
+               "beamngEarth" / "settings.lua").read_text(encoding="utf-8")
+        body = re.search(r"M\.NEEDS = \{(.*?)\}", lua, re.S).group(1)
+        self.assertEqual(dict(re.findall(r"(\w+) = '(\w+)'", body)), experimental.NEEDS)
+        self.assertEqual(set(experimental.NEEDS), {"expNlRoadSigns", "expLeafCycle", "expLocalSnow", "expLocalRoadState"})
+
+    # Codex r279-weather P2: the dependent switches as in effect (Winter off: off), never a restart that cannot apply
+    KIDS = ("expLeafCycle", "expLocalSnow", "expLocalRoadState")
+
+    def test_view_winter_off_reports_children_off(self):
+        d = {"version": 5, "expWinter": False}      # (the children's own choices: the default, on, kept in the file)
+        v = srvrestart.view(d)
+        self.assertFalse(v["expWinter"])
+        for k in self.KIDS:
+            self.assertFalse(v[k], k)
+            self.assertTrue(experimental.value(d, k), k)    # (the saved choice itself kept)
+        v = srvrestart.view({"version": 5})
+        self.assertTrue(all(v[k] for k in self.KIDS + ("expWinter",)))
+        v = srvrestart.view({"version": 5, "expLeafCycle": False})
+        self.assertFalse(v["expLeafCycle"])
+        self.assertTrue(v["expLocalSnow"] and v["expWinter"])
+
+    def test_winter_off_by_hand_publishes_children_off_and_fixed(self):
+        base = {"BNE_WINTER": "off"}
+        env = dict(base)
+        ids = experimental.apply(env, None, d={"version": 5})
+        for k in ("BNE_LEAF_CYCLE", "BNE_LOCAL_WEATHER", "BNE_ROAD_STATE"):
+            self.assertNotIn(k, env)                # (nothing of a child set while Winter is off by hand)
+        self.assertFalse(set(self.KIDS) & set(ids))
+        self.assertEqual(env["BNE_WINTER"], "off")
+        part = srvrestart.supervisor_part({"version": 5}, env, base)
+        for k in ("expWinter",) + self.KIDS:
+            self.assertIn(k, part["fixed"], k)
+            self.assertIs(part["values"][k], False, k)
+        senv = {srvrestart.START_ENV: json.dumps(part)}
+        senv.update(env)
+        out, fixed = srvrestart.start_view(None, environ=senv, settings={"version": 5})
+        for k in ("expWinter",) + self.KIDS:
+            self.assertIs(out[k], False, k)
+            self.assertIn(k, fixed, k)
+
+    def test_child_by_hand_with_winter_off_is_not_in_effect(self):
+        env = {"BNE_WINTER": "off", "BNE_LEAF_CYCLE": "on"}       # (no supervisor: earthd run by hand)
+        out, _fixed = srvrestart.start_view(None, environ=env, settings={"version": 5})
+        self.assertFalse(out["expLeafCycle"] or out["expWinter"])
+        self.assertTrue(experimental.env_value(env, "expLeafCycle"))
+        self.assertFalse(experimental.env_effective(env, "expLeafCycle"))
+
+    def test_winter_on_by_hand_children_follow_the_page(self):
+        base = {"BNE_WINTER": "on"}
+        env = dict(base)
+        experimental.apply(env, None, d={"version": 5, "expLeafCycle": False})
+        self.assertNotIn("BNE_LEAF_CYCLE", env)
+        self.assertEqual(env.get("BNE_ROAD_STATE"), "local")
+        part = srvrestart.supervisor_part({"version": 5, "expLeafCycle": False}, env, base)
+        self.assertEqual(part["fixed"], ["expWinter"])
+        self.assertIs(part["values"]["expLeafCycle"], False)
+        self.assertIs(part["values"]["expLocalRoadState"], True)
+
 if __name__ == "__main__":
     unittest.main()

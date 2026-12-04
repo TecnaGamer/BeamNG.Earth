@@ -69,7 +69,9 @@ def view(settings, environ=None):
     out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
     out["models3dmr"] = experimental.saved_bool(d.get("models3dmr")) is not False
     for sid in experimental.IDS:
-        out[sid] = experimental.value(d, sid)     # (the one rule: the default-on switches and the v5 migration too)
+        # (the one rule: the default-on switches and the v5 migration too; the value in effect, a dependent switch off
+        # with Winter off whatever its own choice, as the mod compares it: Codex r279-weather P2)
+        out[sid] = experimental.effective(d, sid)
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
@@ -127,18 +129,20 @@ def supervisor_part(settings, env, base_env):
     v = view(d, env)
     wanted = experimental.env_for(d)
     fixed = []
-    for sid, feature_env, _needs in experimental.FEATURES:
+    for sid, feature_env, needs in experimental.FEATURES:
         if any(base_env.get(k) or env.get(k) != wanted.get(k) for k in feature_env):
             fixed.append(sid)
+        elif needs in fixed and not experimental.env_value(env, needs):
+            fixed.append(sid)   # (its needed switch off by hand: the page cannot turn it on either)
     if base_env.get(GROUND_ENV) or _grid_of(env.get(GROUND_ENV)) != v["groundGrid"]:
         fixed.append("groundGrid")      # (by hand, or a dev's BNGE_SERVER_ENV square other than the page's)
     if base_env.get(GEN_GROUND_ENV) or _source_of(env.get(GEN_GROUND_ENV)) != v["groundSource"]:
         fixed.append("groundSource")    # (BNE_GEN_GROUND set by hand: the page cannot change it)
     import cliffsettings
     values = {sid: v[sid] for sid in experimental.IDS}
-    for sid in experimental.IDS:     # (one the page cannot change: as it runs, Codex r277 #5)
+    for sid in experimental.IDS:     # (one the page cannot change: as it runs, Codex r277 #5; in effect: r279-weather)
         if sid in fixed:
-            values[sid] = experimental.env_value(env, sid)
+            values[sid] = experimental.env_effective(env, sid)
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
     return {"values": values, "fixed": fixed}
@@ -184,7 +188,7 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
         # (no supervisor's view, earthd run by hand: the switches as this process's environment has them, not the
         # file's wish, which nothing applied; Codex r277 #5: a default-on switch would show on while it runs off)
         for sid in experimental.IDS:
-            out[sid] = experimental.env_value(environ, sid)
+            out[sid] = experimental.env_effective(environ, sid)
     if isinstance(given, dict):
         values = given.get("values")
         if isinstance(values, dict):
