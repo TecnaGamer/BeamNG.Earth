@@ -171,6 +171,38 @@ class CarParkTest(unittest.TestCase):
         self.assertEqual(len(got), 2, "(multi-storey, and a parking area of two levels; not a lot, one level, a line)")
         self.assertIsNone(roads.car_park_rings(None) or None)
 
+    def test_a_car_parks_limits_are_marked(self):
+        f = features([[(0, 0), (100, 0)]], ["service"], subclasses=[(0, "parking_aisle", 0.0, 0.5)])
+        f.rules["max_height_m"] = rules([(0, 2.1, 0.6, 0.7)], "float")
+        f.__dict__["_car_parks"] = [lonlat_box(60, -40, 90, 40)]
+        kinds = sorted((round(float(h), 2), isinstance(h, roads.CarPark)) for _r, h in roads.height_limit_lines(f))
+        self.assertEqual(kinds, [(2.1, False), (roads.CAR_PARK_HEADROOM_M, True), (roads.CAR_PARK_HEADROOM_M, True)],
+                         "(the aisle's and the car park's are a car park's storey; the sign is a sign)")
+
+
+class CarParkRoadTest(unittest.TestCase):
+    """A road lying on a car park's limit lines over most of its length is a car park's road (roads.car_park_road), held
+    to a car park's laws (the user, 2026-12-04, #318)."""
+
+    def line(self, x0, x1, y=0.0):
+        return np.array([[x, y] for x in np.arange(x0, x1 + 0.5, 5.0)], np.float64)
+
+    def test_most_of_its_length_on_a_car_parks_line(self):
+        park = [(self.line(0, 60), roads.CarPark(roads.CAR_PARK_HEADROOM_M))]
+        self.assertTrue(roads.car_park_road(self.line(0, 100), park))       # (60 of 100 m)
+        self.assertFalse(roads.car_park_road(self.line(0, 150), park))      # (60 of 150 m)
+
+    def test_a_sign_is_not_a_car_park(self):
+        self.assertFalse(roads.car_park_road(self.line(0, 100), [(self.line(0, 100), 2.3)]))
+
+    def test_a_road_beside_is_not_on_it(self):
+        park = [(self.line(0, 100), roads.CarPark(roads.CAR_PARK_HEADROOM_M))]
+        self.assertTrue(roads.car_park_road(self.line(0, 100, y=0.5), park))
+        self.assertFalse(roads.car_park_road(self.line(0, 100, y=3.0), park), "(a road 3 m beside: another road)")
+
+    def test_no_limits(self):
+        self.assertFalse(roads.car_park_road(self.line(0, 100), []))
+
 
 if __name__ == "__main__":
     unittest.main()
