@@ -30,6 +30,11 @@ lift_g over laws.DRIVE_LIFT_G), u^2 as its chord over LOAD_BANDS equal bands (a 
 along the road, not piled at its law as a vertex piles it). Among those, the one nearest its ground (GROUND_TIE per m
 of path and m off its terrain, every sample, a deck's and a tunnel's too). What that leaves free was 0 at Maillot,
 at most 1.8 cm at Nanpu; an unrelated join's change moved no sample over 50 m from it more than 4 mm (plain: 0.8 m).
+A tunnel's terrain is the hill over it, not its ground: its samples are nearest instead to its own profile, the curve
+between its ends that meets their grades there (_tube_line; the user, #412: "a curve between the two ends having the
+same grade as the end at the junction point and then curved between the ends to meet these grades at the calculated
+junction points"). Nearest the hill, a 600 m tube under a 12 m hill went 11.3 -> 16.5 -> 11.3 m, up to the clearance
+of the road over it, every road over a tube on its lid (#451). Its clearance under the roads over it stays a law.
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
@@ -353,7 +358,7 @@ def _solve(chains, couplings, why, names, what):
                             _lp_time(res)))
     if res.status != 0:
         raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
-    one = _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res)
+    one = _rule(c, A, b, A_eq, b_eq, bounds, n, dict(lay, t=_tube_line(chains, res.x[:n], lay["t"])), res)
     if one.status != 0:
         raise NotSolved("grade3d: %s: no one answer among its least-cost answers (_rule): %s" % (what, one.message))
     return one.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
@@ -379,6 +384,33 @@ def _face(res, c, A, b, A_eq, b_eq, bounds):
     beq = [b[held]] if A_eq is None else [b_eq, b[held]]
     return (A[~held], b[~held], sp.vstack(eqs, format="csr"), np.concatenate(beq),
             [(None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi)) for lo, hi in zip(lb, ub)])
+
+
+def _tube_line(chains, z, t):
+    """t (n,) with each tunnel's run of samples (a chain's tube) on its own profile instead: the cubic between its end
+    samples' heights z that meets their grades there, each the grade of the road it joins at that end (the segment
+    outside it; the tube's own end segment where the chain ends there)."""
+    out = np.array(t, np.float64, copy=True)
+    k0 = 0
+    for ch in chains:
+        k = len(ch["t"])
+        tube = np.asarray(ch.get("tube", np.zeros(k, bool)), bool)
+        ds = np.asarray(ch["ds"], np.float64)
+        s = np.r_[0.0, np.cumsum(ds)]
+        zz = z[k0:k0 + k]
+        edges = np.flatnonzero(np.diff(np.r_[0, tube.astype(np.int8), 0]))
+        for i0, i1 in zip(edges[::2], edges[1::2] - 1):
+            if i1 - i0 < 2:
+                continue
+            g0 = (zz[i0] - zz[i0 - 1]) / ds[i0 - 1] if i0 > 0 else (zz[i0 + 1] - zz[i0]) / ds[i0]
+            g1 = (zz[i1 + 1] - zz[i1]) / ds[i1] if i1 < k - 1 else (zz[i1] - zz[i1 - 1]) / ds[i1 - 1]
+            L = s[i1] - s[i0]
+            u = (s[i0:i1 + 1] - s[i0]) / L
+            h00, h10 = 2 * u ** 3 - 3 * u ** 2 + 1, u ** 3 - 2 * u ** 2 + u
+            h01, h11 = -2 * u ** 3 + 3 * u ** 2, u ** 3 - u ** 2
+            out[k0 + i0:k0 + i1 + 1] = h00 * zz[i0] + h10 * L * g0 + h01 * zz[i1] + h11 * L * g1
+        k0 += k
+    return out
 
 
 def _rule(c, A, b, A_eq, b_eq, bounds, n, lay, res):
@@ -577,8 +609,9 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R", "lo"):
-            ch[key] = np.asarray(ch[key])[a:e + 1]
+        for key in ("t", "w", "xy", "R", "lo", "tube"):
+            if key in ch:
+                ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):
             ch[key] = np.asarray(ch[key])[a:e]
         chains.append(ch)
