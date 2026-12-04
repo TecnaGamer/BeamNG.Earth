@@ -25,7 +25,7 @@ import numpy as np
 
 import gradeshapes as _gsh
 import linenet as _linenet
-from . import decks, ground, laws, layers, network, outputs, problem, samples, shoulders, solve
+from . import decks, ground, laws, layers, network, outputs, plan, problem, samples, shoulders, solve
 
 log = logging.getLogger("earthd.grading")
 
@@ -46,8 +46,8 @@ class Block:
     """A solved block: core (lo, hi); prof {(fid, mode): (a (m, 2), b (m, 2), za (m,), zb (m,))} the segments of its
     pieces where it solved them; seconds; diagnostics (the solve's); decks [(fid, xy_a, xy_b)] the roads on the ground
     it makes decks over the tubes under them (decks.find), of the crossings in its core; moves {(fid, mode): (a, b,
-    va (m, 2), vb (m, 2))} the segments of the pieces it pushes aside in plan, each end's move (#319: none yet, the
-    room's law that makes them is to come; the build reads them already, grading.planned_roads)."""
+    va (m, 2), vb (m, 2))} the segments of the pieces it pushes aside in plan, each end's move (plan.moves, #319; the
+    build reads them, grading.planned_roads)."""
     core: tuple
     prof: dict
     seconds: float
@@ -77,17 +77,33 @@ def members_in(planner, lo, hi):
 
 
 def _segments(pcs_prof):
-    """{(fid, mode): (a, b, za, zb)} of {fid: [(xy, z, mode)]}, the segments of the finite points only."""
+    """{(fid, mode): (a, b, za, zb)} of {fid: [(xy, z, mode)]}, the segments of the finite points only (z (k,), or
+    (k, n): a value of n per point, a move's)."""
     acc = {}
     for fid, lst in pcs_prof.items():
         for xy, z, mode in lst:
-            ok = np.isfinite(z)
+            ok = np.isfinite(z) if z.ndim == 1 else np.isfinite(z).all(1)
             seg = ok[:-1] & ok[1:]
             if not seg.any():
                 continue
             k = np.flatnonzero(seg)
             acc.setdefault((fid, mode), []).append((xy[k], xy[k + 1], z[k], z[k + 1]))
     return {key: tuple(np.concatenate(c) for c in zip(*v)) for key, v in acc.items()}
+
+
+def _moves(net, sm, pr, z, dk, where_):
+    """Block.moves of a solved block: plan.moves of its pieces at their heights (its decks over tubes lids), the
+    pieces with a move kept whole."""
+    pcs = outputs.pieces_on_paths(net, sm, z)
+    lids = [_on_decks(xy, [(a, b) for f, a, b in dk if f == outputs.fid_of(net.members[i])])
+            if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in pcs]
+    mv = plan.moves(net, sm, pr, pcs, lids, where_, z)
+    got = {}
+    for (i, xy, _z, _p, _s), v in zip(pcs, mv):
+        if np.abs(v).max(initial=0.0) > 0.0:
+            m = net.members[i]
+            got.setdefault(outputs.fid_of(m), []).append((xy, v, outputs.MODE[m.kind]))
+    return _segments(got)
 
 
 def solve_block(planner, bx, by):
@@ -116,6 +132,7 @@ def _posed(planner, bx, by):
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(ground.planner_elev(planner), sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g, shore(planner, net, sm, g)))
+    plan.laws(net, sm, pr)                  # (the room's laws: one level where no move gives a wall room, #319)
     return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
 
 
@@ -188,9 +205,10 @@ def _solve_block(planner, bx, by):
     for fid, lst in (outputs.ceilings(net, sm, pr, z) if b is not None else {}).items():
         prof.setdefault(fid, []).extend(lst)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
+    mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if b is not None else {}
     diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
             "rule": d.get("rule")}
-    return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk)
+    return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk, mv)
 
 
 def block(planner, bx, by):

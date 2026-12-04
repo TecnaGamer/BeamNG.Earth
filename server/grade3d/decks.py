@@ -24,7 +24,16 @@ at its level begins (_alone; the user, #187, "Stop at other roads": the junction
 of the lower road's half and pad. Lengthened 12 m on, the S1's deck at Rautenweg ran into the 19 m wide road beside it
 and stood 0.4-0.5 m under that road's surface, a 2.5 g crest at its end. One road's decks within
 MOUTH_M of each other are one (a strip of ground that short between two decks is no more modelled than the opening). A
-crossing belongs to the block whose core holds it (lo..hi), as its heights do."""
+crossing belongs to the block whose core holds it (lo..hi), as its heights do.
+
+A crossing's approach (#319): where a road on the ground crosses over another at a shallow angle, the two run beside
+each other on the way in, the upper climbing to its clearance, with less room between their travel lanes than the
+wall's band between two roads at other levels (shoulders.wall_band): no wall stands there but in their lanes, and no
+move in plan opens it (the two meet at the crossing). That stretch is the crossing's structure: the upper road is a deck
+there, the crossing's own extended back along it over the pair's shortfalls that run on unbroken from the crossing's
+clearance (plan.approaches: the ends are the samples where the room's rule is met again), the ground under it the lower
+road's. A crossing at an angle has none (the shortfalls are of roads beside each other). The room's laws and the
+moves (plan) leave such a stretch to it."""
 import numpy as np
 
 from . import problem as _problem
@@ -157,6 +166,16 @@ def spans(net, sm, pr, z, lo=None, hi=None):
                 far = _alone(bands, sm, pu, pl, float(mU.level), s0, side, (H + wide * cos) / sin, wide)
                 r[e] = max(r[e], far)
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
+    from . import plan
+    for pu, _pl, sa, sb, iu in plan.approaches(net, sm, pr, z):     # (each crossing's approach: the module's doc)
+        q = sm.xy[sm.of(pu)][iu]
+        if lo is not None and (np.any(q < lo) or np.any(q >= hi)):
+            continue
+        path = net.paths[pu]
+        for k, (i, _fw) in enumerate(path.parts):     # (each road of the path the stretch runs on: its own deck)
+            a, b = max(sa, float(path.start[k])), min(sb, float(path.start[k] + net.net.L[i]))
+            if b - a > 1e-6 and net.members[i].kind in UPPER:
+                spans.setdefault((pu, outputs.fid_of(net.members[i])), []).append((a, b))
     out = {}
     for key, ss in spans.items():
         ss.sort()
