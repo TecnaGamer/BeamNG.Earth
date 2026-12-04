@@ -5487,7 +5487,8 @@ class Server:
         node = tile.base if isinstance(tile, farfield.Piece) else tile
         if not surfacemod.far_photo_roads(node.size, px):
             return None, None
-        return snowcovermod.masks(anchor.frame, *blockworker.far_paint_square(node, px), px,
+        x, y, _, _ = node.bbox
+        return snowcovermod.masks(anchor.frame, *imagerymod.gutter_square(x, y, node.size, px), px,
                                   self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
                                   pads=list(pads or ()))
 
@@ -7590,18 +7591,13 @@ class Server:
         gsize = imagerymod.gutter_square(0.0, 0.0, tile.size, px)[2]
         gen = (genground.far_key(self.mapdata, getattr(self, "veg", None) is not None),) \
             if genground.far_strength(tile.level) is not None and genground.far_texel(gsize, px) is not None else ()
-        mpx = self.road_mask_px(tile.level) if self.road_masks else 0
-        # (the aerial road surface verdicts its paint and mask use, as the worker's key: one helper, Codex r276a P1)
-        surf = blockworker.far_surf_tags(anchor.lat, anchor.lon, tile, px, mpx,
-                                         getattr(self.surface, "md", None))
         return revisitmod.key("fartex", *revisitmod.frame_parts(anchor.lat, anchor.lon), tile.key, px,
-                              mpx, [s.name for s in im.chain],
+                              self.road_mask_px(tile.level) if self.road_masks else 0, [s.name for s in im.chain],
                               self.tone, im.leaf_on, seasonmod.season_key(im.season_mode, float(anchor.lat)),
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,
                               self.road_widths is not None, self.surface is not None, self.layout.cells,
-                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)),
-                              *surf)
+                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)))
 
     def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region
@@ -7752,7 +7748,8 @@ class Server:
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not (PAINT_WORKER and self.far_pool is not None and self.surface is not None):
                 node = tile.base if isinstance(tile, farfield.Piece) else tile
-                sq = blockworker.far_paint_square(node, px)
+                x, y, _, _ = node.bbox
+                sq = imagerymod.gutter_square(x, y, node.size, px)
                 layers = None
                 try:
                     layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths,
@@ -7802,7 +7799,8 @@ class Server:
         if not roadsmod.ROADS_IN_GROUND or self.surface is None:
             return None
         try:
-            sq = blockworker.far_paint_square(tile, px)
+            x0, y0, _, _ = tile.bbox
+            sq = imagerymod.gutter_square(x0, y0, tile.size, px)
             if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL and \
                     not (self.road_masks and self.road_mask_px(tile.level)):
                 return None
@@ -7836,7 +7834,8 @@ class Server:
             return rgb
         try:
             rings = self._pad_rings(pads)
-            sq = blockworker.far_paint_square(tile, px)     # (the box of its key's verdicts too)
+            x0, y0, _, _ = tile.bbox
+            sq = imagerymod.gutter_square(x0, y0, tile.size, px)
             if PAINT_WORKER and self.far_pool is not None and self.surface is not None and \
                     sq[2] / max(rgb.shape[1], 1) <= surfacemod.PHOTO_ROADS_MAX_TEXEL:
                 # in a far-tile process (blockworker.far_paint: the cells' paint lists are kept there), with this
@@ -7869,7 +7868,8 @@ class Server:
             return None
         mask = None
         try:
-            mask = surfacemod.road_mask(anchor.frame, *blockworker.far_paint_square(tile, px), mpx,
+            x0, y0, _, _ = tile.bbox
+            mask = surfacemod.road_mask(anchor.frame, *imagerymod.gutter_square(x0, y0, tile.size, px), mpx,
                                         self.surface, self.road_widths, pads=self._pad_rings(pads))
         except Exception as e:          # the tile without its asphalt layer (not kept: rule K)
             log.debug("road mask of %s: %s", tile.key, e)

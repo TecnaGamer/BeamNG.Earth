@@ -1625,33 +1625,6 @@ def _surf_tags(frame, x0, y0, x1, y1):
     return roadsurf.area_tags(float(min(la)), float(min(lo)), float(max(la)), float(max(lo)))
 
 
-def far_paint_square(tile, px):
-    """(x0, y0, size) of the square a far tile's photo of px texels is painted over (anchor frame, m): its footprint
-    with the gutter (imagery.gutter_square). The one box of its road paint, road mask, pads and verdict key
-    (far_surf_tags; earthd.Server.tile_pads / road_faces / write_road_mask / finish_tile_texture, _far_tile_:
-    Codex r276b P1)."""
-    import imagery as imagerymod
-    x0, y0, _, _ = tile.bbox
-    return imagerymod.gutter_square(x0, y0, tile.size, px)
-
-
-def far_surf_tags(lat, lon, tile, px, mask_px=0, md=None):
-    """() or (tag,): the aerial road surface verdicts (roadsurf.square_tags) a far texture of tile at px texels (a
-    near one: its roads painted into the photo, PHOTO_ROADS_MAX_TEXEL, or with a road mask, mask_px) is drawn with,
-    over the square its painters read (far_paint_square) and the home cells of the roads there (md: the painter's map
-    data): a part of both far texture keys (_far_tile_key, earthd.Server.tex_key; the server's had none, so a
-    verdict that became usable at a later start kept the earlier paint: Codex r276a P1, r276b P1)."""
-    import surface as surfacemod
-    sq = far_paint_square(tile, px)
-    if sq[2] / max(int(px), 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL and not mask_px:
-        return ()
-    import roadsurf
-    if not roadsurf.ON:
-        return ()
-    la, lo = surfacemod._square_pts(geodesy.EnuFrame(lat, lon), *sq)
-    return roadsurf.square_tags(la, lo, md)
-
-
 def roadsmod_tile_bbox(tx, ty):
     """A road tile's square (anchor frame, m): roads.tile_bbox."""
     import roads as roadsmod
@@ -5028,8 +5001,9 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     import revisit
     import surface as surfacemod
     mask = tex.get("mask") if tex.get("mask") and tex["mask"][1] else None
-    # (a near far tile has the roads painted into its photo or its mask: the photo's road surfaces in its key)
-    surf = far_surf_tags(lat, lon, tile, tex["px"], mask[1] if mask else 0, getattr(_s, "md", None))
+    surf = ()           # (a near far tile has the roads painted into its photo: the photo's road surfaces in its key)
+    if tile.size / max(int(tex["px"]), 1) <= surfacemod.PHOTO_ROADS_MAX_TEXEL:
+        surf = _surf_tags(geodesy.EnuFrame(lat, lon), *tile.bbox)
     import genground
     import imagery as imagerymod
     import season as seasonmod
@@ -5182,7 +5156,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
     frame = geodesy.EnuFrame(lat, lon)
     x0, y0, _, _ = tile.bbox
     px = tex["px"]
-    sq = far_paint_square(tile, px)     # (the box of its keys' verdicts too)
+    sq = imagerymod.gutter_square(x0, y0, tile.size, px)
     import genground
     rgb = None
     genground.clear_fade()

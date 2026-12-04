@@ -1434,17 +1434,23 @@ def _decode(raw):
     return blobs, meta
 
 
-def _write_sides(path, kind, blobs):
-    """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side): their names."""
+def _write_sides(path, kind, blobs, put):
+    """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side), with put(side) (the
+    record's append, which declares them) between: the side files it does not declare are removed first, then the
+    record, then its own files. A side file is thus never beside a record that does not declare it (the bulk
+    restore places the side files it finds, locate and native restore_tiles; a masked store that wrote its mask and
+    failed before its record left that mask beside an earlier maskless record of the key: Codex r276c P2); a
+    declared one not written yet (a failure, a crash) is a miss (_with_sides, restore_tiles' "sides" check)."""
     side = [n for n in SIDE_NAMES if n in blobs] if kind in SIDE_KINDS else []
-    if kind in SIDE_KINDS and "mask.dds" not in blobs:
-        # (an item with no road mask leaves none beside it: the bulk restore places the side files it finds,
-        # locate; Codex r276b P2)
-        try:
-            os.remove(_side(path, "mask.dds"))
-        except FileNotFoundError:
-            pass
-    for n in side:          # (before the record: a record there means its files are)
+    if kind in SIDE_KINDS:
+        for n in SIDE_NAMES:
+            if n not in blobs:
+                try:
+                    os.remove(_side(path, n))
+                except FileNotFoundError:
+                    pass
+    put(side)
+    for n in side:
         b = blobs[n]
         if isinstance(b, Side):
             if os.path.abspath(b.path) != os.path.abspath(_side(path, n)):
@@ -1475,9 +1481,10 @@ def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=No
     try:
         if kind in SIDE_KINDS and any(n in blobs for n in SIDE_NAMES):
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        side = _write_sides(path, kind, blobs)
-        inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
-        revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+        def put(side):
+            inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
+            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+        _write_sides(path, kind, blobs, put)
         if where is not None:
             _note(cache_dir, kind, k, where, code)
         return True

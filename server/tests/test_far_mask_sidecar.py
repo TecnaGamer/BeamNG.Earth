@@ -3,10 +3,11 @@ key, and the key holds every input that changes it (tq276 round 2, Codex r276a).
 or removed by one function (surface.put_road_mask) before every write or placement of its texture, one per texture
 revision (surface.road_mask_name, the mod's satmat.maskOf), and the revisit keeps record the mask the render said it
 made, never a file found there: a render with no mask after one with a mask left the earlier one beside the new
-texture and in its cache entry (P1). Also here: the pad digest is canonical (P2c), the server's texture key holds the
-aerial road surface verdicts as the worker's (P1b, one helper: blockworker.far_surf_tags), the piece memo hands on a
-sibling's texture only under its own key and with its mask (P2b), and the bulk restore leaves the tiles with pads now
-to the usual build (P2a). SidecarSitesTest lists every reader and writer of the mask file."""
+texture and in its cache entry (P1). Also here: the pad digest is canonical (P2c), the piece memo hands on a
+sibling's texture only under its own key and with its mask (P2b), the bulk restore leaves the tiles with pads now to
+the usual build (P2a), and a cache record is written before the side files it declares (Codex r276c P2). The
+aerial road surface verdicts in the keys are as on dev (round 4 took this branch's verdict key work out: an
+inherited residual). SidecarSitesTest lists every reader and writer of the mask file."""
 import os
 import re
 import sys
@@ -25,13 +26,8 @@ import farfield as ff  # noqa: E402
 import genground as gg  # noqa: E402
 import revisit  # noqa: E402
 import revisitpack  # noqa: E402
-import roadsurf  # noqa: E402
 import surface as surfacemod  # noqa: E402
 from test_rule_k import _Cache, _ServerCase  # noqa: E402
-import geodesy  # noqa: E402
-import imagery  # noqa: E402
-import inspect  # noqa: E402
-import mapcells  # noqa: E402
 
 RING = (np.array([40.0, 40.001, 40.001]), np.array([-77.0, -77.0, -77.001]))
 RING2 = (np.array([40.0, 40.002, 40.002]), np.array([-77.0, -77.0, -77.002]))
@@ -241,31 +237,6 @@ class WorkerSidecarTest(unittest.TestCase):
         self.assertIsNone(got[0].road_mask)
 
 
-class SurfaceVerdictKeyTest(unittest.TestCase):
-    """Both far texture keys hold the aerial road surface verdicts their paint uses (blockworker.far_surf_tags; the
-    server's had none, P1b)."""
-
-    def test_both_keys(self):
-        anchor = types.SimpleNamespace(lat=40.0, lon=-77.0, zooms={k: 16 - k for k in range(9)})
-        tile = ff.Tile(1, 0, 0)
-        im = types.SimpleNamespace(chain=[types.SimpleNamespace(name="eox2016")], leaf_on=True, season_mode="off")
-        s = types.SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=True, mapdata=None,
-                                  road_widths=None, surface=None, layout=types.SimpleNamespace(cells=64), veg=None,
-                                  road_mask_px=lambda lvl: 512)
-        tex = {"px": 256, "mask": ("m", 512), "chain": ["usgs"], "tone": 1.0, "leaf_on": True,
-               "season_mode": "auto"}
-        keys = []
-        for tags in (("a",), ("b",)):
-            with mock.patch.object(roadsurf, "square_tags", lambda *a, t=tags: t), \
-                    mock.patch.object(roadsurf, "ON", True), \
-                    mock.patch.object(blockworker, "_s", types.SimpleNamespace(
-                        cache_dir="/nonexistent", md=None, sea=None, airports=None, widths=None, surface=None)):
-                keys.append((earthd.Server.tex_key(s, anchor, tile, 256),
-                             blockworker._far_tile_key(40.0, -77.0, tile, 14, None, 13, False, ff.V131, tex)))
-        self.assertNotEqual(keys[0][0], keys[1][0], "the server's key")
-        self.assertNotEqual(keys[0][1], keys[1][1], "the worker's key")
-
-
 class RestorePadsTest(unittest.TestCase):
     """The bulk restore finds only no-pad renders (its spec carries no pads): the tiles with pads now go to the usual
     build, their slots released at once (P2a)."""
@@ -291,89 +262,6 @@ class RestorePadsTest(unittest.TestCase):
         self.assertEqual(sent, [tiles[1:]])
         self.assertEqual(published, [([(7, tiles[0].key)], {})], "its slot released: the usual build")
         self.assertEqual(asked[0], 32, "the widest square first (the first size whose tile_pads is not None decides)")
-
-
-class _Roads:
-    """A roads layer of one line (lon, lat points): its home cell is its first point's (roads._home_cells)."""
-
-    def __init__(self, pts):
-        self.lonlat = np.asarray(pts, np.float64)
-        self.coord_off = np.array([0, len(pts)])
-        self.ring_off = np.array([0, 1])
-        self.part_off = np.array([0, 1])
-
-    def __len__(self):
-        return 1
-
-
-class _Md:
-    def __init__(self, feats, missing=False):
-        self.feats, self.missing = feats, missing
-
-    def has(self, key, layer):
-        return not self.missing
-
-    def versions(self):
-        return {}
-
-    def cell(self, key, layers=(), kind=None):
-        return types.SimpleNamespace(layers={"roads": self.feats})
-
-
-class VerdictHomeCellTest(unittest.TestCase):
-    """Both far texture keys hold the verdicts of every road the painters read over the guttered square
-    (blockworker.far_paint_square), also one whose verdict lies in a home cell cells away: a road keeps its whole line
-    in each cell it crosses (Codex r276b P1)."""
-    FAR = (-77.0, 40.2)         # (lon, lat: ~22 km north of the tile, far past the ring round its cells)
-
-    def keys(self, digests, md):
-        anchor = types.SimpleNamespace(lat=40.0, lon=-77.0, zooms={k: 16 - k for k in range(9)})
-        tile = ff.Tile(1, 0, 0)
-        im = types.SimpleNamespace(chain=[types.SimpleNamespace(name="eox2016")], leaf_on=True, season_mode="off")
-        s = types.SimpleNamespace(imagery=im, tone="auto", tex_modes=(), road_masks=True, mapdata=None,
-                                  road_widths=None, surface=types.SimpleNamespace(md=md),
-                                  layout=types.SimpleNamespace(cells=64), veg=None, road_mask_px=lambda lvl: 512)
-        tex = {"px": 256, "mask": ("m", 512), "chain": ["usgs"], "tone": 1.0, "leaf_on": True,
-               "season_mode": "auto"}
-        with mock.patch.object(roadsurf, "ON", True), \
-                mock.patch.object(roadsurf, "digest", lambda c: digests.get(str(c), "")), \
-                mock.patch.object(blockworker, "_s", types.SimpleNamespace(
-                    cache_dir="/nonexistent", md=md, sea=None, airports=None, widths=None, surface=None)):
-            return (earthd.Server.tex_key(s, anchor, tile, 256),
-                    blockworker._far_tile_key(40.0, -77.0, tile, 14, None, 13, False, ff.V131, tex))
-
-    def test_far_home_cell(self):
-        md = _Md(_Roads([self.FAR, (-77.0, 40.0)]))
-        far = str(mapcells.cell_of(self.FAR[1], self.FAR[0]))
-        a, b, none = self.keys({far: "a"}, md), self.keys({far: "b"}, md), self.keys({}, md)
-        self.assertNotEqual(a[0], b[0], "the server's key: the road's verdict changed")
-        self.assertNotEqual(a[1], b[1], "the worker's key")
-        self.assertNotEqual(a[0], none[0])
-        self.assertNotEqual(a[1], none[1])
-
-    def test_cell_not_cached(self):
-        roads = _Roads([self.FAR, (-77.0, 40.0)])
-        here, missing = self.keys({}, _Md(roads)), self.keys({}, _Md(roads, missing=True))
-        self.assertNotEqual(here[0], missing[0], "painted without a cell: never served a kept entry")
-        self.assertNotEqual(here[1], missing[1])
-
-    def test_the_painters_square(self):
-        tile = ff.Tile(1, 0, 0)
-        x0, y0, _, _ = tile.bbox
-        sq = imagery.gutter_square(x0, y0, tile.size, 256)
-        self.assertEqual(blockworker.far_paint_square(tile, 256), sq)
-        got = []
-        with mock.patch.object(roadsurf, "ON", True), \
-                mock.patch.object(roadsurf, "square_tags", lambda la, lo, md: got.append((la, lo)) or ()):
-            blockworker.far_surf_tags(40.0, -77.0, tile, 256, 512)
-        want = surfacemod._square_pts(geodesy.EnuFrame(40.0, -77.0), *sq)
-        np.testing.assert_array_equal(got[0][0], want[0])
-        np.testing.assert_array_equal(got[0][1], want[1])
-        for fn in (earthd.Server.tile_pads, earthd.Server.road_faces, earthd.Server.write_road_mask,
-                   earthd.Server.snow_masks, blockworker._far_tile_):
-            src = inspect.getsource(fn)
-            self.assertIn("far_paint_square(", src, fn.__name__)
-            self.assertNotIn("gutter_square(", src, fn.__name__)
 
 
 class RestoreWidestGutterTest(unittest.TestCase):
@@ -455,6 +343,48 @@ class CacheSideMaskTest(_Cache):
         revisitpack.reset()
         self.assertNotIn("mask.dds", revisit.locate(self.cache, "fartex", "k")[1])
 
+    def test_masked_store_failing_before_its_record(self):
+        """A masked store whose record is not appended leaves no mask beside the earlier maskless record (the
+        native restore places the side files locate finds: Codex r276c P2)."""
+        tex, mask = os.path.join(self.root, "t.dds"), os.path.join(self.root, "m.dds")
+        for p in (tex, mask):
+            with open(p, "wb") as f:
+                f.write(b"DDS " + bytes(124))
+        self.assertTrue(revisit.store(self.cache, "farfin", "k", {"tex.dds": revisit.Side(tex)}, {"sides": ["tex.dds"]}))
+        revisitpack.reset()
+
+        def fail(*a, **kw):
+            raise OSError("disk full")
+        with mock.patch.object(type(revisitpack.store_for(self.cache)), "put", fail):
+            self.assertFalse(revisit.store(self.cache, "farfin", "k",
+                                           {"tex.dds": revisit.Side(tex), "mask.dds": revisit.Side(mask)},
+                                           {"sides": ["mask.dds", "tex.dds"]}))
+        revisitpack.reset()
+        got = revisit.locate(self.cache, "farfin", "k")
+        self.assertIsNotNone(got)
+        self.assertNotIn("mask.dds", got[1], "an undeclared mask beside the maskless record")
+
+    def test_record_before_its_sides(self):
+        """The record is appended after the undeclared side files are removed and before its own are written: a
+        reader in between finds a declared side missing (a miss), never one undeclared."""
+        tex, mask = os.path.join(self.root, "t.dds"), os.path.join(self.root, "m.dds")
+        for p in (tex, mask):
+            with open(p, "wb") as f:
+                f.write(b"DDS " + bytes(124))
+        revisit.store(self.cache, "fartex", "k", {"tex.dds": revisit.Side(tex), "mask.dds": revisit.Side(mask)}, {})
+        side = revisit._side(revisit._path(self.cache, "fartex", "k2"), "mask.dds")
+        seen = []
+        real = type(revisitpack.store_for(self.cache)).put
+
+        def put(st, kind, k, raw):
+            seen.append(os.path.exists(side))
+            return real(st, kind, k, raw)
+        with mock.patch.object(type(revisitpack.store_for(self.cache)), "put", put):
+            revisit.store(self.cache, "fartex", "k2", {"tex.dds": revisit.Side(tex), "mask.dds": revisit.Side(mask)},
+                          {})
+        self.assertEqual(seen, [False])
+        self.assertTrue(os.path.exists(side))
+
 
 class SidecarSitesTest(unittest.TestCase):
     """Every reader and writer of a far texture's road mask file, by file and function. A new one is added here
@@ -468,7 +398,6 @@ class SidecarSitesTest(unittest.TestCase):
         ("server/earthd.py", "_make_tile"): "fartex hit: put_road_mask(entry's or None); worker job's mask path",
         ("server/earthd.py", "_retexture"): "the worker job's mask path (the worker writes it)",
         ("server/earthd.py", "restore_padless"): "bulk restore: put_road_mask(None) at the revision restored to",
-        ("server/revisit.py", "_write_sides"): "a kept item with no mask: its cache side file removed",
         ("server/earthd.py", "tile_files"): "deletes: every revision's mask",
         ("server/earthd.py", "keep_texture"): "keeps the mask the render reported (mask=)",
         ("server/blockworker.py", "far_tile"): "hit: put_road_mask; keeps built.road_mask",
