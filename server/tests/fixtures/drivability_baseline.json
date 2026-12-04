@@ -1,5 +1,5 @@
 {
- "_measured_on": null,
+ "_measured_on": "a0d8f35",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -270,7 +270,7 @@
   }
  },
  "casagranda_portal": {
-  "steps": 30,
+  "steps": 37,
   "parts": {
    "bridge:24180283-706a-4193-a9d6-18dbee4df38d": {
     "step_m": 0.0155,
@@ -308,7 +308,7 @@
     "lift_g": 0.2621
    },
    "tunnel:d30bf5dc-2bfc-4148-8c72-3f0273b1cc7d.0": {
-    "step_m": 0.2854,
+    "step_m": 1.1635,
     "grade": 0.0,
     "lift_g": 0.0
    }
@@ -590,7 +590,7 @@
   }
  },
  "paris_maillot_1083": {
-  "steps": 48,
+  "steps": 45,
   "parts": {
    "bridge:237fb24a-b548-44d5-8740-9ceac2a05ab2": {
     "step_m": 0.2624,
@@ -1064,7 +1064,7 @@
    "bridge:51d3106d-e3ec-481c-8509-36c141aff00c": {
     "step_m": 0.0281,
     "grade": 0.077,
-    "lift_g": 0.2152
+    "lift_g": 0.2211
    },
    "bridge:a9b6b6ce-cfb8-408e-85f6-194b29a38aae": {
     "step_m": 0.0379,
@@ -1468,8 +1468,8 @@
   "parts": {
    "bridge:0f1cf97c-0ab0-4457-9a0f-c24eadf71190": {
     "step_m": 0.0399,
-    "grade": 0.0133,
-    "lift_g": 0.3838
+    "grade": 0.0212,
+    "lift_g": 0.4966
    },
    "bridge:17e4ab08-681d-468e-9b42-d73f9b81c96f": {
     "step_m": 0.0294,
@@ -1679,7 +1679,7 @@
   }
  },
  "vienna_suedtiroler_1083": {
-  "steps": 42,
+  "steps": 45,
   "parts": {
    "bridge:19582d0c-f16b-46e9-8a72-eef94ebcba25": {
     "step_m": 0.0977,
@@ -1783,6 +1783,11 @@
    },
    "ground:osm-busway-001364095440": {
     "step_m": 0.335,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "tunnel:09526215-506f-49ee-acfb-806030a5f5d1.0": {
+    "step_m": 0.2451,
     "grade": 0.0,
     "lift_g": 0.0
    },
