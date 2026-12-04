@@ -70,5 +70,105 @@ class HeavyLockTest(unittest.TestCase):
         self.assertEqual(out.strip(), "held", "no wait: its parent run holds the lock")
 
 
+QUEUED = ("import heavylock, sys, time; heavylock.take(sys.argv[1]); print('held', sys.argv[1], time.time(), flush=True); "
+          "time.sleep(float(sys.argv[2]))")
+TURNS = ("import heavylock, sys, time; heavylock.take('build'); print('held build', flush=True); t = time.time(); "
+         "[time.sleep(0.05) for _ in iter(lambda: bool(heavylock.queue()) or time.time() - t > 30, True)]; "
+         "print('gave', heavylock.turn('build'), time.time(), flush=True); print('again', time.time(), flush=True)")
+
+
+class QueueTest(unittest.TestCase):
+    """First come, first served (#419): the runs waiting take the lock in the order they came, whoever tries first."""
+
+    def setUp(self):
+        d = tempfile.mkdtemp()
+        self.lock = os.path.join(d, "heavy.lock")
+        self.env = dict(os.environ, BNGE_HEAVY_LOCK_PATH=self.lock)
+        self.env.pop(heavylock.ENV, None)
+        was = {k: os.environ.get(k) for k in ("BNGE_HEAVY_LOCK_PATH", heavylock.ENV)}
+        os.environ["BNGE_HEAVY_LOCK_PATH"] = self.lock
+        os.environ.pop(heavylock.ENV, None)
+
+        def back():
+            heavylock.release()
+            for k, v in was.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.addCleanup(back)
+
+    def run_child(self, code, *args):
+        p = subprocess.Popen([sys.executable, "-c", code, *map(str, args)], cwd=HERE, env=self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(p.kill)
+        return p
+
+    def mine(self):
+        f = open(self.lock, "a+b")
+        self.addCleanup(f.close)
+        self.assertTrue(heavylock._try(f))
+        return f
+
+    def wait_queued(self, n):
+        for _ in range(400):
+            if len(heavylock.queue()) >= n:
+                return
+            time.sleep(0.05)
+        self.fail("not queued")
+
+    def test_the_waiters_take_it_in_the_order_they_came(self):
+        f = self.mine()
+        first = self.run_child(QUEUED, "first", 0.5)
+        self.wait_queued(1)
+        second = self.run_child(QUEUED, "second", 0)
+        self.wait_queued(2)
+        self.assertEqual([i["what"] for _n, i in heavylock.queue()], ["first", "second"])
+        f.close()
+        t1 = float(first.communicate(timeout=60)[0].split()[2])
+        out, err = second.communicate(timeout=60)
+        self.assertGreaterEqual(float(out.split()[2]), t1, "the second after the first")
+        self.assertIn("2 of 2 in the queue; ahead: pid %d (first" % first.pid, err)
+        self.assertEqual(heavylock.queue(), [], "the tickets gone with their turns")
+
+    def test_a_dead_waiters_ticket_is_dropped(self):
+        f = self.mine()
+        gone = self.run_child(QUEUED, "gone", 0)
+        self.wait_queued(1)
+        gone.kill()                 # (killed while it waits: its ticket stays on disk)
+        gone.wait(30)
+        later = self.run_child(QUEUED, "later", 0)
+        for _ in range(400):        # (the dead one's ticket dropped by whoever reads the queue: here, or the later one)
+            if [i["what"] for _n, i in heavylock.queue()] == ["later"]:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail(heavylock.queue())
+        f.close()
+        out, err = later.communicate(timeout=60)
+        self.assertEqual(later.returncode, 0, err)
+        self.assertIn("held later", out)
+
+    def test_a_holder_gives_its_turn_to_a_queued_run(self):
+        build = self.run_child(TURNS)
+        self.assertEqual(build.stdout.readline().strip(), "held build")
+        drive = self.run_child(QUEUED, "drivability", 0.5)
+        out, err = drive.communicate(timeout=60)
+        self.assertEqual(drive.returncode, 0, err)
+        held_at = float(out.split()[2])
+        b_out, b_err = build.communicate(timeout=60)
+        lines = dict(line.split(" ", 1) for line in b_out.strip().splitlines())
+        self.assertTrue(lines["gave"].startswith("True"), b_out + b_err)
+        self.assertGreater(float(lines["again"]), held_at, "the build again after the drivability run")
+
+    def test_no_turn_given_with_nobody_queued(self):
+        heavylock.take("me")
+        self.assertFalse(heavylock.turn("me"))
+        self.assertIsNotNone(heavylock._held)
+        heavylock.release()
+        self.assertIsNone(heavylock._held)
+        self.assertNotIn(heavylock.ENV, os.environ)
+
+
 if __name__ == "__main__":
     unittest.main()
