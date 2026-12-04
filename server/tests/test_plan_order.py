@@ -39,7 +39,7 @@ def plan_hashes(name, order="fwd", threads=1):
     import revisit
     import roadsurf
     with mock.patch.object(revisit, "ON", False), mock.patch.object(grading, "PLAN_THREADS", threads), \
-            mock.patch.object(roadsurf, "ON", False):
+            mock.patch.object(roadsurf, "ON", False), interchanges.site_side(name):
         site = interchanges.load(name, dv.SITES[name][0], keep_m=dv.KEEP_M_SITE.get(name, dv.KEEP_M))
         md = site.md
         dv._hook_cells(site, md, name)

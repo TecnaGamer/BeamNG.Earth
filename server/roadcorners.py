@@ -181,7 +181,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         g = BOUNDS_ROUND_M
         bounds = (math.floor(bounds[0] / g) * g, math.floor(bounds[1] / g) * g,
                   math.ceil(bounds[2] / g) * g, math.ceil(bounds[3] / g) * g)
-    specs = [roads.road_specs(f, urban, widths, left_hand) for f in cells]
+    specs = [roads.road_specs(f, urban, widths) for f in cells]
     memos = tuple(f.__dict__.get("_road_specs") for f in cells)
     key = (tuple((id(f), id(m)) for f, m in zip(cells, memos)), frame.lat0, frame.lon0, frame.h0, urban, widths,
            bool(left_hand), bounds)

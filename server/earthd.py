@@ -1350,6 +1350,8 @@ class Server:
         self.airports = airportgrademod.AirportGrader(airports_db, self.dem) if airports_db is not None else None
         self.airports_db = airports_db  # (also the road rules' country where no border says: navgraph.country_at)
         self.regional_poles = regional_poles
+        # (the roads' driving side where they are, the block workers' the same: navgraph.driving_left, GitHub fork #341)
+        navgraphmod.install_driving_side(lambda: self.airports_db, lambda: _borders(self))
         if regional_poles != "off":
             import countrybounds
             if isinstance(countrybounds.bundled(), countrybounds.Absent):    # (fetched from BeamNG.Earth-data once)
@@ -2632,7 +2634,7 @@ class Server:
         """Whether traffic drives on the left at the anchor (its country's road rules, navgraph.road_rules)."""
         lh = getattr(anchor, "_left_hand", None)
         if lh is None:
-            lh = navgraphmod.road_rules(navgraphmod.country_at(self.airports_db, anchor.lat, anchor.lon, _borders(self)))["rightHandDrive"]
+            lh = navgraphmod.driving_left(self.airports_db, anchor.lat, anchor.lon, _borders(self))
             anchor._left_hand = lh
         return lh
 
@@ -2867,7 +2869,7 @@ class Server:
                                      lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
                                      self.out_dir, self.vfs_dir, aid, self.lamp_region(anchor),
                                      urban_fn=self.surface.urban if getattr(self.surface, "urban", None) else None,
-                                     widths=self.road_widths, left_hand=self.left_hand(anchor))
+                                     widths=self.road_widths)
 
     def build_signs_tile(self, aid, tx, ty):
         """signstream.build_tile: the highway signs of road tile (tx, ty) of anchor aid (its roads are with the mod
@@ -3574,7 +3576,7 @@ class Server:
                                                  decks=blockworker._tile_decks(anchor.bridges, cells, tx, ty)
                                                  + blockworker._tile_decks(anchor.tunnels, cells, tx, ty), skip=skip,
                                                  cache_dir=os.path.dirname(self.out_dir), urban_fn=urban,
-                                                 widths=self.road_widths, left_hand=self.left_hand(anchor))
+                                                 widths=self.road_widths)
             _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
                 anchor.frame, tx, ty, os.path.dirname(self.out_dir),
                 cell_fn=lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
@@ -3743,7 +3745,7 @@ class Server:
             try:
                 pad_parts = list(anchor.bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
                 pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(
-                    anchor.frame, cells, urban, self.road_widths, self.left_hand(anchor)))
+                    anchor.frame, cells, urban, self.road_widths))
                 pad_parts = buildingsmod.bridge_stub_parts(_bridge_fps, pad_parts)
                 pads_near = roadsmod.deck_pads([(f, sp, xy, z) for f, sp, xy, z, _lon in pad_parts], near_roads, box,
                                                anchor.bridges._ground, own=False,
@@ -3788,7 +3790,7 @@ class Server:
         guardrail_rows = guardrail_rows + blockworker._kantstolpe_rows(
             anchor.frame, near_roads, box, elev, self.country(anchor), guardrail_rows, tx, ty)
         guardrail_rows = guardrail_rows + blockworker._sign_rows(
-            anchor.frame, cell_fn, near_roads, sign_nodes, box, elev, urban, self.road_widths, self.left_hand(anchor),
+            anchor.frame, cell_fn, near_roads, sign_nodes, box, elev, urban, self.road_widths,
             self.country(anchor), tx, ty, wide)
         for finish in roadside_jobs:
             finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])

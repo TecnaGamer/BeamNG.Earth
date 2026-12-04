@@ -4292,20 +4292,20 @@ ROAD_CLEAR_SKIP_CLS = CANOPY_CLASSES | BRIDGE_CLASSES | {"ship", "toll_booth", l
 
 
 def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, urban_fn=None, widths=None,
-                         left_hand=False, force=False):
+                         force=False):
     """(seg (S, 4): ax ay bx by relative to (x0, y0), half (S,): each segment's half width) of the ground
     carriageways near the square [x0, x0 + size]^2 of frame, drawn as the road tiles draw them (roads.build_tile's
-    ground rings: road_specs(urban_fn, widths, left_hand), the placement's lines, the tapers), of the classes
+    ground rings: road_specs(urban_fn, widths), the placement's lines, the tapers), of the classes
     ROAD_CLEAR_CLASSES (no driveways or lot aisles), or None (and with the clearance off, unless force)."""
     import roads as roadsmod
     cells = [f for f in road_layers if f is not None and len(f.kind)]
     if not cells or not (ROAD_CLEAR_ON or force):
         return None
-    placement = roadsmod.placement_context(cells, urban_fn, widths, left_hand)
+    placement = roadsmod.placement_context(cells, urban_fn, widths)
     copies = roadsmod.copies_of(cells)
 
     def taper_of(f):
-        return roadsmod.road_tapers(f, urban_fn, widths, left_hand)
+        return roadsmod.road_tapers(f, urban_fn, widths)
     lo, hi = -margin, size + margin
     segs, halves, seen = [], [], set()
     for f in cells:
@@ -4323,7 +4323,7 @@ def carriageway_segments(frame, road_layers, x0, y0, size=256.0, margin=60.0, ur
             if roadsmod._rule_value(f.rules.get("subclass"), i) in ROAD_CLEAR_SKIP_SUB:
                 continue
             if specs is None:
-                specs = roadsmod.road_specs(f, urban_fn, widths, left_hand)
+                specs = roadsmod.road_specs(f, urban_fn, widths)
             sp = specs[i] if i < len(specs) else None
             if sp is None or not np.isfinite(sp.width) or sp.width <= 0:
                 continue
@@ -6507,7 +6507,7 @@ def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items
 
 def road_tile_items(
     frame, tx, ty, md, ground, decks=None, skip=frozenset(), cache_dir=None, urban_fn=None, widths=None,
-    left_hand=False, clear_stats=None
+    clear_stats=None
 ):
     """tile_buildings of road tile (tx, ty) (items, custom), from the map cells under it, plus any
     3dmr.eu models found near it by geo-search (threedmr.region_ids/model_position), appended to custom as
@@ -6594,7 +6594,7 @@ def road_tile_items(
         skip=skip,
         house_land_layers=[c.layers.get("land_use") for c in cds] if house_layers else (),
         carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0, x1 - x0,
-                                          urban_fn=urban_fn, widths=widths, left_hand=left_hand),
+                                          urban_fn=urban_fn, widths=widths),
         clear_stats=clear_stats,
     )
     custom = []
@@ -7078,7 +7078,7 @@ def far_needs(frame, tile, ty):
     return list(roads.cells_of_tile(frame, tile, ty, margin=0.0)), FAR_LAYERS + house_layers
 
 
-def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widths=None, left_hand=False):
+def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widths=None):
     """The far (lite) buildings of road tile (tile, ty) (an anchor tile, or a geotile: tile a geotiles.GeoBox, ty None:
     its own buildings, those the road geotile of the same key holds) in frame: (items, lamps [[x, y, z], ...] of its
     streets in frame, the tile's box)."""
@@ -7108,21 +7108,19 @@ def far_items(frame, tile, ty, md, ground, lamp_region=None, urban_fn=None, widt
                            rails_xy=rail_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            ways_xy=way_lines(frame, [c.layers.get("roads") for c in cds], x0, y0, size=x1 - x0),
                            carriageways=carriageway_segments(frame, [c.layers.get("roads") for c in cds], x0, y0,
-                                                             x1 - x0, urban_fn=urban_fn, widths=widths,
-                                                             left_hand=left_hand))
+                                                             x1 - x0, urban_fn=urban_fn, widths=widths))
     size = max(x1 - x0, y1 - y0)
     lamps = far_lamps(frame, [c.layers.get("roads") for c in cds], x0, y0, size,
                       built_squares(items, 0.0, 0.0, size), ground, lamp_region, own=own)
     return items, lamps, box
 
 
-def far_tile(frame, tx, ty, md, ground, out_dir, vfs_dir, aid, lamp_region=None, urban_fn=None, widths=None,
-             left_hand=False):
+def far_tile(frame, tx, ty, md, ground, out_dir, vfs_dir, aid, lamp_region=None, urban_fn=None, widths=None):
     """A far (render-only) building tile written to the session folder: (vfs path of its JSON, building
     count) or None. The lite mesh of the same buildings as road_tile's."""
     import json
     import os
-    items, lamps, (x0, y0, _x1, _y1) = far_items(frame, tx, ty, md, ground, lamp_region, urban_fn, widths, left_hand)
+    items, lamps, (x0, y0, _x1, _y1) = far_items(frame, tx, ty, md, ground, lamp_region, urban_fn, widths)
     mesh = build_parts(items, lite=True)      # (meshes under the 16-bit indices, one shape: write)
     data = {"v": 1}
     if lamps:

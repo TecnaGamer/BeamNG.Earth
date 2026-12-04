@@ -75,7 +75,7 @@ def heights_differ(z, want):
 def facts_digest():
     f = fixture()
     rng = [roads.level_ranges(f, i) for i in range(len(f))]
-    specs = [None if sp is None else roads._spec_json(sp) for sp in roads.road_specs(f, None, None, False)]
+    specs = [None if sp is None else roads._spec_json(sp) for sp in roads.road_specs(f, None, None)]
     data = json.dumps({"ranges": [[[round(a, 6), round(b, 6), k] for a, b, k in r] for r in rng], "specs": specs},
                       sort_keys=True, default=str)
     return hashlib.sha1(data.encode("utf-8")).hexdigest()
