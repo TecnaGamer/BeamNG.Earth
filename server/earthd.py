@@ -5478,17 +5478,19 @@ class Server:
         log.info("snowy roads changed: road skins again for %d connections", n)
         return n
 
-    def snow_masks(self, anchor, tile, px, snow):
+    def snow_masks(self, anchor, tile, px, snow, pads):
         """A near far tile's paved ground (plow classes) and mapped water for its snow (snowcover.masks over its
-        texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse."""
+        texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse. pads: the
+        render's pad rings (_pad_rings of its tile_pads snapshot), never the pads kept since (tq276)."""
         if snow is None or isinstance(tile, farfield.GTile):
             return None, None
         node = tile.base if isinstance(tile, farfield.Piece) else tile
-        x, y, _, _ = node.bbox
         if not surfacemod.far_photo_roads(node.size, px):
             return None, None
+        x, y, _, _ = node.bbox
         return snowcovermod.masks(anchor.frame, *imagerymod.gutter_square(x, y, node.size, px), px,
-                                  self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata)
+                                  self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
+                                  pads=list(pads or ()))
 
     def far_snow(self, anchor, tile):
         """The snow a far tile's texture is made with (snowcover.spec_for_square over tile_where's square; None while
@@ -6754,7 +6756,7 @@ class Server:
         stem = os.path.splitext(name)[0]
         out = [os.path.join(self.out_dir, name), os.path.join(self.out_dir, stem + ".dds"),
                os.path.join(self.out_dir, stem + "_road.dds")]
-        out += [os.path.join(self.out_dir, f"{stem}_r{r}.dds") for r in range(1, rev + 1)]
+        out += [os.path.join(self.out_dir, f"{stem}_r{r}{x}.dds") for r in range(1, rev + 1) for x in ("", "_road")]
         import cliffsettings
         if cliffsettings.SETTINGS.natural:  # (a cliff-coloured shape's photo revisions: Server.retexture, BNE_CLIFFS)
             out += [os.path.join(self.out_dir, f"{stem}_r{r}.cdae") for r in range(1, rev + 1)]
@@ -7251,6 +7253,12 @@ class Server:
         ck = self.far_ck(anchor.id, tile.key)
         path = os.path.join(self.out_dir, self.tile_name(*ck))
         snow = self.far_snow(anchor, tile)     # (one spec: the texture's key and its render, here or in the worker)
+        pads_snap = []          # (the pads round the node's square, taken once when a render needs them: tile_pads)
+
+        def tile_pads():        # (one snapshot per render, here and in the worker alike: its keys and paint, tq276)
+            if not pads_snap:
+                pads_snap.append(self.tile_pads(anchor, node, px_t))
+            return pads_snap[0]
         done = None             # (texture file, bytes, sources used) when the worker rendered it (blockworker.far_tile)
         geo = None              # the geometry's future while this thread renders the texture
         coarse = None           # (Built, done) of a coarse cover's tile (coarse_texture)
@@ -7337,7 +7345,7 @@ class Server:
                        "mask": (os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
                                 self.road_mask_px(lvl)) if self.road_masks else None,
                        "chain": [s.name for s in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                       "season_mode": im.season_mode, "pads": self.tile_pads(anchor, tile, px_t), **self.gen_far_tex(),
+                       "season_mode": im.season_mode, "pads": tile_pads(), **self.gen_far_tex(),
                        "snow": snow}
                 if analyses and not raw_quick:
                     tex["fin"] = {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}
@@ -7396,6 +7404,7 @@ class Server:
         material = texture = used = None
         tex_bytes = 0
         tex_whole = False       # (the texture kept or rendered here with a complete fault record: the piece memo's, rule K)
+        tk = mask_here = None   # (its fartex key and this render's road mask: the piece memo's, Codex r276a P2b)
         pending = set() if self.colormatch is not None or self.deshadow is not None else None
         part = self.piece_parts.get((anchor.id, node.key)) if node is not tile else None
         if done is not None:
@@ -7405,9 +7414,13 @@ class Server:
             material = self.matslots.take(ck)
             self.degraded.discard(ck)
             self.imagery_worker += 1
-        elif part is not None and part.get("tex") is not None:      # the node's texture, another piece's
+        elif part is not None and part.get("tex") is not None and \
+                part["tex"][4] == self.tex_key(anchor, tile, px_t, snow, pads=tile_pads()):
+            # the node's texture, another piece's, when it is this one's now too: its key (the pad snapshot, Codex
+            # r276a P2b) and its road mask with it (put_road_mask: its own or none)
             texture = self.texture_name(*ck, self.tex_rev.get(ck, 0))
-            data, tex_bytes, used, was = part["tex"]
+            data, tex_bytes, used, was, _tk, mask_data = part["tex"]
+            surfacemod.put_road_mask(os.path.join(self.out_dir, texture), mask_data)
             self.write_file(os.path.join(self.out_dir, texture), data)
             if was:             # (the photos it waits for: the sibling's too, analyses off as well)
                 pending = set(pending or ()) | set(was)
@@ -7417,13 +7430,13 @@ class Server:
             try:
                 px = px_t
                 texture = self.texture_name(*ck, self.tex_rev.get(ck, 0))
-                tk = self.tex_key(anchor, tile, px, snow)
+                pads = None if is_global else tile_pads()
+                tk = self.tex_key(anchor, tile, px, snow, pads=pads)
                 hit = revisitmod.load(self.cache_dir, "fartex", tk)
                 if hit is not None:         # (rendered in this place before: the revisit cache)
                     blobs, extra = hit
-                    if "mask.dds" in blobs:         # (kept files: hard-linked, nothing written)
-                        revisitmod.place(blobs["mask.dds"],
-                                         os.path.join(self.out_dir, surfacemod.road_mask_name(texture)))
+                    # (kept files: hard-linked, nothing written; the entry's mask or none, never a file left before)
+                    mask_here = surfacemod.put_road_mask(os.path.join(self.out_dir, texture), blobs.get("mask.dds"))
                     revisitmod.place(blobs["tex.dds"], os.path.join(self.out_dir, texture))
                     tex_bytes, used = int(extra["tex_bytes"]), extra["used"]
                     tex_whole = True            # (kept: whole)
@@ -7449,12 +7462,15 @@ class Server:
                             geo_wait = time.perf_counter() - w0
                         # (its grid's faults, wherever it was made: the rock and snow drawn from it, rule K)
                         revisitmod.received(built)
-                        tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, built.grid, texture, snow)
+                        masks = []
+                        tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, built.grid, texture, snow,
+                                                             pads=pads, masks=masks)
+                        mask_here = masks[0] if masks else None
                     finally:
                         revisitmod.end(f0)
                     tex_whole = revisitmod.saveable(f0)
                     tex_b = f0
-                    self.keep_texture(tk, texture, tex_bytes, used, pending, f0)
+                    self.keep_texture(tk, texture, tex_bytes, used, pending, f0, mask=mask_here)
                 material = self.matslots.take(ck)
                 self.degraded.discard(ck)
             except imagerymod.ImageryError as e:
@@ -7472,6 +7488,7 @@ class Server:
                     material = self.matslots.take(ck)
                     texture = self.texture_name(*ck, self.tex_rev.get(ck, 0))
                     fallback_rgb = farfield.palette_fallback_rgb(getattr(built, "grid", None))
+                    surfacemod.put_road_mask(os.path.join(self.out_dir, texture), None)     # (no mask)
                     tex_bytes = imagerymod.write_dds(os.path.join(self.out_dir, texture), fallback_rgb,
                                                      imagerymod.FAR_SRGB)
         if geo is not None:             # (a revisit hit, or no imagery)
@@ -7482,9 +7499,14 @@ class Server:
         if node is not tile:            # a piece: its node cut to its global tile
             if part is None:
                 tex = None
-                if material is not None and ck not in self.degraded and tex_whole:
+                if material is not None and ck not in self.degraded and tex_whole and tk is not None:
                     with open(os.path.join(self.out_dir, texture), "rb") as fh:
-                        tex = (fh.read(), tex_bytes, used, frozenset(pending or ()))
+                        data = fh.read()
+                    mask_data = None
+                    if mask_here is not None:       # (this render's mask: handed on with the photo)
+                        with open(mask_here, "rb") as fh:
+                            mask_data = fh.read()
+                    tex = (data, tex_bytes, used, frozenset(pending or ()), tk, mask_data)
                 self.piece_parts[(anchor.id, node.key)] = {"built": built, "tex": tex}
                 while len(self.piece_parts) > PIECE_PARTS:
                     self.piece_parts.popitem(last=False)
@@ -7547,10 +7569,11 @@ class Server:
                 info.stale = True
         return info
 
-    def tex_key(self, anchor, tile, px, snow=None):
+    def tex_key(self, anchor, tile, px, snow=None, pads=None):
         """The revisit cache's key of a far tile's texture rendered here (revisit.py): a global tile's names no anchor
         (any anchor's, any session's); a piece's is its node's (the same texture). snow: the spec it is rendered with
-        (far_snow; None: no snow, no key part)."""
+        (far_snow; None: no snow, no key part). pads: the render's pad snapshot (tile_pads; None: none, the same part
+        as []; a global tile paints none, no part), tq276."""
         import season as seasonmod
         im = self.imagery
         sn = snowcovermod.key_parts(snow)
@@ -7574,15 +7597,16 @@ class Server:
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,
                               self.road_widths is not None, self.surface is not None, self.layout.cells,
-                              anchor.zooms[max(tile.level, 0)], *gen, *sn)
+                              anchor.zooms[max(tile.level, 0)], *gen, *sn, ("pads", surfacemod.pads_key(pads)))
 
-    def keep_texture(self, tk, texture, tex_bytes, used, pending, f0):
+    def keep_texture(self, tk, texture, tex_bytes, used, pending, f0, mask=None):
         """A far texture rendered here kept in the revisit cache when it is final: no colour-match or de-shadow region
         still to come (pending), nothing it read failed (f0: its revisit.Build, the render's scope or a far-tile
         process's, revisit.received; None, no fault record: not kept, rule K). One whose only corrections to come are colour-match / de-shadow regions
         is kept with them (extra "pending": kept_pending gives them back; the tile is then rendered again when they
         are ready, as one rendered now): the global far tiles waited on regions that were still queued at every
-        visit, and their textures were rendered twice each time (2026-11-12)."""
+        visit, and their textures were rendered twice each time (2026-11-12). mask: the render's road mask file
+        (finish_tile_texture's masks, surface.put_road_mask; None: it has none), kept beside it (Codex r276a P1)."""
         if not revisitmod.ON or not revisitmod.saveable(f0):
             return
         regions = []
@@ -7593,9 +7617,8 @@ class Server:
             regions.append([v if isinstance(v, str) else int(v) for v in rk])
         try:
             blobs = {"tex.dds": revisitmod.Side(os.path.join(self.out_dir, texture))}     # (linked in, not copied)
-            mp = os.path.join(self.out_dir, surfacemod.road_mask_name(texture))
-            if os.path.exists(mp):
-                blobs["mask.dds"] = revisitmod.Side(mp)
+            if mask is not None:        # (the render's own road mask, put_road_mask's path: none, no side)
+                blobs["mask.dds"] = revisitmod.Side(mask)
             extra = {"tex_bytes": int(tex_bytes), "used": {str(n): int(c) for n, c in (used or {}).items()}}
             if regions:
                 extra["pending"] = sorted(regions, key=str)
@@ -7647,8 +7670,50 @@ class Server:
     def restore_far(self, anchor, tiles, loop, leases):
         """Restore executor: the batch's tiles found and written, each chunk published on the loop by _restored."""
         fast.require_far_lease("restore_batches")
+        publish = functools.partial(self._restored, leases)
+        tiles, padded = self.restore_padless(anchor, tiles)
+        if padded:          # (their leases released on the loop, as a chunk's tiles not found: the usual build)
+            loop.call_soon_threadsafe(publish, padded, {})
         fast._ef.restore_batches(self, anchor, tiles, loop, globals(), farrestoremod.FIRST_CHUNK, farrestoremod.CHUNK,
-                                 functools.partial(self._restored, leases))
+                                 publish)
+
+    def restore_padless(self, anchor, tiles):
+        """Restore executor: (the tiles the bulk restore may put back, the slots (far_ck) of the rest). Its spec
+        (native restore_tiles.rs) carries no pads, so it finds only renders made with none (surface.pads_key: None
+        as []); a tile with pads round it now is left to the usual build, which keys and paints the pads it has now
+        (Codex r276a P2: a restored no-pad tile stood beside a fresh one with pads). The pads are looked for over the
+        widest square of the sizes the restore may publish (restore_tiles.rs prepare's: a coarser texture's gutter
+        reaches farther, ~8.5 m at 256 px of a 256 m tile, ~2 m at 1024; the squares nest), the coarsest size whose
+        texels draw pads (tile_pads not None; Codex r276b P2). A global tile paints none.
+        A kept tile's road mask at the revision it is restored to (a failed render's, never published: a cliff
+        shape write that failed after the mask) is removed first, so the restore's photo stands with the entry's
+        own mask or none (Codex r276b P2); one not removed goes to the usual build too."""
+        keep, padded = [], []
+        empty = surfacemod.pads_key(None)
+        for t in tiles:
+            if not isinstance(t, farfield.GTile):
+                ck = self.far_ck(anchor.id, t.key)
+                base = self.tile_tex_px(anchor, t)
+                pxs = sorted([base] + [base << k for k in (1, 2) if base << k <= farpvsmod.UP_PX_MAX]
+                             + [base >> k for k in (1, 2, 3) if base >> k >= farrestoremod.MIN_PX])
+                snap = None
+                for px in pxs:          # (coarsest first: its square holds the finer ones')
+                    snap = self.tile_pads(anchor, t, px)
+                    if snap is not None:
+                        break
+                if surfacemod.pads_key(snap) != empty:
+                    padded.append(ck)
+                    continue
+                if self.road_masks:
+                    try:
+                        surfacemod.put_road_mask(os.path.join(
+                            self.out_dir, self.texture_name(*ck, self.tex_rev.get(ck, 0))), None)
+                    except OSError as e:
+                        log.debug("far restore: %s: mask not removed: %s", t.key, e)
+                        padded.append(ck)
+                        continue
+            keep.append(t)
+        return keep, padded
 
     def _restored(self, leases, cks, infos):
         """Event loop: a restore chunk's tiles: the ones put back into the tile cache (as a build's: _tile_done) while
@@ -7663,18 +7728,23 @@ class Server:
             f.write(data)
         staging.replace(tmp, path)
 
-    def finish_tile_texture(self, anchor, tile, px, photo, grid, texture, snow=None):
-        """snow: the spec the texture is made with (far_snow, the one its tex_key holds; None: none)."""
+    def finish_tile_texture(self, anchor, tile, px, photo, grid, texture, snow=None, pads=None, masks=None):
+        """snow: the spec the texture is made with (far_snow, the one its tex_key holds; None: none). pads: the
+        render's pad snapshot (tile_pads, the one its tex_key holds; None: none): painted into the photo and its road
+        mask, never the pads kept since (tq276). masks: a list given gets the road mask's path (write_road_mask:
+        None, none), what keep_texture keeps beside it."""
+        masks = [] if masks is None else masks
         path = os.path.join(self.out_dir, texture)
+        pads = self._pad_rings(pads)
         if isinstance(photo, imagerymod.FarPhoto):
             frame, x0, y0, size = self.tile_where(anchor, tile)
             rock = rockfacemod.tile_inputs(frame, x0, y0, size, px, grid)
-            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow))
+            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads))
             if isinstance(tile, farfield.GTile):
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not surfacemod.far_photo_roads(size, px):
                 node = tile.base if isinstance(tile, farfield.Piece) else tile
-                self.write_road_mask(anchor, node, px, texture)
+                masks.append(self.write_road_mask(anchor, node, px, texture, pads))
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not (PAINT_WORKER and self.far_pool is not None and self.surface is not None):
                 node = tile.base if isinstance(tile, farfield.Piece) else tile
@@ -7682,25 +7752,26 @@ class Server:
                 sq = imagerymod.gutter_square(x, y, node.size, px)
                 layers = None
                 try:
-                    layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths)
+                    layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths,
+                                                            pads=pads)
                 except Exception as e:      # (no roads painted: not kept, rule K)
                     log.debug("road faces of %s: %s", node.key, e)
                     revisitmod.fault(here=True)
-                self.write_road_mask(anchor, node, px, texture)
+                masks.append(self.write_road_mask(anchor, node, px, texture, pads))
                 return photo.write(path, rock, imagerymod.FAR_SRGB, paint=layers, snow=sl)
             rgb = photo.shade(rock)
         else:
             rgb = self.rock_faces(anchor, tile, px, photo, grid)
         if not isinstance(tile, farfield.GTile):
             node = tile.base if isinstance(tile, farfield.Piece) else tile
-            rgb = self.road_faces(anchor, node, px, rgb)
-            self.write_road_mask(anchor, node, px, texture)
+            rgb = self.road_faces(anchor, node, px, rgb, pads)
+            masks.append(self.write_road_mask(anchor, node, px, texture, pads))
         if snow is not None:        # (winter: after the roads, as the FarPhoto paths and the blocks)
             frame, x0, y0, size = self.tile_where(anchor, tile)
             g = None if grid is None else np.asarray(grid, np.float64)
             rgb = snowcovermod.apply_kept(snow, rgb, frame, *imagerymod.gutter_square(x0, y0, size, px), g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
-                                          *self.snow_masks(anchor, tile, px, snow))
+                                          *self.snow_masks(anchor, tile, px, snow, pads))
         return genground.write_far_dds(path, rgb, imagerymod.FAR_SRGB)
 
     def rock_faces(self, anchor, tile, px, rgb, grid):
@@ -7720,14 +7791,18 @@ class Server:
 
     def tile_pads(self, anchor, tile, px):
         """The gas station and runway pads round a far tile's photo square (surface._square_pads) for the far-tile
-        process that paints its roads (blockworker._far_tile_), or None where its texels are too coarse for roads;
-        blockworker.PADS_SHORT if they failed, (PADS_SHORT, the others) if only the runways did."""
+        process that paints its roads (blockworker._far_tile_), or None where its texels are too coarse for roads
+        and no road mask is drawn; blockworker.PADS_SHORT if they failed, (PADS_SHORT, the others) if only the runways
+        did. One snapshot per far-tile render (tq276): the render (here or in the far-tile process, its road mask
+        too) paints it and both texture keys hold it (tex_key, blockworker._far_tile_key: surface.pads_key), so a
+        render made before a station's road tile published its pads is not kept as the one made after."""
         if not roadsmod.ROADS_IN_GROUND or self.surface is None:
             return None
         try:
             x0, y0, _, _ = tile.bbox
             sq = imagerymod.gutter_square(x0, y0, tile.size, px)
-            if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL:
+            if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL and \
+                    not (self.road_masks and self.road_mask_px(tile.level)):
                 return None
             return surfacemod._square_pads(anchor.frame, *sq, self.surface, strict=True)
         except surfacemod.PadsShort as e:   # (the runways failed: the others painted, the render not kept, rule K)
@@ -7739,12 +7814,26 @@ class Server:
             revisitmod.fault(here=True)
             return blockworker.PADS_SHORT
 
-    def road_faces(self, anchor, tile, px, rgb):
+    @staticmethod
+    def _pad_rings(pads):
+        """A tile_pads snapshot as the rings painted ([]: none); a short one (blockworker.PADS_SHORT, alone or with
+        the rings collected before the runways failed) is a fault of this render's scope (rule K)."""
+        if isinstance(pads, str):
+            revisitmod.fault(here=True)
+            return []
+        if isinstance(pads, tuple) and pads and pads[0] == blockworker.PADS_SHORT:
+            revisitmod.fault(here=True)
+            return list(pads[1] or ())
+        return list(pads or ())
+
+    def road_faces(self, anchor, tile, px, rgb, pads=None):
         """The far tile's photo with the carriageways painted in (roads.ROADS_IN_GROUND, surface.paint_square: the
-        near ring the drawn block does not cover); as it was otherwise or if that fails."""
+        near ring the drawn block does not cover); as it was otherwise or if that fails. pads: the render's snapshot
+        (tile_pads; None: none), never the pads kept since (tq276)."""
         if not roadsmod.ROADS_IN_GROUND:
             return rgb
         try:
+            rings = self._pad_rings(pads)
             x0, y0, _, _ = tile.bbox
             sq = imagerymod.gutter_square(x0, y0, tile.size, px)
             if PAINT_WORKER and self.far_pool is not None and self.surface is not None and \
@@ -7754,13 +7843,12 @@ class Server:
                 # was 44-153 sample-s a visit beside the event loop (expo-baseline 2026-11-12)
                 try:
                     out, n, lidar = self.far_pool.submit(blockworker.far_paint, anchor.lat, anchor.lon, *sq, rgb,
-                                                         surfacemod._square_pads(anchor.frame, *sq,
-                                                                                 self.surface)).result()
+                                                         rings).result()
                     revisitmod.carry(n, lidar)          # (what the paint read short: this texture is not kept)
                     return out
                 except Exception as e:      # (a pool in trouble: painted here)
                     log.debug("road faces of %s in a far-tile process: %s: %s", tile.key, type(e).__name__, e)
-            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths)
+            return surfacemod.paint_square(rgb, anchor.frame, *sq, self.surface, self.road_widths, pads=rings)
         except Exception as e:          # the photo as it is (not kept: rule K)
             log.debug("road faces of %s: %s", tile.key, e)
             revisitmod.fault(here=True)
@@ -7770,23 +7858,28 @@ class Server:
         """The road mask's edge for a near level (farfield.NEAR_MASK_PX), or 0 (none)."""
         return farfield.NEAR_MASK_PX.get(level - self.layout.exact_level, 0)
 
-    def write_road_mask(self, anchor, tile, px, texture):
+    def write_road_mask(self, anchor, tile, px, texture, pads=None):
         """The near tile's road mask beside its texture (self.road_masks: mesh mode; surface.road_mask, over the
         photo's square with its gutter, at road_mask_px), written before the texture (the mod looks for it when it
-        sets the texture)."""
+        sets the texture). pads: the render's snapshot (tile_pads; None: none), as its texture's (tq276). The mask's
+        path, or None: none (surface.put_road_mask removes an earlier render's: Codex r276a P1)."""
         mpx = self.road_mask_px(tile.level)
-        if not self.road_masks or not mpx:
-            return
+        if not self.road_masks or not mpx:      # (none ever at this level: road_masks and its px are the server's)
+            return None
+        mask = None
         try:
             x0, y0, _, _ = tile.bbox
             mask = surfacemod.road_mask(anchor.frame, *imagerymod.gutter_square(x0, y0, tile.size, px), mpx,
-                                        self.surface, self.road_widths)
-            if mask is not None:
-                imagerymod.write_dds(os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
-                                     np.repeat(mask[..., None], 3, axis=2))
+                                        self.surface, self.road_widths, pads=self._pad_rings(pads))
         except Exception as e:          # the tile without its asphalt layer (not kept: rule K)
             log.debug("road mask of %s: %s", tile.key, e)
             revisitmod.fault(here=True)
+        try:
+            return surfacemod.put_road_mask(os.path.join(self.out_dir, texture), mask)
+        except Exception as e:          # (not written or not removed: not kept, rule K)
+            log.debug("road mask of %s: %s: %s", tile.key, type(e).__name__, e)
+            revisitmod.fault(here=True)
+            return None
 
     def _tile_geometry(self, anchor, tile):
         """Geometry for direct builds and photo-driven cliff refreshes, without retaining meshes in RAM. The Built
@@ -7870,6 +7963,9 @@ class Server:
             self.far_ck(anchor.id, tile.key), 0))
         pending = set()
         snow = self.far_snow(anchor, tile)     # (one spec: the texture and its key)
+        # (one pad snapshot for the render, wherever it is made, and its key: tq276; a global tile paints none)
+        pads = None if isinstance(tile, farfield.GTile) else \
+            self.tile_pads(anchor, tile.base if isinstance(tile, farfield.Piece) else tile, px)
         # (a global tile sharpened from a small texture, the coarse cover's or a hidden one's (farpvs.py): in a far-tile
         # process like its first build, not in this interpreter)
         upgrade = isinstance(tile, farfield.GTile) and (prev.coarse or 0 < (prev.tex_px or 0) < px)
@@ -7906,7 +8002,7 @@ class Server:
                    "mask": (os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
                             self.road_mask_px(tile.level)) if self.road_masks else None,
                    "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                   "season_mode": im.season_mode, "pads": self.tile_pads(anchor, tile, px), **self.gen_far_tex(),
+                   "season_mode": im.season_mode, "pads": pads, **self.gen_far_tex(),
                    "snow": snow}
             lvl = tile.level
             got = self.far_pool.submit(blockworker.far_tile, anchor.id, anchor.lat, anchor.lon, tile,
@@ -7925,8 +8021,11 @@ class Server:
             ck = self.far_ck(anchor.id, tile.key)
             texture = self.texture_name(*ck, prev.rev + 1)
             revisitmod.taken(prev.grid_faults)      # (the grid's record: the rock and snow drawn from it)
-            tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, prev.grid, texture, snow)
-        self.keep_texture(self.tex_key(anchor, tile, px, snow), texture, tex_bytes, used, pending, f0)
+            masks = []
+            tex_bytes = self.finish_tile_texture(anchor, tile, px, rgb, prev.grid, texture, snow, pads=pads,
+                                                 masks=masks)
+        self.keep_texture(self.tex_key(anchor, tile, px, snow, pads=pads), texture, tex_bytes, used, pending, f0,
+                          mask=masks[0] if masks else None)
         sources = prev.credits
         if self.credits is not None:        # the new texture's sources (the corrected one names S2 too)
             frame, x0, y0, s = self.tile_where(anchor, tile)

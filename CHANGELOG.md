@@ -132,6 +132,9 @@ What changed in each release of BeamNG.Earth, newest first.
   While a zip like that is in your mods folder, the ground textures a mod could replace should be left to the game.
 - The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should
   be rejected and deleted like any other bad download.
+- Far terrain photos should no longer depend on when gas-station and bus-yard pads were published: a far tile
+  painted before a station's roads finished should no longer be kept and shown again on later visits (its winter snow
+  plowing included). Some near far tiles may be painted once more on the next visit.
 - The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
   cells (it now orders them the same way every time). Not something a player sees in the game.
 - **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a
