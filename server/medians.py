@@ -130,22 +130,18 @@ def flags_of(spec, deck=False, country=None):
             (8 if spec.urban and not (sweden and kmh >= roadsmod.NO_WALK_KMH) else 0) | (16 if wide else 0) | (32 if spec.cls == "motorway" else 0) | (64 if deck else 0))
 
 
-def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), decks=(), bands=None, drawn=None):
-    """medians.rs median_modules' (k, 11) for the ground carriageways roads_near ((fid, spec, centreline (k, >= 2),
-    ...)) and the bridge decks ((fid, spec, xy (k, 2), z (k,), ...): BridgeProfiles.parts). drawn: per road of
-    roads_near its drawn width at each vertex (roads.build_tile drawn_out: its tapers), None its spec's (GitHub fork
-    #331: a road widening at a lane-count change stands on its narrower neighbour's line there, as wide as it)."""
+def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), decks=(), bands=None):
+    """medians.rs median_modules' (k, 11) for the ground carriageways roads_near (roads.near_road's (fid, spec,
+    centreline (k, >= 2), lon, drawn half width at each vertex): each where it is drawn, its tapers, GitHub fork #331,
+    #411) and the bridge decks ((fid, spec, xy (k, 2), z (k,), ...): BridgeProfiles.parts, their spec's width)."""
     import roads as roadsmod
     import roadmesh
     pts, zs, off, half, flags, keys, allow = [], [], [0], [], [], [], []
-    drawn = list(drawn) if drawn is not None else [None] * len(roads_near)
-    if len(drawn) != len(roads_near):
-        raise ValueError(f"median barriers: {len(drawn)} drawn widths for {len(roads_near)} roads")
-    lines = [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], None, ws)
-             for item, ws in zip(roads_near, drawn)]
+    lines = [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], None, np.asarray(item[4], np.float64))
+             for item in roads_near]
     lines += [(item[0], item[1], np.asarray(item[2], np.float64)[:, :2], np.asarray(item[3], np.float64), None)
               for item in decks]
-    for fid, spec, xy, z, ws in lines:
+    for fid, spec, xy, z, hw in lines:
         if len(xy) < 2 or spec is None:
             continue
         f = flags_of(spec, z is not None, country)
@@ -154,7 +150,7 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         pts.append(xy)
         zs.append(np.zeros(len(xy)) if z is None else z.reshape(-1))
         off.append(off[-1] + len(xy))
-        half.append(np.full(len(xy), float(spec.width) / 2) if ws is None else np.asarray(ws, np.float64) / 2)
+        half.append(np.full(len(xy), float(spec.width) / 2) if hw is None else hw)
         flags.append(f)
         keys.append(_key(fid, xy))
         allow.append(max(EDGE_ALLOW_M, roadsmod.edge_margin(spec) - SHOULDER_KEEP_M) if f & 1 else 0.0)
@@ -171,13 +167,12 @@ def modules(roads_near, box, left_hand=False, country=None, mapped_rows=(), deck
         [float(v) for v in box]), np.float64)
 
 
-def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mapped_rows=(), decks=(), custom=(),
-              drawn=None):
+def tile_rows(frame, roads_near, box, elev, left_hand=False, country=None, mapped_rows=(), decks=(), custom=()):
     """Forest rows (guardrails.forest_rows' layout and GROUPS) of the median barriers in road tile box (x0, y0, x1,
-    y1): roads_near the tile's ground carriageways (roads.build_tile roads_out: (fid, spec, centreline (k, 3), lon)),
-    decks its bridges' (BridgeProfiles.parts: (fid, spec, xy, z, lon)), elev(lat, lon) the ground, mapped_rows the
-    tile's mapped barrier rows (none of ours along them), drawn the roads' drawn widths (build_tile drawn_out)."""
-    mods = modules(roads_near, box, left_hand, country, mapped_rows, decks, getattr(elev, "content_bands", None), drawn)
+    y1): roads_near the tile's ground carriageways (roads.build_tile roads_out: roads.near_road's), decks its bridges'
+    (BridgeProfiles.parts: (fid, spec, xy, z, lon)), elev(lat, lon) the ground, mapped_rows the tile's mapped barrier
+    rows (none of ours along them)."""
+    mods = modules(roads_near, box, left_hand, country, mapped_rows, decks, getattr(elev, "content_bands", None))
     if custom:
         import medianbarriers
         mods = medianbarriers.native_modules(mods, custom)

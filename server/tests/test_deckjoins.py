@@ -315,7 +315,7 @@ class JunctionPadTest(unittest.TestCase):
         decks = [("north", spec(13.7), np.c_[np.zeros(11), np.linspace(0, 40, 11)], np.full(11, 22.0))]
         if ne:
             decks.append(("ne", spec(3.5), np.c_[np.linspace(0, 24, 11), np.linspace(0, 36, 11)], np.full(11, 22.0)))
-        ground = [("street", spec(10.4), np.c_[np.zeros(11), np.linspace(-60, 0, 11)], None)]
+        ground = [roads.near_road("street", spec(10.4), np.c_[np.zeros(11), np.linspace(-60, 0, 11)], None)]
         return roads.deck_pads(decks, ground, box, lambda xy: np.full(len(xy), ground_z))
 
     @staticmethod
