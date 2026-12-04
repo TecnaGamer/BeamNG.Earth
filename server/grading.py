@@ -7912,7 +7912,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(583, "plan_merge")     # (the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(689, "plan_merge")     # (689: a trimmed side road keeps its own heights, #379; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -7926,7 +7926,7 @@ def merge_plan_set(plans):
         *_per_plan([_cut8(getattr(p, "cut", None)) for p in plans], CUT_COLS),
         np.array([float(np.max(w)) if w is not None and len(w) else 0.0 for w in wds], f64), False,
         bool(TRIM_SIDE_MOUTHS_ON), float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
-        float(JUNCTION_REACH_M), float(TRIM_RAMP_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
+        float(JUNCTION_REACH_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
         float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)), float(ABUT_NEAR_M), float(T_MAX),
         int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M), float(roadsmod.MOUNTAIN_TURN_DEG))
     if got["weld_err"] is not None:
@@ -8148,11 +8148,13 @@ def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     entrance) lies the tube's cover, and the
     portal's mouth plan holds the ground there. Its last height laid round past its end cut the cover 1.33 m, 4 m in
     from the portal (#368).
-    Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
-    its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
-    the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
-    core's edge). A road at another level gives way there: one terrain cannot hold two levels, and the solve has not
-    held them apart across the overlap yet (#155). Pure."""
+    Where the cores of several roads overlap, the point is the road's whose carriageway it is on, else the road's whose
+    core it lies deepest in, with the roads at its level (within LANE_UNDER_M): those the solve has not made one surface
+    yet (#155), the surface going from one to the other across the overlap (each weighted by how deep in its core the
+    point lies, so it is continuous at every core's edge). On a carriageway only the roads whose carriageway it is on
+    weigh: each road keeps its own solved line across its own carriageway, and the difference from a neighbour's is
+    taken between the carriageways (#317). A road at another level gives way there: one terrain cannot hold two levels,
+    and the solve has not held them apart across the overlap yet (#155). Pure."""
     px = np.asarray(px, np.float64).ravel()
     py = np.asarray(py, np.float64).ravel()
     segs = _lane_segments(pack, px, py)
@@ -8277,17 +8279,20 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S])
     past = np.flatnonzero(ended) if decks is not None else ()
+    decked = np.zeros(len(P), bool)
     if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
         k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
         end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
-        z[past] = np.minimum(z[past], joined_tops(px[P[past]], py[P[past]], end, decks))
+        tops = joined_tops(px[P[past]], py[P[past]], end, decks)
+        z[past] = np.minimum(z[past], tops)
+        decked[past] = np.isfinite(tops)
     z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held, beside, portal, inside = (
+    P, z, d, S, r, hs, rs, held, beside, decked, portal, inside = (
         P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
-        portal[order], inside[order])
+        decked[order], portal[order], inside[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
     if portal.any():
         grp = np.cumsum(first) - 1
@@ -8300,11 +8305,18 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
     first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
-    P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
-                                   held[first])
-    # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
-    # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
-    rank = deep + np.where(held, LANE_HELD, 0.0)
+    P, z, S, deep, hs, rs, held, decked = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                           held[first], decked[first])
+    # (on a road's carriageway: its own, whatever another core's depth there, #317. Not round past its plan's end under
+    # the deck it goes on into: the deck carries the road there, and the ground under it is the road's below. The A61's
+    # motorway, its plan stopped at its deck's abutment over a road 6 m lower: its round end held the ground at its
+    # level 2 m further under the deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321. Round past an end
+    # where the ways split at a junction its carriageway goes on: beside its line only, two cores' depths stepped there)
+    carr = (hs - deep <= rs) & ~decked
+    # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
+    # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
+    # line holds them for, #173)
+    rank = deep + LANE_HELD * (2.0 * held + carr)
     # (a trench's floor gives way to the other roads there at another level, whatever its depth: its floor is metres
     # under the streets on its cover beside and over it, which keep their ground (one terrain holds one level; the tube
     # and its walls are built round the floor). At its own level it is one of them, as any road: where a ramp forks
@@ -8317,21 +8329,36 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
         ow = ~tr & (rank >= other[P])
         olevel[P[ow]] = z[ow]
         stay = ~tr | ~np.isfinite(olevel[P]) | (np.abs(z - olevel[P]) <= LANE_UNDER_M)
-        P, z, S, deep, hs, rs, rank = P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay]
+        P, z, S, deep, hs, rs, rank, carr = (P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay],
+                                             carr[stay])
     best = np.full(len(px), -np.inf)
     np.maximum.at(best, P, rank)
     win = rank >= best[P]
     level = np.full(len(px), np.nan)
     level[P[win]] = z[win]
     keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
-    P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
-    # (each road's own line keeps its solved height: a road's weight is its depth in its core over its distance from
-    # its line, so on a road's line the others weigh nothing, and at a core's edge that road does; between two lines
-    # the ground leans straight from the one to the other (by the square of the distance it was level across each
-    # line and 2.6 times as steep half way). By depth alone a road's line lay between its height and its neighbour's:
-    # a slip road forking 4.8 m from a trench at Bologna had its centre line 0.23 m under its solved height, back on
-    # it where the trench's core ended, #230)
-    w = np.maximum(deep, 1e-6) / (np.maximum(hs - deep, 0.0) + LANE_LINE_M)
+    P, z, S, deep, hs, rs, carr = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep], carr[keep]
+    # (a point on a carriageway is the roads' whose carriageway it is on, at its level, alone: a neighbour's core
+    # reaching over it weighs nothing there, the difference taken between the carriageways (the grading round them: a
+    # slope, or a wall). By depth, the Peripherique's ground carriageway at Porte Maillot took a trunk's 1.66 m higher
+    # beside it, the point 4.3 m deep in that one's 11.6 m core and 1.7 m in its own: its right wheel track 1.1 m over
+    # its centre line for 13 m, #317)
+    held_c = np.zeros(len(px), bool)
+    held_c[P[carr]] = True
+    keep = carr | ~held_c[P]
+    P, z, deep, hs, rs, carr = P[keep], z[keep], deep[keep], hs[keep], rs[keep], carr[keep]
+    # (each road's own line keeps its solved height: a road's weight is its depth over its distance from its line, so
+    # on a road's line the others weigh nothing; between two lines the ground leans straight from the one to the other
+    # (by the square of the distance it was level across each line and 2.6 times as steep half way). By depth alone a
+    # road's line lay between its height and its neighbour's: a slip road forking 4.8 m from a trench at Bologna had
+    # its centre line 0.23 m under its solved height, back on it where the trench's core ended, #230. On carriageways
+    # its depth in its carriageway, so a road weighs nothing at its carriageway's edge, where the carriageway beside it
+    # is the other's alone; off them its depth in its core over its distance from its carriageway's edge (more than 0
+    # there), so the ground goes on from each carriageway's own surface at its edge with no step, and leans from one
+    # edge to the other, #317)
+    dd = hs - deep
+    w = np.where(carr, np.maximum(rs - dd, 1e-6) / (dd + LANE_LINE_M),
+                 np.maximum(deep, 1e-6) / np.maximum(dd - rs, 1e-12))
     num = np.bincount(P, weights=w * z, minlength=len(px))
     den = np.bincount(P, weights=w, minlength=len(px))
     share = np.zeros(len(px))
@@ -9775,8 +9802,14 @@ def abutment_walls(plans, specs, ground):
     return n_changed
 
 
+# A side road's end on a higher road's carriageway (trim_side_mouths, earthfast planset trim_core): its plan cut at that
+# carriageway's edge, the main road's carriageway the main road's. The cut line keeps the side road's own heights, as its
+# bank and widen (the 3D solve put it there). Was: the main road's height at its edge, eased back to the side road's own
+# profile over 20 m with no grade at the edge, the junction snap of before the solve: Vienna's Suedtiroler Platz, its
+# primary deck turning at a node of four, solved smooth through it under the drive law (#379), was built 0.18 m over
+# its solved line at the node, 0.90 g; a 23 m secondary_link under its rail decks, solved at 0.11 g, was built 0.25 m
+# under its solved line mid-way, 0.47 g at 80 km/h (#321).
 TRIM_SIDE_MOUTHS_ON = os.environ.get("BNE_TRIM_SIDE_MOUTHS", "on") != "off"
-TRIM_RAMP_M = 20.0          # m from the main's painted edge a trimmed side road eases to its own profile
 
 
 def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, fill_z=None):
