@@ -971,7 +971,21 @@ class ExitsAndIntent(unittest.TestCase):
     def test_restore_submission_failure_falls_through_to_builds(self):
         """The restore refused (a shut pool): its slots go to the ordinary build, whose record is published. Both
         schedules of the build: still running when Server.tile returns (the pool's thread), or done before it returns
-        (inline: Python 3.14's wrap_future then hands back a future already done, its _tile_done only scheduled)."""
+        (inline: the future already done, its _tile_done only scheduled; Python 3.14's wrap_future hands back a done
+        future for a finished build, 3.12's a pending one completed a turn later, so the inline fixture's wrap_future
+        returns it done on every interpreter, Codex r265t)."""
+        real_wrap = asyncio.wrap_future
+
+        def wrap_done(cf, *, loop=None):
+            """asyncio.wrap_future, but a finished concurrent future comes back as an asyncio future already done."""
+            if not cf.done():
+                return real_wrap(cf, loop=loop)
+            f = loop.create_future()
+            if cf.exception() is not None:
+                f.set_exception(cf.exception())
+            else:
+                f.set_result(cf.result())
+            return f
         for build in ("thread", "inline"):
             with self.subTest(build=build):
                 if self.h is not None:
@@ -1004,13 +1018,17 @@ class ExitsAndIntent(unittest.TestCase):
                     else:
                         self.assertTrue(req.done(), "the inline build not done when Server.tile returned")
                     info = await asyncio.wait_for(req, WAIT_S)
+                    if build == "inline":       # (the publication gap itself: done, not cached yet)
+                        self.assertNotIn(ck0, s.tiles, "the inline build's record published in the same turn")
                     # (one loop turn: a future already done when Server.tile returned it is awaited without yielding,
                     # and its publication (_tile_done, a done callback) runs on the next turn; production's readers
                     # take a done future whose record is not cached yet as not sent: test_collect_sends_only_...)
                     await asyncio.sleep(0)
                     self.assertEqual(s.far_owner, {})
                     self.assertIs(s.tiles[ck0], info)
-                asyncio.run(run())
+                # (farowner.dispatch's wrap_future: the inline fixture's, or the interpreter's own)
+                with mock.patch.object(asyncio, "wrap_future", wrap_done if build == "inline" else real_wrap):
+                    asyncio.run(run())
                 self.assertEqual(h.violations, [])
 
     def test_renewal_submission_failure_releases_its_lease(self):
