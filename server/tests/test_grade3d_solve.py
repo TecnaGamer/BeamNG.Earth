@@ -649,12 +649,19 @@ def _water_east_of(x0, level=0.0):
     return SimpleNamespace(frame=frame, water=water)
 
 
+SEA_DECK_M = 60.0       # m: the held deck's length in _sea_crossing
+
+
 def _sea_crossing(ground, planner=None):
-    # (a motorway's deck over a residential street, both on flat ground at the given height: the street costs a
-    # sixteenth of the motorway a metre, so it is the street that dips under the deck where it can; the sea 20 m east
-    # of the street unless planner says where the water is)
-    ms = [_m("w", _line(-400, 0, -100, 0), cls="motorway"), _m("deck", _line(-100, 0, 100, 0), "deck", "motorway", 1.0),
-          _m("e", _line(100, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential")]
+    # (a motorway's short deck over a residential street, both on flat ground at the given height, the deck's ends at
+    # junctions whose other motorways hold it: it cannot rise, so the street dips under it where it can. AGENTS.md 3: "a
+    # road that is neither an overpass nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted
+    # off it, to make room for another structure": a deck that can rise takes the clearance (laws.yields, #487); the
+    # floor is tested where it truly cannot. The sea 20 m east of the street unless planner says where the water is)
+    h = SEA_DECK_M / 2.0
+    ms = [_m("w", _line(-400, 0, -h, 0), cls="motorway"), _m("deck", _line(-h, 0, h, 0, 7), "deck", "motorway", 1.0),
+          _m("e", _line(h, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential"),
+          _m("w2", _line(-h, 0, -250, -220), cls="motorway"), _m("e2", _line(h, 0, 250, 220), cls="motorway")]
     return ms, _run(ms, lambda xy: np.full(len(xy), ground), _water_east_of(20.0) if planner is None else planner)
 
 
@@ -682,7 +689,7 @@ def test_a_road_on_dry_ground_by_the_sea_is_never_dug_under_its_surface():
     assert got["floor_short_max"] < 1e-6, got
     street = sol.z[sm.of(net.at[3][0])]
     assert street.min() >= floor - 1e-6, street.min()
-    need = gsh.headroom(ms[3]) + gsh.deck_depth(200.0)
+    need = gsh.headroom(ms[3]) + gsh.deck_depth(SEA_DECK_M)
     assert _z(net, sm, sol, "deck", x=0.0) - _z(net, sm, sol, "street", y=0.0) >= need - 1e-5
     # (the street dips as far as its floor; the deck makes the rest)
     assert abs(_z(net, sm, sol, "street", y=0.0) - floor) < 1e-3

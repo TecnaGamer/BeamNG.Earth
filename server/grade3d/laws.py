@@ -216,28 +216,31 @@ def stacked(network, samples):
     return out
 
 
-def rail_yields(network, samples, grade, R):
-    """(keep, free) bool (N,) each: where a road on the ground and a railway cross at two layers, the railway takes the
-    clearance and the road keeps its ground (AGENTS.md 3: a road neither an overpass nor a tunnel is not dug under its
-    ground, nor lifted off it, to make room for another structure; the coordinator, #487). keep: the road's samples of
-    the crossing (those stacked() frees), which keep their earthwork; free: the railway's within the reach its grade law
-    needs to make the clearance (the clearance over its grade, eased in and out on its vertical curve, along it either
-    side), which rise or sink at no cost,
-    filled under or cut, as a road's approach to its bridge does (AGENTS.md 5). Perth's Ellenbrook Line crosses the
-    Tonkin Hwy roundabouts on two 24 m decks, 68 m on the ground on the island between: the ring, cheaper to move than
-    the railway, was dug 2.9 m under it (its stacked samples cost nothing), its grade carrying the dip 1.1 m round the
-    loop to its slip lane."""
+def yields(network, samples, grade, R):
+    """(keep, free) bool (N,) each: where a road on the ground crosses under or over a deck or a railway at two layers,
+    the structure takes the clearance and the road keeps its ground (AGENTS.md 3: "a road that is neither an overpass
+    nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted off it, to make room for another
+    structure"; AGENTS.md 5: the bridge lands where the map says, the road meeting it rises or falls back from it within
+    its grade limits until it meets the ground, the earth filled or cut under it; the coordinator, #487). keep: the
+    road's samples of the crossing (those stacked() frees), which keep their earthwork; free: the structure's path
+    within the reach its grade law needs to make the clearance (the clearance over its grade, eased in and out on its
+    vertical curve, along it either side), which rises or sinks at no cost, on fill or in a cut. Perth's Ellenbrook Line
+    crosses the Tonkin Hwy roundabouts on two 24 m decks, on the ground on the island between, and Tonkin Hwy passes
+    over them on its own decks: the ring, cheaper to move than the railway's track or the motorway's approaches, was dug
+    2.9 m under them (its stacked samples cost nothing), its grade carrying the dip round the loop to its slip lane."""
     keep, free = np.zeros(len(samples), bool), np.zeros(len(samples), bool)
     kind = [m.kind for m in network.members]
     for pa, ia, pb, ib, lay in samples.crossings:
         if lay.upper is None:
             continue
         ends = ((pa, ia, lay.a), (pb, ib, lay.b))
-        fam = [_network.family(kind[m]) for _p, _i, m in ends]
-        if sorted(fam) != ["rail", "road"]:
-            continue
-        (pr, ir, mr), (pl, il, ml) = ends if fam[0] == "road" else ends[::-1]
-        if kind[mr] != "ground":
+        road = [kind[m] == "ground" for _p, _i, m in ends]
+        built = [kind[m] in ("deck", "rail_deck", "rail") for _p, _i, m in ends]     # (a deck, or a railway)
+        if road[0] and built[1]:
+            (pr, ir, mr), (pl, il, ml) = ends
+        elif road[1] and built[0]:
+            (pr, ir, mr), (pl, il, ml) = ends[::-1]
+        else:
             continue
         sl = samples.of(pr)
         s = samples.s[sl]
@@ -340,8 +343,8 @@ def lay(network, samples, ground, shore=None):
         inner = on & (hk.max() > MIN_CHORD_M) & whole[near]
         own_r = own_k[near]
         R[sl] = np.where(inner & (R[sl] > 0), np.minimum(R[sl], own_r), R[sl])
-    # (a road on the ground crossed by a railway keeps its ground; the railway takes the clearance, #487)
-    keep, free = rail_yields(network, samples, grade, R)
+    # (a road on the ground crossed by a deck or a railway keeps its ground; the structure takes the clearance, #487)
+    keep, free = yields(network, samples, grade, R)
     keep &= np.isin(kind[samples.member], EARTH_KINDS)
     w[keep] = wall[keep]
     w[free & ~keep] = 0.0
