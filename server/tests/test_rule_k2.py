@@ -252,7 +252,7 @@ class BasePhotoWorkerTest(unittest.TestCase):
                     mock.patch.object(S, "_none_ok", lambda *a: False), mock.patch("bc7.gpu_ok", lambda: False):
                 with revisit.scope() as f0:
                     self.assertEqual(S._base_in(s, types.SimpleNamespace(id=1, lat=0.0, lon=0.0, zooms=[14]), 1, 2,
-                                                pool, [], None), "b.png")
+                                                pool, [], None, snow=None), "b.png")
             self.assertEqual(f0.complete, want, rec)
 
 

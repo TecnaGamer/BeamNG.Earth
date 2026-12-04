@@ -487,7 +487,12 @@ def base_ao_vfs(px):
 # place visited before keeps the photo the older code made. blockworker.base_photo and genground.py are in the code key.
 # 3 (2026-11-27, earthfast 650): the packed copy's mips in integers (bc7.mips: the far textures' chain, no longer the
 # float one; within one sRGB step, other bytes), so a kept photo of the float chain is never shown beside new ones
-BASE_PHOTO_VERSION = 3
+# 4 (2026-12-04, tq279): one snow spec per photo job (SNOW_LIVE); the older path read the snow again for the render after
+# its key's, and could keep a snowy photo under the dry key (Codex P1 on the weather defaults): those entries never taken
+BASE_PHOTO_VERSION = 4
+# (a base photo helper's snow argument not given: read now, Server.base_snow. Every photo job hands its one snapshot on:
+# _base_photo, _base_kept_photo, base_refresh; None is a snapshot of no snow)
+SNOW_LIVE = object()
 BASE_AO = 251                   # its flat value (tools/make_level_assets.py)
 GRAPHICS_SCALE = (0.5, 3.0)     # the 'graphics' message's scales are clamped to this (Connection.set_graphics)
 # Screen-space LOD (the mod's lodPx setting, the 'graphics' message; Connection.view): tau is clamped to LOD_PX_MAX; the
@@ -4904,8 +4909,9 @@ class Server:
         these two threads, the next blocks' kept photos behind it)."""
         t1 = time.perf_counter()
         photo = []
-        name, _bk = Server._base_from_revisit(self, anchor, cx, cy, photo)
-        return name, photo, time.perf_counter() - t1
+        snow = Server.base_snow(self, anchor, cx, cy)       # (its key's snow, handed on: _base_photo)
+        name, _bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
+        return name, photo, time.perf_counter() - t1, snow
 
     def _revisit_base_pool(self):
         """The threads that take blocks' final photos from the revisit cache (base_kept; a file read and a JPEG decode,
@@ -5252,25 +5258,34 @@ class Server:
         kw = {"rev": rev} if rev else {}
         # (an anchor shown from an older version: that version's photo where this one has none yet, painted again
         # behind it as a stale one, base_refresh)
+        # ONE snow snapshot for the whole job: its revisit key, its render (here or in the block process), the store
+        # and the .ter's snow layer (the 4th of the result, _snow_layers). The generation first: a change published
+        # after it leaves the photo stale (_snow_block_since). Read again for the render, a field update between the
+        # lookup and the render kept a snowy photo under the dry key (Codex P1, tq279)
+        gen0 = getattr(self, "snow_gen", 0)
+        snow = Server.base_snow(self, anchor, cx, cy)
         bk = None
         if not rev:
-            name, bk = Server._base_from_revisit(self, anchor, cx, cy, photo)
+            name, bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
             if name is not None:
-                return name, photo, time.perf_counter() - t1
+                return name, photo, time.perf_counter() - t1, snow
         f0 = revisitmod.begin()             # (this photo's own faults: revisit.scope)
         try:
             ck = {"canopy_out": canopies} if genground.ON else {}
-            name = self._base_elsewhere(anchor, cx, cy, pool, photo, plain, **ck, **kw) if pool is not None else None
+            name = self._base_elsewhere(anchor, cx, cy, pool, photo, plain, **ck, **kw, snow=snow) \
+                if pool is not None else None
             if name is None:
                 del canopies[:]
                 with self.imagery.urgent() if urgent and hasattr(self.imagery, "urgent") else contextlib.nullcontext():
-                    name = self.write_base(anchor, cx, cy, photo=photo, quick=quick, **ck, **kw)
+                    name = self.write_base(anchor, cx, cy, photo=photo, quick=quick, **ck, **kw, snow=snow)
         finally:
             revisitmod.end(f0)
+        if name is not None and aid is not None and Server._snow_block_since(self, gen0, (aid, cx, cy)):
+            self.base_stale.add((aid, cx, cy))      # (its snow changed since the snapshot: not kept, base_refresh)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
                             (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
-        return name, photo, time.perf_counter() - t1
+        return name, photo, time.perf_counter() - t1, snow
 
     # A block's finished base photo kept in the revisit cache (kind "basephoto": the photo file and the game's packed
     # copy, linked in): a place loaded again in a fresh server process took it from there instead of painting it again.
@@ -5278,8 +5293,9 @@ class Server:
     # stage: the map cells read cold), 14-58 s for the whole photo, and the BC7 pack of a Deck's CPU after it (game perf
     # report 2026-11-12, #6). Kept only when final: nothing still to come (base_pending), not stale, every map cell
     # under it on disk and nothing read short meanwhile (revisit.faults).
-    def base_revisit_key(self, anchor, cx, cy):
-        """The revisit key of the block's finished base photo, or None (revisit off, no imagery)."""
+    def base_revisit_key(self, anchor, cx, cy, snow=SNOW_LIVE):
+        """The revisit key of the block's finished base photo, or None (revisit off, no imagery). snow: the photo job's
+        snapshot (base_snow; SNOW_LIVE: read now)."""
         import season as seasonmod
         im = self.imagery
         if not revisitmod.ON or im is None or not hasattr(im, "chain") or not hasattr(anchor, "lat"):
@@ -5290,7 +5306,8 @@ class Server:
                                   heightmap.SQUARE, BASE_RENDER_PX, self.base_px,
                                   BASE_AO, [s.name for s in im.chain], self.tone, im.leaf_on,
                                   seasonmod.season_key(im.season_mode, float(anchor.lat)),
-                                  *snowcovermod.key_parts(Server.base_snow(self, anchor, cx, cy)),
+                                  *snowcovermod.key_parts(Server.base_snow(self, anchor, cx, cy)
+                                                          if snow is SNOW_LIVE else snow),
                                   self.tex_modes, roadsmod.ROADS_IN_GROUND, bool(self.buildings),
                                   self.mapdata.versions() if self.mapdata is not None else None,
                                   self.road_widths is not None, self.surface is not None, anchor.zooms[0],
@@ -5421,6 +5438,16 @@ class Server:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
 
+    def _snow_block_since(self, gen0, key):
+        """Did block key's photo look change after snow generation gen0 (read before the photo job's snapshot)? A
+        generation no longer kept counts as a change. Called as Server._snow_block_since(self, ...)."""
+        hist = getattr(self, "snow_hist", None) or {}
+        for g in range(int(gen0) + 1, int(getattr(self, "snow_gen", 0)) + 1):
+            h = hist.get(g)
+            if h is None or Server._snow_block_changed(self, h[0], h[1], key):
+                return True
+        return False
+
     def _snow_since(self, gen0, ck, info):
         """Did far tile ck's snow look change after snow generation gen0 (its render's, submitted then: it read that
         state or a later one)? A generation no longer kept counts as a change."""
@@ -5512,15 +5539,15 @@ class Server:
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([cx - h, cx + h]), np.array([cy - h, cy + h]), np.zeros(2))
         return surf.pad_digest(float(min(la)), float(max(la)), float(min(lo)), float(max(lo))).hex()
 
-    def _base_from_revisit(self, anchor, cx, cy, photo, rev=0, stale=True):
+    def _base_from_revisit(self, anchor, cx, cy, photo, rev=0, stale=True, snow=SNOW_LIVE):
         """The block's final photo from the revisit cache (_base_revisited; rev: under base_name's rev name, for a block
         in use whose photo the engine watches), in this anchor's stale scope (an older version's marks it stale, as
         _base_photo did; stale False: the current version's alone, base_refresh): (file name or None, its revisit key
-        or None)."""
+        or None). snow: the job's snapshot (the key's; the check after the read takes the live one)."""
         aid = getattr(anchor, "id", None)
         with revisitmod.stale(Server.stale_of(self, anchor, 0.0) if stale else ()):
             revisitmod.take_stale_hit()
-            bk = self.base_revisit_key(anchor, cx, cy)
+            bk = self.base_revisit_key(anchor, cx, cy, snow=snow)
             if bk is None:
                 return None, None
             name = self._base_revisited(anchor, cx, cy, bk, photo, rev)
@@ -5645,7 +5672,7 @@ class Server:
         if os.path.exists(path):
             revisitmod.store(self.cache_dir, "basephoto", bk, blobs)
 
-    def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None):
+    def _base_elsewhere(self, anchor, cx, cy, pool, photo, plain=False, rev=0, canopy_out=None, snow=SNOW_LIVE):
         """write_base in a block process (blockworker.base_photo): the file name, or None when it lacked an imagery
         tile on disk or failed (then rendered here). With the imagery analyses on, from this process's finished tiles
         on disk (tex["fin"], Imagery.finished_only: as write_base here would render it); one not finished yet fails
@@ -5654,21 +5681,23 @@ class Server:
         of PNG and 2 x 5.6 MB of the game's packed copy a block, 2026-11-04)."""
         im = self.imagery
         ck = {"canopy_out": canopy_out} if canopy_out is not None else {}
+        if snow is SNOW_LIVE:
+            snow = Server.base_snow(self, anchor, cx, cy)
         if self.deshadow is not None or self.colormatch is not None:
             name = self._base_in(anchor, cx, cy, pool, photo,
                                  {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}, rev,
-                                 **ck)
+                                 **ck, snow=snow)
             if name is not None or not plain:
                 return name
-        return self._base_in(anchor, cx, cy, pool, photo, None, rev, **ck)
+        return self._base_in(anchor, cx, cy, pool, photo, None, rev, **ck, snow=snow)
 
-    def _base_in(self, anchor, cx, cy, pool, photo, fin, rev=0, canopy_out=None):
+    def _base_in(self, anchor, cx, cy, pool, photo, fin, rev=0, canopy_out=None, *, snow):
         size = self.layout.block * heightmap.SQUARE
         key = (anchor.id, cx, cy)
         name = self.base_name(key, rev)
         im = self.imagery
         tex = {"chain": [s.name for s in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "snow": Server.base_snow(self, anchor, cx, cy)}
+               "season_mode": im.season_mode, "snow": snow}
         if fin:
             tex["fin"] = fin
         Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
@@ -5833,7 +5862,8 @@ class Server:
                 info["seconds"] = time.perf_counter() - t0
                 info["zoom"] = anchor.hm_zoom
                 return info
-            info["base"], photo, info["stages"]["baseRender"] = base.result()
+            got = base.result()
+            info["base"], photo, info["stages"]["baseRender"] = got[:3]
             info["stages"]["baseWait"] = time.perf_counter() - t1
             if not info["base"] and getattr(base, "kept", False):
                 # (a kept photo that could not be read, done between the checks above: its stand-in, as a skipped one's)
@@ -5845,7 +5875,7 @@ class Server:
                     surfacemod.photo_lawns(self.out_dir, info["ter"], info["layers"], photo[0])
                 except Exception as e:
                     log.info("photo lawns %s: %s", (anchor.id, cx, cy), e)
-                Server._snow_layers(self, anchor, cx, cy, info)
+                Server._snow_layers(self, anchor, cx, cy, info, got[3] if len(got) > 3 else None)
         elif (anchor.id, cx, cy) in self.base_skipped and self.near_visual == "detail" and self.imagery is not None:
             # a block built ahead (a fast player's prefetch, not waited on yet) gets its stand-in before it is ready:
             # made after it, the mod could take the block first and show the level's green base until it came (a
@@ -5873,7 +5903,7 @@ class Server:
         info["zoom"] = anchor.hm_zoom
         return info
 
-    def _photo_lawns(self, key, ter, layers, rgb, info=None):
+    def _photo_lawns(self, key, ter, layers, rgb, info=None, snow=None):
         if key in self.hm_committed:            # (in use since it was asked for: its .ter is the engine's, _base_later)
             return
         try:
@@ -5882,13 +5912,12 @@ class Server:
             log.info("photo lawns %s: %s", key, e)
         anchor = self.anchors.get(key[0]) if info is not None else None
         if anchor is not None and key not in self.hm_committed:
-            Server._snow_layers(self, anchor, key[1], key[2], info)
+            Server._snow_layers(self, anchor, key[1], key[2], info, snow)
 
-    def _snow_layers(self, anchor, cx, cy, info):
+    def _snow_layers(self, anchor, cx, cy, info, spec):
         """Winter: the block's samples under deep snow to the snow layer (surface.snow_layers), from the snow its photo
-        was made with (base_snow) at the block's own heights (its .ter). Before the game reads the block, as the lawns.
-        Called as Server._snow_layers(self, ...)."""
-        spec = Server.base_snow(self, anchor, cx, cy)
+        was made with (spec: the photo job's snapshot, _base_photo's 4th; never a sample of its own) at the block's own
+        heights (its .ter). Before the game reads the block, as the lawns. Called as Server._snow_layers(self, ...)."""
         if spec is None or not info.get("ter") or not info.get("layers") or info.get("zBase") is None:
             return 0
         try:
@@ -5940,7 +5969,9 @@ class Server:
         """A block sent without its photo (not done BASE_WAIT_S after its heights): the photo, once rendered, onto the block's entry (later
         terrain_ready answers) and to the mod (block_base: the block in use takes it now, a ready one at its commit)."""
         try:
-            name, photo, _ = fut.result()
+            got = fut.result()
+            name, photo = got[0], got[1]
+            snow = got[3] if len(got) > 3 else None     # (the photo's snow: its .ter's snow layer, _snow_layers)
         except Exception:
             return
         conns = [c for c in list(self.connections) if getattr(c, "loop", None) is not None]
@@ -5963,7 +5994,7 @@ class Server:
                     # a drive). Never a block in use: the engine watches its .ter, reloaded it when patched here and
                     # froze in its TextureCooker (a pads refresh's block whose photo came a second after it, Billings
                     # 2026-11-11: "File changed [hm_2_0_384_5.ter]", the game hung)
-                    self.quick_pool.submit(self._photo_lawns, key, info["ter"], info["layers"], photo[0], info)
+                    self.quick_pool.submit(self._photo_lawns, key, info["ter"], info["layers"], photo[0], info, snow)
             for c in list(self.connections):    # (the mod drops another anchor's)
                 c.send({"type": "block_base", "anchorId": key[0], "cx": key[1], "cy": key[2],
                         "base": f"{self.vfs_dir}/{name}", "baseSize": size})
@@ -6221,7 +6252,7 @@ class Server:
         self.base_stale.add(key)
         return True
 
-    def write_base(self, anchor, cx, cy, pool=None, rev=0, photo=None, quick=False, canopy_out=None):
+    def write_base(self, anchor, cx, cy, pool=None, rev=0, photo=None, quick=False, canopy_out=None, snow=SNOW_LIVE):
         """Detail mode: the block footprint's aerial photo (base_px² PNG, row 0 = north, the same imagery
         chain and corrections as the far tiles), the drawn block's base colour. The game would pack it into
         BC7 on its main thread (1.5 s for a new 1024² photo); terraincache writes that packed texture into
@@ -6232,11 +6263,13 @@ class Server:
         of a fresh place's 22 s photo on a Deck, before the car could be placed; 2026-10-23); rendered again in full
         once the graded block is in (base_refresh), as for a lazy imagery source.
         With the generated ground on, its canopy version (the forest floor's fade through the packed texture's mips,
-        genground.fade_weights) goes into canopy_out (None: there is none)."""
+        genground.fade_weights) goes into canopy_out (None: there is none). snow: the photo job's snapshot (SNOW_LIVE:
+        read now)."""
         size = self.layout.block * heightmap.SQUARE
         x0, y0 = cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M
         quick = quick and not self._photo_data_cached(anchor, x0, y0, size)
-        snow = Server.base_snow(self, anchor, cx, cy)
+        if snow is SNOW_LIVE:
+            snow = Server.base_snow(self, anchor, cx, cy)
         t0 = time.perf_counter()
         try:
             pending = set()
@@ -12259,23 +12292,30 @@ class Connection:
                 # behind it and came late, 2026-11-05)
                 pool = getattr(s, "photo_pool", None) or (s.block_pools[LANE_PREFETCH][0] if s.block_pools else None)
                 rev = next(s.base_rev)
+                # (one snow snapshot for the refresh: its key, its render and its store, as _base_photo's; the
+                # generation first)
+                gen0, snow = getattr(s, "snow_gen", 0), Server.base_snow(s, anchor, key[1], key[2])
                 # (its final photo kept in the revisit cache, this version's: taken, not painted again; a block built
                 # again whose photo was skipped (a fast player's prefetch) had it painted again every time)
-                name, _bk = await self.loop.run_in_executor(s.hm_pool, s._base_from_revisit, anchor, key[1], key[2],
-                                                            [], rev, False)
+                name, _bk = await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                    s._base_from_revisit, anchor, key[1], key[2], [], rev, False, snow=snow))
                 kept = name is not None
                 # (each step's own faults, in the thread it runs in: revisit.scoped_call)
-                bk, f0 = (s.base_revisit_key(anchor, key[1], key[2]) if not kept else None), []
+                bk, f0 = (s.base_revisit_key(anchor, key[1], key[2], snow=snow) if not kept else None), []
                 if pool is not None and not kept:
                     # (in the block process: from the finished tiles with the analyses on; they were all rendered
                     # here, 121 of a warm 8 min drive at 150 mph, beside the event loop, 2026-11-04)
-                    name, b = await self.loop.run_in_executor(s.hm_pool, revisitmod.scoped_call, s._base_elsewhere,
-                                                              anchor, key[1], key[2], pool, [], False, rev)
+                    name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, [], False, rev,
+                        snow=snow))
                     f0.append(b)
                 if name is None and not kept:
-                    name, b = await self.loop.run_in_executor(s.hm_pool, revisitmod.scoped_call, s.write_base, anchor,
-                                                              key[1], key[2], pool, rev)
+                    name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
+                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
                     f0.append(b)
+                if name is not None and not kept and Server._snow_block_since(s, gen0, key):
+                    s.base_stale.add(key)       # (its snow changed since the snapshot: not kept, painted again)
+                    bk = None
                 info = s.hm.get(key)
                 if info is None:
                     return
