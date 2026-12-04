@@ -417,6 +417,11 @@ class map_only:
         return False
 
 
+def in_map_only():
+    """Whether this thread reads the map's own roads (map_only): the 3D solve's input."""
+    return getattr(_MAP_ONLY, "on", False)
+
+
 def _mode():
     """"" where level_ranges carries the solve's decks, "@map" where it is the map's alone (map_only, no hook)."""
     return "@map" if SOLVED_DECKS_HOOK is None or getattr(_MAP_ONLY, "on", False) else ""
