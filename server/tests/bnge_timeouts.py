@@ -250,6 +250,8 @@ def _on_sigint(signum, frame):
 def pytest_configure(config):
     config.addinivalue_line("markers", "max_seconds(n): this test may run n seconds, not the default limit "
                                        "(server/tests/bnge_timeouts.py)")
+    config.addinivalue_line("markers", "heavy_run: builds sites in worker processes: its session holds the machine's "
+                                       "heavy-run lock from before its first test (server/tests/heavylock.py)")
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGINT, _on_sigint)      # kept for the session: with nothing pending it is Ctrl-C
 

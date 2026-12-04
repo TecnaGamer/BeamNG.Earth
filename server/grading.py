@@ -3255,8 +3255,11 @@ class _Planner:
         return float(e.min()) - m, float(n.min()) - m, float(e.max()) + m, float(n.max()) + m
 
     def _near_cell(self, ring, box):
-        """A road part (lon/lat ring) as planned for a cell: as it is, or, longer than LONG_PART_M, the pieces of it
-        within the cell's box (each its own plan). A cell's plans sampled the ground along every road through it
+        """A road part (lon/lat ring) as planned for a cell: none when it never comes into the cell's box (another
+        cell's: a long way's ground parts between its bridges far from the cell, each under LONG_PART_M, were planned
+        whole for every cell the way passes through, and their deck ground read the map 11 km away, Otto Road, #432;
+        the user's reach rule of #390), as it is, or, longer than LONG_PART_M, the pieces of it within the cell's box
+        (each its own plan). A cell's plans sampled the ground along every road through it
         to its ends: on the Bonneville salt flats, tracks one segment 27 km long, ~2,500 DEM tiles for one road
         tile's four cells (2026-10-20). The profile's smoothing (SIGMA_M) reaches a few tens of metres: the plan
         within the cell is the same."""
@@ -3264,10 +3267,13 @@ class _Planner:
             return [ring]
         e, n, _ = self.frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
         xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+        runs = clip_polyline(xy, box)
+        if not runs:
+            return []
         if float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) <= LONG_PART_M:
             return [ring]
         out = []
-        for run in clip_polyline(xy, box):
+        for run in runs:
             la, lo, _ = self.frame.enu_to_geodetic(run[:, 0], run[:, 1], 0.0)
             out.append(np.stack([np.asarray(lo, np.float64), np.asarray(la, np.float64)], axis=1))
         return out
