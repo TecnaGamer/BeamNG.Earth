@@ -807,3 +807,19 @@ def test_a_deck_s_curvature_is_spread_along_it_not_piled_at_its_law():
         u = np.abs(np.diff(np.diff(z[sm.of(p)]) / ds)) * R / ell
         return float((ell * u * u)[R > 0].sum())
     assert load(solve.solve(pr).z) < 0.9 * load(_vertex(pr))
+
+
+def test_a_program_highs_presolve_broke_on_solves():
+    # (#497: Popoli's block (-3, -2), its least-cost program as the solve posed it, 47,462 columns: HiGHS's presolve took
+    # it to "Solve error" (Status 4) though it is feasible and solves in 2 s without it; solve.highs runs every program
+    # without presolve. Saved by agent de0f6896)
+    import os
+    import scipy.sparse as sp
+    d = np.load(os.path.join(os.path.dirname(__file__), "fixtures", "highs_popoli_block.npz"), allow_pickle=False)
+    A = sp.csr_matrix((d["ub_data"], d["ub_indices"], d["ub_indptr"]), shape=tuple(d["ub_shape"]))
+    E = sp.csr_matrix((d["eq_data"], d["eq_indices"], d["eq_indptr"]), shape=tuple(d["eq_shape"]))
+    bounds = [(None if not np.isfinite(a) else float(a), None if not np.isfinite(b) else float(b))
+              for a, b in zip(d["lo"], d["hi"])]
+    res = solve.highs(d["c"], A_ub=A, b_ub=d["b_ub"], A_eq=E, b_eq=d["b_eq"], bounds=bounds,
+                      options=dict(primal_feasibility_tolerance=solve.FACE_FEAS, dual_feasibility_tolerance=solve.FACE_FEAS))
+    assert res.status == 0, res.message
