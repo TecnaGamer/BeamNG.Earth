@@ -125,16 +125,21 @@ def test_a_deck_and_a_tunnel_cost_nothing_to_move():
     assert np.all(lw.w[sm.of(p)][(x > 0.5) & (x < 99)] > 0.0)
 
 
-def test_where_two_lines_are_stacked_the_terrain_is_neithers():
-    # (a deck over a street: the street's samples under the deck, and STACK_M past it, cost nothing to move)
+def test_under_a_deck_the_road_keeps_its_ground_and_the_deck_s_approaches_yield():
+    # (AGENTS.md 3: "a road that is neither an overpass nor a tunnel stays at ground level ... it is not dug under its
+    # ground, nor lifted off it, to make room for another structure"; AGENTS.md 5: the road meeting a bridge rises from
+    # it within its grade limits until it meets the ground, filled under. A deck over a street: the street's samples under
+    # it keep their earthwork, the deck's approaches cost nothing within the reach their grade needs to clear it, #487)
     ms = [_m("w", _line(-300, 0, -60, 0)), _m("deck", _line(-60, 0, 60, 0, 13), "deck", level=1.0),
           _m("e", _line(60, 0, 300, 0)), _m("st", _line(0, -300, 0, 300, 61))]
     net, sm, lw = _lay(ms)
     st = _p(net, "st")
-    y = sm.xy[sm.of(st), 1]
-    w = lw.w[sm.of(st)]
-    assert np.all(w[np.abs(y) <= 4.0 + laws.STACK_M] == 0.0)
-    assert np.all(w[np.abs(y) > 4.0 + 1.5 + laws.STACK_M + 10.0] > 0.0)
+    assert np.all(lw.w[sm.of(st)] > 0.0)
+    road = _p(net, "w")
+    x = sm.xy[sm.of(road), 0]
+    w = lw.w[sm.of(road)]
+    assert np.all(w[np.abs(x) < 100.0] == 0.0)            # (its approaches, within reach)
+    assert np.all(w[np.abs(x) > 290.0] > 0.0)             # (far off, on its terrain)
 
 
 def test_a_road_may_follow_ground_steeper_than_its_grade():
@@ -174,3 +179,20 @@ def test_the_chain_is_what_the_solve_reads():
     assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12
+
+
+def test_a_deck_s_approach_down_its_embankment_stands_on_the_fill_up_to_the_top():
+    # (#510: Tartu mnt's decks end part-way down their embankments; priced against the slope, the approach pulled the
+    # deck down 1.5 m over the street under it. From the deck's end up to where its terrain stops rising, the fill's top)
+    ms = [_m("w", _line(-300, 0, -28, 0, 69)), _m("deck", _line(-28, 0, 28, 0, 15), "deck", level=1.0),
+          _m("e", _line(28, 0, 300, 0, 69))]
+    bank = lambda xy: 10.0 + 7.0 * np.clip((np.abs(np.asarray(xy)[:, 0]) - 20.0) / 20.0, 0.0, 1.0)
+    net, sm, lw = _lay(ms, bank)
+    for k in ("w", "e"):
+        p = _p(net, k)
+        x = sm.xy[sm.of(p), 0]
+        t = lw.t[sm.of(p)]
+        assert np.allclose(t[np.abs(x) > 28.5], 17.0, atol=0.05), (k, t[np.abs(x) < 45])     # (past the deck's end)
+    flat = lambda xy: np.full(len(xy), 10.0)              # (on flat ground: nothing to fill)
+    net, sm, lw = _lay(ms, flat)
+    assert np.allclose(lw.t, 10.0)
