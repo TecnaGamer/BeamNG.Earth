@@ -9,8 +9,8 @@ What changed in each release of BeamNG.Earth, newest first.
   or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
   order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
   to a destination: the route, distance, time, Pre-cache route and Autodrive cover the way to the next stop, and when
-  you arrive the next one is planned (Autodrive stops at each stop; turn it on again to go on). The 3D map shows each
-  stop as a numbered amber pin. A new destination keeps the stops; only Clear drops them. Stops are new and have
+  you arrive the next one is planned (Autodrive should stop at each stop; turn it on again to go on). The 3D map shows each
+  stop as a numbered amber pin. A destination you set on either map keeps the stops; the radial menu's **Nearest station** replaces the destination and empties the stops, and **Clear stops** drops the stops but keeps the destination. Stops are new and have
   only been tested by unit tests so far: Autodrive should stop at each one, but that is not confirmed in the game, so
   please report it if the car drives past a stop or the GPS takes a wrong way after one.
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
@@ -51,7 +51,7 @@ What changed in each release of BeamNG.Earth, newest first.
   Ctrl+Alt+F follow.
 - **Weather controls**: a Weather page in the BeamNG.Earth settings and a Weather ring in the radial menu. Real
   weather, one of 15 presets (Clear, Few clouds, Cloudy, Overcast, Drizzle, Rain, Heavy rain, Thunderstorm, Fog, Light
-  snow, Snow, Blizzard, Sleet, Freezing rain, Hail shower) or Off (the game's own Time & Weather controls); intensity,
+  snow, Snow, Blizzard, Sleet, Freezing rain, Hail shower) or Off (the game's own Time & Weather controls; while on Real weather, changing the weather in that menu should switch to Off by itself and the Weather page then shows Off, but not from a preset; choose Real weather or a preset to go back); intensity,
   how fast the weather changes, rain and snow on or off, rain visibility, the real clouds, fog, wind and rain each on
   or off, and a limit on how thick fog can get.
 - **Traffic in bad weather**: AI traffic turns its headlights on in rain, snow and fog and drives a little slower
@@ -125,9 +125,7 @@ What changed in each release of BeamNG.Earth, newest first.
   the app couldn't make in time, plays from the pre-recorded set. With either Rain sound the app makes the rain too
   (the Generated rain outdoors, under shelters and inside the car; the Recorded rain from its recordings). If
   the live sound can't start or stops, the pre-recorded sounds come back by themselves, and the page says why.
-- Each of these can be switched off on the Weather page. Switching the weather in the game's own Time & Weather menu
-  should turn this mod's weather to Off by itself (the Weather page then shows Off); choose Real weather or a preset on
-  the Weather page to go back.
+- Each of these can be switched off on the Weather page.
 
 ### Fixed
 - The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
@@ -251,10 +249,11 @@ What changed in each release of BeamNG.Earth, newest first.
   without holding back the rest of the area.
 
 ### Changed
-- With the weather set to Off, the mod should do almost no weather work each frame (it no longer looks up the level
-  or asks the engine for the fog several times a second), and a wet look, aquaplaning or storm effect that fails should no longer
+- With the weather set to Off, the mod should do much less weather work each frame: the per-frame level lookups stop once the
+  active effects have finished winding down (the fog work, 4 times a second, can still run with a fixed view distance or
+  in the high 3D map), and a wet look, aquaplaning or storm effect that fails should no longer
   stay on after Off.
-- The world server remembers the rail-bed join answers it has already worked out (up to 32 MB, same inputs, same
+- The world server remembers the rail-bed join answers it has already worked out (up to 32 MB per process, same inputs, same
   result), which should cut the time of the first build near rail yards; `BNGE_RAIL_JOIN_MEMO=off` works every join out
   again. Not yet measured on a quiet PC.
 - Cached terrain should stay consistent when Mapterhorn updates its elevation data. After this update, go online once
