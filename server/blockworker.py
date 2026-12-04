@@ -152,8 +152,8 @@ class _State:
         self.airports = load_airports(cache_dir, self.dem) if airports else None
         # (the roads' driving side where they are, as the server reads it: its airports, the borders where the regional
         # scenery is on (regional_poles, set after); GitHub fork #341)
-        import navgraph
-        navgraph.install_driving_side(lambda: getattr(self.airports, "db", None),
+        import navgraph as navrules     # (not the name of blockworker.navgraph, the graph's builder)
+        navrules.install_driving_side(lambda: getattr(self.airports, "db", None),
                                       lambda: getattr(self, "regional_poles", "off") != "off")
         md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
         if md is not None:
