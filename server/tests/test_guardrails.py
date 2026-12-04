@@ -639,6 +639,26 @@ class GuardrailForestTest(unittest.TestCase):
             self.assertLessEqual(a, b + 1e-6)                                   # no gap anywhere
         self.assertAlmostEqual(starts[0] - 10.0, 99.0 - ends[-1], delta=0.3)     # (free ends: margins alike)
 
+    def test_a_join_cell_that_fails_to_load_leaves_the_build_unkept(self):
+        """A neighbouring cell whose barriers could not be read: the joins there are unknown, so the build is not kept
+        (revisit.fault) and the tile is made again next visit, not kept with ends that may be wrong."""
+        import revisit
+
+        def failing(_key):
+            raise OSError("cell not available")
+
+        joins = guardrails._Joins(self.frame, failing)
+        with revisit.scope() as build:
+            self.assertFalse(joins.at("jersey", "j1", np.array([50.0, 0.0])))
+        self.assertGreater(build.n, 0)
+
+    def test_guardrails_in_the_tiles_code_key(self):
+        """Road tiles are kept by the hash of the code that makes them (revisit.code_key over revisit.source_closure):
+        a change here makes them again, so a tile kept before this change misses and the old zigzag is not served."""
+        import os
+        import revisit
+        self.assertIn("guardrails.py", revisit.source_closure(os.path.dirname(os.path.abspath(guardrails.__file__))))
+
     def test_a_skewed_lower_road_rail_stays_on_the_ground(self):
         """A lower road 23° off a deck still clears the deck's parallel test (Drie Merenweg under the
         Zuidtangent). The rail follows the lower road, so it stays at ground height on that road's edge

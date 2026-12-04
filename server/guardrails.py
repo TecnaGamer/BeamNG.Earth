@@ -902,6 +902,30 @@ def _self_doubles(rows, dist=0.9, dot=0.8, dz=1.5):
 JOIN_M = 1.0         # m: a mapped barrier line's end this near another's end (of the same kind) goes on into it
 
 
+def _line_ends(feats):
+    """(kinds, ids, lon/lat (2 k, 2)) of the ends of a layer's mapped barrier lines (each part's first and last point),
+    found once per layer: the decoded cells serve many tiles, and each tile went through every feature of the cells
+    around its lines' ends again (5-15 ms a cell at Chicago's Circle Interchange, 2026-12-04). Shared, not to be
+    changed."""
+    got = feats.__dict__.get("_barrier_ends")
+    if got is not None:
+        return got
+    kinds, fids, pts = [], [], []
+    if feats.attrs.get("class") is not None or feats.attrs.get("tags") is not None:
+        for i in np.flatnonzero(feats.kind == mapgeom.LINE):
+            kind = _barrier_kind(feats, i)
+            if kind is None:
+                continue
+            for part in feats.parts(i):
+                if not part or len(part[0]) < 2:
+                    continue
+                pts.append(np.asarray(part[0], np.float64)[[0, -1]])
+                kinds += [kind, kind]
+                fids += [str(feats.ids[i])] * 2
+    got = feats.__dict__["_barrier_ends"] = (kinds, fids, np.concatenate(pts) if pts else np.zeros((0, 2)))
+    return got
+
+
 class _Joins:
     """Where mapped barrier lines go on into another of the same kind (one barrier mapped as a chain of ways): the
     other line's end is looked up in the cells around this end, so every tile decides the same."""
@@ -916,22 +940,18 @@ class _Joins:
         got = []
         try:
             feats = self.infra_fn(key)
-        except Exception:
+        except Exception as ex:
+            # (a cell that failed to load: its ends are not known, so this build is not kept (revisit.fault) and the
+            # tile is built again next visit. The [] lasts only this build's _Joins)
+            log.debug("guardrails: joins: infrastructure cell %s unavailable: %s", key, ex)
+            import revisit
+            revisit.fault()
             feats = None
-        if feats is not None and len(feats) and (feats.attrs.get("class") is not None or
-                                                  feats.attrs.get("tags") is not None):
-            for i in range(len(feats)):
-                if int(feats.kind[i]) != mapgeom.LINE:
-                    continue
-                kind = _barrier_kind(feats, i)
-                if kind is None:
-                    continue
-                for part in feats.parts(i):
-                    if not part or len(part[0]) < 2:
-                        continue
-                    lonlat = np.asarray(part[0], np.float64)[[0, -1]]
-                    e, n = mapgeom.enu_xy(feats, self.frame, lonlat)
-                    got.extend((kind, str(feats.ids[i]), np.array([e[j], n[j]], np.float64)) for j in (0, 1))
+        if feats is not None and len(feats):
+            kinds, fids, lonlat = _line_ends(feats)
+            if kinds:
+                e, n, _ = self.frame.geodetic_to_enu(lonlat[:, 1], lonlat[:, 0], 0.0)
+                got = [(k, f, np.array([e[j], n[j]], np.float64)) for j, (k, f) in enumerate(zip(kinds, fids))]
         self.cells[key] = got
         return got
 
