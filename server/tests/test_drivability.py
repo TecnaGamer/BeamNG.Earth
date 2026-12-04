@@ -181,6 +181,22 @@ class LeadTest(unittest.TestCase):
         self.assertTrue((z == 10.0).all(), z)
         self.assertGreater(float(xy[0, 0]), 40.0)
 
+    def test_another_road_joined_in_its_middle_goes_on_along_it(self):
+        # (#468, Casagranda: an 11 m gallery joined by a map node to the middle of the Galleria Casagranda tube: its lead
+        # fell back to the hill 20 m over the floor)
+        from types import SimpleNamespace
+        y = np.arange(-30.0, 30.5, 1.0)
+        tube = SimpleNamespace(surface="tunnel", fid="big.0", spec=None, xy=np.c_[np.zeros(len(y)), y],
+                               z=np.full(len(y), 10.0))
+        u = np.arange(0.0, 11.5, 1.0)        # (off it at an angle, as the gallery leaves the tube: (1, -0.19))
+        gallery = SimpleNamespace(surface="tunnel", fid="gal.0", spec=None, xy=np.c_[u, -0.19 * u],
+                                  z=np.full(len(u), 10.0))
+        nodes = {"big": [(7, 0.0, 0.0)], "gal": [(7, 0.0, 0.0)]}
+        xy, z = dv._lead(gallery, True, [gallery, tube], lambda q: np.full(len(q), 30.0), nodes)
+        self.assertTrue((z == 10.0).all(), z)
+        self.assertEqual(len(z), dv.LEAD_M)
+        self.assertTrue(np.allclose(xy[:, 0], 0.0) and (xy[:, 1] > 0.0).all())     # (on along the tube, ahead)
+
     def test_another_roads_overlapping_deck_does_not(self):
         a, b = self.deck("road1", 0.0, 40.0), self.deck("road2", 25.0, 70.0)
         _xy, z = dv._lead(a, False, [a, b], lambda q: np.full(len(q), 2.0), {})
