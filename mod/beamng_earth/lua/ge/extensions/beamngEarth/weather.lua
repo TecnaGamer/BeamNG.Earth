@@ -2041,6 +2041,9 @@ function M.setLightning(on) M.LIGHTNING = on and true or false end
 function M.setStreaks(on) M.STREAKS = on and true or false end
 function M.setWetLook(on) M.WET_LOOK = on and true or false end
 function M.setWetGrip(on) M.WET_GRIP = on and true or false end
+-- winter.lua: may the server's rain film (its wet road rows) set the grip? Wet roads on and the real weather shown; a
+-- preset or Off keeps only Winter's snow, slush, frost and ice from the server (tq279, Codex P2)
+function M.serverWetGrip() return M.WET_GRIP and mode == 'real' and not (S and S.mission) end
 function M.setPuddleLook(on) M.PUDDLE_LOOK = on and true or false end
 function M.setRainVisibility(v) choice.visibility = clamp(tonumber(v) or M.RAIN_VISIBILITY, 0.25, 3) end
 -- the parts of the real weather kept (clouds, fog, wind, precip; false: as on a clear day)
