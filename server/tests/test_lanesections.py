@@ -15,6 +15,7 @@ import railtags  # noqa: E402
 import roads  # noqa: E402
 from test_roadlanes import highway  # noqa: E402
 from test_lane_moves import painted  # noqa: E402
+from test_roads import driving_side  # noqa: E402
 
 
 def merged(reverse=False, left=False, bridge=False):
@@ -309,7 +310,7 @@ class MissingPlacement(unittest.TestCase):
 
 class LaneCountVariants(unittest.TestCase):
     def test_two_three_and_four_through_lanes(self):
-        for base in (2, 3, 4):
+        for base, left_hand in [(b, lh) for b in (2, 3, 4) for lh in (False, True)]:
             f = merged()
             osmtags.join(f, {1: {"lanes": base}})
             parts = f.attrs[railtags.LANE_PARTS][0]
@@ -319,11 +320,12 @@ class LaneCountVariants(unittest.TestCase):
             tags['turn:lanes'] = '|'.join(['none'] * base + ['slight_right'])
             tags['placement'] = (f'middle_of:{(base + 1) // 2}' if base % 2 else f'right_of:{base // 2}')
             out = lanesections.split(f, FRAME)
-            for left_hand in (False, True):
-                through = painted(out, 0, 600.0, left_hand)[:base]
-                for x in (720.0, 900.0):
-                    np.testing.assert_allclose(painted(out, 1, x, left_hand)[:base], through, atol=.02,
-                                               err_msg=f"{base} {left_hand} {x}")
+            with driving_side(left_hand):
+                roads.left_hand_of(out)     # (the layer's side: each its own, made under the hook)
+            through = painted(out, 0, 600.0, left_hand)[:base]
+            for x in (720.0, 900.0):
+                np.testing.assert_allclose(painted(out, 1, x, left_hand)[:base], through, atol=.02,
+                                           err_msg=f"{base} {left_hand} {x}")
 
     def test_chevron_orientation_survives_reversed_geometry(self):
         main = roads.Spec(16.8, 'paved', False, 'motorway', True, 2.5, 1, lanes=3)

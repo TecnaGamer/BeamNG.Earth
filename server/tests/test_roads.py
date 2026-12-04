@@ -24,6 +24,12 @@ M_LAT = 111320.0
 M_LON = 111320.0 * np.cos(np.radians(LAT))
 
 
+def driving_side(left):
+    """The roads' driving side for a test: roads.DRIVING_SIDE_HOOK set to keep left (left) or right (the suite's,
+    conftest). A layer reads its side once (roads.left_hand_of): make the layer within it."""
+    return mock.patch.object(roads, "DRIVING_SIDE_HOOK", lambda _lat, _lon: bool(left))
+
+
 def rules(entries, kind="text"):
     """RuleTable from [(feature, value[, start, end]), ...] (default: covering whole features)."""
     if not entries:
@@ -236,7 +242,9 @@ class DualCarriagewayTest(unittest.TestCase):
         self.assertEqual((sp[0].dir, sp[1].dir), (1, 1), "each runs with the other on its left (driving on the right)")
         self.assertFalse(sp[2].oneway, "a same-named road 80 m off is not a carriageway of it")
         self.assertLess(sp[0].width, roads.carriageway("primary", "paved", False, None, False), "a one-way width")
-        lh = roads.road_specs(f, left_hand=True)
+        with driving_side(True):
+            lh = roads.road_specs(self.feats([[(0, 0), (300, 0)], [(300, 20), (0, 20)], [(0, -80), (300, -80)]],
+                                             ["Boston Street", "Boston Street", "Boston Street"]))
         self.assertEqual((lh[0].dir, lh[1].dir), (-1, -1), "driving on the left: the other way")
         ex = roads.extras(sp[0], np.array([[0, 0, 0], [300, 0, 0.0]]), LON)
         self.assertFalse(any(abs(abs(float(pts[0][1])) - roads.CENTRE["gap"]) < 1e-6 for _, _, pts in ex),
@@ -695,7 +703,7 @@ class BuildTileTest(unittest.TestCase):
         centre = np.array([120.0, 120.0])
         arms = [[centre, (300, 120)], [centre, (120, 300)], [centre, (-60, 120)], [centre, (120, -60)]]
         for left_hand in (False, True):
-            with self.subTest(left_hand=left_hand):
+            with self.subTest(left_hand=left_hand), driving_side(left_hand):
                 f = features(arms, ["residential"] * 4)
                 chunks = roads.build_tile(FRAME, 0, 0, [f], flat, lambda la, lo: np.ones(np.shape(la), bool),
                                           walks=[], left_hand=left_hand)
@@ -731,7 +739,7 @@ class BuildTileTest(unittest.TestCase):
         # east and north leave the junction along their points, west and south come in along theirs: 2 in, 2 out
         arms = [[centre, (300, 120)], [centre, (120, 300)], [(-60, 120), centre], [(120, -60), centre]]
         for left_hand in (False, True):
-            with self.subTest(left_hand=left_hand):
+            with self.subTest(left_hand=left_hand), driving_side(left_hand):
                 f = features(arms, ["residential"] * 4)
                 f.rules["oneway"] = rules([(i, 1.0) for i in range(4)], "float")
                 spec = roads.road_specs(f, lambda la, lo: np.ones(np.shape(la), bool))[0]

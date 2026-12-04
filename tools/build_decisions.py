@@ -181,9 +181,8 @@ def _worker(args):
             if f is not None and len(f):
                 for i in range(len(f)):
                     roads.level_ranges(f, i)
-                for lh in (False, True):
-                    roads.road_specs(f, None, bw._s.widths, lh)
-                    roads.road_specs(f, None, None, lh)
+                roads.road_specs(f, None, bw._s.widths)     # (on the cell's own driving side, #341)
+                roads.road_specs(f, None, None)
         except Exception as ex:          # (a cell short of something: left out, players plan it themselves)
             print(f"worker {wid}: cell {k}: {type(ex).__name__}: {ex}", flush=True)
         if done % 5 == 0:
