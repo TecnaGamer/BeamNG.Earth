@@ -88,8 +88,9 @@ class Harness:
         self.active = {}                # ck -> {writer id}
         self.violations = []
         self.entered = []               # (kind, ck, writer id) in entry order
-        self.gates = {}                 # writer id -> threading.Event
-        self.auto = set()               # kinds that go at once
+        self.gates = {}                 # writer id (or ("post", keys)) -> threading.Event
+        self.kinds = {}                 # gate key -> its writer kind
+        self.auto = set()               # kinds that go at once (changed only by go(), under lock)
         self.ids = itertools.count(1)
         self.cm_pending = frozenset()
         self.restore_hit = {}           # ck -> bool (default True)
@@ -123,17 +124,27 @@ class Harness:
         return c
 
     # --- the fake writers -------------------------------------------------------------------------------------
-    def _enter(self, kind, ck):
-        wid = next(self.ids)
-        gate = threading.Event()
+    def _gate(self, key, kind):
+        """The gate `key` of a `kind` writer, registered (or found) and opened if its kind goes at once. Caller holds
+        lock: the auto check and the registration are one step against go(), which sets auto and opens the registered
+        gates under the same lock (checked first and registered after, a go() between the two saw neither the kind nor
+        the gate: the writer then waited WAIT_S, Codex r265s)."""
+        gate = self.gates.get(key)
+        if gate is None:
+            gate = self.gates[key] = threading.Event()
+            self.kinds[key] = kind
         if kind in self.auto:
             gate.set()
+        return gate
+
+    def _enter(self, kind, ck):
         with self.lock:
+            wid = next(self.ids)
+            gate = self._gate(wid, kind)
             others = self.active.setdefault(ck, set())
             if others:
                 self.violations.append(f"I1: {kind} writer {wid} of {ck} while {sorted(others)} write")
             others.add(wid)
-            self.gates[wid] = gate
             self.entered.append((kind, ck, wid))
         return wid, gate
 
@@ -190,9 +201,8 @@ class Harness:
                     infos[ck] = self.info(ck, t, wid)
             finally:
                 self._leave(ck, wid)
-        post = self.gates.setdefault(("post", tuple(keys)), threading.Event())
-        if "post" in self.auto:
-            post.set()
+        with self.lock:
+            post = self._gate(("post", tuple(keys)), "post")
         self.wait(post, "restore post")
         loop.call_soon_threadsafe(publish, keys, infos)
 
@@ -212,21 +222,72 @@ class Harness:
     def open(self, wid):
         self.gates[wid].set()
 
+    def go(self, *kinds, keep=()):
+        """Writers of `kinds` go: the ones waiting at their gates now and any that enter later (one step under lock
+        with _gate's check-and-register, so no writer falls between them); gates in `keep` stay as they are."""
+        with self.lock:
+            self.auto.update(kinds)
+            for key, g in self.gates.items():
+                if self.kinds[key] in kinds and key not in keep:
+                    g.set()
+
     def let_deletes_go(self):
         """Every eviction delete of the slot goes: the ones waiting at their gates now and any dispatched later."""
-        self.auto.add("delete")
-        for k, _, wid in list(self.entered):
-            if k == "delete":
-                self.gates[wid].set()
+        self.go("delete")
+
+    ALL = ("build", "restore", "post", "reslot", "delete")
 
     def open_all(self):
-        self.auto.update(("build", "restore", "post", "reslot", "delete"))
-        for g in list(self.gates.values()):
-            g.set()
+        self.go(*self.ALL)
 
     def files_of(self, ck, info):
         s = self.s
         return [os.path.join(s.out_dir, s.tile_name(*ck)), os.path.join(s.out_dir, info.texture)]
+
+
+class ParkedCheck(set):
+    """Harness.auto whose first membership check parks the asking writer's thread right after it answered: the window
+    between a writer's check of auto and what it does with the answer, held open for as long as the test says."""
+
+    def __init__(self):
+        super().__init__()
+        self.checked, self.resume = threading.Event(), threading.Event()
+
+    def __contains__(self, kind):
+        got = super().__contains__(kind)
+        if not self.checked.is_set():
+            self.checked.set()
+            self.resume.wait(WAIT_S)
+        return got
+
+
+class HarnessGates(unittest.TestCase):
+    """The harness's own gates (Codex r265s): a release (let_deletes_go, open_all, go) never misses a writer that
+    checked auto before the release and registered its gate after it; such a writer waited WAIT_S (its schedule's
+    follow-up writer behind it, and close() failing on the timeout)."""
+
+    def setUp(self):
+        fast.require(557, "far restore")
+
+    def test_a_release_between_a_writers_check_and_its_gate_opens_the_gate(self):
+        for kind, release in (("delete", "let_deletes_go"), ("build", "open_all"), ("reslot", "go")):
+            with self.subTest(release=release):
+                h = Harness(self)
+                self.addCleanup(h.close)
+                h.auto = ParkedCheck()
+                got = {}
+                writer = threading.Thread(target=lambda: got.update(gate=h._enter(kind, (1, "k"))[1]), daemon=True)
+                writer.start()
+                self.assertTrue(h.auto.checked.wait(WAIT_S), "the writer never checked auto")
+                go = getattr(h, release)
+                rel = threading.Thread(target=(lambda: go(kind)) if release == "go" else go, daemon=True)
+                rel.start()
+                rel.join(0.2)               # (a release that does not wait for the writer's registration ends here)
+                h.auto.resume.set()
+                writer.join(WAIT_S)
+                rel.join(WAIT_S)
+                self.assertFalse(writer.is_alive() or rel.is_alive(), "the writer or the release never finished")
+                self.assertTrue(got["gate"].is_set(), f"{release} missed a {kind} writer between check and register")
 
 
 class FarOwnerRaces(unittest.TestCase):
@@ -296,7 +357,7 @@ class FarOwnerRaces(unittest.TestCase):
         hit = rng.random() < 0.6
         h.restore_hit[ck] = hit
         shield = rng.random() < 0.5
-        h.auto.add("post")
+        h.go("post")
 
         async def run():
             with mock.patch.object(fast._ef, "restore_batches", h.restore_batches):
@@ -393,7 +454,7 @@ class FarOwnerRaces(unittest.TestCase):
             s._deleting = False
             s.queue_delete([])
             await h.until(at_unlink.is_set, "the delete worker at its unlink")
-            h.auto.add("build")
+            h.go("build")
             req = s.tile(h.anchor, tile, shield=shield)
             await asyncio.sleep(0.05)       # (time for a build admitted now to write and publish)
             go_unlink.set()
@@ -580,9 +641,9 @@ class WholeInvariant(unittest.TestCase):
         ck = h.ck = s.far_ck(1, tile.key)
         h.connect(shown=[] if a == "evict" else [ck], queue=[tile])
         h.restore_hit[ck] = rng.random() < 0.6 if hit is None else hit
-        h.auto.add("post")
+        h.go("post")
         if a == "rebuild":
-            h.auto.add("reslot")
+            h.go("reslot")
         shield = rng.random() < 0.5
         out = {"b_asked": False, "drained": False}
         real_drain = farowner.drain
@@ -611,10 +672,7 @@ class WholeInvariant(unittest.TestCase):
                     self.prune_now(out)
                 await asyncio.sleep(0.02)
                 if b_first:                 # B's writer (if it got one) goes now, A still inside its write
-                    h.auto.update(("build", "restore", "reslot", "delete"))
-                    for w, g in list(h.gates.items()):
-                        if w != wa:
-                            g.set()
+                    h.go(*h.ALL, keep=(wa,))
                     await asyncio.sleep(0.04)
                 h.open(wa)
                 await asyncio.sleep(0.02)
@@ -862,7 +920,7 @@ class ExitsAndIntent(unittest.TestCase):
         t1, t2 = ff.Tile(1, 0, 0), ff.Tile(1, 1, 0)
         ck1, ck2 = s.far_ck(1, t1.key), s.far_ck(1, t2.key)
         conn = h.connect()
-        h.auto.add("build")
+        h.go("build")
         real = s._tile_done
 
         def tile_done(ck, fut, lease):
@@ -922,7 +980,7 @@ class ExitsAndIntent(unittest.TestCase):
                 s = h.s
                 tiles = [ff.Tile(1, i, 0) for i in range(3)]
                 conn = h.connect(queue=tiles)
-                h.auto.add("build")
+                h.go("build")
                 s.restore_pool.shutdown(wait=True)
                 if build == "inline":
                     real, s.tile_pool = s.tile_pool, SimpleNamespace(submit=lambda fn, *a, **k: fn(*a, **k))
@@ -1759,12 +1817,12 @@ class DispatchGuard(unittest.TestCase):
         fail_at = 2 if site == "rebuild" else 1          # (the restamp's submit goes; the rebuild's raises)
         pool = RaisingPool(mode, started_when=lambda: bool(writers()), fail_at=fail_at)
         if site == "restore":
-            h.auto.add("post")
+            h.go("post")
 
         async def run():
             s.loop = asyncio.get_running_loop()
             if site == "rebuild":
-                h.auto.add("reslot")
+                h.go("reslot")
             try:
                 req = self.start_site(site, h, ck, tile, pool)
             except RuntimeError:
