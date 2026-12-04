@@ -612,11 +612,14 @@ def baseline_entry(result):
             "parts": {k: {m: p.get(m, 0.0) for m in METRICS} for k, p in result["parts"].items()}}
 
 
-def write_baseline(results):
+def write_baseline(results, head):
+    """The results into the baseline, measured on commit head (_head): a baseline names its commit, never None (#477)."""
+    if not head:
+        raise ValueError("the baseline must name the commit it was measured on")
     base = load_baseline()
     for r in results:
         base[r["site"]] = baseline_entry(r)
-    base[MEASURED_ON] = _head()
+    base[MEASURED_ON] = head
     # (LF as the repository keeps it: on Windows write_text made every line CRLF, a 4,000-line diff, #220)
     BASELINE.write_text(json.dumps(dict(sorted(base.items())), indent=1) + "\n", newline="\n")
 
@@ -638,9 +641,13 @@ def main():
     if a.baseline:
         print("\n".join(score_table((n, baseline[n], None) for n in names if n in baseline)))
         return 0
+    head = _head()
+    if a.update and not head:
+        # (#477: git not on PATH, _head() None, and --update wrote "_measured_on": null)
+        ap.error("--update needs the commit it measures, and git rev-parse HEAD failed (is git on PATH?)")
     report = sys.stderr if a.json else sys.stdout
     heavylock.take("drivability " + (" ".join(a.names) or "all sites"), report)
-    print(f"baseline measured on {baseline_commit() or 'an unrecorded commit'}; measuring {_head()}", file=report,
+    print(f"baseline measured on {baseline_commit() or 'an unrecorded commit'}; measuring {head}", file=report,
           flush=True)
     results, failed, worse, better = {}, {}, {}, {}
     for name, result, error in measure_guarded(names, a.jobs, a.timeout):
@@ -662,7 +669,7 @@ def main():
         for line in better.get(name, ()):
             print(f"better {name}: {line}", file=report)
     if a.update:
-        write_baseline(ordered)
+        write_baseline(ordered, head)
     n_worse = sum(bool(worse.get(n)) for n in results)
     n_better = sum(bool(better.get(n)) for n in results)
     new = [n for n in results if n not in baseline]

@@ -110,6 +110,15 @@ class PlansFormatTest(unittest.TestCase):
                 self.assertEqual(result, results[0])
 
 
+class BaselineCommitTest(unittest.TestCase):
+    def test_the_baseline_is_not_written_without_the_commit_it_was_measured_on(self):
+        # (#477: git not on PATH, _head() None, and --update wrote "_measured_on": null)
+        before = dv.BASELINE.read_bytes()
+        with self.assertRaises(ValueError):
+            dv.write_baseline([], None)
+        self.assertEqual(dv.BASELINE.read_bytes(), before)
+
+
 class ScoreTest(unittest.TestCase):
     def test_a_point_per_doubling_over_the_limit(self):
         entry = {"parts": {"ground:a": {"step_m": 0.4, "grade": 0.15}, "bridge:b": {"lift_g": 0.4, "step_m": 0.05}}}
