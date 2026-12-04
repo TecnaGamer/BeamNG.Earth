@@ -3693,8 +3693,10 @@ def width_rejected(feats):
     width), read from its home cell's copy where that is at hand (home_copy: every copy of a segment round its home
     decides alike, whichever lane tags its own cell joined), else its own; with none anywhere only a trunk (not a link)
     is tested, as two lanes: a motorway, a link or any other road without lane data keeps its width (one carriageway of
-    a big motorway carries 5-6 lanes; a wide street has no lanes tag). A one-way carriageway keeps its width (a divided
-    road's is mapped as wide as its roadway, and the pairing caps it, dual_cap). Only a width wider than the fewest
+    a big motorway carries 5-6 lanes; a wide street has no lanes tag). A one-way carriageway keeps its width here (a
+    divided road's is mapped as wide as its roadway, and the pairing caps it, dual_cap); where its lanes would reject
+    it, width_twin marks it, and one that no twin caps is judged against its lanes as any road (RoadRules.road_specs
+    after the pairing: Boston's Bowker ramp, one way and twinless, mapped 33.5 m, the overpass's width, #496). Only a width wider than the fewest
     lanes allow asks for the home copy. Never in place: the readers of a mapped width ask width_table / mapped_osm_width.
     Remembered on feats. MA Route 2's 30.5 m and 18.3 m (100 ft / 60 ft rights-of-way) on a two-lane trunk, GitHub
     #901 (earthfast roadnet::widthlanes::width_rejected).
@@ -3713,6 +3715,7 @@ def width_rejected(feats):
     ow = feats.attrs.get("osm_width")
     if not n or (not nw and ow is None) or not WIDTH_REPAIR_ON:
         feats.__dict__["_width_rejected"] = out
+        feats.__dict__["_width_twin"] = np.zeros(n, bool)
         return out
     import fast
     import mapgeom
@@ -3727,8 +3730,21 @@ def width_rejected(feats):
         feats, n, list(STYLE), feats.attrs, lambda: _rule_cols(feats.rules.get("oneway"), n)[0],
         lambda: roadlanes.links(feats), _road_rules, wt if nw else None, nw, ow,
         lambda: _osm_values(feats, "width", None, None), float(WIDTH_PLATFORM_X), _lane_evidence, home_copy)
+    feats.__dict__["_width_twin"] = np.asarray(out[2], bool)
+    out = (out[0], out[1])
     feats.__dict__["_width_rejected"] = out
     return out
+
+
+def width_twin(feats):
+    """(n,) bool: the one-way roads whose mapped width their lanes would reject (width_rejected's test), kept only
+    for a twin carriageway to cap through the pairing: RoadRules.road_specs gives one that pairs with no twin its
+    lanes' width (#496)."""
+    got = feats.__dict__.get("_width_twin")
+    if got is None:
+        width_rejected(feats)
+        got = feats.__dict__.get("_width_twin")
+    return got if got is not None and len(got) == len(feats) else np.zeros(len(feats), bool)
 
 
 def width_table(feats):
@@ -3903,6 +3919,7 @@ def _spec_inputs(feats):
     se_tag, se_kind, se_tok, tokens = _surface_rules().sweden_surfaces(cls_s, se, osm_surface_column(feats), sf["tokens"])
     aisle = fast._ef.aisles(se, rules.get("subclass"))
     cols = {"cls": cls, "elig": elig, "has_w": has_w, "wv": wv, "osm_w": _osm_widths(feats, *OSM_WIDTH_M),
+            "w_twin": np.ascontiguousarray(width_twin(feats), bool),
             "osm_lanes": osm_lanes, "osm_ms": _osm_values(feats, "maxspeed", 5.0, 200.0), "has_ow": has_ow,
             "owv": owv, "has_k": has_k, "kv": kv, "ncon": ncon, "lens": np.asarray(_lengths_all(feats), np.float64),
             "over": over, "gen": gen, "ring": ring, "radius": radius, "link": np.asarray(roadlanes.links(feats), bool),
