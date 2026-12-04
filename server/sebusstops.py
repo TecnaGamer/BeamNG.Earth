@@ -173,7 +173,7 @@ def _to_lines(x, y, lines):
 
 def pole(x, y, near, platforms=(), fid=""):
     """(x, y, travel x, travel y) of the pole of the stop at (x, y): KERB_M past the edge of the nearest carriageway
-    (near: shelters' roads, a signroads.Spec or a width each) on the stop's side, where the traffic of that side goes
+    (near: shelters' roads, roads.near_road's) on the stop's side, where the traffic of that side goes
     (travel x, y: right-hand traffic); None with no carriageway within shelters.NEAR_ROAD_M. A point beside the road
     has its pole AHEAD_M on (the head of the stop, clear of a shelter). A point on the road (within ON_ROAD_M of the
     centre line) has it beside itself: on the side of the nearest of platforms ((k, 2) lines) within PLATFORM_M, else
@@ -275,8 +275,8 @@ def sign_tile(md, frame, tx, ty, elev, out_dir, vfs_dir, context, decks=(), coun
             return None, {}
     pts = np.array([[f[1], f[2]] for f in found], np.float64)
     la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-    near = [(r[0], SimpleNamespace(width=float(r[3]), oneway=bool(getattr(r[1], "oneway", False)),
-                                   dir=getattr(r[1], "dir", 0)), r[2])
+    near = [roads.near_road(r[0], SimpleNamespace(width=float(r[3]), oneway=bool(getattr(r[1], "oneway", False)),
+                                                  dir=getattr(r[1], "dir", 0)), r[2], None)       # (shelters' rows)
             for r in context.pavements(frame, np.c_[lo, la], left_hand)]
     poles = rows_of(found, near, decks, platforms)
     if not poles:

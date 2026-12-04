@@ -58,13 +58,13 @@ class RunsTest(unittest.TestCase):
 class PlaceTest(unittest.TestCase):
     def test_off_by_default(self):
         with mock.patch.dict(os.environ, {"BNE_DROP_RAILS": ""}):
-            self.assertEqual(droprails.tile_rows(Frame, [("a", SPEC, line(), 0.0)], BOX, cliff()), [])
+            self.assertEqual(droprails.tile_rows(Frame, [roads.near_road("a", SPEC, line(), 0.0)], BOX, cliff()), [])
             self.assertEqual(droprails.key(), ())
         with mock.patch.dict(os.environ, {"BNE_DROP_RAILS": "on"}):
             self.assertEqual(droprails.key(), (droprails.VERSION,))
 
     def test_on_the_drop_side_only_smooth_face_to_the_road(self):
-        r = rows([("a", SPEC, line(), 0.0)], cliff())
+        r = rows([roads.near_road("a", SPEC, line(), 0.0)], cliff())
         run = r[r[:, 0] == droprails.G_RAIL]
         self.assertGreater(len(run), 90)
         self.assertTrue(np.allclose(run[:, 2], -(3.0 + droprails.OUT_M)), "a rail's line 0.75 m off the edge")
@@ -78,18 +78,18 @@ class PlaceTest(unittest.TestCase):
     def test_left_side_runs_along_the_way(self):
         def north(la, lo):
             return np.where(np.asarray(la) > 4.5, ROAD_Z - 10.0, ROAD_Z)
-        run = rows([("a", SPEC, line(), 0.0)], north)
+        run = rows([roads.near_road("a", SPEC, line(), 0.0)], north)
         run = run[run[:, 0] == droprails.G_RAIL]
         self.assertTrue((run[:, 2] > 0).all() and (run[:, 8] > 0.99).all())
         self.assertTrue((-run[:, 12] < -0.99).all(), "the smooth face toward the road (south)")
 
     def test_none_where_flat_or_a_small_drop(self):
-        self.assertEqual(len(rows([("a", SPEC, line(), 0.0)], cliff(below=0.0))), 0)
-        self.assertEqual(len(rows([("a", SPEC, line(), 0.0)], cliff(below=2.0))), 0)
-        self.assertEqual(len(rows([("a", SPEC, line(), 0.0)], cliff(y_edge=-15.0))), 0, "the drop beyond the reach")
+        self.assertEqual(len(rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(below=0.0))), 0)
+        self.assertEqual(len(rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(below=2.0))), 0)
+        self.assertEqual(len(rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(y_edge=-15.0))), 0, "the drop beyond the reach")
 
     def test_a_run_with_its_lead_and_caps(self):
-        r = rows([("a", SPEC, line(), 0.0)], cliff(x0=100.0, x1=150.0))
+        r = rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(x0=100.0, x1=150.0))
         run = r[r[:, 0] == droprails.G_RAIL]
         self.assertGreater(run[:, 1].min(), 100.0 - 4 * droprails.MODULE_STEP_M)
         self.assertLess(run[:, 1].max(), 150.0 + 4 * droprails.MODULE_STEP_M)
@@ -98,15 +98,15 @@ class PlaceTest(unittest.TestCase):
         self.assertGreater(start[0, 1], end[0, 1], "forward runs west: the start cap at the east end")
 
     def test_none_too_short_in_town_on_gravel_or_a_track(self):
-        self.assertEqual(len(rows([("a", SPEC, line(), 0.0)], cliff(x0=100.0, x1=106.0))), 0)
+        self.assertEqual(len(rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(x0=100.0, x1=106.0))), 0)
         for sp in (SPEC._replace(urban=True), SPEC._replace(kind="gravel"), SPEC._replace(cls="track"),
                    SPEC._replace(cls="residential")):
-            self.assertEqual(len(rows([("a", sp, line(), 0.0)], cliff())), 0, str(sp))
+            self.assertEqual(len(rows([roads.near_road("a", sp, line(), 0.0)], cliff())), 0, str(sp))
 
     def test_not_on_another_carriageway(self):
         side = roads.Spec(6.0, "paved", False, "tertiary", False)
         cross = np.c_[np.full(2, 150.0), [-60.0, 0.0], [ROAD_Z, ROAD_Z]]
-        run = rows([("a", SPEC, line(), 0.0), ("b", side, cross, 0.0)], cliff())
+        run = rows([roads.near_road("a", SPEC, line(), 0.0), roads.near_road("b", side, cross, 0.0)], cliff())
         run = run[(run[:, 0] == droprails.G_RAIL) & (run[:, 2] < 0)]
         self.assertFalse((np.abs(run[:, 1] - 150.0) < 3.0 + droprails.CLEAR_M).any(), "the junction left open")
         self.assertGreater(len(run), 80)
@@ -114,16 +114,16 @@ class PlaceTest(unittest.TestCase):
     def test_not_beside_a_mapped_rail(self):
         mapped = [[0, x, -3.75, ROAD_Z, 180.0, 0.0, 0.9, 0.5, -1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0]
                   for x in np.arange(0.0, 301.0, 2.8)]
-        self.assertEqual(len(rows([("a", SPEC, line(), 0.0)], cliff(), mapped=mapped)), 0)
+        self.assertEqual(len(rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(), mapped=mapped)), 0)
 
     def test_not_on_a_deck(self):
         deck = {"n": np.c_[[50.0, 250.0], [0.0, 0.0], [ROAD_Z, ROAD_Z]], "w": 6.0}
-        run = rows([("a", SPEC, line(), 0.0)], cliff(), decks=[deck])
+        run = rows([roads.near_road("a", SPEC, line(), 0.0)], cliff(), decks=[deck])
         run = run[run[:, 0] == droprails.G_RAIL]
         self.assertFalse(((run[:, 1] > 55.0) & (run[:, 1] < 245.0)).any())
 
     def test_tiles_share_the_modules(self):
-        near, elev = [("a", SPEC, line(), 0.0)], cliff()
+        near, elev = [roads.near_road("a", SPEC, line(), 0.0)], cliff()
         whole = rows(near, elev)
         west, east = rows(near, elev, (-2000.0, -2000.0, 150.0, 2000.0)), rows(near, elev, (150.0, -2000.0, 2000.0, 2000.0))
         both = np.r_[west, east]
