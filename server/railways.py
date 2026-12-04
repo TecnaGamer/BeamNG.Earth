@@ -401,6 +401,25 @@ def grade_plans(frame, cells, box, elev, load=None):
     return out
 
 
+def span_undersides(frame, cells, box, elev, load=None):
+    """[(xy (k, 2), underside (k,))]: each span of a track over a road tunnel near box (track_beds' bridge parts that
+    cross a road_underpasses tunnel: the spans _span_clip makes over them, a mapped bridge over one too) at its deck's
+    underside, the ballast's top less DECK_D: what the ground stays under (grading's under_decks). The ground under a
+    span is graded by nothing else (grade_plans lays it to the ground parts' beds alone), and over a tube kept under
+    the track it stood over the span's deck, the rails sunk in it: the Rome-Pescara line's spans over the SR17's tubes at
+    Popoli, the bank 0.7 m over their ballast (#269). Pure given elev."""
+    rails, beds, _worn = track_beds(frame, cells, box, elev, load)
+    bridges = [(i, xy) for i, (_f, _c, kind, xy) in enumerate(rails) if kind == "bridge" and len(xy) >= 2]
+    if not bridges:
+        return []
+    tunnels = road_underpasses(frame, list(cells), box, GRADE_REACH_M)
+    if not tunnels:
+        return []
+    hits = roads._crossings_by([ln for ln, _h in tunnels], [xy for _i, xy in bridges])
+    return [(np.asarray(xy, np.float64), np.asarray(beds[i], np.float64) + BALLAST_H - DECK_D)
+            for (i, xy), h in zip(bridges, hits) if h]
+
+
 def gauge(cls, sign_style=None):
     if cls == "narrow_gauge":
         return NARROW_GAUGE_M
@@ -2348,6 +2367,21 @@ def tunnel_hole_mask(parts_, u, cx, cy, square):
 
 
 GRADED_NEAR_M = 40.0
+
+
+def drawn_near(drawn_in, box):
+    """elev(lat, lon) -> z for point_ground: the ground as the block draws it (drawn_in(la, lo, box): raised over the low
+    arches and cut at the deck ends and mouths, roads.block_arch_raise) over the tile box and GRADED_NEAR_M round it,
+    where the tracks are read on the graded ground (_mixed), and DRAWN_PAD_M more: a point's height the same
+    whichever tile asks. The tracks' bed and ballast stand on that ground, not on the graded elevation the block raises
+    over a tube afterwards: over the A23's busway tube at Erzherzog-Karl-Strasse, under seven tracks the 3D solve laid 7 m
+    over the elevation's cut, the ballast's sides reached 7.5 m down through the ground over the tube into it (#269)."""
+    pad = GRADED_NEAR_M + DRAWN_PAD_M
+    b = (box[0] - pad, box[1] - pad, box[2] + pad, box[3] + pad)
+    return lambda la, lo: drawn_in(la, lo, b)
+
+
+DRAWN_PAD_M = 8.0           # m past the graded reach the drawn ground's box goes (the blocks' own pad: drawn's)
 
 
 def _mixed(ground, far_ground, box):

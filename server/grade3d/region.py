@@ -202,6 +202,8 @@ def _solve_block(planner, bx, by):
         zb, d, _s = solve.solve_block(pr, b, where(planner, bx, by))
         z[b.idx] = zb
     prof = outputs.profiles(net, sm, z)
+    for fid, lst in (outputs.ceilings(net, sm, pr, z) if b is not None else {}).items():
+        prof.setdefault(fid, []).extend(lst)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
     mv = _moves(net, sm, pr, z, dk, where(planner, bx, by)) if b is not None else {}
     diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp"),
@@ -539,4 +541,27 @@ def cell_profiles(planner, home):
             item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
                     narrow[near], lids[n].copy())
         prof.setdefault(outputs.fid_of(m), []).append(item)
+    for fid in sorted({outputs.fid_of(net.members[i]) for i, *_r in solved if net.members[i].kind == "tunnel"}):
+        if fid in prof:         # (its ceiling and the tracks it carries, outputs.ceilings: none where no block has one)
+            for mode in ("ceil", "carry"):
+                prof[fid].extend(_ceilings_held(got, fid, mode))
     return prof
+
+
+def _ceilings_held(got, fid, mode="ceil"):
+    """[(xy (2, 2), z (2,), mode, narrow)] of tunnel fid's ceiling (outputs.ceilings' mode "ceil", or "carry"): each
+    block's segments as it has them, each from the block whose core holds its middle (a crossing's, as decks_at takes a
+    deck from the block whose core holds the crossing). Never resampled at other points: a run of the ceiling read at
+    the cell's points and again at the tube's lost its ends at each, and the footprint of a track at a run's end with
+    them (#269)."""
+    out = []
+    for blk in got.values():
+        seg = blk.prof.get((fid, mode))
+        if seg is None:
+            continue
+        a, b, za, zb = seg
+        mid = 0.5 * (a + b)
+        own = ((mid >= blk.core[0]) & (mid < blk.core[1])).all(axis=1)
+        for k in np.flatnonzero(own):
+            out.append((np.stack([a[k], b[k]]), np.array([za[k], zb[k]]), mode, np.zeros((2, 2))))
+    return out

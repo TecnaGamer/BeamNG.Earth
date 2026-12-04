@@ -251,6 +251,28 @@ class TwinKeepTest(unittest.TestCase):
         self.assertLessEqual(float(xb[:, 0].max()), 100.0 + 1e-6, "b's ends where a's does")
         self.assertEqual(grading._twin_trimmed([a]), [a])
 
+    def test_twins_covers_are_cut_back_at_portals_only(self):
+        # (twins each in two covered sections, their joins apart (roads.under_ceiling's under a deck): a join is no
+        # mouth, and cut there the covers had gaps inside the hill, the ground at a deck's end over them at the floor,
+        # a 6.8 m step at Porte Maillot, #269)
+        from roads import Spec
+        sp = Spec(11.0, "paved", False, "trunk", True, 0.0, 0, None, None, False)
+        a0 = np.c_[np.arange(0.0, 40.1, 1.0), np.zeros(41)]
+        a1 = np.c_[np.arange(40.0, 100.1, 1.0), np.zeros(61)]
+        b0 = np.c_[np.arange(3.0, 55.1, 1.0), np.full(53, 9.5)]
+        b1 = np.c_[np.arange(55.0, 100.1, 1.0), np.full(46, 9.5)]
+        secs = [("a#1", sp, a0, np.full(len(a0), 5.0), 1), ("a#2", sp, a1, np.full(len(a1), 5.0), 1),
+                ("b#1", sp, b0, np.full(len(b0), 5.0), 1), ("b#2", sp, b1, np.full(len(b1), 5.0), 1)]
+        portals = {}
+        for fid, _sp, xy, _z, _k in secs:
+            for at in (0, -1):
+                inner = (fid.endswith("#1") and at == -1) or (fid.endswith("#2") and at == 0)
+                portals[(fid, tuple(np.round(xy[at], 3)))] = not inner
+        out = {s[0]: np.asarray(s[2]) for s in grading._twin_trimmed(secs, None, portals)}
+        self.assertAlmostEqual(float(out["a#1"][:, 0].min()), 3.0, msg="a cut back to b's deeper portal, as before")
+        for fid, x in (("a#1", 40.0), ("a#2", 40.0), ("b#1", 55.0), ("b#2", 55.0)):
+            self.assertTrue(np.isclose(out[fid][:, 0], x).any(), f"{fid} keeps its join at {x}: no gap there")
+
 
 class UnderwaterTunnelTest(unittest.TestCase):
     def test_no_plan_along_a_tunnel_under_water(self):
