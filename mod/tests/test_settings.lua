@@ -822,6 +822,35 @@ do
   local r = settings.uiSet('expCliffWalls', false)
   jsonWriteFile = w0
   T.check(r.ok == false and settings.get('expCliffWalls') == true, 'a failed save: refused, still on')
+  -- (Codex r279-flip3 #3) every restart-bound setting: a failed save keeps the file's value and says so; a preset that
+  -- moves the Ground grid, the first run's preset and the reset keep the file's restart-bound values too
+  for _, k in ipairs(settings.RESTART_KEYS) do
+    local s = settings.SCHEMA[k]
+    T.check(s ~= nil, 'restart key in SCHEMA: ' .. k)
+    if s then
+      local was = settings.get(k)
+      local other = was
+      if s.kind == 'bool' then other = not was
+      elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end end
+      jsonWriteFile = function() return false end
+      local rk = settings.uiSet(k, other)
+      jsonWriteFile = w0
+      T.check(other ~= was and rk.ok == false and type(rk.error) == 'string' and settings.get(k) == was and rk.value == was,
+        'a failed save keeps ' .. k)
+    end
+  end
+  settings.uiSet('quality', 'ultra')
+  local grid0 = settings.get('groundGrid')
+  jsonWriteFile = function() return false end
+  local rq = settings.setQuality('low')
+  local rr = (function() settings.set('groundSource', 'generated'); return settings.uiReset() end)()
+  jsonWriteFile = w0
+  T.check(rq.ok == false and rq.error and settings.get('groundGrid') == grid0 and settings.PRESETS.low.groundGrid ~= grid0,
+    'a failed preset save keeps the Ground grid')
+  T.check(settings.get('expCliffWalls') == true and settings.get('groundGrid') == grid0, 'a failed reset keeps them too')
+  T.check(settings.fileVersion({ version = '5' }) == 1 and settings.fileVersion({ version = 5.5 }) == 5.5
+    and settings.fileVersion({ version = math.huge }) == 1 and settings.fileVersion({ version = true }) == 1,
+    'fileVersion: a finite number only')
   -- per switch (Codex r277 #8): one made default-on later (version 6) migrates a version-5 false, the version-5 ones not
   settings.DEFAULT_ON.expRailCurves = 6
   files[settings.FILE] = { version = 5, roadSigns = false, expRailCurves = false }

@@ -438,6 +438,34 @@ values = defaults() -- until load(): the defaults (= today's behaviour)
 -- expGenGround: the Experimental "Generated ground" is the default since 2026-11-27, the Graphics page's groundSource)
 M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 
+-- The settings the world server reads only at its start (the page's "Restart world server": server srvrestart.view's
+-- keys, SERVER_KEYS + SUPERVISOR_KEYS + cliffsettings.KEYS + experimental.IDS, and the memory limit, budget.py;
+-- server tests/test_srvrestart.py checks this list against them). A failed save keeps their last saved values
+-- (M.commit, Codex r279-flip3 #3): the next start reads the file, so a value not in it would be a restart that
+-- applies nothing.
+M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
+  'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
+  'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
+  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
+  'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide',
+  'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
+  'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
+M._persisted = {}       -- (the RESTART_KEYS values the file holds: as loaded, then as last saved; M.commit)
+
+-- The ONE grammar of a saved value, the mod's and the server's (server experimental.py's comment, which this follows;
+-- shared cases mod/tests/fixtures/exp_defaults.json, read by both suites; Codex r279-flip3 #1):
+--   a boolean: on for true, "true" or 1; off for false, "false" or 0; anything else ("yes", "True", "0", 2) keeps the
+--     default (M.validate);
+--   a choice: exactly one of its strings ('2', never the number 2) (M.validate);
+--   the version: a finite number as it is (5, 4.5, -1); anything else (a string even "5", true, a table, inf) is 1,
+--     the oldest file (M.fileVersion; M.save writes it as a number).
+function M.fileVersion(data)
+  local v = type(data) == 'table' and data.version or nil
+  if type(v) == 'number' and v == v and v ~= math.huge and v ~= -math.huge then return v end
+  return 1
+end
+
 -- A valid value for key, or nil + error. Numbers are clamped to the range; strings that read as a
 -- number or boolean are accepted (the page sends what its controls hold).
 function M.validate(key, v)
@@ -478,21 +506,22 @@ function M.load(path)
       end
     end
     M.fillNewKnobs(data)
+    local ver = M.fileVersion(data)
     -- (town signs became on by default with version 2, the user 2026-11-10: a file from before had false as the
     -- old default, not as a choice; once saved as version 2 the player's own setting stands)
-    if (tonumber(data.version) or 1) < 2 and data.townSigns == false then values.townSigns = true end
+    if ver < 2 and data.townSigns == false then values.townSigns = true end
     -- (road signs became a real switch, off by default, with version 3, 2026-11-15: a file from before had true as the
     -- hidden switch's default, not as a choice; the server reads it so too, experimental.SINCE_VERSION)
-    if (tonumber(data.version) or 1) < 3 then values.roadSigns = false end
+    if ver < 3 then values.roadSigns = false end
     -- (the generated ground became the default with version 4, 2026-11-27: a file from before had the Experimental
     -- switch's false as its default, not as a choice of the photos; the server reads it so too, srvrestart.ground_source)
-    if (tonumber(data.version) or 1) < 4 then values.groundSource = 'generated' end
+    if ver < 4 then values.groundSource = 'generated' end
     -- (road signs, guard rails at drops and rock faces became on by default with version 5, 2026-12-04: a file from
     -- before had false as the old default, not as a choice; the server reads it so too, experimental.DEFAULT_ON_SINCE.
     -- After the version-3 line above, which this overrides for road signs)
     for _, t in ipairs({ M.DEFAULT_ON, M.CLIENT_DEFAULT_ON }) do
       for k, since in pairs(t) do
-        if (tonumber(data.version) or 1) < since then values[k] = true end
+        if ver < since then values[k] = true end
       end
     end
   elseif ok and data ~= nil then
@@ -501,6 +530,7 @@ function M.load(path)
     warnings[#warnings + 1] = 'settings file unreadable: ' .. tostring(data)
   end
   for _, w in ipairs(warnings) do log('W', 'beamngEarth', 'settings: ' .. w) end
+  M.persist()                   -- (the file as read: what the server's next start reads too)
   if values.quality == 'auto' then M.resolveAuto() end
   return values, warnings
 end
@@ -557,7 +587,7 @@ function M.resolveAuto(gpu, ramBytes)
     values.quality = pick
   end
   log('I', 'beamngEarth', 'settings: quality ' .. values.quality .. ' (detected ' .. values.qualityDetected .. ')')
-  if rawget(_G, 'jsonWriteFile') then M.save() end
+  if rawget(_G, 'jsonWriteFile') then return M.commit() end
 end
 
 -- Pick a preset: its knobs set, saved and applied. Returns { ok, settings, error }.
@@ -565,11 +595,11 @@ function M.setQuality(p)
   if not M.PRESETS[p] then return { ok = false, error = 'unknown preset ' .. tostring(p) } end
   for _, k in ipairs(M.PRESET_KEYS) do values[k] = M.PRESETS[p][k] end
   values.quality = p
-  M.save()
+  local saved = M.commit()      -- (not written: its restart-bound knobs, the Ground grid, keep their saved values)
   for _, k in ipairs(M.PRESET_KEYS) do M.apply(k) end
   local at = rawget(_G, 'beamngEarth_airtraffic')
   if at and at.applyBudgets then pcall(at.applyBudgets, p) end       -- (its model and contrail budgets by preset)
-  return { ok = true, settings = M.getAll() }
+  return { ok = saved, settings = M.getAll(), error = (not saved) and M.SAVE_FAILED or nil }
 end
 
 -- Write every value (and the version) to the file. Returns true on success.
@@ -583,6 +613,35 @@ function M.save(path)
   local ok, err = pcall(write, path or M.FILE, out, true)
   if not ok then log('W', 'beamngEarth', 'settings: write failed: ' .. tostring(err)) end
   return ok and err ~= false
+end
+
+-- The RESTART_KEYS values as the file now holds them (M._persisted).
+function M.persist()
+  M._persisted = {}
+  for _, k in ipairs(M.RESTART_KEYS) do M._persisted[k] = values[k] end
+end
+
+function M.isRestartKey(key)
+  for _, k in ipairs(M.RESTART_KEYS) do if k == key then return true end end
+  return false
+end
+
+-- Save every value; written: these are the file's now (M.persist); not written: each RESTART_KEYS value goes back to
+-- the file's (the server's next start reads the file: a value only in memory would be a pending restart that applies
+-- nothing; Codex r279-flip3 #3: set, a preset, the first run's preset and the reset all come here). Returns whether it
+-- was written and the keys put back.
+function M.commit()
+  if M.save() then M.persist(); return true, {} end
+  local back = {}
+  for _, k in ipairs(M.RESTART_KEYS) do
+    if M._persisted[k] ~= nil and values[k] ~= M._persisted[k] then values[k] = M._persisted[k]; back[#back + 1] = k end
+  end
+  for _, k in ipairs(back) do
+    for _, pk in ipairs(M.PRESET_KEYS) do
+      if pk == k then values.quality = M.matchingPreset() or 'custom' end     -- (a preset's knob went back)
+    end
+  end
+  return false, back
 end
 
 function M.get(key) return values[key] end
@@ -903,22 +962,27 @@ function M.set(key, v)
   if val == nil then return { ok = false, error = err, value = values[key] } end
   if key == 'quality' then
     if M.PRESETS[val] then return M.setQuality(val) end
-    if val == 'auto' then M.resolveAuto(); M.applyAll(); return { ok = true, value = values.quality, settings = M.getAll() } end
+    if val == 'auto' then
+      local saved = M.resolveAuto() ~= false
+      M.applyAll()
+      return { ok = saved, value = values.quality, settings = M.getAll(), error = (not saved) and M.SAVE_FAILED or nil }
+    end
   end
-  local before = values[key]
   values[key] = val
   local follows = false
   for _, k in ipairs(M.PRESET_KEYS) do if k == key then follows = true end end
   if follows then values.quality = M.matchingPreset() or 'custom' end     -- (a knob moved: Custom, or the preset it now is)
-  local saved = M.save()
-  if not saved and (key == 'roadSigns' or key:sub(1, 3) == 'exp') then
-    -- (an Experimental switch counts only through the file the server reads at its start: not written, the page keeps
-    -- the last saved value instead of showing one the next start would not apply, Codex r277 #6)
-    values[key] = before
-    return { ok = false, error = 'the settings file could not be written', value = before }
+  local saved = M.commit()
+  if not saved and M.isRestartKey(key) then
+    -- (a setting read at the server's start counts only through the file: not written, the page keeps the last saved
+    -- value (M.commit put it back) and says so, instead of showing one the next start would not apply, Codex r277 #6,
+    -- r279-flip3 #3)
+    return { ok = false, error = M.SAVE_FAILED, value = values[key], quality = values.quality }
   end
   M.apply(key)
-  return { ok = true, value = val, quality = values.quality, saved = saved or nil }
+  -- (a setting applied now but not written: in force until the game closes; the page says it was not kept)
+  return { ok = true, value = val, quality = values.quality, saved = saved or nil,
+    error = (not saved) and 'the settings file could not be written: in force until the game closes' or nil }
 end
 
 ------------------------------------------------------------------------------------------
@@ -1023,8 +1087,8 @@ function M.uiSet(key, v) return M.set(key, v) end
 
 function M.uiReset()
   values = defaults()
-  M.resolveAuto()                               -- (quality 'auto': the hardware's preset again)
-  M.save()
+  M.resolveAuto()                               -- (quality 'auto': the hardware's preset again; M.commit)
+  M.commit()                                    -- (not written: the restart-bound settings keep their saved values)
   M.applyAll()
   return M.getAll()
 end

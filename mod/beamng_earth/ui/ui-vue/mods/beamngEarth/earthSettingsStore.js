@@ -181,7 +181,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expEuScenery", type: "bool", default: false, name: "French and European road scenery", desc: "Experimental. Across Europe: each country's own steel guardrails (also along motorway edges where none is mapped), sign faces, bus stops and street edges (kerbs and pavements). In France also: French road markings and edge paint on country roads, bend and traffic signs, speed cameras, utility poles and regional house styles (untyped small buildings in housing areas become houses). Partly estimated where the map has no data.",
         note: RESTART_NOTE },
-      { id: "expDropRails", type: "bool", default: true, name: "Guard rails at drops", desc: "On by default and still being tested: turn it off here if it looks wrong. Steel guard rails along paved country roads wherever the ground falls away steeply beside the road (high embankments, cliffs, the valley side of mountain roads), where none is mapped.",
+      { id: "expDropRails", type: "bool", default: true, name: "Guard rails at drops", desc: "On by default and still being tested: turn it off here if it looks wrong. Should add steel guard rails where the ground falls away beside paved country roads (high embankments, cliffs, the valley side of mountain roads) and none is mapped. Some drops may be missed.",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "Widened entrances", desc: "Experimental. Driveways and service roads widen where they meet the street, as real entrances and parking lot mouths do.",
         note: RESTART_NOTE },
@@ -199,7 +199,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expRoadFollow", type: "bool", default: false, name: "Roads follow the land", desc: "Experimental. Roads keep more of the real hills and dips in the ground under them instead of being smoothed flat. Best where the elevation comes from lidar (most of the US and much of Europe); on the coarse global elevation roads get bumpier. Motorways and trunk roads are unchanged.",
         note: RESTART_NOTE },
-      { id: "expCliffWalls", type: "bool", default: true, name: "Rock faces in deep road cuts", desc: "On by default and still being tested: turn it off here if it looks wrong. Where a country road runs through a deep cutting, the sides become rock faces instead of dry-stone walls.",
+      { id: "expCliffWalls", type: "bool", default: true, name: "Rock faces in deep road cuts", desc: "On by default and still being tested: turn it off here if it looks wrong. Where a country road runs through a deep cutting, the sides should become rock faces instead of dry-stone walls.",
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "Ground over shallow tunnels", desc: "Experimental. Puts back the ground or deck the elevation data leaves out over short tunnels under a road (cut-and-cover underpasses), so the road on top does not dip into a pit. Costs some world building time.",
         note: RESTART_NOTE },
@@ -563,12 +563,21 @@ export function refresh() {
   engineLua("beamngEarth_settings and beamngEarth_settings.uiState() or nil", applyState)
 }
 
+// The settings file's last failed write, said on the page (settings.lua M.commit: a setting read at the server's start
+// keeps its saved value; Codex r279-flip3 #3: the answer's error was dropped here). Cleared by the next answer.
+export const saveError = ref("")
+function saveAnswer(name, res) {
+  if (res && typeof res.error === "string" && res.error) saveError.value = `${name}: ${res.error}.`
+  else if (res) saveError.value = ""
+}
+
 export function updateSetting(key) {
   const script = `beamngEarth_settings and beamngEarth_settings.uiSet(${JSON.stringify(key)}, ${luaValue(config.value[key])}) or nil`
   lastWriteAt = Date.now()
   engineLua(script, res => {
-    if (res && res.value !== undefined) config.value[key] = res.value // the Lua side clamps
+    if (res && res.value !== undefined) config.value[key] = res.value // the Lua side clamps (or kept the saved value)
     if (res && res.quality) config.value.quality = res.quality         // (a graphics knob moved: Custom, or a preset)
+    saveAnswer(settingNames[key] || key, res)
   })
 }
 
@@ -675,6 +684,7 @@ export function setQuality(id) {
   config.value.quality = id
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiSet("quality", ${JSON.stringify(id)}) or nil`, res => {
     if (res && res.settings) config.value = { ...defaultSettings, ...res.settings }
+    saveAnswer("Quality preset", res)
   })
 }
 

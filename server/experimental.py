@@ -118,7 +118,6 @@ SINCE_VERSION = {"roadSigns": 3}
 DEFAULT_ON_SINCE = {"roadSigns": 5, "expDropRails": 5, "expCliffWalls": 5,
                     "expWinter": 5, "expWetRoads": 5, "expLeafCycle": 5, "expLocalSnow": 5, "expLocalRoadState": 5}
 DEFAULT_ON = frozenset(DEFAULT_ON_SINCE)
-OFF_VALUES = ("", "off", "0", "no", "false")    # (an environment value that leaves a switch off: env_value)
 
 
 def read_settings(user_dir):
@@ -145,41 +144,58 @@ def read_settings(user_dir):
     return {}
 
 
-def _version(settings):
-    """The file's version as the mod reads it (settings.lua: tonumber(data.version) or 1): a number, or a string that
-    reads as one ("5", "5.0"); anything else 1 (Codex r277 #4: "5.0" was 1 here, 5 in the mod)."""
-    v = settings.get("version")
-    if isinstance(v, bool) or v is None:
+# The ONE grammar of a saved value, the mod's and the server's (Codex r279-flip3 #1): settings.lua M.validate and
+# M.fileVersion read the file so, and every server reader of the file goes through these (value(), srvrestart.view /
+# ground_source, cpupin.player_settings, cliffsettings.choices). Shared cases: mod/tests/fixtures/exp_defaults.json,
+# read by both suites.
+#   A boolean: on for JSON true, the string "true" or the number 1; off for false, "false" or 0; anything else ("yes",
+#     "True", "0", 2, null) is not a boolean: the setting keeps its default.
+#   A choice (an enum): exactly one of its strings ("2", never the number 2); anything else keeps the default.
+#   The version: a finite JSON number (5, 5.0, 4.5, -1, 1e30) as it is; anything else (a string even "5", true, null,
+#     a list, a number too big for a double) is 1, the oldest file. The mod writes it as a number, always.
+def file_version(settings):
+    """The settings file's version (the grammar above; settings.lua M.fileVersion)."""
+    v = settings.get("version") if isinstance(settings, dict) else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
         return 1
-    if isinstance(v, str):
-        try:
-            v = float(v.strip())
-        except ValueError:
-            return 1
-    if not isinstance(v, (int, float)) or v != v or v in (float("inf"), float("-inf")):
+    try:
+        v = float(v)                    # (an int too big for a double: the mod's decoder reads it as inf)
+    except OverflowError:
         return 1
-    return v
+    return v if v == v and v not in (float("inf"), float("-inf")) else 1
 
 
-def _is_off(v):
-    """A stored value the mod's settings.lua validate() reads as false (false, "false", 0)."""
-    return v is False or v == "false" or (type(v) in (int, float) and v == 0)
+_version = file_version
+
+
+def saved_bool(v):
+    """A saved boolean (the grammar above): True, False, or None (not a boolean: the setting's default)."""
+    if v is True or v == "true" or (type(v) in (int, float) and v == 1):
+        return True
+    if v is False or v == "false" or (type(v) in (int, float) and v == 0):
+        return False
+    return None
+
+
+def saved_enum(v, values):
+    """A saved choice (the grammar above): v when it is one of values' strings, else None (the default)."""
+    return v if isinstance(v, str) and v in values else None
 
 
 def value(settings, sid):
     """Whether the settings dict turns the switch sid on (its needed setting not checked): the one rule of the server
     (chosen(), srvrestart.view) and the mod (settings.lua M.load). A default-off switch: on only for exactly true in a
     file of SINCE_VERSION or newer. A default-on switch (DEFAULT_ON): on in a file older than DEFAULT_ON_SINCE (the v5
-    migration) and, from then, unless the value is one the mod reads as false (false, "false", 0); a missing key or a
-    value the mod rejects ("maybe") keeps the mod's default, on."""
+    migration) and, from then, unless the value is a saved false (saved_bool: false, "false", 0); a missing key or a
+    value that is not a boolean ("maybe", "yes") keeps the default, on."""
     if not isinstance(settings, dict):
         settings = {}
-    version = _version(settings)
+    version = file_version(settings)
     if sid in DEFAULT_ON:
         if version < DEFAULT_ON_SINCE[sid]:
             return True
-        return not _is_off(settings.get(sid))
-    return settings.get(sid) is True and version >= SINCE_VERSION.get(sid, 0)
+        return saved_bool(settings.get(sid)) is not False
+    return saved_bool(settings.get(sid)) is True and version >= SINCE_VERSION.get(sid, 0)
 
 
 def chosen(settings):
@@ -197,11 +213,95 @@ def env_for(settings):
     return out
 
 
+def _fold(environ, k, how):
+    v = environ.get(k)
+    v = "" if v is None else str(v)
+    return v.strip().lower() if how == "strip" else v.lower() if how == "lower" else v
+
+
+def _is(*vals, how=""):
+    """The reader compares the value (folded: "" as it is, "lower", "strip" = strip().lower()) to vals."""
+    return lambda environ, k: _fold(environ, k, how) in vals
+
+
+def _not(*vals, how=""):
+    return lambda environ, k: _fold(environ, k, how) not in vals
+
+
+def _number(environ, k):
+    """float(value or "0") != 0 (bumps.SCALE, grading.DIRT_ROUGH / DIRT_BANK_M; a value that is not a number stops the
+    server at its start: off here)."""
+    try:
+        return float(environ.get(k) or "0") != 0
+    except ValueError:
+        return False
+
+
+def _hrdem_and(rule):
+    """dem.LIDARBC / HRDEM_NEAR: only with dem.HRDEM (BNE_HRDEM not "0")."""
+    return lambda environ, k: environ.get("BNE_HRDEM", "1") != "0" and rule(environ, k)
+
+
+def _parts(environ, k):
+    """snowfield.ON: the comma (or semicolon) list holds snowfield or snowfield=om."""
+    parts = {p.strip() for p in str(environ.get(k) or "").lower().replace(";", ",").split(",") if p.strip()}
+    return bool(parts & {"snowfield=om", "snowfield"})
+
+
+_ON = _is("on")
+_YES3L = _is("1", "on", "true", how="lower")
+_YES4S = _is("on", "1", "yes", "true", how="strip")
+_NOTOFF = _not("", "0", "off", "false")
+# Each variable of FEATURES: whether a server environment has it on as the page's on-value means it, by the build's
+# OWN reader (Codex r279-flip3 #2: one generic "not off" rule called BNE_ROADSIGNS=1 on while roadsigns.ON read it off).
+# A variable with more than one reader: on only when every reader has it on (BNE_TUNNEL_ROAD_OVER: portals' == "on",
+# roads' != "off"; BNE_WINTER: snow, snowcover and snowroad's lists). Kept here, not imported, so the launcher's
+# restart view never imports a planning module; tests/test_experimental.py evaluates every reader line of server/ on
+# probe values against this table (a new or changed reader fails it).
+def env_rules():
+    """ENV_ON: {variable: its reader's test} (a function, not a module value: test_plan_neutral's static guard reads
+    a module-level mention of a plan-neutral switch as an import-time effect)."""
+    return {
+        "BNE_ROADSIGNS": _ON, "BNE_NL_ROADSIGNS": _ON,                          # roadsigns.ON / NL_ON
+        "BNE_SPEED_TAPERS": _ON, "BNE_DECK_K_SPEED": _ON, "BNE_FOOT_CLEAR": _ON, "BNE_RAIL_LIFECYCLE": _ON,
+        "BNE_RACEWAY_DIG": _ON, "BNE_TUNNEL_ROAD_OVER": _ON, "BNE_FAST_DECK_ENDS": _ON, "BNE_FAST_GAP": _ON,
+        "BNE_FAST_DECK_GROUND": _ON, "BNE_RACEWAY_PROPS": _ON, "BNE_RAIL_ROAD_FIT": _ON, "BNE_RAIL_SEAM_NATURAL": _ON,
+        "BNE_BATTER": _is("vanilla"), "BNE_ROADSHAPE": _is("sheet"), "BNE_ROADSURF_V3": _is("surface"),
+        "BNE_ROADSYS": _is("surface", how="strip"), "BNE_ROADSYS_AREAS": _is("on", how="strip"),
+        "BNE_ROADSYS_XSEC": _is("on", how="strip"),
+        "BNE_SURFACE_V2": _YES4S, "BNE_SIDEWALK_V2": _YES4S,                    # roadmesh/roads/roadwear, sidewalks.V2
+        "BNE_EU_ROAD_DETAILS": _YES3L, "BNE_FR_ROADS": _YES3L, "BNE_FR_HOUSES": _YES3L,
+        "BNE_DROP_RAILS": _YES3L, "BNE_ENTRANCE_FLARES": _YES3L,                # droprails.enabled, roads.flares_enabled
+        "BNE_PRIORITY_STOPS": _ON,
+        "BNE_BUMPS": _number, "BNE_DIRT_BUMP": _number, "BNE_DIRT_BANK": _number,
+        "BNE_WEAR_STRIPS": _is("on", how="strip"),
+        "BNE_GRADE_GUARD": _ON, "BNE_TERRAIN_BUMPS": _ON, "BNE_ROAD_FOLLOW": _ON, "BNE_CLIFF_WALLS": _ON,
+        "BNE_TUNNEL_LIDS": _YES3L, "BNE_SUBSEA_RELAX": _YES4S, "BNE_AI_TUNNELS": _ON, "BNE_RAIL_COLLIDE": _ON,
+        "BNE_CATENARY": _NOTOFF, "BNE_RAIL_XING": _NOTOFF, "BNE_RAIL_TUNNELS": _NOTOFF,
+        "BNE_RAIL_CURVES": _is("on", "1", "true"),                              # roadsmooth.RAIL_ON (no folding)
+        "BNE_WATERTIGHT": _YES3L,
+        "BNE_LIDARBC": _hrdem_and(_is("1")), "BNE_HRDEM_NEAR": _hrdem_and(_is("1")),
+        "BNE_STALE_REVISIT": _YES4S,
+        "BNE_WINTER": _is("on", "1", "yes", "true", "light", "heavy", "ice", how="strip"),
+        "BNE_WET_ROADS": _is("on", "1", "true", "real", "yes", how="strip"),    # snow.WET_ROADS (snow._YES)
+        "BNE_PUDDLES": _is("v2", how="strip"),                                  # weather.PUDDLES_V2
+        "BNE_LEAF_CYCLE": _YES4S,
+        "BNE_LOCAL_WEATHER": _parts,
+        "BNE_ROAD_STATE": _is("on", "local", "1", "yes", "true", how="strip"),  # roadstate.SWITCH (roadstate._YES)
+    }
+
+
+def env_on(environ, k):
+    """Whether environ has the variable k (of FEATURES) on, by its build reader (ENV_ON)."""
+    return env_rules()[k](environ, k)
+
+
 def env_value(environ, sid):
-    """Whether environ (a server's environment) has the switch sid on: each of its variables set, to no off value (what
-    a server started without a supervisor's view runs with: srvrestart.start_view, supervisor_part's fixed ones)."""
+    """Whether environ (a server's environment) has the switch sid on: each of its variables on as its own build
+    reader reads it (env_on; what a server started without a supervisor's view runs with: srvrestart.start_view,
+    supervisor_part's fixed ones)."""
     by_id = {f[0]: f[1] for f in FEATURES}
-    return all(str(environ.get(k) or "").strip().lower() not in OFF_VALUES for k in by_id[sid])
+    return all(env_on(environ, k) for k in by_id[sid])
 
 
 def default_env():

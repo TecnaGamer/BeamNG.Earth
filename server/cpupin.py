@@ -692,21 +692,24 @@ def player_settings(user_dir, d=None):
         d = settings_file(user_dir)
     if not isinstance(d, dict):
         return out
-    cores = str(d.get("serverCores", "auto"))
-    if cores in CORE_CHOICES:
+    # (every value by the one grammar of saved values, as the mod's settings.lua reads the same file: experimental.
+    # saved_bool / saved_enum; Codex r279-flip3 #1: "false" was on here and off in the mod, the number 4 a core count)
+    from experimental import saved_bool, saved_enum
+    cores = saved_enum(d.get("serverCores"), CORE_CHOICES) or "auto"
+    if cores != "auto":
         out["cores"] = int(cores)
-    if str(d.get("serverPriority", "low")) == "normal":
+    if saved_enum(d.get("serverPriority"), ("normal",)):
         out["priority"] = "normal"
-    core_class = str(d.get("serverCoreClass", "auto"))     # (the page's "World server CPU core type", tq256)
-    if core_class in CORE_CLASSES[1:]:
+    core_class = saved_enum(d.get("serverCoreClass"), CORE_CLASSES[1:])     # (the page's "World server CPU core type")
+    if core_class:
         out["core_class"] = core_class
-    if d.get("teleportPriority") is True:
+    if saved_bool(d.get("teleportPriority")) is True:
         out["teleport_full"] = True
-    if d.get("telemetry") is False:                 # (the settings page's Anonymous usage statistics: telemetry.py)
+    if saved_bool(d.get("telemetry")) is False:     # (the settings page's Anonymous usage statistics: telemetry.py)
         out["telemetry"] = False
     # (its sub-switches and the welcome page's choice: telemetry.py sends nothing before the choice was made)
     for key in ("telemetryPerf", "telemetryNet"):
-        if d.get(key) is False:
+        if saved_bool(d.get(key)) is False:
             out[key] = False
     try:
         n = int(d.get("telemetryChoice") or 0)
@@ -717,9 +720,10 @@ def player_settings(user_dir, d=None):
     env = os.environ.get("BNGE_TELEPORT_FULL")      # (tests: the setting either way for this run)
     if env in ("0", "1"):
         out["teleport_full"] = env == "1"
-    if d.get("models3dmr") is False:
+    if saved_bool(d.get("models3dmr")) is False:
         out["models3dmr"] = False
-    ram = str(d.get("maxRamGb", "auto"))       # the settings page's Max RAM for BeamNG.Earth (budget.SETTING_ENV)
+    ram = d.get("maxRamGb")                    # the settings page's Max RAM for BeamNG.Earth (budget.SETTING_ENV)
+    ram = ram if isinstance(ram, str) else "auto"   # (an enum of strings in the mod: the number 4 is not "4")
     try:
         if ram != "auto" and 0 < float(ram) < 1e6:
             out["max_ram_gb"] = float(ram)
@@ -728,9 +732,9 @@ def player_settings(user_dir, d=None):
     # the Low / Medium presets' lighter ground (heightmap.ground_square); a file from before the setting existed follows
     # its quality preset, as the mod's settings do (settings.lua: a knob a file lacks takes its preset's value)
     grid = d.get("groundGrid")
-    if grid is None and str(d.get("quality", "")) in LIGHT_GROUND_PRESETS:
+    if grid is None and saved_enum(d.get("quality"), LIGHT_GROUND_PRESETS):
         grid = "2"
-    if str(grid) == "2":
+    if saved_enum(grid, ("2",)):
         out["ground_square"] = "2"
     return out
 

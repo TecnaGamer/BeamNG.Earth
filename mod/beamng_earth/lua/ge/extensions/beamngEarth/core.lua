@@ -1379,7 +1379,8 @@ local function onMessage(msg)
     M._memoryInfo = nil
     -- (the settings page's "Restart world server": the server's start-time values went with it; a restart under way
     -- now waits for the new server, srvrestart.lua)
-    st.startSettings, st.startFixed, st.restartable = nil, nil, false
+    -- (a user-folder mismatch is the connection's: the next server may use the game's folder, Codex r279-flip3 #4)
+    st.startSettings, st.startFixed, st.restartable, st.userDirMismatch = nil, nil, false, nil
     M._srvrestart.disconnected(M._restart, st.clock)
     M._relpin.disconnected(M._relpinState)     -- (a level started from now on is pinned by the next server's hello)
     st.serverNote, st.serverNoteDetail, st.terrainErrorAt = nil, nil, nil
@@ -4331,9 +4332,7 @@ function M.restartServer()
   end
   -- (the server reads a different user folder's settings file: a restart would start it with that file again, so a
   -- choice made here stays pending; close the game and BeamNG.Earth and start again, Codex r277 #6)
-  if st.userDirMismatch then
-    return false, 'the world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again'
-  end
+  if st.userDirMismatch then return false, M.RELAUNCH_TEXT end
   -- (the key the server wrote in our own folder: only the game can ask, server srvrestart.write_key)
   local key = M.restartKey()
   if not key then
@@ -4344,13 +4343,17 @@ function M.restartServer()
   log('I', 'beamngEarth', 'world server restart asked (the settings page)')
   return true
 end
+M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close the game and BeamNG.Earth and start BeamNG.Earth again.'
 -- For the settings page (settings.uiState): the settings waiting for a restart (values: the player's; order: theirs),
--- whether the button can be offered, and a restart under way.
+-- whether the button can be offered (never while this connection's server reads another user folder's settings file:
+-- the page shows relaunch, the full relaunch it needs; restartServer refuses too, Codex r279-flip3 #4), and a restart
+-- under way.
 function M.restartState(values, order)
   local r, sr = M._restart, M._srvrestart
   local mem = M._memoryInfo
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed),
-    restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil,
+    restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
+    relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),
     mp = require('beamngEarth/simhold').mpSession() }
 end

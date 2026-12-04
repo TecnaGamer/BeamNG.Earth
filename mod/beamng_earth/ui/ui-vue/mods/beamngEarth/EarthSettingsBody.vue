@@ -16,6 +16,12 @@
       <BngButton v-if="restart.button" :accent="ACCENTS.main" @click="restartServer">Restart world server</BngButton>
     </div>
 
+    <!-- A change the settings file did not keep (settings.lua M.commit: a setting read at the server's start keeps its
+         saved value; Codex r279-flip3 #3) -->
+    <div v-if="saveError" class="earth-restart is-warn">
+      <div class="earth-restart-text"><div>{{ saveError }}</div></div>
+    </div>
+
     <!-- Quality presets: one press sets every setting below; changing one makes it Custom -->
     <template v-if="category.presets">
       <div class="earth-presets">
@@ -154,7 +160,7 @@
 import { computed, reactive } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
-  config, dev, help, restart, restartServer, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
+  config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
   cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,

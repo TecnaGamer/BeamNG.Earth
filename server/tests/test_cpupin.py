@@ -176,7 +176,7 @@ class PlayerSettingsTest(unittest.TestCase):
         for v in ("1", None, 2, "4"):
             with self.subTest(v=v):
                 self.assertEqual(cpupin.player_settings(self.write({"groundGrid": v})).get("ground_square"),
-                                 "2" if v == 2 else None)
+                                 None)      # (the number 2 is not the choice "2": one grammar, r279-flip3 #1)
         # a file from before the setting: its quality preset's value (settings.lua PRESETS: Low and Medium 2 m)
         for q, want in (("low", "2"), ("medium", "2"), ("high", None), ("custom", None), ("auto", None)):
             with self.subTest(q=q):

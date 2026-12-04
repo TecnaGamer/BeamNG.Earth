@@ -57,17 +57,17 @@ def view(settings, environ=None):
     import experimental
     d = settings if isinstance(settings, dict) else {}
     out = {}
+    # (every value read by the one grammar of saved values, experimental.saved_bool / saved_enum / file_version, as the
+    # mod's settings.lua M.validate reads it: the number 2 is not the choice "2", "false" is a false; Codex r279-flip3 #1)
     grid = d.get("groundGrid")
-    if grid is None and str(d.get("quality", "")) in cpupin.LIGHT_GROUND_PRESETS:
+    if grid is None and experimental.saved_enum(d.get("quality"), cpupin.LIGHT_GROUND_PRESETS):
         grid = "2"
-    out["groundGrid"] = "2" if str(grid) == "2" else "1"
+    out["groundGrid"] = "2" if experimental.saved_enum(grid, ("2",)) else "1"
     out["groundSource"] = ground_source(d)
-    cores = str(d.get("serverCores", "auto"))
-    out["serverCores"] = cores if cores in cpupin.CORE_CHOICES else "auto"
-    core_class = str(d.get("serverCoreClass", "auto"))
-    out["serverCoreClass"] = core_class if core_class in cpupin.CORE_CLASSES else "auto"
-    out["serverPriority"] = "normal" if str(d.get("serverPriority", "low")) == "normal" else "low"
-    out["models3dmr"] = d.get("models3dmr") is not False
+    out["serverCores"] = experimental.saved_enum(d.get("serverCores"), cpupin.CORE_CHOICES) or "auto"
+    out["serverCoreClass"] = experimental.saved_enum(d.get("serverCoreClass"), cpupin.CORE_CLASSES) or "auto"
+    out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
+    out["models3dmr"] = experimental.saved_bool(d.get("models3dmr")) is not False
     for sid in experimental.IDS:
         out[sid] = experimental.value(d, sid)     # (the one rule: the default-on switches and the v5 migration too)
     import cliffsettings
@@ -78,13 +78,12 @@ def view(settings, environ=None):
 
 def ground_source(settings):
     """The Ground setting of a settings file's dict: "photos" only when a file of GROUND_SOURCE_SINCE or newer says so,
-    else "generated"."""
+    else "generated". The version by the one reader, experimental.file_version (Codex r279-flip3 #1: int("5.0") failed
+    here while the mod read 5)."""
+    import experimental
     d = settings if isinstance(settings, dict) else {}
-    try:
-        version = int(d.get("version") or 1)
-    except (TypeError, ValueError, OverflowError):
-        version = 1
-    return "photos" if version >= GROUND_SOURCE_SINCE and d.get("groundSource") == "photos" else "generated"
+    photos = experimental.saved_enum(d.get("groundSource"), ("photos",))
+    return "photos" if photos and experimental.file_version(d) >= GROUND_SOURCE_SINCE else "generated"
 
 
 def _source_of(value):

@@ -2115,5 +2115,36 @@ class Round17OwnPassTest(unittest.TestCase):
             self.assertIs(rs.proc._p, kids[1], "the restart owns the new child")
 
 
+
+class Round279Test(unittest.TestCase):
+    """Codex r279-flip3: #2 the effective status by each feature's own reader; #3 the mod's restart-bound list."""
+
+    def test_status_by_each_reader(self):
+        # (BNE_ROADSIGNS=1 and BNE_CLIFF_WALLS=1 are off in roadsigns.ON / roads.CLIFF_WALLS_ON; BNE_DROP_RAILS=yes off in
+        # droprails.enabled: the page must show them off, in a direct start and in a supervisor's fixed view)
+        env = {"BNE_ROADSIGNS": "1", "BNE_CLIFF_WALLS": "1", "BNE_DROP_RAILS": "yes"}
+        with tempfile.TemporaryDirectory() as folder:
+            out, _fixed = srvrestart.start_view(folder, environ=dict(env), settings={})
+            for sid in ("roadSigns", "expCliffWalls", "expDropRails"):
+                self.assertIs(out[sid], False, "direct start: " + sid)
+            part = srvrestart.supervisor_part({}, dict(env), dict(env))
+            for sid in ("roadSigns", "expCliffWalls", "expDropRails"):
+                self.assertIn(sid, part["fixed"])
+                self.assertIs(part["values"][sid], False, "inherited override: " + sid)
+        on = {"BNE_ROADSIGNS": "on", "BNE_CLIFF_WALLS": "on", "BNE_DROP_RAILS": "true"}
+        out, _fixed = srvrestart.start_view(None, environ=on, settings={})
+        self.assertTrue(out["roadSigns"] and out["expCliffWalls"] and out["expDropRails"])
+
+    def test_mod_restart_keys_are_the_servers(self):
+        import re
+        import cliffsettings
+        lua = (Path(__file__).resolve().parents[2] / "mod" / "beamng_earth" / "lua" / "ge" / "extensions" /
+               "beamngEarth" / "settings.lua").read_text(encoding="utf-8")
+        body = re.search(r"M\.RESTART_KEYS = \{(.*?)\}", lua, re.S).group(1)
+        keys = set(re.findall(r"'([A-Za-z0-9]+)'", body))
+        want = (set(srvrestart.SERVER_KEYS) | set(srvrestart.SUPERVISOR_KEYS) | set(cliffsettings.KEYS)
+                | set(experimental.IDS) | {"maxRamGb"})
+        self.assertEqual(keys, want)
+
 if __name__ == "__main__":
     unittest.main()

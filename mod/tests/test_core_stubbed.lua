@@ -1366,6 +1366,17 @@ T.check(#rsL.pending == 1 and rsL.pending[1] == 'expAiTunnels' and rsL.restartab
     #rsL.pending, tostring(rsL.restartable)))
 T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false, serverCores = '2' },
   { 'groundGrid', 'expAiTunnels', 'serverCores' }).pending == 0, 'restart: ... and the fixed list')
+-- (Codex r279-flip3 #4) a user-folder mismatch: no button, the full relaunch text instead; the click still refused
+serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
+for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
+local rsM = core.restartState(rMine, rOrder)
+T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM.pending == 1,
+  'restart: a user-folder mismatch hides the button and says relaunch')
+local okM, whyM = core.restartServer()
+T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+core.reconnect()                              -- (the connection drops: the mismatch was that connection's)
+T.check(core._state().userDirMismatch == nil, 'restart: a disconnect forgets the user-folder mismatch')
+for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
 
 -- "Where you left off" keeps the car's heading (the user, 2026-11-15): carHeading (degrees clockwise from true north,
 -- the anchor's north at the car) and headingDir (its inverse) agree, away from the anchor too (meridian convergence)

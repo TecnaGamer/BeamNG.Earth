@@ -19,6 +19,8 @@ ROOT = SERVER.parent
 sys.path.insert(0, str(SERVER))
 sys.path.insert(0, str(ROOT))
 
+import cliffsettings  # noqa: E402
+import cpupin  # noqa: E402
 import experimental  # noqa: E402
 import revisit  # noqa: E402
 
@@ -107,7 +109,10 @@ class ChoiceTest(unittest.TestCase):
                     self.assertEqual(got.get(k), v)
                 self.assertIn(sid, experimental.chosen(d))
                 if sid not in DEFAULT_ON:
-                    self.assertEqual(experimental.env_for({"version": 5, sid: "true"}), DEFAULT_ENV, "only a real true")
+                    # (the one grammar, r279-flip3 #1: "true" and 1 are a true in both readers; "yes" is no boolean)
+                    self.assertIn(sid, experimental.chosen({"version": 5, sid: "true"}))
+                    self.assertIn(sid, experimental.chosen({"version": 5, sid: 1}))
+                    self.assertEqual(experimental.env_for({"version": 5, sid: "yes"}), DEFAULT_ENV, "not a boolean")
 
     def test_v5_migration(self):
         # (version 5: the three on by default; an older file's false was the old default, not a choice)
@@ -125,7 +130,8 @@ class ChoiceTest(unittest.TestCase):
                     self.assertNotIn(sid, experimental.chosen(d))
                     self.assertEqual(experimental.env_for(d), env_without(sid), "off: nothing for it")
         # the version as the mod reads it (tonumber): "5.0" and "5" are 5, true or "x" is 1 (Codex r277 #4)
-        for ver, on in (("5.0", False), ("5", False), (5.0, False), (" 5 ", False), (4.5, True), (True, True),
+        # (r279-flip3 #1: ONE grammar, the version a finite number only: any string is 1 in both readers)
+        for ver, on in (("5.0", True), ("5", True), (5.0, False), (" 5 ", True), (4.5, True), (True, True),
                         ("x", True), (None, True), (float("nan"), True)):
             self.assertIs(experimental.value({"version": ver, "expDropRails": False}, "expDropRails"), on, ver)
         # per switch (Codex r277 #8): one made default-on later, at version 6, migrates a version-5 file's false; the
@@ -154,7 +160,7 @@ class ChoiceTest(unittest.TestCase):
         self.assertFalse(experimental.value({"version": 4, "expEntranceFlares": False}, "expEntranceFlares"))
         self.assertTrue(experimental.value({"version": 4, "expEntranceFlares": True}, "expEntranceFlares"))
         self.assertFalse(experimental.value({"version": 5}, "expRailCurves"), "a missing key: off")
-        self.assertFalse(experimental.value({"version": 5, "expRailCrossings": "true"}, "expRailCrossings"))
+        self.assertTrue(experimental.value({"version": 5, "expRailCrossings": "true"}, "expRailCrossings"))  # (one grammar, r279-flip3 #1)
 
     def test_road_signs_from_version_3(self):
         # (version 2 had the hidden Road signs switch on by default; version 5 has it on by default again)
@@ -183,10 +189,113 @@ class ChoiceTest(unittest.TestCase):
                     write_settings(folder, c["file"])
                 d = experimental.read_settings(folder)
                 view = srvrestart.view(d)
+                cliffs = cliffsettings.choices(d)
                 for sid, want in c["expect"].items():
-                    self.assertIs(experimental.value(d, sid), want, sid)
-                    self.assertIs(view[sid], want, "srvrestart.view: " + sid)
-                    self.assertEqual(sid in experimental.chosen(d), want, sid)
+                    if sid in experimental.IDS:
+                        self.assertIs(experimental.value(d, sid), want, sid)
+                        self.assertIs(view[sid], want, "srvrestart.view: " + sid)
+                        self.assertEqual(sid in experimental.chosen(d), want, sid)
+                    elif sid in cliffsettings.KEYS:
+                        self.assertEqual(cliffs[sid], want, "cliffsettings.choices: " + sid)
+                    else:
+                        self.assertEqual(view[sid], want, "srvrestart.view: " + sid)
+                self.assertEqual(view["groundSource"], srvrestart.ground_source(d))
+                # (the server's own reader of the same settings, cpupin.player_settings, agrees with the view)
+                ps = cpupin.player_settings(None, d)
+                self.assertEqual(ps.get("cores"), None if view["serverCores"] == "auto" else int(view["serverCores"]))
+                self.assertEqual(ps.get("priority", "low"), view["serverPriority"])
+                self.assertEqual(ps.get("core_class", "auto"), view["serverCoreClass"])
+                self.assertEqual(ps.get("models3dmr", True), view["models3dmr"])
+                self.assertEqual(ps.get("ground_square", "1"), view["groundGrid"])
+
+    def test_saved_value_grammar(self):
+        # (the one grammar, experimental.py's comment = settings.lua M.validate / M.fileVersion, Codex r279-flip3 #1)
+        for v, want in ((True, True), ("true", True), (1, True), (1.0, True), (False, False), ("false", False),
+                        (0, False), (0.0, False), ("yes", None), ("True", None), ("1", None), ("0", None), (2, None),
+                        (None, None), ([], None), ({}, None), ("on", None)):
+            self.assertIs(experimental.saved_bool(v), want, repr(v))
+        for v, want in ((5, 5), (5.0, 5), (4.5, 4.5), (-1, -1), (10 ** 30, 1e30), (10 ** 400, 1), (float("inf"), 1),
+                        (float("nan"), 1), ("5", 1), ("5.0", 1), ("0x5", 1), (True, 1), (None, 1), ([5], 1)):
+            self.assertEqual(experimental.file_version({"version": v}), want, repr(v))
+        self.assertEqual(experimental.file_version({}), 1)
+        self.assertEqual(experimental.saved_enum("2", ("1", "2")), "2")
+        self.assertIsNone(experimental.saved_enum(2, ("1", "2")))
+
+    def test_env_on_is_each_build_reader(self):
+        # (Codex r279-flip3 #2: every reader line of a FEATURES variable in server/ evaluated on probe values; on in
+        # experimental.ENV_ON exactly when every reader has it on. A new or changed reader fails here)
+        import ast
+        import re
+        server = ROOT / "server"
+        variables = sorted({k for f in experimental.FEATURES for k in f[1]})
+        self.assertEqual(set(experimental.env_rules()), set(variables))
+        derive = {     # (a reader line whose value is the raw text: the module's own test of it)
+            ("snow.py", "_RAW"): lambda r, ns: r in ns["_YES"] or r in ns["PRESETS"],
+            ("snowroad.py", "_W"): lambda r, ns: r in ("on", "1", "yes", "true", "real", "light", "heavy", "ice"),
+            ("snowfield.py", "PARTS"): lambda r, ns: bool(r & {"snowfield=om", "snowfield"}),
+            ("roadshape.py", "MODE"): lambda r, ns: r in ("sheet",),          # (SHEET without PROFILE: the page's value)
+            ("lanegraph.py", "MODE"): lambda r, ns: r == "surface",
+            ("roadsys.py", "MODE"): lambda r, ns: r == "surface",
+            ("osmareas.py", "MODE"): lambda r, ns: r == "on",                 # (FIT: the page's value)
+        }
+        skip = set()
+        readers = {k: [] for k in variables}
+        for path in sorted(server.glob("*.py")):
+            if path.name in skip or path.name == "experimental.py":
+                continue
+            lines = path.read_text(encoding="utf-8").splitlines()
+            consts = {}
+            for ln in lines:
+                m = re.match(r"^(_YES|PRESETS) = (\(.*\))\s*$", ln)
+                if m:
+                    consts[m.group(1)] = ast.literal_eval(m.group(2))
+            for i, ln in enumerate(lines):
+                for k in variables:
+                    if f'os.environ.get("{k}"' not in ln and f"os.environ.get('{k}'" not in ln:
+                        continue
+                    if path.name == "revisit.py" and "(k, v)" in ln:
+                        continue        # (revisit's key name for a value, not a reader)
+                    text = ln
+                    j = i
+                    while text.rstrip().endswith("\\") or text.count("(") > text.count(")"):
+                        j += 1
+                        text = text.rstrip().rstrip("\\") + " " + lines[j].strip()
+                    m = re.match(r"^\s*(?:([A-Za-z_][A-Za-z_0-9]*) = |return |if )(.*?)(?::)?\s*(?:#.*)?$", text)
+                    self.assertIsNotNone(m, f"{path.name}:{i + 1}: a reader line this test cannot read: {ln}")
+                    readers[k].append((path.name, m.group(1), m.group(2), consts, i + 1))
+        for k in variables:
+            self.assertTrue(readers[k], f"{k}: no reader in server/")
+        probes = ["", "on", "ON", " on ", "1", "true", "True", "yes", "real", "local", "off", "0", "false", "no", "v2",
+                  "vanilla", "sheet", "surface", "profile", "shadow", "audit", "snowfield", "snowfield=om",
+                  "snowfield=om,x", "light", "ice", "0.015", "2", "-1", "x"]
+        for k in variables:
+            for p in probes + [None]:
+                for hrdem in (None, "0"):
+                    env = {} if p is None else {k: p}
+                    if hrdem is not None:
+                        env["BNE_HRDEM"] = hrdem
+                    fake_os = type("FakeOs", (), {"environ": env})
+                    results = []
+                    for name, var, expr, consts, line in readers[k]:
+                        ns = {"os": fake_os, "_YES": consts.get("_YES", ()), "PRESETS": consts.get("PRESETS", ()),
+                              "HRDEM": env.get("BNE_HRDEM", "1") != "0", "PROFILE_BUILT": True,
+                              "roadshape": type("Rs", (), {"SURFACE_PROFILE": False})}
+                        try:
+                            r = eval(expr, ns)      # noqa: S307 (our own source, the test's probe environment)
+                        except ValueError:
+                            r = "raises"            # (float("on"): the server stops at its start)
+                        if r != "raises" and (name, var) in derive:
+                            r = derive[(name, var)](r, ns)
+                        elif isinstance(r, float):
+                            r = r != 0              # (bumps.SCALE, grading.DIRT_ROUGH / DIRT_BANK_M: on when not 0)
+                        elif r != "raises" and not isinstance(r, bool):
+                            self.fail(f"{name}:{line}: {var} is not a boolean (add its test to derive)")
+                        results.append(r)
+                    if "raises" in results:
+                        continue
+                    with self.subTest(k=k, p=p, hrdem=hrdem):
+                        self.assertEqual(experimental.env_on(env, k), all(results),
+                                         f"{k}={p!r}: readers {[(r[0], r[4]) for r in readers[k]]} say {results}")
 
     def test_hand_set_variable_kept(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -416,13 +525,22 @@ class WiringTest(unittest.TestCase):
         self.assertEqual(got, DEFAULT_ENV)
         for path in (SERVER / "sharehelper.py", ROOT / "tools" / "bake_area.py"):
             with self.subTest(path=path.name):
+                # (r279-flip3 #5: at the run's start, prepare_env() the first line of run() / main(), before its
+                # planning imports and the pool; importing the module changes no BNE_* variable)
                 src = path.read_text(encoding="utf-8")
-                at = src.index("experimental.apply_defaults(os.environ)")
-                # (before any module that reads the switches at import: only the standard library, npyguard, the
-                # log and dmath before it)
-                first = re.search(r"^ *(import|from) (blockworker|earthd|roads|roadz|mapcells|plancache|grading|"
-                                  r"droprails|roadsigns|revisit|decisions)\b", src, re.M)
-                self.assertTrue(first is None or first.start() > at, path.name)
+                body = src.split("\ndef run(a):\n" if path.name == "sharehelper.py" else "\ndef main():\n")[1]
+                self.assertTrue(body.lstrip().startswith("prepare_env()"), path.name)
+                import subprocess
+                code = ("import os, sys; sys.path[:0] = [%r, %r]; b = {k: v for k, v in os.environ.items() if "
+                        "k.startswith('BNE_')}; import %s; a = {k: v for k, v in os.environ.items() if "
+                        "k.startswith('BNE_')}; sys.exit(0 if a == b else 1)") % (str(SERVER), str(ROOT / "tools"),
+                                                                                path.stem)
+                env = {k: v for k, v in os.environ.items() if not k.startswith("BNE_")}
+                self.assertEqual(subprocess.run([sys.executable, "-c", code], env=env).returncode, 0, path.name)
+                mod = __import__(path.stem)
+                got = mod.prepare_env({"BNE_ROADSIGNS": "off"})
+                self.assertEqual(got, {**DEFAULT_ENV, "BNE_ROADSIGNS": "off", "BNE_ROADZ_HK": "off",
+                                       "BNE_HKDTM": "off", "BNE_ROADZ_TLM": "off"}, "hand-set kept")
 
 
 if __name__ == "__main__":
