@@ -753,7 +753,9 @@ local function finishRebase()
   local oldAnchor = st.anchor
   st.anchor, st.anchorId, st.anchorKey = rb.newAnchor, msg.anchorId, msg.anchorKey
   st.koppen = tonumber(msg.koppen) or st.koppen    -- (a rebase nearby: the same climate when not sent)
-  if type(msg.leaf) == 'table' then st.leaf = msg.leaf end
+  -- the leaf calendar: every anchor_ready carries it while the server's BNE_LEAF_CYCLE is on; a rebase that lacks it (its
+  -- lookup failed) keeps the one taken, a resync (a new server session, perhaps restarted with Leaf cycle off) does not
+  if type(msg.leaf) == 'table' then st.leaf = msg.leaf elseif rb.purpose == 'resync' then st.leaf = nil end
   st.anchorSession, st.resync = st.sessionId, false
   mpanchor.announceOwn(st.anchor.lat, st.anchor.lon)
   M._apiRebased(oldAnchor, rb.purpose)

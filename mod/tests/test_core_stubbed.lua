@@ -709,6 +709,8 @@ T.check(farfield.nearVisual() == 'terrain', 'terrain near visual')
 local roadsMod = require('beamngEarth/roads')
 local roadClears, realClear = 0, roadsMod.clear
 roadsMod.clear = function(...) roadClears = roadClears + 1; return realClear(...) end
+local oldLeaf = { share = 1, spread = { 6, 9 }, cal = { {}, { 110, 130, 270, 282, 293, 313 }, {}, {} } }
+core._state().leaf = oldLeaf    -- (the previous session's calendar: its server had BNE_LEAF_CYCLE on)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's2', farFormat = 'cdae',
   material = 'bngEarthFar_v9', nearVisual = 'mesh' })
 T.check(pumpUntil(function() return #received('prepare_anchor') == nAnchor + 1 end, 10), 'resync requested on hello')
@@ -742,6 +744,7 @@ serverSend({ type = 'anchor_ready', requestId = rs.requestId, anchorId = 6, lat 
   terrain = terrainMsg(rs.cx, rs.cy, '/temp/beamngEarth/s2/hm_6.png', 1120) })
 T.check(pumpUntil(function() return #received('commit_anchor') == nc + 1 end, 10), 'resync committed')
 T.check(last('commit_anchor').anchorId == 6 and last('commit_terrain').anchorId == 6, 'resync commits the new anchor id')
+T.check(core._state().leaf == nil, 'a resync without a leaf calendar (the restarted server\'s Leaf cycle off): the old one dropped')
 T.check(calls.setClusterPosRelRot == movesBefore and calls.setOriginalTransform == setOrig and veh.pos.x == 1300,
   'resync does not move vehicles')
 T.check(tb.pos.x == rs.cx - 1024 and tb.lastImport.path == '/temp/beamngEarth/s2/hm_6.png', 'resync terrain imported')
