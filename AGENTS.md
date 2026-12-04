@@ -89,14 +89,19 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
      game undriveable, where the approach has to be decided. Invariants stay the user's alone.
    - The user, 2026-12-04: "don't bring me a number of low stake decisions you know what I want bring me when
      something result in undriveable in game situations where a decision on the approach need to be made".
-7. **No drivability site gets worse.**
-   - A change merges at `server/tests/drivability.py` 0 worse against the baseline. The exceptions are items accepted by
-     name and written on the pull request. The coordinator accepts an item that stays driveable in game. An item that
-     leaves the road undriveable goes to the user (item 6).
-   - The baseline moves only in its own pull request (`CLAUDE.md`).
-   - **Merge fast:** every piece of work that is 0 worse is split out and merged at once, so the other agents build
-     and test on it. A branch doesn't hold its regression-free parts back to land as one whole. The user, 2026-12-04,
-     #436: "as a rule do all merge without regression as fast as possible so other agent can test on them".
+7. **Tests run once, on main, by the one merge agent.**
+   - A pull request merges when its own tests pass (`tools/run_tests.py --changed`). It is not measured on the
+     drivability sites, and it doesn't run the whole suite.
+   - One merge agent tests main after the merges: `server/tests/drivability.py` on all sites against the baseline,
+     and the whole suite with `--slow`. It rewrites the baseline in its own pull request, bisects every regression to
+     the merge that brought it, and sends the cause to that merge's owner, who fixes it next.
+   - A worse item: the coordinator accepts one that stays driveable in game. One that leaves the road undriveable goes
+     to the user (item 6).
+   - The user, 2026-12-04, #528: "AGENTS.md add guidance to test in a single merge agent after stuff is on main",
+     after "you are wasting load of time / token running merges and point fixes in each of the 9 sub agents".
+   - **Merge fast:** every finished piece of work is merged at once, so the other agents build on it. The user,
+     2026-12-04, #436: "as a rule do all merge without regression as fast as possible so other agent can test on
+     them".
 8. **These are real roads, so look at the real one.**
    - When a place is unclear (a portal, a junction's levels, a wall, a lane layout), check what it looks like in the
      real world (aerial imagery, street-level photos, published drawings) before deciding what the rule should make
