@@ -1668,7 +1668,7 @@ local function wetInputs()
     local real = lastMsg or {}
     -- (the history only while the real rain is shown: not left out, not at intensity 0)
     -- (the 'real-host' host shows its real message as it is: always)
-    if preset or (choice.parts.precip ~= false and (choice.intensity or 1) > 0) then ctx.hist = real.hist end
+    if M.realRainShown() then ctx.hist = real.hist end      -- (serverWetGrip's one source decision)
     ctx.lat, ctx.lon = tonumber(real.lat), tonumber(real.lon)
   end
   return ctx
@@ -1724,8 +1724,9 @@ local function phaseB(e, dt)
     end
   end
   -- aquaplaning (the player's car over the puddles shown or the rain's film): only while there is water or it has sent
-  if (gripOn and (rainMmH > 0 or wetlook.puddleRefShown() < 255)) or S.aquaActive then
-    local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefShown(), rainMmH, gripOn)
+  -- (the puddles' water the grip may use: wetlook.puddleRefGrip, the server's road wetness only with serverWetGrip)
+  if (gripOn and (rainMmH > 0 or wetlook.puddleRefGrip() < 255)) or S.aquaActive then
+    local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefGrip(), rainMmH, gripOn)
     S.aquaActive = ok and on == true or (not ok and stillOn(aquaplane.sent))
     if not ok then log('W', 'beamngEarth', 'weather aquaplane: ' .. tostring(on)) end
   end
@@ -2041,9 +2042,19 @@ function M.setLightning(on) M.LIGHTNING = on and true or false end
 function M.setStreaks(on) M.STREAKS = on and true or false end
 function M.setWetLook(on) M.WET_LOOK = on and true or false end
 function M.setWetGrip(on) M.WET_GRIP = on and true or false end
--- winter.lua: may the server's rain film (its wet road rows) set the grip? Wet roads on and the real weather shown; a
--- preset or Off keeps only Winter's snow, slush, frost and ice from the server (tq279, Codex P2)
-function M.serverWetGrip() return M.WET_GRIP and mode == 'real' and not (S and S.mission) end
+-- Is this player's own real rain the rain shown (the one source decision of the server's rain film for the grip and of
+-- the new look's rain history, wetInputs)? Off, a mission: no. A BeamMP server's weather: only 'real-host' on the host
+-- (the weather it relays is its own; a guest shows the host's, a preset is the preset). Else the real weather mode with
+-- its precipitation kept and an intensity above 0 (Codex r279-round2 P2: a BeamMP Clear preset over the Real mode).
+function M.realRainShown()
+  if mode == 'manual' or (S and S.mission) then return false end
+  if preset then return preset.preset == 'real-host' and serverHost end
+  return mode == 'real' and choice.parts.precip ~= false and (choice.intensity or 1) > 0
+end
+-- winter.lua: may the server's rain film (its wet road rows) set the grip? Wet road grip on and this player's real rain
+-- shown (realRainShown); a preset, a guest's relayed weather or Off keeps only Winter's snow, slush, frost and ice from
+-- the server (tq279, Codex P2, r279-round2 P2)
+function M.serverWetGrip() return M.WET_GRIP and M.realRainShown() end
 function M.setPuddleLook(on) M.PUDDLE_LOOK = on and true or false end
 function M.setRainVisibility(v) choice.visibility = clamp(tonumber(v) or M.RAIN_VISIBILITY, 0.25, 3) end
 -- the parts of the real weather kept (clouds, fog, wind, precip; false: as on a clear day)

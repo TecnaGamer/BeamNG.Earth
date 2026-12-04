@@ -315,6 +315,7 @@ local known = nil         -- name -> class of the materials seen (nil: not scann
 local classes = {}        -- name -> class or false: M.classOf of every material name met (a rescan classifies new ones only)
 local timer, rescan = 0, 0
 local puddle = 0          -- the puddles' step applied
+local gripPuddle = 0      -- the puddles' step of the water the grip may use (puddleRefGrip: aquaplane.lua)
 local grip = nil          -- the grip condition handed to winter.lua (nil dry)
 local road, roadPlace = nil, nil    -- W1's road wetness shown (M.roadStep) and winter.place's place it is for
 M.writes, M.source = 0, 'none'
@@ -685,6 +686,12 @@ function M.update(dt, rainMmH, on, gripOn, src, env)
   local w, wsrc = M.wetOf(on, road, own)
   M.source = wsrc
   setPuddles(step or M.puddleStep(w))
+  -- (aquaplaning's water: the old look's server road wetness only while the server's rain film may set the grip,
+  -- winter.serverWet / weather.serverWetGrip; else the own model's, the rain shown. The puddles drawn keep the raw rows.
+  -- The new look's step is the wet state of the weather shown already. Codex r279-round2 P2)
+  local wm = package.loaded['beamngEarth/winter']
+  if step or road == nil or not (wm and wm.serverWet) or wm.serverWet() then gripPuddle = step or M.puddleStep(w)
+  else gripPuddle = M.puddleStep((M.wetOf(on, nil, own))) end
   local k = M.levelStep(w, level)
   if k ~= level then
     startLevel(k)
@@ -753,10 +760,13 @@ function M.roadWetness() return road end      -- (W1's road wetness shown, nil: 
 function M.grip() return grip end
 -- The puddles' alpha threshold shown now (255: none; aquaplane.lua's water depth in them).
 function M.puddleRefShown() return refOf(puddle) end
+-- The puddles' threshold of the water the grip may use (aquaplane.lua; 255: none): puddleRefShown's, but the old look's
+-- server road wetness left out while the server's rain film may not set the grip (a preset, a guest, Codex r279-round2).
+function M.puddleRefGrip() return refOf(math.min(gripPuddle, puddle)) end
 
 -- The level goes: nothing to restore (the materials load again with the next level); state cleared.
 function M.reset()
-  own, level, queue, orig, known, timer, rescan, puddle = 0, 0, nil, {}, nil, 0, 0, 0
+  own, level, queue, orig, known, timer, rescan, puddle, gripPuddle = 0, 0, nil, {}, nil, 0, 0, 0, 0
   classes = {}
   road, roadPlace = nil, nil
   look, horizon, env = nil, { timer = 0, city = nil, pending = nil }, nil   -- (the material and the level info load again)
