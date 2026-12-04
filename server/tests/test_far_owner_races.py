@@ -444,7 +444,7 @@ class FarOwnerRaces(unittest.TestCase):
         def slow_remove(path):
             if path == target and not go_unlink.is_set():
                 at_unlink.set()             # (a slow disk: the worker sits between its check and the unlink)
-                go_unlink.wait(WAIT_S)
+                h.wait(go_unlink, "delete-window unlink")   # (a schedule that missed its window fails, no unlink)
             return remove(path)
         s._remove = slow_remove
 
