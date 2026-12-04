@@ -137,7 +137,7 @@ M.SCHEMA = {
   weatherWetLook = { kind = 'bool', default = true, label = 'Wet look' },
   -- the grip follows the weather shown (wet, damp roads) and aquaplaning in its puddles and heavy rain (the user,
   -- 2026-11-26: "yes, plus deep-water aquaplaning")
-  weatherWetGrip = { kind = 'bool', default = true, label = 'Wet roads' },
+  weatherWetGrip = { kind = 'bool', default = true, label = 'Wet road grip' },
   -- the puddle plan R1 (~/bnge-tests/puddles/PLAN_FINAL.md, D10: off until the in-game review; on by default since version 5,
   -- M.CLIENT_DEFAULT_ON, the user 2026-12-04): puddles that look like
   -- water (the sky mirrored) and fill by how much it rained (wetstate.lua's one wet state, also the wet look's and the
@@ -254,7 +254,7 @@ M.SCHEMA = {
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
   expWinter = { kind = 'bool', default = true, label = 'Winter' },
-  expWetRoads = { kind = 'bool', default = true, label = 'Wet roads' },
+  expWetRoads = { kind = 'bool', default = true, label = 'Wet roads (server)' },
   expPuddlesV2 = { kind = 'bool', default = false, label = 'New puddles (server)' },
   expLeafCycle = { kind = 'bool', default = true, label = 'Leaf cycle' },
   expLocalSnow = { kind = 'bool', default = true, label = 'Local snow' },
