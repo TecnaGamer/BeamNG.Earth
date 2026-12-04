@@ -18,6 +18,11 @@ each segment, the radius C^2 / |t(s - C) - 2 t(s) + t(s + C)| at each sample. Th
 its class's 11.2 % and 193 m, Plymouth's Normandy Hill, climbing 14.5 % over the railway, sank 3.7 m into its hill
 with the side streets joining it (#321). Where both its samples lie on the terrain: on a deck, in a tunnel, or stacked
 over or under another line (STACK_M) its class's laws hold. A major road keeps its drive law whatever its terrain.
+Every line also holds the measure's step law, whatever its class and terrain (Laws.chain): its change of grade at a
+sample at most STEP_LAW (drivability's step_m: on a line straight between its samples the change of grade at a sample is
+the measure's |z(s - 1) - 2 z(s) + z(s + 1)| there), its curve's radius at least its mean step over STEP_LAW. A service
+road's 60 m curve at 4 m samples let it turn 0.13 at one sample, -4 % to its class's -17 %, over a smooth -12 % hillside
+(Riva del Garda, Pontera, #500).
 
 Per sample, its earthwork: the terrain it lies on (its smoothed ground) and what a metre off it costs, its length times
 its carriageway's width times (its speed / REF_KMH)^2, so the faster line moves least. A deck, a rail deck and a tunnel
@@ -67,6 +72,7 @@ DRIVE_CHORD_M = 5.0         # m: half the chord the vertical acceleration is rea
 MIN_CHORD_M = DRIVE_CHORD_M / 2.0   # m: a path's terrain curve is read over half a chord this long at least (a path
                             # of 5 m: shorter, the terrain's own noise; the class's curve holds)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
+STEP_LAW = 0.10             # the change of grade a line may make at one sample, at most (drivability's step_m limit)
 EARTH_KINDS = ("ground", "rail")
 
 
@@ -95,8 +101,12 @@ class Laws:
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
         tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
+        R = self.R[sl].copy()
+        if len(R) >= 3:             # (the step law: an inner sample's curve at least its mean step over STEP_LAW)
+            inner = R[1:-1]
+            R[1:-1] = np.where(inner > 0, np.maximum(inner, (ds[:-1] + ds[1:]) / 2.0 / STEP_LAW), inner)
         return dict(t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube,
+                    R=R, drive=self.drive[sl].copy(), lo=self.lo[sl], tube=tube,
                     step=float(samples.h[p]))
 
 

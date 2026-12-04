@@ -244,6 +244,14 @@ def fit(roads, tunnels, cells, chunks, parts):
                 wall = [g[iw + q * nx:iw + (q + 1) * nx] for q in range(len(WALL_IN))]
                 rd = np.where(en["over"], np.asarray(wall + rows), np.inf).min(axis=0) - zf
                 cap = [round(float(v), 2) if np.isfinite(v) else None for v in rd]
+            lid = (c.get("portal_lid") or (None, None))[0 if en["at"] == 0 else 1]
+            if lid is not None:
+                # (the deck or track the 3D solve holds over the mouth, TunnelProfiles.portal_lids: the headwall's top
+                # no higher than its underside across the whole face, the deck the box's lid (#269). Its top at the
+                # look's least over the crown, the A25's a5c3a6d2 headwall at the Bussi exit stood 1.1 m through the
+                # deck of 43017a86 over its mouth, a truck on the deck 0.5 m into it (#363))
+                cap = [round(float(lid), 2) if v is None else min(float(v), round(float(lid), 2))
+                       for v in (cap or [None] * nx)]
             # the hill's face over the axis: how far in the graded approach goes on before it (a hood reaches out of
             # the face to the mouth: Laerdal's stands ~5 m out of its slope)
             setback = 0.0

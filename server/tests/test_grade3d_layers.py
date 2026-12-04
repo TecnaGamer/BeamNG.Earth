@@ -82,6 +82,37 @@ def test_an_order_by_the_kinds_holds_off_another_level_or_past_the_structures_en
         assert x.why == "kinds" and str(net.members[u].key) == "rd", (road_end, tram_end, level)
 
 
+def _off_its_bridge(past, link_end=300.0):
+    """A street along y on its bridge (level 2) over a link along x (a deck of level 1, out to x = link_end), the
+    bridge landing on its ground at y = -9: the Layer of the street's ground past (m) its bridge's end against the
+    link, as where the link's carriageway reaches over it."""
+    street_end = 9.0
+    ms = [_m("sd", _line(0, 200, 0, -street_end, 41), "deck", 2.0), _m("sg", _line(0, -street_end, 0, -200, 41)),
+          _m("link", _line(-300, 0, link_end, 0, 61), "deck", 1.0, "motorway_link")]
+    net = network.build(ms)
+    idx = {str(m.key): i for i, m in enumerate(net.members)}
+    x = layers.layer(net, idx["sg"], past, idx["link"], 300.0, np.array([0.0, -street_end - past]))
+    return net, x
+
+
+def test_a_ground_part_just_past_its_bridge_keeps_the_bridges_order():
+    # (Dallas, Montfort Drive's bridge over the LBJ's exit to TX 289 lands 9 m past the link's line: its first metres
+    # on the ground, still under the link's carriageway, are over the link as the bridge is, not under it by the kinds,
+    # #155's one order per overlap across the bridge's end, #318)
+    net, x = _off_its_bridge(1.0)
+    u, _su, _d, _sd = x.over()
+    assert str(net.members[u].key) == "sg" and x.why == "levels"
+
+
+def test_a_ground_part_keeps_the_kinds_order_far_past_its_bridge_or_where_its_bridge_does_not_cross():
+    # (past NEAR_END_M of the bridge's end, or where the street's bridge never crosses the link (the link ending short
+    # of it), a deck is over what is on the ground)
+    for past, link_end in ((layers.NEAR_END_M + 5.0, 300.0), (1.0, -40.0)):
+        net, x = _off_its_bridge(past, link_end)
+        u, _su, _d, _sd = x.over()
+        assert str(net.members[u].key) == "link" and x.why == "kinds", (past, link_end)
+
+
 def test_a_member_end_inside_a_path_is_no_end():
     # (the viaduct split into two members at the crossing: its path goes on, the order by the levels holds)
     ms = [_m("v1", _line(-200, 0, 10, 0), "deck", 2.0), _m("v2", _line(10, 0, 200, 0), "deck", 2.0),
