@@ -118,6 +118,31 @@ class BaselineCommitTest(unittest.TestCase):
             dv.write_baseline([], None)
         self.assertEqual(dv.BASELINE.read_bytes(), before)
 
+    def test_the_commit_is_read_from_the_files_of_a_worktree_and_of_a_checkout(self):
+        # (#481: no git binary; a worktree's .git file names its gitdir, whose commondir holds the refs, loose or packed)
+        import tempfile
+        a, b = "1" * 40, "2" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            common = tmp / "repo" / ".git"
+            gitdir = common / "worktrees" / "w"
+            gitdir.mkdir(parents=True)
+            (gitdir / "commondir").write_text("../..\n")
+            (gitdir / "HEAD").write_text("ref: refs/heads/topic\n")
+            (common / "packed-refs").write_text("# pack-refs with: peeled\n%s refs/heads/topic\n^%s\n" % (a, b))
+            tree = tmp / "w"
+            tree.mkdir()
+            (tree / ".git").write_text("gitdir: %s\n" % gitdir.as_posix())
+            self.assertEqual(dv._commit(tree), a[:12])              # (packed)
+            (common / "refs" / "heads").mkdir(parents=True)
+            (common / "refs" / "heads" / "topic").write_text(b + "\n")
+            self.assertEqual(dv._commit(tree), b[:12])              # (loose, before packed)
+            (gitdir / "HEAD").write_text(a + "\n")
+            self.assertEqual(dv._commit(tree), a[:12])              # (detached)
+            (common / "HEAD").write_text("ref: refs/heads/topic\n")
+            self.assertEqual(dv._commit(tmp / "repo"), b[:12])      # (a checkout's own .git directory)
+            self.assertIsNone(dv._commit(tmp))                      # (no repository)
+
 
 class ScoreTest(unittest.TestCase):
     def test_a_point_per_doubling_over_the_limit(self):
@@ -210,6 +235,20 @@ class LeadTest(unittest.TestCase):
         a, b = self.deck("road1", 0.0, 40.0), self.deck("road2", 25.0, 70.0)
         _xy, z = dv._lead(a, False, [a, b], lambda q: np.full(len(q), 2.0), {})
         self.assertTrue((z == 2.0).all(), z)
+
+    def test_no_lead_past_an_end_where_no_road_continues(self):
+        # (#481: past the Galleria Adige-Garda's mapped end in the mountain, the lead measured the mountain's surface)
+        a = self.deck("road1", 0.0, 40.0)
+        ground = lambda q: np.full(len(q), 2.0)     # noqa: E731
+        xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 40.0, 0.0)]})
+        self.assertEqual(len(xy), 0)
+        self.assertEqual(len(z), 0)
+        # (another road holding the node there: the road goes on, on the ground)
+        _xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 40.0, 0.0)], "road2": [(2, 40.0, 0.0)]})
+        self.assertEqual(len(z), dv.LEAD_M)
+        # (no node of its own at the end: the road runs on past its structure, on the ground)
+        _xy, z = dv._lead(a, False, [a], ground, {"road1": [(1, 0.0, 0.0), (2, 90.0, 0.0)]})
+        self.assertEqual(len(z), dv.LEAD_M)
 
 
 if __name__ == "__main__":
