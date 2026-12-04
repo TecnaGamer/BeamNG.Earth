@@ -101,9 +101,14 @@ def test_a_deck_over_a_tube_is_drawn_as_deep_as_the_roof_the_solve_held():
     from test_roads import FRAME, features
 
     xy = np.stack([np.linspace(-40.0, 40.0, 21), np.zeros(21)], axis=1)
-    for laid, want in ((["set"] * 21, gradeshapes.COVER_M), ([None] + ["set"] * 20, gradeshapes.COVER_M),
-                       (["deck"] * 21, None), (["set"] * 3 + ["deck"] * 18, None)):
-        pl = SimpleNamespace(frame=FRAME, _shape_at=lambda a, b, fid, modes, laid=laid: (np.full(len(a), 16.0), laid))
+    # (a car park's storey, a deck lying on its car park's limit lines, is drawn on its slab: the user, 2026-12-04, #318)
+    park = [(xy, roads.CarPark(roads.CAR_PARK_HEADROOM_M))]
+    for laid, want, lims in ((["set"] * 21, gradeshapes.COVER_M, []), ([None] + ["set"] * 20, gradeshapes.COVER_M, []),
+                             (["deck"] * 21, None, []), (["set"] * 3 + ["deck"] * 18, None, []),
+                             (["deck"] * 21, gradeshapes.CAR_PARK_SLAB_M, park),
+                             (["deck"] * 21, None, [(xy, 2.3)])):
+        pl = SimpleNamespace(frame=FRAME, _shape_at=lambda a, b, fid, modes, laid=laid: (np.full(len(a), 16.0), laid),
+                             _cell_enu=lambda k, lims=lims: {"height_limits": lims})
         store = SimpleNamespace(planners_of=lambda la, lo, pl=pl: [(pl, 0)])
         with mock.patch.object(grading, "_ACTIVE_STORE", store), mock.patch.object(grading, "_SOLVED_DECK_FIDS", {"up"}):
             (z, depth), = grading._deck_z_hook(FRAME, [xy], ["up"])
