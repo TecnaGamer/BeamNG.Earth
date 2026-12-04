@@ -7868,7 +7868,8 @@ def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     Porte Maillot's primaries, DC's Capitol Crossing and Vienna's Mooslacken). It holds beside its line only, not round
     past its ends, where the portal, the deck or the road it goes on into hold the ground. So does a road ending at a
     tunnel's entrance it goes on into (portals: (points (k, 2), inward (k, 2)), tunnel_entrances in the frame; a plan's
-    end within roads.PORTAL_JOIN_M of one, the tube going on ahead of it): past it lies the tube's cover, and the
+    end within roads.PORTAL_JOIN_M of one, the tube going on ahead of it): past the joint (PORTAL_JOIN_M on from the
+    entrance) lies the tube's cover, and the
     portal's mouth plan holds the ground there. Its last height laid round past its end cut the cover 1.33 m, 4 m in
     from the portal (#368).
     Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
@@ -7971,7 +7972,10 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
         ended[on])
     # (past a segment's end at a tunnel's entrance it goes on into: the end within PORTAL_JOIN_M of the entrance, the
     # tube going on ahead of the road (its inward direction and the road's past its end less than a right angle apart)
-    # and the point past the entrance, on the tube's side. The road's plan may stop at the portal or go on as the
+    # and the point past the entrance by more than PORTAL_JOIN_M, over the tube: the road's end and the entrance are
+    # one place within it, the joint, and the road holds the joint (the last sample of a dual carriageway's wheel track
+    # at the twin tubes of Porte Maillot lay 1 cm past its end, and took the ground beside the tubes 0.85 m under the
+    # road: a step on its track at the joint, test_drivability). The road's plan may stop at the portal or go on as the
     # tube's section (a segment after it, so "beside"), #368. Only where none of the road's segments has the point
     # beside it: a road going on on the ground past a vertex by a portal keeps its lanes there. Any tunnel's end near
     # the road's end, not the one it goes into, also took the lanes of a bridge's abutment by the Voie AX's trench at
@@ -7992,7 +7996,7 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
             wx, wy = qx[away] + a[sa, 0], qy[away] + a[sa, 1]   # (the point)
             near = dnp.hypot(pe[:, None, 0] - ex, pe[:, None, 1] - ey) <= roadsmod.PORTAL_JOIN_M
             ahead = ux[:, None] * ix + uy[:, None] * iy > 0.0
-            over = (wx[:, None] - ex) * ix + (wy[:, None] - ey) * iy > 0.0
+            over = (wx[:, None] - ex) * ix + (wy[:, None] - ey) * iy > roadsmod.PORTAL_JOIN_M
             portal[away] = (near & ahead & over).any(axis=1)
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S])
