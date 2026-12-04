@@ -162,6 +162,8 @@ function M.update(dt, ref, rainMmH, on)
 end
 
 function M.film() return film end
+-- Has water been sent to a car and not cleared yet (weather.lua after an update that threw, tq265)?
+function M.sent() return lastId ~= nil end
 
 function M.reset()
   if lastId then clearCar(lastId) end

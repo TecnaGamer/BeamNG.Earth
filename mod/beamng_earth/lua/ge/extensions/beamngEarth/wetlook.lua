@@ -697,8 +697,7 @@ function M.update(dt, rainMmH, on, gripOn, src, env)
     table.sort(queue, queueSort)
     if #queue == 0 then queue = nil end
   end
-  return level > 0 or own > 0 or queue ~= nil or grip ~= nil or puddle > 0 or (M.v2 and ws ~= nil and ws.active())
-    or (road or 0) > 0
+  return M.active()
 end
 
 -- The new puddle look on or off (weather.lua, the setting): off puts the material's own values back at once and the
@@ -743,6 +742,12 @@ function M.debugNames(class)
 end
 
 function M.level() return level end
+-- Is anything of the look, the grip or the road wetness still applied (update's answer, read from the state: weather.lua
+-- after an update that threw, tq265)?
+function M.active()
+  return level > 0 or own > 0 or queue ~= nil or grip ~= nil or puddle > 0 or (M.v2 and ws ~= nil and ws.active())
+    or (road or 0) > 0
+end
 function M.wetness() return own end
 function M.roadWetness() return road end      -- (W1's road wetness shown, nil: none)
 function M.grip() return grip end
