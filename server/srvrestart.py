@@ -127,22 +127,28 @@ def supervisor_part(settings, env, base_env):
     import experimental
     d = settings if isinstance(settings, dict) else {}
     v = view(d, env)
-    wanted = experimental.env_for(d)
     fixed = []
     for sid, feature_env, needs in experimental.FEATURES:
-        if any(base_env.get(k) or env.get(k) != wanted.get(k) for k in feature_env):
+        # (what experimental.apply sets for the file: its own value, its needed switch as in effect in env, a fixed
+        # parent's too: BNE_WINTER=on by hand keeps the children the page chose, Codex r279-round2 P2)
+        want = feature_env if experimental.value(d, sid) and (
+            needs is None or experimental.env_value(env, needs)) else {}
+        gate = experimental.GATES.get(sid)
+        if any(base_env.get(k) or env.get(k) != want.get(k) for k in feature_env):
             fixed.append(sid)
         elif needs in fixed and not experimental.env_value(env, needs):
             fixed.append(sid)   # (its needed switch off by hand: the page cannot turn it on either)
+        elif gate is not None and not gate(env):
+            fixed.append(sid)   # (its runtime gate shut by hand, BNE_WINTER=heavy / BNE_WINTER_ROADS=off: off, fixed)
     if base_env.get(GROUND_ENV) or _grid_of(env.get(GROUND_ENV)) != v["groundGrid"]:
         fixed.append("groundGrid")      # (by hand, or a dev's BNGE_SERVER_ENV square other than the page's)
     if base_env.get(GEN_GROUND_ENV) or _source_of(env.get(GEN_GROUND_ENV)) != v["groundSource"]:
         fixed.append("groundSource")    # (BNE_GEN_GROUND set by hand: the page cannot change it)
     import cliffsettings
-    values = {sid: v[sid] for sid in experimental.IDS}
-    for sid in experimental.IDS:     # (one the page cannot change: as it runs, Codex r277 #5; in effect: r279-weather)
-        if sid in fixed:
-            values[sid] = experimental.env_effective(env, sid)
+    # (every switch as in effect in the environment the server starts with: a fixed one as it runs, Codex r277 #5; a
+    # dependent one under its parent as in effect, fixed or not, r279-weather / r279-round2: the client compares the
+    # page's choices to these, a child of a fixed-on Winter by its own choice)
+    values = {sid: experimental.env_effective(env, sid) for sid in experimental.IDS}
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
     return {"values": values, "fixed": fixed}

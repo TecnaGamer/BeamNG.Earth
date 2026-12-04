@@ -172,7 +172,7 @@ export const settingsSchema = [
       { id: "roadSigns", type: "bool", default: true, name: "Road signs", desc: "On by default and still being tested: turn it off here if it looks wrong. Ordinary signs where the road data implies them: no entry, dead end, crossings, bends, roundabouts, give way and stop, tunnels, bus stops, in Ukraine, Czechia, Poland and Germany. Needs Roads. Turning it off applies at once.",
         note: RESTART_NOTE },
       { id: "expNlRoadSigns", type: "bool", default: false, name: "Dutch road signs", desc: "Experimental. A first set of the Netherlands' own road signs, drawn by the Road signs above. Needs Road signs.",
-        note: RESTART_NOTE, showIf: c => c.roadSigns === true },
+        note: RESTART_NOTE, showIf: c => parentOn(c, "roadSigns") },
       { id: "expRoadRevamp", type: "bool", default: false, name: "Revamped roads", desc: "Experimental Preview, off by default: the road revamp is still in progress and some places may look worse than with it off. It switches on the road revamp's parts below; Road surface overlay and New sidewalks have their own switches and are not included. Lane and width changes aim to follow what the road's speed needs; bridge decks aim to curve over crests and dips to suit their speed; footbridges should not block the road below; abandoned and disused railways should mostly not cross roads (worn heritage lines are still cut at motorways, and abandoned lines at trunk roads); racetracks aim to keep their surface, with any tunnel dug under the track and no street poles or lamps along it; at level crossings the track should run up to the crossing panel, with no buffer stops where a siding is cut at a road and no station platform worked out across a road; tracks beside a road up a hillside should not be buried in a raised bank. It also turns on: wide, rounded cut and fill slopes like the stock maps (with rocks on steep rural cuts), bridge decks that aim to follow the road's curve and bank, and highways built as one continuous road surface, where lanes widen and narrow smoothly, exits split off at their real gore, and bridge decks follow the same surface, aiming to avoid overlapping slabs or parapets across lanes. Places you visited before are built again once.",
         note: RESTART_NOTE },
       { id: "expSurfaceOverlay", type: "bool", default: false, name: "Road surface overlay", desc: "Experimental, still being fixed. A second surface layer on roads: patches, wear and blended edges, with markings lying just above the asphalt. In some cities it can sit below the ground. Places you visited before are built again once." ,
@@ -230,11 +230,11 @@ export const settingsSchema = [
       { id: "expPuddlesV2", type: "bool", default: false, name: "New puddles (server)", desc: "Experimental. The world server sends the last day of real rain with the weather, so New puddle look (Weather page) starts with the puddles a wet morning left. Later versions add new puddle shapes and water along the kerbs. Places you visited are built again once with it.",
         note: RESTART_NOTE },
       { id: "expLeafCycle", type: "bool", default: true, name: "Leaf cycle", desc: "Experimental, on by default and still being tested. Broadleaf trees follow the real date at the place: in autumn they colour and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates follow the latitude, the height and the climate. Needs Winter.",
-        note: RESTART_NOTE, showIf: c => c.expWinter !== false },  // (Winter off: not in effect, hidden; the choice kept)
+        note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
       { id: "expLocalSnow", type: "bool", default: true, name: "Local snow", desc: "Experimental, on by default and still being tested, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
-        note: RESTART_NOTE, showIf: c => c.expWinter !== false },  // (Winter off: not in effect, hidden; the choice kept)
+        note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
       { id: "expLocalRoadState", type: "bool", default: true, name: "Local road state", desc: "Experimental, on by default and still being tested, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
-        note: RESTART_NOTE, showIf: c => c.expWinter !== false },  // (Winter off: not in effect, hidden; the choice kept)
+        note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
     ],
   },
   {
@@ -378,6 +378,12 @@ export const devPresets = [
 
 export const config = ref({})
 export const status = ref({})
+// A dependent row's needed switch as in effect: its running value when the server has it fixed (set by hand:
+// core.restartState fixedParents), else the page's choice (Codex r279-round2 P2: a fixed-on Winter keeps its rows).
+function parentOn(c, k) {
+  const f = status.value.restart && status.value.restart.fixedParents
+  return (f && typeof f[k] === "boolean" ? f[k] : c[k]) !== false
+}
 export const dev = ref({ on: {}, lastPreset: "lod", active: false })
 export const help = ref(null)          // the setting pointed at (the side card's help)
 export const cacheConfirm = ref(false) // Clear cache: the confirmation is showing

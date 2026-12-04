@@ -4357,7 +4357,18 @@ M.RELAUNCH_TEXT = 'The world server uses a different BeamNG user folder: close t
 function M.restartState(values, order, needs)
   local r, sr = M._restart, M._srvrestart
   local mem = M._memoryInfo
+  -- (fixedParents: each needed switch the page cannot change (hello.startFixed) -> its running value: the page shows a
+  -- dependent row by it, not by the saved choice; srvrestart.pending compares alike, Codex r279-round2 P2)
+  local fp = {}
+  for _, k in pairs(type(st.startFixed) == 'table' and st.startFixed or {}) do
+    for _, need in pairs(needs or {}) do
+      if need == k and type(st.startSettings) == 'table' and type(st.startSettings[k]) == 'boolean' then
+        fp[k] = st.startSettings[k]
+      end
+    end
+  end
   return { pending = sr.pending(values, st.startSettings, mem and mem.restart, order, st.startFixed, needs),
+    fixedParents = fp,
     restartable = st.restartable == true and net.isConnected() and st.sessionId ~= nil and not st.userDirMismatch,
     relaunch = st.userDirMismatch and M.RELAUNCH_TEXT or nil,
     phase = r.phase, busy = sr.BUSY[r.phase] == true, text = sr.text(r, r.ours),

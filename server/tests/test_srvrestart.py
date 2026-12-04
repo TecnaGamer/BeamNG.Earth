@@ -2207,5 +2207,70 @@ class Round279Test(unittest.TestCase):
         self.assertIs(part["values"]["expLeafCycle"], False)
         self.assertIs(part["values"]["expLocalRoadState"], True)
 
+    # Codex r279-round2 P2: one dependency rule for apply, apply_defaults, the start view and the fixed parent
+    def test_fixed_on_winter_keeps_children_under_saved_winter_off(self):
+        base = {"BNE_WINTER": "on"}
+        d = {"version": 5, "expWinter": False}          # (the page turned Winter off; Winter stays on by hand)
+        env = dict(base)
+        ids = experimental.apply(env, None, d=d)
+        self.assertEqual(env.get("BNE_LEAF_CYCLE"), "on")
+        self.assertEqual(env.get("BNE_ROAD_STATE"), "local")
+        self.assertTrue(set(self.KIDS) <= set(ids))
+        part = srvrestart.supervisor_part(d, env, base)
+        self.assertEqual(part["fixed"], ["expWinter"])
+        for k in ("expWinter",) + self.KIDS:
+            self.assertIs(part["values"][k], True, k)   # (in effect: the client compares the page's choices to these)
+
+    def test_fixed_on_road_signs_keeps_dutch_signs(self):
+        base = {"BNE_ROADSIGNS": "on"}
+        d = {"version": 5, "roadSigns": False, "expNlRoadSigns": True}
+        env = dict(base)
+        experimental.apply(env, None, d=d)
+        self.assertEqual(env.get("BNE_NL_ROADSIGNS"), "on")
+        part = srvrestart.supervisor_part(d, env, base)
+        self.assertIn("roadSigns", part["fixed"])
+        self.assertNotIn("expNlRoadSigns", part["fixed"])
+        self.assertIs(part["values"]["expNlRoadSigns"], True)
+
+    def test_apply_defaults_follows_the_dependency(self):
+        env = {"BNE_WINTER": "off"}
+        experimental.apply_defaults(env)
+        for k in ("BNE_LEAF_CYCLE", "BNE_LOCAL_WEATHER", "BNE_ROAD_STATE"):
+            self.assertNotIn(k, env)
+        env = {}
+        experimental.apply_defaults(env)
+        self.assertEqual(env, experimental.default_env())   # (no hand-set parent: the same defaults as before)
+
+    def test_apply_ids_leave_out_a_switch_set_off_by_hand(self):
+        ids = experimental.apply({"BNE_WINTER": "off"}, None, d={"version": 5})
+        self.assertNotIn("expWinter", ids)          # (the launcher's log never names Winter on when it is forced off)
+
+    def test_road_state_gate_reported_off(self):
+        for base in ({"BNE_WINTER": "heavy"}, {"BNE_WINTER_ROADS": "off"}):
+            with self.subTest(base=base):
+                env = dict(base)
+                experimental.apply(env, None, d={"version": 5})
+                self.assertEqual(env.get("BNE_ROAD_STATE"), "local")
+                self.assertFalse(experimental.env_effective(env, "expLocalRoadState"))
+                part = srvrestart.supervisor_part({"version": 5}, env, base)
+                self.assertIs(part["values"]["expLocalRoadState"], False)
+                self.assertIn("expLocalRoadState", part["fixed"])
+                out, _f = srvrestart.start_view(None, environ=env, settings={"version": 5})
+                self.assertFalse(out["expLocalRoadState"])     # (no supervisor: as the gate runs it)
+
+    def test_leaf_calendar_publisher_needs_winter(self):
+        import importlib
+        import leafcycle
+        try:
+            for env, on in (({"BNE_WINTER": "off", "BNE_LEAF_CYCLE": "on"}, False),
+                            ({"BNE_LEAF_CYCLE": "on"}, False),
+                            ({"BNE_WINTER": "on", "BNE_LEAF_CYCLE": "on"}, True),
+                            ({"BNE_WINTER": "heavy", "BNE_LEAF_CYCLE": "on"}, True)):
+                with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                    self.assertIs(importlib.reload(leafcycle).enabled(), on)
+                    self.assertIs(experimental.env_effective(env, "expLeafCycle"), on)
+        finally:
+            importlib.reload(leafcycle)
+
 if __name__ == "__main__":
     unittest.main()

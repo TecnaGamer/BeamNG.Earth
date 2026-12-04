@@ -11720,7 +11720,7 @@ class Connection:
         except Exception as e:          # (no class: the mod keeps the full cycle)
             log.warning("koppen at the anchor: %s", e)
         import leafcycle
-        if leafcycle.ON:                # BNE_LEAF_CYCLE: the place's leaf calendar (baretrees.lua: each tree's dates)
+        if leafcycle.enabled():         # BNE_LEAF_CYCLE with Winter: the place's leaf calendar (baretrees.lua: each tree's dates)
             try:
                 ready["leaf"] = leafcycle.anchor_leaf(lat, gz, ready.get("koppen"))
             except Exception as e:      # (none: the bare trees by the season's amount)

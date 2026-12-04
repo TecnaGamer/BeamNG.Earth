@@ -320,11 +320,26 @@ def env_value(environ, sid):
     return all(env_on(environ, k) for k in by_id[sid])
 
 
+def _road_state_eligible(environ):
+    """roadstate.enabled()'s gate besides its switch and Winter: real winter (not a BNE_WINTER preset) with winter's
+    roads (snowroad.ON: BNE_WINTER_ROADS not off)."""
+    return (_fold(environ, "BNE_WINTER", "strip") not in ("light", "heavy", "ice")
+            and _fold(environ, "BNE_WINTER_ROADS", "strip") not in ("off", "0", "no", "false"))
+
+
+# A switch's runtime prerequisites besides its own variables and its needed switch (NEEDS): what its module's gate reads
+# (roadstate.enabled). The start view reports a switch on only when its gate lets it run (Codex r279-round2 P2).
+GATES = {"expLocalRoadState": _road_state_eligible}
+
+
 def env_effective(environ, sid):
-    """Whether the switch sid is in effect in environ: env_value() and its needed switch's env_value() (BNE_WINTER=off by
-    hand: the dependent switches off, as apply() leaves their variables out)."""
+    """Whether the switch sid is in effect in environ: env_value(), its needed switch in effect (BNE_WINTER=off by hand:
+    the dependent switches off, as apply() leaves their variables out) and its runtime gate (GATES: BNE_WINTER=heavy or
+    BNE_WINTER_ROADS=off turn the local road state off whatever its switch)."""
     needs = NEEDS.get(sid)
-    return env_value(environ, sid) and (needs is None or env_value(environ, needs))
+    gate = GATES.get(sid)
+    return (env_value(environ, sid) and (needs is None or env_effective(environ, needs))
+            and (gate is None or gate(environ)))
 
 
 def default_env():
@@ -335,9 +350,9 @@ def default_env():
 
 
 def apply_defaults(environ):
-    """default_env() into environ, a variable already set there kept."""
-    for k, v in default_env().items():
-        environ.setdefault(k, v)
+    """default_env() into environ, a variable already set there kept, by apply()'s one dependency rule (a dependent
+    switch left out under its needed switch off by hand: BNE_WINTER=off, Codex r279-round2 P2)."""
+    _apply(environ, {})
     return environ
 
 
@@ -347,13 +362,22 @@ def apply(environ, user_dir, d=None):
     read_settings read it (a supervisor's one read of a start, shared with its other settings), else read now."""
     if d is None:
         d = read_settings(user_dir)
-    by_id = {sid: env for sid, env, _needs in FEATURES}
+    return _apply(environ, d)
+
+
+def _apply(environ, d):
     ids = []
-    for sid in chosen(d):       # (FEATURES' order: a needed switch before the ones that need it)
-        needs = NEEDS.get(sid)
+    # The one dependency rule (apply_defaults and srvrestart.supervisor_part's too): a dependent switch by its own saved
+    # value and its needed switch as in effect in environ once that one is applied (FEATURES' order: the needed switch
+    # first), whether the file or a variable set by hand put it there: BNE_WINTER=off by hand leaves the children out,
+    # BNE_WINTER=on by hand keeps them under a saved Winter off (Codex r279-weather P2, r279-round2 P2).
+    for sid, feature_env, needs in FEATURES:
+        if not value(d, sid):
+            continue
         if needs is not None and not env_value(environ, needs):
-            continue            # (its needed switch off by hand, BNE_WINTER=off: nothing of it set, Codex r279-weather P2)
-        for k, v in by_id[sid].items():
+            continue
+        for k, v in feature_env.items():
             environ.setdefault(k, v)
-        ids.append(sid)
+        if env_value(environ, sid):
+            ids.append(sid)     # (only one in force: not a switch whose variable was set off by hand, for the log)
     return ids

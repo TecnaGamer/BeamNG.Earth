@@ -1087,7 +1087,9 @@ function M.uiState()
   status.paths = core and core.appPathState and core.appPathState() or nil
   -- the settings waiting for a world server restart, and a restart under way (core.restartState, srvrestart.lua)
   status.cliffsAvailable = core and core.cliffsAvailable and core.cliffsAvailable() or false
-  status.restart = core and core.restartState and core.restartState(M.effectiveValues(values), M.ORDER, M.NEEDS) or nil
+  -- (the page's own choices: srvrestart.pending resolves each dependent switch against its needed one as in effect, a
+  -- fixed parent by its running value; restartState's fixedParents drive the rows' visibility, Codex r279-round2 P2)
+  status.restart = core and core.restartState and core.restartState(values, M.ORDER, M.NEEDS) or nil
   local schema = {}
   for _, k in ipairs(M.ORDER) do
     local s = M.SCHEMA[k]

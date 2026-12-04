@@ -1367,6 +1367,8 @@ local rsL = core.restartState(rMine, rOrder)
 T.check(#rsL.pending == 1 and rsL.pending[1] == 'expAiTunnels' and rsL.restartable == true,
   string.format('restart: a level start after the hello keeps the start-time settings and the button (%d pending, %s)',
     #rsL.pending, tostring(rsL.restartable)))
+T.check(next(core.restartState(rMine, rOrder, { expLeafCycle = 'expWinter' }).fixedParents) == nil,
+  'restart: no fixed needed switch, no fixedParents (Codex r279-round2 P2)')
 T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false, serverCores = '2' },
   { 'groundGrid', 'expAiTunnels', 'serverCores' }).pending == 0, 'restart: ... and the fixed list')
 -- (Codex r279-flip3 #4) a user-folder mismatch: no button, the full relaunch text instead; the click still refused

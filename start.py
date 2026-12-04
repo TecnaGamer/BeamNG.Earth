@@ -311,7 +311,7 @@ def experimental_env(user_dir, env, settings=None):
         try:                    # (the defaults, the default-on switches too: experimental.DEFAULT_ON)
             import experimental
             experimental.apply_defaults(env)
-            return experimental.chosen({})
+            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
         except Exception:
             return []
 

@@ -745,7 +745,7 @@ def experimental_env(user_dir, env, settings=None):
         try:
             import experimental
             experimental.apply_defaults(env)
-            return experimental.chosen({})
+            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
         except Exception as e2:     # (experimental itself not importable: nothing can apply them)
             say(f"The experimental switches could not be set up ({type(e2).__name__}: {e2}); they are all off.")
             return []

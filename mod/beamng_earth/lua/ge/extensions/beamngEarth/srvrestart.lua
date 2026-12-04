@@ -46,11 +46,19 @@ function M.pending(values, start, memRestart, order, fixed, needs)
   for _, k in pairs(type(fixed) == 'table' and fixed or {}) do skip[k] = true end
   if type(values) == 'table' and type(start) == 'table' then
     local differs = {}
+    needs = type(needs) == 'table' and needs or {}
     for _, k in ipairs(order or {}) do
       local s, v = start[k], values[k]
+      -- (a dependent switch as in effect: off under its needed switch off, that switch's running value when the page
+      -- cannot change it (fixed: BNE_WINTER=on by hand keeps the children by their own choice), Codex r279-round2 P2)
+      local need = needs[k]
+      if need and v ~= nil then
+        local pv = values[need]
+        if skip[need] and start[need] ~= nil then pv = start[need] end
+        if pv == false then v = false end
+      end
       if s ~= nil and v ~= nil and v ~= s and k ~= 'maxRamGb' and not skip[k] then differs[k] = true end
     end
-    needs = type(needs) == 'table' and needs or {}
     for _, k in ipairs(order or {}) do
       if differs[k] and not differs[needs[k] or false] then out[#out + 1] = k end
     end
