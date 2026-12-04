@@ -261,6 +261,21 @@ class ParkedCheck(set):
         return got
 
 
+class SignalLock:
+    """Harness.lock that sets `asked` when the thread named "release" asks for it (before it may block on it)."""
+
+    def __init__(self, asked):
+        self.lock, self.asked = threading.Lock(), asked
+
+    def __enter__(self):
+        if threading.current_thread().name == "release":
+            self.asked.set()
+        return self.lock.__enter__()
+
+    def __exit__(self, *exc):
+        return self.lock.__exit__(*exc)
+
+
 class HarnessGates(unittest.TestCase):
     """The harness's own gates (Codex r265s): a release (let_deletes_go, open_all, go) never misses a writer that
     checked auto before the release and registered its gate after it; such a writer waited WAIT_S (its schedule's
@@ -275,14 +290,24 @@ class HarnessGates(unittest.TestCase):
                 h = Harness(self)
                 self.addCleanup(h.close)
                 h.auto = ParkedCheck()
+                moved = threading.Event()
+                h.lock = SignalLock(moved)      # (before the writer takes it)
                 got = {}
                 writer = threading.Thread(target=lambda: got.update(gate=h._enter(kind, (1, "k"))[1]), daemon=True)
                 writer.start()
                 self.assertTrue(h.auto.checked.wait(WAIT_S), "the writer never checked auto")
                 go = getattr(h, release)
-                rel = threading.Thread(target=(lambda: go(kind)) if release == "go" else go, daemon=True)
+
+                def run_release():
+                    try:
+                        go(kind) if release == "go" else go()
+                    finally:
+                        moved.set()
+                # the release runs while the writer is parked: it either ends (one that never waits for the writer's
+                # registration) or asks for the harness lock the parked writer holds; either way it sets moved
+                rel = threading.Thread(target=run_release, name="release", daemon=True)
                 rel.start()
-                rel.join(0.2)               # (a release that does not wait for the writer's registration ends here)
+                self.assertTrue(moved.wait(WAIT_S), "the release neither ended nor asked for the lock")
                 h.auto.resume.set()
                 writer.join(WAIT_S)
                 rel.join(WAIT_S)
@@ -456,7 +481,8 @@ class FarOwnerRaces(unittest.TestCase):
             await h.until(at_unlink.is_set, "the delete worker at its unlink")
             h.go("build")
             req = s.tile(h.anchor, tile, shield=shield)
-            await asyncio.sleep(0.05)       # (time for a build admitted now to write and publish)
+            if ck in s.far_owner:           # (admitted beside the delete, decided inside Server.tile: it publishes
+                await h.until(lambda: ck in s.tiles, "the admitted build published")    # before the unlink goes)
             go_unlink.set()
             got = await asyncio.wait_for(req, WAIT_S)
             await h.until(lambda: not s.delete_queue and not s._deleting, "the delete queue drained")
