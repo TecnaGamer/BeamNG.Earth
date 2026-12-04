@@ -58,6 +58,11 @@ TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's 
 LOAD_BANDS = 4              # equal bands of the share of its curve law a sample's grade change uses (_rule's load)
 GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's unit (_rule)
 FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is 0 (_face)
+FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
+                            # default: _face reads every least-cost answer off its answer and the rule's program holds
+                            # them at the default. At the default the answer held a straight run's grade change (both
+                            # its columns at 0 by their prices) to 9e-8 only, and the rule's program at Paris Maillot
+                            # and Vienna Suedtiroler had no answer (#321)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -492,7 +497,8 @@ def _solve(chains, couplings, why, names, what):
     c, A, b, A_eq, b_eq, bounds, _groups, n, lay = program(chains, couplings, why)
     if n == 0:
         return np.zeros(0), dict(status="Solved", rows=0)
-    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
+    res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds,
+                options=dict(primal_feasibility_tolerance=FACE_FEAS, dual_feasibility_tolerance=FACE_FEAS))
     if res.status == 2:
         raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
                         "(%d paths, %d rows, LP %s; what contradicts: server/evals/block_conflict.py)" % (

@@ -250,8 +250,8 @@ def lay(network, samples, ground, shore=None):
         glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
         # (its curve over the whole chord centred on a sample, every sample of it on its ground; a sample nearer the
         # path's end than half a chord reads the nearest sample's whose chord is the path's longest, not one cut short:
-        # cut to a metre it read the terrain's own noise, a 0.48 m radius under Paris Maillot's ramps, and the tie
-        # rule's program (solve._rule) had no answer within HiGHS's tolerance)
+        # cut to a metre it read the terrain's own noise, a 0.48 m radius by Vienna's Suedtiroler Platz, not the
+        # measure's chord)
         hk = np.minimum(DRIVE_CHORD_M, np.minimum(s - s[0], s[-1] - s))
         bend = np.abs(np.interp(s - hk, s, g) - 2.0 * g + np.interp(s + hk, s, g))
         off_c = np.r_[0, np.cumsum(~on)]
