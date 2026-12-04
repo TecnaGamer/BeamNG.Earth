@@ -370,9 +370,26 @@ class BuildTileTest(unittest.TestCase):
         f.rules["subclass"] = rules([(0, "link"), (2, "link")])
         f.rules["oneway"] = rules([(0, 1.0), (1, 1.0)], "float")
         s = roads.road_specs(f)
-        self.assertEqual(s[0].width, roads.LINK_M[1], "a one-way motorway ramp")
+        shoulders = 2 * roads.LINK_SHOULDER_M
+        self.assertAlmostEqual(s[0].width, roads.LINK_LANE_M + shoulders, places=4, msg="a one-way motorway ramp")
         self.assertGreater(s[1].width, 10.0, "the motorway itself")
-        self.assertEqual(s[2].width, roads.LINK_M[2], "a two-way slip road")
+        self.assertAlmostEqual(s[2].width, 2 * roads.LANE_W["primary"] + shoulders, places=4,
+                               msg="a two-way slip road: two lanes at its class's lane width, no passing room (#485)")
+
+    def test_a_link_of_two_lanes_takes_its_class_lane_width(self):
+        """A one-lane link's wide lane (LINK_LANE_M) lets a car pass one stopped on it; a link of two lanes or more
+        has that room already, each lane its class's width (#485: Voie AZ/16 at the Porte Maillot, lanes=2, was
+        13.1 m beside Voie AU/16's trench 5.3-7.6 m away)."""
+        f = features([[(0, 0), (100, 0)]] * 3, ["trunk", "trunk", "motorway"])
+        f.rules["subclass"] = rules([(0, "link"), (1, "link"), (2, "link")])
+        f.rules["oneway"] = rules([(0, 1.0), (1, 1.0), (2, 1.0)], "float")
+        f.attrs["osm_lanes"] = np.array([1.0, 2.0, 3.0])
+        s = roads.road_specs(f)
+        shoulders = 2 * roads.LINK_SHOULDER_M
+        self.assertAlmostEqual(s[0].width, roads.LINK_LANE_M + shoulders, places=4, msg="one lane: its passing room")
+        self.assertAlmostEqual(s[1].width, 2 * roads.LANE_W["trunk"] + shoulders, places=4, msg="a 2-lane trunk link")
+        self.assertAlmostEqual(s[2].width, 3 * roads.LANE_W["motorway"] + shoulders, places=4,
+                               msg="a 3-lane motorway link")
         self.assertEqual(roads.bridge_specs(features([[(0, 0), (100, 0)]], ["motorway"])), [None])
 
     def test_motorway_lanes_default_two_in_town_and_country(self):
@@ -393,8 +410,8 @@ class BuildTileTest(unittest.TestCase):
                          "edge lines between the lanes and the shoulders")
         self.assertEqual(lanes("motorway", True)[0], 2, "urban motorway carriageway")
         self.assertEqual(lanes("trunk", False)[0], 2, "rural divided trunk")
-        # a ramp (one lane, LINK_M): its edge lines a lane apart, not inside the motorway's shoulders (GitHub #107)
-        ramp = roads.Spec(roads.LINK_M[1], "paved", False, "motorway", True, 2.5, 1, link=True, lanes=1)
+        # a ramp (one lane, LINK_LANE_M): its edge lines a lane apart, not inside the motorway's shoulders (GitHub #107)
+        ramp = roads.Spec(roads.LINK_LANE_M + 2 * roads.LINK_SHOULDER_M, "paved", False, "motorway", True, 2.5, 1, link=True, lanes=1)
         edges = [line[0][1] for look, w, line in roads.extras(ramp, pts, -100.0) if look.get("kind") == "edge"]
         self.assertAlmostEqual(abs(edges[0] - edges[1]), roads.LINK_LANE_M, places=2)
 
