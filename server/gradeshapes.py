@@ -228,14 +228,18 @@ def _deck_depth_unmemoized(span):
 
 def part_depth(m, length):
     """m of structure under member m's road, a part length m long: a deck's depth for its span (a car park's storey:
-    its slab, CAR_PARK_SLAB_M), a rail deck's, an underpass's roof."""
+    its slab, CAR_PARK_SLAB_M), a track's (a rail deck's, on the ground too, #269), an underpass's roof."""
     if m.kind == "deck":
         return CAR_PARK_SLAB_M if getattr(m, "park", False) else deck_depth(length)
-    return RAIL_DECK_DEPTH_M if m.kind == "rail_deck" else COVER_M
+    return RAIL_DECK_DEPTH_M if m.kind in RAILS else COVER_M       # (a track on the ground too: structure_depth)
 
 
 def structure_depth(net, u):
-    """m of structure under the road of upper part u (part_depth)."""
+    """m of structure under the road of upper part u (part_depth). A track over what passes under it is a rail deck's
+    depth on the ground too: the railways carry it over a road's tunnel on a span (railways._span_clip, a rail deck's
+    section) or lay it on its bed and ballast, as deep under its rails' top. Held to an underpass's roof, the Rome-Pescara
+    line over the SR17's tunnel at Popoli stood 5.35 m over the road for the 5.15 asked, its span's underside 3.9 m over
+    the road, the tube's vault 1 m into the span (#269)."""
     return part_depth(net.m[u], net.L[u])
 
 

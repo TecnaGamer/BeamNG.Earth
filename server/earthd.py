@@ -3607,6 +3607,9 @@ class Server:
         def drawn(la, lo):      # the block's ground: raised over the low arches as the terrain is (_make_heightmap_here)
             return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                              (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
+
+        def drawn_in(la, lo, b):    # ... over the box b (the railways', railways.drawn_near)
+            return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo), b, elev)
         elev.seat = self.seat_for(anchor, cell_fn, anchor.tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
                                   self.anchor_q(anchor))     # (666: the abutment's seat, as the terrain has it)
         cover = []                      # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
@@ -3637,7 +3640,8 @@ class Server:
                                      self.out_dir, self.vfs_dir, town_faces)
         import railways
         rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, railways.REACH_M)]
-        rground = railways.point_ground(anchor.frame, elev, (aid, anchor.lat, anchor.lon))
+        rground = railways.point_ground(anchor.frame, railways.drawn_near(drawn_in, box),
+                                        ("drawn", aid, anchor.lat, anchor.lon))
         rfar = railways.point_ground(
             anchor.frame, lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
             ("raw", aid, anchor.lat, anchor.lon))
@@ -3674,7 +3678,8 @@ class Server:
         rail_rec = rail_early = None    # (the track made first from the records, the decks for the parts it drew)
         if railways.RAIL_ROAD_FIT:
             _rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, railways.REACH_M)]
-            _rground = railways.point_ground(anchor.frame, elev, (aid, anchor.lat, anchor.lon))
+            _rground = railways.point_ground(anchor.frame, railways.drawn_near(drawn_in, box),
+                                             ("drawn", aid, anchor.lat, anchor.lon))
             _rfar = railways.point_ground(
                 anchor.frame, lambda la, lo: self.ground(anchor.frame, la, lo, self.dem.sample(la, lo, zoom)),
                 ("raw", aid, anchor.lat, anchor.lon))

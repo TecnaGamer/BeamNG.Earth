@@ -112,6 +112,15 @@ def _at(sm, p, s0):
 
 def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
+    out = []
+    for (p, fid), merged in sorted(spans(net, sm, pr, z, lo, hi).items(), key=lambda kv: (kv[0][0], kv[0][1])):
+        for a, b in merged:
+            out.append((fid, _at(sm, p, a), _at(sm, p, b)))
+    return out
+
+
+def spans(net, sm, pr, z, lo=None, hi=None):
+    """{(path, fid): [(s_a, s_b)]} of find's decks, as arcs along the upper road's path (merged, in order)."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
     bands = None                # (_bands, made when an end is made longer)
@@ -167,8 +176,8 @@ def find(net, sm, pr, z, lo=None, hi=None):
             a, b = max(sa, float(path.start[k])), min(sb, float(path.start[k] + net.net.L[i]))
             if b - a > 1e-6 and net.members[i].kind in UPPER:
                 spans.setdefault((pu, outputs.fid_of(net.members[i])), []).append((a, b))
-    out = []
-    for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
+    out = {}
+    for key, ss in spans.items():
         ss.sort()
         merged = [list(ss[0])]
         for a, b in ss[1:]:
@@ -176,6 +185,5 @@ def find(net, sm, pr, z, lo=None, hi=None):
                 merged[-1][1] = max(merged[-1][1], b)
             else:
                 merged.append([a, b])
-        for a, b in merged:
-            out.append((fid, _at(sm, p, a), _at(sm, p, b)))
+        out[key] = [(a, b) for a, b in merged]
     return out
