@@ -188,6 +188,42 @@ class WarmTest(unittest.TestCase):
             staging.warm(os.path.join(game, "t.cdae"))          # (reads it; a missing file is no error)
             staging.warm(os.path.join(game, "missing.cdae"))
 
+    def test_event_loop_replace_waits_for_warm(self):
+        """On an event loop, staging.replace runs in staging-io and waits for warm to finish before returning."""
+        import asyncio
+        import threading
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            game = os.path.join(d, "BeamNG.drive", "current", "temp", "beamngEarth", "s")
+            os.makedirs(game)
+            path = os.path.join(game, "m.cdae")
+            tmp = staging.tmp_for(path)
+            Path(tmp).write_bytes(b"mesh")
+            entered, release = threading.Event(), threading.Event()
+            seen = []
+
+            def held_warm(p):
+                seen.append((p, threading.current_thread().name))
+                entered.set()
+                release.wait(2.0)
+
+            def release_after():
+                entered.wait(2.0)
+                time.sleep(0.05)
+                release.set()
+
+            async def run_on_loop():
+                threading.Thread(target=release_after, daemon=True).start()
+                staging.replace(tmp, path)
+                self.assertTrue(release.is_set())
+
+            with mock.patch.object(staging, "WARM_READ", True), mock.patch.object(staging, "warm", held_warm):
+                asyncio.run(run_on_loop())
+
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0][0], path)
+            self.assertTrue(seen[0][1].startswith("staging-io"))
+
 
 class ReadHeldTest(unittest.TestCase):
     """Windows: a cache file being replaced cannot be opened for a moment (GitHub #240 / #241)."""
