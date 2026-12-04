@@ -5485,10 +5485,9 @@ class Server:
         if snow is None or isinstance(tile, farfield.GTile):
             return None, None
         node = tile.base if isinstance(tile, farfield.Piece) else tile
-        x, y, _, _ = node.bbox
         if not surfacemod.far_photo_roads(node.size, px):
             return None, None
-        return snowcovermod.masks(anchor.frame, *imagerymod.gutter_square(x, y, node.size, px), px,
+        return snowcovermod.masks(anchor.frame, *blockworker.far_paint_square(node, px), px,
                                   self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
                                   pads=list(pads or ()))
 
@@ -7593,7 +7592,8 @@ class Server:
             if genground.far_strength(tile.level) is not None and genground.far_texel(gsize, px) is not None else ()
         mpx = self.road_mask_px(tile.level) if self.road_masks else 0
         # (the aerial road surface verdicts its paint and mask use, as the worker's key: one helper, Codex r276a P1)
-        surf = blockworker.far_surf_tags(anchor.lat, anchor.lon, tile, px, mpx)
+        surf = blockworker.far_surf_tags(anchor.lat, anchor.lon, tile, px, mpx,
+                                         getattr(self.surface, "md", None))
         return revisitmod.key("fartex", *revisitmod.frame_parts(anchor.lat, anchor.lon), tile.key, px,
                               mpx, [s.name for s in im.chain],
                               self.tone, im.leaf_on, seasonmod.season_key(im.season_mode, float(anchor.lat)),
@@ -7684,19 +7684,38 @@ class Server:
     def restore_padless(self, anchor, tiles):
         """Restore executor: (the tiles the bulk restore may put back, the slots (far_ck) of the rest). Its spec
         (native restore_tiles.rs) carries no pads, so it finds only renders made with none (surface.pads_key: None
-        as []); a tile with pads round it now (tile_pads at the finest size the restore tries, the conservative
-        one: a finer texture needs pads where a coarser one does not) is left to the usual build, which keys and
-        paints the pads it has now (Codex r276a P2: a restored no-pad tile stood beside a fresh one with pads). A
-        global tile paints none."""
+        as []); a tile with pads round it now is left to the usual build, which keys and paints the pads it has now
+        (Codex r276a P2: a restored no-pad tile stood beside a fresh one with pads). The pads are looked for over the
+        widest square of the sizes the restore may publish (restore_tiles.rs prepare's: a coarser texture's gutter
+        reaches farther, ~8.5 m at 256 px of a 256 m tile, ~2 m at 1024; the squares nest), the coarsest size whose
+        texels draw pads (tile_pads not None; Codex r276b P2). A global tile paints none.
+        A kept tile's road mask at the revision it is restored to (a failed render's, never published: a cliff
+        shape write that failed after the mask) is removed first, so the restore's photo stands with the entry's
+        own mask or none (Codex r276b P2); one not removed goes to the usual build too."""
         keep, padded = [], []
         empty = surfacemod.pads_key(None)
         for t in tiles:
             if not isinstance(t, farfield.GTile):
-                base = self.tile_tex_px(anchor, t)      # (the sizes it tries: restore_tiles.rs prepare)
-                px = max([base] + [base << k for k in (1, 2) if base << k <= farpvsmod.UP_PX_MAX])
-                if surfacemod.pads_key(self.tile_pads(anchor, t, px)) != empty:
-                    padded.append(self.far_ck(anchor.id, t.key))
+                ck = self.far_ck(anchor.id, t.key)
+                base = self.tile_tex_px(anchor, t)
+                pxs = sorted([base] + [base << k for k in (1, 2) if base << k <= farpvsmod.UP_PX_MAX]
+                             + [base >> k for k in (1, 2, 3) if base >> k >= farrestoremod.MIN_PX])
+                snap = None
+                for px in pxs:          # (coarsest first: its square holds the finer ones')
+                    snap = self.tile_pads(anchor, t, px)
+                    if snap is not None:
+                        break
+                if surfacemod.pads_key(snap) != empty:
+                    padded.append(ck)
                     continue
+                if self.road_masks:
+                    try:
+                        surfacemod.put_road_mask(os.path.join(
+                            self.out_dir, self.texture_name(*ck, self.tex_rev.get(ck, 0))), None)
+                    except OSError as e:
+                        log.debug("far restore: %s: mask not removed: %s", t.key, e)
+                        padded.append(ck)
+                        continue
             keep.append(t)
         return keep, padded
 
@@ -7733,8 +7752,7 @@ class Server:
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not (PAINT_WORKER and self.far_pool is not None and self.surface is not None):
                 node = tile.base if isinstance(tile, farfield.Piece) else tile
-                x, y, _, _ = node.bbox
-                sq = imagerymod.gutter_square(x, y, node.size, px)
+                sq = blockworker.far_paint_square(node, px)
                 layers = None
                 try:
                     layers = surfacemod.square_paint_layers(anchor.frame, *sq, px, px, self.surface, self.road_widths,
@@ -7784,8 +7802,7 @@ class Server:
         if not roadsmod.ROADS_IN_GROUND or self.surface is None:
             return None
         try:
-            x0, y0, _, _ = tile.bbox
-            sq = imagerymod.gutter_square(x0, y0, tile.size, px)
+            sq = blockworker.far_paint_square(tile, px)
             if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL and \
                     not (self.road_masks and self.road_mask_px(tile.level)):
                 return None
@@ -7819,8 +7836,7 @@ class Server:
             return rgb
         try:
             rings = self._pad_rings(pads)
-            x0, y0, _, _ = tile.bbox
-            sq = imagerymod.gutter_square(x0, y0, tile.size, px)
+            sq = blockworker.far_paint_square(tile, px)     # (the box of its key's verdicts too)
             if PAINT_WORKER and self.far_pool is not None and self.surface is not None and \
                     sq[2] / max(rgb.shape[1], 1) <= surfacemod.PHOTO_ROADS_MAX_TEXEL:
                 # in a far-tile process (blockworker.far_paint: the cells' paint lists are kept there), with this
@@ -7853,8 +7869,7 @@ class Server:
             return None
         mask = None
         try:
-            x0, y0, _, _ = tile.bbox
-            mask = surfacemod.road_mask(anchor.frame, *imagerymod.gutter_square(x0, y0, tile.size, px), mpx,
+            mask = surfacemod.road_mask(anchor.frame, *blockworker.far_paint_square(tile, px), mpx,
                                         self.surface, self.road_widths, pads=self._pad_rings(pads))
         except Exception as e:          # the tile without its asphalt layer (not kept: rule K)
             log.debug("road mask of %s: %s", tile.key, e)

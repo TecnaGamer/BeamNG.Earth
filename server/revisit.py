@@ -1437,6 +1437,13 @@ def _decode(raw):
 def _write_sides(path, kind, blobs):
     """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side): their names."""
     side = [n for n in SIDE_NAMES if n in blobs] if kind in SIDE_KINDS else []
+    if kind in SIDE_KINDS and "mask.dds" not in blobs:
+        # (an item with no road mask leaves none beside it: the bulk restore places the side files it finds,
+        # locate; Codex r276b P2)
+        try:
+            os.remove(_side(path, "mask.dds"))
+        except FileNotFoundError:
+            pass
     for n in side:          # (before the record: a record there means its files are)
         b = blobs[n]
         if isinstance(b, Side):

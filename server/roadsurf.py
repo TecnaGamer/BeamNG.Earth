@@ -154,10 +154,11 @@ def digest(cell):
     return got
 
 
-def _tags(cells):
+def _tags(cells, marks=()):
     if not ON:
         return ()
     parts = [f"{c}:{d}" for c in sorted(set(map(str, cells))) for d in (digest(c),) if d]
+    parts += sorted(set(marks))         # (square_tags: a cell the painter could not read)
     if not parts:
         return ()
     return ("rs" + hashlib.blake2s("|".join(parts).encode(), digest_size=6).hexdigest(),)
@@ -170,26 +171,68 @@ def cell_tags(key):
     return _tags([k] + k.neighbours())
 
 
-def area_tags(lat0, lon0, lat1, lon1):
-    """() or (tag,): the verdicts of the cells over the box and one ring round them (a road's home cell can be the
-    next one: a cache key's part, road and far tiles)."""
-    if not ON:
-        return ()
+def _area_cells(lat0, lon0, lat1, lon1):
+    """The cells over the box and one ring round them, or None (a box wider than 64 cells)."""
     import mapcells
     try:
         a = mapcells.cell_of(max(min(lat0, lat1), -85.0), min(lon0, lon1))
         b = mapcells.cell_of(min(max(lat0, lat1), 85.0), max(lon0, lon1))
     except ValueError:
-        return ()
+        return None
     cells = []
     n = 1 << a.z
     if (abs(b.x - a.x) + 1) * (abs(b.y - a.y) + 1) > 64:     # (a far tile kilometres wide: none of this matters there)
-        return ()
+        return None
     for x in range(min(a.x, b.x) - 1, max(a.x, b.x) + 2):
         for y in range(min(a.y, b.y) - 1, max(a.y, b.y) + 2):
             if 0 <= y < n:
                 cells.append(mapcells.CellKey(a.z, x % n, y))
-    return _tags(cells)
+    return cells
+
+
+def area_tags(lat0, lon0, lat1, lon1):
+    """() or (tag,): the verdicts of the cells over the box and one ring round them (a road's home cell can be the
+    next one: a cache key's part, road and far tiles)."""
+    if not ON:
+        return ()
+    cells = _area_cells(lat0, lon0, lat1, lon1)
+    return () if cells is None else _tags(cells)
+
+
+def square_tags(lat, lon, md=None):
+    """() or (tag,): the verdicts a painter of a square can use, the square given by the points its road paint reads
+    the cells round (surface._square_pts: Surface.roads, mapcells.cells_for_points): the cells over them and one ring
+    round them (area_tags), and with md (the painter's map data) the home cells of every road those cells hold (read
+    from their cached roads layers, as the painter reads them): a road keeps its whole line in each cell it crosses,
+    and its verdict is in its first point's cell (roads._home_cells), which can lie cells away from the square (Codex
+    r276b P1: a far texture key missed such a road's verdict). A cell the painter cannot read (not cached) is a part
+    of its own: it paints without it and keeps nothing, and no kept entry is served for it. blockworker.far_surf_tags
+    (both far texture keys)."""
+    if not ON:
+        return ()
+    import mapcells
+    lat = np.asarray(lat, np.float64).ravel()
+    lon = np.asarray(lon, np.float64).ravel()
+    if not lat.size:
+        return ()
+    cells = _area_cells(float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max()))
+    if cells is None:
+        return ()
+    marks = []
+    if md is not None:
+        import roads as roadsmod
+        for key in mapcells.cells_for_points(lat, lon):
+            try:
+                if not md.has(key, "roads"):
+                    marks.append(f"?{key}")
+                    continue
+                feats = md.cell(key, layers=("roads",), kind="background").layers.get("roads")
+            except Exception:           # (unreadable: as the painter, Surface.roads)
+                marks.append(f"?{key}")
+                continue
+            if feats is not None and len(feats):
+                cells.extend(roadsmod._home_cells(feats))
+    return _tags(cells, marks)
 
 
 def candidates(feats, vals=None):
