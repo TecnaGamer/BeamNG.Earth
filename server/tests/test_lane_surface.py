@@ -55,13 +55,51 @@ def test_overlapping_carriageways_at_one_level_go_from_one_surface_to_the_other_
     z, share = _at(plans, np.c_[np.full_like(y, 50.0), y])
     assert np.allclose(share, 1.0)
     assert np.isclose(z[np.argmin(abs(y - 2.0))], 10.5)
-    assert np.abs(np.diff(z)).max() < 0.05          # (no ledge anywhere across)
+    # (no ledge anywhere across: each road its own up to the other's carriageway (#317), the 1 m between them leans
+    # across the 3 m their carriageways share (y 0.5 to 3.5), nowhere twice as steep as that mean)
+    assert np.allclose(z[y <= 0.5 - 1e-9], 10.0) and np.allclose(z[y >= 3.5 + 1e-9], 11.0)
+    assert np.abs(np.diff(z)).max() < 2.0 * (1.0 / 3.0) * 0.1
     # (each road's own line keeps its solved height, #230: by its depth in its core alone a road's line lay between
     # its height and its neighbour's, 0.17 m off here; a slip road forking from a trench at Bologna 0.23 m off)
     assert np.isclose(z[np.argmin(abs(y - 0.0))], 10.0, atol=0.01)
     assert np.isclose(z[np.argmin(abs(y - 4.0))], 11.0, atol=0.01)
-    between = (y > 0.05) & (y < 3.95)               # (and between the two lines it leans from the one to the other)
+    between = (y > 0.5 + 1e-9) & (y < 3.5 - 1e-9)   # (and across the overlap it leans from the one to the other)
     assert (np.diff(z[between]) > 0).all()
+
+
+def test_a_road_s_carriageway_is_its_own_whatever_a_neighbour_s_core_reaches_over_it():
+    # (#317, Porte Maillot: the Peripherique's ground carriageway, 6.55 m half, and a trunk 1.66 m higher, 13.1 m off,
+    # its 11.6 m core reaching 6 m over the other's: by depth in the cores the first's right wheel track, 5.8 m off its
+    # line, took the trunk's height, 1.1 m over its own centre line)
+    x = np.linspace(0.0, 100.0, 21)
+    trunk = grading.Plan(np.c_[x, np.full_like(x, 13.1)], np.full_like(x, 33.91), 11.6, road_half=5.0)
+    trunk.rank = 5
+    plans = [_plan(0.0, 32.25, 32.25, road_half=6.55), trunk]
+    y =np.linspace(-6.5, 13.1, 197)
+    z, share = _at(plans, np.c_[np.full_like(y, 50.0), y])
+    own = np.abs(y) <= 6.55                         # (on its carriageway: its own solved line, across it)
+    assert np.allclose(z[own], 32.25, atol=1e-9) and np.allclose(share[own], 1.0)
+    other = np.abs(y - 13.1) <= 5.0
+    assert np.allclose(z[other], 33.91, atol=1e-9)
+    between = ~own & ~other                         # (between them the ground goes from one edge to the other)
+    assert (np.diff(z[between]) >= -1e-12).all()
+    # (from each carriageway's own surface at its edge: no step there; how the 1.66 m is taken across the 1.55 m
+    # between them, a slope or a wall, is the grading's)
+    edge, _s = _at(plans, [(50.0, 6.55 + 1e-3), (50.0, 13.1 - 5.0 - 1e-3)])
+    assert abs(edge[0] - 32.25) < 0.01 and abs(edge[1] - 33.91) < 0.01
+
+
+def test_round_past_its_end_under_the_deck_it_goes_on_into_a_road_has_no_carriageway():
+    # (#321, the A61: a motorway's plan stops at its deck's abutment and the deck goes on over a road 6 m lower. Its
+    # round end counted as its carriageway, the lower road's core gave way to it there: the ground stood at the
+    # motorway's level 2 m further under the deck, 4 cm over it, and the measure read 0.53 g over the deck's 5 m chord)
+    x = np.linspace(-50.0, 50.0, 21)
+    under = grading.Plan(np.c_[np.full_like(x, 105.0), x], np.full_like(x, 4.0), 8.0, road_half=2.0)
+    under.rank = 5
+    plans = [_plan(0.0, 10.0, 10.0), under]                     # (the motorway's ends at (100, 0))
+    z, _share = _at(plans, [(99.0, 0.0), (102.0, 0.0)], decks=[_deck(100.0, 123.0, 10.0, 10.0)])
+    assert np.isclose(z[0], 10.0)                               # (beside its line: its carriageway, its own)
+    assert np.isclose(z[1], 4.0)                                # (under its deck: the deepest core's, the road under)
 
 
 def test_where_two_levels_overlap_the_point_is_the_road_s_it_lies_deepest_in():
@@ -228,3 +266,22 @@ def test_a_road_ending_by_another_tunnel_s_mouth_keeps_its_ground():
     for tube in (beside, back):
         _z, share = _at_portals([_plan(0.0, 10.0, 10.0)], [(102.0, 0.0)], [tube])
         assert share[0] == 1.0
+
+
+def test_a_road_s_end_at_its_portal_is_its_own_whatever_the_order_of_the_roads_by_it():
+    # (#321: the pick sorted each point's roads but read "beside a road" in their unsorted order, so a road's end at its
+    # portal took another road's flag: Porte Maillot's trunk approaches held their floor round past their start over
+    # the tube's cover, a service road crossing there with 12 m steps)
+    tube = np.array([[100.0, 0.0], [200.0, 0.0]])
+
+    def by(y, rid):
+        x = np.linspace(60.0, 160.0, 21)
+        p = grading.Plan(np.c_[x, np.full_like(x, y)], np.full(len(x), 14.0), 5.0, road_half=3.5)
+        p.rank, p.rid = 5, rid
+        return p
+
+    pts = np.array([[101.0 + i * 0.5, y] for i in range(8) for y in (-2.0, 0.0, 2.0)])
+    for y in (5.0, 7.0):
+        (z0, s0), (z1, s1) = (_at_portals([_plan(0.0, 10.0, 10.0, rid=ra), by(y, rb)], pts, [tube])
+                              for ra, rb in ((5, 1), (1, 5)))
+        assert np.allclose(z0, z1, equal_nan=True) and np.array_equal(s0, s1), y

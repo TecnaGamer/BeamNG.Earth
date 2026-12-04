@@ -48,6 +48,65 @@ def _z(net, sm, sol, key, x=None, y=None):
 def _held(got):
     assert got["clear_short_max"] < 1e-5 and got["join_gap_max"] < 1e-6, got
     assert got["grade_excess_max"] < 1e-6 and got["curve_excess_max"] < 1e-6, got
+    assert got["drive_excess_max"] < 1e-6 and got["lean_excess_max"] < 1e-6, got
+
+
+def _measured_lift(net, sm, sol, key, cls):
+    """The drivability measure's lift_g along a road's solved line (straight between its samples, read every metre)."""
+    import drivability as dv
+    i = [str(m.key) for m in net.members].index(key)
+    p = net.at[i][0]
+    s, z = sm.s[sm.of(p)], sol.z[sm.of(p)]
+    return dv._lift(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+
+
+def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it():
+    # (#321: Vienna's Suedtiroler Platz primary, a city's 50 km/h street whose own curve is gentler than its drive
+    # radius: its change of grade at each 4 m sample held to the step over the drive radius, measured 0.216 g on the
+    # line between them; over the measure's 5 m chord a curve read at its samples is up to 7 x 4 / 25 = 1.12 times it)
+    ms = [_m("road", _line(-200, 0, 200, 0, 101), cls="primary", kmh=50)]
+    crest = lambda xy: 10.0 + 0.06 * np.maximum(0.0, 60.0 - np.abs(xy[:, 0]))      # (a 6 % crest, 3.6 m high)
+    net, sm, lw, pr, sol, got = _run(ms, crest)
+    _held(got)
+    lift = _measured_lift(net, sm, sol, "road", "primary")
+    assert lift.max() <= laws.DRIVE_LIFT_G + 1e-6, lift.max()
+    # (the crest cut as tight as the law lets it: its chords at their bound)
+    cols, coef, bound = solve.chords(pr.chains[0])
+    assert np.max(np.abs((coef * sol.z[cols]).sum(1)) / bound) > 1.0 - 1e-6
+    # (the law read at the samples alone, a curve of the drive radius: the measure reads it past the limit)
+    for c in pr.chains:
+        c["R"] = np.maximum(c["R"], c["drive"])
+        c["drive"] = np.zeros(len(c["t"]))
+    old = solve.solve(pr)
+    assert _measured_lift(net, sm, old, "road", "primary").max() > laws.DRIVE_LIFT_G * 1.1
+
+
+def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
+    # (#379: Vienna's Suedtiroler Platz, four decks meeting at one node. The network chains one road going straight on
+    # through a node into one path (network.chain); the other, crossing it there, is two paths, each held to the law
+    # along itself alone: the bend left to the node, 0.84 g there. It is read on through the node, as a car drives it)
+    ms = [_m("a", _line(-200, 0, 0, 0, 51), cls="primary", kmh=50), _m("b", _line(0, 0, 200, 0, 51), cls="primary",
+                                                                         kmh=50),
+          _m("c", _line(0, 0, 0, 200, 51), cls="secondary", kmh=50), _m("d", _line(0, 0, 0, -200, 51),
+                                                                         cls="secondary", kmh=50)]
+    sag = lambda xy: 10.0 + 0.08 * np.abs(xy[:, 1])                 # (a sharp sag across the node, along c and d)
+    net, sm, lw, pr, sol, got = _run(ms, sag)
+    _held(got)
+    path = lambda key: net.at[[str(m.key) for m in net.members].index(key)][0]
+    assert path("c") != path("d")
+    y = np.arange(-60.0, 60.0, 1.0)
+    z = np.empty_like(y)
+    for key, on in (("d", y <= 0.0), ("c", y > 0.0)):
+        ys, zs = sm.xy[sm.of(path(key))][:, 1], sol.z[sm.of(path(key))]
+        o = np.argsort(ys)
+        z[on] = np.interp(y[on], ys[o], zs[o])
+    import drivability as dv
+    assert dv._lift(z, "secondary")[0].max() <= laws.DRIVE_LIFT_G + 1e-6
+    # (across that joint only: the turns from it into the other road are no road going on)
+    off = solve._flat(pr.chains, pr.couplings)[0]
+    across = [{int(np.searchsorted(off, f, "right") - 1) for f in cols.ravel()}
+              for _p, cols, _c, _b in solve.through(pr.chains, pr.couplings, off)]
+    assert across and all(a == {path("c"), path("d")} for a in across)
 
 
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
@@ -209,7 +268,7 @@ def test_problem_holds_joins_equal_and_clearances_over():
     # ("ground": t and u leave a's end side by side, one ground with each other while their lines overlap, #230)
     assert {w for w, _k in pr.why} == {"join", "clear", "ground"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] == {"join": "eq", "clear": "ge", "ground": "near"}[what]
+        assert c[4] == {"join": "eq", "clear": "ge", "ground": "lean"}[what]
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -296,7 +355,9 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     # (#155, Porte Maillot: two tubes side by side, their portals 1 m apart along the road, each was asked 5.15 m over
     # the other a few metres apart and its block had no answer. One stretch of two roads overlapping holds one order;
     # asked both, the two are side by side ("beside"). Here two roads 3 m apart, each on a bridge of its own, the
-    # bridges' ends 2 m apart along them)
+    # bridges' ends 2 m apart along them: each comes off its structure onto the other's level within
+    # layers.NEAR_END_M of where they overlap, so the near-end merge by the kinds decides it before beside does
+    # ("merge", #318). Either way no order between them: no clearance)
     def road(way, y, x0, x1):
         return [_m(way + "w", _line(-800, y, x0, y, 41)), _m(way + "b", _line(x0, y, x1, y, 5), "deck", level=1.0),
                 _m(way + "e", _line(x1, y, 800, y, 41))]
@@ -304,7 +365,7 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     _net, sm, _lw, pr, sol, _got = _run(ms)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     between = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb]
-    assert between and all(lay.upper is None and lay.why == "beside" for lay in between)
+    assert between and all(lay.upper is None and lay.need == 0.0 and lay.why == "merge" for lay in between)
 
 
 def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_it():
@@ -374,9 +435,10 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
 
 
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
+    # (no clearance between them: their overlapping carriageways are one pavement, the junction's ground, #321)
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
-    assert sm.volumes == [] and pr.couplings == []
+    assert sm.volumes == [] and {c[4] for c in pr.couplings} == {"lean"}
 
 
 # Casagranda's car park helix (#226; 45.877, 10.848, frame metres less (10000, -7450)): a service road up a deck, its
@@ -453,20 +515,60 @@ def _ground_rows(pr):
     return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "ground"]
 
 
-def test_the_junction_s_ground_ends_where_the_travel_lanes_part_whatever_width_the_roads_are_built_to():
+def _row_d(sm, c):
+    """m between a junction ground row's sample and the other line's place it is held to."""
+    pa, ia, pb, jb, _k, _v, t = c
+    xa, xb = sm.xy[sm.of(pa)], sm.xy[sm.of(pb)]
+    q = xb[jb] + t * (xb[min(jb + 1, len(xb) - 1)] - xb[jb])
+    return float(np.hypot(*(xa[ia] - q)))
+
+
+def test_the_junction_s_ground_ends_where_a_wall_fits_between_their_lanes_whatever_width_they_are_built_to():
     # (Boston's Storrow Drive: a slip road's graded core mapped 16 m wide for 2.4 m of lanes; the trunk at the foot of
-    # its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it by their built widths)
+    # its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it by their built widths. One pavement while no
+    # wall fits between their travel lanes (#410), past that their room and wall, #319)
+    from grade3d import shoulders
     ms = [m._replace(half=16.0, core=16.0, lane=2.4) for m in _slip_road()]
-    _net, _sm, _lw, pr = _pose(ms, _hillside)
+    _net, sm, _lw, pr = _pose(ms, _hillside)
     rows = _ground_rows(pr)
     assert rows
-    assert max(c[5] for c in rows) < problem.JUNCTION_GRADE * 4.8
+    band = 4.8 + shoulders.wall_band()
+    d = [_row_d(sm, c) for c in rows]
+    assert max(d) < band + 1e-6 and max(d) > band - sm.h.max()
 
 
-def _twin_approaches(kind):
-    """Two roads side by side 4 m apart, each over a 40 m part of kind, into one node at (0, 0), and a road on."""
-    return [_m("a", _line(-200, 2, -40, 2, 41)), _m("a2", _line(-40, 2, 0, 0, 11), kind, level=float(kind == "deck")),
-            _m("b", _line(-200, -2, -40, -2, 41)), _m("b2", _line(-40, -2, 0, 0, 11), kind, level=float(kind == "deck")),
+def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at_one_level():
+    # (#321: Nanpu's trunk link rising to its own deck 34 m from the primary's carriageway, one surface against the
+    # map's levels: no answer. One of the two on its own deck over a third line the other is not, within the reach its
+    # grade law needs to make that clearance: two roads beside each other, no lean)
+    def rows(ms, *extra):
+        # (the rows of the motorway and the slip road's junction)
+        net, sm, _lw, pr = _pose(ms + list(extra), _hillside)
+        key = lambda p: net.members[sm.member[sm.of(p)][0]].key
+        return [c for c in _ground_rows(pr) if {key(c[0]), key(c[2])} in ({"main", "slip"}, {"main", "s1"})]
+    assert rows(_slip_road())
+    rising = [_slip_road()[0], _m("s1", _line(0, 0, 24, 6, 7), cls="service"),
+              _m("s2", _line(24, 6, 80, 20, 15), "deck", cls="service", level=1.0),
+              _m("s3", _line(80, 20, 194, 48.5, 30), cls="service")]
+    assert rows(rising) and not rows(rising, _m("x", _line(64, -2, 64, 70, 37)))
+    # (far past that reach the map has them at one level at the junction)
+    far = [_slip_road()[0], _m("s1", _line(0, 0, 120, 30, 31), cls="service"),
+           _m("s2", _line(120, 30, 160, 40, 11), "deck", cls="service", level=1.0),
+           _m("s3", _line(160, 40, 194, 48.5, 9), cls="service")]
+    assert rows(far, _m("x", _line(140, 20, 140, 80)))
+    # (a bridge over one of them near the junction: the bridge rises, the road stays on its ground, one pavement:
+    # counted, Perth's Kwinana interchange lost its junctions' ground under the motorway's decks, AGENTS.md 3)
+    assert rows(_slip_road(), _m("over", _line(-30, -40, -30, 40), "deck", level=1.0))
+    # (both under one deck: one level, one pavement)
+    assert rows(_slip_road(), _m("over", _line(40, -40, 40, 40), "deck", level=1.0))
+
+
+def _twin_approaches(kind, apart=9.0):
+    """Two roads side by side `apart` m apart, each over a 40 m part of kind, into one node at (0, 0), and a road on (9 m:
+    their carriageways, 2 x 4 m, not overlapping, within the junction's band of a wall's room)."""
+    h = apart / 2.0
+    return [_m("a", _line(-200, h, -40, h, 41)), _m("a2", _line(-40, h, 0, 0, 11), kind, level=float(kind == "deck")),
+            _m("b", _line(-200, -h, -40, -h, 41)), _m("b2", _line(-40, -h, 0, 0, 11), kind, level=float(kind == "deck")),
             _m("on", _line(0, 0, 200, 0, 51))]
 
 
@@ -480,34 +582,57 @@ def test_the_ground_past_a_deck_is_not_its_node_s_ground():
     assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
 
 
-def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():
-    # (held 5 m over the road by its clearance and "near" it at once: the clearance holds, the rest is earth moved)
+def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_joined_or_not():
+    # (#321: Perth's Morley Drive roundabout and the slip lane passing it 7 m off, at grade on flat ground and joined only
+    # 90 m on, solved 1.4 m apart: the slip lane's carriageway over the roundabout's wheel track, a 1.6 m step there.
+    # Two roads on the ground whose carriageways overlap stand on one ground, AGENTS.md 3; not where they lie apart)
+    step = lambda xy: 10.0 + 1.5 * (np.asarray(xy, np.float64)[:, 1] > 3.0)      # (each its own terrain, 1.5 m apart)
+    for apart, one in ((6.0, True), (12.0, False)):
+        ms = [_m("a", _line(-200, 0, 200, 0, 81)), _m("b", _line(-150, apart, 150, apart, 61))]
+        net, sm, _lw, pr, sol, got = _run(ms, step)
+        assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+        _held(got)
+        assert bool(_ground_rows(pr)) == one, apart
+        key = [str(m.key) for m in net.members]
+        a, b = (sm.of(net.at[key.index(k)][0]) for k in ("a", "b"))
+        mid = np.abs(sm.xy[b][:, 0]) < 100.0
+        gap = np.abs(np.interp(sm.xy[b][mid, 0], sm.xy[a][:, 0], sol.z[a]) - sol.z[b][mid]).max()
+        if one:
+            assert gap <= problem.JUNCTION_GRADE * apart + 0.02, gap
+        else:
+            assert gap > 1.4, gap                   # (each on its own terrain)
+
+
+def test_the_junction_s_ground_is_a_law_named_by_its_two_roads_when_it_cannot_hold():
+    # (#321: where two carriageways overlap the build lays one surface, so the solve gives it one; held there only by
+    # earthwork, Tamar's service road was left 0.45 m off the residential road on 1.3 m of shared pavement. Held 5 m
+    # over the road by its clearance and on one pavement with it at once: no answer, the two named)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
     _net, _sm, _lw, pr = _pose(ms)
     pu, iu, pl, il = next(c[:4] for c in pr.couplings if c[4] == "ge")
-    pr.couplings.append((pu, iu, pl, il, "near", 0.0, 1000.0, 0.0))
+    pr.couplings.append((pu, iu, pl, il, "lean", 0.0, 0.0))
     pr.why.append(("ground", 0))
-    sol = solve.solve(pr)
-    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    _held(solve.measure(pr, sol.z))
+    with pytest.raises(solve.NotSolved):
+        solve.solve(pr)
+    named = solve.conflict(pr)
+    ground = [ln for ln in named if ln.startswith("junction ground")]
+    assert ground and pr.names[pu] in ground[0] and pr.names[pl] in ground[0], named
 
 
 def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
-    # (a "near" coupling reads the other path's sample and the next: a block takes it where it has both)
+    # (a "lean" coupling reads the other path's sample and the next: a block takes it where it has both)
     _net, sm, _lw, pr, whole, _got = _run(_slip_road(), _hillside)
     bl = solve.blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0)
-    near = [c for b in bl for c in b.couplings if c[4] == "near"]
-    assert near and all(len(c) == 8 for c in near)
+    lean = [c for b in bl for c in b.couplings if c[4] == "lean"]
+    assert lean and all(len(c) == 7 for c in lean)
     for b in bl:
         for pa, ia, pb, jb, kind, *_r in b.couplings:
-            if kind == "near":
-                assert jb + (_r[2] > 0) <= b.runs[pb][2] - b.runs[pb][1]
+            if kind == "lean":
+                assert jb + (_r[1] > 0) <= b.runs[pb][2] - b.runs[pb][1]
     sol = solve.solve_blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0, workers=1)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
-    slip = sm.of(1)
-    d = sm.xy[slip][:, 1]
-    assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05
+    _held(solve.measure(pr, sol.z))
 
 
 def _water_east_of(x0, level=0.0):

@@ -398,20 +398,22 @@ class ArchRaise(unittest.TestCase):
         b = ("b", sp, np.array([[0.0, 2.8], [0.0, 40.0]]), np.array([10.0, 10.0]), 0.0)     # (mouth at y 2.8)
         heights, mouths = {"a": 4.2, "b": 4.2}, {"a": (True, True), "b": (True, True)}
         soil = 10.0 + 4.2 + roads.ARCH_SOIL_MIN
-        px = np.array([6.0, 6.0, 2.5, 1.5, 7.4, -2.0])
-        py = np.array([4.0, 5.0, 4.0, 1.0, 1.0, 4.0])
+        px = np.array([6.0, 6.0, 4.0, 3.0, 1.5, 7.4, -2.0])
+        py = np.array([4.0, 5.0, 4.0, 4.0, 1.0, 1.0, 4.0])
         z = np.full(len(px), 11.0)
         out = roads.arch_raise([a, b], heights, px, py, z, mouths)
-        self.assertAlmostEqual(out[0], soil, msg="a's box past its own band: covered, b's band or not")
+        self.assertAlmostEqual(out[0], soil, msg="a's lanes in b's band, past a's own band: a's cover")
         self.assertAlmostEqual(out[1], soil)
-        self.assertAlmostEqual(out[2], soil, msg="inside both boxes, past a's band: a's cover (over b's vault too)")
-        self.assertLess(out[3], 10.0, "in front of b's mouth, a's band: open")
-        self.assertLess(out[4], 10.0, "a's own band: open")
-        self.assertLess(out[5], 10.0, "b's band beside it, outside a's box: open")
-        # (where the other box's cover would be under the band's own vault, the band keeps its opening)
-        low = ("a", sp, a[2], np.array([4.0, 4.0]), 0.0)
+        self.assertAlmostEqual(out[2], soil, msg="in both boxes, nearer a's line: a's cover")
+        self.assertLess(out[3], 10.0, "in both boxes, nearer b's line, in b's band: b's mouth, open")
+        self.assertLess(out[4], 10.0, "in front of b's mouth, a's band: open")
+        self.assertLess(out[5], 10.0, "a's own band: open")
+        self.assertLess(out[6], 10.0, "b's band beside it, outside a's box: open")
+        # (whichever floor is the higher: at Bussi they differ by cm, and kept open where a's soil was a few cm under
+        # b's own, b's band stood over a's lanes)
+        low = ("a", sp, a[2], np.array([9.95, 9.95]), 0.0)
         got = roads.arch_raise([low, b], heights, px[2:3], py[2:3], z[2:3], mouths)
-        self.assertLess(got[0], 10.0)
+        self.assertAlmostEqual(got[0], soil - 0.05)
         self.assertTrue(np.array_equal(roads.arch_raise([a], heights, px, py, z, mouths),
                                        roads.arch_raise_over(roads.arch_parts([a], heights, mouths), px, py, z)),
                         "one arch: as before")

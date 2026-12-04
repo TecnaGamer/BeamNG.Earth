@@ -65,6 +65,21 @@ def deck_over_tunnel():
                     flags=[(0, "is_bridge", 0.2, 0.8), (1, "is_tunnel")])
 
 
+def cut(la, lo):
+    """The banks at 8 m; a motorway's cut along y = 0 (|y| < 15) at 0 m, but under the deck crossing it (x = 0, a
+    primary's 10 m) the elevation holds the deck at the banks' height, 15 m either side of its line (10 m past its
+    sides, within grading.UNDER_DECK_SIDE_M): I-90 in the Turnpike's cut under the BU Bridge's decks, fork #318."""
+    e, n = enu(la, lo)
+    return np.where((np.abs(n) < 15.0) & (np.abs(e) > 15.0), 0.0, 8.0)
+
+
+def cut_roads():
+    """A road along x = 0 from y -300 to 300, a bridge over its middle 120 m (the cut); the motorway along y = 0 on the
+    ground in the cut."""
+    return features([[(0.0, -300.0), (0.0, 300.0)], [(-300.0, 0.0), (300.0, 0.0)]], ["primary", "motorway"],
+                    flags=[(0, "is_bridge", 0.4, 0.6)])
+
+
 def grid(xs, ys):
     e, n = np.meshgrid(np.asarray(xs, np.float64), np.asarray(ys, np.float64))
     la, lo, _ = FRAME.enu_to_geodetic(e.ravel(), n.ravel(), 0.0)
@@ -148,6 +163,36 @@ class DeckGroundTest(unittest.TestCase):
         # (the street under the deck's middle is the marsh)
         la, lo, _e, _n = grid([0.0], [0.0])
         self.assertLess(float(g.apply(la, lo, fill(la, lo))[0]), MARSH + 0.5)
+
+    def test_a_road_in_a_cut_under_a_deck_is_in_its_cut(self):
+        """Looking across the deck the banks stand as high as it: no ridge. Along the motorway passing under it, its own
+        ground either side is the cut, and the ground under the deck along it is lowered to it, for the plans' own
+        elevation (the 3D solve's) and the ground they grade alike; the banks beside the motorway under the deck stay."""
+        with mock.patch.object(grading, "DECK_GROUND_ON", True):
+            g = grading.Grader(FRAME, FakeMD(cut_roads()), cut)
+        la, lo, _e, _n = grid(np.arange(-12.0, 13.0, 4.0), [0.0])
+        self.assertEqual(float(cut(la, lo).min()), 8.0)
+        z = g.apply(la, lo, cut(la, lo))
+        pl = g.store.planners_of(la[:1], lo[:1])[0][0]
+        np.testing.assert_allclose(pl.elev(la, lo), 0.0, atol=0.05)
+        self.assertLess(float(z.max()), 1.0)               # (the motorway's graded surface in its cut)
+        la, lo, _e, _n = grid([0.0], [40.0, -40.0])        # (the deck's banks, off the motorway: as read)
+        np.testing.assert_allclose(pl.elev(la, lo), 8.0, atol=1e-9)
+
+    def test_under_strips_pure(self):
+        deck = np.array([[0.0, -60.0], [0.0, 60.0]])
+        road = np.array([[-100.0, 0.0], [100.0, 0.0]])
+        (pts, gh), = grading.deck_under_roads(deck, 8.0, [(road, 10.0), (road + [0.0, 200.0], 10.0)])
+        self.assertEqual(gh, 10.0)
+        z = np.where(np.abs(pts[:, 0]) > 20.0, 1.0 + 0.01 * pts[:, 0], 9.0)
+        (ln, half, rows), = grading.deck_under_strips(deck, 8.0, pts, z, gh, [(deck, 8.0)])
+        self.assertEqual(half, 10.0)
+        # (the straight line between its ground either side, never over the elevation)
+        np.testing.assert_allclose(rows[:, 1], 1.0 + 0.01 * ln[:, 0], atol=1e-6)
+        self.assertTrue((rows[:, 1] <= np.interp(ln[:, 0], pts[:, 0], z) + 1e-9).all())
+        # a deck's own approach (going on from its end) is not under it; nor is ground lower than the line
+        self.assertEqual(grading.deck_under_roads(deck, 8.0, [(np.array([[0.0, 60.0], [0.0, 200.0]]), 5.0)]), [])
+        self.assertEqual(grading.deck_under_strips(deck, 8.0, pts, 1.0 + 0.01 * pts[:, 0], gh, [(deck, 8.0)]), [])
 
     def test_abut_taper(self):
         line = np.array([[0.0, 0.0], [60.0, 0.0]])
