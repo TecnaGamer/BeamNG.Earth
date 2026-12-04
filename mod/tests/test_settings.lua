@@ -773,6 +773,20 @@ do
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
   for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
   T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
+  T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
+    and defaultOn.expLocalRoadState and not defaultOn.expPuddlesV2,
+    'default on: the weather switches (tq279 commit 2), New puddles (server) not (a keyed build switch)')
+  -- the Weather page's New puddle look: a mod setting, on by default from the same version with the same migration
+  T.check(settings.CLIENT_DEFAULT_ON.weatherPuddleLook == 5 and settings.SCHEMA.weatherPuddleLook.default == true,
+    'New puddle look on by default since version 5')
+  files[settings.FILE] = { version = 4, weatherPuddleLook = false, expWinter = false, expLocalSnow = false }
+  local vw = settings.load()
+  T.check(vw.weatherPuddleLook == true and vw.expWinter == true and vw.expLocalSnow == true,
+    'a version-4 file\'s weather false: the old default, turned on once')
+  files[settings.FILE] = { version = 5, weatherPuddleLook = false, expWinter = false, expWetRoads = true }
+  vw = settings.load()
+  T.check(vw.weatherPuddleLook == false and vw.expWinter == false and vw.expWetRoads == true and vw.expLeafCycle == true,
+    'a version-5 file\'s weather false is kept, the missing ones on')
   for _, k in ipairs(exp) do
     local s = settings.SCHEMA[k]
     T.check(s and s.kind == 'bool' and s.default == (defaultOn[k] == true),

@@ -24,9 +24,22 @@ import revisit  # noqa: E402
 
 ALL_VARS = sorted({k for _sid, env, _n in experimental.FEATURES for k in env})
 BY_ID = {sid: env for sid, env, _n in experimental.FEATURES}
-# the default-on switches (tq279, the user 2026-12-04): the plan-neutral three
-DEFAULT_ON = ("roadSigns", "expDropRails", "expCliffWalls")
-DEFAULT_ENV = {"BNE_ROADSIGNS": "on", "BNE_DROP_RAILS": "on", "BNE_CLIFF_WALLS": "on"}
+# the default-on switches (tq279, the user 2026-12-04): the plan-neutral three and the weather ones (not switches of
+# any key, revisit.NOT_SWITCHES); New puddles (server) stays off (BNE_PUDDLES is keyed)
+DEFAULT_ON = ("roadSigns", "expDropRails", "expCliffWalls", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow",
+              "expLocalRoadState")
+DEFAULT_ENV = {"BNE_ROADSIGNS": "on", "BNE_DROP_RAILS": "on", "BNE_CLIFF_WALLS": "on", "BNE_WINTER": "on",
+               "BNE_WET_ROADS": "on", "BNE_LEAF_CYCLE": "on", "BNE_LOCAL_WEATHER": "snowfield=om",
+               "BNE_ROAD_STATE": "local"}
+WEATHER = ("expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow", "expLocalRoadState")
+WEATHER_ENV = {k: v for sid in WEATHER for k, v in BY_ID[sid].items()}
+NEEDS = {sid: needs for sid, _env, needs in experimental.FEATURES}
+
+
+def env_without(sid):
+    """DEFAULT_ENV with sid off: nothing of it nor of a switch that needs it."""
+    drop = {k for s, env in BY_ID.items() if s == sid or NEEDS.get(s) == sid for k in env}
+    return {k: v for k, v in DEFAULT_ENV.items() if k not in drop}
 FIXTURES = ROOT / "mod" / "tests" / "fixtures" / "exp_defaults.json"
 
 
@@ -110,8 +123,7 @@ class ChoiceTest(unittest.TestCase):
                           {"version": 5, sid: 0}, {"version": 5, sid: 0.0}):
                     self.assertFalse(experimental.value(d, sid), d)
                     self.assertNotIn(sid, experimental.chosen(d))
-                    self.assertEqual(experimental.env_for(d), {k: v for k, v in DEFAULT_ENV.items()
-                                                               if k not in BY_ID[sid]}, "off: nothing for it")
+                    self.assertEqual(experimental.env_for(d), env_without(sid), "off: nothing for it")
         # the version as the mod reads it (tonumber): "5.0" and "5" are 5, true or "x" is 1 (Codex r277 #4)
         for ver, on in (("5.0", False), ("5", False), (5.0, False), (" 5 ", False), (4.5, True), (True, True),
                         ("x", True), (None, True), (float("nan"), True)):
@@ -125,6 +137,19 @@ class ChoiceTest(unittest.TestCase):
             self.assertFalse(experimental.value(d, "roadSigns"))
             self.assertTrue(experimental.value(d, "expRailCurves"))
             self.assertFalse(experimental.value({"version": 6, "expRailCurves": False}, "expRailCurves"))
+        # the weather group (tq279 commit 2): Winter off in a version-5 file takes its dependants off with it, even
+        # set true; a version-4 file's false of each is the old default (on); New puddles (server) stays off
+        d = {"version": 5, "expWinter": False, "expLeafCycle": True, "expLocalSnow": True, "expLocalRoadState": True}
+        on = experimental.chosen(d)
+        for sid in ("expWinter", "expLeafCycle", "expLocalSnow", "expLocalRoadState"):
+            self.assertNotIn(sid, on)
+        self.assertIn("expWetRoads", on)
+        d = {"version": 4, "expWinter": False, "expWetRoads": False, "expLeafCycle": False, "expLocalSnow": False,
+             "expLocalRoadState": False, "expPuddlesV2": False}
+        self.assertEqual(experimental.env_for(d), DEFAULT_ENV)
+        self.assertNotIn("expPuddlesV2", experimental.DEFAULT_ON)
+        self.assertNotIn("BNE_PUDDLES", experimental.default_env())
+        self.assertEqual(experimental.env_for({"version": 5, "expPuddlesV2": True})["BNE_PUDDLES"], "v2")
         # the other switches as before: a version-4 file's choice kept
         self.assertFalse(experimental.value({"version": 4, "expEntranceFlares": False}, "expEntranceFlares"))
         self.assertTrue(experimental.value({"version": 4, "expEntranceFlares": True}, "expEntranceFlares"))
@@ -168,7 +193,7 @@ class ChoiceTest(unittest.TestCase):
             write_settings(folder, {"version": 3, "expRoadBumps": True, "expRailCollide": True})
             env = {"BNE_BUMPS": "2.5"}
             self.assertEqual(experimental.apply(env, folder), ["roadSigns", "expDropRails", "expRoadBumps",
-                                                              "expCliffWalls", "expRailCollide"])
+                                                              "expCliffWalls", "expRailCollide", *WEATHER])
             self.assertEqual(env, {**DEFAULT_ENV, "BNE_BUMPS": "2.5", "BNE_RAIL_COLLIDE": "on"})
 
     def test_lower_case_file_name(self):
@@ -229,6 +254,10 @@ class KeysTest(unittest.TestCase):
                 if sid in experimental.DEFAULT_ON:
                     # (on: the old opt-in's keys; off in a version-5 file: nothing written for it, the old default's)
                     off = self.keys(experimental.env_for({"version": 5, sid: False}))
+                    if set(env) <= set(revisit.NOT_SWITCHES):
+                        # (the weather ones: no build switch at all, so on or off the same keys)
+                        self.assertEqual(off, base, "not a key")
+                        continue
                     self.assertNotEqual(off, base)
                     self.assertEqual(off, self.keys({k: v for k, v in DEFAULT_ENV.items() if k not in env}))
                     self.assertNotIn(off, seen, "each its own key")
@@ -277,8 +306,12 @@ class KeysTest(unittest.TestCase):
             self.assertEqual(decisions.vkey(dict(versions))[0], v0[0])
         # the default-on switches (tq279) are plan-neutral: the archives' key of a default player (the launcher's
         # default_env) and of the builder (build_decisions.player_env) is the unset one's, the archives' of 1.10
+        # (the weather ones are no build switch at all, NOT_SWITCHES; BNE_PUDDLES is keyed, so New puddles (server)
+        # is not default-on)
         for var in DEFAULT_ENV:
-            self.assertIn(var, revisit.PLAN_NEUTRAL)
+            self.assertTrue(var in revisit.PLAN_NEUTRAL or var in revisit.NOT_SWITCHES, var)
+        self.assertNotIn("BNE_PUDDLES", revisit.PLAN_NEUTRAL)
+        self.assertNotIn("BNE_PUDDLES", revisit.NOT_SWITCHES)
         with mock.patch.dict(os.environ, {}):
             fresh_keys()
             p0 = revisit.plans_switches_key()
@@ -336,7 +369,8 @@ class WiringTest(unittest.TestCase):
     def test_launcher_start_server(self):
         import launcher
         for d, want in (({}, DEFAULT_ENV),
-                        ({"version": 5, "roadSigns": False, "expDropRails": False, "expCliffWalls": False}, {}),
+                        ({"version": 5, "roadSigns": False, "expDropRails": False, "expCliffWalls": False},
+                         WEATHER_ENV),
                         ({"version": 3, "roadSigns": True, "expEuScenery": True},
                          {**DEFAULT_ENV, "BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"})):
             with self.subTest(d=d), tempfile.TemporaryDirectory() as folder:
@@ -365,8 +399,8 @@ class WiringTest(unittest.TestCase):
             write_settings(folder, {"version": 5, "expAiTunnels": True, "roadSigns": False, "expDropRails": False,
                                     "expCliffWalls": False})
             env = {}
-            self.assertEqual(start.experimental_env(folder, env), ["expAiTunnels"])
-            self.assertEqual(env, {"BNE_AI_TUNNELS": "on"})
+            self.assertEqual(start.experimental_env(folder, env), ["expAiTunnels", *WEATHER])
+            self.assertEqual(env, {"BNE_AI_TUNNELS": "on", **WEATHER_ENV})
             env = {}
             self.assertEqual(start.experimental_env(os.path.join(folder, "none"), env), list(DEFAULT_ON))
             self.assertEqual(env, DEFAULT_ENV)

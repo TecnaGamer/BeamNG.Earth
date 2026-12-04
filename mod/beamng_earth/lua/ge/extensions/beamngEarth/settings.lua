@@ -35,13 +35,19 @@ M.VERSION = 5     -- 2: town signs on by default (a version-1 file's townSigns =
                   -- 3: road signs off by default, a real switch (a version-2 file's roadSigns = true was the hidden default)
                   -- 4: the generated ground by default (groundSource; a version-3 file's expGenGround = false was the
                   --    Experimental switch's default, not a choice of the photos: server srvrestart.GROUND_SOURCE_SINCE)
-                  -- 5: road signs, guard rails at drops and rock faces on by default (M.DEFAULT_ON; a version-4-or-
+                  -- 5: road signs, guard rails at drops, rock faces and the weather switches but New puddles (server)
+                  --    on by default, also the Weather page's New puddle look (M.DEFAULT_ON, M.CLIENT_DEFAULT_ON; a version-4-or-
                   --    older file's false was the old default: server experimental.DEFAULT_ON / DEFAULT_ON_SINCE)
 -- The Experimental switches on by default, each with the version that made it so (tq279, the user 2026-12-04; server
 -- experimental.DEFAULT_ON_SINCE, the same table): a file older than that had it off as the old default, so M.load turns
 -- it on there once; a false saved in a file of that version or newer is the player's choice and stays. A switch made
 -- default-on later gets its own (higher) version here, so the earlier ones' saved offs stay (Codex r277 #8)
-M.DEFAULT_ON = { roadSigns = 5, expDropRails = 5, expCliffWalls = 5 }
+M.DEFAULT_ON = { roadSigns = 5, expDropRails = 5, expCliffWalls = 5,
+  expWinter = 5, expWetRoads = 5, expLeafCycle = 5, expLocalSnow = 5, expLocalRoadState = 5 }
+-- (the weather switches joined version 5, the user 2026-12-04: "Turn all on for 1.11"; New puddles (server),
+-- expPuddlesV2, stays off: a keyed build switch, on by default it would move the decision archives' key. Not server
+-- switches but on by default from the same version, with the same migration: the Weather page's New puddle look)
+M.CLIENT_DEFAULT_ON = { weatherPuddleLook = 5 }
 M.BUTTON_ID = 'beamngEarth-settings' -- index.js: the pause tab's first page button (earthSettingsStore.js pageId)
 M.LEVEL_ID = 'beamng_earth'
 
@@ -132,10 +138,11 @@ M.SCHEMA = {
   -- the grip follows the weather shown (wet, damp roads) and aquaplaning in its puddles and heavy rain (the user,
   -- 2026-11-26: "yes, plus deep-water aquaplaning")
   weatherWetGrip = { kind = 'bool', default = true, label = 'Wet roads' },
-  -- the puddle plan R1 (~/bnge-tests/puddles/PLAN_FINAL.md, D10: off until the in-game review): puddles that look like
+  -- the puddle plan R1 (~/bnge-tests/puddles/PLAN_FINAL.md, D10: off until the in-game review; on by default since version 5,
+  -- M.CLIENT_DEFAULT_ON, the user 2026-12-04): puddles that look like
   -- water (the sky mirrored) and fill by how much it rained (wetstate.lua's one wet state, also the wet look's and the
   -- grip's), no rain film under cover
-  weatherPuddleLook = { kind = 'bool', default = false, label = 'New puddle look' },
+  weatherPuddleLook = { kind = 'bool', default = true, label = 'New puddle look' },
   -- the weather sounds: the mod's pre-recorded files, or played live by the world server (native/weathersynth;
   -- liveaudio.lua), which falls back to the files by itself when the live sound fails (the user, 2026-11-25)
   weatherSoundSource = { kind = 'enum', default = 'prerecorded', values = { 'prerecorded', 'live' }, label = 'Weather sounds' },
@@ -246,12 +253,12 @@ M.SCHEMA = {
   expNewSidewalks = { kind = 'bool', default = false, label = 'New sidewalks' },
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
-  expWinter = { kind = 'bool', default = false, label = 'Winter' },
-  expWetRoads = { kind = 'bool', default = false, label = 'Wet roads' },
+  expWinter = { kind = 'bool', default = true, label = 'Winter' },
+  expWetRoads = { kind = 'bool', default = true, label = 'Wet roads' },
   expPuddlesV2 = { kind = 'bool', default = false, label = 'New puddles (server)' },
-  expLeafCycle = { kind = 'bool', default = false, label = 'Leaf cycle' },
-  expLocalSnow = { kind = 'bool', default = false, label = 'Local snow' },
-  expLocalRoadState = { kind = 'bool', default = false, label = 'Local road state' },
+  expLeafCycle = { kind = 'bool', default = true, label = 'Leaf cycle' },
+  expLocalSnow = { kind = 'bool', default = true, label = 'Local snow' },
+  expLocalRoadState = { kind = 'bool', default = true, label = 'Local road state' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -483,8 +490,10 @@ function M.load(path)
     -- (road signs, guard rails at drops and rock faces became on by default with version 5, 2026-12-04: a file from
     -- before had false as the old default, not as a choice; the server reads it so too, experimental.DEFAULT_ON_SINCE.
     -- After the version-3 line above, which this overrides for road signs)
-    for k, since in pairs(M.DEFAULT_ON) do
-      if (tonumber(data.version) or 1) < since then values[k] = true end
+    for _, t in ipairs({ M.DEFAULT_ON, M.CLIENT_DEFAULT_ON }) do
+      for k, since in pairs(t) do
+        if (tonumber(data.version) or 1) < since then values[k] = true end
+      end
     end
   elseif ok and data ~= nil then
     warnings[#warnings + 1] = 'settings file is not an object'

@@ -194,7 +194,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   sidewalks, markings, bridges and buildings, puddles that fill in the low spots, along kerbs and in worn wheel ruts and
   dry up after the rain, wet roads that lose grip in the rain you see (and aquaplaning in deep puddles and heavy rain
   at speed), and rain sounds that follow the rain's strength and go muffled under cover. An experimental "New puddle
-  look" (Weather page) makes the puddles still water mirroring the grey sky and the wet streets reflect an overcast sky, the puddles filled by how much it has
+  look" (Weather page, on by default and still being tested) makes the puddles still water mirroring the grey sky and the wet streets reflect an overcast sky, the puddles filled by how much it has
   rained (the same for everyone in multiplayer with the host's weather), with no water film in tunnels.
   An experimental "Weather sounds: Live" setting has the app make the thunder live (the rain stays the pre-recorded
   loops for now), through your default audio device at the game's volume, with the pre-recorded sounds as the fallback.
@@ -461,7 +461,9 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   switch each stands for: server/experimental.py). **Road signs**, **Guard rails at drops** and **Rock faces in deep
   road cuts** are on by default (a settings file from before 1.11 gets them on once; an off chosen since is kept); the
   decision builder, the BeamMP helper and `tools/bake_area.py` use the same defaults, while tests, gates and the corpus
-  run with every switch off. With a switch away from its default, the server may build some places itself (the
+  run with every switch off. The weather switches **Winter**, **Wet roads**, **Leaf cycle**, **Local snow** and
+  **Local road state** are on by default as well, from the same update (New puddles (server) stays off: it is in the
+  shared world data's key), and so is the Weather page's **New puddle look**. With a switch away from its default, the server may build some places itself (the
   shared prebuilt world data is made for the defaults) and rebuilds places you visited. **Road signs** and **Dutch road
   signs**; **Revamped roads** (an experimental Preview, off by default; the road revamp is still in progress and some places may look worse than with it off. One switch for all its parts: lane and width changes that aim to follow what the road's speed needs, deck curves by speed, footbridges that should not block the road, abandoned railways that should not cross roads, racetracks that aim to keep their surface and get no street poles along them); **French and European road scenery** (each European country's guardrails, sign faces, bus stops and street
   edges; in France also its markings, bend and traffic signs, speed cameras, utility poles and regional houses);
@@ -472,7 +474,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
-  **Show the older world while rebuilding** (after an update); **Winter** (off by default and still being tested; `BNE_WINTER=on`: roads get slippery
+  **Show the older world while rebuilding** (after an update); **Winter** (on by default and still being tested; `BNE_WINTER=on`: roads get slippery
   when the real weather brings snow, slush, frost or ice, from an hourly snow model of the last 10 days' weather; main
   roads are cleared and salted first and bridges freeze first; the road's condition shows in the status bar; broadleaf
   trees go bare tree by tree in their winter, near and far, a few oaks and young beeches keeping their dead leaves; snow

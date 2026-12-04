@@ -638,8 +638,9 @@ class SettingsReadOnceTest(unittest.TestCase):
                 for p in reversed(ps):
                     p.stop()
         self.check(env, got)
-        self.assertEqual(ids, ["roadSigns", "expDropRails", "expCliffWalls", "expAiTunnels"])   # (a version-4 file: the
-        # default-on switches on, tq279)
+        self.assertEqual(ids, ["roadSigns", "expDropRails", "expCliffWalls", "expAiTunnels", "expWinter", "expWetRoads",
+                               "expLeafCycle", "expLocalSnow", "expLocalRoadState"])   # (a version-4 file: the
+        # default-on switches on, tq279; the weather ones too, commit 2)
 
     def raising_reads(self):
         """experimental.read_settings raises first (RecursionError: a deeply nested file), A after (the page saved)."""

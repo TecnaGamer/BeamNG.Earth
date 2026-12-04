@@ -1,7 +1,7 @@
 {
   "comment": "Experimental default-on switches (tq279): what the mod's settings.lua M.load holds and what the server's experimental.value() reads for the same settings file must agree. Read by mod/tests/test_settings.lua and server/tests/test_experimental.py. 'file' absent: no settings file; 'unreadable': a broken file. 'expect': the value of each listed switch.",
   "cases": [
-    {"name": "no file", "expect": {"roadSigns": true, "expDropRails": true, "expCliffWalls": true, "expRoadBumps": false, "expEntranceFlares": false}},
+    {"name": "no file", "expect": {"roadSigns": true, "expDropRails": true, "expCliffWalls": true, "expRoadBumps": false, "expEntranceFlares": false, "expWinter": true, "expWetRoads": true, "expLeafCycle": true, "expLocalSnow": true, "expLocalRoadState": true, "expPuddlesV2": false}},
     {"name": "unreadable file", "unreadable": true, "expect": {"roadSigns": true, "expDropRails": true, "expCliffWalls": true, "expRoadBumps": false}},
     {"name": "v2 roadSigns true", "file": {"version": 2, "roadSigns": true, "expRoadBumps": true}, "expect": {"roadSigns": true, "expDropRails": true, "expCliffWalls": true, "expRoadBumps": true}},
     {"name": "v3 all false", "file": {"version": 3, "roadSigns": false, "expDropRails": false, "expCliffWalls": false, "expEntranceFlares": false}, "expect": {"roadSigns": true, "expDropRails": true, "expCliffWalls": true, "expEntranceFlares": false}},
@@ -16,6 +16,10 @@
     {"name": "v5 as a string", "file": {"version": "5", "roadSigns": false}, "expect": {"roadSigns": false, "expDropRails": true}},
     {"name": "v4.5", "file": {"version": 4.5, "roadSigns": false}, "expect": {"roadSigns": true}},
     {"name": "version not a number", "file": {"version": "x", "roadSigns": false, "expRoadBumps": true}, "expect": {"roadSigns": true, "expRoadBumps": true}},
-    {"name": "v5 null", "file": {"version": 5, "expDropRails": null}, "expect": {"expDropRails": true}}
+    {"name": "v5 null", "file": {"version": 5, "expDropRails": null}, "expect": {"expDropRails": true}},
+    {"name": "v4 weather false", "file": {"version": 4, "expWinter": false, "expWetRoads": false, "expLeafCycle": false, "expLocalSnow": false, "expLocalRoadState": false, "expPuddlesV2": false}, "expect": {"expWinter": true, "expWetRoads": true, "expLeafCycle": true, "expLocalSnow": true, "expLocalRoadState": true, "expPuddlesV2": false}},
+    {"name": "v5 weather false", "file": {"version": 5, "expWinter": false, "expWetRoads": false, "expLeafCycle": false, "expLocalSnow": false, "expLocalRoadState": false}, "expect": {"expWinter": false, "expWetRoads": false, "expLeafCycle": false, "expLocalSnow": false, "expLocalRoadState": false}},
+    {"name": "v5 winter false, others missing", "file": {"version": 5, "expWinter": false}, "expect": {"expWinter": false, "expWetRoads": true}},
+    {"name": "v5 puddles true", "file": {"version": 5, "expPuddlesV2": true}, "expect": {"expPuddlesV2": true, "expWinter": true}}
   ]
 }

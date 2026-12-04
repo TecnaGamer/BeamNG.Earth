@@ -103,13 +103,20 @@ IDS = tuple(f[0] for f in FEATURES)
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on
 # by default (and hidden) before version 3, its true then was the old default, not the player's choice
 SINCE_VERSION = {"roadSigns": 3}
-# The switches on by default (the user, 2026-12-04, tq279: the plan-neutral three, revisit.PLAN_NEUTRAL, so the plans'
-# and facts' keys and the shared archives stay the old default's). A settings file older than DEFAULT_ON_SINCE
+# The switches on by default (the user, 2026-12-04, tq279: the plan-neutral three, revisit.PLAN_NEUTRAL, and the
+# weather ones, revisit.NOT_SWITCHES, so the plans' and facts' keys and the shared archives stay the old default's). A settings file older than DEFAULT_ON_SINCE
 # (settings.lua M.VERSION 5) had these off as the old default, not as a choice: they count as on there (the v5
 # migration, settings.lua M.DEFAULT_ON); from that version a player's false is kept. Per switch (Codex r277 #8): a
 # switch made default-on in a later version gets that version here and in settings.lua M.DEFAULT_ON, so the v5 offs of
 # the earlier ones stay. On is "on" as the old opt-in was (the same keys); off adds nothing (the old default's keys).
-DEFAULT_ON_SINCE = {"roadSigns": 5, "expDropRails": 5, "expCliffWalls": 5}
+# The weather switches join the same version-5 group (the user, 2026-12-04: "Turn all on for 1.11"): all of them
+# revisit.NOT_SWITCHES (live weather; the snow photos keyed by their own specs, snowcover.key_parts), so no key moves.
+# expPuddlesV2 (BNE_PUDDLES=v2) stays off by default: it is a keyed build switch, not proven plan-neutral (R2 will
+# change the skins' puddles, test_plan_neutral NOT_LISTED), and on by default it would move every default player's
+# plans' and facts' keys and the decision archives' vkey (1.10's archives all missed). The client's look (the Weather
+# page's New puddle look, settings.lua M.CLIENT_DEFAULT_ON) is on by default without it.
+DEFAULT_ON_SINCE = {"roadSigns": 5, "expDropRails": 5, "expCliffWalls": 5,
+                    "expWinter": 5, "expWetRoads": 5, "expLeafCycle": 5, "expLocalSnow": 5, "expLocalRoadState": 5}
 DEFAULT_ON = frozenset(DEFAULT_ON_SINCE)
 OFF_VALUES = ("", "off", "0", "no", "false")    # (an environment value that leaves a switch off: env_value)
 

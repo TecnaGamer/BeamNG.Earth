@@ -69,9 +69,10 @@ What changed in each release of BeamNG.Earth, newest first.
   them instead of being smoothed flat (dirt roads and tracks keep their profiles), which should work best where the elevation comes from lidar; on the coarser global
   elevation roads may get bumpier. Motorways and trunk roads should be unchanged.
 - **New puddles (server) (Experimental, off by default)**: the world server sends the last day of real rain. This only sends the rain history: the mod uses it only when
-  **New puddle look** on the Weather page is also on (both are off by default), and then you should arrive after a
+  **New puddle look** on the Weather page is also on (New puddle look is on by default, New puddles (server) stays off
+  by default because it changes the key of the prebuilt shared world data), and then you should arrive after a
   wet morning to puddles (see New puddle look below).
-- **Winter (Experimental, off by default; Experimental page, then Restart world server): snowy streets.** Winter is still
+- **Winter (Experimental, on by default, can be switched off; Experimental page, then Restart world server): snowy streets.** Winter is still
   being tested: with it on, the snow, the bare trees and the roads' grip should follow the real weather, but some places
   may show too little or too much snow, and the world server downloads more weather data while it is on. Turn it off on
   the Experimental page if it costs you frame rate. With Winter on, streets look like their real winter state by road class:
@@ -79,12 +80,12 @@ What changed in each release of BeamNG.Earth, newest first.
   wheel tracks, road markings fading under the snow, snowbanks along plowed roads that grow with each storm and go
   grey with dirt over the days after (never across junctions, crossings or bridges), sidewalks shovelled on main
   streets and some residential frontages and trampled or covered elsewhere, and white bridge decks.
-- **Local road state (Experimental, needs Winter).** The snow on road markings, bridge decks, sidewalks and
+- **Local road state (Experimental, on by default, needs Winter).** The snow on road markings, bridge decks, sidewalks and
   snowbanks is worked out for every stretch of road round you (about 250 m) by its own height and slope, so a mountain
   road can be white above the snowline and bare below it in the same view. A change rolls through the area a few
   stretches at a time instead of switching the whole map at once, and wet sidewalks and markings darken stretch by
   stretch as well.
-- **Local snow (Experimental, needs Winter).** The snow on the ground is worked out for every area round you by
+- **Local snow (Experimental, on by default, needs Winter).** The snow on the ground is worked out for every area round you by
   height and slope, from that area's own weather and NOAA's daily satellite snow map: mountains are white above
   their real snowline (lower on slopes facing away from the sun once the snow starts melting), valleys and mild
   places stay bare unless it really snowed there, and high peaks keep their old snow through dry spells.
@@ -95,7 +96,7 @@ What changed in each release of BeamNG.Earth, newest first.
   keep most of their trees green through the winter. Reduced the bare trees' popping between their detail levels:
   their twigs keep the same density from near to far, so a crown no longer thins out and then turns into a dark solid
   mass at a distance.
-- **Leaf cycle (Experimental, with Winter).** Broadleaf trees follow the real date at the place: in autumn they colour
+- **Leaf cycle (Experimental, on by default, with Winter).** Broadleaf trees follow the real date at the place: in autumn they colour
   and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates
   follow the latitude, the height and the climate (maritime places keep their leaves longer, the far north loses them
   sooner).
@@ -118,7 +119,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - **Puddles**: in rain, water collects in the low points of roads, along the kerbs and in the wheel ruts of worn
   roads: mirror-like water that reflects the sky and the street. They grow as it keeps raining and shrink as the road
   dries.
-- **New puddle look (Experimental, Weather page, off by default)**: puddles that look like still water mirroring the grey
+- **New puddle look (Experimental, Weather page, on by default, can be switched off)**: puddles that look like still water mirroring the grey
   sky (dark at night), wet streets that reflect an overcast sky rather than a sunny one, and puddles that fill by how much it has rained: a drizzle only
   wets the road, an hour of heavy rain fills them, and the deep ones stay for hours after. The roads' wetness and grip
   follow the same water, the same on every computer; in multiplayer with the host's real weather everyone sees the
@@ -278,6 +279,13 @@ What changed in each release of BeamNG.Earth, newest first.
   the next world server restart. Settings saved by an earlier version had them off as the old default, so the update
   turns them on once for existing players too; an off you choose from now on is kept. Places you visited before may be
   built again once. They change no road plans, so the prebuilt shared world data should still be used.
+- **Winter**, **Wet roads**, **Leaf cycle**, **Local snow**, **Local road state** (Experimental page) and **New puddle
+  look** (Weather page) are now on by default too. They are still being tested: some places may show too little or too
+  much snow, and the world server downloads more weather data with them on. Each can be switched off again (the
+  Experimental ones from the next world server restart). As with the switches above, settings saved by an earlier
+  version had them off as the old default, so the update turns them on once; an off you choose from now on is kept.
+  They change no road plans and no shared world data keys. **New puddles (server)** stays off by default: it changes
+  the key of the prebuilt shared world data, so turning it on makes the server build places itself.
 - With the weather set to Off, the mod should do much less weather work each frame: the per-frame level lookups stop once the
   active effects have finished winding down (the fog work, 4 times a second, can still run with a fixed view distance or
   in the high 3D map), and a wet look, aquaplaning or storm effect that fails should no longer
