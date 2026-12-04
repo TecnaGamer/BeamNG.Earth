@@ -11,8 +11,10 @@ it (the four corners of its lattice cell) weighted bilinearly, so it is the same
 continuous across every seam by construction (the weights are). The elevation is the grader's (plan_store.elev): the mesh reads it
 in its own frame (the ENU heights, railways.point_ground), the grader as the DEM's heights, each with its own lattice (a
 frame's), so the mesh's bed is the bed the ground is graded to to within the nodes' blending. Pure given its inputs; BNE_RAIL_PROFILE=off keeps the per-window beds."""
+import hashlib
 import math
 import os
+import struct
 import threading
 from collections import OrderedDict
 
@@ -45,6 +47,17 @@ _NODES = OrderedDict()              # (anchor key, ix, iy) -> ({(fid, kind): gro
 _NODES_LOCK = threading.Lock()      # (road tiles are built on several threads)
 _NODES_PTS = [0]
 _EMPTY = ({}, None)                 # (a node with no lines)
+# earthfast.rail_join_beds answers kept by the exact bytes of every argument (_join_flat): the kernel is pure (no state,
+# thread, file or environment read: native/earthfast/src/railbeds.rs), so a kept answer is the bytes a call returns. A
+# node that read short is never kept (_node) and is made again at every ask, with the same inputs each time until an
+# input lands: 2069 of 2128 makes at Sunnyside Yard, the join 25.7 of a cell's 103 make CPU-s (tq265). The reads, the
+# faults and the profile above the join are made as before; only the join's own CPU is saved. BNGE_RAIL_JOIN_MEMO=off:
+# every join computed (the same bytes).
+JOIN_MEMO_ON = os.environ.get("BNGE_RAIL_JOIN_MEMO", "on") not in ("off", "0", "false")
+JOIN_MEMO_BYTES = 32 << 20          # bytes of kept answers (8 a point), least recently used let go
+_JOINS = OrderedDict()              # blake2b-256 of the arguments -> the answer (read-only float64 array)
+_JOINS_LOCK = threading.Lock()
+_JOINS_BYTES = [0]
 
 
 def _cm(xy):
@@ -78,14 +91,46 @@ def _smooth_flat(xy, off, z, which):
 
 
 def _join_flat(rails, xy, off, z, inside):
-    """join_beds of the beds z (end to end, as _flat's xy / off) of rails: the beds end to end."""
+    """join_beds of the beds z (end to end, as _flat's xy / off) of rails: the beds end to end (a new array each
+    call)."""
     fast.require(209, "rail_join_beds")
     ids = {}
     group = np.array([ids.setdefault(r[0], len(ids)) for r in rails], np.int64)
     elig = np.array([k == "ground" and c != "tram" for _f, c, k, _xy in rails], bool)
     box = tuple(float(v) for v in inside) if inside is not None else (math.nan,) * 4
-    return fast._ef.rail_join_beds(xy, off, np.ascontiguousarray(z, np.float64), group, elig, box, JOIN_M,
-                                   JOIN_INTERIOR_M, JOIN_REACH_M)
+    z = np.ascontiguousarray(z, np.float64)
+    args = (xy, off, z, group, elig, box, JOIN_M, JOIN_INTERIOR_M, JOIN_REACH_M)
+    if not JOIN_MEMO_ON:
+        return fast._ef.rail_join_beds(*args)
+    mk = _join_key(*args)
+    with _JOINS_LOCK:
+        got = _JOINS.get(mk)
+        if got is not None:
+            _JOINS.move_to_end(mk)
+    if got is not None:
+        return got.copy()
+    out = fast._ef.rail_join_beds(*args)
+    kept = np.array(out, np.float64, copy=True)
+    kept.flags.writeable = False
+    with _JOINS_LOCK:
+        if mk not in _JOINS and kept.nbytes <= JOIN_MEMO_BYTES:
+            _JOINS[mk] = kept
+            _JOINS_BYTES[0] += kept.nbytes
+            while _JOINS_BYTES[0] > JOIN_MEMO_BYTES and _JOINS:
+                _JOINS_BYTES[0] -= _JOINS.popitem(last=False)[1].nbytes
+    return out
+
+
+def _join_key(xy, off, z, group, elig, box, join_m, interior_m, reach_m):
+    """_join_flat's memo key: every argument of rail_join_beds, each array as its dtype, shape and C-order bytes, the
+    floats as their IEEE bytes (a NaN box, -0.0 kept apart from 0.0)."""
+    h = hashlib.blake2b(digest_size=32)
+    for a in (xy, off, z, group, elig):
+        a = np.asarray(a)
+        h.update(repr((a.dtype.str, a.shape)).encode())
+        h.update(a.tobytes())
+    h.update(struct.pack("<7d", *box, join_m, interior_m, reach_m))
+    return h.digest()
 
 
 def join_beds(rails, zbs, inside=None):
@@ -120,13 +165,16 @@ def _find(node, fid, kind, cm):
 
 
 def clear_memory():
-    """The kept nodes and tunnels let go (budget.register_shed; up to NODE_MEMO_POINTS: ~44 MB of a Baltimore road
-    process)."""
+    """The kept nodes, tunnels and joins let go (budget.register_shed; up to NODE_MEMO_POINTS: ~44 MB of a Baltimore
+    road process, JOIN_MEMO_BYTES more)."""
     with _NODES_LOCK:
         _NODES.clear()
         _NODES_PTS[0] = 0
     with _TUNNELS_LOCK:
         _TUNNELS.clear()
+    with _JOINS_LOCK:
+        _JOINS.clear()
+        _JOINS_BYTES[0] = 0
 
 
 def _points(node):
