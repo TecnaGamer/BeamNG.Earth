@@ -227,7 +227,8 @@ class _State:
                 if self.grading and getattr(self, "plan_store", None) is None:
                     # (one store for every anchor: the plans are the planning regions', whatever the anchor)
                     self.plan_store = gradingmod.PlanStore(
-                        self.md, plan_elev, self.widths)
+                        self.md, plan_elev, self.widths,
+                        self.surface.urban if getattr(self, "surface", None) is not None else None)
                     # (its tunnels' drowned question asked of the road tiles' chain store: resolved once for both)
                     self.plan_store.tunnel_store = lambda: self.__dict__.get("chain_stores", {}).get("tunnels")
                 grader = (gradingmod.Grader(frame, self.md, self.plan_store.elev, self.widths,
@@ -2555,7 +2556,7 @@ def _frame_grader(frame):
     with _s.lock:
         if getattr(_s, "plan_store", None) is None:     # (one store for every frame: _State.anchor's)
             _s.plan_store = gradingmod.PlanStore(
-                _s.md, plan_elev, _s.widths)
+                _s.md, plan_elev, _s.widths, _s.surface.urban if _s.surface is not None else None)
             _s.plan_store.tunnel_store = lambda: _s.__dict__.get("chain_stores", {}).get("tunnels")
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
