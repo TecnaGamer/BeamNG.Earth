@@ -2053,28 +2053,74 @@ def shoulder(spec):
     return SHOULDER_M
 
 
-def _twin_trimmed(secs, rec=None):
+def _twin_trimmed(secs, rec=None, portals=None):
     """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
     one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
     other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
-    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). Pure."""
-    cov = [n for n, sec in enumerate(secs) if sec[4] and len(sec[2]) >= 2]
-    if len(cov) < 2:
+    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). A tube's covered run (its
+    covered sections one after the other, each joined to the next) is paired and cut whole, at its portals only: an end
+    is cut back to its twin's where both are portals (portals: _tunnel_sections', {(fid, end's xy rounded): is a
+    portal}; None: every end is one); a section ends where it is cut. Paired section by section, the sections a tube
+    has under a deck (roads.under_ceiling) were cut at their joins, gaps of 7-8 m in the covers inside the hill, each
+    taken for an entrance, and a short section paired with its twin's last was cut back to that twin's portal: the
+    ground at a service road's deck end over them went down to the tubes' floor, a 6.8 m step (Porte Maillot's
+    9eeccc1a, #269). Pure."""
+    runs = []               # [[index in secs]]: the covered runs
+    for n, sec in enumerate(secs):
+        if not sec[4] or len(sec[2]) < 2:
+            continue
+        base, _, k = str(sec[0]).rpartition("#")
+        if runs:
+            pn = secs[runs[-1][-1]]
+            pb, _, pk = str(pn[0]).rpartition("#")
+            if (pb == base and pk.isdigit() and k.isdigit() and int(k) == int(pk) + 1
+                    and np.allclose(np.asarray(pn[2])[-1], np.asarray(sec[2])[0], atol=1e-6)):
+                runs[-1].append(n)
+                continue
+        runs.append([n])
+    if len(runs) < 2:
         return secs
-    parts = [(secs[n][0], secs[n][1], np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64), 0.0)
-             for n in cov]
+    parts, spans = [], []   # (each run as twin_tunnels takes a part; each run's sections' [start, end) in its points)
+    for run in runs:
+        xs, zs, sp, at = [], [], [], 0
+        for q, n in enumerate(run):
+            xy, z = np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64)
+            if q:
+                xy, z, at = xy[1:], z[1:], at - 1       # (a join is one point, its section's last and the next's first)
+            sp.append((at, at + len(np.asarray(secs[n][2]))))
+            at += len(np.asarray(secs[n][2]))
+            xs.append(xy)
+            zs.append(z)
+        parts.append((secs[run[0]][0], secs[run[0]][1], np.concatenate(xs), np.concatenate(zs), 0.0))
+        spans.append(sp)
     out = list(secs)
+
+    def mouth(q, at):
+        n = runs[q][0 if at == 0 else -1]
+        xy = np.asarray(secs[n][2], np.float64)
+        return True if portals is None else bool(portals.get((str(secs[n][0]), tuple(np.round(xy[at], 3))), True))
     for i, j, _mid, _w in roadsmod.twin_tunnels(parts, rec):
         for a, b in ((i, j), (j, i)):
             xa, xb = parts[a][2], parts[b][2]
             ub = xb[-1] - xb[0]
             ub = ub / max(float(dnp.hypot(*ub)), 1e-9)
             t = dnp.matmul(xa - xb[0], ub)                   # along b, from its start
-            keep = (t >= 0.0) & (t <= float(dnp.matmul(xb[-1] - xb[0], ub)))
-            if keep.sum() >= 2 and not keep.all():
-                fid, spec, xy, z, kind = secs[cov[a]]
-                k = np.flatnonzero(keep)
-                out[cov[a]] = (fid, spec, np.asarray(xy)[k[0]:k[-1] + 1], np.asarray(z)[k[0]:k[-1] + 1], kind)
+            outside = [(t < 0.0) & mouth(b, 0), (t > float(dnp.matmul(xb[-1] - xb[0], ub))) & mouth(b, -1)]
+            lo, hi = 0, len(t) - 1
+            for side in outside:            # (the run past b's portal from each of a's ends that is a portal itself)
+                if mouth(a, 0):
+                    while lo <= hi and side[lo]:
+                        lo += 1
+                if mouth(a, -1):
+                    while hi >= lo and side[hi]:
+                        hi -= 1
+            if hi - lo < 1 or (lo == 0 and hi == len(t) - 1):
+                continue
+            for n, (s0, s1) in zip(runs[a], spans[a]):
+                fid, spec, xy, z, kind = out[n]
+                k0, k1 = max(lo, s0) - s0, min(hi + 1, s1) - s0     # (its points within the run's kept stretch)
+                k1 = max(k1, k0)
+                out[n] = (fid, spec, np.asarray(secs[n][2])[k0:k1], np.asarray(secs[n][3])[k0:k1], kind)
     return out
 
 
@@ -2499,7 +2545,7 @@ class _Planner:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
             covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M, _tunnel_feature(f + TUNNEL_TAG))
-                      for f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
+                      for f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs, portals) if k and len(xy) >= 2]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
