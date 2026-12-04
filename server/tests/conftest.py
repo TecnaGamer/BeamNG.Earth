@@ -60,3 +60,17 @@ def _store_kept():
 _no_plan_store_remembered = pytest.fixture(autouse=True)(_store_kept)
 _no_plan_store_remembered_by_class = pytest.fixture(autouse=True, scope="class")(_store_kept)
 _no_plan_store_remembered_by_module = pytest.fixture(autouse=True, scope="module")(_store_kept)
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _roads_keep_right():
+    """The roads' driving side (roads.DRIVING_SIDE_HOOK, the server's and the block workers' country lookup, GitHub
+    fork #341): the suite's roads keep right; a test of left-hand traffic sets the hook to its own side
+    (test_roads.driving_side; drivability.measure: each site its country's). Before any class's setup reads a road."""
+    import sys
+    server = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import roads
+    roads.DRIVING_SIDE_HOOK = lambda _lat, _lon: False
+    yield

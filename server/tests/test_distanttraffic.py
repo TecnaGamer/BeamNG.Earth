@@ -15,7 +15,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import distanttraffic as dt
-from test_roads import FRAME, features, flat, rules
+from test_roads import FRAME, driving_side, features, flat, rules
 import test_server
 
 BOX = (-1000, -1000, 1000, 1000)
@@ -96,10 +96,11 @@ class RoutesTest(unittest.TestCase):
                 self.assertTrue(all(abs(p[2] - 10) < 0.1 for p in path["points"]))
 
     def test_divided_carriageways_follow_shared_direction_rules(self):
-        f = features([[(0, 0), (600, 0)], [(0, 12), (600, 12)]], ["primary"] * 2)
-        f.attrs['name'] = np.array(['Avenue', 'Avenue'])
         for left in (False, True):
-            specs = dt.roads.road_specs(f, left_hand=left)
+            with driving_side(left):        # (the layer's own side: made within it, #341)
+                f = features([[(0, 0), (600, 0)], [(0, 12), (600, 12)]], ["primary"] * 2)
+                f.attrs['name'] = np.array(['Avenue', 'Avenue'])
+                specs = dt.roads.road_specs(f)
             self.assertEqual({sp.dir for sp in specs}, {1, -1})
             paths = dt.build(FRAME, [f], flat, BOX, left_hand=left)
             for i, sp in enumerate(specs):
@@ -107,6 +108,8 @@ class RoutesTest(unittest.TestCase):
                 self.assertEqual(int(path['id'].rsplit(':', 1)[1]), sp.dir)
                 dx = path['points'][-1][0] - path['points'][0][0]
                 self.assertGreater(dx * sp.dir, 0)
+        f = features([[(0, 0), (600, 0)], [(0, 12), (600, 12)]], ["primary"] * 2)     # (the suite's side, right)
+        f.attrs['name'] = np.array(['Avenue', 'Avenue'])
         f.rules['oneway'] = rules([(0, -1.), (1, 1.)], 'float')
         explicit = dt.build(FRAME, [f], flat, BOX)
         self.assertEqual({p['id'] for p in explicit}, {'id000:g0c0:-1', 'id001:g0c0:1'})

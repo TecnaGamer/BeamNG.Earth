@@ -489,14 +489,14 @@ def _deck_z(decks, fid, x, y):
     return got
 
 
-def _section_shifts(feats_list, placement, urban_fn=None, widths=None, left_hand=False):
+def _section_shifts(feats_list, placement, urban_fn=None, widths=None):
     """road id -> m the lanes of its sections (lanesections.split) stand off its line at most: where roads.Placement
     moves each section's line (its placement=*, its lanes' layout: road_layout), at its line's points."""
     out = {}
     for f in feats_list:
         if f is None or lanesections.PROFILE not in f.attrs:
             continue
-        specs, bridge = roads.road_specs(f, urban_fn, widths, left_hand), roads.bridge_specs(f)
+        specs, bridge = roads.road_specs(f, urban_fn, widths), roads.bridge_specs(f)
         for i, fid in enumerate(f.ids):
             if not lanesections.profile(f, i):
                 continue
@@ -658,9 +658,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     road_routes de_routes, priority: the map's stop and give-way points, secrossings.nodes'; _signals, _give_way).
     The graph's "trafficProfile": the adaptive traffic amount's profile of its centre (_traffic_profile)."""
     cx, cy = centre
-    placement = roads.placement_context(feats_list, urban_fn, widths, left_hand)    # (as the road tiles draw them)
+    placement = roads.placement_context(feats_list, urban_fn, widths)    # (as the road tiles draw them)
     # (a lane section's nodes read its road's deck / tunnel floor and the other way round: _Roads)
-    shifts = _section_shifts(feats_list, placement, urban_fn, widths, left_hand)         if (decks or tunnels or open_tunnels) else {}
+    shifts = _section_shifts(feats_list, placement, urban_fn, widths)         if (decks or tunnels or open_tunnels) else {}
     decks = _Roads(decks, shifts) if decks else decks
     tunnels = _Roads(tunnels, shifts) if tunnels else tunnels
     open_tunnels = _Roads(open_tunnels, shifts) if open_tunnels else open_tunnels
@@ -696,7 +696,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
-        rspecs = roads.road_specs(feats, urban_fn, widths, left_hand)      # the roads the road tiles (and their props) see
+        rspecs = roads.road_specs(feats, urban_fn, widths)      # the roads the road tiles (and their props) see
         bspecs = roads.bridge_specs(feats)
         tspecs = roads.tunnel_specs(feats)
         specs = [sp if sp is not None else bs if bs is not None else ts for sp, bs, ts in zip(rspecs, bspecs, tspecs)]
@@ -732,7 +732,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 continue
             if rspecs[i] is not None:
                 tp = roads.joint_desc(copies.get(fid, [(feats, i)]),
-                                      lambda f: roads.road_tapers(f, urban_fn, widths, left_hand))
+                                      lambda f: roads.road_tapers(f, urban_fn, widths))
                 for ring_ll in roads.ground_parts(feats, i):
                     ring_ll = placement.ring(frame, feats, i, np.asarray(ring_ll, np.float64), rspecs[i], fid)
                     if len(ring_ll) < 2:
@@ -795,7 +795,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     marks[sk] = f"s{fid}_{k}"
             # (where its lanes taper: nodes where their width bends, TAPER_*)
             taper = _taper_half(frame, p, s, w, roads.joint_desc(
-                copies.get(fid, [(feats, i)]), (lambda f: roads.road_tapers(f, urban_fn, widths, left_hand, driving_width))
+                copies.get(fid, [(feats, i)]), (lambda f: roads.road_tapers(f, urban_fn, widths, driving_width))
                 if rspecs[i] is not None else (lambda f: roads.deck_tapers(f, driving_width))))
             if taper is not None:
                 st, dh = taper
@@ -811,8 +811,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 if lines_i is not None:
                     road_copies = copies.get(fid, [(feats, i)])
                     fit = _lane_fit(frame, p, s, rspecs[i], lines_i, roads.joint_desc(
-                        road_copies, lambda f: roads.road_tapers(f, urban_fn, widths, left_hand)), roads.joint_desc(
-                        road_copies, lambda f: roads.lane_moves(f, urban_fn, widths, left_hand)))
+                        road_copies, lambda f: roads.road_tapers(f, urban_fn, widths)), roads.joint_desc(
+                        road_copies, lambda f: roads.lane_moves(f, urban_fn, widths)))
             if fit is not None:
                 st = fit[0]
                 for col in fit[1:]:
@@ -1005,7 +1005,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
         chunks = roads._deck_chunks(
             signal_parts, (cx - window - 200, cy - window - 200, cx + window + 200, cy + window + 200),
             depths=signal_depths, walks=signal_walks,
-            shift_of=roads.deck_shift_fn(frame, feats_list, urban_fn, widths, left_hand),
+            shift_of=roads.deck_shift_fn(frame, feats_list, urban_fn, widths),
             width_of=roads.deck_width_fn(frame, feats_list))
         for ch in chunks:
             if ch.get("deck"):
@@ -1066,7 +1066,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
         import designs
         if designs.reads_here(True, frame, (cx - window - 200, cy - window - 200, cx + window + 200,
                                             cy + window + 200)):
-            de_ctx = _de_context(frame, feats_list, urban_fn, left_hand, de_routes, priority)
+            de_ctx = _de_context(frame, feats_list, urban_fn, de_routes, priority)
     yields, priorities = [], []
     signals = _signals(prop_arms, approaches, nodes, left_hand, set(ring), carriage, signals, country, priority,
                        decks=signal_decks, ground=signal_ground, de_ctx=de_ctx, pieces=pieces, yields=yields,
@@ -1271,7 +1271,7 @@ STOP_BACK_M = 2.0           # the stop point: this far before the junction's wid
 SHORT_APPROACH_M = 15.0
 
 
-def _de_context(frame, feats_list, urban_fn, left_hand, routes, priority):
+def _de_context(frame, feats_list, urban_fn, routes, priority):
     """The road tiles' designs.context for the graph's roads (roads.build_tile's): these cells' roads (joined with the
     lane shards: their priority roads and 30 zones) and their lane shard sign nodes (railtags.sign_nodes), the cells'
     road_routes (routes: the ref ranks), the map's stop and give-way points (priority) and the land cover's town before
@@ -1282,7 +1282,7 @@ def _de_context(frame, feats_list, urban_fn, left_hand, routes, priority):
     for f in feats_list:
         if f is None or len(f) == 0:
             continue
-        got = roads.road_towns(f, urban_fn, left_hand)
+        got = roads.road_towns(f, urban_fn)
         if got is not None:
             for fid, t in zip(f.ids, got):
                 towns.setdefault(str(fid), bool(t))
@@ -1557,6 +1557,21 @@ def border_country(lat, lon):
         germany._fail(e)
         return None
     return str(c).upper() if c else None
+
+
+def driving_left(db, lat, lon, borders=False):
+    """Whether traffic keeps left at (lat, lon): its country's road rules (country_at, road_rules' "rightHandDrive").
+    The roads' one driving side (roads.DRIVING_SIDE_HOOK, set by the server and each block worker: GitHub fork #341)."""
+    return bool(road_rules(country_at(db, lat, lon, borders))["rightHandDrive"])
+
+
+def install_driving_side(db, borders):
+    """The roads' driving side read here: roads.DRIVING_SIDE_HOOK, driving_left of db() (the airports db) and borders()
+    (whether the real borders are asked: the regional scenery is on), each read when a layer asks. Set by each process
+    that builds roads (earthd, each block worker's state, blockworker._State, so the tools making one too), never
+    defaulted (GitHub fork #341)."""
+    import roads
+    roads.DRIVING_SIDE_HOOK = lambda lat, lon: driving_left(db(), lat, lon, borders())
 
 
 def country_at(db, lat, lon, borders=False):
