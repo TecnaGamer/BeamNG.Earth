@@ -58,18 +58,19 @@ What changed in each release of BeamNG.Earth, newest first.
   (slow enough to stop within the visible distance in thick fog); street lamps come on earlier under a dark stormy sky.
 - **Revamped roads (Preview; Experimental, off by default; Experimental page, then Restart world server)**: one switch for the
   road revamp, which is still in progress, so some places may look worse than with it off. It builds lane and width changes
-  by the road's speed, wide rounded cut and fill slopes, bridge decks that follow the road's curve and bank, and highways as
+  by the road's speed, wide rounded cut and fill slopes, bridge decks that aim to follow the road's curve and bank, and highways as
   one continuous road surface, and it changes how footbridges, abandoned railways, level crossings and racetracks are
-  built. Places you visited before are built again once. Please report places that look wrong.
+  built. Road surface overlay and New sidewalks have their own switches and are not part of it. Places you visited before are built again once. Please report places that look wrong.
 - **Road surface overlay (Experimental, off by default)**: a second surface layer on roads with patches, wear and blended
   edges, and markings just above the asphalt. It is still being worked on and in some places the roads may sit below the ground.
 - **New sidewalks (Experimental, off by default)**: town sidewalks built as one joined surface per block, with kerbs that
-  meet at corners and sidewalks that reach the buildings. It is still being worked on, and some kerbs may have small steps.
-- **Roads follow the land (Experimental, off by default)**: roads keep more of the real hills and dips of the ground under
-  them instead of being smoothed flat, which should work best where the elevation comes from lidar; on the coarser global
+  should meet at corners and sidewalks that aim to reach the buildings. It is still being worked on, and some kerbs may have small steps.
+- **Roads follow the land (Experimental, off by default)**: paved and cobbled roads below motorway and trunk class keep more of the real hills and dips of the ground under
+  them instead of being smoothed flat (dirt roads and tracks keep their profiles), which should work best where the elevation comes from lidar; on the coarser global
   elevation roads may get bumpier. Motorways and trunk roads should be unchanged.
-- **New puddles (server) (Experimental, off by default)**: the world server sends the last day of real rain, so you
-  should arrive after a wet morning to puddles (see New puddle look below).
+- **New puddles (server) (Experimental, off by default)**: the world server sends the last day of real rain. This only sends the rain history: the mod uses it only when
+  **New puddle look** on the Weather page is also on (both are off by default), and then you should arrive after a
+  wet morning to puddles (see New puddle look below).
 - **Winter (Experimental, off by default; Experimental page, then Restart world server): snowy streets.** Winter is still
   being tested: with it on, the snow, the bare trees and the roads' grip should follow the real weather, but some places
   may show too little or too much snow, and the world server downloads more weather data while it is on. Turn it off on
