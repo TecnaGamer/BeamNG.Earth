@@ -4006,6 +4006,7 @@ class _Planner:
         the slope of the road beside the Peripherique's trunk at Porte Maillot 0.6 m over the deck the solve made of it
         over the tube under it (#339). A track's span over a road tunnel too, at its deck's underside (_span_unders)."""
         from grade3d import outputs as _g3o
+        from grade3d import region as _g3d_region
         half, ghalf = {}, {}    # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
         for m in self._shape_members(key):
             if m.kind in ("deck", "ground"):
@@ -4029,16 +4030,9 @@ class _Planner:
                     add(xy, z, half[road])
                 elif it[2] == "set" and len(it) > 5 and road in ghalf:
                     on = np.asarray(it[5], bool)
-                    i = 0
-                    while i < len(on):      # (each run of the piece's points on a deck, as its own deck)
-                        if not on[i]:
-                            i += 1
-                            continue
-                        j = i
-                        while j + 1 < len(on) and on[j + 1]:
-                            j += 1
-                        add(xy[i:j + 1], z[i:j + 1], ghalf[road])
-                        i = j + 1
+                    if on.any():            # (each deck from its own ends, as the build draws it: region.deck_lines)
+                        for dxy, dz in _g3d_region.deck_lines(xy, z, _g3d_region.decks_at(self, fid, xy[on])):
+                            add(dxy, dz, ghalf[road])
         return out
 
     def _span_unders(self, key):
