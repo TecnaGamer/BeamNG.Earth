@@ -3,7 +3,9 @@
     order(network) -> [Layer]
 
 The order is OSM's: the kinds first (a deck over what is on the ground, that over a tunnel), then the levels within a
-kind (OSM's layer: stacked decks, a viaduct over a bridge, a track in a tunnel under a street), gradeshapes._over. The
+kind (OSM's layer: stacked decks, a viaduct over a bridge, a track in a tunnel under a street), gradeshapes._over. A
+member on the ground within NEAR_END_M past its own structure's end, where that structure crosses the other path, takes
+the structure's place in the order (_ordered_as: one stretch, one order, #155, across the end). The
 clearance is the headroom the lower needs (its sign's, a truck's 4 m, a train's 6 m) and the upper's structure (a deck's
 depth by its span, a rail deck's, a tunnel's roof), gradeshapes.clearance_need.
 
@@ -13,8 +15,9 @@ the map does not put one path over the other there:
 - two tunnels at one level ("apart"): the one under the other, and the map does not say which;
 - by the levels alone within NEAR_END_M of an end of a path ("merge"): a ramp merging into a deck, mapped crossing it
   one level apart, its end the merge; and by the kinds where each of two paths comes off its structure onto the other's
-  level within NEAR_END_M of the crossing (a path's own structure over its own approach is "joined") (a deck landing on the ground just past where the other, on the ground,
-  leaves a deck of the deck's level): the two meet at one level there, on one structure where their structures end.
+  level within NEAR_END_M of the crossing (a deck landing on the ground just past where the other, on the ground,
+  leaves a deck of the deck's level; a path's own structure over its own approach is "joined"): the two meet at one
+  level there, on one structure where their structures end.
   A light rail in a boulevard's median comes off the boulevard's bridge onto its ground at an intersection 8 m before
   the crossing road's own bridge, of the same level, lands 12 m past it: the road was asked 8.35 m over the tram where
   the two cross at grade under one set of signals (#318);
@@ -74,22 +77,69 @@ def _key(m):
     return _gsh.LEVEL_BAND[m.kind], float(m.level)
 
 
+def _run(network, i):
+    """(path, its parts' keys (_key), lo, hi): the run of parts of member i's path next to its own of its key."""
+    p = network.at[i][0]
+    key = [_key(network.net.m[j]) for j, _f in network.paths[p].parts]
+    lo = hi = network.at[i][1]
+    while lo > 0 and key[lo - 1] == key[lo]:
+        lo -= 1
+    while hi < len(key) - 1 and key[hi + 1] == key[hi]:
+        hi += 1
+    return p, key, lo, hi
+
+
+def _run_ends(network, p, lo, hi):
+    """(arc length along path p where its parts lo..hi begin, where they end)."""
+    path = network.paths[p]
+    return float(path.start[lo]), float(path.start[hi]) + float(network.net.L[path.parts[hi][0]])
+
+
 def _leaves_onto(network, i, s, onto):
     """Whether member i's structure (the parts of its path next to its own of its band and level) ends within
     NEAR_END_M of its arc length s with its path going on there onto a member of order onto (_key)."""
     p, sp = network.path_s(i, s)
+    _p, key, lo, hi = _run(network, i)
+    s0, s1 = _run_ends(network, p, lo, hi)
+    return ((lo > 0 and key[lo - 1] == onto and sp - s0 <= NEAR_END_M)
+            or (hi < len(key) - 1 and key[hi + 1] == onto and s1 - sp <= NEAR_END_M))
+
+
+def _crossing_paths(network):
+    """{member: the paths it crosses} of the network's crossings, made once."""
+    got = getattr(network, "_layers_crossing_paths", None)
+    if got is None:
+        got = {}
+        for i, _si, j, _sj, _q in network.crossings:
+            got.setdefault(i, set()).add(network.at[j][0])
+            got.setdefault(j, set()).add(network.at[i][0])
+        network._layers_crossing_paths = got
+    return got
+
+
+def _ordered_as(network, i, s, other):
+    """The member whose place in the order member i's at arc length s takes against path other: i's own, or, for a
+    member on the ground within NEAR_END_M past the end of its own path's structure (a deck or tunnel next to its run)
+    where that structure crosses other, the structure's. One stretch of two paths overlapping holds one order (#155),
+    across a structure's end too: a street's first metres off its bridge, still under the carriageway of a link the
+    bridge passes over, are over that link as the bridge is, not under it by the kinds (Dallas, Montfort Drive over
+    the LBJ's exit to TX 289 in its depressed section: the link was asked 6.35 m over the southbound street's ground
+    1 m past its bridge, and the northbound bridge 6.35 m over the link, the two carriageways meeting the frontage
+    road at one level 18 m on, #318)."""
+    if _gsh.LEVEL_BAND[network.net.m[i].kind] != 0:
+        return i
+    p, sp = network.path_s(i, s)
+    _p, key, lo, hi = _run(network, i)
+    s0, s1 = _run_ends(network, p, lo, hi)
     parts = network.paths[p].parts
-    start = network.paths[p].start
-    key = [_key(network.net.m[j]) for j, _f in parts]
-    k = network.at[i][1]
-    lo = hi = k
-    while lo > 0 and key[lo - 1] == key[k]:
-        lo -= 1
-    while hi < len(parts) - 1 and key[hi + 1] == key[k]:
-        hi += 1
-    s1 = float(start[hi]) + float(network.net.L[parts[hi][0]])
-    return ((lo > 0 and key[lo - 1] == onto and sp - float(start[lo]) <= NEAR_END_M)
-            or (hi < len(parts) - 1 and key[hi + 1] == onto and s1 - sp <= NEAR_END_M))
+    best = None
+    for k, d in ((lo - 1, sp - s0), (hi + 1, s1 - sp)):
+        if 0 <= k < len(parts) and key[k][0] != 0 and d <= NEAR_END_M and (best is None or d < best[1]):
+            _q, _key2, slo, shi = _run(network, parts[k][0])
+            cross = _crossing_paths(network)
+            if any(other in cross.get(parts[j][0], ()) for j in range(slo, shi + 1)):
+                best = (parts[k][0], d)
+    return i if best is None else best[0]
 
 
 def _near_open_end(network, i, s):
@@ -190,9 +240,10 @@ def layer(network, a, sa, b, sb, q, reach=None):
     """The Layer of members a and b of the network crossing at q (reach: Reach(network), made once)."""
     net = network.net
     ma, mb = net.m[a], net.m[b]
-    up = _gsh._over(ma, mb)
+    oa, ob = net.m[_ordered_as(network, a, sa, network.at[b][0])], net.m[_ordered_as(network, b, sb, network.at[a][0])]
+    up = _gsh._over(oa, ob)
     if up is None:
-        return Layer(a, sa, b, sb, q, None, 0.0, "apart" if ma.kind == mb.kind == "tunnel" else "grade")
+        return Layer(a, sa, b, sb, q, None, 0.0, "apart" if oa.kind == ob.kind == "tunnel" else "grade")
     by_kind = _gsh.LEVEL_BAND[ma.kind] != _gsh.LEVEL_BAND[mb.kind]
     if (not by_kind and (_near_end(network, a, sa) or _near_end(network, b, sb))) or \
             (by_kind and network.at[a][0] != network.at[b][0] and _leaves_onto(network, a, sa, _key(mb))
@@ -204,7 +255,8 @@ def layer(network, a, sa, b, sb, q, reach=None):
     need = float(_gsh.clearance_need(net, u, d, q))
     if not (Reach(network) if reach is None else reach).apart(*network.path_s(a, sa), *network.path_s(b, sb), need):
         return Layer(a, sa, b, sb, q, None, 0.0, "joined")
-    return Layer(a, sa, b, sb, q, "a" if up == "i" else "b", need, "kinds" if by_kind else "levels")
+    return Layer(a, sa, b, sb, q, "a" if up == "i" else "b", need,
+                 "kinds" if _gsh.LEVEL_BAND[oa.kind] != _gsh.LEVEL_BAND[ob.kind] else "levels")
 
 
 def order(network):
