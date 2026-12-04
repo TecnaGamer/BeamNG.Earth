@@ -2,10 +2,10 @@
 is written to the baseline (python server/tests/drivability.py --update) so that it holds from then on."""
 import sys
 import unittest
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import drivability as dv  # noqa: E402
@@ -47,6 +47,7 @@ UPDATE = "python server/tests/drivability.py --update {}"
 compare = dv.compare
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class DrivabilityTest(unittest.TestCase):
     """On every platform: Windows built other roads at 2 of the sites until the maths was made deterministic (GitHub
     #1169: dm.rs / dnp.py / dmath.py, tests/test_determinism.py); the 27 sites now measure the same on Linux (glibc 2.35
@@ -64,6 +65,7 @@ class DrivabilityTest(unittest.TestCase):
                                  + "\n  ".join(better))
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class IndependenceTest(unittest.TestCase):
     """The roads must not depend on how many cells are planned at once or on where a session started: in the game the
     planner runs PLAN_THREADS cells at once, and the player arrives from anywhere.
@@ -79,7 +81,7 @@ class IndependenceTest(unittest.TestCase):
     def test_threads_and_approach_change_nothing(self):
         cases = [(name, v) for name in self.SITES for v in self.VARIANTS]
         cases += [(self.RACE_SITE, {"threads": 16})] * (self.RACE_RUNS - 1)
-        with ProcessPoolExecutor() as pool:
+        with dv.site_pool("test_drivability: threads and approach") as pool:
             pinned = {name: pool.submit(dv.measure, name) for name in self.SITES}
             runs = [(name, v, pool.submit(dv.measure, name, **v)) for name, v in cases]
             for name, variant, run in runs:
@@ -87,6 +89,7 @@ class IndependenceTest(unittest.TestCase):
                     self.assertEqual(run.result(), pinned[name].result())
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class PlansFormatTest(unittest.TestCase):
     """The roads must not depend on the plans' format number, which only says which plans are the code's (it is in every
     interchange's key, a hash). A61 near Marignane, where three interchanges give the same two roads' pieces, got 326
@@ -98,7 +101,7 @@ class PlansFormatTest(unittest.TestCase):
     def test_the_numbers_change_nothing(self):
         import grading
         self.assertTrue(grading.SHAPES_ON, "the interchange solver (BNE_SHAPES=1) is what the format number reached")
-        with ProcessPoolExecutor() as pool:
+        with dv.site_pool("test_drivability: plans formats") as pool:
             runs = [pool.submit(dv.measure, self.SITE, plans_format=n) for n in self.FORMATS]
             results = [run.result() for run in runs]
         for n, result in zip(self.FORMATS[1:], results[1:]):
