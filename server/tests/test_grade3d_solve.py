@@ -81,6 +81,28 @@ def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it()
     assert _measured_lift(net, sm, old, "road", "primary").max() > laws.DRIVE_LIFT_G * 1.1
 
 
+def test_every_line_holds_the_step_law_as_the_measure_reads_it():
+    # (#500: Riva del Garda, Pontera: a service road turned from -4 % to its class's -17 % at one sample, a 0.13 m step
+    # over a smooth hillside; a road on the ground may follow its terrain's own curve (AGENTS.md 3), here a crest of
+    # radius 20 m, 0.2 at a 4 m sample. The measure's step_m reads the line straight between the samples every metre:
+    # its change of grade at a sample)
+    import drivability as dv
+    hump = lambda xy: 10.0 - xy[:, 0] ** 2 / (2.0 * 20.0)
+    for cls in ("residential", "service"):
+        linenet.reset()
+        ms = [_m("road", _line(-30, 0, 30, 0, 31), cls=cls)]
+        net, sm, lw, pr, sol, got = _run(ms, hump)
+        _held(got)
+        s, z = sm.s[sm.of(0)], sol.z[sm.of(0)]
+        step = dv._step(np.interp(np.arange(0.0, s[-1], 1.0), s, z), cls)[0]
+        assert step.max() <= laws.STEP_LAW + 1e-6, (cls, step.max())
+        # (the curve of the lay alone: the line turns as its terrain does, past the measure's limit)
+        for p, c in enumerate(pr.chains):
+            c["R"] = lw.R[sm.of(p)].copy()
+        old = solve.solve(pr).z[sm.of(0)]
+        assert dv._step(np.interp(np.arange(0.0, s[-1], 1.0), s, old), cls)[0].max() > laws.STEP_LAW * 1.2, cls
+
+
 def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
     # (#379: Vienna's Suedtiroler Platz, four decks meeting at one node. The network chains one road going straight on
     # through a node into one path (network.chain); the other, crossing it there, is two paths, each held to the law

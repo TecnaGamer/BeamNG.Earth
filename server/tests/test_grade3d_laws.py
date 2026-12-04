@@ -52,6 +52,22 @@ def test_the_drive_law_is_the_drivability_measures():
     import drivability as dv
     assert laws.DRIVE_MS == dv.SPEED_MS and laws.DRIVE_CHORD_M == dv.LIFT_HALF and laws.DRIVE_G == dv.G
     assert laws.DRIVE_LIFT_G == dv.METRICS["lift_g"][0]
+    # (#500: and the step law, on every line: its change of grade at a sample)
+    assert laws.STEP_LAW == dv.METRICS["step_m"][0]
+
+
+def test_the_chain_s_curve_holds_the_step_law_on_every_line():
+    # (#500: a street following a crest of 20 m (its terrain's own curve, AGENTS.md 3) and a service road at its class's
+    # 60 m, at 4 m samples, turned 0.2 and 0.067 at one sample; the measure's step limit is 0.10)
+    hump = lambda xy: 10.0 - (xy[:, 0] - 200.0) ** 2 / (2.0 * 20.0)
+    net, sm, lw = _lay([_m("st", _line(0, 0, 400, 0, 101), cls="residential", kmh=30),
+                        _m("sv", _line(0, 300, 400, 300, 101), cls="service")], hump)
+    for key in ("st", "sv"):
+        p = _p(net, key)
+        ch = lw.chain(sm, p)
+        turn = (ch["ds"][:-1] + ch["ds"][1:]) / 2.0 / ch["R"][1:-1]     # (the most its curve lets it turn at a sample)
+        assert turn.max() <= laws.STEP_LAW + 1e-12, key
+        assert np.all(ch["R"] >= lw.R[sm.of(p)])                        # (never looser than its own law)
 
 
 def test_a_link_going_on_into_its_motorway_keeps_its_own_laws():
