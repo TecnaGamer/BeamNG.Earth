@@ -116,6 +116,22 @@ class HeavyLockTest(unittest.TestCase):
         held.assert_called_once()
 
 
+    def test_a_session_with_a_heavy_test_to_run_takes_it_before_its_first_test(self):
+        from types import SimpleNamespace
+
+        def item(nodeid, heavy, skipped=False):
+            marks = {heavylock.MARK: heavy, "skip": skipped}
+            return SimpleNamespace(nodeid=nodeid, get_closest_marker=lambda name: object() if marks.get(name) else None)
+
+        def session(*items):
+            return SimpleNamespace(items=list(items), config=SimpleNamespace(option=SimpleNamespace(collectonly=False)))
+        with mock.patch.object(heavylock, "take") as take:
+            heavylock.pytest_collection_finish(session(item("test_a.py::T::t", False), item("test_b.py::H::t", True, True)))
+            take.assert_not_called()
+            heavylock.pytest_collection_finish(session(item("test_a.py::T::t", False), item("test_b.py::H::t", True)))
+            take.assert_called_once_with("pytest test_b.py")
+
+
 QUEUED = ("import heavylock, sys, time; heavylock.take(sys.argv[1]); print('held', sys.argv[1], time.time(), flush=True); "
           "time.sleep(float(sys.argv[2]))")
 TURNS = ("import heavylock, sys, time; heavylock.take('build'); print('held build', flush=True); t = time.time(); "

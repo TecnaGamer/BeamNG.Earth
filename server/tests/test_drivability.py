@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 import drivability as dv  # noqa: E402
@@ -46,6 +47,7 @@ UPDATE = "python server/tests/drivability.py --update {}"
 compare = dv.compare
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class DrivabilityTest(unittest.TestCase):
     """On every platform: Windows built other roads at 2 of the sites until the maths was made deterministic (GitHub
     #1169: dm.rs / dnp.py / dmath.py, tests/test_determinism.py); the 27 sites now measure the same on Linux (glibc 2.35
@@ -63,6 +65,7 @@ class DrivabilityTest(unittest.TestCase):
                                  + "\n  ".join(better))
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class IndependenceTest(unittest.TestCase):
     """The roads must not depend on how many cells are planned at once or on where a session started: in the game the
     planner runs PLAN_THREADS cells at once, and the player arrives from anywhere.
@@ -86,6 +89,7 @@ class IndependenceTest(unittest.TestCase):
                     self.assertEqual(run.result(), pinned[name].result())
 
 
+@pytest.mark.heavy_run         # (sites built in worker processes: the heavy-run lock, #455)
 class PlansFormatTest(unittest.TestCase):
     """The roads must not depend on the plans' format number, which only says which plans are the code's (it is in every
     interchange's key, a hash). A61 near Marignane, where three interchanges give the same two roads' pieces, got 326

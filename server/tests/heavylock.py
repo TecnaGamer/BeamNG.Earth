@@ -7,6 +7,8 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
     turn(what)      a holder with a run queued behind it lets it go first, and queues again (an eval build between
                     its junctions): True when it did
     release()       the lock given back before the process ends
+    pytest_collection_finish  conftest's hook: a session that will run a test marked heavy_run (MARK: it builds sites in
+                    worker processes) takes it before its first test, so the wait in the queue is no test's time
     held(what)      a context: the lock taken for its body (unless this process or its starter holds it), given back
                     after it if it was taken there (drivability's measure_all / measure_guarded: whoever calls them)
 
@@ -30,6 +32,7 @@ import tempfile
 import time
 
 ENV = "BNGE_HEAVY_LOCK"         # set while held: a process started under the holder takes nothing
+MARK = "heavy_run"              # pytest: a test that builds sites in worker processes (held for its session)
 WAIT_S = 5.0                    # s between tries
 SAY_S = 60.0                    # s between the waiter's messages
 
@@ -184,6 +187,17 @@ def release():
     f.close()
     if os.environ.get(ENV) == str(os.getpid()):
         del os.environ[ENV]
+
+
+def pytest_collection_finish(session):
+    """(conftest's hook) The lock taken before the session's first test where one to run is marked MARK, and held for
+    the session: inside a test, the wait behind the queue's runs counted against its time limit (#455)."""
+    if session.config.option.collectonly:
+        return
+    mods = sorted({i.nodeid.split("::")[0] for i in session.items
+                   if i.get_closest_marker(MARK) is not None and i.get_closest_marker("skip") is None})
+    if mods:
+        take("pytest " + " ".join(mods)[:100])
 
 
 @contextmanager
