@@ -5268,6 +5268,7 @@ class Server:
         if not rev:
             name, bk = Server._base_from_revisit(self, anchor, cx, cy, photo, snow=snow)
             if name is not None:
+                Server._base_snow_note(self, name, gen0)
                 return name, photo, time.perf_counter() - t1, snow
         f0 = revisitmod.begin()             # (this photo's own faults: revisit.scope)
         try:
@@ -5282,6 +5283,8 @@ class Server:
             revisitmod.end(f0)
         if name is not None and aid is not None and Server._snow_block_since(self, gen0, (aid, cx, cy)):
             self.base_stale.add((aid, cx, cy))      # (its snow changed since the snapshot: not kept, base_refresh)
+        if name is not None:
+            Server._base_snow_note(self, name, gen0)
         if bk is not None and name is not None:
             self._base_keep(anchor, cx, cy, bk, name, (f0,),
                             (photo[-1], canopies[-1]) if canopies and canopies[-1] is not None and photo else None)
@@ -5437,6 +5440,28 @@ class Server:
         except Exception as e:
             log.debug("snow change: %s: %s", type(e).__name__, e)
             return True
+
+    def _base_snow_note(self, name, gen0):
+        """Photo name was made with the snow of generation gen0 (any thread): the terrain publication (_hm_done, on the
+        event loop, where snow_changed runs) checks it again (_base_snow_recheck). A change published after the photo's
+        own last check but before the block is in hm (snow_changed walks hm only) was lost (Codex r279-round2 P2)."""
+        gens = getattr(self, "base_snow_gens", None)
+        if gens is None:
+            gens = self.base_snow_gens = {}
+        gens[name] = int(gen0)
+        while len(gens) > 4096:                     # (names never published: the oldest dropped)
+            gens.pop(next(iter(gens)))
+
+    def _base_snow_recheck(self, key, info):
+        """(event loop) Block key enters hm with info: its photo stale (base_stale) when the snow changed for it after the
+        generation the photo was made with (_base_snow_note). Called as Server._base_snow_recheck(self, ...)."""
+        gens = getattr(self, "base_snow_gens", None)
+        name = info.get("base") if isinstance(info, dict) else None
+        if not gens or not name:
+            return
+        g = gens.pop(name, None)
+        if g is not None and Server._snow_block_since(self, g, key):
+            self.base_stale.add(key)
 
     def _snow_block_since(self, gen0, key):
         """Did block key's photo look change after snow generation gen0 (read before the photo job's snapshot)? A
@@ -5988,6 +6013,7 @@ class Server:
             self.note_base(key, name)
             if info is not None and (not info.get("base") or info["base"] == self.quick_base_name(key)):
                 info["base"] = name
+                Server._base_snow_recheck(self, key, info)      # (a late photo: the same re-check, on the loop)
                 if photo and info.get("layers") and info.get("ter") and key not in self.hm_committed:
                     # lawns only where the photo is green (_finish_heightmap), in time for a block not committed
                     # yet (the mod reads its .ter at the commit); off the event loop (7.6 s of a Steam Deck's loop in
@@ -6489,6 +6515,7 @@ class Server:
                  info["zBase"], info["maxHeight"], round(1 / info["q"]))
         old = self.hm.get(key)
         self.hm[key] = info
+        Server._base_snow_recheck(self, key, info)  # (a snow change between the photo's check and now: Codex r279-round2)
         if old and old.get("ter") != info.get("ter"):
             self.retire_terrain(block_files(old))
         tries = getattr(self, "seat_tries", None)

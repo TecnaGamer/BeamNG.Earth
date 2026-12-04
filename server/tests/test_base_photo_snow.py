@@ -159,6 +159,25 @@ class BasePhotoSnowSnapshotTest(unittest.TestCase):
         self.assertNotIn(KEY, self.srv.base_stale)
         self.assertTrue(revisit.has(self.srv.cache_dir, "basephoto", self.dry_key))
 
+    def test_change_before_the_block_enters_hm_is_rechecked(self):
+        """(Codex r279-round2 P2) snow published after the photo's own check, before _hm_done puts the block in hm
+        (snow_changed walks hm only): the publication on the loop re-checks the photo's generation."""
+        pool = Pool(self.srv)
+        name = S._base_photo(self.srv, self.anchor, 0.0, 0.0, pool)[0]
+        self.assertNotIn(KEY, self.srv.base_stale)
+        self.srv.snow_gen = getattr(self.srv, "snow_gen", 0) + 1     # (a generation no longer kept: a change)
+        S._base_snow_recheck(self.srv, KEY, {"base": name})
+        self.assertIn(KEY, self.srv.base_stale)
+        self.srv.base_stale.discard(KEY)
+        S._base_snow_recheck(self.srv, KEY, {"base": name})          # (checked once: the note is used up)
+        self.assertNotIn(KEY, self.srv.base_stale)
+
+    def test_no_change_before_publication_stays_final(self):
+        pool = Pool(self.srv)
+        name = S._base_photo(self.srv, self.anchor, 0.0, 0.0, pool)[0]
+        S._base_snow_recheck(self.srv, KEY, {"base": name})
+        self.assertNotIn(KEY, self.srv.base_stale)
+
     def test_kept_photo_hands_on_its_keys_snow(self):
         """A kept photo taken from the cache (base_kept's path) carries the spec its key was made from."""
         self.set(self.white)
