@@ -1055,7 +1055,7 @@ def height_limit_lines(feats, on_bridges=True):
             if not pieces:
                 continue
             rings = [ring for part in feats.parts(i) for ring in part if len(ring) >= 2]
-            out.extend((r, CAR_PARK_HEADROOM_M) for r in sub_polylines(rings, pieces, whole=False))
+            out.extend((r, CarPark(CAR_PARK_HEADROOM_M)) for r in sub_polylines(rings, pieces, whole=False))
     # (a car park's own roads inside its storeys, its ramps between them, which the map does not tag as aisles: the
     # same storey's headroom. The user, 2026-12-04, #318: "a car-park aisle with no maxheight gets a car's storey of
     # headroom, not a truck's", Barcelona's two ramps stacked in a two-level car park held a truck's 4 m apart)
@@ -1070,7 +1070,7 @@ def height_limit_lines(feats, on_bridges=True):
                 taken = list(signed.get(i, ())) + aisles.get(i, [])
                 pieces = _unsigned(_inside_ranges(ring, parks), taken)
                 if pieces:
-                    out.extend((r, CAR_PARK_HEADROOM_M) for r in sub_polylines([ring], pieces, whole=False))
+                    out.extend((r, CarPark(CAR_PARK_HEADROOM_M)) for r in sub_polylines([ring], pieces, whole=False))
     feats.__dict__[memo] = out
     return out
 
@@ -1078,6 +1078,47 @@ def height_limit_lines(feats, on_bridges=True):
 CAR_PARK_STOREYS = ("multi-storey", "multistorey", "multi_storey", "multi-level")   # (OSM parking=: a car park's storeys)
 CAR_PARK_CLASSES = ("service",)     # (a car park's own roads: its aisles and ramps; a street across its outline is not)
 CAR_PARK_STEP_M = 1.0               # m between the points a road is read inside a car park at
+# A car park's roads (its aisles and its roads inside a car park with storeys: height_limit_lines' CarPark limits) are
+# built as car parks are, not as roads (the user, 2026-12-04, #318, "4 ok": Barcelona's ramps at Carrer de Santander
+# 67-69, a two-level car park with straight ramps along its sides, held a road's 60 m vertical curves and a bridge's
+# deck under its storey; the Spanish car park ordinances: ramps meet the floor slab on a vertical curve of radius over
+# 15 m, 2.4 m long at 16 %, under a 2.20 m headroom):
+CAR_PARK_CURVE_M = 15.0     # m: the tightest vertical curve of a car park's road (gradeshapes.curve_radius)
+CAR_PARK_SLAB_M = 0.35      # m of structure under a car park's storey: its floor slab, not a bridge's girders
+CAR_PARK_ON_M = 1.0         # m: a road's point this near a car park's limit line lies on it (the same road's line)
+
+
+class CarPark(float):
+    """A height limit that is a car park's storey (height_limit_lines: CAR_PARK_HEADROOM_M on its aisles and on its roads
+    inside a car park with storeys), not a sign: the roads lying on it are a car park's (car_park_road)."""
+    __slots__ = ()
+
+
+def car_park_road(line, limits):
+    """Is a road's line (k, 2) a car park's road: more than half its length on the CarPark limit lines of limits
+    [(xy (k, 2), m)] (the same frame), within CAR_PARK_ON_M, read every CAR_PARK_STEP_M? Pure."""
+    parks = [np.asarray(xy, np.float64)[:, :2] for xy, h in limits if isinstance(h, CarPark) and len(xy) >= 2]
+    line = np.asarray(line, np.float64)[:, :2]
+    if not parks or len(line) < 2:
+        return False
+    lo, hi = line.min(axis=0) - CAR_PARK_ON_M, line.max(axis=0) + CAR_PARK_ON_M
+    parks = [p for p in parks if (p.min(axis=0) <= hi).all() and (p.max(axis=0) >= lo).all()]
+    if not parks:
+        return False
+    s = np.concatenate([[0.0], np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))])
+    if s[-1] <= 0.0:
+        return False
+    t = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] / CAR_PARK_STEP_M)) + 1))
+    pts = np.stack([dnp.interp(t, s, line[:, 0]), dnp.interp(t, s, line[:, 1])], axis=1)
+    best = np.full(len(pts), np.inf)
+    for p in parks:
+        a, d = p[:-1], np.diff(p, axis=0)
+        dd = (d * d).sum(axis=1)
+        w = ((pts[:, None, :] - a[None]) * d[None]).sum(axis=2) / np.where(dd > 0.0, dd, 1.0)[None]
+        foot = a[None] + np.clip(w, 0.0, 1.0)[:, :, None] * d[None]
+        dist = dnp.hypot(pts[:, 0, None] - foot[:, :, 0], pts[:, 1, None] - foot[:, :, 1])
+        best = np.minimum(best, dist.min(axis=1))
+    return bool((best <= CAR_PARK_ON_M).mean() > 0.5)
 
 
 def car_park_rings(infra):
