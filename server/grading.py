@@ -3587,7 +3587,7 @@ class _Planner:
             # (held: the deck the underpasses never raise, the road under dug instead (_over_mapped_underpass); the
             # shapes raising it as an overpass over that road's ground as well cleared it twice, Popoli's 15 m)
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
-                                   cls or "road", kmh, float(lv), float(h), None, ids,
+                                   cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every

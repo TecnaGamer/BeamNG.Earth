@@ -1042,14 +1042,99 @@ def height_limit_lines(feats, on_bridges=True):
             hs = [float(h) for h, _a, _b in rows] * len(rings)
             out.extend(zip(sub_polylines(rings, [(a, b) for _h, a, b in rows], whole=False), hs))
     sub = feats.rules.get("subclass") if feats is not None else None
+    aisles = {}
     if sub is not None and len(sub):
         for i in sorted({int(x) for x in np.asarray(sub.feature).tolist()}):
-            pieces = _unsigned([(a, b) for v, a, b in sub.for_feature(i) if v == "parking_aisle"], signed.get(i, ()))
+            aisles[i] = [(a, b) for v, a, b in sub.for_feature(i) if v == "parking_aisle"]
+            pieces = _unsigned(aisles[i], signed.get(i, ()))
             if not pieces:
                 continue
             rings = [ring for part in feats.parts(i) for ring in part if len(ring) >= 2]
             out.extend((r, CAR_PARK_HEADROOM_M) for r in sub_polylines(rings, pieces, whole=False))
+    # (a car park's own roads inside its storeys, its ramps between them, which the map does not tag as aisles: the
+    # same storey's headroom. The user, 2026-12-04, #318: "a car-park aisle with no maxheight gets a car's storey of
+    # headroom, not a truck's", Barcelona's two ramps stacked in a two-level car park held a truck's 4 m apart)
+    parks = feats.__dict__.get("_car_parks") if feats is not None else None
+    parks = parks() if callable(parks) else parks
+    if parks:
+        cls = feats.attrs.get("class")
+        for i in range(len(feats)):
+            if cls is None or str(cls[i]) not in CAR_PARK_CLASSES:
+                continue
+            for ring in (ring for part in feats.parts(i) for ring in part if len(ring) >= 2):
+                taken = list(signed.get(i, ())) + aisles.get(i, [])
+                pieces = _unsigned(_inside_ranges(ring, parks), taken)
+                if pieces:
+                    out.extend((r, CAR_PARK_HEADROOM_M) for r in sub_polylines([ring], pieces, whole=False))
     feats.__dict__[memo] = out
+    return out
+
+
+CAR_PARK_STOREYS = ("multi-storey", "multistorey", "multi_storey", "multi-level")   # (OSM parking=: a car park's storeys)
+CAR_PARK_CLASSES = ("service",)     # (a car park's own roads: its aisles and ramps; a street across its outline is not)
+CAR_PARK_STEP_M = 1.0               # m between the points a road is read inside a car park at
+
+
+def car_park_rings(infra):
+    """[ring (k, 2) lon/lat]: the outer rings of the car parks with storeys of an infrastructure layer (class parking,
+    an area: OSM parking=multi-storey, or building:levels of 2 or more on it, a car park building mapped as the
+    parking area itself, Barcelona's at Diagonal Mar). The roads inside one drive under its storeys
+    (height_limit_lines)."""
+    import json
+    out = []
+    if infra is None or not len(infra.kind):
+        return out
+    cls, tags = infra.attrs.get("class"), infra.attrs.get("tags")
+    if cls is None or tags is None:
+        return out
+    for i in np.flatnonzero((cls.astype(str) == "parking") & (infra.kind == mapgeom.POLYGON)).tolist():
+        try:
+            t = json.loads(str(tags[i]))
+        except ValueError:
+            continue
+        if not isinstance(t, dict):
+            continue
+        try:
+            levels = float(str(t.get("building:levels", "0")).split(";")[0])
+        except ValueError:
+            levels = 0.0
+        if str(t.get("parking", "")).lower() not in CAR_PARK_STOREYS and not levels >= 2.0:
+            continue
+        out.extend(np.asarray(part[0], np.float64) for part in infra.parts(i) if part and len(part[0]) >= 3)
+    return out
+
+
+def _inside_ranges(ring, parks):
+    """[(a, b)] fractions of a road's ring (k, 2) lon/lat lying inside any of the parks' rings (lon/lat), read every
+    CAR_PARK_STEP_M. Pure."""
+    from polygon import Path
+    ring = np.asarray(ring, np.float64)
+    lo, hi = ring.min(axis=0), ring.max(axis=0)
+    near = [p for p in parks if (p.min(axis=0) <= hi).all() and (p.max(axis=0) >= lo).all()]
+    if not near:
+        return []
+    # (sub_polyline's metric: lon scaled by the cos of the ring's mean lat, so the fractions are its)
+    c = dmath.cos(math.radians(float(np.mean(ring[:, 1]))))
+    seg = dnp.hypot(np.diff(ring[:, 0]) * c, np.diff(ring[:, 1]))
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    if s[-1] <= 0.0:
+        return []
+    t = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] * 110540.0 / CAR_PARK_STEP_M)) + 1))
+    pts = np.stack([dnp.interp(t, s, ring[:, 0]), dnp.interp(t, s, ring[:, 1])], axis=1)
+    inside = np.zeros(len(t), bool)
+    for p in near:
+        inside |= np.asarray(Path(p).contains_points(pts), bool)
+    out, k = [], 0
+    while k < len(t):
+        if not inside[k]:
+            k += 1
+            continue
+        e = k
+        while e + 1 < len(t) and inside[e + 1]:
+            e += 1
+        if e > k:
+            out.append((float(t[k] / s[-1]), float(t[e] / s[-1])))
+        k = e + 1
     return out
 
 
