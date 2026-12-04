@@ -41,9 +41,17 @@ def test_a_faster_road_has_the_gentler_laws_and_costs_more_to_move():
     per_m = {p: lw.w[sm.of(p)][1:-1] / sm.h[p] for p in (mw, st)}
     assert np.allclose(per_m[mw], 8.0 * (110 / laws.REF_KMH) ** 2)
     assert np.allclose(per_m[st], 8.0 * (30 / laws.REF_KMH) ** 2)
-    # (a major road's curve no tighter than a car drives it at its class's driving speed)
-    v = laws.DRIVE_KMH["motorway"] / 3.6
-    assert lw.R[sm.of(mw)].min() >= v * v / (laws.DRIVE_LIFT_G * 9.81) - 1e-9
+    # (a major road driven over at its class's driving speed: its drive law; a street has none)
+    v = laws.DRIVE_MS["motorway"]
+    assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
+    assert np.all(lw.drive[sm.of(st)] == 0.0)
+
+
+def test_the_drive_law_is_the_drivability_measures():
+    # (#321: one law, the solve's and the measure's: its speeds, its chord and its g)
+    import drivability as dv
+    assert laws.DRIVE_MS == dv.SPEED_MS and laws.DRIVE_CHORD_M == dv.LIFT_HALF and laws.DRIVE_G == dv.G
+    assert laws.DRIVE_LIFT_G == dv.METRICS["lift_g"][0]
 
 
 def test_a_link_going_on_into_its_motorway_keeps_its_own_laws():
@@ -121,9 +129,32 @@ def test_a_road_may_follow_ground_steeper_than_its_grade():
     assert lw.grade[sm.of(p)].max() < 0.1 and np.allclose(gl, 0.2)
 
 
+def test_a_road_on_the_ground_may_follow_its_terrain_s_own_curve_read_over_the_measure_s_chord():
+    # (the user, 2026-12-04, #321: Plymouth's Normandy Hill, its class's 193 m curve tighter than nothing it drives, sank
+    # 3.7 m into its hill; on a deck the class's laws hold, a major road keeps its drive law)
+    hump = lambda xy: 10.0 - (xy[:, 0] - 200.0) ** 2 / (2.0 * 20.0)        # (a crest of radius 20 m)
+    net, sm, lw = _lay([_m("st", _line(0, 0, 400, 0, 101), cls="residential", kmh=30),
+                        _m("mw", _line(0, 300, 400, 300, 101), cls="motorway", kmh=110),
+                        _m("dk", _line(0, 600, 400, 600, 101), "deck", cls="residential", kmh=30, level=1.0)], hump)
+    st, mw, dk = _p(net, "st"), _p(net, "mw"), _p(net, "dk")
+
+    def on_its_terrain(p):
+        # (the road lying on its terrain, straight between its samples, within its grade and curve laws)
+        sl = sm.of(p)
+        ds = np.diff(sm.s[sl])
+        g = np.diff(lw.t[sl]) / ds
+        bend = np.abs(np.diff(g)) - (ds[:-1] + ds[1:]) / 2.0 / lw.R[sl][1:-1]
+        return bool((np.abs(g) <= lw.glim[sl][:-1] + 1e-9).all() and (bend <= 1e-9).all())
+    assert on_its_terrain(st) and on_its_terrain(mw)
+    assert lw.R[sm.of(st)].min() < 20.0                                     # (tighter than its class's 35.7 m)
+    assert lw.R[sm.of(dk)].min() > 35.0 and not on_its_terrain(dk)         # (a deck: its class's)
+    v = laws.DRIVE_MS["motorway"]
+    assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
+
+
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "lo", "tube", "step"}
+    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "drive", "lo", "tube", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12

@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import grading  # noqa: E402
 import mapcells  # noqa: E402
 import plancache  # noqa: E402
+import roads  # noqa: E402
 import xproc  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import features, FRAME  # noqa: E402
@@ -801,7 +802,7 @@ class RoadStageTest(unittest.TestCase):
         import revisit
         f = features([[(-300, 20), (300, 20)]], ["residential"])
         la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
-        state = {"elev_fail": True, "calcs": 0}
+        state = {"elev_fail": True, "calcs": 0, "roads": 0}
 
         def elev(la_, lo_):
             if state["elev_fail"]:
@@ -813,7 +814,10 @@ class RoadStageTest(unittest.TestCase):
         pl = g.store.planner_of_cell(key)
 
         def calc(planner, k, ground):               # (the cell's parts read on the lidar rule)
-            state["calcs"] += 1
+            if ground and roads.in_map_only():      # (the map's roads on the ground under its decks, read once:
+                state["roads"] += 1                 # _ground_lines_in)
+            else:
+                state["calcs"] += 1
             revisit.fault(lidar=True)
             return {"cell": k}
 
@@ -850,6 +854,7 @@ class RoadStageTest(unittest.TestCase):
                              "short of the lidar alone now")
             self.assertFalse(set(decks) & set(pl.__dict__["_dg_memo"]))
             self.assertEqual(state["calcs"], made, "the geometry itself was read from memory throughout")
+            self.assertEqual(state["roads"], 1, "the roads under the decks read once, then from memory")
 
     def test_a_faulted_deck_correction_is_made_again_after_a_moment(self):
         """Without any late retry: a faulted correction is used for DECK_GROUND_RETRY_S at most, then made again; a

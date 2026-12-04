@@ -18,7 +18,6 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 
-use crate::gradesep::np_interp;
 use crate::junctionsnap::np_sum;
 use crate::gradebins::STEEP;
 
@@ -405,7 +404,7 @@ type Over = Vec<Option<(Vec<[f64; 2]>, Vec<f64>, TrimAt)>>;
 /// plan_trim_mouths' work: (trimmed plans, the end trimmed of each, every plan's new line and heights); boxes updated.
 #[allow(clippy::too_many_arguments)]
 fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], rank: &[i64], boxes: &mut [[f64; 4]],
-             widens: &[Option<Vec<f64>>], reach: f64, ramp_m: f64, t_max: f64) -> (Vec<usize>, Vec<usize>, Over) {
+             widens: &[Option<Vec<f64>>], reach: f64, t_max: f64) -> (Vec<usize>, Vec<usize>, Over) {
     let n = p.n();
     {
         let longs: Vec<bool> = (0..n).map(|j| p.xy(j).len() >= 2).collect();
@@ -477,7 +476,6 @@ fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], ran
                 let (da, db) = (dist[j - 1], dist[j]);
                 let f = if db == da { 0.0 } else { (rh - da) / (db - da) };
                 let c = [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
-                let z_edge = nearest(kxy, kz, c[0], c[1]).1;
                 let mut k0 = j;
                 if (qq[j][0] - c[0]).dhypot(qq[j][1] - c[1]) < 0.05 {
                     k0 += 1;
@@ -488,30 +486,14 @@ fn trim_core(p: &Plans, half: &[f64], road_half: &[f64], abut: &[[bool; 2]], ran
                 let mut nxy = Vec::with_capacity(qq.len() - k0 + 1);
                 nxy.push(c);
                 nxy.extend_from_slice(&qq[k0..]);
+                // (its own heights on the line kept, as its bank and widen (trim_vals): the 3D solve put the road there,
+                // the junction's two roads within its junction ground's lean of each other (grade3d.problem.shared).
+                // Was: the main road's height at its edge, eased back to its own profile over 20 m with no grade at
+                // the edge, the junction snap of before the solve; a 23 m secondary_link under Vienna's Suedtiroler
+                // Platz rail decks, solved at 0.11 g, was built 0.25 m under its solved line mid-way, 0.47 g, #321)
                 let mut nz = Vec::with_capacity(nxy.len());
-                nz.push(z_edge);
+                nz.push(zs[j - 1] + (zs[j] - zs[j - 1]) * f);
                 nz.extend_from_slice(&zs[k0..]);
-                // (Hermite from the edge to its own profile over ramp_m: its own grade at the far end)
-                let sr = arc(&nxy);
-                let last = sr[sr.len() - 1];
-                let ramp = if last < ramp_m { last } else { ramp_m };
-                if ramp > 1.0 {
-                    let z1 = np_interp(ramp, &sr, &nz);
-                    let back = ramp - 0.5;
-                    let z_a = np_interp(if back > 0.0 { back } else { 0.0 }, &sr, &nz);
-                    let slope = (z1 - z_a) / 0.5;
-                    for (kk, &s) in sr.iter().enumerate() {
-                        if s <= ramp {
-                            let t = clip(s / ramp, 0.0, 1.0);
-                            let (t2, t3) = (t * t, t.dpowf(3.0));
-                            let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
-                            let h10 = t3 - 2.0 * t2 + t;
-                            let h01 = -2.0 * t3 + 3.0 * t2;
-                            let h11 = t3 - t2;
-                            nz[kk] = h00 * z_edge + h10 * 0.0 * ramp + h01 * z1 + h11 * slope * ramp;
-                        }
-                    }
-                }
                 if e == 1 {
                     nxy.reverse();
                     nz.reverse();
@@ -1136,7 +1118,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
                        steep: PyReadonlyArray1<'py, u8>, bbox: PyReadonlyArray2<'py, f64>,
                        cut: PyReadonlyArray2<'py, f64>, cut_off: PyReadonlyArray1<'py, i64>,
                        has_cut: PyReadonlyArray1<'py, bool>, wmax: PyReadonlyArray1<'py, f64>, weld: bool, trim: bool,
-                       join_m: f64, max_step: f64, taper: f64, reach: f64, ramp_m: f64, dupe_m: f64,
+                       join_m: f64, max_step: f64, taper: f64, reach: f64, dupe_m: f64,
                        cont_cos_min: f64, cont_join: f64, link_cos_min: f64, abut_near: f64, t_max: f64,
                        leg_shift: u32, span_m: f64, turn_deg: f64) -> PyResult<Bound<'py, PyDict>> {
     let p = Plans::read(&xy, &off, &z, "plan_merge")?;
@@ -1177,7 +1159,7 @@ pub fn plan_merge<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyR
         let mut q = None;
         if trim {
             let (oi, oe, over) = trim_core(&p, &inp.half, &inp.road_half, &inp.abut, &inp.rank, &mut inp.bbox,
-                                           &inp.widens, reach, ramp_m, t_max);
+                                           &inp.widens, reach, t_max);
             if !oi.is_empty() {
                 // (the trimmed plans' lines in the plans packed; their cuttings dropped)
                 let mut xy2 = Vec::with_capacity(p.xy.len());

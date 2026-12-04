@@ -175,7 +175,8 @@ class _LinkCell(_Cell):
     def _cell_enu(self, _k):
         return {"ground": [(_line(0, 0, 100, 0), 5.0, "motorway"), (_line(0, 10, 100, 10), 3.0, "motorway")],
                 "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True],
-                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "bridges": [], "bridge_lane": []}
+                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "bridges": [],
+                "bridge_lane": []}
 
     def _cell_nodes(self, _k):
         return {}

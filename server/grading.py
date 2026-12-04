@@ -667,7 +667,14 @@ WALK_SPAN_HALF_M = 4.0      # m: the walkway, wide enough that the side read cov
 # crossing under the deck lies along one of them, both its samples on it), by DECK_GROUND_T0_M (none) to _T1_M (all),
 # the ground between the two sides' feet (each side's profile out to DECK_GROUND_OFFS_M past the edge, to where it
 # falls no more steeply than DECK_GROUND_SLOPE: a smeared ridge's flanks are the ridge) is lowered to the line between
-# them, never raised. Samples inside another deck (a twin carriageway's, DECK_GROUND_MASK_M round it) are left out. The
+# them, never raised. Samples inside another deck (a twin carriageway's, DECK_GROUND_MASK_M round it) are left out.
+# Looking across a deck finds no ridge where the deck spans a cut from bank to bank: the elevation holds the deck over
+# the road in the cut, and the banks either side stand as high as it (I-90 and the rail lines in the Turnpike's cut
+# under the BU Bridge's decks read 8 m, the cut 50 m on 0.3 m, and the 3D block had no answer, fork #318). So along each
+# road or track on the ground passing under a deck the ground is also lowered, never raised, to the straight line
+# between its own ground UNDER_DECK_SIDE_M past the sides of the decks over it, along its line (deck_capped, as its
+# plan reads it; deck_under_strips), across its graded width, with no threshold on the elevation (the coordinator,
+# 2026-12-04: the DEM under a deck is not ground, one rule every reader reads). The
 # planner's own elevation (self.elev: the roads' profiles) and the ground it grades (apply: terrain blocks, the near far
 # tiles, road tiles, the physics ground the decks' piers stand on) both read it. Rust: earthfast deckground.rs.
 DECK_GROUND_ON = os.environ.get("BNE_DECK_GROUND", "on") != "off"
@@ -4685,10 +4692,11 @@ class _Planner:
         deps = []
         # each deck's neighbours (the decks of the cells it lies in: no cells read past them): their footprints are
         # left out of its side samples
-        masks, mask_of, mindex, keep, by_cells = [], [], {}, [], {}
+        masks, mask_of, mindex, keep, by_cells, deck_cells = [], [], {}, [], {}, []
         for line, half in lines:
             la, lo, _ = self.frame.enu_to_geodetic(line[:, 0], line[:, 1], 0.0)
             cells = tuple(self._cells_round(np.asarray(la, np.float64), np.asarray(lo, np.float64), 0.0))
+            deck_cells.append(cells)
             got = by_cells.get(cells)
             if got is None:             # (the decks of those cells, their boxes: once per cell set)
                 near, short = self._decks_in(cells)
@@ -4735,11 +4743,73 @@ class _Planner:
                 a += 1
             else:
                 got[k] = None
+        # (and along each road or track on the ground under it: its own ground either side, DECK_GROUND_UNDER)
+        strips, read2 = self._deck_strips(lines, deck_cells, masks, mask_of)
+        elev = tuple(int(x) + int(y) for x, y in zip(elev, read2))
+        for k, (line, half), st in zip(todo, lines, strips):
+            if st:
+                own = got[k]
+                got[k] = (line, half, own[2] if own is not None else np.zeros((0, 6)), tuple(st))
         return {k: (got[k], ok, d) for k, ok, d in zip(todo, keep, deps)}, elev
+
+    def _deck_strips(self, lines, deck_cells, masks, mask_of):
+        """([[(line, half, rows)] per deck of lines], (faults, lidar rule faults, stand-ins) of the elevation read):
+        deck_under_strips of each deck [(line, half)] of lines over the roads and tracks on the ground of its cells
+        deck_cells (the map's own: roads.map_only, whatever the caller plans on), its neighbour decks masks[mask_of]
+        with it, the elevation read once for them all."""
+        import revisit
+        grounds, todo = {}, []
+        for d, ((line, half), cells, mo) in enumerate(zip(lines, deck_cells, mask_of)):
+            g = grounds.get(cells)
+            if g is None:
+                g = grounds[cells] = self._ground_lines_in(cells)
+            for pts, gh in deck_under_roads(line, half, g):
+                todo.append((d, pts, gh, [(line, half)] + [masks[j] for j in mo]))
+        out = [[] for _ in lines]
+        if not todo:
+            return out, (0, 0, 0)
+        allp = np.concatenate([t[1] for t in todo])
+        la, lo, _ = self.frame.enu_to_geodetic(allp[:, 0], allp[:, 1], 0.0)
+        with revisit.scope() as read:
+            z = np.asarray(self.elev_raw(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).ravel()
+        k0 = 0
+        for d, pts, gh, near in todo:
+            zp = z[k0:k0 + len(pts)]
+            k0 += len(pts)
+            out[d] += deck_under_strips(lines[d][0], lines[d][1], pts, zp, gh, near)
+        return out, (read.n, read.lidar, read.standin)
+
+    def _ground_lines_in(self, cells):
+        """[(line (k, 2), half width)] of the roads on the ground (their graded halves) and the tracks on the ground
+        (railways.GRADE_HALF_M) of cells, the map's own (roads.map_only: the same whatever the caller plans on), each
+        once."""
+        import revisit
+        out, seen = [], set()
+        with roadsmod.map_only():
+            for k in cells:
+                try:
+                    c = self._cell_enu(k)
+                except Exception as e:      # (that cell's roads left out; what is made of it short)
+                    _caught(e)
+                    log.debug("grading: deck ground roads of %s: %s: %s", k, type(e).__name__, e)
+                    revisit.fault(here=True)
+                    continue
+                for line, half in ([(g[0], g[1]) for g in c.get("ground", ())]
+                                   + [(t, railwaysmod.GRADE_HALF_M) for t in c.get("rail_ground", ())]):
+                    line = np.asarray(line, np.float64)[:, :2]
+                    if len(line) < 2:
+                        continue
+                    key = (round(float(line[0, 0]), 1), round(float(line[0, 1]), 1), round(float(line[-1, 0]), 1),
+                           round(float(line[-1, 1]), 1), len(line))
+                    if key not in seen:
+                        seen.add(key)
+                        out.append((line, float(half)))
+        return out
 
     def _pack_of(self, act):
         """deck_ground_apply's arrays of corrected decks act [(line, half, rows)]: (lat/lon box (4,), off, xy, half,
         soff, rows), or None without any."""
+        act = [p for p in act if len(p[2])]
         if not act:
             return None
         import fast
@@ -4785,7 +4855,7 @@ class _Planner:
             import revisit
             revisit.fault(here=True)
             return []
-        return [(k, p[0], p[1], p[2]) for k, p in sorted(patches.items()) if p is not None]
+        return [part for k, p in sorted(patches.items()) for part in deck_patch_parts(k, p)]
 
     def _deck_pack_cells(self, keys):
         """_pack_of the corrected decks kept with the plans of cells keys (planned: _cell_plans), each deck once.
@@ -4921,7 +4991,7 @@ class _Planner:
             return got[0]
         with revisit.scope() as b:
             patches = self._deck_patches({keys[i]: lines[i] for i in hit})
-        act = [p for _k, p in sorted(patches.items()) if p is not None]
+        act = [(ln, h, r) for k, p in sorted(patches.items()) for _dk, ln, h, r in deck_patch_parts(k, p)]
         pack = self._pack_of(act) if act else None
         dm = self.__dict__.get("_dg_memo", {})
         with self.lock:
@@ -7842,7 +7912,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(583, "plan_merge")     # (the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(689, "plan_merge")     # (689: a trimmed side road keeps its own heights, #379; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -7856,7 +7926,7 @@ def merge_plan_set(plans):
         *_per_plan([_cut8(getattr(p, "cut", None)) for p in plans], CUT_COLS),
         np.array([float(np.max(w)) if w is not None and len(w) else 0.0 for w in wds], f64), False,
         bool(TRIM_SIDE_MOUTHS_ON), float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
-        float(JUNCTION_REACH_M), float(TRIM_RAMP_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
+        float(JUNCTION_REACH_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
         float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)), float(ABUT_NEAR_M), float(T_MAX),
         int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M), float(roadsmod.MOUNTAIN_TURN_DEG))
     if got["weld_err"] is not None:
@@ -8078,11 +8148,13 @@ def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     entrance) lies the tube's cover, and the
     portal's mouth plan holds the ground there. Its last height laid round past its end cut the cover 1.33 m, 4 m in
     from the portal (#368).
-    Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
-    its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
-    the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
-    core's edge). A road at another level gives way there: one terrain cannot hold two levels, and the solve has not
-    held them apart across the overlap yet (#155). Pure."""
+    Where the cores of several roads overlap, the point is the road's whose carriageway it is on, else the road's whose
+    core it lies deepest in, with the roads at its level (within LANE_UNDER_M): those the solve has not made one surface
+    yet (#155), the surface going from one to the other across the overlap (each weighted by how deep in its core the
+    point lies, so it is continuous at every core's edge). On a carriageway only the roads whose carriageway it is on
+    weigh: each road keeps its own solved line across its own carriageway, and the difference from a neighbour's is
+    taken between the carriageways (#317). A road at another level gives way there: one terrain cannot hold two levels,
+    and the solve has not held them apart across the overlap yet (#155). Pure."""
     px = np.asarray(px, np.float64).ravel()
     py = np.asarray(py, np.float64).ravel()
     segs = _lane_segments(pack, px, py)
@@ -8207,17 +8279,20 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S])
     past = np.flatnonzero(ended) if decks is not None else ()
+    decked = np.zeros(len(P), bool)
     if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
         k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
         end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
-        z[past] = np.minimum(z[past], joined_tops(px[P[past]], py[P[past]], end, decks))
+        tops = joined_tops(px[P[past]], py[P[past]], end, decks)
+        z[past] = np.minimum(z[past], tops)
+        decked[past] = np.isfinite(tops)
     z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held, beside, portal, inside = (
+    P, z, d, S, r, hs, rs, held, beside, decked, portal, inside = (
         P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
-        portal[order], inside[order])
+        decked[order], portal[order], inside[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
     if portal.any():
         grp = np.cumsum(first) - 1
@@ -8230,11 +8305,18 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
     first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
-    P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
-                                   held[first])
-    # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
-    # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
-    rank = deep + np.where(held, LANE_HELD, 0.0)
+    P, z, S, deep, hs, rs, held, decked = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                           held[first], decked[first])
+    # (on a road's carriageway: its own, whatever another core's depth there, #317. Not round past its plan's end under
+    # the deck it goes on into: the deck carries the road there, and the ground under it is the road's below. The A61's
+    # motorway, its plan stopped at its deck's abutment over a road 6 m lower: its round end held the ground at its
+    # level 2 m further under the deck, 4 cm over it, the measure 0.53 g over the deck's chord, #321. Round past an end
+    # where the ways split at a junction its carriageway goes on: beside its line only, two cores' depths stepped there)
+    carr = (hs - deep <= rs) & ~decked
+    # (the level the point keeps: a road's whose line holds it, then a road's whose carriageway it is on, before the
+    # deepest core's: a road at another level whose own line is missing there reached into the lanes of the road the
+    # line holds them for, #173)
+    rank = deep + LANE_HELD * (2.0 * held + carr)
     # (a trench's floor gives way to the other roads there at another level, whatever its depth: its floor is metres
     # under the streets on its cover beside and over it, which keep their ground (one terrain holds one level; the tube
     # and its walls are built round the floor). At its own level it is one of them, as any road: where a ramp forks
@@ -8247,21 +8329,36 @@ def _lane_pick(px, py, segs, lift, decks=None, portals=None):
         ow = ~tr & (rank >= other[P])
         olevel[P[ow]] = z[ow]
         stay = ~tr | ~np.isfinite(olevel[P]) | (np.abs(z - olevel[P]) <= LANE_UNDER_M)
-        P, z, S, deep, hs, rs, rank = P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay]
+        P, z, S, deep, hs, rs, rank, carr = (P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay],
+                                             carr[stay])
     best = np.full(len(px), -np.inf)
     np.maximum.at(best, P, rank)
     win = rank >= best[P]
     level = np.full(len(px), np.nan)
     level[P[win]] = z[win]
     keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
-    P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
-    # (each road's own line keeps its solved height: a road's weight is its depth in its core over its distance from
-    # its line, so on a road's line the others weigh nothing, and at a core's edge that road does; between two lines
-    # the ground leans straight from the one to the other (by the square of the distance it was level across each
-    # line and 2.6 times as steep half way). By depth alone a road's line lay between its height and its neighbour's:
-    # a slip road forking 4.8 m from a trench at Bologna had its centre line 0.23 m under its solved height, back on
-    # it where the trench's core ended, #230)
-    w = np.maximum(deep, 1e-6) / (np.maximum(hs - deep, 0.0) + LANE_LINE_M)
+    P, z, S, deep, hs, rs, carr = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep], carr[keep]
+    # (a point on a carriageway is the roads' whose carriageway it is on, at its level, alone: a neighbour's core
+    # reaching over it weighs nothing there, the difference taken between the carriageways (the grading round them: a
+    # slope, or a wall). By depth, the Peripherique's ground carriageway at Porte Maillot took a trunk's 1.66 m higher
+    # beside it, the point 4.3 m deep in that one's 11.6 m core and 1.7 m in its own: its right wheel track 1.1 m over
+    # its centre line for 13 m, #317)
+    held_c = np.zeros(len(px), bool)
+    held_c[P[carr]] = True
+    keep = carr | ~held_c[P]
+    P, z, deep, hs, rs, carr = P[keep], z[keep], deep[keep], hs[keep], rs[keep], carr[keep]
+    # (each road's own line keeps its solved height: a road's weight is its depth over its distance from its line, so
+    # on a road's line the others weigh nothing; between two lines the ground leans straight from the one to the other
+    # (by the square of the distance it was level across each line and 2.6 times as steep half way). By depth alone a
+    # road's line lay between its height and its neighbour's: a slip road forking 4.8 m from a trench at Bologna had
+    # its centre line 0.23 m under its solved height, back on it where the trench's core ended, #230. On carriageways
+    # its depth in its carriageway, so a road weighs nothing at its carriageway's edge, where the carriageway beside it
+    # is the other's alone; off them its depth in its core over its distance from its carriageway's edge (more than 0
+    # there), so the ground goes on from each carriageway's own surface at its edge with no step, and leans from one
+    # edge to the other, #317)
+    dd = hs - deep
+    w = np.where(carr, np.maximum(rs - dd, 1e-6) / (dd + LANE_LINE_M),
+                 np.maximum(deep, 1e-6) / np.maximum(dd - rs, 1e-12))
     num = np.bincount(P, weights=w * z, minlength=len(px))
     den = np.bincount(P, weights=w, minlength=len(px))
     share = np.zeros(len(px))
@@ -8989,6 +9086,101 @@ def deck_capped(pts, z, decks):
     return z if code == 0 else np.asarray(z, np.float64) if code == 1 else out
 
 
+def deck_patch_parts(k, p):
+    """[(key, line, half, rows)] of deck k's correction p (_Planner._deck_patches: (line, half, rows) across the deck,
+    and the strips along the roads under it, (line, half, rows, strips)): its own across it (key k, where it has rows)
+    and each strip (key k with ("under", j)). [] for None."""
+    if p is None:
+        return []
+    out = [(k, p[0], p[1], p[2])] if len(p[2]) else []
+    for j, (ln, h, r) in enumerate(p[3] if len(p) > 3 else ()):
+        out.append(((k + ("under", j)) if isinstance(k, tuple) else (k, "under", j), ln, h, r))
+    return out
+
+
+def _under_footprint(pts, deck, half):
+    """(n,) bool: the points pts (n, 2) within half of the deck's line (k, 2) with their foot on it between its ends
+    (not past them: the deck's own approach goes on from its end)."""
+    pts = np.asarray(pts, np.float64)[:, :2]
+    deck = np.asarray(deck, np.float64)[:, :2]
+    out = np.zeros(len(pts), bool)
+    if len(deck) < 2 or not len(pts):
+        return out
+    a, ab = deck[:-1], np.diff(deck, axis=0)
+    l2 = np.maximum((ab * ab).sum(1), 1e-12)
+    t = ((pts[:, None, :] - a[None]) * ab[None]).sum(2) / l2[None]
+    dv = pts[:, None, :] - (a[None] + np.clip(t, 0.0, 1.0)[..., None] * ab[None])
+    d = dnp.hypot(dv[..., 0], dv[..., 1])
+    k = d.argmin(1)
+    r = np.arange(len(pts))
+    past = ((k == 0) & (t[r, k] <= 0.0)) | ((k == len(ab) - 1) & (t[r, k] >= 1.0))
+    return (d[r, k] <= half) & ~past
+
+
+def deck_under_roads(deck, half, roads):
+    """[(points (n, 2), half width)] of the roads and tracks on the ground [(line (k, 2), half width)] that pass under
+    the deck (line (k, 2), half width half: _under_footprint): each one's part within DECK_GROUND_REACH_M of it, read
+    every PROFILE_STEP along its line (as its plan reads it). Pure."""
+    deck = np.asarray(deck, np.float64)[:, :2]
+    lo, hi = deck.min(0) - half, deck.max(0) + half
+    out = []
+    for line, gh in roads:
+        line = np.asarray(line, np.float64)[:, :2]
+        if (line.max(0) < lo).any() or (line.min(0) > hi).any():
+            continue
+        rlo, rhi = lo - DECK_GROUND_REACH_M, hi + DECK_GROUND_REACH_M
+        a, b = line[:-1], line[1:]
+        seg = np.flatnonzero((np.minimum(a, b) <= rhi).all(1) & (np.maximum(a, b) >= rlo).all(1))
+        if not len(seg):
+            continue
+        part = line[seg[0]:seg[-1] + 2]         # (its segments reaching the box round the deck)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(part, axis=0).T))]
+        if not s[-1] > 0.0:
+            continue
+        q = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] / PROFILE_STEP)) + 1))
+        pts = np.stack([dnp.interp(q, s, part[:, 0]), dnp.interp(q, s, part[:, 1])], axis=1)
+        inb = np.flatnonzero(((pts >= rlo) & (pts <= rhi)).all(1))
+        if len(inb) < 2:
+            continue
+        pts = pts[inb[0]:inb[-1] + 1]
+        if _under_footprint(pts, deck, half).any():
+            out.append((pts, float(gh)))
+    return out
+
+
+def deck_under_strips(deck, half, pts, z, road_half, decks):
+    """[(line (m, 2), half width, rows (m, 6))]: deck_ground_apply's strips under the deck (line (k, 2), half width
+    half) along a road or track on the ground under it (points pts (n, 2) along its line, z (n,) the elevation there,
+    road_half its half width): where the elevation along it stands over the straight line between its own ground on
+    either side of the decks over it (deck_capped against decks [(line, half)], the deck's neighbours with it: its
+    ground UNDER_DECK_SIDE_M past their sides), each run that reaches under the deck, held at that line across the
+    road's width (whole weight: no threshold on the elevation). Pure."""
+    pts = np.asarray(pts, np.float64)[:, :2]
+    z = np.asarray(z, np.float64)
+    capped = deck_capped(pts, z, decks)
+    if capped is z:
+        return []
+    capped = np.asarray(capped, np.float64)
+    low = capped < z
+    if not low.any():
+        return []
+    under = _under_footprint(pts, deck, half)
+    edge = np.flatnonzero(np.diff(np.r_[0, low.astype(np.int8), 0]))
+    out = []
+    for a, b in zip(edge[::2], edge[1::2]):
+        if not under[a:b].any():
+            continue
+        a0, b0 = max(0, int(a) - 1), min(len(pts), int(b) + 1)     # (with the road's ground at either end)
+        ln = pts[a0:b0]
+        if len(ln) < 2:
+            continue
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
+        zc = capped[a0:b0]
+        w = np.full(len(ln), float(road_half))
+        out.append((ln, float(road_half), np.stack([s, zc, zc, w, w, np.ones(len(ln))], axis=1)))
+    return out
+
+
 def gap_line(zb):
     """FAST_GAP: (a, b, reach) of a landing: the straight grade z = a + b d of the ground read straight back into the
     road from a deck end (zb: every PROFILE_STEP m from it, FAST_GAP_FAR_M long), fitted from ABUT_NEAR_M on without the
@@ -9610,8 +9802,14 @@ def abutment_walls(plans, specs, ground):
     return n_changed
 
 
+# A side road's end on a higher road's carriageway (trim_side_mouths, earthfast planset trim_core): its plan cut at that
+# carriageway's edge, the main road's carriageway the main road's. The cut line keeps the side road's own heights, as its
+# bank and widen (the 3D solve put it there). Was: the main road's height at its edge, eased back to the side road's own
+# profile over 20 m with no grade at the edge, the junction snap of before the solve: Vienna's Suedtiroler Platz, its
+# primary deck turning at a node of four, solved smooth through it under the drive law (#379), was built 0.18 m over
+# its solved line at the node, 0.90 g; a 23 m secondary_link under its rail decks, solved at 0.11 g, was built 0.25 m
+# under its solved line mid-way, 0.47 g at 80 km/h (#321).
 TRIM_SIDE_MOUTHS_ON = os.environ.get("BNE_TRIM_SIDE_MOUTHS", "on") != "off"
-TRIM_RAMP_M = 20.0          # m from the main's painted edge a trimmed side road eases to its own profile
 
 
 def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, fill_z=None):
