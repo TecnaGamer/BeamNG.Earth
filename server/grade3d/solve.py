@@ -34,7 +34,8 @@ A tunnel's terrain is the hill over it, not its ground: its samples are nearest 
 between its ends that meets their grades there (_tube_line; the user, #412: "a curve between the two ends having the
 same grade as the end at the junction point and then curved between the ends to meet these grades at the calculated
 junction points"). Nearest the hill, a 600 m tube under a 12 m hill went 11.3 -> 16.5 -> 11.3 m, up to the clearance
-of the road over it, every road over a tube on its lid (#451). Its clearance under the roads over it stays a law.
+of the road over it, every road over a tube on its lid (#451). Past its last junction, where the map stops in the
+rock, it runs level from that junction (c84f6867 on #451). Its clearance under the roads over it stays a law.
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
 region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
@@ -358,7 +359,7 @@ def _solve(chains, couplings, why, names, what):
                             _lp_time(res)))
     if res.status != 0:
         raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
-    one = _rule(c, A, b, A_eq, b_eq, bounds, n, dict(lay, t=_tube_line(chains, res.x[:n], lay["t"])), res)
+    one = _rule(c, A, b, A_eq, b_eq, bounds, n, dict(lay, t=_tube_line(chains, couplings, res.x[:n], lay["t"])), res)
     if one.status != 0:
         raise NotSolved("grade3d: %s: no one answer among its least-cost answers (_rule): %s" % (what, one.message))
     return one.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
@@ -386,13 +387,20 @@ def _face(res, c, A, b, A_eq, b_eq, bounds):
             [(None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi)) for lo, hi in zip(lb, ub)])
 
 
-def _tube_line(chains, z, t):
-    """t (n,) with each tunnel's run of samples (a chain's tube) on its own profile instead: the cubic between its end
-    samples' heights z that meets their grades there, each the grade of the road it joins at that end (the segment
-    outside it; the tube's own end segment where the chain ends there)."""
+def _tube_line(chains, couplings, z, t):
+    """t (n,) with each tunnel's run of samples (a chain's tube) on its own profile instead, from its ends as the
+    first answer z lays them. An end with a road outside it in its chain is a junction: its height and that road's
+    grade there, met (the user, #412). A chain's end the map joins to another road (a coupling "eq") is a junction too,
+    its height met, its grade the curve's own (free: no straight-on road to meet). An end with neither, where the map
+    stops in the rock, is the profile's free end: from a junction at its other end it runs level at that junction's
+    height (c84f6867 on #451, comment 7414814521: the Galleria Adige-Garda at Torbole, its first 167 m mapped from the
+    lake, went down at -17 %, the first answer's grade carried on; the real tunnel climbs about 1 % inland). A tube
+    with no junction at either end keeps the first answer: nothing to measure it from."""
     out = np.array(t, np.float64, copy=True)
-    k0 = 0
-    for ch in chains:
+    off, ab = _flat(chains, couplings)
+    joined = set(ab[[k for k, c in enumerate(couplings) if c[4] == "eq"]].ravel().tolist())
+    for p, ch in enumerate(chains):
+        k0 = int(off[p])
         k = len(ch["t"])
         tube = np.asarray(ch.get("tube", np.zeros(k, bool)), bool)
         ds = np.asarray(ch["ds"], np.float64)
@@ -402,14 +410,32 @@ def _tube_line(chains, z, t):
         for i0, i1 in zip(edges[::2], edges[1::2] - 1):
             if i1 - i0 < 2:
                 continue
-            g0 = (zz[i0] - zz[i0 - 1]) / ds[i0 - 1] if i0 > 0 else (zz[i0 + 1] - zz[i0]) / ds[i0]
-            g1 = (zz[i1 + 1] - zz[i1]) / ds[i1] if i1 < k - 1 else (zz[i1] - zz[i1 - 1]) / ds[i1 - 1]
+            z0, z1 = float(zz[i0]), float(zz[i1])
+            g0 = (zz[i0] - zz[i0 - 1]) / ds[i0 - 1] if i0 > 0 else None
+            g1 = (zz[i1 + 1] - zz[i1]) / ds[i1] if i1 < k - 1 else None
+            at0 = g0 is not None or k0 + i0 in joined
+            at1 = g1 is not None or k0 + i1 in joined
             L = s[i1] - s[i0]
             u = (s[i0:i1 + 1] - s[i0]) / L
-            h00, h10 = 2 * u ** 3 - 3 * u ** 2 + 1, u ** 3 - 2 * u ** 2 + u
-            h01, h11 = -2 * u ** 3 + 3 * u ** 2, u ** 3 - u ** 2
-            out[k0 + i0:k0 + i1 + 1] = h00 * zz[i0] + h10 * L * g0 + h01 * zz[i1] + h11 * L * g1
-        k0 += k
+            if at0 and at1:
+                # (the cubic a + b u + c u^2 + d u^3 through both ends' heights, meeting each grade given; where an
+                # end has none its curvature is 0: the curve straightens into it)
+                dz = z1 - z0
+                if g0 is not None and g1 is not None:
+                    b, c, d = L * g0, 3 * dz - 2 * L * g0 - L * g1, L * g0 + L * g1 - 2 * dz
+                elif g0 is not None:
+                    d = -(dz - L * g0) / 2
+                    b, c = L * g0, -3 * d
+                elif g1 is not None:
+                    d = (L * g1 - dz) / 2
+                    b, c = dz - d, 0.0
+                else:
+                    b, c, d = dz, 0.0, 0.0
+                out[k0 + i0:k0 + i1 + 1] = z0 + b * u + c * u ** 2 + d * u ** 3
+            elif at0 or at1:
+                out[k0 + i0:k0 + i1 + 1] = z0 if at0 else z1
+            else:
+                out[k0 + i0:k0 + i1 + 1] = zz[i0:i1 + 1]
     return out
 
 
