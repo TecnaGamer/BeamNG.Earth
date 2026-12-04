@@ -645,6 +645,7 @@ class RoadStageTest(unittest.TestCase):
         st = blockworker._State.__new__(blockworker._State)
         st.lock = threading.Lock()
         st.cache_dir, st.md, st.widths, st.sea, st.dem, st.grading = self.dir, md, None, None, Dem(), True
+        st.surface = None           # (no land cover: the plans rural everywhere, grading.PlanStore's urban)
         st.graders, st.chunks = {}, {}
         old, late = getattr(blockworker, "_s", None), blockworker._LATE[0]
         blockworker._s, blockworker._LATE[0] = st, True

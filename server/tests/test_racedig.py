@@ -285,6 +285,7 @@ class _FakePlanner:
         self.frame = FRAME
         self.md = md if md is not None else _FakeMD([np.asarray(xy) for v in keeps.values() for xy, _hw in v])
         self.widths = None
+        self.urban = None           # (no land cover: rural everywhere, grading.PlanStore's urban)
         self.elev = lambda la, lo: np.full(np.shape(la), 10.0)
         self._P = grading._Planner
 
