@@ -1625,6 +1625,17 @@ def _surf_tags(frame, x0, y0, x1, y1):
     return roadsurf.area_tags(float(min(la)), float(min(lo)), float(max(la)), float(max(lo)))
 
 
+def far_surf_tags(lat, lon, tile, px, mask_px=0):
+    """() or (tag,): the aerial road surface verdicts (roadsurf.area_tags, _surf_tags) a far texture of tile at px
+    texels (a near one: its roads painted into the photo, PHOTO_ROADS_MAX_TEXEL, or with a road mask, mask_px) is
+    drawn with: a part of both far texture keys (_far_tile_key, earthd.Server.tex_key; the server's had none, so a
+    verdict that became usable at a later start kept the earlier paint: Codex r276a P1)."""
+    import surface as surfacemod
+    if tile.size / max(int(px), 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL and not mask_px:
+        return ()
+    return _surf_tags(geodesy.EnuFrame(lat, lon), *tile.bbox)
+
+
 def roadsmod_tile_bbox(tx, ty):
     """A road tile's square (anchor frame, m): roads.tile_bbox."""
     import roads as roadsmod
@@ -4967,29 +4978,30 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     quick = bool(tex.get("quick"))      # (the 3D map's quick render: never kept, its sharper one comes later)
     if got is not None:
         blobs, extra = got
-        if mask and "mask.dds" in blobs:
-            revisit.place(blobs["mask.dds"], mask[0])       # (a kept file: hard-linked, nothing written)
+        # (a kept file: hard-linked, nothing written; the entry's mask or none, never a file left before: r276a P1)
+        mask_here = surfacemod.put_road_mask(tex["path"], blobs.get("mask.dds")) if mask else None
         revisit.place(blobs["tex.dds"], tex["path"])
         built, got = _built_from(blobs["built.npz"], extra), (int(extra["tex_bytes"]), extra["used"])
         built.revisit_faults = (0, 0, None)     # (kept: whole; the server's revisit.received)
         if not quick:
-            _keep_fin(k, built, tex, mask, got, lat, lon, revisit.taken(built.revisit_faults))
+            _keep_fin(k, built, tex, mask_here, got, lat, lon, revisit.taken(built.revisit_faults))
         return built, got
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         built, got = _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask)
+    mask_here = getattr(built, "road_mask", None)       # (the render's own mask: _far_tile_, put_road_mask)
     if got is not None and revisit.ON and f0.complete and not quick:
         try:
             blob, meta = _built_blob(built)
             blobs = {"built.npz": blob, "tex.dds": revisit.Side(tex["path"])}     # (linked in, not copied)
-            if mask and os.path.exists(mask[0]):
-                blobs["mask.dds"] = revisit.Side(mask[0])
+            if mask_here is not None:
+                blobs["mask.dds"] = revisit.Side(mask_here)
             meta.update(tex_bytes=int(got[0]), used={str(n): int(c) for n, c in (got[1] or {}).items()})
             revisit.store(_s.cache_dir, "far", k, blobs, meta,
                           where=_where_enu(lat, lon, *tile.bbox, layout=repr(layout), md=_md_versions(),
                                            chain=tuple(tex["chain"]), tone=tex["tone"], leaf_on=tex["leaf_on"],
                                            season_mode=tex["season_mode"],
                                            **({"winter": True} if snowcover.ON else {})))
-            _keep_fin(k, built, tex, mask, got, lat, lon, f0)
+            _keep_fin(k, built, tex, mask_here, got, lat, lon, f0)
         except Exception as e:          # (not kept rather than no tile)
             log.debug("revisit: far tile %s not kept: %s: %s", (tile.level, tile.i, tile.j), type(e).__name__, e)
     return built, got
@@ -5000,9 +5012,8 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     import revisit
     import surface as surfacemod
     mask = tex.get("mask") if tex.get("mask") and tex["mask"][1] else None
-    surf = ()           # (a near far tile has the roads painted into its photo: the photo's road surfaces in its key)
-    if tile.size / max(int(tex["px"]), 1) <= surfacemod.PHOTO_ROADS_MAX_TEXEL:
-        surf = _surf_tags(geodesy.EnuFrame(lat, lon), *tile.bbox)
+    # (a near far tile has the roads painted into its photo or its mask: the photo's road surfaces in its key)
+    surf = far_surf_tags(lat, lon, tile, tex["px"], mask[1] if mask else 0)
     import genground
     import imagery as imagerymod
     import season as seasonmod
@@ -5021,10 +5032,11 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        ("pads", surfacemod.pads_key(tex.get("pads"))))
 
 
-def _keep_fin(k, built, tex, mask, got, lat, lon, faults=None):
+def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
     """The far tile's finished shape kept for the bulk restore (farrestore.py) when the server asked for it
     (tex["keep_fin"]: its pooled names' length, given only when the texture is final) and none is kept yet.
-    faults: the texture's fault record (revisit.Build): a shape tinted from it is kept only with it whole (rule K)."""
+    faults: the texture's fault record (revisit.Build): a shape tinted from it is kept only with it whole (rule K).
+    mask_here: the texture's own road mask file (surface.put_road_mask; None: none, no side)."""
     n = tex.get("keep_fin")
     if not n or got is None:
         return
@@ -5034,8 +5046,8 @@ def _keep_fin(k, built, tex, mask, got, lat, lon, faults=None):
         return
     import revisit
     sides = {"tex.dds": revisit.Side(tex["path"])}
-    if mask and os.path.exists(mask[0]):
-        sides["mask.dds"] = revisit.Side(mask[0])
+    if mask_here is not None:
+        sides["mask.dds"] = revisit.Side(mask_here)
     from cliffsettings import SETTINGS as cliff_settings
     # This path is used only for finished anchor photos. Tint the cached shape
     # from that exact photo, after both fresh rendering and cache restoration.
@@ -5217,14 +5229,18 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             log.debug("road faces of %s: %s", tile.key, e)
             revisit.fault(here=True)
     if mask:                            # (earthd.Server.write_road_mask)
+        m = None
         try:
             import surface as surfacemod
             # (the job's pad snapshot, as the photo's: the one in its key, tq276)
             m = surfacemod.road_mask(frame, *sq, mask[1], _paint_surface(), _s.widths, pads=pads or ())
-            if m is not None:
-                imagerymod.write_dds(mask[0], np.repeat(m[..., None], 3, axis=2))
         except Exception as e:      # (no road mask: not kept, rule K)
             log.debug("road mask of %s: %s", tile.key, e)
+            revisit.fault(here=True)
+        try:        # (this render's mask or none, never an earlier one's; far_tile keeps what it says: r276a P1)
+            built.road_mask = surfacemod.put_road_mask(tex["path"], m)
+        except Exception as e:      # (not written or not removed: not kept, rule K)
+            log.debug("road mask of %s: %s: %s", tile.key, type(e).__name__, e)
             revisit.fault(here=True)
     if rgb is not None:
         if tex.get("snow") is not None:     # (earthd.Server.finish_tile_texture: after the roads)

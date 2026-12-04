@@ -992,11 +992,14 @@ class PadsShort(Exception):
 
 def pads_key(pads):
     """The far texture keys' part for a far tile's pad snapshot (earthd.Server.tile_pads: [(lat, lon)] rings, None,
-    or blockworker's PADS_SHORT forms): a hash of the rings in their order (the painters draw them so; float64
-    bytes, the same on every platform). None and [] are one constant: nothing painted either way (and the bulk
-    restore's spec, farrestore, carries no pads). blockworker._far_tile_key, earthd.Server.tex_key (tq276)."""
+    or blockworker's PADS_SHORT forms): a hash of the set of rings, canonical: each ring's little-endian float64
+    bytes, sorted (the painters union the rings, so their order changes no texel, and the order the pads come in is
+    the dict's: a station published again moves to the end; Codex r276a P2c), the same on every platform. None and
+    [] are one constant: nothing painted either way (and the bulk restore's spec, farrestore, carries no pads: its
+    batch leaves out the tiles with pads now, earthd.Server.restore_far). blockworker._far_tile_key,
+    earthd.Server.tex_key (tq276)."""
     import hashlib
-    h = hashlib.sha256(b"pads1")
+    h = hashlib.sha256(b"pads2")
     rings = pads or ()
     if isinstance(pads, str):           # (PADS_SHORT: painted without them, not kept)
         h.update(b"|short:" + pads.encode())
@@ -1004,9 +1007,10 @@ def pads_key(pads):
     elif isinstance(pads, tuple) and pads and isinstance(pads[0], str):     # ((PADS_SHORT, rings): the runways short)
         h.update(b"|short:" + pads[0].encode())
         rings = pads[1] or ()
-    for la, lo in rings:
-        h.update(b"|" + np.ascontiguousarray(la, np.float64).tobytes() + b";"
-                 + np.ascontiguousarray(lo, np.float64).tobytes())
+    parts = sorted(np.ascontiguousarray(la, "<f8").tobytes() + b";" + np.ascontiguousarray(lo, "<f8").tobytes()
+                   for la, lo in rings)
+    for b in parts:
+        h.update(b"|%d|" % len(b) + b)
     return h.hexdigest()
 
 
@@ -1032,9 +1036,35 @@ ROAD_MASK_KINDS = ("paved", "cobble", "concrete")
 
 
 def road_mask_name(texture):
-    """The road mask file beside a far tile's texture (far_<a>_<key>[_r<n>].dds -> far_<a>_<key>_road.dds)."""
-    import re
-    return re.sub(r"(_r\d+)?\.dds$", "_road.dds", texture)
+    """The road mask file beside a far tile's texture, one per texture revision (far_<a>_<key>[_r<n>].dds ->
+    far_<a>_<key>[_r<n>]_road.dds; the mod's satmat.maskOf). Each revision's own: a texture rendered again
+    (Server._retexture) has its own pad snapshot and road mask, and the engine caches textures by path, so a mask
+    shared by the revisions showed the earlier one's (Codex r276a P1)."""
+    return texture[:-4] + "_road.dds" if texture.endswith(".dds") else texture + "_road.dds"
+
+
+def put_road_mask(texture_path, mask):
+    """The one writer of a far texture's road mask file (road_mask_name(texture_path)), called by every render or
+    revisit-cache placement of that texture before the texture itself: the file is then always this texture's mask
+    or absent, never an earlier render's (the mod and the revisit keeps go by the file: satmat.maskOf; Codex r276a
+    P1). mask: a (px, px) uint8 coverage array (written, atomically), a kept file (revisit.Side: placed,
+    hard-linked) or None (no mask: an earlier one removed). The mask path when one is there now, else None: what
+    the caller's keep records (never a check of the file afterwards). earthd.Server.write_road_mask / make_tile /
+    the piece memo, blockworker.far_tile / _far_tile_ (tq276)."""
+    path = road_mask_name(texture_path)
+    if mask is None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return None
+    import revisit
+    if isinstance(mask, (revisit.Side, bytes)):    # (a kept file; the piece memo's copy of a sibling's bytes)
+        revisit.place(mask, path)
+    else:
+        import imagery as imagerymod
+        imagerymod.write_dds(path, np.repeat(np.asarray(mask)[..., None], 3, axis=2))
+    return path
 
 
 def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None):
