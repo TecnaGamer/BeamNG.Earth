@@ -9,6 +9,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))       # (server/: selfupdate)
 import launcher
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 
 NEWER = {"current": "1.0.0", "latest": "1.1.0", "url": "https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.1.0"}
 
@@ -73,6 +74,7 @@ class UpdateAtStart(unittest.TestCase):
         self.assertFalse(r)
         self.assertEqual(asked, [])
 
+    @symlinks.needed
     def test_restart_uses_the_absolute_real_path(self):
         import tempfile
         d = tempfile.mkdtemp()
