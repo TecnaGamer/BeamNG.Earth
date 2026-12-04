@@ -184,7 +184,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   on a ~17 mile grid), about every 15 seconds while you are in the world. Flight routes (adsbdb.com) have their own
   switch. The graphics preset sets how many models and contrails are drawn.
 - **Weather page and radial menu**: Real weather, one of 15 presets (clear to thunderstorm, fog, snow, blizzard,
-  sleet, freezing rain, hail) or Off (the game's own controls); intensity, how fast it changes, rain and snow on or
+  sleet, freezing rain, hail) or Off (the game's own controls; while on Real weather, changing the weather in the game's own Time & Weather menu should switch to Off by itself, but not from a preset); intensity, how fast it changes, rain and snow on or
   off, rain visibility, the real clouds, fog, wind and rain each on or off, and a limit on how thick fog gets. Rain
   and snow stop in tunnels, parking structures and under bridges, rain thickens the air and turns the fog grey, and
   traffic turns its headlights on and slows down in rain, snow and fog.
@@ -344,10 +344,10 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Stop fast**.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
-- **Stops on a GPS route** (2D and 3D maps): right-click **Add stop here** (the 2D map also has a search result's
-  **+ Stop**) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
+- **Stops on a GPS route** (2D and 3D maps): once a destination is set, right-click **Add stop here** (the 2D map also has a search result's
+  **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
-  next stop; Autodrive stops at each one); a stop you arrive at leaves the list; a new destination keeps the stops.
+  next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
@@ -470,7 +470,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
-  **Show the older world while rebuilding** (after an update); **Winter grip** (`BNE_WINTER=on`: roads get slippery
+  **Show the older world while rebuilding** (after an update); **Winter** (off by default and still being tested; `BNE_WINTER=on`: roads get slippery
   when the real weather brings snow, slush, frost or ice, from an hourly snow model of the last 10 days' weather; main
   roads are cleared and salted first and bridges freeze first; the road's condition shows in the status bar; broadleaf
   trees go bare tree by tree in their winter, near and far, a few oaks and young beeches keeping their dead leaves; snow
@@ -479,7 +479,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   black lanes with slush at their edges, side streets packed white with grey wheel tracks, markings fading under the
   snow, snowbanks along plowed roads (never across junctions, crossings or bridges), sidewalks shovelled, trampled or
   left covered, white bridge decks. `BNE_WINTER=light`, `heavy` or `ice` forces a fixed light-snow, snowstorm or
-  ice-storm state; `BNE_WINTER_ROADS=off` leaves the snowy streets out); **Wet roads** (`BNE_WET_ROADS=on`: rain leaves the roads wet for hours as they dry, less grip and tyre spray; part of Winter grip too); **New puddles (server)** (`BNE_PUDDLES=v2`: the weather comes with the last day of real rain, so the Weather page's New puddle look starts with the puddles a wet morning left; later versions add new puddle shapes and water along the kerbs); **Leaf cycle** (`BNE_LEAF_CYCLE=on`, with Winter: broadleaf trees colour and lose their leaves over several weeks in autumn, one tree at a time, and leaf out the same way in spring, by the place's latitude, height and climate); **Local snow** (`BNE_LOCAL_WEATHER=snowfield`, needs Winter: the snow on the ground worked out for every 0.25° area round you by height (every 150 m) and slope, from that area's own weather and NOAA's daily satellite snow map, so mountains are white only above their real snowline and mild places stay bare; more weather downloads while on); **Local road state** (`BNE_ROAD_STATE=local`, needs Winter: the snow on road markings, bridge decks, sidewalks and snowbanks worked out for every ~250 m stretch of road by its own height and slope, changes rolling through the area a few stretches at a time). A switch set by hand in the
+  ice-storm state; `BNE_WINTER_ROADS=off` leaves the snowy streets out); **Wet roads** (`BNE_WET_ROADS=on`: rain leaves the roads wet for hours as they dry, less grip and tyre spray; part of Winter too); **New puddles (server)** (`BNE_PUDDLES=v2`: the weather comes with the last day of real rain, so the Weather page's New puddle look starts with the puddles a wet morning left; later versions add new puddle shapes and water along the kerbs); **Leaf cycle** (`BNE_LEAF_CYCLE=on`, with Winter: broadleaf trees colour and lose their leaves over several weeks in autumn, one tree at a time, and leaf out the same way in spring, by the place's latitude, height and climate); **Local snow** (`BNE_LOCAL_WEATHER=snowfield`, needs Winter: the snow on the ground worked out for every 0.25° area round you by height (every 150 m) and slope, from that area's own weather and NOAA's daily satellite snow map, so mountains are white only above their real snowline and mild places stay bare; more weather downloads while on); **Local road state** (`BNE_ROAD_STATE=local`, needs Winter: the snow on road markings, bridge decks, sidewalks and snowbanks worked out for every ~250 m stretch of road by its own height and slope, changes rolling through the area a few stretches at a time). A switch set by hand in the
   server's environment wins over the page.
 - **Max RAM for BeamNG.Earth** (Performance settings page): the most memory the world server may hold, all its
   processes together (the game's own memory is not counted). **Auto** (the default) takes a third of your computer's
