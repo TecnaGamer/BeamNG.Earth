@@ -260,6 +260,24 @@ def test_a_road_lying_along_under_a_deck_is_held_under_it_across_the_whole_inter
     _held(got)
 
 
+def test_a_deck_crossing_a_road_at_a_shallow_angle_clears_it_along_their_overlap():
+    # (#151, found at Kawazu's Nanadaru loop, #148: two roads crossing at about 3.4 deg and lying over each other for
+    # 100 m and more were held apart only within the crossing's stencil, about 22 m round where their lines cross (four
+    # half widths across MIN_SIN). The volumes (#155) hold the deck over the street all along where the deck's line
+    # lies within the street's lanes: here 266 m, to x = +-133 m. x = +-150 m: the deck's line 4.5 m off the street's,
+    # their lanes overlapping by 3.5 m, is the open question on #151, not asserted here)
+    deck = np.concatenate([_line(-400, 100, -200, 6, 31), _line(-200, 6, 200, -6, 81)[1:],
+                           _line(200, -6, 400, -100, 31)[1:]])
+    ms = [_m("w", _line(-600, 100, -400, 100)), _m("deck", deck, "deck", level=1.0),
+          _m("e", _line(400, -100, 600, -100)), _m("street", _line(-600, 0, 600, 0, 61))]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    need = gsh.headroom(ms[3]) + gsh.deck_depth(float(np.hypot(*np.diff(deck, axis=0).T).sum()))
+    for x in (-130.0, -100.0, -60.0, 0.0, 60.0, 100.0, 130.0):
+        assert _z(net, sm, sol, "deck", x=x) - _z(net, sm, sol, "street", x=x) >= need - 1e-3, x
+
+
 def test_twin_tracks_beside_each_other_s_short_bridges_are_no_volumes_over_each_other():
     # (Compiegne: two tracks 3.4 m apart, each over a stream on a 5 m bridge of its own, the two bridges 5 m apart: a
     # train is 3.15 m wide, so the one on its bridge is beside the other, not over it)
@@ -278,7 +296,9 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     # (#155, Porte Maillot: two tubes side by side, their portals 1 m apart along the road, each was asked 5.15 m over
     # the other a few metres apart and its block had no answer. One stretch of two roads overlapping holds one order;
     # asked both, the two are side by side ("beside"). Here two roads 3 m apart, each on a bridge of its own, the
-    # bridges' ends 2 m apart along them)
+    # bridges' ends 2 m apart along them: each comes off its structure onto the other's level within
+    # layers.NEAR_END_M of where they overlap, so the near-end merge by the kinds decides it before beside does
+    # ("merge", #318). Either way no order between them: no clearance)
     def road(way, y, x0, x1):
         return [_m(way + "w", _line(-800, y, x0, y, 41)), _m(way + "b", _line(x0, y, x1, y, 5), "deck", level=1.0),
                 _m(way + "e", _line(x1, y, 800, y, 41))]
@@ -286,7 +306,7 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     _net, sm, _lw, pr, sol, _got = _run(ms)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     between = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb]
-    assert between and all(lay.upper is None and lay.why == "beside" for lay in between)
+    assert between and all(lay.upper is None and lay.need == 0.0 and lay.why == "merge" for lay in between)
 
 
 def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_it():

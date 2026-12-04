@@ -12959,14 +12959,15 @@ def arch_raise_over(arches, px, py, z, aprons=True):
 
 
 def _covers_over_bands(arches, px, py, z):
-    """z (arch_raise_over's, each arch's raise applied in turn) with the ground over every covered section, past its own
-    mouths' bands, at its soil at least (its vault + ARCH_SOIL_MIN, beside it too): another arch's mouth band, lowered
-    to that arch's floor, never stands inside it. Two tubes side by side with their boxes overlapping and their mouths
-    apart (the A25's at the Bussi exit: 7.4 m apart, 8.3 m roads, mouths 2.8 m apart) had the later one's band at its
-    floor 1.4 m off the other's line, inside its box, and the square from the band up to its soil a ramp in its tube
-    (#363). The band keeps its opening only where that soil would be under its own tube's vault and soil (the ground
-    in its opening never inside its tube either). Arches that are not handed over only; nothing where fewer than two
-    reach the points. Pure."""
+    """z (arch_raise_over's, each arch's raise applied in turn) where a mouth's band, lowered to its arch's floor, lies
+    over another arch's covered section (past that one's own mouths' bands): the band opens where its own line is the
+    nearer, the rest is the other's soil (its vault + ARCH_SOIL_MIN) at least. Two tubes side by side, their boxes
+    overlapping and their mouths apart, each open in front of its own mouth and covered over its own lanes: the A25's
+    at the Bussi exit (7.4 m apart, 8.3 m roads, mouths 2.8 m apart) had the later one's band at its floor over the
+    other's lanes, up to 6 m off its own line, and the square from the band up to the other's soil a ramp in that tube,
+    a truck 1.73 m into it (#363). Which floor is the higher has no say: the two there differ by cm, and kept open
+    where the other's soil was a few cm under its own, the band stayed over the other's lanes. Arches that are not
+    handed over only; nothing where fewer than two reach the points. Pure."""
     import fast
     near = []
     for a in arches:
@@ -12978,27 +12979,37 @@ def _covers_over_bands(arches, px, py, z):
             near.append((a, k))
     if len(near) < 2:
         return z
-    cover = np.full(len(z), -np.inf)
-    bands = []
+    n = len(z)
+    covers, bands, dist = [], [], []    # (per arch: its soil past its own bands, its bands' points, m to its line)
     for (xy, zf, hw, th, m0, m1, _lo, _hi, _ho), k in near:
         pk, qk = np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k])
-        own = np.full(len(k), -np.inf)          # (its soil past its own mouths' bands)
+        own = np.full(len(k), -np.inf)
         fast._ef.arch_raise_part(own, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1)
-        cover[k] = np.maximum(cover[k], own)
+        cv = np.full(n, -np.inf)
+        cv[k] = own
+        covers.append(cv)
+        bd = np.zeros(n, bool)
         if m0 or m1:
-            whole = np.full(len(k), -np.inf)    # (its soil over its whole footprint)
-            fast._ef.arch_raise_part(whole, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), False,
-                                     False)
             band = np.full(len(k), np.inf)      # (finite: its mouths' bands)
             fast._ef.arch_raise_part(band, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1)
-            on = np.isfinite(band)
-            bands.append((k[on], whole[on]))
-    keep = np.zeros(len(z), bool)
-    for kb, soil in bands:
-        keep[kb] |= np.isfinite(cover[kb]) & (cover[kb] < soil)
-    up = np.isfinite(cover) & ~keep
+            bd[k] = np.isfinite(band)
+        bands.append(bd)
+        line = np.asarray(xy, np.float64)[:, :2]
+        p = np.stack([px[k], py[k]], axis=1)
+        d = np.full(len(k), np.inf)
+        for s0, s1 in zip(line[:-1], line[1:]):
+            u = s1 - s0
+            t = np.clip(((p - s0) @ u) / max(float(u @ u), 1e-12), 0.0, 1.0)
+            d = np.minimum(d, np.hypot(*(p - (s0 + t[:, None] * u)).T))
+        dk = np.full(n, np.inf)
+        dk[k] = d
+        dist.append(dk)
     out = np.asarray(z, np.float64).copy()
-    out[up] = np.maximum(out[up], cover[up])
+    for i, bd in enumerate(bands):
+        for j, cv in enumerate(covers):
+            if i != j:
+                up = bd & np.isfinite(cv) & (dist[j] < dist[i])
+                out[up] = np.maximum(out[up], cv[up])
     return out
 
 
