@@ -159,6 +159,7 @@ def measure(name, threads=1, approach=None, plans_format=None):
             mock.patch.object(plancache, "PLANS_FORMAT", plancache.PLANS_FORMAT if plans_format is None else plans_format):
         site = interchanges.load(name, prefix, keep_m=KEEP_M_SITE.get(name, KEEP_M))
         md = site.md
+        md.plan_store_fn = lambda: store    # (the build's roads where the 3D solve put them in plan: site.built, #319)
         _hook_cells(site, md, name)
         # (the sea as the game reads it, from the capture's water cells: earthd's and the block workers' SeaCarver,
         # with no lakes (they need the DEM's tiles); the Grader, the decks and the tunnels read it as the game's do)
@@ -176,12 +177,12 @@ def measure(name, threads=1, approach=None, plans_format=None):
         def ground(xy):
             la, lo, _ = site.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             return np.asarray(elev(la, lo), np.float64)
-        cells = list(site.cells.values())
+        cells = [site.built(k) for k in site.cells]
         box = (-RADIUS_M, -RADIUS_M, RADIUS_M, RADIUS_M)
-        tunnels = roads.TunnelProfiles(site.frame, lambda k: site.cells.get(str(k)), elev)
+        tunnels = roads.TunnelProfiles(site.frame, site.built, elev)
         tunnels.raw = site.sample
         tunnels.wet, tunnels.water = sea.depth, sea.water
-        bridges = roads.BridgeProfiles(site.frame, lambda k: site.cells.get(str(k)), elev)
+        bridges = roads.BridgeProfiles(site.frame, site.built, elev)
         bridges.wet = sea.depth
         bridges.water_fn = lambda key: md.cell(key, layers=("water",)).layers.get("water")
         # (as the game's: the ground read as the road's own level at a portal arrives as `base`, earthd / blockworker)

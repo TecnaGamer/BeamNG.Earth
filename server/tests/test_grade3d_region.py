@@ -281,6 +281,43 @@ def test_z_at_reads_a_road_whichever_copy_of_it_its_block_solved():
     assert np.allclose(region.z_at(blk, "rx", "set", pts, tan), 9.0)      # (another road, its name begun the same)
 
 
+def test_a_road_s_move_in_plan_is_read_and_blended_as_its_height(monkeypatch):
+    # (#319, #443: a block's moves (Block.moves) are read as its heights are, the road's family and its way, and blended
+    # across the blocks over a point by the same weights; a block that solved the point and moves it none moves it 0)
+    x = np.linspace(0.0, 100.0, 11)
+    line = np.c_[x, np.zeros_like(x)]
+    seg = lambda ln, z: (ln[:-1], ln[1:], z[:-1], z[1:])
+    move = np.c_[np.zeros(11), np.linspace(0.0, 1.0, 11)]
+    moved = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 5.0))}, 0.0, {},
+                         moves={("r", "set"): seg(line, move)})
+    still = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): seg(line, np.full(11, 7.0))}, 0.0, {})
+    pts = np.array([[50.0, 0.0], [100.0, 0.0]])
+    tan = np.tile([1.0, 0.0], (2, 1))
+    assert np.allclose(region.move_at(moved, "r~lanes000-010", "set", pts, tan), [[0.0, 0.5], [0.0, 1.0]])
+    assert np.allclose(region.move_at(moved, "r", "deck", pts, tan), 0.0)     # (another mode: no move)
+    assert np.allclose(region.move_at(still, "r", "set", pts, tan), 0.0)
+    monkeypatch.setattr(region.solve, "blend_weight", lambda xy, core, ramp: np.ones(len(xy)))
+    z, v = region.blended([moved, still], "r", "set", pts)
+    assert np.allclose(z, 6.0) and np.allclose(v, [[0.0, 0.25], [0.0, 0.5]])
+    z, v = region.blended([still], "r", "set", pts)
+    assert np.allclose(z, 7.0) and np.allclose(v, 0.0)
+
+
+def test_the_build_reads_the_roads_where_the_solve_put_them_and_the_solve_the_map_s_own(monkeypatch):
+    # (#319, #443: MapData hands a build the roads layer through the process's plan store, the solve the map's own)
+    from types import SimpleNamespace
+    import mapdata
+    import roads
+    monkeypatch.setattr(grading, "planned_roads", lambda store, md, key, f: ("planned", store, key, f))
+    md = SimpleNamespace(plan_store_fn=lambda: "store")
+    layer = [object()]
+    assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) == ("planned", "store", "16/1/2", layer)
+    with roads.map_only():
+        assert mapdata.MapData._planned(md, "16/1/2", "roads", layer) is layer
+    assert mapdata.MapData._planned(md, "16/1/2", "buildings", layer) is layer
+    assert mapdata.MapData._planned(SimpleNamespace(plan_store_fn=None), "16/1/2", "roads", layer) is layer
+
+
 def test_a_block_with_no_answer_names_where_and_the_test_side_what():
     # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
     # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
