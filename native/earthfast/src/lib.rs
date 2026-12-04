@@ -8119,6 +8119,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // divided road's cap bounds its kept lanes alone, its added lanes on top (specs::added_lanes, fork #352)
     // 688: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
     // road on the ground pushed aside eases as a lane's taper does)
-    m.add("VERSION", 688)?;
+    // 689: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
+    // the main road's height at its edge (fork #379, #321); its ramp_m parameter gone
+    m.add("VERSION", 689)?;
     Ok(())
 }

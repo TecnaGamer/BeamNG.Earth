@@ -11,13 +11,16 @@ and the clearances), every coupling a constraint.
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
 - The junctions' ground (#230, samples.shared_ground): two roads on the ground the map joins, side by side on the way
-  into their node, are on one pavement while their travel lanes overlap, and one pavement holds one height at a
-  place. A sample of one and the other's line beside it may differ by JUNCTION_GRADE times their distance (the
-  pavement between them leaning that much); more is earth moved between the two, which costs as the earthwork does (
-  "near": never a contradiction). So how far from the node each road is on the junction's ground depends on that grade
-  and on how far the two move apart there. Not on a stretch where one passes over the other (a clearance of the two).
-- A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
-  are too close for one."""
+  into their node, are on one pavement while their carriageways overlap, and one pavement holds one height at a
+  place. A sample of one and the other's line beside it differ by JUNCTION_GRADE times their distance at most (the
+  pavement between them leaning that much): a law ("lean"), as a clearance is, named by the two roads' stretch when
+  it cannot hold. The build lays one surface where carriageways overlap (grading.lane_surface), so the solve gives it
+  one: held only by earthwork, the two were left 0.45 m apart on 1.3 m of shared pavement at Tamar and 0.75 m at
+  Perth, a step or a 35 % lean across the wheel tracks (#321). So how far from the node each road is on the
+  junction's ground depends on that grade and on how far the two move apart there. Not on a stretch where one passes
+  over the other (a clearance of the two).
+- A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve nor drive law:
+  its samples are too close for one."""
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -25,18 +28,18 @@ import numpy as np
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
-JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its roads, at most without earthwork (a
-                            # road eased onto its junction at this grade before: grading.JUNCTION_EASE_GRADE)
+JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its roads, at most (a road eased onto its
+                            # junction at this grade before: grading.JUNCTION_EASE_GRADE)
 
 
 @dataclass
 class Problem:
     """chains: [dict] one per path (laws.chain); couplings: [(chain a, sample i, chain b, sample j, kind, value)], kind
-    "eq" (z_a = z_b) or "ge" (z_a - z_b >= value), or (chain a, sample i, chain b, sample j, "near", value, weight, t):
-    |z_a - z_b's between its samples j and j + 1 at t of the way| is at most value for nothing, each metre more costing
-    weight (the junctions' ground); why: [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of
-    samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b, ("ground", k) of
-    samples.shared; names: one per path, what it is made of (a contradiction is named by them)."""
+    "eq" (z_a = z_b) or "ge" (z_a - z_b >= value), or (chain a, sample i, chain b, sample j, "lean", value, t):
+    |z_a - z_b's between its samples j and j + 1 at t of the way| is at most value (the junctions' ground); why:
+    [(what, index)] one per coupling: ("join", k) of samples.joins, ("clear", k) of samples.crossings, ("clear",
+    ("volume", a, b)) of samples.volumes' members a and b, ("ground", stretch) of samples.shared (the two roads'
+    stretch: one group); names: one per path, what it is made of (a contradiction is named by them)."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
@@ -134,11 +137,18 @@ def name(network, path):
 
 def pose(network, samples, laws):
     """The Problem of the network (step 1) on its samples (step 3) at its laws (step 5)."""
+    import re
+    way = {}
+    for m in network.members:           # (a member's OSM way: its key up to a section's or lane run's suffix)
+        way.setdefault(re.split(r"[.#~]", str(m.key), maxsplit=1)[0], len(way))
+    of_way = np.array([way[re.split(r"[.#~]", str(m.key), maxsplit=1)[0]] for m in network.members], np.int64)
     chains = []
     for p in range(len(network.paths)):
         ch = laws.chain(samples, p)
+        ch["way"] = of_way[samples.member[samples.of(p)]]
         if samples.h[p] < MIN_STEP_M:
             ch["R"] = np.zeros(len(ch["t"]))
+            ch["drive"] = np.zeros(len(ch["t"]))
         chains.append(ch)
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 
@@ -161,31 +171,106 @@ def pose(network, samples, laws):
             continue
         (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
         add((pu, iu, pl, il, "ge", float(lay.need)), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
-    for k, (c, w) in enumerate(shared(network, samples, laws, pr.couplings)):
-        add(c, ("ground", k))
+    for c, stretch in shared(network, samples, pr.couplings, laws):
+        add(c, ("ground", stretch))
     return pr
 
 
-def shared(network, samples, laws, couplings):
-    """The "near" couplings of the junctions' ground (the module doc) from samples.shared, with the weight of each: the
-    earth between the two roads there, the metres of path the sample stands for times the width their travel lanes
-    share (their lanes' half widths less the distance between their lines), at the faster's speed (laws.REF_KMH's
-    scale, as a sample's own earthwork). A stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is
-    left out whole: one passes over the other there, and the clearance holds them. Roads on the ground only: a deck
-    or a tunnel leaving the node is no ground (its part is made to leave it: held to the road beside it, DC's Capitol
-    Crossing motorway stayed at the street's level past its portal, its trench across a street, a 9.6 m step, #230)."""
-    from . import laws as _laws
+def shared(network, samples, couplings, laws):
+    """The "lean" couplings of the junctions' ground (the module doc) from samples.shared, each with its stretch (the
+    two roads' overlap into their join: its rows one group, named by the two). One pavement only where the map has the
+    two at one level (#321):
+    - a stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is left out whole: one passes
+      over the other there, and the clearance holds them;
+    - so is a stretch where the map holds one of the two over or under a third line and not the other alike, and its
+      laws must take it off the other's ground there by more than the junction's lean allows (JUNCTION_GRADE times
+      their distance apart). Its height at the clearance is the clearance's need from the farthest the third line can
+      yield: its ground where it is on the ground; as high as it needs where a deck of its own, or that deck's filled
+      approach (AGENTS.md 5), is within its reach; else from its portals and abutments as far as its grade law goes.
+      Its grade law gains back the rest along its path to the stretch (glim over the distance), against the other
+      road's ground beside it, which a road on the ground keeps (AGENTS.md 3). There the two part in height, two roads
+      beside each other, not one pavement (their room and wall, #319): Storrow Drive under the Mass Ave deck beside its
+      ramp, the I-395 link going under a street beside a frontage street, Nanpu's trunk link rising to its deck 34 m
+      from the primary's carriageway, Marseille's trunk on the quay over a service tunnel's mouth (no answer, the map's
+      levels against one surface). Two roads under one bridge stay one pavement; so do a road with a bridge passing
+      over it near its junction (the bridge rises) and one climbing to its own bridge over a line in a cutting (its
+      ground dipping into the cutting beside the junction, Plymouth's Normandy Hill). Counted alike, Perth's Kwinana
+      interchange lost its junctions' ground under the motorway's decks (1.5 m steps between its trunks), and
+      Plymouth its streets' ground where they rise to their bridges over the A38;
+    - roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made to leave it: held to
+      the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its portal, its trench
+      across a street, a 9.6 m step, #230)."""
     if not samples.shared:
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
     held = set()
-    for pa, ia, pb, ib, kind, *_r in couplings:
+    marks = {}                  # (path: [(s, the line it is held over or under, "over"/"under", reach m, need m,
+    #                                      glim, the farthest that line can yield)])
+
+    decked = np.array([m.kind in ("deck", "rail_deck") for m in network.members])
+
+    def reach_of(q, j, side, need):
+        # (the lowest, side "over", or highest that line q's sample j can be: its ground where it is on the ground; a
+        # deck, and its approaches within the reach its grade law needs to make the clearance (filled under it,
+        # AGENTS.md 5), as high as it needs; else from its path's ground, its portals and abutments, as far as its grade
+        # law goes)
+        sl = samples.of(q)
+        on = ground[samples.member[sl]]          # (a road on the ground keeps it, AGENTS.md 3; a railway's is the solve's)
+        sq, tq = samples.s[sl], np.asarray(laws.t[sl])
+        g = np.r_[laws.glim[sl.start:sl.stop - 1], laws.glim[max(sl.start, sl.stop - 2)]]
+        if side == "under" and g[j] > 0:
+            near = np.abs(sq - sq[j]) <= need / g[j]
+            if decked[samples.member[sl][near]].any():
+                return np.inf
+        if not on.any():
+            return -np.inf if side == "over" else np.inf
+        dz = g[on] * np.abs(sq[on] - sq[j])
+        return float(np.max(tq[on] - dz)) if side == "over" else float(np.min(tq[on] + dz))
+    for pa, ia, pb, ib, kind, *r in couplings:
         if kind == "ge":
-            held.add((pa, ia % (samples.of(pa).stop - samples.of(pa).start), pb))
-            held.add((pb, ib % (samples.of(pb).stop - samples.of(pb).start), pa))
+            ia, ib = ia % (samples.of(pa).stop - samples.of(pa).start), ib % (samples.of(pb).stop - samples.of(pb).start)
+            held.add((pa, ia, pb))
+            held.add((pb, ib, pa))
+            for p, i, q, j, side in ((pa, ia, pb, ib, "over"), (pb, ib, pa, ia, "under")):
+                sl = samples.of(p)
+                g = laws.glim[sl.start + min(i, sl.stop - sl.start - 2)] if sl.stop - sl.start > 1 else 0.0
+                marks.setdefault(p, []).append((float(samples.s[sl][i]), q, side,
+                                                float(r[0]) / g if g > 0 else np.inf, float(r[0]), float(g),
+                                                reach_of(q, j, side, float(r[0]))))
     stacked = {c for pa, ia, pb, jb, t, _d, c in samples.shared
                if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
-    lane = np.array([float(m.lane) for m in network.members])
+    span = {}                   # (stretch: {path: [s from, s to]})
+    for pa, ia, pb, jb, _t, _d, c in samples.shared:
+        for p, i in ((pa, ia), (pb, jb)):
+            s = float(samples.s[samples.of(p)][i])
+            lo, hi = span.setdefault(c, {}).get(p, (s, s))
+            span[c][p] = (min(lo, s), max(hi, s))
+
+    def lines(p, lo, hi, pair):
+        return {(q, side) for s, q, side, reach, *_m in marks.get(p, ())
+                if q not in pair and lo - reach <= s <= hi + reach}
+    alone = {}                  # (stretch: {path: its marks the other path is not held alike by})
+    for c, by in span.items():
+        if len(by) == 2:
+            (pa, (la, ha)), (pb, (lb, hb)) = by.items()
+            mine, theirs = lines(pa, la, ha, (pa, pb)), lines(pb, lb, hb, (pa, pb))
+            alone[c] = {pa: [m for m in marks.get(pa, ()) if (m[1], m[2]) in mine - theirs],
+                        pb: [m for m in marks.get(pb, ()) if (m[1], m[2]) in theirs - mine]}
+
+    def off(p, i, other, marks_c):
+        # (the most its laws must take path p's sample i off the other road's ground, other, for its own clearances)
+        si = float(samples.s[samples.of(p)][i])
+        return max([(tq + need - g * abs(si - s) - other) if side == "over" else (other - (tq - need + g * abs(si - s)))
+                    for s, _q, side, _reach, need, g, tq in marks_c.get(p, ())] or [0.0])
+    for pa, ia, pb, jb, t, d, c in samples.shared:
+        marks_c = alone.get(c, {})
+        if c in stacked or not marks_c:
+            continue
+        sa, sb = samples.of(pa), samples.of(pb)
+        ta = float(laws.t[sa.start + ia])
+        tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
+        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > JUNCTION_GRADE * d:
+            stacked.add(c)
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
         if c in stacked:
@@ -194,11 +279,5 @@ def shared(network, samples, laws, couplings):
         if not (ground[samples.member[sa][ia]] and ground[samples.member[sb][jb]]
                 and ground[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
             continue
-        s = samples.s[sa]
-        span = (s[min(len(s) - 1, ia + 1)] - s[max(0, ia - 1)]) / 2.0
-        wide = max(0.0, float(lane[samples.member[sa][ia]] + lane[samples.member[sb][jb]]) - d)
-        kmh = max(float(laws.kmh[sa][ia]), float(laws.kmh[sb][jb]))
-        weight = span * wide * (kmh / _laws.REF_KMH) ** 2
-        if weight > 0:
-            out.append(((pa, ia, pb, jb, "near", JUNCTION_GRADE * d, float(weight), float(t)), c))
+        out.append(((pa, ia, pb, jb, "lean", JUNCTION_GRADE * d, float(t)), int(c)))
     return out
