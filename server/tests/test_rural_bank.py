@@ -247,3 +247,71 @@ class TerrainLeanTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PlanKeyTest(unittest.TestCase):
+    """PR #1528's review: plans made with the switch on and off, or on other elevation, never share a key."""
+
+    def marker(self, env):
+        import plancache
+        import revisit
+        keep = {k: v for k, v in os.environ.items() if not revisit.keyed_env(k)}
+        with mock.patch.dict(os.environ, {**keep, **env}, clear=True):
+            with revisit._lock:
+                revisit._switches.clear()
+                revisit._code.clear()
+            try:
+                return revisit.format_marker("plans", plancache.plans_format())
+            finally:
+                with revisit._lock:
+                    revisit._switches.clear()
+                    revisit._code.clear()
+
+    def test_the_switch_and_the_lidar_reads_key_the_plans(self):
+        import revisit
+        off = self.marker({})
+        on = self.marker({"BNE_RURAL_BANK": "on"})
+        self.assertNotEqual(on, off)
+        self.assertEqual(revisit.SWITCH_VERSIONS["BNE_RURAL_BANK"], 1)
+        with mock.patch.dict(revisit.SWITCH_VERSIONS, {"BNE_RURAL_BANK": 2}):
+            self.assertNotEqual(self.marker({"BNE_RURAL_BANK": "on"}), on, "a new reading: new keys")
+        for env in ({"BNE_LIDARBC": "1"}, {"BNE_HRDEM_NEAR": "1"}, {"BNE_DEM_ZOOM": "15"}):
+            with self.subTest(env=env):
+                self.assertNotEqual(self.marker({"BNE_RURAL_BANK": "on", **env}), on)
+
+    def test_the_elevations_release_keys_the_plans(self):
+        import dem
+        import mapdata
+        a = mapdata.dem_identity()
+        with mock.patch.object(dem, "source_cache_id", lambda: "another-release"):
+            self.assertNotEqual(mapdata.dem_identity(), a)
+
+
+class KernelBitsTest(unittest.TestCase):
+    """PR #1528's review: the camber the same bits on Linux, Windows and ARM. The reads' places, the strips' slopes and
+    the lean (earthfast ruralbank.rs: one fixed order of sums, dm.rs maths, no numpy in the decisions) of fixed inputs,
+    their digest pinned; a platform giving other bits fails here (CI runs it on Linux and Windows)."""
+
+    def test_pinned_digest(self):
+        import hashlib
+        import fast
+        fast.require(grading.RURAL_KERNEL, "rural_bench_points")
+        i = np.arange(240, dtype=np.float64)
+        q = np.c_[1500.0 + 2.0 * i, 1500.0 + 0.0125 * i * i]
+        frame = geodesy.EnuFrame(39.63, -79.95, 300.0)
+        offs = grading.bench_offsets()
+        st = np.array([0, 100, 240], np.int64)
+        la, lo = fast._ef.rural_bench_points(np.ascontiguousarray(q), st, grading.RURAL_BENCH_EVERY, offs,
+                                             frame.origin, frame.rot)
+        m = len(la) // len(offs)
+        r, x = np.arange(m, dtype=np.float64)[:, None], offs[None, :]
+        z = 300.0 + 0.1 * x + np.where(np.abs(x - 1.0) <= 2.0, (((r * 3) % 11 - 5) * 0.004 - 0.1) * (x - 1.0), 0.0) \
+            + ((r * 7 + x * 13) % 5) * 0.004
+        z[::9] = 300.0 + 0.06 * x[0]            # (an open slope: no road)
+        lean = fast._ef.rural_bench_lean(z, offs, st, grading.RURAL_BENCH_EVERY, grading._bench_params())
+        out = grading.rural_lean(lean[:100], 2.0, (True, False), (6, 4))
+        self.assertEqual((int(np.isfinite(lean).sum()), len(lean), len(out)), (212, 240, 90))
+        h = hashlib.sha256()
+        for a in (la, lo, lean, out):
+            h.update(np.ascontiguousarray(a, np.float64).tobytes())
+        self.assertEqual(h.hexdigest()[:16], "eb4dd45489de91a8")

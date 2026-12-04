@@ -1148,27 +1148,20 @@ def plan_roads(frame, parts, elev, abut=None, ext=None, pins=None, cuts=True, co
             m = int(math.ceil(3.0 * RURAL_LEAN_SIGMA_M / pr[3])) + 1
             ends = [np.zeros((0, 2)) if abut is not None and ABUT_FILL_ON and abut[j][e] else side
                     for e, side in ((0, pr[4][max(0, len(pr[4]) - m):]), (1, pr[5][:m]))]
-            q = np.concatenate([ends[0], pr[0], ends[1]])
-            rq.append(np.concatenate([q, _normals(q)], axis=1)[::RURAL_BENCH_EVERY])
-            rj.append((j, len(q), len(ends[0]), len(ends[1])))
+            rq.append(np.concatenate([ends[0], pr[0], ends[1]])[:, :2].astype(np.float64))
+            rj.append((j, len(ends[0]), len(ends[1])))
         if rq:
-            # (every part's at once. The samples across a point lie on a line 2 RURAL_BENCH_HILL_M long: its two
-            # ends' geodetic places, the others between them in proportion, within 0.05 mm of their own: 2 of the
-            # frame's conversions a point for len(offs), which cost as much as the elevation's reads)
-            Q = np.concatenate(rq)
-            far = Q[:, 2:] * offs[-1]
-            ela, elo, _ = frame.enu_to_geodetic(np.r_[Q[:, 0] - far[:, 0], Q[:, 0] + far[:, 0]],
-                                                np.r_[Q[:, 1] - far[:, 1], Q[:, 1] + far[:, 1]], 0.0)
-            ela, elo = np.asarray(ela, np.float64).reshape(2, -1), np.asarray(elo, np.float64).reshape(2, -1)
-            t = (offs - offs[0]) / (offs[-1] - offs[0])
-            got = bench_lean(np.asarray(elev((ela[0][:, None] + (ela[1] - ela[0])[:, None] * t).ravel(),
-                                             (elo[0][:, None] + (elo[1] - elo[0])[:, None] * t).ravel()),
-                                        np.float64).reshape(-1, len(offs)))
-            o = 0
-            for j, n, n0, n1 in rj:     # (each reading stands for the samples up to the next)
-                m = len(range(0, n, RURAL_BENCH_EVERY))
-                leans[j] = (np.repeat(got[o:o + m], RURAL_BENCH_EVERY)[:n], n0, n1)
-                o += m
+            # (every part's at once, in the native kernels: the reads' places, the samples across a point on the line
+            # between its two ends' geodetic places, then the strips' slopes, per sample; earthfast RURAL_KERNEL)
+            import fast
+            fast.require(RURAL_KERNEL, "rural_bench_points")
+            st = np.r_[0, np.cumsum([len(x) for x in rq])].astype(np.int64)
+            la, lo = fast._ef.rural_bench_points(np.ascontiguousarray(np.concatenate(rq)), st, RURAL_BENCH_EVERY,
+                                                 offs, frame.origin, frame.rot)
+            got = fast._ef.rural_bench_lean(np.asarray(elev(la, lo), np.float64).reshape(-1, len(offs)), offs, st,
+                                            RURAL_BENCH_EVERY, _bench_params())
+            for (j, n0, n1), a, b in zip(rj, st[:-1], st[1:]):
+                leans[j] = (got[a:b], n0, n1)
     lines_ = []                         # (FAST_GAP: each landing's line, gap_line, the plain elevation on its approach)
     if len(rays):
         rla, rlo, _ = frame.enu_to_geodetic(rays[:, 0], rays[:, 1], 0.0)
@@ -1715,6 +1708,7 @@ RURAL_BENCH_ROUGH = 2.0
 RURAL_BENCH_OFF = 0.01
 RURAL_BENCH_FLAT = 0.03
 RURAL_BENCH_APART = 0.02
+RURAL_KERNEL = 699          # (earthfast ruralbank.rs: the reads' places, bench_lean, rural_lean; only while the switch is on)
 
 
 def rural_banked(spec):
@@ -1731,41 +1725,21 @@ def bench_offsets(step=None):
     return np.r_[-RURAL_BENCH_HILL_M, np.linspace(-half, half, int(round(2.0 * half / step)) + 1), RURAL_BENCH_HILL_M]
 
 
+def _bench_params():
+    """RURAL_BENCH_* as the native kernel takes them (earthfast ruralbank.rs Bench)."""
+    return {"band_m": RURAL_BENCH_BAND_M, "reach_m": RURAL_BENCH_REACH_M, "hill_m": RURAL_BENCH_HILL_M,
+            "rms_m": RURAL_BENCH_RMS_M, "slope_max": RURAL_BENCH_SLOPE_MAX, "rough": RURAL_BENCH_ROUGH,
+            "off": RURAL_BENCH_OFF, "flat": RURAL_BENCH_FLAT, "apart": RURAL_BENCH_APART}
+
+
 def bench_lean(zc, step=None):
     """(n,) the cross slope (m per m, + raises the left: bank's sign) of the real road in the elevation zc (n, k) read
-    at bench_offsets(step) across n points of a road's line; NaN where no carriageway shows (RURAL_BENCH_*). Pure."""
-    zc = np.asarray(zc, np.float64)
-    x = bench_offsets(step)[1:-1]
-    nb = int(round(RURAL_BENCH_BAND_M / (x[1] - x[0]))) + 1
-    nw = len(x) - nb + 1                                    # strips a point: their samples x[j:j + nb]
-    at = x[:nw] + (x[nb - 1] - x[0]) / 2.0                  # (each strip's middle, m to the left of the line)
-    den = float(((x[:nb] - at[0]) * (x[:nb] - at[0])).sum())
-    with np.errstate(invalid="ignore"):
-        # every strip of every point at once: a straight fit's slope and roughness from the strip's sums of z, x z
-        # and z z, each a difference of running sums across the row (heights from the row's middle sample: metres,
-        # not the hundreds above sea level, squared)
-        z = zc[:, 1:-1] - zc[:, len(x) // 2 + 1, None]
-
-        def strips(v):
-            run = np.cumsum(v, axis=1)
-            out = run[:, nb - 1:].copy()
-            out[:, 1:] -= run[:, :nw - 1]
-            return out
-
-        sz, sxz, szz = strips(z), strips(z * x), strips(z * z)
-        sl = (sxz - at * sz) / den
-        rms = np.sqrt(np.maximum(szz - sz * sz / nb - sl * sl * den, 0.0) / nb)
-        cost = np.abs(sl) + RURAL_BENCH_ROUGH * rms + RURAL_BENCH_OFF * np.abs(at)
-        cost = np.where((rms <= RURAL_BENCH_RMS_M) & (np.abs(sl) <= RURAL_BENCH_SLOPE_MAX), cost, np.inf)
-        j = cost.argmin(axis=1)                             # (the first of equals: the strip furthest right)
-        rows = np.arange(len(zc))
-        lean = np.where(np.isfinite(cost[rows, j]), sl[rows, j], np.nan)
-        hill = (zc[:, -1] - zc[:, 0]) / (2.0 * RURAL_BENCH_HILL_M)
-        steep = np.abs(lean) > RURAL_BENCH_FLAT
-        # (an unreadable land either side, NaN: the strip stands on its own)
-        lean[steep & ((np.abs(lean - hill) < RURAL_BENCH_APART)
-                      | (np.abs(at[j]) > RURAL_BENCH_REACH_M - 1e-9))] = np.nan
-    return lean
+    at bench_offsets(step) across n points of a road's line; NaN where no carriageway shows (RURAL_BENCH_*: of every
+    point's strips the most level believable one). Pure (earthfast ruralbank.rs, one fixed order of sums)."""
+    import fast
+    fast.require(RURAL_KERNEL, "rural_bench_lean")
+    zc = np.ascontiguousarray(zc, np.float64)
+    return fast._ef.rural_bench_lean(zc, bench_offsets(step), np.array([0, len(zc)], np.int64), 1, _bench_params())
 
 
 def rural_lean(lean, step, fade, ext=(0, 0)):
@@ -1773,23 +1747,13 @@ def rural_lean(lean, step, fade, ext=(0, 0)):
     level) of the part's samples and ext (before, after) samples of the road going on past its ends (smoothed with
     them, then dropped), step m apart: held within RURAL_LEAN_MAX, through a median over RURAL_LEAN_MEDIAN_M and a
     Gaussian of RURAL_LEAN_SIGMA_M along the road, faded to level over RURAL_BANK_FADE_M at the ends fade (start, end)
-    flags. Pure."""
-    lean = np.asarray(lean, np.float64)
-    lt = np.clip(np.where(np.isfinite(lean), lean, 0.0), -RURAL_LEAN_MAX, RURAL_LEAN_MAX)
-    if len(lt) > 2 and step > 0.0:
-        lt = smooth_profile(median_profile(lt, step, RURAL_LEAN_MEDIAN_M), step, RURAL_LEAN_SIGMA_M)
-    lt = lt[ext[0]:len(lt) - ext[1]]
-    if fade[0] or fade[1]:
-        sp = np.arange(len(lt)) * float(step)
-        w = np.ones(len(lt))
-        if fade[0]:
-            t = np.clip(sp / RURAL_BANK_FADE_M, 0.0, 1.0)
-            w *= t * t * (3.0 - 2.0 * t)
-        if fade[1]:
-            t = np.clip((sp[-1] - sp) / RURAL_BANK_FADE_M, 0.0, 1.0)
-            w *= t * t * (3.0 - 2.0 * t)
-        lt = lt * w
-    return lt
+    flags. Pure (earthfast ruralbank.rs)."""
+    import fast
+    fast.require(RURAL_KERNEL, "rural_lean")
+    return fast._ef.rural_lean(np.ascontiguousarray(lean, np.float64), float(step), bool(fade[0]), bool(fade[1]),
+                               int(ext[0]), int(ext[1]),
+                               {"median_m": RURAL_LEAN_MEDIAN_M, "sigma_m": RURAL_LEAN_SIGMA_M,
+                                "max": RURAL_LEAN_MAX, "fade_m": RURAL_BANK_FADE_M})
 
 
 def bank_design(spec):
