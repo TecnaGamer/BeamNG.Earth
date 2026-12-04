@@ -481,7 +481,9 @@ def _lead(st, start, structures, ground, nodes):
     joins the two roads (a map node of both at st's end: _joined_at, nodes from map_nodes), the same road's next part
     where it lies (#143): a structure's end lying within JOIN_M of another's in plan, at any height, was taken for its
     road going on. Paris's deck over the Porte Maillot went on into a tube 8 m under it, a spike no car drives, and
-    whether it did hung on a 4.8 m against a 5.1 m gap."""
+    whether it did hung on a 4.8 m against a 5.1 m gap. A joined structure goes on from its point nearest st's end, as the
+    same road's next part does: the map joins a branch to a tube's middle (an 11 m gallery off the Galleria Casagranda
+    to its cliff face), and its lead, the ground straight on, was the hill 20 m over the floor (#468)."""
     end = st.xy[0] if start else st.xy[-1]
     d = st.xy[0] - st.xy[1] if start else st.xy[-1] - st.xy[-2]
     out = d / dnp.hypot(*d)                                  # (outwards from st's end)
@@ -496,7 +498,7 @@ def _lead(st, start, structures, ground, nodes):
             continue
         for oxy, oz in ((other.xy, other.z), (other.xy[::-1], other.z[::-1])):     # (from its start, from its end)
             gap = float(dnp.hypot(*(oxy[0] - end)))
-            if same and gap > reach:        # (overlapping st's end: on from its point nearest it, every metre)
+            if gap > reach:     # (overlapping st's end, or joined in its middle: on from its point nearest it, every metre)
                 pxy, pz = _every_metre(oxy, oz)
                 near = dnp.hypot(pxy[:, 0] - end[0], pxy[:, 1] - end[1])
                 k = int(np.argmin(near))
