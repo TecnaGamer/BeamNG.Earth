@@ -390,6 +390,32 @@ class ArchRaise(unittest.TestCase):
         self.assertEqual(out[4], 12.0, "past its portal as it was")
         self.assertTrue(np.array_equal(roads.arch_raise([part], {}, px, py, z), z), "a full tunnel: nothing")
 
+    def test_twin_boxes_mouths_apart_no_band_inside_the_other_box(self):
+        # (the A25 at the Bussi exit: two 8.3 m roads 7.4 m apart in 4.2 m boxes, one's mouth 2.8 m past the other's.
+        # The later one's mouth band, at its floor, reached 1.4 m off the other's line, inside its box, #363)
+        sp = Spec(8.3, "paved", False, "motorway")
+        a = ("a", sp, np.array([[7.4, 0.0], [7.4, 40.0]]), np.array([10.0, 10.0]), 0.0)     # (mouth at y 0)
+        b = ("b", sp, np.array([[0.0, 2.8], [0.0, 40.0]]), np.array([10.0, 10.0]), 0.0)     # (mouth at y 2.8)
+        heights, mouths = {"a": 4.2, "b": 4.2}, {"a": (True, True), "b": (True, True)}
+        soil = 10.0 + 4.2 + roads.ARCH_SOIL_MIN
+        px = np.array([6.0, 6.0, 2.5, 1.5, 7.4, -2.0])
+        py = np.array([4.0, 5.0, 4.0, 1.0, 1.0, 4.0])
+        z = np.full(len(px), 11.0)
+        out = roads.arch_raise([a, b], heights, px, py, z, mouths)
+        self.assertAlmostEqual(out[0], soil, msg="a's box past its own band: covered, b's band or not")
+        self.assertAlmostEqual(out[1], soil)
+        self.assertAlmostEqual(out[2], soil, msg="inside both boxes, past a's band: a's cover (over b's vault too)")
+        self.assertLess(out[3], 10.0, "in front of b's mouth, a's band: open")
+        self.assertLess(out[4], 10.0, "a's own band: open")
+        self.assertLess(out[5], 10.0, "b's band beside it, outside a's box: open")
+        # (where the other box's cover would be under the band's own vault, the band keeps its opening)
+        low = ("a", sp, a[2], np.array([4.0, 4.0]), 0.0)
+        got = roads.arch_raise([low, b], heights, px[2:3], py[2:3], z[2:3], mouths)
+        self.assertLess(got[0], 10.0)
+        self.assertTrue(np.array_equal(roads.arch_raise([a], heights, px, py, z, mouths),
+                                       roads.arch_raise_over(roads.arch_parts([a], heights, mouths), px, py, z)),
+                        "one arch: as before")
+
     def test_a_blocks_ground_is_raised_over_a_low_arch_in_the_frames_heights_far_from_the_anchor(self):
         # (a block's ground comes as elevations and the tubes' floors in the frame's heights: 4 km from the anchor
         # they differ by the earth's curvature, ~1.3 m; compared as they came, the ground over a low box stood inside it)

@@ -67,6 +67,84 @@ def profiles(network, samples, z):
     return prof
 
 
+def ceilings(network, samples, problem, z):
+    """{fid: [(xy (k, 2), ceiling (k,), "ceil")]} of every road tunnel member a deck or a track passes over: per point
+    of its piece (pieces'), the underside of the deck or track the solve holds over it there, the lowest (its road or
+    bed less its own structure, gradeshapes.structure_depth: a deck's for its span, a track's rail deck's, a road's
+    COVER_M where the solve makes it a deck over the tube, decks.spans); NaN where none is. A road on the ground over a
+    tube is the tube's lid, not its roof: the tube is fitted under it as under the ground (roads.TunnelProfiles'
+    bore fits), and it gives none. The clearances' own pairs ("ge" couplings of problem: each upper sample over its
+    lower one), so what the builder lays under the deck or track (roads.TUNNEL_CEIL_HOOK: the tube's vault fitted under
+    it, or the stretch left open with it as the roof) is where the solve made room for it: a tube sized from the ground
+    roads alone stood through the decks and tracks over it, Suedtiroler Platz's Guertel tube 0.7 m up into a bridge's
+    girders, the A25's low boxes at Popoli into the girders of the street deck the solve made over them (#269, #266).
+    And in mode "carry" the underside of the tracks on the ground alone: a track at grade rests on the tube's cover (a
+    deck is its roof, the stretch under it open under the bridge), roads.TUNNEL_CARRY_HOOK."""
+    import gradeshapes as _gsh
+    from . import decks as _decks
+    net = network.net
+    on_deck = np.zeros(len(samples), bool)       # (the ground roads' samples on a deck the solve makes)
+    for (p, _fid), arcs in _decks.spans(network, samples, problem, z).items():
+        sl = samples.of(p)
+        s = samples.s[sl]
+        for a, b in arcs:
+            on_deck[np.flatnonzero((s >= a - 1e-6) & (s <= b + 1e-6)) + int(samples.off[p])] = True
+    low = np.full(len(samples), np.inf)
+    track = np.full(len(samples), np.inf)
+    for (pu, iu, pl, il, kind, *_v), (what, _k) in zip(problem.couplings, problem.why):
+        if kind != "ge" or what != "clear":
+            continue
+        u, l = int(samples.off[pu]) + iu, int(samples.off[pl]) + il
+        if network.members[int(samples.member[l])].kind != "tunnel" or not np.isfinite(z[u]):
+            continue
+        mu = network.members[int(samples.member[u])]
+        if not (mu.kind in ("deck",) + _gsh.RAILS or (mu.kind == "ground" and on_deck[u])):
+            continue
+        under = float(z[u]) - _gsh.structure_depth(net, int(samples.member[u]))
+        low[l] = min(low[l], under)
+        if mu.kind == "rail":
+            track[l] = min(track[l], under)
+    prof = {}
+    for mode, got in (("ceil", low), ("carry", track)):
+        if np.isfinite(got).any():
+            _on_tunnels(network, samples, np.where(np.isfinite(got), got, np.nan), mode, prof)
+    return prof
+
+
+def _on_tunnels(network, samples, ceil, mode, prof):
+    """prof with ceil (per sample, NaN where none) on the tunnel members' pieces as (xy, values, mode) (ceilings')."""
+    for i, xy, _zz, p, ss in pieces_on_paths(network, samples, ceil):
+        m = network.members[i]
+        if m.kind != "tunnel":
+            continue
+        # (the piece's points: its path's samples on it and its two ends. Each run of points under an upper reaches one
+        # point on either side (an end of the piece too), at its end's ceiling, never one interpolated over a gap: the
+        # solve couples the samples within the upper's reach, and read between them (segments join finite points only)
+        # the footprint of a track over the tube fell short of it, the tube's vault on under the Rome-Pescara line's
+        # second track at Popoli, through its span, #269)
+        sl = samples.of(p)
+        s, c = samples.s[sl], ceil[sl]
+        k = np.clip(np.searchsorted(s, ss), 0, len(s) - 1)
+        k = np.where((k > 0) & (np.abs(s[np.maximum(k - 1, 0)] - ss) < np.abs(s[k] - ss)), k - 1, k)
+        cz = _reach_one(np.where(np.abs(s[k] - ss) <= 1e-6, c[k], np.nan))
+        if np.isfinite(cz).any():
+            prof.setdefault(fid_of(m), []).append((xy, cz, mode))
+
+
+def _reach_one(c):
+    """c (a path's per-sample ceilings, NaN where none) with every NaN sample beside a finite one given its finite
+    neighbour's (the lower of two). Pure."""
+    c = np.asarray(c, np.float64)
+    out = c.copy()
+    fin = np.isfinite(c)
+    left = np.r_[False, fin[:-1]]
+    right = np.r_[fin[1:], False]
+    nb = np.fmin(np.r_[np.nan, c[:-1]], np.r_[c[1:], np.nan])
+    fill = ~fin & (left | right)
+    out[fill] = nb[fill]
+    return out
+
+
 def summary(prof):
     """Counts of the profiles by mode, and their points."""
     out = {}
