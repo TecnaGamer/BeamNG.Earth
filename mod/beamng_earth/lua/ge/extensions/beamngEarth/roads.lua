@@ -222,6 +222,10 @@ local walkQ = {}            -- { key, walk = {shape, pos}, what = 'walk' | 'road
 -- to walkQ while the loop pops it
 local WALK_SLOTS = 2 ^ 20
 local walkOrd, walkTmp = {}, {}
+-- (M.update's walk loop reaches the sort's helpers and scratch through M rather than as upvalues: LuaJIT caps a
+-- function at 60 upvalues and M.update is already at the cap - one more file-scope local it references and the
+-- file fails to load, "more than 60 upvalues")
+M._WALK_SLOTS, M._walkOrd = WALK_SLOTS, walkOrd
 local createQ = {}          -- { key, chunk } FIFO
 local deleteQ = {}          -- object ids
 local loadedMaterials = false
@@ -2407,9 +2411,9 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   -- (the queue's order computed once a frame, not scanned per pop: nextWalk is O(n) a call and its keys do not
   -- change within the frame - the player, the heading and the view were read above, and walkQ only shrinks in the
   -- loop below. Sorted by the same key nextWalk ranks by; small queues keep the per-pop scan, cheaper than sorting.)
-  local sortQ = #walkQ > M.WALK_SORT_MIN and playerNow() ~= nil
+  local sortQ = #walkQ > M.WALK_SORT_MIN and M._playerNow() ~= nil
   local wNear = nil
-  if sortQ then wNear = sortWalkQ() end
+  if sortQ then wNear = M._sortWalkQ() end
   local forced = nil
   if #walkQ > 0 and sinceUrgent >= M.URGENT_EVERY_FRAMES and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
     local surface
@@ -2420,15 +2424,15 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   sinceUrgent = sinceUrgent + 1
   local dueSaid = false
   -- (the car's position read once for the loop's playerIn calls, not once per popped mesh)
-  local loopPos = playerNow()
+  local loopPos = M._playerNow()
   while #walkQ > 0 do
     -- (lanes, governor.lua: a mesh within NEAR_FIRST_M of the car, or a forced one, is 'near'; the rest 'mid', which
     -- shares with the far tiles while they wait)
     local idx, key, nearest = forced, nil, nil
     if not idx then
       if sortQ then
-        local packed = walkOrd[1]
-        idx, key, nearest = 1, math.floor(packed / WALK_SLOTS) / 4, wNear
+        local packed = M._walkOrd[1]
+        idx, key, nearest = 1, math.floor(packed / M._WALK_SLOTS) / 4, wNear
       else
         idx, key, nearest = M.nextWalk(walkQ)
       end
@@ -2446,7 +2450,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       break
     end
     local q = table.remove(walkQ, idx)
-    if sortQ then table.remove(walkOrd, idx) end
+    if sortQ then table.remove(M._walkOrd, idx) end
     if forced then forced, sinceUrgent, M.urgentWalks = nil, 0, (M.urgentWalks or 0) + 1 end
     local t = tiles[q.key]
     if t and q.tile and q.tile ~= t then t = nil end
@@ -2680,6 +2684,7 @@ playerNow = function()
   if not veh then return nil end
   return veh:getPosition(), lastDir
 end
+M._playerNow = playerNow
 
 -- The last RELOAD_LOG collision rebuilds, why and what they made solid (M.reloadLog(); diagnostics):
 -- { at = os.clock() s, why = 'urgent' | 'due' | 'deletes' | 'hold' | 'commit', v = m/s, n = colliders made since the
@@ -2784,7 +2789,7 @@ function M._walkOrder(q)
 end
 
 -- Rewrites walkQ sorted by nextWalk's key and leaves walkOrd parallel to it (the packed keys, re-indexed to the
--- sorted positions; the loop's lane test reads walkOrd[1]); returns the queue's nearest (the min key of the
+-- sorted positions; the loop's lane test reads M._walkOrd[1]); returns the queue's nearest (the min key of the
 -- non-behind entries before the render/drive adjustments). Called once a frame from M.update, only above
 -- M.WALK_SORT_MIN entries and with a player: the keys do not change within the frame. The scratch arrays are kept
 -- from frame to frame: no per-frame garbage while a big queue drains.
@@ -2807,6 +2812,7 @@ sortWalkQ = function()
   for oi = 1, n do walkQ[oi] = tmp[oi] end
   return nearest
 end
+M._sortWalkQ = sortWalkQ
 
 -- The road tiles whose drawn surfaces are urgent (URGENT_SURFACES): the one under the car at p and those it reaches
 -- within URGENT_SURFACE_S along dir (a set of tile keys; geotiles and anchor tiles alike).
