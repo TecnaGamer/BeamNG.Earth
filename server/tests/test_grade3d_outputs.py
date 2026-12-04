@@ -147,10 +147,12 @@ def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
 
 
 def test_a_road_on_the_ground_over_a_tube_with_its_soil_is_its_lid_not_its_roof():
-    # (the ground road held well over the tube: no deck, no ceiling: the tube is fitted under it as under the ground)
-    ms = [_m(("t", "ground", "0"), _line(-500, 0, -300, 0)), _m(("t", "tunnel", 0), _line(-300, 0, 300, 0, 61), "tunnel", -1.0),
-          _m(("t", "ground", "1"), _line(300, 0, 500, 0)), _m(("g", "ground", "0"), _line(0, -300, 0, 300))]
-    hill = lambda xy: 10.0 + 12.0 * np.exp(-(xy[:, 0] ** 2 + xy[:, 1] ** 2) / 200.0 ** 2)     # noqa: E731
+    # (the ground road held well over the tube: no deck, no ceiling: the tube is fitted under it as under the ground. A
+    # short tube under a high hill: its grade from its ends keeps it 10 m under the road whichever least-cost answer the
+    # solve takes (#373's rule draws a long tube up to the road's clearance over it, a lid then))
+    ms = [_m(("t", "ground", "0"), _line(-500, 0, -100, 0)), _m(("t", "tunnel", 0), _line(-100, 0, 100, 0, 21), "tunnel", -1.0),
+          _m(("t", "ground", "1"), _line(100, 0, 500, 0)), _m(("g", "ground", "0"), _line(0, -300, 0, 300))]
+    hill = lambda xy: 10.0 + 30.0 * np.exp(-(xy[:, 0] ** 2 + xy[:, 1] ** 2) / 120.0 ** 2)     # noqa: E731
     net, sm, z, _prof = _solved(ms, hill)
     pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(hill, sm))))
     from grade3d import decks

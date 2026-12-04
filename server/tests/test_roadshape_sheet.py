@@ -294,8 +294,8 @@ class SheetDecks(unittest.TestCase):
             self.assertTrue(skip)
             decks = [(f, s, np.asarray(q, np.float64)[:, :2], np.asarray(q, np.float64)[:, 2]) for f, s, q, _ in
                      (thr, ramp)]
-            ground = [("g", roads.Spec(7.0, "paved", False, "residential", False),
-                       np.array([[100.0, 0.0, 0.0], [100.0, 60.0, 0.0]]), None)]
+            ground = [roads.near_road("g", roads.Spec(7.0, "paved", False, "residential", False),
+                                      np.array([[100.0, 0.0, 0.0], [100.0, 60.0, 0.0]]), None)]
             roads.deck_pads(decks, ground, (-200.0, -60.0, 300.0, 60.0), lambda xy: np.full(len(xy), 10.0),
                             own=False, skip=skip)
         finally:

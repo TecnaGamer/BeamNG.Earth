@@ -2246,9 +2246,12 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None, pre=None):
         if box is None:
             c = ceil_of_cell(frame, cell_fn, k, _snap_box(e[idx], n[idx]))
         else:
-            c = ceil_of_cell(frame, cell_fn, k, _snap_box(
-                np.array([float(np.min(e[idx])), float(np.max(e[idx])), float(box[0]), float(box[2])]),
-                np.array([float(np.min(n[idx])), float(np.max(n[idx])), float(box[1]), float(box[3])])))
+            # (the job's box snapped, and points past it (a terrain block's despike ring, one lattice square round its
+            # box: heightmap.despiked) read as they lie: snapped with the box, the ring's metre past it grew the read
+            # by a whole CEIL_SNAP_M step, into a neighbour cell the block does not need, #418)
+            jb = _snap_box(np.array([float(box[0]), float(box[2])]), np.array([float(box[1]), float(box[3])]))
+            c = ceil_of_cell(frame, cell_fn, k, (min(jb[0], float(np.min(e[idx]))), min(jb[1], float(np.min(n[idx]))),
+                                                 max(jb[2], float(np.max(e[idx]))), max(jb[3], float(np.max(n[idx])))))
         if c is None:
             continue
         before = zf[idx]

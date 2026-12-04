@@ -172,22 +172,23 @@ def carriageways(placed=True, cells=1, ramp=False, outer=2):
 
 
 def roads_out(cells):
+    """The ground carriageways of the tiles along x (build_tile roads_out: roads.near_road's), each once."""
     out, seen = [], set()
     for tx in (-2, -1, 0, 1):
         got = []
         roads.build_tile(FRAME, tx, 0, cells, flat, terrain_paint=False, roads_out=got)
-        for fid, sp, pts, lon in got:
-            key = (fid, round(float(pts[0, 0]), 3), round(float(pts[0, 1]), 3))
+        for item in got:
+            key = (item[0], round(float(item[2][0, 0]), 3), round(float(item[2][0, 1]), 3))
             if key not in seen:
                 seen.add(key)
-                out.append((fid, sp, pts, lon))
+                out.append(item)
     return out
 
 
 def at_x(rows, fid, x):
     """(centreline y, spec) of piece fid at x (its pieces in rows; 0.5 m past their ends: the frame's metres run 0.13 %
     over these)."""
-    for f, sp, pts, _ in rows:
+    for f, sp, pts, *_ in rows:
         if f == fid and min(pts[0, 0], pts[-1, 0]) - 0.5 <= x <= max(pts[0, 0], pts[-1, 0]) + 0.5:
             order = np.argsort(pts[:, 0])
             return float(np.interp(x, pts[order, 0], pts[order, 1])), sp
@@ -234,20 +235,24 @@ class TileTest(unittest.TestCase):
             self.assertGreaterEqual(gap("eB", "wB", x), ref - 0.01, x)
 
     def test_median_barrier_continuous(self):
+        """The barrier runs on through the 3-lane stretch, placed or not: at its joints each 3-lane piece stands on the
+        2-lane piece's line, as wide as it, and the barrier reads its drawn width there (roads.near_road's), not its spec's
+        (GitHub fork #331: 24 m without a barrier past each joint)."""
         import medians
-        rows = roads_out(carriageways())
-        mods = medians.modules(rows, (-256.0, -256.0, 256.0, 256.0), False, "DE", (), ())
-        self.assertTrue(len(mods))
-        spans = sorted((min(m[2], m[4]), max(m[2], m[4])) for m in mods)
-        reach, gaps = -150.0, []
-        for a, b in spans:
-            if b < -150.0 or a > 150.0:
-                continue
-            if a - reach > 6.0:
-                gaps.append((reach, a))
-            reach = max(reach, b)
-        self.assertEqual(gaps, [])
-        self.assertGreaterEqual(reach, 150.0 - 6.0)
+        for placed in (True, False):
+            rows = roads_out(carriageways(placed=placed))
+            mods = medians.modules(rows, (-256.0, -256.0, 256.0, 256.0), False, "DE", (), ())
+            self.assertTrue(len(mods))
+            spans = sorted((min(m[2], m[4]), max(m[2], m[4])) for m in mods)
+            reach, gaps = -150.0, []
+            for a, b in spans:
+                if b < -150.0 or a > 150.0:
+                    continue
+                if a - reach > 6.0:
+                    gaps.append((reach, a))
+                reach = max(reach, b)
+            self.assertEqual(gaps, [], placed)
+            self.assertGreaterEqual(reach, 150.0 - 6.0)
 
     def test_placed_edge_continuous(self):
         cells = carriageways()
@@ -258,18 +263,22 @@ class TileTest(unittest.TestCase):
         self.assertLess(float(np.abs(e - e[0]).max()), 0.1, e)
 
     def test_joints_meet(self):
-        """Both pieces at each joint on one centre, so both edges continuous (both run to 16 m there): the mean of
-        theirs, -7.7 (eA's -6.7, eB's -8.7); each where it was past its taper."""
+        """Both pieces at each joint on one centre, so both edges continuous: the 2-lane piece's (-6.7, 14 m wide), which
+        keeps its own all along; the placed 3-lane piece runs from it to its placement (-8.7) over its taper, its added
+        lane opening on the outer side alone. One rule for every lane-count change, placed or not (GitHub fork #331:
+        the mean of both before, -7.7)."""
         cells = carriageways()
         rows = roads_out(cells)
+        two = roads.road_specs(cells[0])[0].width
         for a, b, x in (("eA", "eB", -150.0), ("eB", "eC", 150.0)):
             ya, yb = at_x(rows, a, x)[0], at_x(rows, b, x)[0]
             self.assertAlmostEqual(ya, yb, delta=0.05, msg=(a, b))
-            self.assertAlmostEqual(ya, -7.7, delta=0.05, msg=(a, b))
-        # (past its taper: its speed's length, 45 % of a piece at most)
-        self.assertAlmostEqual(at_x(rows, "eA", -150.0 - taper_span(cells, "eA") - 1.0)[0], -6.7, delta=0.05)
+            self.assertAlmostEqual(ya, -6.7, delta=0.05, msg=(a, b))
+            self.assertAlmostEqual(drawn_width(cells, "eB", x, yb, at_x(rows, "eB", x)[1]), two, delta=0.05)
+        for fid, xs in (("eA", np.arange(-300.0, -150.0, 10.0)), ("eC", np.arange(160.0, 300.0, 10.0))):
+            for x in xs:
+                self.assertAlmostEqual(at_x(rows, fid, x)[0], -6.7, delta=0.05, msg=(fid, x))
         self.assertAlmostEqual(at_x(rows, "eB", 0.0)[0], -8.7, delta=0.05)
-        self.assertAlmostEqual(at_x(rows, "eC", 150.0 + taper_span(cells, "eC") + 1.0)[0], -6.7, delta=0.05)
 
     def test_one_width_joint_eased(self):
         """3 lanes all along, the middle piece placed: no taper; both centres run to the mean at the joints, eased
@@ -393,7 +402,8 @@ class ConsumersTest(unittest.TestCase):
 
     def test_deck_inside_the_joints_taper(self):
         """The placed piece's own bridge range starting 15 m past its joint with the 2-lane piece (inside the joint's
-        48 m taper): the deck is shifted as the ground is at the abutment (the joint's easing reaches both)."""
+        taper): the deck is shifted as the ground is at the abutment (the joint's easing reaches both), on its way from
+        the 2-lane piece's line to its placement (GitHub fork #331)."""
         def piece(x0, x1):
             return [(x, -6.7) for x in np.linspace(x0, x1, int(abs(x1 - x0) / 5) + 1)]
         f = features([piece(-500, -150), piece(-150, 150)], ["motorway"] * 2, ids=["eA", "eB"],
@@ -408,7 +418,7 @@ class ConsumersTest(unittest.TestCase):
         ground = place.shift(f, 1, [g_end[0]], [g_end[1]], roads.road_specs(f)[1], "eB")
         e, n, _ = FRAME.geodetic_to_enu(np.array([d_start[1]]), np.array([d_start[0]]), 0.0)
         deck = roads.deck_shift_fn(FRAME, [f])("eB", np.c_[e, n])
-        self.assertLess(float(ground[0]), -1.0)         # (inside the taper: on its way from -1 to -2)
+        self.assertTrue(-2.0 + 0.01 < float(ground[0]) < -0.01, ground)     # (inside the taper: from 0 to -2)
         self.assertAlmostEqual(float(deck[0]), float(ground[0]), delta=0.05)
 
     def test_road_photo_follows(self):
@@ -483,13 +493,19 @@ class ReviewTest(unittest.TestCase):
     """Codex's review of #1014 (2026-11-09)."""
 
     def test_sparse_vertices_sampled(self):
-        """A 2-lane piece of two vertices 350 m apart meeting the placed piece: moved only within its taper (its
-        middle where it was, not on a diagonal), and a placed stretch inside a 2-vertex feature is not lost."""
+        """A 2-lane piece of two vertices 350 m apart meeting the placed piece: the 3-lane piece runs from its line at
+        the joint (the 2-lane piece keeps its own: GitHub fork #331), sampled densely along its taper (not on a
+        diagonal), and a placed stretch inside a 2-vertex feature is not lost."""
         f = east([("eA", -500.0, -150.0, [(0.0, 1.0, TWO)], 2), ("eB", -150.0, 150.0, [(0.0, 1.0, PLACED)], 31)])
         place = roads.placement_context([f])
         ring = place.ring(FRAME, f, 0, roads.ground_parts(f, 0)[0], roads.road_specs(f)[0], "eA")
         self.assertAlmostEqual(line_y(ring, -325.0), -6.7, delta=0.05)
-        self.assertAlmostEqual(line_y(ring, -150.0), -7.7, delta=0.05)
+        self.assertAlmostEqual(line_y(ring, -150.0), -6.7, delta=0.05)
+        ring = place.ring(FRAME, f, 1, roads.ground_parts(f, 1)[0], roads.road_specs(f)[1], "eB")
+        self.assertAlmostEqual(line_y(ring, -150.0), -6.7, delta=0.05)
+        self.assertAlmostEqual(line_y(ring, 0.0), -8.7, delta=0.05)
+        ys = [line_y(ring, x) for x in np.arange(-150.0, 0.0, 2.0)]
+        self.assertLess(float(np.abs(np.diff(ys)).max()), 0.15, "eased, sampled along its taper")
         g = east([("eM", 0.0, 400.0, [(0.0, 0.3, THREE), (0.3, 0.7, PLACED), (0.7, 1.0, THREE)], 2)])
         ring = roads.placement_context([g]).ring(FRAME, g, 0, roads.ground_parts(g, 0)[0], roads.road_specs(g)[0])
         self.assertAlmostEqual(line_y(ring, 200.0), -8.7, delta=0.05)

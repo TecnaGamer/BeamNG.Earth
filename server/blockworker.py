@@ -126,6 +126,9 @@ def _st():
 _dem_t = threading.local()
 
 
+_STORE_LOCK = threading.RLock()     # (the process's plan store made once: store())
+
+
 class _State:
     def __init__(self, cache_dir, offline, roads, grading, road_widths, surface, airports=False, sea=False,
                  gas_stations=False):
@@ -156,6 +159,9 @@ class _State:
         import fra
         self.fra = fra.Crossings(cache_dir, net) if roads else None     # (the US's level crossings' devices)
         self.grading = bool(grading) and self.md is not None
+        if self.grading:
+            # (the roads layer the build reads is the 3D solve's, each road where it put it in plan: #319)
+            self.md.plan_store_fn = self.store
         # the lids a bare-earth DEM leaves out over a tunnel under a ground road (tunnellids.py, GitHub #1083)
         import tunnellids
         self.lids = (tunnellids.Lids(self.md, lambda la, lo, _d=self.dem: _d.sample(la, lo, gradingmod.PROFILE_ZOOM))
@@ -219,17 +225,27 @@ class _State:
         with _geo_lock:
             _geo_graders.clear()
 
+    def store(self):
+        """The process's grading.PlanStore (--grading on), made on first use: one for every anchor and frame, the plans
+        being the planning regions', whatever the anchor; the build's roads layer reads the 3D solve through it
+        (MapData.plan_store_fn)."""
+        with _STORE_LOCK:
+            got = self.__dict__.get("plan_store")
+            if got is None:
+                got = self.plan_store = gradingmod.PlanStore(
+                    self.md, plan_elev, self.widths,
+                    self.surface.urban if getattr(self, "surface", None) is not None else None)
+                # (its tunnels' drowned question asked of the road tiles' chain store: resolved once for both)
+                got.tunnel_store = lambda: self.__dict__.get("chain_stores", {}).get("tunnels")
+            return got
+
     def anchor(self, aid, lat, lon):
         """(Grader or None, ChunkCache) of an anchor; only the last few anchors are kept."""
         with self.lock:
             if aid not in self.chunks:
                 frame = geodesy.EnuFrame(lat, lon)
-                if self.grading and getattr(self, "plan_store", None) is None:
-                    # (one store for every anchor: the plans are the planning regions', whatever the anchor)
-                    self.plan_store = gradingmod.PlanStore(
-                        self.md, plan_elev, self.widths)
-                    # (its tunnels' drowned question asked of the road tiles' chain store: resolved once for both)
-                    self.plan_store.tunnel_store = lambda: self.__dict__.get("chain_stores", {}).get("tunnels")
+                if self.grading:
+                    self.store()
                 grader = (gradingmod.Grader(frame, self.md, self.plan_store.elev, self.widths,
                                            store=self.plan_store) if self.grading else None)
                 if grader is not None:
@@ -2554,11 +2570,7 @@ def _frame_grader(frame):
         got = _geo_graders.get(k)
         if got is not None:
             return got
-    with _s.lock:
-        if getattr(_s, "plan_store", None) is None:     # (one store for every frame: _State.anchor's)
-            _s.plan_store = gradingmod.PlanStore(
-                _s.md, plan_elev, _s.widths)
-            _s.plan_store.tunnel_store = lambda: _s.__dict__.get("chain_stores", {}).get("tunnels")
+    _State.store(_s)                                # (one store for every frame: _State.anchor's)
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
     gr.water = _s.sea.water if getattr(_s, "sea", None) is not None else None

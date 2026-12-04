@@ -1254,8 +1254,7 @@ def _cell_ground(store, key):
     """[(fid, [ground lines ENU])] of map cell key's drivable ground roads, read for the shadow ALONE: never through
     the store's cell entries (their cache serves the builds; a shadow filling it evicted live entries, Codex review of
     P3a) nor anything kept on the store. The map's cell itself is the process's shared read (the same data whoever
-    reads it). A lane section's line is the map's (lanesections.unplaced, memoised on the features as the store does)."""
-    import lanesections
+    reads it). A lane section's line is the map's, as every road's (lanesections.split)."""
     import roads as roadsmod
     feats = store.cell_fn(key)
     if feats is None and PROFILE_BUILT:
@@ -1264,20 +1263,11 @@ def _cell_ground(store, key):
     if feats is None or not len(feats):
         return []
     rs = roadsmod.road_specs(feats)
-    placed = feats.attrs.get(lanesections.PROFILE)
     out = []
     for i in range(len(feats)):
         if rs[i] is None:
             continue
         rings = roadsmod.ground_parts(feats, i)
-        if placed is not None and placed[i]:
-            # (on the map's line, as the decks are: roads.BridgeProfiles._cell_entries' rule and its memo on the
-            # features, a pure function of them)
-            memo = feats.__dict__.setdefault("_unplaced_ground", {})
-            got = memo.get(i)
-            if got is None:
-                got = memo[i] = lanesections.unplaced(feats, i, rings)
-            rings = got
         if rings:
             out.append((str(feats.ids[i]), mapgeom.enu_rings(feats, store.frame, rings)))
     return out

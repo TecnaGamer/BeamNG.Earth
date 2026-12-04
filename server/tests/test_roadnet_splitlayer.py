@@ -73,8 +73,6 @@ def ref_new_layer(f, jobs):
         for key in railtags.LANE_COLUMNS:
             attrs[railtags.lane_attr(key)][z] = tags.get(key)
         attrs[railtags.lane_attr("lanes")][z] = n
-        if railtags.lane_attr("placement") in attrs:
-            attrs[railtags.lane_attr("placement")][z] = None     # (in its line: prof["end_off"])
         attrs[railtags.LANE_PARTS][z] = None
     tables = {}
     for name in list(f.rules) + ([] if "connectors" in f.rules else ["connectors"]):

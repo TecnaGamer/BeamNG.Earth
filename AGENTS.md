@@ -11,12 +11,30 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
 
 1. **A tunnel's entrance stays where the map and the ground put it.**
    - **Plan:** it is at the OSM tunnel's entrance.
-   - **Height:** it sits on the heightmap at that point, centred on the middle of the road.
+   - **Height:** the approach road's line at that point (the ground the approach reaches at the mouth), centred on the
+     middle of the road. It is not the raw heightmap there, which at many portals is the hillside face the portal is
+     cut into.
    - **Across:** it is horizontal, banked (cambered) only within the grading limits.
-   - The solve, the tube, the mouth and the grading conform to it. It never moves to suit them.
+   - The solve, the tube, the mouth and the grading conform to it.
+   - **Where the grade or curve laws can't reach it:** its height yields, as little as the laws need. The laws are not
+     relaxed.
+   - **The roads round a portal:** a tunnel passing under roads near its entrance is a junction with them (an
+     overpass going into a tunnel, a hill road right above the mouth, as at Popoli).
+     - The portal and its cut never cut into those roads.
+     - The roads at ground level are held near their natural ground.
+     - The tunnel is pushed around to clear them.
    - The user, 2026-12-03, #384: "tunnel entrance height and position in 3d doesn't move from the intersection of osm
      tunnel entrance and the points on the heightmap it sits, centered in the middle, and horizontal, with possibility
      of cambering within the grading limits".
+   - On the height, the user chose the approach line and added: "careful, place with popoli have overpass into tunnel,
+     and right above the tunnel there's a hill road. we need to make sure the portal doesn't cut into other nearby
+     roads. they should all be part of a junction, since the tunnel cross them underneath, so in theory it should be
+     part of the weighting holding ground level roads near to natural ground level and pushing the tunnel around to
+     deconflict".
+   - On the laws, the user chose "entrance yields".
+   - **Where the heightmap at a mouth reads a cliff, not the road** (Casagranda, #386): the ground roads round it,
+     its approach included, stay near their ground, and the entrance's height gives way. Its plan position still never
+     moves. The user, 2026-12-04, #436: "if cliffs entrance height give way".
 2. **The solve decides where roads and railways go, and the earth conforms to it, never the other way.**
    - The solve takes control of road and rail to make overpasses, tunnels and roads drivable.
    - The user's SOP: "the solver takes control of road / rail solutions to make overpass/tunnel/roads driveable ...
@@ -52,7 +70,17 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
    - A change merges at `server/tests/drivability.py` 0 worse against the baseline. The exceptions are items the user
      has accepted by name, written on the pull request.
    - The baseline moves only in its own pull request (`CLAUDE.md`).
-8. **The default flags are no longer held at v1.3.1.**
+   - **Merge fast:** every piece of work that is 0 worse is split out and merged at once, so the other agents build
+     and test on it. A branch doesn't hold its regression-free parts back to land as one whole. The user, 2026-12-04,
+     #436: "as a rule do all merge without regression as fast as possible so other agent can test on them".
+8. **These are real roads, so look at the real one.**
+   - When a place is unclear (a portal, a junction's levels, a wall, a lane layout), check what it looks like in the
+     real world (aerial imagery, street-level photos, published drawings) before deciding what the rule should make
+     of it.
+   - The user, 2026-12-03: "these are real road, so we can check what they look like in the real world".
+   - A worse item put to the user, or a new law proposed to them, comes with that check: what the real road there
+     looks like, and whether the old or the new answer is closer to it (#436).
+9. **The default flags are no longer held at v1.3.1.**
    - Upstream's rule "the default flags are exactly v1.3.1; everything new sits behind a flag" does not hold in this
      fork.
    - The user, 2026-12-03, #261: "yeah retire that".

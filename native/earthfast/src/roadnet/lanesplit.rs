@@ -1,6 +1,7 @@
 //! Lane sections of merged highways (lanesections.split's plan: _sections, _joint_specs, _ramp_mouths, _sample, _ease,
 //! _offset, _placement, _outer_lanes, _grid and the job loop; from PR #880 by DerEifrige-f), byte for byte the
-//! numpy / Python they replaced. The new layer's arrays stay lanesections.split's (numpy gathers, earthfast's
+//! numpy / Python they replaced, but for the sections' lines: since GitHub fork #331 each stays on the map's line
+//! (roads.road_layout and roads.Placement lay it at build time, as every road). The new layer's arrays stay lanesections.split's (numpy gathers, earthfast's
 //! lane_split_coords / lane_split_rules).
 
 use std::collections::BTreeMap;
@@ -421,13 +422,14 @@ fn clip(v: f64, lo: f64, hi: f64) -> f64 {
     if v.is_nan() { v } else { v.max(lo).min(hi) }
 }
 
-/// np.minimum / np.maximum: NaN propagates.
+/// np.minimum / np.maximum: NaN propagates, the NaN operand itself (its sign bit as numpy's: a ramp mouth's shift over
+/// a joint of a NaN tangent, reached once the sections stopped raising on such lines, GitHub fork #331).
 fn npmin(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) }
+    if a.is_nan() { a } else if b.is_nan() { b } else { a.min(b) }
 }
 
 fn npmax(a: f64, b: f64) -> f64 {
-    if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }
+    if a.is_nan() { a } else if b.is_nan() { b } else { a.max(b) }
 }
 
 /// np.sign.
@@ -782,7 +784,8 @@ fn pyround_int(x: f64) -> PyResult<i128> {
 }
 
 /// lanesections.split's plan: None where the layer is kept as it is, else its jobs sorted by id [(fid, feature, a, b,
-/// line (k, 2) or None, tags, count, profile)]. context(lat, lon): the layer of the cell holding a mouth (or None);
+/// line (k, 2) or None, tags, count, profile)]: each section's line its stretch of the map's (where its lanes stand is
+/// the build's: roads.road_layout, GitHub fork #331), its profile {"phase": m of the road before it}. context(lat, lon): the layer of the cell holding a mouth (or None);
 /// joint_specs(layer): lanesections._joint_specs; structure_mouth(i, end): lanesections._structure_mouth(f, i, end).
 #[pyfunction]
 #[pyo3(signature = (ids, kind, po, ro, co, lonlat, cls, oneway, subclass, subclass_attr, osm_lanes, lane_total, parts,
@@ -813,91 +816,20 @@ pub fn lane_split_jobs<'py>(py: Python<'py>, ids: Vec<String>, kind: CArr1<'py, 
     }
     let mut jobs: Vec<Job<'py>> = Vec::new();
     for i in 0..n {
-        let Some((rows, base, direction)) = plans.get(&i) else {
+        let Some((rows, _base, _direction)) = plans.get(&i) else {
             jobs.push(Job { fid: c.ids[i].clone(), i, a: 0.0, b: 1.0, line: None, tags: None, n: None, prof: None });
             continue;
         };
-        let (base, direction) = (*base, *direction);
         let (r0, r1) = c.rings(i)[0][0];
         let ll = &c.ll[r0..r1];
-        let cls = c.cls_str(i)?;
-        let lane_m = c.lane_m(&cls);
-        let mut offsets = Vec::with_capacity(rows.len());
-        for r in rows {
-            // (`or 0.`: None and -0.0 alike)
-            let o = placement(py, &r.tags, r.n, lane_m, direction)?;
-            offsets.push(match o { Some(v) if v != 0.0 => v, _ => 0.0 });
-        }
-        let base_offsets: Vec<f64> = {
-            let v: Vec<f64> = offsets.iter().zip(rows).filter(|(_, r)| r.n == base).map(|(o, _)| *o).collect();
-            if v.is_empty() { vec![0.0] } else { v }
-        };
-        let reference = base_offsets[0];
-        let pmax = base_offsets.iter().copied().fold(None, |m: Option<f64>, x| Some(match m { None => x, Some(m) => if x > m { x } else { m } })).unwrap();
-        let pmin = base_offsets.iter().copied().fold(None, |m: Option<f64>, x| Some(match m { None => x, Some(m) => if x < m { x } else { m } })).unwrap();
-        let common_grid = pmax - pmin < 0.05;
         let full = arc(ll);
         let full_len = full[full.len() - 1];
-        for (j, r) in rows.iter().enumerate() {
-            let off = offsets[j];
-            let shift = off - reference;
-            let mut extra = (r.n - base) as f64 * lane_m;
-            if !common_grid || (shift.abs() - extra / 2.0).abs() > 0.05 {
-                extra = 0.0;
-            }
-            let (mut p, s) = sample(ll, r.a, r.b, extra != 0.0)?;
-            let length = s[s.len() - 1];
-            let mut reach = [0.0f64, 0.0];
-            let mut ends = [1.0f64, 1.0];
-            let turning;
-            let placed: Vec<f64>;
-            if extra != 0.0 {
-                for (end, nb) in [(0usize, j as i64 - 1), (1, j as i64 + 1)] {
-                    if !(0 <= nb && (nb as usize) < rows.len()) {
-                        continue;
-                    }
-                    let other = rows[nb as usize].n;
-                    let change = (r.n - other) as f64 * lane_m;
-                    if change > 0.0 && (off - offsets[nb as usize] - npsign(shift) * change / 2.0).abs() < 0.05 {
-                        // min(90., change * 20., length * .45): the first of the least
-                        let mut m = 90.0;
-                        for v in [change * 20.0, length * 0.45] {
-                            if v < m {
-                                m = v;
-                            }
-                        }
-                        reach[end] = m;
-                        ends[end] = 1.0 - change / extra;
-                    }
-                }
-                let (side, t) = outer_lanes(&r.tags, r.n)?;
-                turning = if (side * direction) as f64 != npsign(shift) { 0 } else { t };
-                placed = ease(&s, length, reach, ends).iter().map(|g| reference + shift * g).collect();
-            } else {
-                placed = vec![off];
-                turning = 0;
-            }
-            let moved = placed.iter().any(|v| v.abs() > 1e-9);
-            if moved {
-                p = offset(&p, &placed);
-            }
-            let ends_off = if moved { (placed[0], placed[placed.len() - 1]) } else { (0.0, 0.0) };
+        for r in rows.iter() {
+            // (each section on the map's line: where its lanes stand, placement=* or its added lanes' side, is the
+            // build's, roads.road_layout and roads.Placement, as for any road: GitHub fork #331)
+            let (p, _s) = sample(ll, r.a, r.b, false)?;
             let prof = PyDict::new(py);
-            prof.set_item("offset", off)?;
-            prof.set_item("shift", shift)?;
-            prof.set_item("extra", extra)?;
-            prof.set_item("turning", turning)?;
-            prof.set_item("end_off", ends_off)?;
-            prof.set_item("reach", PyList::new(py, reach)?)?;
-            prof.set_item("ends", PyList::new(py, ends)?)?;
-            prof.set_item("length", length)?;
             prof.set_item("phase", full_len * r.a)?;
-            prof.set_item("stations", PyList::new(py, &s)?)?;
-            let pl = PyList::empty(py);
-            for q in &p {
-                pl.append(PyList::new(py, [q[0], q[1]])?)?;
-            }
-            prof.set_item("line", pl)?;
             let fid = format!("{}~lanes{:09}-{:09}", c.ids[i], pyround_int(r.a * 1e9)?, pyround_int(r.b * 1e9)?);
             jobs.push(Job { fid, i, a: r.a, b: r.b, line: Some(p), tags: Some(r.tags.clone()), n: Some(r.n),
                             prof: Some(prof) });

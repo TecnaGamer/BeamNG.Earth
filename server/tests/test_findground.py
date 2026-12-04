@@ -16,6 +16,7 @@ import gradelaw  # noqa: E402
 import gradeshapes  # noqa: E402
 import grading  # noqa: E402
 import interchanges  # noqa: E402
+import mapcells  # noqa: E402
 import railways  # noqa: E402
 import revisit  # noqa: E402
 import roads  # noqa: E402
@@ -285,26 +286,43 @@ class PopoliTest(unittest.TestCase):
             return cls._beds
         rep = interchanges.load("popoli_ss17_underpass")
         tc = cls("test_the_roads_go_down_under_the_tracks_and_a_track_stays_on_its_ground")
-        with mock.patch.object(revisit, "ON", False):
-            md = SimpleNamespace(cell=lambda key, **kw: SimpleNamespace(layers={"roads": rep.cells.get(str(key))}))
+        with mock.patch.object(revisit, "ON", False), mock.patch.object(grading, "SHAPES_ON", True):
+            md = rep.md
             store = grading.PlanStore(md, rep.sample)
             store.frame_of = lambda region: rep.frame
             grader = grading.Grader(rep.frame, md, rep.sample, store=store)
-            planner = grading._Planner(rep.frame, md, lambda la, lo, *a: rep.sample(la, lo))
             box = (-300.0, -300.0, 300.0, 300.0)
             cells = [md.cell(k).layers.get("roads") for k in railways.cells_near(rep.frame, box, 0.0)]
             tun = railways.road_underpasses(rep.frame, cells, box, 0.0)
             rails = railways.parts(rep.frame, cells, box, reach=0.0, clip=True, underpasses=tun)
             tc.assertEqual(railways.plain_underpasses(rep.frame, cells, box, rails, 0.0, tun), [],
                            "no track rises: the roads under them are in their own tunnels")
-            bridges = [xy for _f, _c, kind, xy in rails if kind == "bridge"]
+            bridges = [(fid, xy) for fid, _c, kind, xy in rails if kind == "bridge"]
+            # (the roads as they are built: each a tunnel in the map, its floor the tunnel's profile, the 3D solve's,
+            # roads.TunnelProfiles as the game's tiles and drivability read it; the ground over a tube is the track's)
+
+            def elev(la, lo):
+                return grader.apply(la, lo, rep.sample(la, lo), grading.ROAD_LIFT)
+            tunnels = roads.TunnelProfiles(rep.frame, lambda k: rep.cells.get(str(k)), elev)
+            tunnels.raw = rep.sample
+            tunnels.ends = lambda la, lo, base=None: grader.apply(la, lo, rep.sample(la, lo) if base is None else base,
+                                                                   grading.ROAD_LIFT, roads_only=True)
+            floors = [(np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64))
+                      for _fid, _spec, xy, z, _lon in tunnels.parts(cells, box)]
             beds = []
-            for hits in roads._crossings_by(bridges, [line for line, _half in tun]):
-                for _part, _arc, pt in hits:
+            for hits in roads._crossings_by([xy for _f, xy in bridges], [line for line, _half in tun]):
+                for part, _arc, pt in hits:
                     la, lo, _ = rep.frame.enu_to_geodetic(np.array([pt[0]]), np.array([pt[1]]), 0.0)
                     ground = float(rep.sample(la, lo)[0])
-                    road = float(grader.apply(la, lo, rep.sample(la, lo), grading.ROAD_LIFT)[0])
-                    bed = float(np.asarray(planner._track_bed(np.asarray(pt, np.float64)[None]))[0])
+                    d, road = min((float(np.hypot(*(xy - pt).T).min()), float(z[np.argmin(np.hypot(*(xy - pt).T))]))
+                                  for xy, z in floors)
+                    tc.assertLess(d, 2.0, "the road's tunnel at %s" % np.round(pt, 1))
+                    # (the track's bed as the build reads it: the 3D solve's "rail:<way>", grading._track_z_hook)
+                    planner = store.planner_of_cell(mapcells.cell_of(float(la[0]), float(lo[0])))
+                    fid, xy = bridges[part]
+                    xy = np.asarray(xy, np.float64)[:, :2]
+                    bed = float(planner._shape_at(xy, np.asarray(pt, np.float64)[None], "rail:" + str(fid),
+                                                  ("track",))[0][0])
                     tc.assertLess(road, ground - 3.0, "the road goes down")
                     tc.assertGreaterEqual(bed - road, roads.MIN_BRIDGE_HEADROOM_M + DEPTH - 0.05, "and clears the deck")
                     beds.append(bed - ground)

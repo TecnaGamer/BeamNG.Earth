@@ -12,7 +12,7 @@ Per road (roads.road_specs; bridges, tunnels and off-ground segments are left ou
   1:2 cut or fill slope), clamped to [T_MIN, T_MAX] m;
 - several roads at one point (junctions, divided carriageways) blend their targets by inverse distance
   from each centreline (BLEND_R), so they meet in a gradual slope.
-The core width never depends on the land cover (it is taken as urban for every built road), and
+A road's widths are those the road tiles paint: the plans read the road specs with the same land cover (#413), and
 each map cell's plan is made once and cached, so the block and the tiles built later always agree.
 
 Plans do not depend on the anchor (geotiles, 2026-10-29): a cell is planned in the frame of its planning region
@@ -563,8 +563,8 @@ ABUT_FILL_ON = os.environ.get("BNE_ABUT_FILL", "on") != "off"
 # A road split at a junction (the map's segments end at every one) is smoothed as one: each part's profile also samples
 # the ground along the straightest part that goes on from its end, so the parts meet at one height. Each was smoothed
 # alone, and on a slope each end took the average of its own side: on BR-381's 20 % grades the next part began 2 m
-# over where the last ended, a ramp at every junction (GitHub #266).
-CHAIN_ON = os.environ.get("BNE_GRADE_CHAIN", "on") != "off"
+# over where the last ended, a ramp at every junction (GitHub #266). (BNE_GRADE_CHAIN=off, each part alone, is gone: the 3D
+# solve decides the heights, and the switch changed none of them, #406)
 CHAIN_JOIN_M = 1.0          # m: two parts' ends this close are one node
 CHAIN_TURN_DEG = 35.0       # the part that goes on turns at most this at the node
 CHAIN_LOOK_M = 10.0         # m along each part its direction at the node is taken over
@@ -2230,6 +2230,7 @@ class _Planner:
         if DECK_GROUND_ON and elev is not None:
             self.elev = self._elev_decked
         self.store, self.region = store, region
+        self.urban = getattr(store, "urban", None)      # (the build's land cover: the widths it paints, PlanStore)
         self.cells = {}
         self.failed = {}        # cell key -> monotonic time of the last failed fetch
         self.lock = threading.Lock()
@@ -2698,8 +2699,8 @@ class _Planner:
             return None
         plans = []
         if feats is not None and len(feats):
-            specs = roadsmod.road_specs(feats, None, self.widths)
-            placement = roadsmod.placement_context([feats], None, self.widths)     # (as the road tiles draw them)
+            specs = roadsmod.road_specs(feats, self.urban, self.widths)
+            placement = roadsmod.placement_context([feats], self.urban, self.widths)     # (as the road tiles draw them)
             parts, ids, clipped, rings, pids = [], [], [], [], []
             rough = [] if drivefeat.UNPAVED else None       # (BNE_UNPAVED: each part's mapped grade, rough_gain)
             box = self._clip_box(key)
@@ -2744,7 +2745,7 @@ class _Planner:
                 _caught(e)
                 log.debug("grading: tunnel mouths of %s: %s: %s", key, type(e).__name__, e)
             ext = pins = ext_ids = None
-            if CHAIN_ON and parts:
+            if parts:
                 try:
                     self._chain_cands(key, feats, specs)        # (this cell's own: its specs are at hand)
                     if FAST_GAP:        # (and the extensions' own roads: a sample's provenance, gap_apply)
@@ -2778,7 +2779,7 @@ class _Planner:
                     # (the graded core follows every road's tapers, roads.road_tapers)
                     if fi >= 0:
                         la, lo, _ = self.frame.enu_to_geodetic(p.xy[:, 0], p.xy[:, 1], 0.)
-                        tp = roadsmod.road_tapers(feats, None, self.widths)[fi]
+                        tp = roadsmod.road_tapers(feats, self.urban, self.widths)[fi]
                         ws = roadsmod.taper_widths(part[1].width, tp, lo, la)
                         if ws is not None:
                             set_widen(p, (ws - part[1].width) / 2.)
@@ -2938,8 +2939,8 @@ class _Planner:
             feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
         if feats is not None and len(feats):
             if specs is None:
-                specs = roadsmod.road_specs(feats, None, self.widths)
-            placement = roadsmod.placement_context([feats], None, self.widths)     # (as _make_cell's parts)
+                specs = roadsmod.road_specs(feats, self.urban, self.widths)
+            placement = roadsmod.placement_context([feats], self.urban, self.widths)     # (as _make_cell's parts)
             rows = []
             for i in range(len(feats)):
                 if specs[i] is None or specs[i].cls in UNGRADED:
@@ -3555,8 +3556,9 @@ class _Planner:
         Boston's Bowker's region (each read rebuilding its ~400 members: 29 s, a third of the region), and a member is
         read-only (its line interpolated, never written), so one cell's are every net's."""
         memo = self.__dict__.setdefault("_shape_members_memo", {})
+        mk = (str(k), roadsmod._mode(), roadsmod.in_map_only())    # (the solve's, of the map's own roads: map_only)
         with self.lock:
-            got = memo.get(str(k))
+            got = memo.get(mk)
         if got is not None:
             return got
         c = self._cell_enu(k)
@@ -3587,7 +3589,7 @@ class _Planner:
             # (held: the deck the underpasses never raise, the road under dug instead (_over_mapped_underpass); the
             # shapes raising it as an overpass over that road's ground as well cleared it twice, Popoli's 15 m)
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
-                                   cls or "road", kmh, float(lv), float(h), None, ids,
+                                   cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
                                    bool(self._over_mapped_underpass(line)), at, float(lane)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
@@ -3613,14 +3615,15 @@ class _Planner:
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
-            memo[str(k)] = out
+            memo[mk] = out
         return out
 
     def _shape_tunnels(self, k):
         """Cell k's road tunnel parts as gradeshapes members (an underpass is a short one), made once per cell."""
         memo = self.__dict__.setdefault("_shape_tun_memo", {})
+        mk = (str(k), roadsmod._mode(), roadsmod.in_map_only())    # (the roads as this thread reads them: map_only)
         with self.lock:
-            got = memo.get(str(k))
+            got = memo.get(mk)
         if got is not None:
             return got
         out = []
@@ -3629,7 +3632,7 @@ class _Planner:
         # road's 5.15 m under the courtyard's aisle 8.6 m from its portal)
         lims = self._cell_enu(k).get("height_limits") or []
         if f is not None and len(f):
-            rs = roadsmod.road_specs(f, None, self.widths)
+            rs = roadsmod.road_specs(f, self.urban, self.widths)
             # (the tunnels TunnelProfiles builds: tunnel_specs, a feature all in its tunnel too, which road_specs
             # leaves out: Suedtiroler Platz's garage aisles were built with no height from the solve)
             ts = roadsmod.tunnel_specs(f)
@@ -3655,7 +3658,7 @@ class _Planner:
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
-            memo[str(k)] = out
+            memo[mk] = out
         return out
 
     def _shape_region(self, home):
@@ -3858,8 +3861,9 @@ class _Planner:
         k's roads, {} without the map's connectors; made once per cell. A piece of the road takes its own
         (_piece_nodes)."""
         memo = self.__dict__.setdefault("_cell_nodes_memo", {})
+        mk = (str(k), roadsmod.in_map_only())       # (the roads' lines as this thread reads them: map_only)
         with self.lock:
-            got = memo.get(str(k))
+            got = memo.get(mk)
         if got is not None:
             return got
         out = {}
@@ -3883,7 +3887,7 @@ class _Planner:
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
-            memo[str(k)] = out
+            memo[mk] = out
         return out
 
 
@@ -4208,8 +4212,8 @@ class _Planner:
         mouth_ll = []                   # (the ends of the tunnels' pieces, lon / lat, placed as the roads' are)
         if f is not None and len(f):
             bs = roadsmod.bridge_specs(f)
-            rs = roadsmod.road_specs(f, None, self.widths) if ground else [None] * len(f)
-            placement = roadsmod.placement_context([f], None, self.widths)     # (as the road tiles draw them)
+            rs = roadsmod.road_specs(f, self.urban, self.widths) if ground else [None] * len(f)
+            placement = roadsmod.placement_context([f], self.urban, self.widths)     # (as the road tiles draw them)
             classes = f.attrs.get("class")
             subtypes = f.attrs.get("subtype")
             for i in range(len(f)):
@@ -5232,7 +5236,7 @@ class _Planner:
             # (a road's class from its road spec, its bridge and ground pieces from the published rows read here:
             # never from the layer's kept bridge_specs' being a deck, made from ranges that may have been short since
             # replaced, but for a road with no ground spec)
-            rs = roadsmod.road_specs(f, None, self.widths)
+            rs = roadsmod.road_specs(f, self.urban, self.widths)
             bs = roadsmod.bridge_specs(f)   # (only for a road with no ground spec, bridged its whole length by its tags:
             rows = []                       # its being a deck stands on them, not on ranges that may have been short)
             for i in range(len(f)):
@@ -6646,8 +6650,8 @@ class _Planner:
             return None
         out = []
         if feats is not None and len(feats):
-            specs = roadsmod.road_specs(feats, None, self.widths)
-            placement = roadsmod.placement_context([feats], None, self.widths)
+            specs = roadsmod.road_specs(feats, self.urban, self.widths)
+            placement = roadsmod.placement_context([feats], self.urban, self.widths)
             for i in range(len(feats)):
                 if specs[i] is not None and specs[i].cls in UNGRADED:
                     for ring in roadsmod.ground_parts(feats, i):
@@ -6848,11 +6852,13 @@ def mapped_plan(p, fn):
 
 class PlanStore:
     """Every road plan of a process, whatever the anchor: one _Planner per planning region (geotiles.PLAN_Z), made on
-    first use. mapdata, elev (lat, lon -> m at PROFILE_ZOOM, raw), widths as the Grader's; wet, dem, shared (the
-    planners' settings) set after it is made, as on a Grader (which forwards them here)."""
+    first use. mapdata, elev (lat, lon -> m at PROFILE_ZOOM, raw), widths as the Grader's; urban the build's land
+    cover (roads.road_specs' urban_fn: the road tiles' own, so a road is planned at the width they paint, #413; None:
+    rural everywhere, as the tiles of a run without it); wet, dem, shared (the planners' settings) set after it is made,
+    as on a Grader (which forwards them here)."""
 
-    def __init__(self, mapdata, elev, widths=None):
-        self.md, self.elev, self.widths = mapdata, elev, widths
+    def __init__(self, mapdata, elev, widths=None, urban=None):
+        self.md, self.elev, self.widths, self.urban = mapdata, elev, widths, urban
         global _ACTIVE_STORE
         _ACTIVE_STORE = self
         self.wet = None
@@ -7200,6 +7206,91 @@ def _cross_point(a, b):
 
 
 roadsmod.SOLVED_DECKS_HOOK = _solved_decks_hook
+
+
+# The roads layer as the build reads it (#319): the 3D solve pushes a road on the ground aside in plan where the wall
+# between it and a road in a cutting beside it has no room (grade3d.plan), and every reader of the layer (the road
+# meshes and paint, the AI graph, grading's plans, walls and fills, the buildings' clearance, the lane sections) reads
+# the road there: MapData hands the build this layer (MapData.plan_store_fn: the process's PlanStore), the solve the
+# map's own (roads.map_only). One line, the one the solve put the road on; no reader moves it again.
+PLAN_MOVED_M = 1e-4         # m: a road moved less than this is where the map has it
+PLAN_KEPT_KEYS = ("_bnge_stamp", "_bnge_fallback", "_osm_built", "_rails_built", "_lanes_built", "_drive_built",
+                  "_lidar_rule")    # (what the decode set on a layer, kept on its moved copy: not memos made from it)
+
+
+def planned_roads(store, md, key, feats):
+    """feats (cell key's roads layer, as the decode made it) as the build reads it: each road the 3D solve moves in
+    plan (the blocks over the layer: grade3d.region.blended's moves of its "set" pieces) moved there, its line read
+    every roads.LINE_STEP_M where it moves (as its lines are where they taper, shift or move); feats itself where none moves. Kept on feats (one copy per layer object)."""
+    memo = feats.__dict__.get("_bnge_planned")
+    if memo is not None and memo[0] is store:
+        return memo[1]
+    got = _planned_roads(store, md, key, feats)
+    feats.__dict__["_bnge_planned"] = (store, got)
+    return got
+
+
+def _planned_roads(store, md, key, feats):
+    import geodesy
+    import hashlib
+    import mapgeom
+    import neighbours
+    from grade3d import region as _region
+    if feats is None or not len(feats) or not len(feats.lonlat):
+        return feats
+    key = mapcells.parse(str(key)) if not isinstance(key, mapcells.CellKey) else key
+    pl = store.planner_of_cell(key)
+    xy = feats.xy_in(pl.frame)
+    # (the blocks over the cell and CELL_PAD_M round it, as its heights' (region.cell_profiles): a long road's copy is
+    # moved where its cell's are, not along its whole length kilometres off)
+    lo, hi = _region.cell_box(pl, key)
+    got = {k: _region.block(pl, *k) for k in _region.blocks_over(lo - _region.CELL_PAD_M, hi + _region.CELL_PAD_M)}
+    fids = {f for blk in got.values() for f, mode in blk.moves if mode == "set"}
+    if not fids:
+        return feats
+    co = np.asarray(feats.coord_off, np.int64)
+    ro = np.asarray(feats.ring_off, np.int64)
+    po = np.asarray(feats.part_off, np.int64)
+    rings = [feats.lonlat[co[r]:co[r + 1]] for r in range(len(co) - 1)]
+    changed = False
+    for i, fid in enumerate(feats.ids.tolist()):
+        if str(fid) not in fids:
+            continue
+        for r in range(ro[po[i]], ro[po[i + 1]]):
+            pts = xy[co[r]:co[r + 1]]
+            if len(pts) < 2:
+                continue
+            dense = roadsmod.densify(pts, roadsmod.LINE_STEP_M)
+            keep = (dense[:, None, :] == pts[None, :, :]).all(-1).any(1)        # (its own points)
+            _z, v = _region.blended(got.values(), str(fid), "set", dense)
+            moved = dnp.hypot(v[:, 0], v[:, 1]) >= PLAN_MOVED_M
+            if not moved.any():
+                continue
+            near = moved | np.r_[moved[1:], False] | np.r_[False, moved[:-1]]
+            pick = keep | near
+            q = dense[pick] + v[pick]
+            la, lo, _ = pl.frame.enu_to_geodetic(q[:, 0], q[:, 1], 0.0)
+            rings[r] = np.stack([np.asarray(lo, np.float64), np.asarray(la, np.float64)], axis=1)
+            changed = True
+    if not changed:
+        return feats
+    out = mapgeom.Features(feats.layer, feats.ids, feats.kind, feats.part_off, feats.ring_off,
+                           np.r_[0, np.cumsum([len(r) for r in rings])].astype(np.int64),
+                           np.concatenate(rings).astype(np.float64), None, feats.own, feats.clipped,
+                           dict(feats.attrs), dict(feats.rules))
+    lat_c, lon_c = key.center()
+    out.localize(geodesy.EnuFrame(lat_c, lon_c, 0.0))
+    for k in PLAN_KEPT_KEYS:
+        if k in feats.__dict__:
+            out.__dict__[k] = feats.__dict__[k]
+    cell = feats.__dict__.get("_bnge_cell")
+    if cell is not None:
+        # (what is kept of a layer is keyed by its cell and its map data's versions: the moved layer's by its lines too)
+        # (no baked pack or shared archive holds it: theirs are the map's layers, their versions JSON this is not)
+        dig = hashlib.sha1(np.ascontiguousarray(out.lonlat).tobytes()).hexdigest()[:16]
+        out.__dict__["_bnge_cell"] = (cell[0], cell[1], "%s plan:%s" % (cell[2], dig))
+    out.__dict__["_bnge_neighbours"] = neighbours.neighbours_hook(md, key)
+    return out
 
 
 def _track_z_hook(frame, rails):

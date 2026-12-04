@@ -727,12 +727,23 @@ class GraphTest(unittest.TestCase):
         self.assertIsNone(navgraph._deck_z(fam, sec, 103.2, 0.0), "the wider reach is sideways: not 3 m past an end")
         self.assertIsNone(navgraph._deck_z(fam, sec, -3.2, 2.0), "nor before its start")
         self.assertEqual(navgraph._deck_z(fam, sec, 101.0, 5.0), 20.0, "1.5 m past an end, placed beside it")
+        # (a section's reach: how far roads.Placement moves its line, its placement=* its own: GitHub fork #331)
+        import railtags
         f = features([[(0, 0), (200, 0)]], ["motorway"])
         f.ids = np.array([sec], dtype=object)
         col = np.empty(1, object)
-        col[0] = {"offset": -6.0, "shift": -2.0, "extra": 3.5, "end_off": (-4.0, -6.0)}
+        col[0] = {"phase": 0.0}
         f.attrs[navgraph.lanesections.PROFILE] = col
-        self.assertEqual(navgraph._section_shifts([f, None]), {"r": 6.0})
+        f.attrs["osm_lanes"] = np.array([5.0])
+        f.attrs[railtags.lane_attr("placement")] = np.array(["right_of:1"], object)
+        f.rules["oneway"] = rules([(0, 1.0)], "float")
+        pl = roads.placement_context([f])
+        sp = roads.road_specs(f)[0]
+        want = abs(float(pl.shift(f, 0, *np.asarray(f.parts(0)[0][0], np.float64)[:1].T, sp)[0]))
+        self.assertGreater(want, 4.0, "a five-lane section placed right_of:1 stands past SECTION_DECK_M")
+        got = navgraph._section_shifts([f, None], pl)
+        self.assertEqual(list(got), ["r"])
+        self.assertAlmostEqual(got["r"], want, delta=1e-9)
 
     def test_open_floor_family_reach(self):
         """A lane section placed 6 m beside its road's line still finds the open floor planned under the road's id
