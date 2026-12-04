@@ -64,6 +64,8 @@ CITY_STEP_M = 50.0          # m between a track's places where its city is read 
 DRIVE_LIFT_G = 0.20         # the vertical acceleration a crest or a dip gives at the class's speed, at most (lift_g)
 DRIVE_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # m/s (drivability.SPEED_MS)
 DRIVE_CHORD_M = 5.0         # m: half the chord the vertical acceleration is read over (drivability.LIFT_HALF)
+MIN_CHORD_M = DRIVE_CHORD_M / 2.0   # m: a path's terrain curve is read over half a chord this long at least (a path
+                            # of 5 m: shorter, the terrain's own noise; the class's curve holds)
 DRIVE_G = 9.81              # m/s^2 (drivability.G)
 EARTH_KINDS = ("ground", "rail")
 
@@ -246,10 +248,21 @@ def lay(network, samples, ground, shore=None):
         own = np.abs(np.interp(mid + h, s, g) - np.interp(mid - h, s, g)) / (2.0 * h)
         seg = np.maximum(grade[sl][:-1], grade[sl][1:])
         glim[sl.start:sl.stop - 1] = np.maximum(seg, np.where(on[:-1] & on[1:], own, 0.0))
-        h = np.minimum(DRIVE_CHORD_M, np.minimum(s - s[0], s[-1] - s))
-        bend = np.abs(np.interp(s - h, s, g) - 2.0 * g + np.interp(s + h, s, g))
-        inner = on & np.r_[False, on[:-2] & on[2:], False] & (h > 1e-3) if n > 2 else np.zeros(n, bool)
-        own_r = np.where(inner & (bend > 1e-9), h * h / np.maximum(bend, 1e-9), np.inf)
+        # (its curve over the whole chord centred on a sample, every sample of it on its ground; a sample nearer the
+        # path's end than half a chord reads the nearest sample's whose chord is the path's longest, not one cut short:
+        # cut to a metre it read the terrain's own noise, a 0.48 m radius under Paris Maillot's ramps, and the tie
+        # rule's program (solve._rule) had no answer within HiGHS's tolerance)
+        hk = np.minimum(DRIVE_CHORD_M, np.minimum(s - s[0], s[-1] - s))
+        bend = np.abs(np.interp(s - hk, s, g) - 2.0 * g + np.interp(s + hk, s, g))
+        off_c = np.r_[0, np.cumsum(~on)]
+        lo_k = np.searchsorted(s, s - hk - 1e-9, "left")
+        hi_k = np.searchsorted(s, s + hk + 1e-9, "right")
+        whole = on & (off_c[hi_k] - off_c[lo_k] == 0)
+        own_k = np.where(whole & (bend > 1e-9), hk * hk / np.maximum(bend, 1e-9), np.inf)
+        ck = np.flatnonzero(hk >= hk.max() - 1e-9)     # (the samples whose chord is the path's longest: one run of them)
+        near = np.clip(np.arange(n), ck[0], ck[-1])
+        inner = on & (hk.max() > MIN_CHORD_M) & whole[near]
+        own_r = own_k[near]
         R[sl] = np.where(inner & (R[sl] > 0), np.minimum(R[sl], own_r), R[sl])
     # (the sea's floor: every sample by the sea of a line on the ground, stacked or not, whose terrain is no polder's)
     lo = np.full(N, -np.inf)
