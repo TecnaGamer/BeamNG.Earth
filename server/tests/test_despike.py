@@ -79,6 +79,29 @@ class DespikedBlockTest(unittest.TestCase):
         lap = np.abs(got[1:-1, 1:-1] - (got[:-2, 1:-1] + got[2:, 1:-1]) / 2)
         self.assertLess(lap.max(), heightmap.SPIKE_M)
 
+    def test_a_shaped_ground_is_despiked_under_its_shape_never_after(self):
+        # (the soil over a low box beside its lowered mouth band: a corner standing over both diagonal neighbours. The
+        # structures shape the ground after the DEM's spikes are out: their shapes are the solve's, #363)
+        def under(lat, lon):
+            return _spiky(lat, lon)
+
+        def shape(lat, lon, z):
+            x, y, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
+            x, y = np.asarray(x).reshape(np.shape(z)), np.asarray(y).reshape(np.shape(z))
+            mouth = (np.abs(x) < 6.0) & (y > 10.0) & (y < 14.0)       # (a mouth band at the floor, 0)
+            soil = (np.abs(x) < 6.0) & (y >= 14.0) & (y < 40.0)       # (the soil over the vault, 6 over the floor)
+            return np.where(mouth, 0.0, np.where(soil, np.maximum(z, 6.0), z))
+
+        def drawn(lat, lon):
+            return shape(lat, lon, under(lat, lon))
+        drawn.shaped = (under, shape)
+        got = heightmap.grid_u(self.frame, heightmap.despiked(self.frame, drawn), 0.0, 0.0, 256)
+        want = heightmap.grid_u(self.frame, lambda la, lo: shape(la, lo, heightmap.despiked(self.frame, under)(la, lo)),
+                                0.0, 0.0, 256)
+        self.assertTrue(np.array_equal(got, want), "the ground despiked, then shaped")
+        old = heightmap.grid_u(self.frame, heightmap.despiked(self.frame, drawn.__call__), 0.0, 0.0, 256)
+        self.assertFalse(np.array_equal(got, old), "despiked after its shape, the box's soil was cut at its corners")
+
 
 if __name__ == "__main__":
     unittest.main()
