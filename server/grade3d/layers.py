@@ -12,7 +12,12 @@ the map does not put one path over the other there:
 - at one level ("grade"): the map has no node of both there, so it says nothing of their heights;
 - two tunnels at one level ("apart"): the one under the other, and the map does not say which;
 - by the levels alone within NEAR_END_M of an end of a path ("merge"): a ramp merging into a deck, mapped crossing it
-  one level apart, its end the merge;
+  one level apart, its end the merge; and by the kinds where each of the two comes off its structure onto the other's
+  level within NEAR_END_M of the crossing (a deck landing on the ground just past where the other, on the ground,
+  leaves a deck of the deck's level): the two meet at one level there, on one structure where their structures end.
+  A light rail in a boulevard's median comes off the boulevard's bridge onto its ground at an intersection 8 m before
+  the crossing road's own bridge, of the same level, lands 12 m past it: the road was asked 8.35 m over the tram where
+  the two cross at grade under one set of signals (#318);
 - by the kinds too within NEAR_END_M of an end of a path that the map joins to nothing driven ("open",
   network.open_ends): the road ends in the map there, its height unknown (La Defense's car park spiral rising from a
   node only a footway touches, 2 m from where the map has it pass over the Tour Legende's delivery tunnel, its car park
@@ -62,6 +67,29 @@ def _near_end(network, i, s):
     """Whether member i's arc length s is within NEAR_END_M of an end of its path."""
     p, sp = network.path_s(i, s)
     return min(sp, network.paths[p].length - sp) <= NEAR_END_M
+
+
+def _key(m):
+    """Member m's place in the order: (its kind's band, its level), as gradeshapes._over reads it."""
+    return _gsh.LEVEL_BAND[m.kind], float(m.level)
+
+
+def _leaves_onto(network, i, s, onto):
+    """Whether member i's structure (the parts of its path next to its own of its band and level) ends within
+    NEAR_END_M of its arc length s with its path going on there onto a member of order onto (_key)."""
+    p, sp = network.path_s(i, s)
+    parts = network.paths[p].parts
+    start = network.paths[p].start
+    key = [_key(network.net.m[j]) for j, _f in parts]
+    k = network.at[i][1]
+    lo = hi = k
+    while lo > 0 and key[lo - 1] == key[k]:
+        lo -= 1
+    while hi < len(parts) - 1 and key[hi + 1] == key[k]:
+        hi += 1
+    s1 = float(start[hi]) + float(network.net.L[parts[hi][0]])
+    return ((lo > 0 and key[lo - 1] == onto and sp - float(start[lo]) <= NEAR_END_M)
+            or (hi < len(parts) - 1 and key[hi + 1] == onto and s1 - sp <= NEAR_END_M))
 
 
 def _near_open_end(network, i, s):
@@ -166,7 +194,8 @@ def layer(network, a, sa, b, sb, q, reach=None):
     if up is None:
         return Layer(a, sa, b, sb, q, None, 0.0, "apart" if ma.kind == mb.kind == "tunnel" else "grade")
     by_kind = _gsh.LEVEL_BAND[ma.kind] != _gsh.LEVEL_BAND[mb.kind]
-    if not by_kind and (_near_end(network, a, sa) or _near_end(network, b, sb)):
+    if (not by_kind and (_near_end(network, a, sa) or _near_end(network, b, sb))) or \
+            (by_kind and _leaves_onto(network, a, sa, _key(mb)) and _leaves_onto(network, b, sb, _key(ma))):
         return Layer(a, sa, b, sb, q, None, 0.0, "merge")
     if _near_open_end(network, a, sa) or _near_open_end(network, b, sb):
         return Layer(a, sa, b, sb, q, None, 0.0, "open")
