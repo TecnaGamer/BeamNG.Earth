@@ -2053,28 +2053,74 @@ def shoulder(spec):
     return SHOULDER_M
 
 
-def _twin_trimmed(secs, rec=None):
+def _twin_trimmed(secs, rec=None, portals=None):
     """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
     one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
     other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
-    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). Pure."""
-    cov = [n for n, sec in enumerate(secs) if sec[4] and len(sec[2]) >= 2]
-    if len(cov) < 2:
+    mesh a wedge up into their shared mouth (Réunion's Route des Tamarins, GitHub #84). A tube's covered run (its
+    covered sections one after the other, each joined to the next) is paired and cut whole, at its portals only: an end
+    is cut back to its twin's where both are portals (portals: _tunnel_sections', {(fid, end's xy rounded): is a
+    portal}; None: every end is one); a section ends where it is cut. Paired section by section, the sections a tube
+    has under a deck (roads.under_ceiling) were cut at their joins, gaps of 7-8 m in the covers inside the hill, each
+    taken for an entrance, and a short section paired with its twin's last was cut back to that twin's portal: the
+    ground at a service road's deck end over them went down to the tubes' floor, a 6.8 m step (Porte Maillot's
+    9eeccc1a, #269). Pure."""
+    runs = []               # [[index in secs]]: the covered runs
+    for n, sec in enumerate(secs):
+        if not sec[4] or len(sec[2]) < 2:
+            continue
+        base, _, k = str(sec[0]).rpartition("#")
+        if runs:
+            pn = secs[runs[-1][-1]]
+            pb, _, pk = str(pn[0]).rpartition("#")
+            if (pb == base and pk.isdigit() and k.isdigit() and int(k) == int(pk) + 1
+                    and np.allclose(np.asarray(pn[2])[-1], np.asarray(sec[2])[0], atol=1e-6)):
+                runs[-1].append(n)
+                continue
+        runs.append([n])
+    if len(runs) < 2:
         return secs
-    parts = [(secs[n][0], secs[n][1], np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64), 0.0)
-             for n in cov]
+    parts, spans = [], []   # (each run as twin_tunnels takes a part; each run's sections' [start, end) in its points)
+    for run in runs:
+        xs, zs, sp, at = [], [], [], 0
+        for q, n in enumerate(run):
+            xy, z = np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64)
+            if q:
+                xy, z, at = xy[1:], z[1:], at - 1       # (a join is one point, its section's last and the next's first)
+            sp.append((at, at + len(np.asarray(secs[n][2]))))
+            at += len(np.asarray(secs[n][2]))
+            xs.append(xy)
+            zs.append(z)
+        parts.append((secs[run[0]][0], secs[run[0]][1], np.concatenate(xs), np.concatenate(zs), 0.0))
+        spans.append(sp)
     out = list(secs)
+
+    def mouth(q, at):
+        n = runs[q][0 if at == 0 else -1]
+        xy = np.asarray(secs[n][2], np.float64)
+        return True if portals is None else bool(portals.get((str(secs[n][0]), tuple(np.round(xy[at], 3))), True))
     for i, j, _mid, _w in roadsmod.twin_tunnels(parts, rec):
         for a, b in ((i, j), (j, i)):
             xa, xb = parts[a][2], parts[b][2]
             ub = xb[-1] - xb[0]
             ub = ub / max(float(dnp.hypot(*ub)), 1e-9)
             t = dnp.matmul(xa - xb[0], ub)                   # along b, from its start
-            keep = (t >= 0.0) & (t <= float(dnp.matmul(xb[-1] - xb[0], ub)))
-            if keep.sum() >= 2 and not keep.all():
-                fid, spec, xy, z, kind = secs[cov[a]]
-                k = np.flatnonzero(keep)
-                out[cov[a]] = (fid, spec, np.asarray(xy)[k[0]:k[-1] + 1], np.asarray(z)[k[0]:k[-1] + 1], kind)
+            outside = [(t < 0.0) & mouth(b, 0), (t > float(dnp.matmul(xb[-1] - xb[0], ub))) & mouth(b, -1)]
+            lo, hi = 0, len(t) - 1
+            for side in outside:            # (the run past b's portal from each of a's ends that is a portal itself)
+                if mouth(a, 0):
+                    while lo <= hi and side[lo]:
+                        lo += 1
+                if mouth(a, -1):
+                    while hi >= lo and side[hi]:
+                        hi -= 1
+            if hi - lo < 1 or (lo == 0 and hi == len(t) - 1):
+                continue
+            for n, (s0, s1) in zip(runs[a], spans[a]):
+                fid, spec, xy, z, kind = out[n]
+                k0, k1 = max(lo, s0) - s0, min(hi + 1, s1) - s0     # (its points within the run's kept stretch)
+                k1 = max(k1, k0)
+                out[n] = (fid, spec, np.asarray(secs[n][2])[k0:k1], np.asarray(secs[n][3])[k0:k1], kind)
     return out
 
 
@@ -2504,7 +2550,7 @@ class _Planner:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
             covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M, _tunnel_feature(f + TUNNEL_TAG))
-                      for f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
+                      for f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs, portals) if k and len(xy) >= 2]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -3951,7 +3997,7 @@ class _Planner:
         and roadmesh.PARAPET_W each side). A deck the solve makes of a road on the ground over a tube (grade3d.decks:
         its "set" piece's points on the deck, cell_profiles' on) is one of them: left out, the ground stood over it,
         the slope of the road beside the Peripherique's trunk at Porte Maillot 0.6 m over the deck the solve made of it
-        over the tube under it (#339)."""
+        over the tube under it (#339). A track's span over a road tunnel too, at its deck's underside (_span_unders)."""
         from grade3d import outputs as _g3o
         half, ghalf = {}, {}    # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
         for m in self._shape_members(key):
@@ -3959,10 +4005,10 @@ class _Planner:
                 road = _g3o.fid_of(m).partition("~lanes")[0]
                 into = half if m.kind == "deck" else ghalf
                 into[road] = max(into.get(road, 0.0), float(m.half))
+        out = self._span_unders(key)
         if not half and not ghalf:
-            return []
+            return out
         reg = self._shape_region(key)
-        out = []
 
         def add(xy, z, h):
             if len(xy) >= 2 and np.isfinite(z).all() and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
@@ -3987,6 +4033,26 @@ class _Planner:
                         add(xy[i:j + 1], z[i:j + 1], ghalf[road])
                         i = j + 1
         return out
+
+    def _span_unders(self, key):
+        """[(line (k, 3), half width)] as _deck_unders' of the tracks' spans over road tunnels in cell key
+        (railways.span_undersides), each line's height its deck's underside and DECK_UNDER_M (under_decks holds the
+        ground that far under a deck's top): the ground never stands over a span's deck, as over a road's (#269)."""
+        if not RAIL_GRADE_ON:
+            return []
+        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+        sub = None if feats is None else feats.attrs.get("subtype")
+        if sub is None or not (np.asarray(sub).astype(str) == "rail").any():
+            return []
+        import railways
+        own = self._clip_box(key, 0.0)
+        rcells = [self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+                  for k in railways.cells_near(self.frame, own)]
+        return [(np.ascontiguousarray(np.c_[xy, under + DECK_UNDER_M]), railways.DECK_HALF_M)
+                for xy, under in railways.span_undersides(
+                    self.frame, rcells, own, self.elev,
+                    load=lambda k: self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads"))
+                if len(xy) >= 2 and np.isfinite(under).all()]
 
     def _cell_unders(self, key):
         """_deck_unders of cell key: its plans' own (kept with them; another region's cell: that region's, in this
@@ -7349,6 +7415,35 @@ def _tunnel_z_hook(frame, lines, fids):
 
 
 roadsmod.TUNNEL_Z_HOOK = _tunnel_z_hook
+
+
+def _tunnel_ceil_hook(frame, lines, fids, mode="ceil"):
+    """roads.TUNNEL_CEIL_HOOK: per tunnel line (frame ENU (k, 2+)) of road fids[n], the underside of what the 3D solve
+    holds over it (grade3d.outputs.ceilings) at its points (frame up m), NaN where nothing is; None for a line with none.
+    mode "carry" (roads.TUNNEL_CARRY_HOOK): of the tracks on the ground over it alone."""
+    store = _ACTIVE_STORE
+    if store is None:
+        return None
+    out = []
+    for fid, ln in zip(fids, lines):
+        ln = np.asarray(ln, np.float64)[:, :2]
+        la, lo, _ = frame.enu_to_geodetic(ln[:, 0], ln[:, 1], 0.0)
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        pl, _idx = store.planners_of(la[len(la) // 2:len(la) // 2 + 1], lo[len(lo) // 2:len(lo) // 2 + 1])[0]
+        e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
+        xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+        z, _m = pl._shape_at(xy, xy, str(fid), (mode,))
+        z = np.asarray(z, np.float64)
+        if not np.isfinite(z).any():
+            out.append(None)
+            continue
+        up = np.asarray(frame.geodetic_to_enu(la, lo, np.where(np.isfinite(z), z, 0.0))[2], np.float64)
+        out.append(np.where(np.isfinite(z), up, np.nan))
+    return out
+
+
+roadsmod.TUNNEL_CEIL_HOOK = _tunnel_ceil_hook
+roadsmod.TUNNEL_CARRY_HOOK = lambda frame, lines, fids: _tunnel_ceil_hook(frame, lines, fids, "carry")
 roadsmod.ROAD_CORE_HOOK = lambda spec: plan_halves(spec)[1]
 
 
