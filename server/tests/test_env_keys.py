@@ -37,6 +37,8 @@ OUTPUT_MODULES = (
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
     "BNGE_FACTS_LOG": "a log line per cell's facts",
+    "BNGE_RAIL_JOIN_MEMO": "railprofile's memo of the pure rail_join_beds kernel, keyed by every argument byte: "
+                           "the same bytes on or off",
     "BNGE_HANDOVER_DUMP": "a probe's JSON of the deck ends' hand-over beside the exact deck (BNE_ROADSYS=structures)",
     "BNGE_PLAN_RUN": "the run's shared plan folder (where, not what)",
     "BNGE_ENU_AHEAD": "when the ENU frames are made (scheduling)",

@@ -120,6 +120,168 @@ class JoinBedsTest(unittest.TestCase):
         self.assertEqual(float(out[1][0]), 103.0)
 
 
+class _CountingEf:
+    """earthfast with its rail_join_beds calls counted (everything else passed through)."""
+    def __init__(self, ef):
+        self._ef, self.joins = ef, 0
+
+    def rail_join_beds(self, *a):
+        self.joins += 1
+        return self._ef.rail_join_beds(*a)
+
+    def __getattr__(self, name):
+        return getattr(self._ef, name)
+
+
+class JoinMemoTest(unittest.TestCase):
+    """_join_flat's memo of earthfast.rail_join_beds (tq267): an answer served from it is the kernel's bytes for the
+    same arguments, every argument is in its key (a changed byte is asked of the kernel again), a served answer is a
+    copy, and off / shed / over budget it computes as before."""
+
+    def setUp(self):
+        railprofile.clear_memory()
+        self.ef = _CountingEf(railprofile.fast._ef)
+        p = unittest.mock.patch.object(railprofile.fast, "_ef", self.ef)
+        p.start()
+        self.addCleanup(p.stop)
+        self.addCleanup(railprofile.clear_memory)
+
+    @staticmethod
+    def case(seed):
+        """Random rail sets round a yard: parts of a few features (some sharing a feature id), tram and bridge parts,
+        ends on other parts' lines, heights with NaN / -0.0 / huge values, a window or none."""
+        rng = np.random.default_rng(seed)
+        rails = []
+        for k in range(int(rng.integers(1, 9))):
+            n = int(rng.integers(1, 40))
+            p0 = rng.uniform(-200.0, 200.0, 2)
+            if k and rng.random() < 0.5:            # (an end on an earlier part's line: a switch)
+                q = rails[int(rng.integers(0, k))][3]
+                p0 = q[int(rng.integers(0, len(q)))] + rng.uniform(-1.5, 1.5, 2)
+            d = rng.normal(0.0, 1.0, 2)
+            d *= 2.0 / max(float(np.hypot(*d)), 1e-9)
+            xy = p0 + np.arange(n)[:, None] * d + rng.normal(0.0, 0.05, (n, 2))
+            fid = f"f{int(rng.integers(0, 4))}"
+            cls = "tram" if rng.random() < 0.15 else "standard_gauge"
+            kind = "bridge" if rng.random() < 0.15 else "ground"
+            rails.append((fid, cls, kind, xy))
+        xy, off = railprofile._flat(rails)
+        z = rng.uniform(90.0, 110.0, len(xy))
+        for v in (np.nan, -0.0, 1e300):
+            if len(z) and rng.random() < 0.3:
+                z[int(rng.integers(0, len(z)))] = v
+        inside = None if rng.random() < 0.4 else \
+            tuple(float(v) for v in (*rng.uniform(-150, 0, 2), *rng.uniform(0, 150, 2)))
+        return rails, xy, off, z, inside
+
+    @staticmethod
+    def kernel(rails, xy, off, z, inside):
+        """The kernel asked directly, as _join_flat asked it before the memo."""
+        ids = {}
+        group = np.array([ids.setdefault(r[0], len(ids)) for r in rails], np.int64)
+        elig = np.array([k == "ground" and c != "tram" for _f, c, k, _xy in rails], bool)
+        box = tuple(float(v) for v in inside) if inside is not None else (float("nan"),) * 4
+        return railprofile.fast._ef._ef.rail_join_beds(xy, off, np.ascontiguousarray(z, np.float64), group, elig, box,
+                                                       railprofile.JOIN_M, railprofile.JOIN_INTERIOR_M,
+                                                       railprofile.JOIN_REACH_M)
+
+    def same(self, a, b, msg=None):
+        self.assertIs(type(a), type(b), msg)
+        self.assertEqual((a.dtype, a.shape), (b.dtype, b.shape), msg)
+        self.assertEqual(a.tobytes(), b.tobytes(), msg)
+
+    def test_a_served_answer_is_the_kernels_bytes(self):
+        for seed in range(60):
+            rails, xy, off, z, inside = self.case(seed)
+            want = self.kernel(rails, xy, off, z, inside)
+            n0 = self.ef.joins
+            first = railprofile._join_flat(rails, xy, off, z, inside)
+            again = railprofile._join_flat(rails, xy.copy(), off.copy(), z.copy(), inside)
+            self.same(first, want, seed)
+            self.same(again, want, seed)
+            self.assertEqual(self.ef.joins - n0, 1, f"{seed}: the second ask served from the memo")
+            self.assertTrue(again.flags.writeable and again.flags.c_contiguous)
+            again[...] = 7.0                        # (a served answer is the caller's own)
+            self.same(railprofile._join_flat(rails, xy, off, z, inside), want, seed)
+
+    def test_join_beds_replays_byte_identical(self):
+        for seed in range(30):
+            rails, xy, off, z, inside = self.case(100 + seed)
+            zs = np.split(z, off[1:-1])
+            with unittest.mock.patch.object(railprofile, "JOIN_MEMO_ON", False):
+                want = railprofile.join_beds(rails, zs, inside)
+            n0 = self.ef.joins
+            got1 = railprofile.join_beds(rails, zs, inside)
+            got2 = railprofile.join_beds(rails, zs, inside)
+            self.assertEqual(self.ef.joins - n0, 1, seed)
+            for w, a, b in zip(want, got1, got2):
+                self.same(a, w, seed)
+                self.same(b, w, seed)
+
+    def test_every_argument_is_in_the_key(self):
+        line = JoinBedsTest.line
+        a = line(None, (0.0, 0.0), (600.0, 0.0))
+        b = line(None, (0.0, 4.5), (600.0, 4.5))
+        c = line(None, (100.0, 0.0), (148.0, 4.5))
+        rails = [("a", "standard_gauge", "ground", a), ("b", "standard_gauge", "ground", b),
+                 ("c", "standard_gauge", "ground", c)]
+        xy, off = railprofile._flat(rails)
+        z = np.r_[np.full(len(a), 100.0), np.full(len(b), 100.0), np.linspace(100.45, 99.42, len(c))]
+        z[3] = 0.0
+        inside = None
+        railprofile._join_flat(rails, xy, off, z, inside)
+        z1 = z.copy()
+        z1[len(a) + len(b) + 1] = np.nextafter(z1[len(a) + len(b) + 1], np.inf)     # (one ulp)
+        zneg = z.copy()
+        zneg[3] = -0.0
+        xy1 = xy.copy()
+        xy1[0, 1] = np.nextafter(xy1[0, 1], -np.inf)
+        regroup = rails[:2] + [("a",) + rails[2][1:]]   # (c one feature with a: group 0, 1, 0)
+        tram = [(f, "tram", kd, p) for f, _c, kd, p in rails[:1]] + rails[1:]
+        variants = [
+            ("z", (rails, xy, off, z1, inside)),
+            ("-0.0", (rails, xy, off, zneg, inside)),
+            ("xy", (rails, xy1, off, z, inside)),
+            ("group", (regroup, xy, off, z, inside)),
+            ("elig", (tram, xy, off, z, inside)),
+            ("box", (rails, xy, off, z, (-1.0, -1.0, 1.0, 1.0) if inside is None else None)),
+        ]
+        off1 = off.copy()
+        off1[1] -= 1                                # (the same points split differently)
+        variants.append(("off", (rails, xy, off1, z, inside)))
+        for name, args in variants:
+            n0 = self.ef.joins
+            got = railprofile._join_flat(*args)
+            self.assertEqual(self.ef.joins - n0, 1, f"{name}: a different argument is asked of the kernel")
+            self.same(got, self.kernel(*args), name)
+        for const, v in (("JOIN_M", 2.5), ("JOIN_INTERIOR_M", 3.5), ("JOIN_REACH_M", 61.0)):
+            with unittest.mock.patch.object(railprofile, const, v):
+                n0 = self.ef.joins
+                got = railprofile._join_flat(rails, xy, off, z, inside)
+                self.assertEqual(self.ef.joins - n0, 1, const)
+                self.same(got, self.kernel(rails, xy, off, z, inside), const)
+
+    def test_off_shed_and_budget(self):
+        rails, xy, off, z, inside = self.case(3)
+        with unittest.mock.patch.object(railprofile, "JOIN_MEMO_ON", False):
+            n0 = self.ef.joins
+            railprofile._join_flat(rails, xy, off, z, inside)
+            railprofile._join_flat(rails, xy, off, z, inside)
+            self.assertEqual(self.ef.joins - n0, 2, "off: every join computed")
+            self.assertEqual(len(railprofile._JOINS), 0)
+        railprofile._join_flat(rails, xy, off, z, inside)
+        self.assertEqual(len(railprofile._JOINS), 1)
+        railprofile.clear_memory()
+        self.assertEqual((len(railprofile._JOINS), railprofile._JOINS_BYTES[0]), (0, 0))
+        with unittest.mock.patch.object(railprofile, "JOIN_MEMO_BYTES", 8 * len(z) + 8):
+            for seed in (3, 4, 5, 6):
+                railprofile._join_flat(*self.case(seed))
+            self.assertLessEqual(railprofile._JOINS_BYTES[0], railprofile.JOIN_MEMO_BYTES)
+            self.assertEqual(railprofile._JOINS_BYTES[0], sum(a.nbytes for a in railprofile._JOINS.values()))
+            for a in railprofile._JOINS.values():
+                self.assertFalse(a.flags.writeable)
+
+
 class NodeMemoFaultTest(RailProfileTest):
     """A node made on a short read of the ground is not kept (TecnaGamer's review of #1248): the build that read short is
     built again on the full DEM, and that rebuild must make the node again, reading (and faulting) anew."""
