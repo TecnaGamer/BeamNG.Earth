@@ -189,13 +189,18 @@ def shared_ground(network, sm):
     not by the widths they are built to (Member.half, core): a slip road's graded core is 16 m wide at Boston's Storrow
     Drive for 2.4 m of lanes, and the trunk at the foot of its 3.8 m bank, 12 to 16 m from its line for 200 m, was held
     to it, the bridges it climbs to 0.6 g steeper.
-    Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
-    is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
-    into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
-    meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other at
-    their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
+    That band only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging:
+    its number is the row's last): two roads merely passing near each other are not one junction. And on the ground
+    all the way into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two
+    decks meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other
+    at their abutments). Where the carriageways of two roads on the ground overlap (their lines nearer than their
+    travel lanes' half widths together), joined or not, they stand on one ground: one pavement, one height at a place
+    (AGENTS.md 3: a road on the ground stays at its ground). Perth's Morley Drive roundabout and the slip lane passing
+    it 7 m off, at grade on flat ground and joined only 90 m on, were solved 1.4 m apart, the slip lane's carriageway
+    over the roundabout's wheel track: a 1.6 m step there (#321). Which of them hold (not where one passes over the
+    other) is the problem's (problem.pose)."""
     from scipy.spatial import cKDTree
-    if len(sm.s) < 2 or not sm.joins:
+    if len(sm.s) < 2:
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
     from . import shoulders
@@ -209,13 +214,15 @@ def shared_ground(network, sm):
     a, b = pr[:, 0], pr[:, 1]
     ok = (pid[a] != pid[b]) & ground[a] & ground[b]
     a, b = a[ok], b[ok]
-    ok = _to_line(sm, pid, a, b) < lane[a] + lane[b] + band
-    a, b = a[ok], b[ok]
+    apart = _to_line(sm, pid, a, b)
+    ok = apart < lane[a] + lane[b] + band
+    a, b, apart = a[ok], b[ok], apart[ok]
     if not len(a):
         return []
     stretch = _stretches(sm, pid, a, b)
     into = _merging(sm, a, b, stretch)
-    ok = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
+    # (into a join: the band; joined or not: where the carriageways overlap)
+    ok = np.isin(stretch, np.fromiter(into, np.int64, len(into))) | (apart < lane[a] + lane[b])
     a, b, stretch = a[ok], b[ok], stretch[ok]
     if not len(a):
         return []

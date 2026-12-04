@@ -415,9 +415,10 @@ def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_
 
 
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
+    # (no clearance between them: their overlapping carriageways are one pavement, the junction's ground, #321)
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
-    assert sm.volumes == [] and pr.couplings == []
+    assert sm.volumes == [] and {c[4] for c in pr.couplings} == {"lean"}
 
 
 # Casagranda's car park helix (#226; 45.877, 10.848, frame metres less (10000, -7450)): a service road up a deck, its
@@ -542,10 +543,12 @@ def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at
     assert rows(_slip_road(), _m("over", _line(40, -40, 40, 40), "deck", level=1.0))
 
 
-def _twin_approaches(kind):
-    """Two roads side by side 4 m apart, each over a 40 m part of kind, into one node at (0, 0), and a road on."""
-    return [_m("a", _line(-200, 2, -40, 2, 41)), _m("a2", _line(-40, 2, 0, 0, 11), kind, level=float(kind == "deck")),
-            _m("b", _line(-200, -2, -40, -2, 41)), _m("b2", _line(-40, -2, 0, 0, 11), kind, level=float(kind == "deck")),
+def _twin_approaches(kind, apart=9.0):
+    """Two roads side by side `apart` m apart, each over a 40 m part of kind, into one node at (0, 0), and a road on (9 m:
+    their carriageways, 2 x 4 m, not overlapping, within the junction's band of a wall's room)."""
+    h = apart / 2.0
+    return [_m("a", _line(-200, h, -40, h, 41)), _m("a2", _line(-40, h, 0, 0, 11), kind, level=float(kind == "deck")),
+            _m("b", _line(-200, -h, -40, -h, 41)), _m("b2", _line(-40, -h, 0, 0, 11), kind, level=float(kind == "deck")),
             _m("on", _line(0, 0, 200, 0, 51))]
 
 
@@ -557,6 +560,27 @@ def test_the_ground_past_a_deck_is_not_its_node_s_ground():
     _net, sm, _lw, pr = _pose(_twin_approaches("ground"))
     xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in _ground_rows(pr)]
     assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
+
+
+def test_two_roads_on_the_ground_whose_carriageways_overlap_are_one_pavement_joined_or_not():
+    # (#321: Perth's Morley Drive roundabout and the slip lane passing it 7 m off, at grade on flat ground and joined only
+    # 90 m on, solved 1.4 m apart: the slip lane's carriageway over the roundabout's wheel track, a 1.6 m step there.
+    # Two roads on the ground whose carriageways overlap stand on one ground, AGENTS.md 3; not where they lie apart)
+    step = lambda xy: 10.0 + 1.5 * (np.asarray(xy, np.float64)[:, 1] > 3.0)      # (each its own terrain, 1.5 m apart)
+    for apart, one in ((6.0, True), (12.0, False)):
+        ms = [_m("a", _line(-200, 0, 200, 0, 81)), _m("b", _line(-150, apart, 150, apart, 61))]
+        net, sm, _lw, pr, sol, got = _run(ms, step)
+        assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+        _held(got)
+        assert bool(_ground_rows(pr)) == one, apart
+        key = [str(m.key) for m in net.members]
+        a, b = (sm.of(net.at[key.index(k)][0]) for k in ("a", "b"))
+        mid = np.abs(sm.xy[b][:, 0]) < 100.0
+        gap = np.abs(np.interp(sm.xy[b][mid, 0], sm.xy[a][:, 0], sol.z[a]) - sol.z[b][mid]).max()
+        if one:
+            assert gap <= problem.JUNCTION_GRADE * apart + 0.02, gap
+        else:
+            assert gap > 1.4, gap                   # (each on its own terrain)
 
 
 def test_the_junction_s_ground_is_a_law_named_by_its_two_roads_when_it_cannot_hold():
