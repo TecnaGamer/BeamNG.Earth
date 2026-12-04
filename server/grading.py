@@ -455,6 +455,7 @@ _gsh.DECK_MIN_DEPTH_M, _gsh.DECK_FULL_DEPTH_M = roadsmod.DECK_MIN_DEPTH, roadsmo
 _gsh.DECK_SPAN_RATIO = roadsmod.DECK_SPAN_RATIO
 _gsh.DECK_MAX_GRADE = roadsmod.DECK_MAX_GRADE
 _gsh.RAIL_DECK_DEPTH_M = railwaysmod.RAIL_TOP_M + railwaysmod.DECK_D - railwaysmod.BALLAST_H
+_gsh.CAR_PARK_CURVE_M, _gsh.CAR_PARK_SLAB_M = roadsmod.CAR_PARK_CURVE_M, roadsmod.CAR_PARK_SLAB_M
 SHAPES_NEAR_M = 3.0         # m: a plan vertex this near a shape's or a ramp's line takes its height
 SHAPES_ALONG_M = 2.0 * _gsh.STEP_M    # m of a line either side of a point: of a road's pieces within reach, the one this
                             # stretch of the line runs along gives the point its height (two sample steps: the chords
@@ -3582,7 +3583,8 @@ class _Planner:
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
-                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core)))
+                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane), core=float(core),
+                                   park=roadsmod.car_park_road(line, lims)))
         nb = len(c["bridges"])
         for line, cls, fid, lv, h, kmh, lane in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
                                                     c.get("bridge_ids", [None] * nb),
@@ -3596,7 +3598,8 @@ class _Planner:
             # shapes raising it as an overpass over that road's ground as well cleared it twice, Popoli's 15 m)
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
                                    cls or "road", kmh, float(lv), float(h), _signs_of(line, lims), ids,
-                                   bool(self._over_mapped_underpass(line)), at, float(lane)))
+                                   bool(self._over_mapped_underpass(line)), at, float(lane),
+                                   park=roadsmod.car_park_road(line, lims)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
         # track was level 1, a viaduct on level 3 under the road bridge on level 2 it crosses over)
@@ -3660,7 +3663,8 @@ class _Planner:
                     out.append(_gsh.Member((str(f.ids[i]), "tunnel", int(round(mid[0])), int(round(mid[1]))), line,
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
                                            float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
-                                           node_xy=at, lane=roadsmod.travel_width(spec) / 2))
+                                           node_xy=at, lane=roadsmod.travel_width(spec) / 2,
+                                           park=roadsmod.car_park_road(line, lims)))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
@@ -6964,6 +6968,13 @@ def _deck_z_hook(frame, lines, fids=None):
             laid = {m for m in got if m is not None}
             if laid == {"set"}:
                 depth = _gsh.COVER_M
+            elif z is not None:
+                # (a car park's storey: the slab the solve held under it, gradeshapes.part_depth, as its members read
+                # it: roads.car_park_road on the cell's limits)
+                mid = len(la) // 2
+                lims = pl._cell_enu(mapcells.cell_of(float(la[mid]), float(lo[mid]))).get("height_limits") or []
+                if roadsmod.car_park_road(xy, lims):
+                    depth = _gsh.CAR_PARK_SLAB_M
         if z is None:
             out.append(None)
             continue
@@ -7730,7 +7741,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(687, "plan_merge")     # (687: a trimmed side road keeps its own heights, #379; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(689, "plan_merge")     # (689: a trimmed side road keeps its own heights, #379; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]

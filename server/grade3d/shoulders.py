@@ -82,10 +82,7 @@ def _ray_capsule(p, d, a, b, r):
 
 def _depth(network, i):
     """m of structure under member i's road where something passes under it (gradeshapes.structure_depth's)."""
-    m = network.members[i]
-    if m.kind == "deck":
-        return _gsh.deck_depth(float(network.net.L[i]))
-    return _gsh.RAIL_DECK_DEPTH_M if m.kind == "rail_deck" else _gsh.COVER_M
+    return _gsh.part_depth(network.members[i], float(network.net.L[i]))
 
 
 def _span(deck, tunnel, z, head, depth, other_tunnel, lid=False):
@@ -146,6 +143,45 @@ def edges(network, pieces, lids=None):
     of deck left of its line at one end and right of it at the other, the user's "still all bendy", #193.)"""
     if not pieces:
         return []
+    c = contacts(network, pieces, lids)
+    fit = np.repeat(c.band_p[:, None], 2, axis=1)            # (left, right) of every point
+    for col, h in enumerate(c.sides):
+        # (a wall between two on the ground at other levels: its band, the lower one's, kept whole first, the rest
+        # of the room the two bands'; less room than the wall: no band, the wall over their lanes alike,
+        # grading.level_boundary)
+        room = np.maximum(h.gap - np.where(h.walled, c.wall, 0.0), 0.0)
+        na, nb = c.band_p[h.k], h.band_b
+        share = np.where(na + nb > 0.0, room * na / np.where(na + nb > 0.0, na + nb, 1.0), 0.0)
+        np.minimum.at(fit[:, col], h.k, share)
+    return _split(fit, c.M, c.lane, c.off)
+
+
+class _Side:
+    """The clashes found on one side of every point (contacts): k (n,) the point, a / b (n,) the other's segment
+    (its points' indices), t (n,) where along it the ray meets its lanes, mb (n,) its member, gap (n,) travel edge to
+    travel edge along the ray (m, < 0 where their lanes overlap), dz (n,) the other's height less the point's there,
+    band_b (n,) the other's band there, ground (n,) both on the ground, walled (n,) both on the ground at other levels
+    (a wall between them)."""
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+class _Contacts:
+    """What contacts gives: the pieces' points flattened (P, Z, S, M, PA, T, N, off), each point's lane (lane[M]),
+    band (band_p) and kind (ground_p: a road or track on the ground, not a lid), the wall's band (wall) and
+    grading.WALL_CUT_M (wall_cut); sides: [left, right] _Side each."""
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def contacts(network, pieces, lids=None):
+    """_Contacts of pieces [(member, xy (k, 2), z (k,), path, s (k,))] (lids as edges'): for every point and side,
+    where the ray square to its line from its travel edge meets another path's (or its own further along) travel lanes
+    within its band, the other's band and the wall's of it, and the two hold the same place there (_clash). Edges
+    shares the room so found out among the bands; the plan step (grade3d.plan) moves a road on the ground aside where
+    there is less room than the wall between two of them needs."""
     mem = network.members
     lane = np.array([float(m.lane if m.lane is not None else m.half) for m in mem], np.float64)
     half = np.array([built(m) for m in mem], np.float64)
@@ -174,9 +210,12 @@ def edges(network, pieces, lids=None):
     slab_band = np.array([slab(m) for m in mem], np.float64) - lane
     band_p = np.where(lid, slab_band[M], band[M])
     ground_p = ground[M] & ~lid
-    fit = np.repeat(band_p[:, None], 2, axis=1)             # (left, right) of every point
+    found = [[], []]
+    out = _Contacts(P=P, Z=Z, S=S, M=M, PA=PA, T=T, N=N, off=off, lane=lane, band_p=band_p, ground_p=ground_p,
+                    wall=wall, wall_cut=wall_cut, sides=[])
     if not len(sa):
-        return _split(fit, M, lane, off)
+        out.sides = [_side([]), _side([])]
+        return out
     mid = (P[sa] + P[sb]) / 2
     seg_half = np.hypot(*(P[sb] - P[sa]).T) / 2
     tree = cKDTree(mid)
@@ -219,16 +258,21 @@ def edges(network, pieces, lids=None):
                            depth[mm], lid[kk], lb)
             if not clash.any():
                 continue
-            kk, gg, mm, dz = kk[clash], gg[clash], mm[clash], (zb - Z[kk])[clash]
-            # (a wall between two on the ground at other levels: its band, the lower one's, kept whole first, the rest
-            # of the room the two bands'; less room than the wall: no band, the wall over their lanes alike,
-            # grading.level_boundary)
-            walled = ground_p[kk] & gb[clash] & (np.abs(dz) > wall_cut)
-            room = np.maximum(gg - np.where(walled, wall, 0.0), 0.0)
-            na, nb = band_p[kk], nb_[clash]
-            share = np.where(na + nb > 0.0, room * na / np.where(na + nb > 0.0, na + nb, 1.0), 0.0)
-            np.minimum.at(fit[:, col], kk, share)
-    return _split(fit, M, lane, off)
+            dz = (zb - Z[kk])[clash]
+            found[col].append(dict(k=kk[clash], a=aa[clash], b=bb[clash], t=t[clash], mb=mm[clash], gap=gg[clash],
+                                   dz=dz, band_b=nb_[clash], ground=ground_p[kk[clash]] & gb[clash],
+                                   walled=ground_p[kk[clash]] & gb[clash] & (np.abs(dz) > wall_cut)))
+    out.sides = [_side(found[0]), _side(found[1])]
+    return out
+
+
+def _side(parts):
+    names = ("k", "a", "b", "mb")
+    if not parts:
+        return _Side(**{n: np.zeros(0, np.int64) for n in names}, **{n: np.zeros(0) for n in ("t", "gap", "dz",
+                                                                                             "band_b")},
+                     ground=np.zeros(0, bool), walled=np.zeros(0, bool))
+    return _Side(**{n: np.concatenate([p[n] for p in parts]) for n in parts[0]})
 
 
 def _split(fit, M, lane, off):

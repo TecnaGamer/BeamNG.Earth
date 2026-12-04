@@ -321,6 +321,7 @@ def program(chains, couplings, why):
     eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
     lean = [k for k, c in enumerate(couplings) if c[4] == "lean"]
+    within = [k for k, c in enumerate(couplings) if c[4] == "within"]
     ncol = F0 + len(free)
     rows, eqs = _Rows(), _Rows()
     if eq:
@@ -361,6 +362,12 @@ def program(chains, couplings, why):
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
+    if within:
+        # (|z_a - z_b| <= its value: two roads beside each other no move in plan gives a wall's room, plan.laws)
+        g = np.asarray(within)
+        lim = [float(couplings[k][5]) for k in within]
+        rows.add([ab[g, 0], ab[g, 1]], [1.0, -1.0], lim, [why[k] for k in within])
+        rows.add([ab[g, 0], ab[g, 1]], [-1.0, 1.0], lim, [why[k] for k in within])
     if lean:
         # (|z_a - ((1 - t) z_j + t z_j+1)| <= its value: the junctions' ground, problem.shared)
         g = np.asarray(lean)
@@ -479,6 +486,12 @@ def _named(chains, couplings, why, names, core):
             from . import problem as _problem
             out.append("junction ground (one pavement, lean %.2f at most) (%.1f, %.1f) to (%.1f, %.1f): [%s] with [%s]"
                        % (_problem.JUNCTION_GRADE, q[0, 0], q[0, 1], q[-1, 0], q[-1, 1], names[pa], names[pb]))
+        elif g[0] == "room":
+            k = next(j for j, w in enumerate(why) if w == g)
+            pa, ia, pb, ib, _kind, cut = couplings[k][:6]
+            q = np.asarray(chains[pa]["xy"])[ia % len(chains[pa]["t"])]
+            out.append("one level (within %.1f m) at (%.1f, %.1f): [%s] beside [%s], no move in plan gives the wall "
+                       "between them its room (#319)" % (cut, q[0], q[1], names[pa], names[pb]))
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])

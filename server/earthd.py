@@ -5022,6 +5022,9 @@ class Server:
             def gen(la, lo):        # the ground over the low arches raised over their vaults (roads.arch_raise)
                 return roadsmod.block_arch_raise(tun, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                                  (cx - half, cy - half, cx + half, cy + half), elev)
+            # (heightmap.generate despikes elev, then raises it: the structures' shapes are never despiked, #363)
+            gen.shaped = (elev, lambda la, lo, z: roadsmod.block_arch_raise(
+                tun, cell_fn, anchor.frame, la, lo, z, (cx - half, cy - half, cx + half, cy + half), elev))
         l0_st = {}              # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
 
         def seat_post(u, keep_):
