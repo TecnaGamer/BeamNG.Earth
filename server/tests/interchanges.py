@@ -45,6 +45,28 @@ SITES = {       # name: (GitHub issue, what was reported)
     "perth_915": (915, "Tonkin Highway x Morley Drive, Perth: the underpass and the overpass both at ground level"),
     "kawazu_nanadaru_148": (148, "Kawazu's Nanadaru loop: a helix's middle turn at its top turn's height"),
 }
+COUNTRY = {     # every replayed site (these and drivability's) -> its country (ISO alpha-2): its road rules (#341)
+    "torbole_adige_tunnel": "IT", "riva_pontera_tunnel": "IT", "riva_gardesana": "IT", "casagranda_bridge": "IT",
+    "casagranda_portal": "IT", "a5_underpass": "DE", "compiegne_roundabout": "FR", "perth_mount_henry_520": "AU",
+    "tamar_bridge_1112": "GB", "vienna_suedtiroler_1083": "AT", "vienna_s1_rautenweg_1083": "AT",
+    "vienna_s1_breitenleer_1083": "AT", "vienna_a23_1083": "AT", "vienna_kennedy_1083": "AT",
+    "vienna_mooslacken_1083": "AT", "paris_maillot_1083": "FR", "paris_maillot_ax_1083": "FR",
+    "dc_capitol_crossing_1083": "US", "boston_bowker": "US", "boston_storrow_massave": "US",
+    "popoli_sr17_aldo_moro": "IT", "fuji_subaru_235": "JP", "marseille_vieux_port": "FR",
+    "a61_928": "DE", "bologna_929": "IT", "prague_924": "CZ", "a20_921": "DE", "castlegar_939": "CA",
+    "silistra_936": "BG", "italy_967": "IT", "m1_ireland_960": "IE", "perth_915": "AU", "kawazu_nanadaru_148": "JP",
+}
+
+
+def site_side(name, countries=None):
+    """roads.DRIVING_SIDE_HOOK set to the site's country's side (countries[name], COUNTRY's by default): the side every
+    replay (measure here, drivability.measure, test_plan_order) reads its roads on, as the server would there (#341)."""
+    import navgraph
+    import roads
+    left = bool(navgraph.road_rules((COUNTRY if countries is None else countries)[name])["rightHandDrive"])
+    return mock.patch.object(roads, "DRIVING_SIDE_HOOK", lambda _lat, _lon: left)
+
+
 RADIUS_M = 400.0
 STEP_M = 4.0
 MAJOR = {"motorway", "trunk"}
@@ -232,7 +254,7 @@ def measure(name):
     import grading
     import revisit
     import roads
-    with mock.patch.object(revisit, "ON", False):
+    with mock.patch.object(revisit, "ON", False), site_side(name):
         site = load(name)
         md = site.md
         store = grading.PlanStore(md, site.sample)

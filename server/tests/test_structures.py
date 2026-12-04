@@ -118,7 +118,8 @@ class GroupsTest(unittest.TestCase):
                 self.assertEqual(digests(run(first, order)[1]), base)
 
     def test_the_same_in_another_process(self):
-        code = ("import sys, json; sys.path[:0] = [%r, %r]; import test_structures as t; "
+        code = ("import sys, json; sys.path[:0] = [%r, %r]; import test_structures as t; import roads; "
+                "roads.DRIVING_SIDE_HOOK = lambda _la, _lo: False; "   # (the suite's side, conftest's: #341)
                 "print(json.dumps(t.digests(t.run(t.scene()[4])[1])))" % (HERE, os.path.dirname(HERE)))
         env = dict(os.environ, PYTHONHASHSEED="12345")
         got = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)

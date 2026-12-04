@@ -93,7 +93,7 @@ class GermanRoadsTest(unittest.TestCase):
         self.addCleanup(germanroads._state["shards"].clear)
 
     def specs(self, feats):
-        return roads._road_specs(feats, None, False)
+        return roads._road_specs(feats, None)
 
     def test_surveyed_width_and_lanes_replace_the_class_guess(self):
         write_shard(self.tmp.name, [(EAST, 6.5, 2, 1, 4, 0)])          # a Kreisstraße, 6.5 m, two lanes
@@ -172,9 +172,9 @@ class GermanRoadsTest(unittest.TestCase):
     def test_one_half_of_a_split_road_does_not_take_both_halves_width(self):
         write_shard(self.tmp.name, [(EAST, 20.0, 2, 1, 3, 0)])       # (Mainzer Straße: 20 m, two lanes)
         f = features([[(-300.0, 4.0), (300.0, 4.0)]], ["primary"], oneway=[0])
-        before = roads._road_specs(f, None, False)
+        before = roads._road_specs(f, None)
         with mock.patch.object(germanroads, "ON", False):
-            plain = roads._road_specs(f, None, False)[0]
+            plain = roads._road_specs(f, None)[0]
         self.assertEqual((before[0].width, before[0].lanes), (plain.width, plain.lanes))
 
     def test_track_surfaces(self):
@@ -194,7 +194,7 @@ class GermanRoadsTest(unittest.TestCase):
         write_shard(self.tmp.name, [(EAST, 20.0, 2, 1, 3, 0)])       # (Mainzer Straße: one 20 m axis)
         f = features([[(-300.0, 8.0), (300.0, 8.0)], [(300.0, -8.0), (-300.0, -8.0)]], ["primary", "primary"],
                      oneway=[0, 1], names=["Mainzer Straße", "Mainzer Straße"])
-        a, b = roads._road_specs(f, None, False)
+        a, b = roads._road_specs(f, None)
         self.assertTrue(a.median and b.median)
         for sp in (a, b):
             self.assertLessEqual(sp.width, 10.0)
@@ -214,22 +214,22 @@ class GermanRoadsTest(unittest.TestCase):
     def test_in_town_the_survey_is_a_lower_bound(self):
         town = lambda la, lo: np.ones(len(np.atleast_1d(la)), bool)   # noqa: E731
         write_shard(self.tmp.name, [(EAST, 8.0, 0, 1, 7, 0)])                 # (Berlin: 8 m driven between parked cars)
-        today = roads._road_specs(features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"]), town, False)[0]
+        today = roads._road_specs(features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"]), town)[0]
         germanroads._state["shards"].clear()
         with mock.patch.object(germanroads, "ON", False):
-            off = roads._road_specs(features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"]), town, False)[0]
+            off = roads._road_specs(features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"]), town)[0]
         self.assertGreater(off.width, 8.0)
         self.assertEqual(today.width, off.width)                              # (never narrowed in town)
         germanroads._state["shards"].clear()
         write_shard(self.tmp.name, [(EAST, 16.0, 0, 1, 7, 0)])
-        wide = roads._road_specs(features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"]), town, False)[0]
+        wide = roads._road_specs(features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"]), town)[0]
         self.assertGreaterEqual(wide.width, 16.0 - 1e-6)                      # (widened)
 
     def test_the_buildings_width_stays_above_the_survey(self):
         write_shard(self.tmp.name, [(EAST, 10.0, 0, 1, 7, 0)])
         f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["residential"])
         town = lambda la, lo: np.ones(len(np.atleast_1d(la)), bool)   # noqa: E731
-        sp = roads._road_specs(f, town, False)[0]
+        sp = roads._road_specs(f, town)[0]
         self.assertEqual(roads._measured_widths(f, [sp], lambda fid, ll: (17.0, 2.5))[0].width, 17.0)
         self.assertEqual(roads._measured_widths(f, [sp], lambda fid, ll: (7.0, 2.5))[0].width, 10.0)
 
@@ -237,12 +237,12 @@ class GermanRoadsTest(unittest.TestCase):
         write_shard(self.tmp.name, [(EAST, 5.0, 2, 1, 5, 0)])        # (Saarbrücken: one 5 m axis, halves 7 m real)
         f = features([[(-300.0, 8.0), (300.0, 8.0)], [(300.0, -8.0), (-300.0, -8.0)]], ["secondary", "secondary"],
                      oneway=[0, 1], names=["X", "X"])
-        a, b = roads._road_specs(f, None, False)
+        a, b = roads._road_specs(f, None)
         with mock.patch.object(germanroads, "ON", False):
             germanroads._state["shards"].clear()
             f2 = features([[(-300.0, 8.0), (300.0, 8.0)], [(300.0, -8.0), (-300.0, -8.0)]], ["secondary", "secondary"],
                           oneway=[0, 1], names=["X", "X"])
-            a0, b0 = roads._road_specs(f2, None, False)
+            a0, b0 = roads._road_specs(f2, None)
         self.assertEqual((a.width, b.width), (a0.width, b0.width))
         self.assertGreater(a.width, 2.5)
 
@@ -250,12 +250,12 @@ class GermanRoadsTest(unittest.TestCase):
         write_shard(self.tmp.name, [(EAST, 0.0, 2, 1, 3, 0)])         # (two lanes, no width surveyed)
         f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["tertiary"])
         town = lambda la, lo: np.ones(len(np.atleast_1d(la)), bool)   # noqa: E731
-        sp = roads._road_specs(f, town, False)[0]
+        sp = roads._road_specs(f, town)[0]
         self.assertEqual(sp.lanes, 2)
         self.assertTrue(germanroads.gave_lanes(f, 0, sp))
         self.assertEqual(roads._measured_widths(f, [sp], lambda fid, ll: (12.9, 2.5))[0].width, 12.9)
         osm = features([[(-300.0, 0.0), (300.0, 0.0)]], ["tertiary"], osm={"osm_lanes": ["2"]})
-        sp2 = roads._road_specs(osm, town, False)[0]
+        sp2 = roads._road_specs(osm, town)[0]
         self.assertFalse(germanroads.gave_lanes(osm, 0, sp2))               # (the map's own lanes: as before)
 
     def test_a_main_road_never_turns_to_earth(self):

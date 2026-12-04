@@ -66,7 +66,7 @@ def source_lines(frame, features, quad):
 BUILDINGS_HALF_M = 250.0
 
 
-def spec_lines(frame, features, quad, urban_fn, widths, left_hand):
+def spec_lines(frame, features, quad, urban_fn, widths):
     """The degradation test's road records round quad: each road's resolved cross-section as the road tiles take it
     (road_specs with the land cover and the measured widths), its centre line by level (anchor frame)."""
     lines = []
@@ -75,7 +75,7 @@ def spec_lines(frame, features, quad, urban_fn, widths, left_hand):
     for featureset in features:
         if featureset is None or not len(featureset):
             continue
-        specs = roads.road_specs(featureset, urban_fn, widths, left_hand)
+        specs = roads.road_specs(featureset, urban_fn, widths)
         for i, spec in enumerate(specs):
             fid = str(featureset.ids[i])
             if fid in seen or spec is None:
@@ -231,7 +231,7 @@ def build(place, cache, out, radius, offline):
                 np.save(out / (key + ".lanes.npy"), np.asarray(cover).reshape(-1, 5))
             if DEGRADE:     # (the degradation test: the resolved cross-sections)
                 specs = spec_lines(frame, features, quad, bw._s.surface.urban if bw._s.surface else None,
-                                   bw._s.widths, bool(rules["rightHandDrive"]))
+                                   bw._s.widths)
                 (out / (key + ".specs.json")).write_text(json.dumps(specs))
             tiles.append(dict(key=key, seconds=round(elapsed, 3), exact=result["exact"],
                               source_faults=faults.n, lidar_waits=faults.lidar))

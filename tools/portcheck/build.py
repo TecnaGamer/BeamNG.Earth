@@ -116,9 +116,8 @@ def child(a):
                 if len(f):
                     for i in range(len(f)):
                         roads.level_ranges(f, i)
-                    for lh in (False, True):
-                        roads.road_specs(f, None, bw._s.widths, lh)
-                        roads.road_specs(f, None, None, lh)
+                    roads.road_specs(f, None, bw._s.widths)     # (on the cell's own driving side, #341)
+                    roads.road_specs(f, None, None)
             except Exception as ex:      # (a cell short of something: reported, the comparison shows it)
                 if not a.online or pass_ == PASSES - 1:
                     raise RuntimeError(f"{name}: failed to build cell {k}") from ex

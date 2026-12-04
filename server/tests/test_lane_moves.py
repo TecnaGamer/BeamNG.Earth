@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import navgraph  # noqa: E402
 import railtags  # noqa: E402
 import roads  # noqa: E402
-from test_roads import FRAME, features, flat, rules  # noqa: E402
+from test_roads import FRAME, driving_side, features, flat, rules  # noqa: E402
 
 JOINT = 300.0
 
@@ -42,18 +42,19 @@ def road_pair(lanes, tags=(None, None), oneway=0, cls="primary", reverse_second=
 def painted(f, i, x, left_hand=False):
     """Road i's painted lane boundaries at x (m left of its line in the map, its drive edges first and last), as
     roads.extras lays them on its line moved by roads.Placement: lane_lines spread with the drawn width's taper, moved
-    by lane_move_at."""
-    sp = roads.road_specs(f, left_hand=left_hand)[i]
+    by lane_move_at. left_hand: the layer's driving side (made within test_roads.driving_side), checked."""
+    assert roads.left_hand_of(f) == bool(left_hand), "the layer keeps the other side: make it within driving_side"
+    sp = roads.road_specs(f)[i]
     lines = roads.lane_lines(sp, roads.lane_tags(f, i), left_hand)
     la, lo, _ = FRAME.enu_to_geodetic(np.array([float(x)]), np.array([0.0]), 0.0)
-    ws = roads.taper_widths(sp.width, roads.road_tapers(f, left_hand=left_hand)[i], lo, la)
+    ws = roads.taper_widths(sp.width, roads.road_tapers(f)[i], lo, la)
     w = sp.width if ws is None else float(ws[0])
     drive = roads.lane_layout(sp)[0]
     d = max(drive + (w - sp.width), 0.5)
-    mv = roads.lane_move_at(roads.lane_moves(f, left_hand=left_hand)[i], lo, la)
+    mv = roads.lane_move_at(roads.lane_moves(f)[i], lo, la)
     mv = np.zeros(len(lines)) if mv is None else mv[0]
     doff = roads.driving_offset(sp)
-    sh = roads.placement_context([f], left_hand=left_hand).shift(f, i, lo, la, sp)
+    sh = roads.placement_context([f]).shift(f, i, lo, la, sp)
     sh = 0.0 if sh is None else float(sh[0])
     return sh + np.r_[doff + d / 2, [b + o * d / max(drive, 0.5) + m for (b, o, _r), m in zip(lines, mv)],
                       doff - d / 2]
@@ -132,11 +133,13 @@ class LaneLinesGoOnTest(unittest.TestCase):
         self.assertTrue(np.allclose(np.diff(far), np.diff(far)[0], atol=0.01), far)
 
     def test_one_way_left_hand_traffic_opens_at_the_left(self):
-        f = road_pair((2, 3), oneway=1)
+        with driving_side(True):
+            f = road_pair((2, 3), oneway=1)
+            roads.left_hand_of(f)
         a, b = painted(f, 0, JOINT, True), painted(f, 1, JOINT, True)
         self.assertAlmostEqual(b[0], b[1], delta=0.01, msg=b)
         self.assertTrue(np.allclose(b[1:], a, atol=0.01), (a, b))
-        span = roads.road_tapers(f, left_hand=True)[1][0][3]
+        span = roads.road_tapers(f)[1][0][3]
         far = painted(f, 1, JOINT + span + 1.0, True)
         self.assertAlmostEqual(far[-1], a[-1], delta=0.01, msg="the median edge (the right) stays")
 

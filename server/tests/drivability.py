@@ -93,6 +93,7 @@ SITES = {       # name: (fixture prefix, what was reported)
                                       "sea (fork #378: where the 3D solve's sea floor binds, #355)"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
 }
+COUNTRY = interchanges.COUNTRY      # (each site's country: the side its roads are read on, interchanges.site_side, #341)
 RADIUS_M = 200.0
 KEEP_M = 600.0          # m of roads round a place the replay plans (interchanges.load keep_m): the planner plans whole
                         # cells (1.6 km and more), most of the time a site took; every site but these measured the same
@@ -155,7 +156,7 @@ def measure(name, threads=1, approach=None, plans_format=None):
     # site (2026-11-12: Vienna's and DC's cells got verdicts from a game session; the gate's test_drivability failed on
     # every commit, its steps 0.26 -> 0.34 m at S1 Rautenweg, while BNE_ROADSURF=off runs passed).
     with mock.patch.object(revisit, "ON", False), mock.patch.object(grading, "PLAN_THREADS", threads), \
-            mock.patch.object(roadsurf, "ON", False), \
+            mock.patch.object(roadsurf, "ON", False), interchanges.site_side(name, COUNTRY), \
             mock.patch.object(plancache, "PLANS_FORMAT", plancache.PLANS_FORMAT if plans_format is None else plans_format):
         site = interchanges.load(name, prefix, keep_m=KEEP_M_SITE.get(name, KEEP_M))
         md = site.md

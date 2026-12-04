@@ -8,7 +8,8 @@ import os, sys, math
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'server'))
 import numpy as np
 from PIL import Image, ImageDraw
-import geodesy, roads, grading, mapdata, dem, netfetch, surface, sidewalks, roadwidth
+import geodesy, roads, grading, mapdata, dem, netfetch, surface, sidewalks, roadwidth, navgraph
+navgraph.install_driving_side(lambda: None, lambda: True)   # (the roads' driving side: the border's country, #341)
 lat, lon, half, img, out = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3]), sys.argv[4], sys.argv[5]
 cache = os.path.expanduser('~/.cache/beamng-earth')
 net = netfetch.Fetcher(stats_dir=os.path.join(cache, 'netstats'))
