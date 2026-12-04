@@ -6789,6 +6789,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(decks::deck_end_joins, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::road_tapers, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::taper_widths_along, m)?)?;
+    m.add_function(wrap_pyfunction!(tapers::taper_limits, m)?)?;
     m.add_function(wrap_pyfunction!(tapers::lane_flow, m)?)?;
     m.add_function(wrap_pyfunction!(roadlanes::generated_lanes, m)?)?;
     m.add_function(wrap_pyfunction!(roadlanes::lane_flow_cells, m)?)?;
@@ -8116,6 +8117,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // on its line); median_modules' half per vertex (each carriageway's drawn half width: its tapers)
     // 687: a lane section's base lanes (lane_split_jobs' profile "base", RoadRules.road_specs' sec_base column): a
     // divided road's cap bounds its kept lanes alone, its added lanes on top (specs::added_lanes, fork #352)
-    m.add("VERSION", 687)?;
+    // 688: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
+    // road on the ground pushed aside eases as a lane's taper does)
+    m.add("VERSION", 688)?;
     Ok(())
 }
