@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 import fast  # noqa: E402
 import roadstate  # noqa: E402
 import snowroad  # noqa: E402
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 
 
 def native():
@@ -1009,6 +1010,7 @@ class SwapFiles(unittest.TestCase):
         import staging
         return fast._ef.road_swap_snapshot(self.root, "/s/" + name, prefix, manifest, False, staging.replace)[0]
 
+    @symlinks.needed
     def test_worker_only_delivers_manifests_from_session_files(self):
         import geodesy, roads
         from test_stale_revisit import _Loop, _Conn
@@ -1028,6 +1030,7 @@ class SwapFiles(unittest.TestCase):
                 self.assertEqual(conn.msgs, [])
                 self.assertTrue(tr.fails)
 
+    @symlinks.needed
     def test_regular_source_and_existing_snapshot(self):
         (self.root / "regular.cdae").write_bytes(b"original")
         (self.root / "alias.cdae").symlink_to(self.root / "regular.cdae")
@@ -1043,6 +1046,7 @@ class SwapFiles(unittest.TestCase):
             with self.subTest(linked=linked), self.assertRaises(OSError):
                 self.capture("regular.cdae")
 
+    @symlinks.needed
     def test_manifest_source_and_destination_are_regular_files(self):
         path = self.root / "tile.json"
         path.write_text('{"deck":{}}')
