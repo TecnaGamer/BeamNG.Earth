@@ -61,7 +61,7 @@ class PlacementTest(unittest.TestCase):
         with patch("roadphones.nearby", return_value=[]):
             posts, records = frstreets.place(
                 FRAME,
-                rr,
+                [roads.near_road(*r) for r in rr],     # (build_tile's roads_out)
                 BOX,
                 FR,
                 m,

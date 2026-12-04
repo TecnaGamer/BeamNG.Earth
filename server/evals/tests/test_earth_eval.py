@@ -244,6 +244,8 @@ def test_fail_fast_stops_at_the_first_red_junction_and_writes_the_history(tmp_pa
     monkeypatch.setattr(ee, "run_junction", fake)
     monkeypatch.setattr(ee, "load_set", lambda p: [{"name": n} for n in ("a", "b", "c")])
     monkeypatch.setattr(ee, "write_report", lambda results, a: "report")
+    # (a lock of its own: the machine's is an eval build's or drivability's for hours, and the test waited behind it)
+    monkeypatch.setenv("BNGE_HEAVY_LOCK_PATH", str(tmp_path / "heavy.lock"))
     hist = tmp_path / "h.json"
     rc = ee.main(["--before", str(tmp_path), "--after", str(tmp_path), "--out", str(tmp_path / "o"), "--fail-fast",
                   "--history", str(hist)])

@@ -32,6 +32,9 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
      part of the weighting holding ground level roads near to natural ground level and pushing the tunnel around to
      deconflict".
    - On the laws, the user chose "entrance yields".
+   - **Where the heightmap at a mouth reads a cliff, not the road** (Casagranda, #386): the ground roads round it,
+     its approach included, stay near their ground, and the entrance's height gives way. Its plan position still never
+     moves. The user, 2026-12-04, #436: "if cliffs entrance height give way".
 2. **The solve decides where roads and railways go, and the earth conforms to it, never the other way.**
    - The solve takes control of road and rail to make overpasses, tunnels and roads drivable.
    - The user's SOP: "the solver takes control of road / rail solutions to make overpass/tunnel/roads driveable ...
@@ -73,11 +76,16 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
    - A change merges at `server/tests/drivability.py` 0 worse against the baseline. The exceptions are items the user
      has accepted by name, written on the pull request.
    - The baseline moves only in its own pull request (`CLAUDE.md`).
+   - **Merge fast:** every piece of work that is 0 worse is split out and merged at once, so the other agents build
+     and test on it. A branch doesn't hold its regression-free parts back to land as one whole. The user, 2026-12-04,
+     #436: "as a rule do all merge without regression as fast as possible so other agent can test on them".
 8. **These are real roads, so look at the real one.**
    - When a place is unclear (a portal, a junction's levels, a wall, a lane layout), check what it looks like in the
      real world (aerial imagery, street-level photos, published drawings) before deciding what the rule should make
      of it.
    - The user, 2026-12-03: "these are real road, so we can check what they look like in the real world".
+   - A worse item put to the user, or a new law proposed to them, comes with that check: what the real road there
+     looks like, and whether the old or the new answer is closer to it (#436).
 9. **The default flags are no longer held at v1.3.1.**
    - Upstream's rule "the default flags are exactly v1.3.1; everything new sits behind a flag" does not hold in this
      fork.

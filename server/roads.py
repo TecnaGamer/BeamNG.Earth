@@ -1042,14 +1042,99 @@ def height_limit_lines(feats, on_bridges=True):
             hs = [float(h) for h, _a, _b in rows] * len(rings)
             out.extend(zip(sub_polylines(rings, [(a, b) for _h, a, b in rows], whole=False), hs))
     sub = feats.rules.get("subclass") if feats is not None else None
+    aisles = {}
     if sub is not None and len(sub):
         for i in sorted({int(x) for x in np.asarray(sub.feature).tolist()}):
-            pieces = _unsigned([(a, b) for v, a, b in sub.for_feature(i) if v == "parking_aisle"], signed.get(i, ()))
+            aisles[i] = [(a, b) for v, a, b in sub.for_feature(i) if v == "parking_aisle"]
+            pieces = _unsigned(aisles[i], signed.get(i, ()))
             if not pieces:
                 continue
             rings = [ring for part in feats.parts(i) for ring in part if len(ring) >= 2]
             out.extend((r, CAR_PARK_HEADROOM_M) for r in sub_polylines(rings, pieces, whole=False))
+    # (a car park's own roads inside its storeys, its ramps between them, which the map does not tag as aisles: the
+    # same storey's headroom. The user, 2026-12-04, #318: "a car-park aisle with no maxheight gets a car's storey of
+    # headroom, not a truck's", Barcelona's two ramps stacked in a two-level car park held a truck's 4 m apart)
+    parks = feats.__dict__.get("_car_parks") if feats is not None else None
+    parks = parks() if callable(parks) else parks
+    if parks:
+        cls = feats.attrs.get("class")
+        for i in range(len(feats)):
+            if cls is None or str(cls[i]) not in CAR_PARK_CLASSES:
+                continue
+            for ring in (ring for part in feats.parts(i) for ring in part if len(ring) >= 2):
+                taken = list(signed.get(i, ())) + aisles.get(i, [])
+                pieces = _unsigned(_inside_ranges(ring, parks), taken)
+                if pieces:
+                    out.extend((r, CAR_PARK_HEADROOM_M) for r in sub_polylines([ring], pieces, whole=False))
     feats.__dict__[memo] = out
+    return out
+
+
+CAR_PARK_STOREYS = ("multi-storey", "multistorey", "multi_storey", "multi-level")   # (OSM parking=: a car park's storeys)
+CAR_PARK_CLASSES = ("service",)     # (a car park's own roads: its aisles and ramps; a street across its outline is not)
+CAR_PARK_STEP_M = 1.0               # m between the points a road is read inside a car park at
+
+
+def car_park_rings(infra):
+    """[ring (k, 2) lon/lat]: the outer rings of the car parks with storeys of an infrastructure layer (class parking,
+    an area: OSM parking=multi-storey, or building:levels of 2 or more on it, a car park building mapped as the
+    parking area itself, Barcelona's at Diagonal Mar). The roads inside one drive under its storeys
+    (height_limit_lines)."""
+    import json
+    out = []
+    if infra is None or not len(infra.kind):
+        return out
+    cls, tags = infra.attrs.get("class"), infra.attrs.get("tags")
+    if cls is None or tags is None:
+        return out
+    for i in np.flatnonzero((cls.astype(str) == "parking") & (infra.kind == mapgeom.POLYGON)).tolist():
+        try:
+            t = json.loads(str(tags[i]))
+        except ValueError:
+            continue
+        if not isinstance(t, dict):
+            continue
+        try:
+            levels = float(str(t.get("building:levels", "0")).split(";")[0])
+        except ValueError:
+            levels = 0.0
+        if str(t.get("parking", "")).lower() not in CAR_PARK_STOREYS and not levels >= 2.0:
+            continue
+        out.extend(np.asarray(part[0], np.float64) for part in infra.parts(i) if part and len(part[0]) >= 3)
+    return out
+
+
+def _inside_ranges(ring, parks):
+    """[(a, b)] fractions of a road's ring (k, 2) lon/lat lying inside any of the parks' rings (lon/lat), read every
+    CAR_PARK_STEP_M. Pure."""
+    from polygon import Path
+    ring = np.asarray(ring, np.float64)
+    lo, hi = ring.min(axis=0), ring.max(axis=0)
+    near = [p for p in parks if (p.min(axis=0) <= hi).all() and (p.max(axis=0) >= lo).all()]
+    if not near:
+        return []
+    # (sub_polyline's metric: lon scaled by the cos of the ring's mean lat, so the fractions are its)
+    c = dmath.cos(math.radians(float(np.mean(ring[:, 1]))))
+    seg = dnp.hypot(np.diff(ring[:, 0]) * c, np.diff(ring[:, 1]))
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    if s[-1] <= 0.0:
+        return []
+    t = np.linspace(0.0, s[-1], max(2, int(np.ceil(s[-1] * 110540.0 / CAR_PARK_STEP_M)) + 1))
+    pts = np.stack([dnp.interp(t, s, ring[:, 0]), dnp.interp(t, s, ring[:, 1])], axis=1)
+    inside = np.zeros(len(t), bool)
+    for p in near:
+        inside |= np.asarray(Path(p).contains_points(pts), bool)
+    out, k = [], 0
+    while k < len(t):
+        if not inside[k]:
+            k += 1
+            continue
+        e = k
+        while e + 1 < len(t) and inside[e + 1]:
+            e += 1
+        if e > k:
+            out.append((float(t[k] / s[-1]), float(t[e] / s[-1])))
+        k = e + 1
     return out
 
 
@@ -1759,7 +1844,6 @@ def _road_tapers_memo(feats, urban_fn, widths, left_hand, width_of):
         got, pairs = _tapers(feats, specs, bridge=bridge, lines=lines, lane_specs=drawn, layout=layout)
         if width_of is None:                    # (the lines' moves where the lane count changes: lane_moves)
             feats.__dict__.setdefault("_lane_moves", {})[k] = _lane_moves(feats, drawn, lines, got, pairs, layout)
-        got = _section_tapers(feats, specs, bridge or bridge_specs(feats), got)
         for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
             if sp is not None and sp.mountain:
                 a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
@@ -1776,37 +1860,40 @@ def _road_tapers_memo(feats, urban_fn, widths, left_hand, width_of):
 
 
 # Lane-count changes by sides (GitHub fork #331, the user 2026-12-03 on #274: "a real road keeps its centre line and
-# opens the new lane on its own side"): a road laid by lanes (a paved road of LANE_CLASSES with lane_lines, not placed,
-# not a lane section) stands in the middle of its line, as OpenStreetMap draws a way without placement, unless it goes
-# on from a road of its kind with fewer lanes: then it keeps that road's edge on the side it adds no lane and widens
-# toward the lanes it adds (a two-way road: the side whose direction gains them, lanes:forward / backward; a one-way
-# road: added_side, its turn:lanes, else the driving side), so its kept lanes and centre line go on (the Popoli
-# SR17's 2 + 1 beside its 1 + 1: half a lane toward its two lanes). Where two such roads meet, each side's half width at the joint is the one of
-# the road with fewer lanes on it, and only the other tapers that side (road_tapers: tapers::joint_sides); its lane
-# lines go on (lane_moves) and the lanes it adds open at its edge. roads.Placement moves each road's line by it, with
-# placement=*, for every reader (tiles, paint, grading, the AI's lanes).
+# opens the new lane on its own side"): one rule for every lane-count change, two roads meeting and lane sections
+# (lanesections.split) alike, placed or not. A road laid by lanes (a paved road of LANE_CLASSES with lane_lines, not in a
+# tunnel) stands where its placement=* says (placement_shift), else in the middle of its line, as OpenStreetMap draws a
+# way without placement, unless it goes on from a road of its kind with fewer lanes: then it keeps that road's edge on
+# the side it adds no lane and widens toward the lanes it adds (a two-way road: the side whose direction gains them,
+# lanes:forward / backward; a one-way road: added_side, its turn:lanes, else the driving side), so its kept lanes and
+# centre line go on (the Popoli SR17's 2 + 1 beside its 1 + 1: half a lane toward its two lanes; the A25's merge and
+# exit sections at Bussi-Popoli beside its two lanes, their median edge where it was). Where two such roads meet, each
+# side's half width at the joint is the one of the road with fewer lanes on it, and only the other tapers that side
+# (road_tapers: tapers::joint_sides); its lane lines go on (lane_moves) and the lanes it adds open at its edge.
+# roads.Placement moves each road's line by it, with placement=*, for every reader (tiles, paint, grading, the AI's
+# lanes).
 
 
 def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
     """Per feature (laid by lanes, the side a one-way road adds lanes on (+1 left, -1 right of its line; 0: none),
-    offset m left of its line at its start, at its end): where a road laid by lanes stands (the rule above). A road
+    offset m left of its line at its start, at its end, beyond its placement=*'s): where a road laid by lanes stands
+    (the rule above). A placed road stands where its placement says (offset 0: placement_shift moves it). Any other
     stands in the middle of its line unless it goes on from a road of its kind with fewer lanes at an end (the joint
-    road_tapers finds): there it stands where that road does, moved toward the lanes it adds by half the difference of
-    their widths (shared by the sides in proportion to the lanes each adds, _lanes_by_side). At its other end the same
-    unless another such road is there. Not laid by lanes: (False, 0, 0.0, 0.0). Pure; remembered on feats."""
+    road_tapers finds): there it stands where that road does (_laid_at: its placement and offset), moved toward the
+    lanes it adds by half the difference of their widths (shared by the sides in proportion to the lanes each adds,
+    _lanes_by_side). At its other end the same unless another such road is there. Not laid by lanes: (False, 0, 0.0,
+    0.0). Pure; remembered on feats."""
     memo = feats.__dict__.setdefault("_road_layout", {})
     k = _street_spec_key(urban_fn, widths, left_hand)
     got = memo.get(k)
     if got is not None:
         return got
-    import lanesections
     specs = road_specs(feats, urban_fn, widths, left_hand)
     lines = [lane_lines(sp, lane_tags(feats, i) if sp is not None else None, left_hand)
              for i, sp in enumerate(specs)]
-    sections = lanesections.PROFILE in feats.attrs
     got = []
     for i, sp in enumerate(specs):
-        if lines[i] is None or is_placed(feats, i, sp) or (sections and lanesections.profile(feats, i)) or                 any(kind == "tunnel" for _a, _b, kind in level_ranges(feats, i)):
+        if lines[i] is None or any(kind == "tunnel" for _a, _b, kind in level_ranges(feats, i)):
             got.append((False, 0, 0.0, 0.0))     # (a tunnel stays on its line: placement_shift's rule)
             continue
         if not sp.oneway:
@@ -1819,10 +1906,13 @@ def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
         # decisions and a stand-in block's quick paint must not, surface.paint_roads; the same on all 32
         # drivability sites' 2056 roads laid by lanes)
         rows, pairs = _tapers(feats, specs, lines=lines, lane_specs=specs, layout=got, bridge=[None] * len(feats))
-        sides =[_lanes_by_side(feats, i, sp, lines[i], g[1]) if g[0] else None
+        sides = [_lanes_by_side(feats, i, sp, lines[i], g[1]) if g[0] else None
                  for i, (sp, g) in enumerate(zip(specs, got))]
-        # (fewest lanes first: a road laid beside one itself laid beside another stands where that one does)
-        for i in sorted((i for i, g in enumerate(got) if g[0]), key=lambda i: (len(lines[i]), i)):
+        placed = _placement_rows(feats)
+        # (fewest lanes first: a road laid beside one itself laid beside another stands where that one does; a placed
+        # one where its placement says)
+        for i in sorted((i for i, g in enumerate(got) if g[0] and not is_placed(feats, i, specs[i])),
+                        key=lambda i: (len(lines[i]), i)):
             side, one_way = got[i][1], specs[i].oneway
             first = _ends_of(feats, i)[0]
             at = {}
@@ -1838,12 +1928,19 @@ def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
                 add_l, add_r = max(sides[i][0] - jl, 0.0), max(sides[i][1] - jr, 0.0)
                 if add_l + add_r < 1e-9:
                     continue
-                at[e] = flip * got[j][2 + ej] + (add_l - add_r) / (add_l + add_r) *                     (specs[i].width - specs[j].width) / 2.0
+                at[e] = flip * _laid_at(feats, j, specs[j], ej, got[j], placed) + \
+                    (add_l - add_r) / (add_l + add_r) * (specs[i].width - specs[j].width) / 2.0
             if at:
                 a = at.get(0, at.get(1))
                 got[i] = (True, side, float(a), float(at.get(1, a)))
     memo[k] = got
     return got
+
+
+def _laid_at(feats, i, spec, e, laid, placed):
+    """m left of its line feature i's lanes stand at its end e: its placement=*'s there (_end_shift; placed: the rows
+    _placement_rows finds one in) and its road_layout offset (laid: its road_layout row)."""
+    return laid[2 + e] + (_end_shift(feats, i, spec, e) if i in placed else 0.0)
 
 
 def layout_ends(feats, urban_fn=None, widths=None, left_hand=False):
@@ -1903,8 +2000,9 @@ def _tapers(feats, specs, decks=False, bridge=None, lines=None, lane_specs=None,
             attrs[i, 10] = np.nan if counts[1] is None else \
                 counts[1] if split_mapped(lane_tags(feats, i)) else 0.5 * counts[0]
             attrs[i, 11] = counts[2]
-        if layout is not None and layout[i][0]:     # (laid by lanes: tapers::joint_sides)
-            attrs[i, 12], attrs[i, 13] = layout[i][2], layout[i][3]
+        if layout is not None and layout[i][0]:     # (laid by lanes: tapers::joint_sides; where its placement is)
+            placed = _placement_rows(feats)
+            attrs[i, 12], attrs[i, 13] = (_laid_at(feats, i, lane_specs[i], e, layout[i], placed) for e in (0, 1))
             attrs[i, 14] = layout[i][1]
             attrs[i, 15] = 1.0
         cls = (sp or bs).cls
@@ -2123,32 +2221,6 @@ def lane_move_at(moves, lon, lat, slots=False):
     return out
 
 
-def _section_tapers(feats, specs, bridge, out):
-    """A lane section's (lanesections.split) one-sided auxiliary-lane tapers replace the symmetric joint widening
-    (from PR #880)."""
-    import lanesections
-    if lanesections.PROFILE not in feats.attrs:
-        return out
-    joints = set()
-    manual = {}
-    for i in range(len(feats)):
-        prof = lanesections.profile(feats, i)
-        sp = specs[i] or bridge[i]
-        if not prof or not prof["extra"] or sp is None:
-            continue
-        rows = []
-        for end, span in enumerate(prof["reach"]):
-            if span > 0:
-                lo, la = prof["line"][0 if end == 0 else -1]
-                joints.add((round(lo, 6), round(la, 6)))
-                rows.append((lo, la, sp.width - prof["extra"] * (1. - prof["ends"][end]), span))
-        manual[i] = tuple(rows)
-    if not manual:
-        return out
-    return [manual.get(i, tuple(r for r in rows if (round(r[0], 6), round(r[1], 6)) not in joints))
-            for i, rows in enumerate(out)]
-
-
 def joint_desc(copies, fn):
     """The tapers / shifts (fn(feats)[i]: ((lon, lat, ...), ...)) of a road from its copies [(feats, i)] in the cells at
     hand, each joint's from the copy in the cell the joint lies in: that cell holds every road meeting there, a copy
@@ -2206,7 +2278,7 @@ def deck_tapers(feats, width_of=None):
         if width_of is not None:
             specs, bridge = _width_specs(specs, width_of), _width_specs(bridge_specs(feats), width_of)
         bridge = bridge_specs(feats) if bridge is None else bridge
-        got = memo[width_of] = _section_tapers(feats, specs, bridge, _tapers(feats, specs, decks=True, bridge=bridge)[0])
+        got = memo[width_of] = _tapers(feats, specs, decks=True, bridge=bridge)[0]
     return got
 
 
@@ -2243,6 +2315,55 @@ def taper_ease(taper, lon, lat):
         np.ascontiguousarray(np.asarray(line, np.float64).reshape(-1, 2)), np.ascontiguousarray(lon.ravel()),
         np.ascontiguousarray(lat.ravel()))
     return np.asarray(w, np.float64).reshape(lon.shape)
+
+
+def near_road(fid, spec, pts, lon, widths=None):
+    """A ground carriageway as build_tile's roads_out gives it to the roadside (median barriers, drop rails, edge posts,
+    frontages, fences, signs, clearances): (fid, spec, centreline pts (k, 2+), lon, its drawn half width at each vertex
+    (k,)). widths: its drawn width at each vertex (taper_widths: a road widening at a lane-count change stands on its
+    narrower neighbour's line there, as wide as it, GitHub fork #331, #411), None its spec's all along."""
+    n = len(pts)
+    half = np.full(n, float(spec.width) / 2) if widths is None else np.asarray(widths, np.float64).reshape(n) / 2
+    return fid, spec, pts, lon, half
+
+
+def seg_halves(half):
+    """A near_road's drawn half width per segment (k - 1,) as a keep-out: the wider of its ends' (the ribbon's edge is
+    straight between its vertices, so nothing of it lies outside)."""
+    half = np.asarray(half, np.float64)
+    return np.maximum(half[:-1], half[1:])
+
+
+def half_at(pts, half, s):
+    """A near_road's drawn half width at arc lengths s (m) along its centreline pts (k, 2+)."""
+    pts = np.asarray(pts, np.float64)
+    arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts[:, :2], axis=0).T))]
+    return dnp.interp(s, arc, np.asarray(half, np.float64))
+
+
+def half_near(pts, half, q):
+    """A near_road's drawn half width at the points of its line nearest q (m, 2) (furniture._project)."""
+    import furniture
+    q = np.asarray(q, np.float64).reshape(-1, 2)
+    if not len(q):
+        return np.zeros(0)
+    return half_at(pts, half, furniture._project(np.asarray(pts, np.float64)[:, :2], q))
+
+
+def near_blockers(near, extra=0.0):
+    """Blockers [(centreline (m, 2), half width m)] (cut_outside, _blocker_segments) of near_roads near (near_road's)
+    where they are drawn: each road in runs of one drawn half width per segment (seg_halves; a road of one width all
+    along: one), that + extra."""
+    out = []
+    for item in near:
+        pts, half = np.asarray(item[2], np.float64), item[4]
+        if len(pts) < 2:
+            continue
+        h = seg_halves(half)
+        cut = np.flatnonzero(np.abs(np.diff(h)) > 1e-6) + 1
+        for a, b in zip(np.r_[0, cut], np.r_[cut, len(h)]):
+            out.append((pts[a:b + 1, :2], float(h[a]) + extra))
+    return out
 
 
 def taper_widths(width, tapers, lon, lat):
@@ -2490,11 +2611,6 @@ def lane_shifts(feats, urban_fn=None, widths=None, left_hand=False):
                 if layout[i][0]:                # (an end laid by lanes off its line: the road stands where they are,
                     out[i] = tuple(r for r in out[i]    # road_layout; its lines need no shift of their own)
                                    if abs(layout[i][2 + _nearest_end(feats, i, r[0], r[1])]) < 1e-9)
-    import lanesections
-    if lanesections.PROFILE in feats.attrs:
-        for i in range(n):
-            if lanesections.profile(feats, i):
-                out[i] = ()                 # (a lane section's placement is in its line already: lanesections.split)
     memo[k] = out
     return out
 
@@ -2585,10 +2701,6 @@ def _end_shift(feats, i, spec, e):
     its geometry (offset_polyline's sign); 0.0 unplaced or in a tunnel there (a tunnel stays on its line)."""
     if spec is None or _tunnel_end(feats, i, e):
         return 0.0
-    import lanesections
-    got = lanesections.end_shift(feats, i, e)
-    if got is not None:
-        return got                  # (a lane section's: in its line already, lanesections.split)
     parts = sorted(lane_tag_parts(feats, i), key=lambda p: (float(p[0]), float(p[1])))
     if not parts:
         return 0.0
@@ -2751,10 +2863,6 @@ def _placement_rows(feats):
         col = feats.attrs.get(railtags.lane_attr("placement"))
         if col is not None:
             rows.update(i for i, v in enumerate(col) if v not in (None, ""))
-        import lanesections
-        col = feats.attrs.get(lanesections.PROFILE)      # (a lane section moved to its placement: its ends meet others)
-        if col is not None:
-            rows.update(i for i, v in enumerate(col) if v and any(abs(x) > 1e-9 for x in v.get("end_off", ())))
         got = feats.__dict__["_placement_rows"] = frozenset(rows)
     return got
 
@@ -2795,22 +2903,21 @@ def _deck_end(feats, i, e):
 
 
 class Placement:
-    """Where placement=* moves the roads of a set of cells (placement_context): a placed carriageway's lanes where its
-    tags put them (placement_shift), and at a joint where it meets one other road end to end, both roads' centres run
-    to the mean of their two there (a deck's end stands: the ground runs to it) over the joint's taper (road_tapers:
-    their widths run to the mean the same way, so both edges stay continuous; an unplaced exit-lane neighbour moves half
-    its widening toward the added lane, its median edge where it was) or, at one width, eased about it (PLACEMENT_EASE_*).
-    A junction of more roads: none (the taper kernel's rule: the width changes across it; an exit lane's end where the
-    ramp leaves keeps its median edge as it is). A road laid by lanes (road_layout, GitHub fork #331) stands where its
-    lanes say (its centre line on its line, a widening one-way road beside the road it goes on from) and at a joint with
-    another runs to the joint's centre by sides (road_tapers' rows: the road with fewer lanes on a side keeps it). The
-    one sum of a road's sideways moves: every reader moves its line by it. Without a placement or a road laid off its
-    line in the cells: nothing moves, at no cost."""
+    """Where the roads of a set of cells stand off their lines (placement_context): a placed carriageway's lanes where
+    its tags put them (placement_shift), a road laid by lanes where its lanes say (road_layout, GitHub fork #331: beside
+    the road of fewer lanes it goes on from, its kept edge where that road's is; lane sections, placed or not, alike).
+    Where two roads laid by lanes meet end to end, each runs to the joint's centre by sides over the joint's taper
+    (road_tapers' rows, tapers::joint_sides: the road with fewer lanes on a side keeps it). Where a road not laid by
+    lanes meets one other end to end, both centres run to the mean of their two there (a deck's end stands: the ground
+    runs to it) over the joint's taper, or at one width eased about it (PLACEMENT_EASE_*). A junction of more roads:
+    none (the taper kernel's rule: the width changes across it). The one sum of a road's sideways moves: every reader
+    moves its line by it. Without a placement or a road laid off its line in the cells: nothing moves, at no cost."""
 
     def __init__(self, cells, urban_fn=None, widths=None, left_hand=False):
         self.cells = [f for f in (cells or ()) if f is not None and len(f)]
         self.args = (urban_fn, widths, bool(left_hand))
-        self.on = any(_placement_rows(f) for f in self.cells) or             any(any(abs(r[0][2]) > 1e-9 or abs(r[1][2]) > 1e-9 for r in layout_ends(f, *self.args) if r)
+        self.on = any(_placement_rows(f) for f in self.cells) or \
+            any(any(abs(r[0][2]) > 1e-9 or abs(r[1][2]) > 1e-9 for r in layout_ends(f, *self.args) if r)
                 for f in self.cells)
         self.copies = copies_of(self.cells) if self.on else None
         self._index = None
@@ -2999,7 +3106,8 @@ class Placement:
             return False
         fid = str(f.ids[i]) if fid is None else str(fid)
         lay = self._layout(f, i, fid)
-        return bool(self.joints(f, i, fid)) or is_placed(f, i, spec) or             (lay is not None and abs(lay[1] - lay[0]) > 1e-9)
+        return bool(self.joints(f, i, fid)) or is_placed(f, i, spec) or \
+            (lay is not None and abs(lay[1] - lay[0]) > 1e-9)
 
     def dense(self, f, i, xy, spec, fid=None):
         """xy (k, d: metres) with points every PLACEMENT_SAMPLE_M where something moves feature i (its shift changes
@@ -6790,44 +6898,12 @@ def edge_colour(spec, side):
     return 'line_yellow' if spec.oneway and side == (spec.dir or 1) else 'line_white'
 
 
-def _lane_runs(line, room):
-    """The pieces of a lane separator line (k, c) inside the growing carriageway (room (k,) >= 0: m between the line
-    and the carriageway's edge), each with the metres along line before it (its dashes' phase): [(piece, before)]
-    (earthfast.lane_runs; from PR #880 by DerEifrige-f)."""
-    import fast
-    fast.require(233, "lane_runs")
-    pts, starts, before = fast._ef.lane_runs(np.ascontiguousarray(line, np.float64),
-                                             np.ascontiguousarray(room, np.float64))
-    return [(pts[a:b], float(d)) for a, b, d in zip(starts[:-1], starts[1:], before)]
-
-
-def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
-    """Keep through-lane spacing while the outside auxiliary lane opens/closes.
-
-    Edge lines and pavement already follow the physical centre/width profile.
-    Lane separators follow the full-width lane grid, including at a taper's tip.
-    """
-    import lanesections
-    prof = lanesections.profile(feats, i)
-    if not prof or not prof["extra"]:
-        return ex
-    la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.)
-    # The physical line is centred on the current width. The full lane grid's
-    # centre remains on its mapped placement: never shrink all four lanes.
-    g = lanesections.growth(prof, lo, la)
-    centre = offset_polyline(pts, prof["shift"] * (1. - g))
-    lines = extras(spec, centre, lon, left_hand, country, lane_tags(feats, i) or {"lanes": spec.lanes},
-                   defer_dashes=True, phase=lanesections.phase(feats, i),
-                   lane_growth=(np.sign(prof["shift"]), prof["turning"], prof["extra"] * (1. - g)))
-    return [e for e in ex if e[0].get("kind") != "lane"] + [
-        e for e in lines if e[0].get("kind") == "lane"]
-
-
 def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shift=None, defer_dashes=False, phase=0.,
-           lane_growth=None, cut=None, moves=None):
+           cut=None, moves=None):
     """The sidewalk / gutter / marking polylines of one road: [(look dict with m / tl / p, width, pts)].
     moves: (k, lines) each of its lane_lines' move (m, + left) at each point of pts where its lines go on from another
-    road's (lane_move_at: its centre and lane lines).
+    road's (lane_move_at: its centre and lane lines). A one-way road's exit or merge lanes at an edge (outer_lanes: its
+    turn:lanes) are set off from its through lanes by a wide line of short dashes (from PR #880, lane sections').
     pts: its centreline (k, 3) in the anchor frame (a whole ground part: its broken lines' dashes start their cycle at
     its start, so they meet across tiles); lon: its longitude; country: ISO code (markings.style: the country's line
     colours, widths and dash patterns; by longitude when unknown); osm: OpenStreetMap's lane tags of the road
@@ -6947,6 +7023,9 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         pat = st.lane_motorway if motorway else (st.lane_urban if urban else st.lane_rural)
         cpat = st.centre_urban if urban else st.centre_rural
         d = (st.double_gap + lw_) / 2
+        # (its exit or merge lanes: their side of its line, + left, and how many: outer_lanes)
+        aux_side, aux_n = outer_lanes(osm, lanes) if spec.oneway else (0, 0)
+        aux_side *= -1 if (spec.dir or 1) < 0 else 1
         cur = [0]                       # (the line drawn: its index in lane_lines, its move)
 
         def at(off):
@@ -6960,16 +7039,10 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
                 if sweden and how == "bus":      # (M6: broken, wider than the lane lines)
                     mark("lane", "line_white", max(lw_, markings.M6_W), along, markings.M6_PATTERN)
                     continue
-                if lane_growth is None:
+                if not aux_n or drive / 2 - aux_side * off > aux_n * drive / lanes + 1e-5:
                     mark("lane", "line_white", lw_, along, None if how else pat)
                     continue
-                side, turning, missing = lane_growth
-                from_edge = drive / 2 - side * off
-                auxiliary = from_edge <= turning * drive / lanes + 1e-5
-                pattern = None if how else ((min(3., pat[0]), min(3., pat[1])) if auxiliary else pat)
-                for piece, before in _lane_runs(along, from_edge - missing):
-                    mark("lane", "line_white", lw_ * (2 if auxiliary else 1), piece, pattern,
-                         dash_phase=phase + before)
+                mark("lane", "line_white", lw_ * 2, along, None if how else (min(3., pat[0]), min(3., pat[1])))
             elif role == "twltl":           # solid on the through side, broken on the turn lane's (MUTCD 3B.05)
                 mark("centre", st.centre, lw_, at(off + how * d))
                 mark("centre", st.centre, lw_, at(off - how * d), cpat)
@@ -7835,10 +7908,10 @@ _TURN_RIGHT = ("merge_to_left", "slight_right", "right")
 _TURN_LEFT = ("merge_to_right", "slight_left", "left")
 
 
-def added_side(tags, lanes, left_hand=False):
-    """The side a one-way road's lanes beyond its neighbour's are on, of its travel (+1 left, -1 right): the side its
-    turn:lanes has a group of exit or merge lanes at (merge_to_left / slight_right / right at the right, their mirror at
-    the left: lanesplit's outer_lanes), else the driving side (left-hand traffic left). GitHub fork #331."""
+def outer_lanes(tags, lanes):
+    """(side of its travel: +1 left, -1 right; how many) of a one-way road's group of exit or merge lanes at an edge,
+    by its turn:lanes (merge_to_left / slight_right / right at the right, their mirror at the left: the rest through or
+    none; lanesplit's outer_lanes); (0, 0) none."""
     vals = [set(v.split(";")) for v in str((tags or {}).get("turn:lanes") or "").split("|")] \
         if (tags or {}).get("turn:lanes") else []
     if len(vals) == lanes:
@@ -7850,8 +7923,16 @@ def added_side(tags, lanes, left_hand=False):
                     break
                 cnt += 1
             if 0 < cnt < lanes and all(x in ("", "none", "through") for v in seq[cnt:] for x in v):
-                return side
-    return 1 if left_hand else -1
+                return side, cnt
+    return 0, 0
+
+
+def added_side(tags, lanes, left_hand=False):
+    """The side a one-way road's lanes beyond its neighbour's are on, of its travel (+1 left, -1 right): the side its
+    turn:lanes has a group of exit or merge lanes at (outer_lanes), else the driving side (left-hand traffic left).
+    GitHub fork #331."""
+    side, _n = outer_lanes(tags, lanes)
+    return side if side else (1 if left_hand else -1)
 
 
 def lane_counts(lines, spec):
@@ -8758,7 +8839,6 @@ class BridgeProfiles:
                 bs = self.specs_of(feats)
                 rs = road_specs(feats)
                 names = feats.attrs.get("name")
-                placed = feats.attrs.get(lanesections.PROFILE)      # (the lane sections: lanesections.unplaced)
                 hrule = feats.rules.get("max_height_m") if roadsys.SURFACE else None   # (dev's BNE_ROADSYS=surface)
                 for i in range(len(feats)):
                     fid = str(feats.ids[i])
@@ -8790,15 +8870,7 @@ class BridgeProfiles:
                         parts.extend(best.items())
                     if rs[i] is not None:
                         lines = []
-                        # (a lane section's on the map's line, as the decks are: off its placement, its end missed the
-                        # joint it goes on from, lanesections.unplaced)
-                        rings = ground_parts(feats, i)
-                        if placed is not None and placed[i]:    # (once per layer: every chain store reads the cell)
-                            memo = feats.__dict__.setdefault("_unplaced_ground", {})
-                            got = memo.get(i)
-                            if got is None:
-                                got = memo[i] = lanesections.unplaced(feats, i, rings)
-                            rings = got
+                        rings = ground_parts(feats, i)      # (a lane section's too: on the map's line, as the decks)
                         lines += mapgeom.enu_rings(feats, self.frame, rings)
                         roads_.append(((fid, "g"), lines))
                         self.__dict__.setdefault("_gcls", {})[(fid, "g")] = rs[i].cls     # (LEVEL_SPACING)
@@ -12946,10 +13018,16 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         parts = tunnels.parts(cells, box)
         if not parts or not tunnels.heights:
             return z
-        e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
-        return arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n),
-                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None),
-                          _subsea_of(tunnels) if MOUTH_HANDOVER else None).reshape(np.shape(z))
+        # (z is an elevation, as every caller's elev gives it, and the tubes' floors are the frame's heights: raised
+        # in the frame's heights and the change carried back to the elevation. Compared as they came, the ground over
+        # a low arch stood the earth's curvature short of its soil, 1.2 m at 3.9 km from the anchor: under the A25's
+        # decks at the Bussi exit the ground over 4.2 m boxes was 0.6 m inside their vaults, trucks in it, #363)
+        zf = np.asarray(z, np.float64).ravel()
+        e, n, up = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), zf)
+        up = np.asarray(up, np.float64)
+        raised = arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n), up, getattr(tunnels, "mouths", None),
+                            _subsea_of(tunnels) if MOUTH_HANDOVER else None)
+        return (zf + (raised - up)).reshape(np.shape(z))
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
         import revisit
@@ -14916,9 +14994,8 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             got = [bseen[fid][:2]]
         import lanesections
         tags = lane_tags(*got[0]) if got else None
-        ex = extras(spec, pts, lon, left_hand, country, tags, ws, defer_dashes=True,
-                    phase=lanesections.phase(*got[0]) if got else 0., cut=cut)
-        return section_lines(ex, *got[0], spec, pts, frame, lon, left_hand, country, ws) if got else ex
+        return extras(spec, pts, lon, left_hand, country, tags, ws, defer_dashes=True,
+                      phase=lanesections.phase(*got[0]) if got else 0., cut=cut)
     cut_of = cut_fn(frame, True)                # (each side's slab where its shoulder fits after the solve, #161)
 
     if bridges is not None:
@@ -15327,8 +15404,8 @@ class _Merged(np.ndarray):
 def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
     """[(ring (k, 3), centre (3,), walls [(pts (m, 3), out (m, 2))])] of the junction pads of the joints of decks
     [(fid, spec, xy (k, 2), z (k,))] (the bridge parts round tile box, as bridges.parts gives them) whose joint the box
-    owns (own False: every joint, the parapets' test round the tile); ground_roads [(fid, spec, pts (k, 2+), _)] the
-    ground carriageways near it (build_tile roads_out), the ground's heights ground_fn(xy) (the decks' abutments').
+    owns (own False: every joint, the parapets' test round the tile); ground_roads the ground carriageways near it
+    (build_tile roads_out: near_road's, each end its drawn half width there), the ground's heights ground_fn(xy) (the decks' abutments').
     Only endpoints at matching elevations share a pad; XY-coincident stacked roads stay separate.
     walls: the rim's railings (PAD_*). earthfast.deck_pad, deck_pad_rim. Pure given ground_fn."""
     if not PADS_ON or not decks:
@@ -15357,7 +15434,7 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
             if len(incident) == 1:
                 incident[0] = _abutment_end(incident[0], ground_fn)
     out = []
-    gl = [(np.asarray(pts, np.float64)[:, :2], spec.width / 2) for _fid, spec, pts, _ in ground_roads
+    gl = [(np.asarray(pts, np.float64)[:, :2], np.asarray(half, np.float64)) for _fid, spec, pts, _lon, half in ground_roads
           if spec is not None and len(pts) >= 2]
     # the ground roads' ends, each road's first then last ((2 len(gl), 2)): a joint's distances to all of them in one
     # dnp.hypot (the same bits as one call per end: elementwise; 21k scalar calls a cold Manhattan visit)
@@ -15403,8 +15480,8 @@ def deck_pads(decks, ground_roads, box, ground_fn, own=True, skip=()):
                 continue
         near = np.flatnonzero(dnp.hypot(ends[:, 0] - q[0], ends[:, 1] - q[1]) < PAD_GROUND_M).tolist()
         for e in near:
-            line, half = gl[e >> 1]
-            ln = line if e & 1 == 0 else line[::-1]
+            line, hv = gl[e >> 1]
+            ln, half = (line, float(hv[0])) if e & 1 == 0 else (line[::-1], float(hv[-1]))
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln, axis=0).T))]
             keep = s <= PAD_REACH_M + 2 * PAD_STEP_M
             ln = ln[keep] if keep.sum() >= 2 else ln[:2]
@@ -16927,7 +17004,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     chains among these cells. ground(x, y) -> z: the terrain block's drawn ground in the frame, the sidewalks' heights
     (drape_walks); None: elev's. walk_cuts: [(centreline (k, 2), half width)] where no sidewalk runs (a gas station's
     made-up driveway: gasstations.tile_sites cuts). roads_out: a list that gets the ground carriageways near the tile
-    ((fid, spec, centreline (k, 3), lon): the median barriers', medians.tile_rows). skin_margin (m, a geotile's content:
+    (near_road's (fid, spec, centreline (k, 3), lon, drawn half width at each vertex): the median barriers', the
+    roadside's). skin_margin (m, a geotile's content:
     blockworker.roads_geo): the draped surfaces' pieces (sidewalk runs and corners, markings, crosswalks, corner fills)
     taken this far past the tile's box, its own, the skin clipping them exactly at the tile's quad in the anchor's
     world (a seam-straddling crosswalk drawn by both tiles, each its half); walks_raw: a list that gets the sidewalk
@@ -17036,8 +17114,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
                 mapped_walks.append((fid, run, style))
     chunks = []
-    if roads_out is not None:
-        roads_out.extend(roads)
     if driveways_out is not None and europewalks.enabled():
         for fid, spec, pts, _ in roads:
             if spec.cls != "service" or spec.kind not in BUILT:
@@ -17448,16 +17524,25 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     paint_continuations = franceroads.continuations(roads) if franceroads.ON else set()
     paint_joins = rampmerges.through_joins(roads, going_on)
     # (each road's tapers and its drawn width along it: road_tapers)
+    def drawn_at(fid, spec, pts):
+        """(its tapers, its drawn width at each vertex of pts or None: its spec's all along)."""
+        if fid not in seen:
+            return None, None
+        tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
+        if not tp:
+            return tp, None
+        tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        return tp, taper_widths(spec.width, tp, tlo, tla)
+
     road_tp, road_ws = [], []
     for fid, spec, pts, _lon in roads:
-        tp, ws = None, None
-        if fid in seen:
-            tp = joint_desc(road_copies.get(fid, [seen[fid][:2]]), lambda f: road_tapers(f, urban_fn, widths, left_hand))
-            if tp:
-                tla, tlo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-                ws = taper_widths(spec.width, tp, tlo, tla)
+        tp, ws = drawn_at(fid, spec, pts)
         road_tp.append(tp)
         road_ws.append(ws)
+    # (the roadside's: each with its drawn half width at each vertex, near_road; GitHub fork #411)
+    near_rows = [near_road(fid, spec, pts, lon, ws) for (fid, spec, pts, lon), ws in zip(roads, road_ws)]
+    if roads_out is not None:
+        roads_out.extend(near_rows)
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
     # and road was O(roads^2) a tile, each packed again for the kernel; each where it is drawn, its tapers)
     if roads:
@@ -17520,7 +17605,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         if not ex:
             continue
         if fid in seen:
-            ex = section_lines(ex, *seen[fid][:2], spec, lpts, frame, lon, left_hand, line_country, lws)
             if str(country or "").upper() == "SE":
                 ex = way_lines(ex, *seen[fid][:2], spec, lpts, lon, left_hand, country, lws, lsh)
         ex = rampmerges.trim(fid, ex, merge_layouts)
@@ -17849,7 +17933,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 direction_margin = 200.0 if ring_data else 48.0
         # Short features need their neighbours to test a sustained town approach.
         # Context only: these lines never add carriageways, poles or junctions.
-        sign_context = list(roads)
+        sign_context = list(near_rows)
         own_fids = {r[0] for r in roads}
         for fid, (f, i, sp) in sorted(seen.items()):
             town_approach = sp.cls in townsigns.CLASSES and not sp.link
@@ -17870,7 +17954,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                     continue
                 lon = float(np.mean(ring[:, 0]))
                 if town_approach:
-                    sign_context.append((fid, sp, np.c_[ex, ny, np.zeros(len(ex))], lon))
+                    pts_ = np.c_[ex, ny, np.zeros(len(ex))]
+                    sign_context.append(near_road(fid, sp, pts_, lon, drawn_at(fid, sp, pts_)[1]))
                 if advance_road:
                     advance_context.append((fid, sp, np.c_[ex, ny], ring, lon))
         if advance_context:
@@ -17888,7 +17973,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         else:
             roundabouts = ring_dir
         # (PR #597's town signs on, BNE_TOWNSIGNS: theirs, everywhere, instead of these boards)
-        sign_mesh, sign_posts, sign_records = (None, [], []) if towns is not None else townsigns.place(frame, roads, own_box, pole_profile,
+        sign_mesh, sign_posts, sign_records = (None, [], []) if towns is not None else townsigns.place(frame, near_rows, own_box, pole_profile,
                                                            ground=ground, urban=urban_fn, way_ids=way_ids,
                                                            context_roads=sign_context,
                                                            sign_obstacles=sign_obstacles, decks=sign_decks,

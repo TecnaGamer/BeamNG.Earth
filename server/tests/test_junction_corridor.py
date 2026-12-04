@@ -125,8 +125,8 @@ class TrimmedBankTest(unittest.TestCase):
             np.testing.assert_allclose(pack.bb[far], 0.5)
 
     def test_the_trimmed_line_keeps_its_own_heights(self):
-        """#321: the trim cuts the side road's plan at the main road's edge and keeps its own (solved) heights on the
-        line left: Vienna's secondary_link under Suedtiroler Platz's rail decks, solved at 0.11 g, was eased from the
+        """#379, #321: the trim cuts the side road's plan at the main road's edge and keeps its own (solved) heights on
+        the line left: Vienna's secondary_link under Suedtiroler Platz's rail decks, solved at 0.11 g, was eased from the
         main road's height at its edge over 20 m, 0.25 m under its solved line, 0.47 g at 80 km/h."""
         for reverse in (False, True):
             y = np.array([0.0, 3.0, 5.0, 8.0, 20.0, 40.0])
