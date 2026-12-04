@@ -32,6 +32,7 @@ mod deckreach;
 mod demsample;
 mod demtiles;
 mod follow;
+mod ruralbank;
 mod terrainready;
 mod provisional;
 mod dembias;
@@ -2886,6 +2887,13 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
 #[pyfunction]
 fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usize) -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    median_core(zs, half).into_pyarray(py)
+}
+
+/// median_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn median_core(z: &[f64], half: usize) -> Vec<f64> {
     let n = z.len();
     let mut buf: Vec<f64> = Vec::with_capacity(2 * half + 1);
     let out: Vec<f64> = (0..n).map(|i| {
@@ -2895,7 +2903,7 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
         buf.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         buf[h]
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// grading.smooth_profile: Gaussian smoothing of a profile sampled every step m (turned about its end points past the
@@ -2904,9 +2912,16 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
 fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64, sigma: f64)
                        -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    smooth_core(zs, step, sigma).into_pyarray(py)
+}
+
+/// smooth_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn smooth_core(z: &[f64], step: f64, sigma: f64) -> Vec<f64> {
     let n = z.len();
     if n < 3 || sigma <= 0.0 {
-        return z.to_vec().into_pyarray(py);
+        return z.to_vec();
     }
     let r = (3.0 * sigma / step).ceil() as usize;
     let mut k: Vec<f64> = (0..=2 * r).map(|i| {
@@ -2943,7 +2958,7 @@ fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64
         }
         acc
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// roads._seg_dist_min: the distance from (px, py) to the polyline line (k, >= 2).
@@ -7325,6 +7340,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
+    ruralbank::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;

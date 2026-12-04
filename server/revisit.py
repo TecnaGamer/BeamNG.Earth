@@ -900,10 +900,12 @@ ROADSYS_SURFACE_VERSION = 26
 # fork's branch side from a lane's width of separation (native/roadsys geom.rs branch_side; GitHub #1753).
 # BNE_ROADSYS_EMBANK 1 (tq534): "lidar here" (dem.deep_at) read from the pinned release, no longer from the raw files on
 # disk: the plans (format-keyed, kept across updates) made with it on before took a lift a cold cache gave.
+# BNE_RURAL_BANK 1 (PR #1528): the banked country roads' own version, so a later change to how the road's lean is read
+# (grading.RURAL_*, earthfast ruralbank.rs) keys its plans apart.
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 14, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 19, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_EMBANK": 1}
+                   "BNE_ROADSYS_EMBANK": 1, "BNE_RURAL_BANK": 1}
 
 
 def keyed_value(k, v):
