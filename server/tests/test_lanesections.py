@@ -14,6 +14,7 @@ import osmtags  # noqa: E402
 import railtags  # noqa: E402
 import roads  # noqa: E402
 from test_roadlanes import highway  # noqa: E402
+from test_lane_moves import painted  # noqa: E402
 
 
 def merged(reverse=False, left=False, bridge=False):
@@ -32,11 +33,9 @@ def merged(reverse=False, left=False, bridge=False):
     return f
 
 
-def lane_offsets(f, i, spec, pts, section=False):
-    """The mean lateral offsets of section i's lane separators (paint: extras, with section_lines' auxiliary grid)."""
-    ex = roads.extras(spec, pts, -76., country="DE")
-    if section:
-        ex = roads.section_lines(ex, f, i, spec, pts, FRAME, -76., False, "DE", None)
+def lane_offsets(f, i, spec, pts):
+    """The mean lateral offsets of section i's lane separators (paint: extras with its lane tags)."""
+    ex = roads.extras(spec, pts, -76., country="DE", osm=roads.lane_tags(f, i))
     return [(float(p[:, 1].mean()), float(np.ptp(p[:, 1])), look, w, p) for look, w, p in ex if look.get("kind") == "lane"]
 
 
@@ -89,8 +88,9 @@ class LaneSections(unittest.TestCase):
                 self.assertTrue(original_nodes <= actual["nodes"].keys())
 
     def test_through_lines_stay_fixed_as_fourth_lane_opens(self):
-        """The 3-lane section's separators go on straight beside the opening fourth lane (the lanes' grid stands
-        roads.driving_offset off the pavement's centre: the wider right shoulder)."""
+        """The 3-lane section's through lanes and its edge on the side adding none go on straight past the joint; the
+        fourth lane opens at the other edge over its taper, from nothing at the joint (roads.road_layout: GitHub fork
+        #331; the 4-lane section where its placement=* says, on the map's line in the layer)."""
         for rev in (False, True):
             for left in (False, True):
                 with self.subTest(reverse=rev, left_exit=left):
@@ -98,21 +98,25 @@ class LaneSections(unittest.TestCase):
                     self.assertEqual(len(f), 2)
                     sp = roads.road_specs(f)
                     self.assertEqual([s.lanes for s in sp], [3, 4])
-                    ll, pts = enu(f, 1)
-                    tp = roads.road_tapers(f)[1]
-                    self.assertEqual(len(tp), 1)
-                    ws = roads.taper_widths(sp[1].width, tp, ll[:, 0], ll[:, 1])
-                    self.assertAlmostEqual(ws[0], sp[0].width)
-                    self.assertAlmostEqual(ws[-1], sp[1].width)
-                    through = sorted({round(y, 1) for y, *_ in lane_offsets(f, 0, sp[0], enu(f, 0)[1])})
-                    self.assertEqual(len(through), 2)
-                    ex = roads.extras(sp[1], pts, -76., country="DE", ws=ws)
-                    ex = roads.section_lines(ex, f, 1, sp[1], pts, FRAME, -76., False, "DE", ws)
-                    lanes = [line for look, _w, line in ex if look.get("kind") == "lane"]
-                    for target in through:
-                        nearest = [p for p in lanes if abs(float(p[:, 1].mean()) - target) < .12]
-                        self.assertTrue(nearest, (rev, left, target, [p[:, 1].mean() for p in lanes]))
-                        self.assertLess(max(np.ptp(p[:, 1]) for p in nearest), .12)
+                    _ll, pts = enu(f, 1)
+                    raw = enu(merged(rev, left), 0)[1]      # (the road before the split: its line, the frame's curve)
+                    self.assertLess(float(np.abs(pts[:, 1] - np.interp(pts[:, 0], raw[:, 0], raw[:, 1])).max()), .05,
+                                    "the section on the map's line")
+                    self.assertEqual(len(roads.road_tapers(f)[1]), 1)
+                    # (the side its fourth lane is on, + left of the line: its turn:lanes, its travel)
+                    aux = (1 if left else -1) * (-1 if rev else 1)
+                    keep = slice(0, 3) if aux < 0 else slice(-3, None)      # (the kept edge and two separators)
+                    base = painted(f, 0, 600.0)[keep]
+                    for x in (700.0, 720.0, 760.0, 820.0, 950.0):
+                        np.testing.assert_allclose(painted(f, 1, x)[keep], base, atol=.02, err_msg=str(x))
+                    lane = roads.LANE_W["motorway"]
+                    for x, near in ((700.0, True), (990.0, False)):
+                        b = painted(f, 1, x)
+                        gap = abs(b[-1] - b[-2]) if aux < 0 else abs(b[0] - b[1])
+                        if near:
+                            self.assertLess(gap, .02, "the new lane opens from nothing at the joint")
+                        else:
+                            self.assertGreater(gap, .8 * lane, "a whole lane past its taper")
 
     def test_rules_and_connector_ids_survive_split(self):
         f = lanesections.split(merged(), FRAME)
@@ -249,7 +253,7 @@ class LaneConsumers(unittest.TestCase):
         f = lanesections.split(merged(), FRAME)
         sp = roads.road_specs(f)[1]
         ll, pts = enu(f, 1)
-        got = lane_offsets(f, 1, sp, pts, section=True)
+        got = lane_offsets(f, 1, sp, pts)
         outer = min(y for y, *_ in got)
         aux = [(look, w, p) for y, _r, look, w, p in got if abs(y - outer) < .1]
         self.assertTrue(aux)
@@ -282,14 +286,25 @@ class LaneConsumers(unittest.TestCase):
         np.testing.assert_allclose(sh, -.5 * roads.LANE_W["motorway"], atol=.05)
 
 class MissingPlacement(unittest.TestCase):
-    def test_turn_tags_do_not_invent_a_reference_offset(self):
+    def test_turn_tags_say_the_added_lanes_side(self):
+        """Without placement=* the 4-lane section stands beside the 3-lane one it goes on from, widened toward its exit
+        lane (its turn:lanes' slight_right): its median edge and through lanes where they were, its line moved half the
+        widths' difference to the right. The user on GitHub fork #274 (2026-12-03): "a real road keeps its centre line
+        and opens the new lane on its own side" (GitHub fork #331, which replaces the port's rule that only placement=*
+        moves a section: PR #880's test_turn_tags_do_not_invent_a_reference_offset)."""
         f = merged()
         f.attrs[railtags.LANE_PARTS][0][1][3].pop('placement')
         out = lanesections.split(f, FRAME)
         p = out.parts(1)[0][0]
         _e, n, _z = FRAME.geodetic_to_enu(p[:, 1], p[:, 0], 0.)
-        self.assertLess(float(np.abs(n).max()), .1)
-        self.assertEqual(lanesections.profile(out, 1)['extra'], 0.)
+        self.assertLess(float(np.abs(n).max()), .1, "on the map's line in the layer")
+        s3, s4 = roads.road_specs(out)
+        lay = roads.road_layout(out)[1]
+        self.assertAlmostEqual(lay[2], -(s4.width - s3.width) / 2, delta=1e-9)
+        self.assertAlmostEqual(lay[3], lay[2], delta=1e-9)
+        base = painted(out, 0, 600.0)[:3]
+        for x in (700.0, 800.0, 990.0):
+            np.testing.assert_allclose(painted(out, 1, x)[:3], base, atol=.02, err_msg=str(x))
 
 
 class LaneCountVariants(unittest.TestCase):
@@ -304,14 +319,11 @@ class LaneCountVariants(unittest.TestCase):
             tags['turn:lanes'] = '|'.join(['none'] * base + ['slight_right'])
             tags['placement'] = (f'middle_of:{(base + 1) // 2}' if base % 2 else f'right_of:{base // 2}')
             out = lanesections.split(f, FRAME)
-            specs = roads.road_specs(out)
-            through = sorted({round(y, 1) for y, *_ in lane_offsets(out, 0, specs[0], enu(out, 0)[1])})
-            self.assertEqual(len(through), base - 1)
-            _ll, pts = enu(out, 1)
             for left_hand in (False, True):
-                ex = roads.section_lines([], out, 1, specs[1], pts, FRAME, -76., left_hand, 'DE', None)
-                for y in through:
-                    self.assertTrue(any(abs(float(p[:, 1].mean()) - y) < .12 for _look, _w, p in ex), (base, y))
+                through = painted(out, 0, 600.0, left_hand)[:base]
+                for x in (720.0, 900.0):
+                    np.testing.assert_allclose(painted(out, 1, x, left_hand)[:base], through, atol=.02,
+                                               err_msg=f"{base} {left_hand} {x}")
 
     def test_chevron_orientation_survives_reversed_geometry(self):
         main = roads.Spec(16.8, 'paved', False, 'motorway', True, 2.5, 1, lanes=3)
@@ -349,13 +361,20 @@ class ConsecutiveWidening(unittest.TestCase):
             specs = roads.road_specs(out)
             self.assertEqual([s.lanes for s in specs], [3, 4, 5, 4, 3])
             rows, edges = [], []
+            pl = roads.placement_context([out])
             for i, spec in enumerate(specs):
                 ll, pts = enu(out, i)
                 self.assertGreater(np.min(np.diff(pts[:, 0])), .009)
+                # (every 2 m along it, as the build samples a road something moves: roads.Placement.dense)
+                t = np.linspace(0., 1., int(round((pts[-1, 0] - pts[0, 0]) / 2.)) + 1)
+                ll = np.c_[np.interp(t, [0., 1.], ll[[0, -1], 0]), np.interp(t, [0., 1.], ll[[0, -1], 1])]
+                e, n, _ = FRAME.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)
                 widths = roads.taper_widths(spec.width, roads.road_tapers(out)[i], ll[:, 0], ll[:, 1])
                 widths = np.full(len(ll), spec.width) if widths is None else widths
-                rows.append((pts, widths))
-                edges.append(pts[:, 1] - side * widths / 2)      # (the through lanes' side: it runs straight)
+                sh = pl.shift(out, i, ll[:, 0], ll[:, 1], spec)
+                y = n + (0. if sh is None else sh)                  # (where its pavement's middle stands)
+                rows.append((np.c_[e, y], widths))
+                edges.append(y - side * widths / 2)      # (the through lanes' side: it runs straight)
             for (a, aw), (b, bw) in zip(rows, rows[1:]):
                 np.testing.assert_allclose(a[-1, :2], b[0, :2], atol=.035)
                 self.assertAlmostEqual(aw[-1], bw[0], delta=.02)
@@ -364,20 +383,20 @@ class ConsecutiveWidening(unittest.TestCase):
             self.assertAlmostEqual(max(widths), specs[2].width, delta=.02)
             self.assertLess(np.ptp(np.concatenate(edges)), .07)
 
-    def test_two_lane_widening_does_not_paint_the_outer_separator_prematurely(self):
+    def test_two_lane_widening_opens_both_lanes_at_the_edge(self):
+        """Two exit lanes more: no separator stands out in the open before its lane is there. Both added ones start on
+        the edge at the joint and stand a lane apart past the taper; the through lanes go on (GitHub fork #331: the
+        lanes' moves, lane_moves, in place of the sections' own separator runs)."""
         f = merged()
         tags = f.attrs[railtags.LANE_PARTS][0][1][3]
         tags.update(lanes='5', **{'turn:lanes': 'none|none|none|slight_right|slight_right'})
         out = lanesections.split(f, FRAME)
-        spec = roads.road_specs(out)[1]
-        _ll, pts = enu(out, 1)
-        got = lane_offsets(out, 1, spec, pts, section=True)
-        ys = sorted({round(y, 1) for y, *_ in got})
-        outer = [p for y, _r, _l, _w, p in got if abs(y - ys[0]) < .12]
-        self.assertTrue(outer)
-        self.assertGreaterEqual(min(p[:, 0].min() for p in outer), pts[0, 0] + 44.)
-        through = [p for y, _r, _l, _w, p in got if abs(y - ys[-1]) < .12]
-        self.assertLess(min(p[:, 0].min() for p in through), pts[0, 0] + 18.)
+        lane = roads.LANE_W["motorway"]
+        b = painted(out, 1, 700.0)
+        np.testing.assert_allclose(b[-3:], b[-1], atol=.02, err_msg="both new lanes from nothing at the joint")
+        np.testing.assert_allclose(b[:3], painted(out, 0, 600.0)[:3], atol=.02)
+        b = painted(out, 1, 990.0)
+        self.assertGreater(float(min(-np.diff(b[-3:]))), .8 * lane)
 
 if __name__ == "__main__":
     unittest.main()
@@ -442,21 +461,17 @@ class DeckJoints(unittest.TestCase):
     """The bridge chain solver joins decks and the ground roads going on from them by their ends (roads.PIN_M,
     END_JOIN_*); a section's placement and a ramp's moved mouth must not take those ends off the joint."""
 
-    def test_unplaced_section_ends_on_the_maps_line(self):
+    def test_a_placed_section_ends_on_the_joint(self):
+        """The placed exit-lane section's line is the map's in the layer, its end on the joint the chain solver joins
+        the decks at (roads.BridgeProfiles reads it as it is); its placement=* is its own, roads.Placement's to apply
+        (GitHub fork #331)."""
         f = lanesections.split(deck_fork(), FRAME)
         i = f.index("id000~lanes500000000-1000000000")
-        placed = f.parts(i)[0][0]
-        self.assertGreater(abs(lanesections.end_shift(f, i, 1)), 1.0, "the section's end stands off the joint")
-        _e, n, _ = FRAME.geodetic_to_enu(placed[:, 1], placed[:, 0], 0.)
-        self.assertGreater(abs(n[-1]), 1.0)
-        raw = lanesections.unplaced(f, i, [placed])[0]
-        e, n, _ = FRAME.geodetic_to_enu(raw[:, 1], raw[:, 0], 0.)
-        self.assertLess(np.abs(n).max(), .05, "back on the map's line all along")
+        e, n, _ = FRAME.geodetic_to_enu(f.parts(i)[0][0][:, 1], f.parts(i)[0][0][:, 0], 0.)
+        self.assertLess(np.abs(n).max(), .05, "on the map's line all along")
         self.assertLess(abs(e[-1]), .05)
-        # any other road's (and a section left in place) as it is
-        j = f.index("id001")
-        rings = f.parts(j)[0]
-        self.assertIs(lanesections.unplaced(f, j, rings), rings)
+        self.assertEqual(roads.lane_tags(f, i).get("placement"), "middle_of:2")
+        self.assertTrue(roads.is_placed(f, i, roads.road_specs(f)[i]))
 
     def test_a_ramp_mouth_on_its_deck_stays_on_the_joint(self):
         for bridge in (True, False):

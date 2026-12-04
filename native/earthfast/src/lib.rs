@@ -8111,8 +8111,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 685: road_tapers by sides (GitHub fork #331): attrs (n, 16) with each road's offset at its ends, a one-way
     // road's added side and whether it is laid by lanes; rows (T, 8) with the joint's centre; inside_road_cuts' dseg
     // (each segment's drawn half width)
-    // 686: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
+    // 686: lane sections on the map's line (GitHub fork #331): lane_split_jobs no longer moves a section's line, its
+    // profile {"phase"} alone; lane_split_layer keeps a section's placement=* and takes no placement column;
+    // road_tapers eases two roads of one width and count whose centres differ at the joint (a placed one meeting one
+    // on its line); median_modules' half per vertex (each carriageway's drawn half width: its tapers)
+    // 687: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
     // road on the ground pushed aside eases as a lane's taper does)
-    m.add("VERSION", 686)?;
+    m.add("VERSION", 687)?;
     Ok(())
 }
