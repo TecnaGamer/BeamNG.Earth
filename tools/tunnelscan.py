@@ -185,7 +185,8 @@ def scan(cache, lat, lon, R):
     tun.water = sea.water if sea is not None else None
     tun.raw = lambda la, lo: blockworker.ground(None, la, lo, s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
     if g is not None:
-        tun.ends = lambda la, lo: g.apply(la, lo, tun.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
+        tun.ends = lambda la, lo, base=None: g.apply(la, lo, tun.raw(la, lo) if base is None else base,  # noqa: E731
+                                                     gradingmod.ROAD_LIFT, roads_only=True)   # (as blockworker's)
     bridges = blockworker._bridges(1, frame, elev)
 
     keys = set()
