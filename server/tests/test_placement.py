@@ -171,27 +171,24 @@ def carriageways(placed=True, cells=1, ramp=False, outer=2):
     return [cell(east[:2] + west), cell(east[1:])]
 
 
-def roads_out(cells, drawn=None):
-    """The ground carriageways of the tiles along x (build_tile roads_out), each once; drawn: a list that gets their
-    drawn widths (build_tile drawn_out)."""
+def roads_out(cells):
+    """The ground carriageways of the tiles along x (build_tile roads_out: roads.near_road's), each once."""
     out, seen = [], set()
     for tx in (-2, -1, 0, 1):
-        got, ws = [], []
-        roads.build_tile(FRAME, tx, 0, cells, flat, terrain_paint=False, roads_out=got, drawn_out=ws)
-        for (fid, sp, pts, lon), w in zip(got, ws, strict=True):
-            key = (fid, round(float(pts[0, 0]), 3), round(float(pts[0, 1]), 3))
+        got = []
+        roads.build_tile(FRAME, tx, 0, cells, flat, terrain_paint=False, roads_out=got)
+        for item in got:
+            key = (item[0], round(float(item[2][0, 0]), 3), round(float(item[2][0, 1]), 3))
             if key not in seen:
                 seen.add(key)
-                out.append((fid, sp, pts, lon))
-                if drawn is not None:
-                    drawn.append(w)
+                out.append(item)
     return out
 
 
 def at_x(rows, fid, x):
     """(centreline y, spec) of piece fid at x (its pieces in rows; 0.5 m past their ends: the frame's metres run 0.13 %
     over these)."""
-    for f, sp, pts, _ in rows:
+    for f, sp, pts, *_ in rows:
         if f == fid and min(pts[0, 0], pts[-1, 0]) - 0.5 <= x <= max(pts[0, 0], pts[-1, 0]) + 0.5:
             order = np.argsort(pts[:, 0])
             return float(np.interp(x, pts[order, 0], pts[order, 1])), sp
@@ -239,13 +236,12 @@ class TileTest(unittest.TestCase):
 
     def test_median_barrier_continuous(self):
         """The barrier runs on through the 3-lane stretch, placed or not: at its joints each 3-lane piece stands on the
-        2-lane piece's line, as wide as it, and the barrier reads its drawn width there (build_tile drawn_out), not its
-        spec's (GitHub fork #331: 24 m without a barrier past each joint)."""
+        2-lane piece's line, as wide as it, and the barrier reads its drawn width there (roads.near_road's), not its spec's
+        (GitHub fork #331: 24 m without a barrier past each joint)."""
         import medians
         for placed in (True, False):
-            drawn = []
-            rows = roads_out(carriageways(placed=placed), drawn)
-            mods = medians.modules(rows, (-256.0, -256.0, 256.0, 256.0), False, "DE", (), (), drawn=drawn)
+            rows = roads_out(carriageways(placed=placed))
+            mods = medians.modules(rows, (-256.0, -256.0, 256.0, 256.0), False, "DE", (), ())
             self.assertTrue(len(mods))
             spans = sorted((min(m[2], m[4]), max(m[2], m[4])) for m in mods)
             reach, gaps = -150.0, []
