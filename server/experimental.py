@@ -195,7 +195,9 @@ def value(settings, sid):
         if version < DEFAULT_ON_SINCE[sid]:
             return True
         return saved_bool(settings.get(sid)) is not False
-    return saved_bool(settings.get(sid)) is True and version >= SINCE_VERSION.get(sid, 0)
+    # (the minimum version only for a switch with an explicit migration, SINCE_VERSION: a file of a negative finite
+    # version keeps an ordinary opt-in, as settings.lua M.load does; Codex r279-round2 P2)
+    return saved_bool(settings.get(sid)) is True and (sid not in SINCE_VERSION or version >= SINCE_VERSION[sid])
 
 
 # The switch each dependent switch needs (FEATURES' third field: Leaf cycle, Local snow and Local road state need Winter,

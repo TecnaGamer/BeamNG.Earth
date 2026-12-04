@@ -17,6 +17,7 @@
     {"name": "version hex text is 1", "file": {"version": "0x5", "roadSigns": false, "groundSource": "photos"}, "expect": {"roadSigns": true, "groundSource": "generated"}},
     {"name": "version 5.0 number", "file": {"version": 5.0, "roadSigns": false, "groundSource": "photos"}, "expect": {"roadSigns": false, "groundSource": "photos"}},
     {"name": "version negative", "file": {"version": -5, "roadSigns": false, "groundSource": "photos"}, "expect": {"roadSigns": true, "groundSource": "generated"}},
+    {"name": "version negative ordinary opt-in", "file": {"version": -5, "expAiTunnels": true, "expRoadBumps": true}, "expect": {"expAiTunnels": true, "expRoadBumps": true, "roadSigns": true}},
     {"name": "version beyond a double", "file": {"version": 1e400, "roadSigns": false, "groundSource": "photos"}, "expect": {"roadSigns": true, "groundSource": "generated"}},
     {"name": "version huge but finite", "file": {"version": 1000000000000000000000000000000, "roadSigns": false, "groundSource": "photos"}, "expect": {"roadSigns": false, "groundSource": "photos"}},
     {"name": "version true", "file": {"version": true, "roadSigns": false}, "expect": {"roadSigns": true}},
