@@ -205,6 +205,11 @@ def test_a_tunnel_s_entrances_are_its_ends_on_the_ground_not_its_joints():
     pts, inward = grading.tunnel_entrances([a, b, c])
     assert np.allclose(pts, [[100.0, 0.0], [260.0, 0.0], [150.0, 30.0]])
     assert np.allclose(inward, [[1.0, 0.0], [-1.0, 0.0], [0.0, -1.0]])
+    # (each cell keeps its own copy of a tunnel crossing it: a copy's ends are the same entrances, not joints; taken
+    # for joints, the tunnel kept in two cells had none and the road's end cut its cover again, RoadOverTunnelTest. A
+    # copy cut at its cell's edge ends along the whole one's length: a joint there)
+    pts, inward = grading.tunnel_entrances([a, a.copy(), a[1:].copy()])
+    assert np.allclose(np.unique(np.round(pts, 6), axis=0), [[100.0, 0.0], [200.0, 0.0]])
 
 
 def test_past_its_end_at_the_entrance_it_goes_on_into_a_road_holds_no_ground_over_the_tube():

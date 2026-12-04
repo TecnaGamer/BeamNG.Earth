@@ -4187,7 +4187,6 @@ class _Planner:
         f = self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
         span_ll = []
         mouth_ll = []                   # (the ends of the tunnels' pieces, lon / lat, placed as the roads' are)
-        tube_ll = []                    # (... and their lines: tunnel_entrances)
         if f is not None and len(f):
             bs = roadsmod.bridge_specs(f)
             rs = roadsmod.road_specs(f, self.urban, self.widths) if ground else [None] * len(f)
@@ -4224,7 +4223,6 @@ class _Planner:
                     ring = placement.ring(self.frame, f, i, np.asarray(ring, np.float64), ts[i], str(f.ids[i]))
                     if len(ring) >= 2:
                         mouth_ll += [ring[0], ring[-1]]
-                        tube_ll.append(np.asarray(ring, np.float64)[:, :2])
         # the rail bridges (railways.DRAWN lines' bridge pieces): the roads under them dip as under a road overpass
         # (_lower_underpasses), nothing else (no ramps, no abutments: a line's deck is never raised for a road).
         # (GitHub #311 / #345 / #364: the track lay across the road under a rail bridge)
@@ -4317,18 +4315,12 @@ class _Planner:
                 span_xy.append(sxy[k0:k0 + len(ring)])
                 k0 += len(ring)
         mouths = np.zeros((0, 2))
-        entrances = (np.zeros((0, 2)), np.zeros((0, 2)))
         if mouth_ll:
             ml = np.asarray(mouth_ll, np.float64)
             me, mn, _ = self.frame.geodetic_to_enu(ml[:, 1], ml[:, 0], 0.0)
             mouths = np.stack([np.asarray(me, np.float64), np.asarray(mn, np.float64)], axis=1)
-            tl = np.concatenate(tube_ll)
-            te, tn, _ = self.frame.geodetic_to_enu(tl[:, 1], tl[:, 0], 0.0)
-            txy = np.stack([np.asarray(te, np.float64), np.asarray(tn, np.float64)], axis=1)
-            cut = np.cumsum([len(r) for r in tube_ll])[:-1]
-            entrances = tunnel_entrances(np.split(txy, cut))
-        return {"mouths": mouths, "entrances": entrances, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids,
-                "bridge_parts": bparts, "bridge_levels": blevels,
+        return {"mouths": mouths, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids, "bridge_parts": bparts,
+                "bridge_levels": blevels,
                 "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
                 "ground_link": ground_link,
                 "ground_lane": ground_lane, "ground_core": ground_core,
@@ -6439,10 +6431,11 @@ class _Planner:
             out = under_decks(e, n, out, decks)
         if plans:
             # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
-            ents = [self._cell_enu(k, ground=False)["entrances"] for k in keys]
-            portals = (np.concatenate([np.zeros((0, 2))] + [p for p, _d in ents]),
-                       np.concatenate([np.zeros((0, 2))] + [d for _p, d in ents]))
-            lanes = lane_surface(e, n, pack, lift, decks, portals)
+            # (the entrances of the cells' covered tunnels, as kept with their plans: read from the cells' map data,
+            # a run whose plans came from the revisit cache fetched it again, test_plancache)
+            with self.lock:
+                zones = _Planner._zones_of(self, self.covers, keys)
+            lanes = lane_surface(e, n, pack, lift, decks, tunnel_entrances([z[0][:, :2] for z in zones]))
             if lanes is not None:
                 surf, share = lanes
                 on = share > 0
@@ -7804,15 +7797,24 @@ LANE_LINE_M = 0.01      # m: a point this near a road's line is on it (_lane_pic
 
 
 def tunnel_entrances(lines):
-    """(points (k, 2), inward (k, 2)) of the tunnels' entrances among the ends of their pieces' lines [(m, 2)]: where a
-    tunnel meets the ground (AGENTS.md invariant 1), each end with the unit direction into its tube. An end within
-    roads.PORTAL_JOIN_M of another piece's line is a joint inside the tunnel (the piece goes on as that one, or joins
-    it), not an entrance; nor is a piece of one point. Pure."""
+    """(points (k, 2), inward (k, 2)) of the tunnels' entrances among the ends of their pieces' lines [(m, 2)] (the
+    cells' covers): where a tunnel meets the ground (AGENTS.md invariant 1), each end with the unit direction into its
+    tube. An end where another piece's tube goes on is a joint inside the tunnel, not an entrance: that piece's line
+    passes within roads.PORTAL_JOIN_M of it along its length (a branch joining it), or ends there going on the other
+    way (the tunnel going on as that piece). Another piece ending there going the same way is a copy of this one (each
+    cell keeps its own copy of a tunnel crossing it), and its end the same entrance. A piece of one point has none.
+    Pure."""
     lines = [np.asarray(ln, np.float64).reshape(-1, 2) for ln in lines]
     lines = [ln for ln in lines if len(ln) >= 2]
+    tol = roadsmod.PORTAL_JOIN_M
     pts, dirs = [], []
     for k, ln in enumerate(lines):
         for end, nxt in ((ln[0], ln[1]), (ln[-1], ln[-2])):
+            d = nxt - end
+            n = float(dnp.hypot(d[0], d[1]))
+            if n <= 0.0:
+                continue
+            d = d / n
             joined = False
             for j, other in enumerate(lines):
                 if j == k:
@@ -7820,17 +7822,24 @@ def tunnel_entrances(lines):
                 a, ab = other[:-1], np.diff(other, axis=0)
                 t = np.clip(((end - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0.0, 1.0)
                 q = a + t[:, None] * ab
-                if float(np.min(dnp.hypot(end[0] - q[:, 0], end[1] - q[:, 1]))) <= roadsmod.PORTAL_JOIN_M:
+                dist = dnp.hypot(end[0] - q[:, 0], end[1] - q[:, 1])
+                i = int(np.argmin(dist))
+                if float(dist[i]) > tol:
+                    continue
+                to_a = float(dnp.hypot(*(q[i] - other[0])))
+                to_b = float(dnp.hypot(*(q[i] - other[-1])))
+                if min(to_a, to_b) > tol:
+                    joined = True           # (along its length: a branch)
+                    break
+                # (at its end: into its tube from there, against this one's way in)
+                o = (other[1] - other[0]) if to_a <= to_b else (other[-2] - other[-1])
+                if float(o[0] * d[0] + o[1] * d[1]) < 0.0:
                     joined = True
                     break
             if joined:
                 continue
-            d = nxt - end
-            n = float(dnp.hypot(d[0], d[1]))
-            if n <= 0.0:
-                continue
             pts.append(end)
-            dirs.append(d / n)
+            dirs.append(d)
     if not pts:
         return np.zeros((0, 2)), np.zeros((0, 2))
     return np.asarray(pts, np.float64), np.asarray(dirs, np.float64)
