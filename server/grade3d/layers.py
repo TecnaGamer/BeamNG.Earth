@@ -12,8 +12,8 @@ the map does not put one path over the other there:
 - at one level ("grade"): the map has no node of both there, so it says nothing of their heights;
 - two tunnels at one level ("apart"): the one under the other, and the map does not say which;
 - by the levels alone within NEAR_END_M of an end of a path ("merge"): a ramp merging into a deck, mapped crossing it
-  one level apart, its end the merge; and by the kinds where each of the two comes off its structure onto the other's
-  level within NEAR_END_M of the crossing (a deck landing on the ground just past where the other, on the ground,
+  one level apart, its end the merge; and by the kinds where each of two paths comes off its structure onto the other's
+  level within NEAR_END_M of the crossing (a path's own structure over its own approach is "joined") (a deck landing on the ground just past where the other, on the ground,
   leaves a deck of the deck's level): the two meet at one level there, on one structure where their structures end.
   A light rail in a boulevard's median comes off the boulevard's bridge onto its ground at an intersection 8 m before
   the crossing road's own bridge, of the same level, lands 12 m past it: the road was asked 8.35 m over the tram where
@@ -195,7 +195,8 @@ def layer(network, a, sa, b, sb, q, reach=None):
         return Layer(a, sa, b, sb, q, None, 0.0, "apart" if ma.kind == mb.kind == "tunnel" else "grade")
     by_kind = _gsh.LEVEL_BAND[ma.kind] != _gsh.LEVEL_BAND[mb.kind]
     if (not by_kind and (_near_end(network, a, sa) or _near_end(network, b, sb))) or \
-            (by_kind and _leaves_onto(network, a, sa, _key(mb)) and _leaves_onto(network, b, sb, _key(ma))):
+            (by_kind and network.at[a][0] != network.at[b][0] and _leaves_onto(network, a, sa, _key(mb))
+             and _leaves_onto(network, b, sb, _key(ma))):
         return Layer(a, sa, b, sb, q, None, 0.0, "merge")
     if _near_open_end(network, a, sa) or _near_open_end(network, b, sb):
         return Layer(a, sa, b, sb, q, None, 0.0, "open")
