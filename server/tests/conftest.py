@@ -22,6 +22,7 @@ import pytest
 
 from bnge_timeouts import (pytest_collection_modifyitems, pytest_configure,       # noqa: F401  (the hooks)
                            pytest_runtest_logreport, pytest_runtest_protocol)
+from heavylock import pytest_collection_finish                                    # noqa: F401  (the hook)
 
 if os.environ.get("BNGE_TEST_GPU") != "1":
     os.environ["BNGE_GPU"] = "0"
