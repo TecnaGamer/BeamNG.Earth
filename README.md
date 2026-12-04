@@ -17,6 +17,18 @@ BeamMP.Earth server (see [Multiplayer](#multiplayer-beammp)).
 
 You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or [donating](https://ko-fi.com/tecnagamer). Thank You!
 
+Tree asset development: [CC0 texture preparation](tools/tree_assets/README.md) downloads a pinned 2K
+source set and builds alpha-enabled colour / DirectX normal maps for future tree meshes. These assets
+are prepared offline and do not replace stock trees yet. Mapped-tree taxonomy now prefers precise
+species/taxon tags over genus; unrecognised names remain unknown unless leaf-type evidence is present.
+An [original 24-model broadleaf/orchard prototype set](tools/tree_assets/MODELS.md) is also available
+for offline asset review, with curved/forked trunks, three LODs and matching trunk collisions.
+Eight tall forest variants reach approximately 28–37 m. Experimental `BNE_EASTERN_TREES=on` routes eligible broadleaf Forest rows
+to them only inside UA/PL/CZ/SK using the existing native country borders; unknown borders and other regions
+keep stock groups. Materials and Forest types load lazily. Orchard variants remain manual-review assets.
+The isolated Smallgrid gallery has been checked in BeamNG 0.40.6: 24 imported shapes, trunk raycasts
+and three visual LODs. Oak, maple, birch and beech have separate bark materials; [screenshots and limits](tools/tree_assets/game_results/README.md).
+
 ## Features (working today)
 **The world**
 - The whole planet at 1:1 scale on real elevation: national terrain models where available (Mapterhorn: much of

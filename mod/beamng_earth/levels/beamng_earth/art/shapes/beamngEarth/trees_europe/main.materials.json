@@ -1,0 +1,126 @@
+{
+  "bne_tree_europe_bark": {
+    "name": "bne_tree_europe_bark",
+    "mapTo": "bne_tree_europe_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "da4db04d-d010-5c30-9d35-f0d5df493d92",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.color.dds",
+        "roughnessFactor": 0.85,
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.normal.dds",
+        "roughnessMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_tree_europe_foliage": {
+    "name": "bne_tree_europe_foliage",
+    "mapTo": "bne_tree_europe_foliage",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "505feb40-bf12-5391-8fc7-df5a7c9a44cb",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage.color.dds",
+        "roughnessFactor": 0.85,
+        "metallicFactor": 0,
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage_opacity.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": true,
+    "alphaTest": true,
+    "alphaRef": 80,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 0.4
+  },
+  "bne_tree_europe_bark_oak": {
+    "name": "bne_tree_europe_bark_oak",
+    "mapTo": "bne_tree_europe_bark_oak",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "4bae5583-2530-5926-96d9-4fe1ad592d5e",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.color.dds",
+        "roughnessFactor": 1.0,
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.normal.dds",
+        "roughnessMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_tree_europe_bark_maple": {
+    "name": "bne_tree_europe_bark_maple",
+    "mapTo": "bne_tree_europe_bark_maple",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "d52cae09-c694-5939-adbd-805e8f3ec61c",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.color.dds",
+        "roughnessFactor": 1.0,
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.normal.dds",
+        "roughnessMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_tree_europe_bark_birch": {
+    "name": "bne_tree_europe_bark_birch",
+    "mapTo": "bne_tree_europe_bark_birch",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "f173e0a7-2204-5b8f-91a5-1c8bd7fea867",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.color.dds",
+        "roughnessFactor": 1.0,
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.normal.dds",
+        "roughnessMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_tree_europe_bark_beech": {
+    "name": "bne_tree_europe_bark_beech",
+    "mapTo": "bne_tree_europe_bark_beech",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "ce422e36-60e1-53ee-af73-840ede85903e",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.color.dds",
+        "roughnessFactor": 1.0,
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.normal.dds",
+        "roughnessMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  }
+}

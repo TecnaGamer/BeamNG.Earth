@@ -1,0 +1,335 @@
+{
+  "dae_bytes": 35239806,
+  "bark_dds_bytes": 17478820,
+  "all_dds_bytes": 21673476,
+  "installed_art_bytes": 56913282,
+  "files": [
+    {
+      "file": "bark.color.dds",
+      "bytes": 5592580,
+      "sha256": "100b0304ab0054101c2bdc6551d16f6a447c196a77e032a2ba53c409d781805c"
+    },
+    {
+      "file": "bark.data.dds",
+      "bytes": 2796364,
+      "sha256": "70161eae3a6a5017f7730fc34dec8ae296092b1e584dbb9b4b58582468099a93"
+    },
+    {
+      "file": "bark.normal.dds",
+      "bytes": 5592580,
+      "sha256": "23cac5c97ba771e4bff3b3aeb8a8902e7e82cf3998d7a67b29728a1f4038c9c3"
+    },
+    {
+      "file": "beech_bark.color.dds",
+      "bytes": 349700,
+      "sha256": "d652ab8a3835df28e43fafa1d06c855194e226817caa176fe9eeb29d2b1d7a31"
+    },
+    {
+      "file": "beech_bark.data.dds",
+      "bytes": 174924,
+      "sha256": "0fa64a23cfed230ec899be20bd68c1a0f438bfa289ed6ef93a2818a78aa0fdf3"
+    },
+    {
+      "file": "beech_bark.normal.dds",
+      "bytes": 349700,
+      "sha256": "666d82237835fadb860b6a7ad6a6e27ed08813b60f631e21f3d7822067d6bb49"
+    },
+    {
+      "file": "birch_bark.color.dds",
+      "bytes": 349700,
+      "sha256": "b00fdaa26f6d48da6436d846df98dba85463169808339a0c6256e59e862bdae3"
+    },
+    {
+      "file": "birch_bark.data.dds",
+      "bytes": 174924,
+      "sha256": "247e4c40dd71b2fff6462dd5963226e757e06d175c97a67cf83602e5dbcc8f45"
+    },
+    {
+      "file": "birch_bark.normal.dds",
+      "bytes": 349700,
+      "sha256": "ed76040ada624a819f7702eed529ba73aa296614555090aedd95f5d918835b6d"
+    },
+    {
+      "file": "bne_tree_apple_a_bark_v3.dae",
+      "bytes": 972169,
+      "sha256": "4ebfe23facc49d9050d8f16edc74dd259c12ed37dbe39bd2f2c275e8b1067f8e"
+    },
+    {
+      "file": "bne_tree_apple_b_bark_v3.dae",
+      "bytes": 1028030,
+      "sha256": "87300b2abb0a79ab133768dcc4dcd781f8d3dee318872baaf179923b8f574436"
+    },
+    {
+      "file": "bne_tree_beech_a_bark_v3.dae",
+      "bytes": 1600178,
+      "sha256": "e40f8878e99c98960f459093453caf2b40abe1d12d3be961d6184ec214e9d956"
+    },
+    {
+      "file": "bne_tree_beech_b_bark_v3.dae",
+      "bytes": 1649439,
+      "sha256": "346fbb4e8d1cf30901a6d0075d8aa9cfa51e93d6ae797540c86c9cb18f0aa2f5"
+    },
+    {
+      "file": "bne_tree_beech_tall_a_bark_v3.dae",
+      "bytes": 1604127,
+      "sha256": "d9c2b7d139d742c454921f8ac6544c7a7bf3b13ae64b6cbbee3ff84723b13057"
+    },
+    {
+      "file": "bne_tree_beech_tall_b_bark_v3.dae",
+      "bytes": 1656181,
+      "sha256": "2bc5631483bb0a3869142396c22bb5c5baecf6efac5665fddfb24ace5a520700"
+    },
+    {
+      "file": "bne_tree_birch_a_bark_v3.dae",
+      "bytes": 1598589,
+      "sha256": "f2d0be6b4fff89ddc3de69e92e22247b2eb9952228fb2f4b6969a4f00ee6bfde"
+    },
+    {
+      "file": "bne_tree_birch_b_bark_v3.dae",
+      "bytes": 1607593,
+      "sha256": "3470e9f4d4ade0afc1dcb6cc80e53f7644d5139a9d0ac163903bdbea6aabe348"
+    },
+    {
+      "file": "bne_tree_birch_tall_a_bark_v3.dae",
+      "bytes": 1606615,
+      "sha256": "cec1885340e45ebc4e4fadd0dca2e6ecfff4f47253d79d1b2472f525022f7de1"
+    },
+    {
+      "file": "bne_tree_birch_tall_b_bark_v3.dae",
+      "bytes": 1612541,
+      "sha256": "825d95a23c00221249cb1829cd06d684a91d88ac453ece0f11745a0f732dfdcb"
+    },
+    {
+      "file": "bne_tree_cherry_a_bark_v3.dae",
+      "bytes": 970534,
+      "sha256": "8d8b9ea2fa017741a3c43bc004751a02ab21f4eff0d3e2385f93fb805f584f3f"
+    },
+    {
+      "file": "bne_tree_cherry_b_bark_v3.dae",
+      "bytes": 1023194,
+      "sha256": "2f4ffa6b3f88807acc230104e3cc10cf393ffaa9cb3bdb6d5bf743dc9e66702e"
+    },
+    {
+      "file": "bne_tree_maple_a_bark_v3.dae",
+      "bytes": 1597743,
+      "sha256": "50c05d805054fedbdb4532ea1a751159252ed6c78c669c7f0f25300472f95e35"
+    },
+    {
+      "file": "bne_tree_maple_b_bark_v3.dae",
+      "bytes": 1654575,
+      "sha256": "7fec9667f20c7d6a6991587ba9cb76f4773e91e672b3940856e1912ebe25cbc8"
+    },
+    {
+      "file": "bne_tree_maple_tall_a_bark_v3.dae",
+      "bytes": 1600080,
+      "sha256": "994aac229f138b5eb3d47f62180e345602f40a2da622d75b7eb5e23e971ebdc4"
+    },
+    {
+      "file": "bne_tree_maple_tall_b_bark_v3.dae",
+      "bytes": 1665074,
+      "sha256": "f410cdfb2d2be811634d768b55a0aa4282155d03be1716cc9a015b870f298419"
+    },
+    {
+      "file": "bne_tree_oak_a_bark_v3.dae",
+      "bytes": 1602547,
+      "sha256": "250caf019e2037685e94da74fbc8bbc29aed7f48f8257598142235b2e0727be4"
+    },
+    {
+      "file": "bne_tree_oak_b_bark_v3.dae",
+      "bytes": 1651892,
+      "sha256": "e722ee98619dabbf17126195d205d715ce95ce8f01bd23c925f71f290ced4130"
+    },
+    {
+      "file": "bne_tree_oak_tall_a_bark_v3.dae",
+      "bytes": 1600106,
+      "sha256": "ff2861fe8c1bee1b403187848f2c24ca946c1fcdb13a13ca91b375a971e2073e"
+    },
+    {
+      "file": "bne_tree_oak_tall_b_bark_v3.dae",
+      "bytes": 1657084,
+      "sha256": "73452bd33883f5fe63b566cc180bf9384f40697584fa3711f424c1375ff94027"
+    },
+    {
+      "file": "bne_tree_pear_a_bark_v3.dae",
+      "bytes": 1612156,
+      "sha256": "722e7b47fa10a7e27a83a9b4732550d7798b32fe1af8fb3a75fad29c6b9d4466"
+    },
+    {
+      "file": "bne_tree_pear_b_bark_v3.dae",
+      "bytes": 1670219,
+      "sha256": "bcab4dc2c9641e5fba12f4298ac2aa38a41d6829e4f2ae8d35a622edc77a169a"
+    },
+    {
+      "file": "bne_tree_plum_a_bark_v3.dae",
+      "bytes": 972271,
+      "sha256": "94a1ddd8ef4471ee2ea630681ba281db6191b11a6dca3d09e1e514eed9d18808"
+    },
+    {
+      "file": "bne_tree_plum_b_bark_v3.dae",
+      "bytes": 1026869,
+      "sha256": "d6332cafb78255ad87daa8184c65d5da8f3b6c30f8625f3525ea76753cf6a9bb"
+    },
+    {
+      "file": "foliage.color.dds",
+      "bytes": 2796388,
+      "sha256": "6077ff686e3f8b9637ac34648783d0f9cf9466bf74489f44d783a91335388752"
+    },
+    {
+      "file": "foliage_opacity.data.dds",
+      "bytes": 1398268,
+      "sha256": "7554825247c80c21a59d9d4d67ca712c15462e64b5e9a2cf43d970ac08fa108d"
+    },
+    {
+      "file": "maple_bark.color.dds",
+      "bytes": 349700,
+      "sha256": "dffe843297f21a1624dcc068a309a7504a7b59e0e9e6fd79da25f3416b5d0084"
+    },
+    {
+      "file": "maple_bark.data.dds",
+      "bytes": 174924,
+      "sha256": "7dfc1c1644d46503e14c5339ca2acbd4a951c86772f658149d4acac6bdd5a61b"
+    },
+    {
+      "file": "maple_bark.normal.dds",
+      "bytes": 349700,
+      "sha256": "f741672eef0e50297ecdb4367d61992ff4b848d9c95c424d7bf425d8f8ac65f6"
+    },
+    {
+      "file": "oak_bark.color.dds",
+      "bytes": 349700,
+      "sha256": "d8539f45a5ffadbf80dbe84feaac8dd5eea014a3f1eda7965155e8c153a8b696"
+    },
+    {
+      "file": "oak_bark.data.dds",
+      "bytes": 174924,
+      "sha256": "f9fcc9291d00364640140a805708b9a803779e7869e97dcc647723a43c15cef7"
+    },
+    {
+      "file": "oak_bark.normal.dds",
+      "bytes": 349700,
+      "sha256": "026d0c12d88d3f7bb66c593971d186d94238c723449e3632a55567481ce09a75"
+    }
+  ],
+  "collision_nodes": [
+    {
+      "file": "bne_tree_apple_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_apple_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_apple_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_apple_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_beech_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_beech_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_beech_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_beech_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_beech_tall_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_beech_tall_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_beech_tall_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_beech_tall_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_birch_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_birch_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_birch_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_birch_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_birch_tall_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_birch_tall_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_birch_tall_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_birch_tall_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_cherry_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_cherry_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_cherry_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_cherry_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_maple_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_maple_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_maple_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_maple_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_maple_tall_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_maple_tall_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_maple_tall_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_maple_tall_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_oak_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_oak_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_oak_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_oak_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_oak_tall_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_oak_tall_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_oak_tall_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_oak_tall_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_pear_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_pear_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_pear_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_pear_b-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_plum_a_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_plum_a-1",
+      "detail": "collision-1"
+    },
+    {
+      "file": "bne_tree_plum_b_bark_v3.dae",
+      "mesh": "Colmesh_bne_tree_plum_b-1",
+      "detail": "collision-1"
+    }
+  ]
+}

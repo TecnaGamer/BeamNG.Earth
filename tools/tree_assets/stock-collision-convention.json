@@ -1,0 +1,20 @@
+[
+  {
+    "stock_file": "levels/east_coast_usa/art/shapes/trees/trees_aspen/tree_aspen_forest_b.dae",
+    "collision_nodes": [
+      "Colmesh_tree_aspen_forest_b-1"
+    ]
+  },
+  {
+    "stock_file": "levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_forest_a.dae",
+    "collision_nodes": [
+      "Colmesh_tree_beech_forest_a-1"
+    ]
+  },
+  {
+    "stock_file": "levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_large_a.dae",
+    "collision_nodes": [
+      "Colmesh_tree_oak_large_a-1"
+    ]
+  }
+]

@@ -55,7 +55,7 @@ pub const CYCLE_EVERGREEN: u8 = 8;
 pub const CYCLE_MIXED: u8 = 12;
 
 /// The species slot of a genus (lower case) and the species' own epithet (lower case, "" none); UNKNOWN when the
-/// genus has no stock shape of its own (a broadleaf the generic deciduous trees stand for: the caller's leaf type).
+/// genus is unrecognised. Known broadleaves without a dedicated mesh use the generic deciduous group.
 fn genus_slot(genus: &str, epithet: &str) -> u8 {
     match genus {
         "pinus" => S_PINE,
@@ -76,6 +76,10 @@ fn genus_slot(genus: &str, epithet: &str) -> u8 {
             _ => S_POPLAR,
         },
         "olea" => S_OLIVE,
+        // Known broadleaves without a dedicated stock mesh. Unknown names are not botanical evidence.
+        "acer" | "tilia" | "fraxinus" | "salix" | "ulmus" | "aesculus" | "robinia" | "platanus"
+        | "prunus" | "malus" | "pyrus" | "sorbus" | "juglans" | "castanea" | "corylus"
+        | "crataegus" | "ginkgo" | "ailanthus" | "morus" | "catalpa" => S_DECIDUOUS,
         "eucalyptus" | "corymbia" | "angophora" => S_EUCALYPTUS,
         "phoenix" | "washingtonia" | "trachycarpus" | "cocos" | "syagrus" | "roystonea" | "chamaerops" | "butia"
         | "livistona" | "sabal" | "archontophoenix" | "dypsis" | "brahea" | "jubaea" | "elaeis" | "areca"
@@ -145,11 +149,47 @@ fn tag<'a>(m: &'a serde_json::Map<String, serde_json::Value>, k: &str) -> &'a st
     m.get(k).and_then(|v| v.as_str()).unwrap_or("")
 }
 
+fn named_slot(value: &str) -> u8 {
+    // OSM permits lists. Only agree on a rendering group when every entry supports it; never select
+    // the first listed species arbitrarily (Quercus robur;Quercus ilex has different foliage).
+    let mut slot = UNKNOWN;
+    for (i, name) in value.split(';').enumerate() {
+        let (g, e) = words_lower(name);
+        let next = genus_slot(&g, &e);
+        if next == UNKNOWN || (i > 0 && next != slot) { return UNKNOWN; }
+        slot = next;
+    }
+    slot
+}
+
+fn tree_slot(m: &serde_json::Map<String, serde_json::Value>, lc: u8) -> u8 {
+    // A precise taxon must beat a bare genus: Populus tremula is an aspen, Quercus ilex evergreen.
+    // Localised scientific tags are read before genus too; no guessed epithet is paired with another genus.
+    for key in ["species", "species:la", "taxon", "genus", "genus:la"] {
+        let value = tag(m, key);
+        let s = named_slot(value);
+        if s != UNKNOWN { return s; }
+        // A mixed list is not resolved by its genus (e.g. deciduous and evergreen Quercus).
+        if value.contains(';') {
+            return match lc & 3 {
+                LEAF_NEEDLE => S_CONIFER,
+                LEAF_BROAD => S_DECIDUOUS,
+                _ => UNKNOWN,
+            };
+        }
+    }
+    match lc & 3 {
+        LEAF_NEEDLE => S_CONIFER,
+        LEAF_BROAD => S_DECIDUOUS,
+        _ => UNKNOWN,
+    }
+}
+
 /// Per feature's tags (Overture's source_tags as JSON text; "" none): (species slot or UNKNOWN, leaf code, height m,
 /// crown diameter m, circumference m), NaN where not tagged or not plausible (height 1-120 m, crown 0.5-60 m,
 /// circumference 0.05-25 m). The slot: the genus's (genus, else species' or taxon's first word) where it has a stock
-/// shape; else the leaf type's (needleleaved: S_CONIFER, broadleaved: S_DECIDUOUS); else S_DECIDUOUS for any other
-/// named genus (every conifer genus has its own slot); else UNKNOWN.
+/// shape, with species/taxon before genus; else the leaf type's (needleleaved: S_CONIFER, broadleaved: S_DECIDUOUS);
+/// otherwise UNKNOWN (an unrecognised name is not evidence of a broadleaf).
 #[pyfunction]
 pub fn natural_tree_info<'py>(py: Python<'py>, tags: Vec<String>)
         -> (Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<f32>>, Bound<'py, PyArray1<f32>>,
@@ -168,33 +208,7 @@ pub fn natural_tree_info<'py>(py: Python<'py>, tags: Vec<String>)
         };
         let lc = leaf_code(tag(m, "leaf_type"), tag(m, "leaf_cycle"));
         leaf[i] = lc;
-        let mut s = UNKNOWN;
-        let mut named = false;
-        for key in ["genus", "species", "taxon", "genus:la", "species:la"] {
-            let val = tag(m, key);
-            if val.is_empty() {
-                continue;
-            }
-            let (g, e) = words_lower(val);
-            named |= !g.is_empty();
-            let e = if key == "genus" || key == "genus:la" {
-                words_lower(tag(m, "species")).1
-            } else { e };
-            s = genus_slot(&g, &e);
-            if s != UNKNOWN {
-                break;
-            }
-        }
-        if s == UNKNOWN {
-            // (a named genus without a shape of its own: a broadleaf, the conifers' genera all have theirs)
-            s = match lc & 3 {
-                LEAF_NEEDLE => S_CONIFER,
-                LEAF_BROAD => S_DECIDUOUS,
-                _ if named => S_DECIDUOUS,
-                _ => UNKNOWN,
-            };
-        }
-        slot[i] = s;
+        slot[i] = tree_slot(m, lc);
         let hv = parse_len(tag(m, "height"), 1e9);
         if (1.0..=120.0).contains(&hv) {
             h[i] = hv as f32;
@@ -1107,7 +1121,7 @@ mod tests {
         assert_eq!(genus_slot("quercus", "robur"), S_OAK);
         assert_eq!(genus_slot("populus", "tremula"), S_BIRCH);
         assert_eq!(genus_slot("populus", "nigra"), S_POPLAR);
-        assert_eq!(genus_slot("platanus", "hispanica"), UNKNOWN);
+        assert_eq!(genus_slot("platanus", "hispanica"), S_DECIDUOUS);
         assert_eq!(words_lower("Platanus × hispanica"), ("platanus".into(), "hispanica".into()));
         assert_eq!(words_lower("Tilia 'Greenspire'"), ("tilia".into(), "".into()));
     }
@@ -1118,5 +1132,33 @@ mod tests {
         assert_eq!(leaf_code("needleleaved", ""), LEAF_NEEDLE);
         assert_eq!(leaf_code("", "evergreen"), CYCLE_EVERGREEN);
         assert_eq!(leaf_code("mixed", "mixed"), LEAF_MIXED | CYCLE_MIXED);
+    }
+
+    #[test]
+    fn precise_taxon_beats_genus() {
+        for (tags, expected) in [
+            (r#"{"genus":"Populus","species":"Populus tremula"}"#, S_BIRCH),
+            (r#"{"genus":"Quercus","species:la":"Quercus ilex"}"#, S_HOLM_OAK),
+            (r#"{"genus":"Quercus","taxon":"Quercus suber"}"#, S_HOLM_OAK),
+            (r#"{"genus":"Pinus","species":"Picea abies"}"#, S_FIR),
+            (r#"{"species":"Betula pendula"}"#, S_BIRCH),
+            (r#"{"species":"Tilia cordata"}"#, S_DECIDUOUS),
+            (r#"{"genus":"not_identified"}"#, UNKNOWN),
+        ] {
+            let v: serde_json::Value = serde_json::from_str(tags).unwrap();
+            assert_eq!(tree_slot(v.as_object().unwrap(), 0), expected, "{tags}");
+        }
+    }
+
+    #[test]
+    fn lists_require_agreement_and_unknown_can_use_leaf_evidence() {
+        assert_eq!(named_slot("Quercus robur; Quercus petraea"), S_OAK);
+        assert_eq!(named_slot("Quercus robur;Quercus ilex"), UNKNOWN);
+        assert_eq!(named_slot("Pinus sylvestris;unidentified"), UNKNOWN);
+        let v = serde_json::json!({"genus": "unidentified"});
+        assert_eq!(tree_slot(v.as_object().unwrap(), LEAF_NEEDLE), S_CONIFER);
+        assert_eq!(tree_slot(v.as_object().unwrap(), LEAF_BROAD), S_DECIDUOUS);
+        let mixed = serde_json::json!({"genus": "Quercus", "species": "Quercus robur;Quercus ilex"});
+        assert_eq!(tree_slot(mixed.as_object().unwrap(), 0), UNKNOWN);
     }
 }

@@ -1,0 +1,16 @@
+{
+  "eastern": 3968,
+  "items": 3968,
+  "shapes": {
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/./bne_tree_birch_a_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_beech_a_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_beech_b_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_birch_a_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_birch_b_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_birch_tall_b_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_maple_a_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_maple_b_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_oak_a_bark_v3": true,
+    "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bne_tree_oak_b_bark_v3": true
+  }
+}

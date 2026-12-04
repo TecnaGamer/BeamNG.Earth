@@ -2097,11 +2097,13 @@ TILT_STRIDE = 10            # a tile with vines: FLAT_STRIDE's numbers and the i
 def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
     """tile_items' rows [group, x, y, z, yaw, scale, height, rank] (as_json: their JsonRows text), each with its
     [pitch, roll] after them when tilt (_vine_tilt: a tile with vines) is given; the stride is the row's length."""
+    import easterntrees
+    group = easterntrees.route(it.group, it.lat, it.lon, GROUPS)
     if as_json:
         # Rust: the same text json.dumps would write for the rows below, without a Python list per tree
         fast.require(0, "veg_rows_json")
         f64 = lambda a: np.ascontiguousarray(a, np.float64)     # noqa: E731
-        text = fast._ef.veg_rows_json(np.ascontiguousarray(it.group, np.int64), f64(e), f64(n), f64(z),
+        text = fast._ef.veg_rows_json(np.ascontiguousarray(group, np.int64), f64(e), f64(n), f64(z),
                                       f64(it.yaw), f64(it.scale), f64(it.height), f64(it.rank))
         if tilt is not None:
             # (the native module's rows with the tilt spliced in: only a tile with vines, and no rebuild of earthfast)
@@ -2115,7 +2117,7 @@ def _tile_rows(it, e, n, z, tilt, as_json, clat, clon):
         return out
     rows = [[int(g), round(float(a), 2), round(float(b), 2), round(float(c), 2), round(float(yw), 1),
              round(float(sc), 3), round(float(h), 1), round(float(r), 4)]
-            for g, a, b, c, yw, sc, h, r in zip(it.group, e, n, np.asarray(z), it.yaw, it.scale, it.height, it.rank)]
+            for g, a, b, c, yw, sc, h, r in zip(group, e, n, np.asarray(z), it.yaw, it.scale, it.height, it.rank)]
     if tilt is not None:
         for row, p, r in zip(rows, tilt[0], tilt[1]):
             row += [round(float(p), 1), round(float(r), 1)]
@@ -2219,8 +2221,11 @@ def flat_json(rows):
 
 
 def groups_list():
-    """The tiles' group names: the natural ones only while a BNE_NATURAL_* switch the cells see is on (the files as
-    before while off)."""
+    """Wire names in stable slots, including the eastern aliases after the existing natural slots."""
+    import easterntrees
+    if easterntrees.ON:
+        # Keep the natural slots even while their producer is off: eastern wire IDs follow them.
+        return list(GROUPS + easterntrees.GROUPS)
     return list(GROUPS if natural.VEG_ON else BASE_GROUPS)
 
 
