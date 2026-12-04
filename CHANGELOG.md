@@ -128,7 +128,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
-- The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name (such a zip is now skipped).
+- The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name. A mod zip that
+  cannot be read at all now leaves the ground textures a mod could replace to the game.
+- The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should
+  be rejected and deleted like any other bad download.
 - The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
   cells (it now orders them the same way every time). Not something a player sees in the game.
 - **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a

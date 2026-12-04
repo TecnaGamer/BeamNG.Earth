@@ -1116,9 +1116,12 @@ def check_mod_zip(path):
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
-            if z.testzip() is not None:
+            try:
+                if z.testzip() is not None:
+                    return "the downloaded file is a damaged zip (deleted)"
+            except addonrun.ZIP_ERRORS:     # (damaged compressed data: zlib.error, EOFError; tq273)
                 return "the downloaded file is a damaged zip (deleted)"
-    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, ValueError):
+    except addonrun.ZIP_ERRORS:
         return "the downloaded file is not a zip (deleted)"
     if not names:
         return "the downloaded zip is empty (deleted)"

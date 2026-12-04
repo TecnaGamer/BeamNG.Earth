@@ -371,6 +371,28 @@ class StageTest(Base):
                 f.write(data)
             self.assertEqual(addons.check_mod_zip(p) == "", ok, data[:20])
 
+    def test_check_mod_zip_damaged_data(self):
+        """tq273 (Codex r273 P2): damaged compressed data (zlib.error) is a rejected download, not an exception."""
+        import struct
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("lua/ge/extensions/someMod/core.lua", b"return {} " * 200)
+        raw = b.getvalue()
+        zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo("lua/ge/extensions/someMod/core.lua")
+        n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+        at = zi.header_offset + 30 + n + m
+        bad = raw[:at] + b"\xff" * zi.compress_size + raw[at + zi.compress_size:]
+        p = os.path.join(self.tmp.name, "z.zip")
+        with open(p, "wb") as f:
+            f.write(bad)
+        self.assertIn("damaged", addons.check_mod_zip(p))
+        sha = hashlib.sha256(bad).hexdigest()
+        rel = dict(REL2, assets=[asset("build-2", sha, len(bad))])
+        a = self.make({r"/releases\?": [(200, {}, releases_json(rel), 0)]})
+        with self.assertRaisesRegex(addons.AddonError, "damaged"):
+            self.stage(a, body=bad)
+        self.assertFalse(any("bnge" in n or "some-mod" in n for n in os.listdir(self.mods(""))), "deleted")
+
     def test_applied_cleans_up(self):
         a = self.make()
         m = self.stage(a)

@@ -518,26 +518,103 @@ class PrefillTest(unittest.TestCase):
         self.assertEqual(len(r["written"]), 1, r)                                       # the macro colour only
 
 
-class OverlayZipTest(unittest.TestCase):
-    """One mod zip with an entry name that is flagged UTF-8 but is not (a cp1252 quote) must not stop the others."""
+def _zip_bytes(names, deflate_member=None, compress=zipfile.ZIP_STORED):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compress) as z:
+        for n in names:
+            z.writestr(n, (b"pixels " * 400) if n == deflate_member else b"x")
+    return buf.getvalue()
 
-    def test_odd_zip_name_is_skipped(self):
+
+def zlib_corrupt(raw, member):
+    """The zip's bytes with member's deflate stream replaced by 0xff (BTYPE 11: zlib.error 'invalid block type')."""
+    import struct
+    zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo(member)
+    n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+    at = zi.header_offset + 30 + n + m
+    return raw[:at] + b"\xff" * zi.compress_size + raw[at + zi.compress_size:]
+
+
+class OverlayZipTest(unittest.TestCase):
+    """tq273: a mod zip whose entry list zipfile cannot read (a name flagged UTF-8 that is not) must not stop the
+    prefill, and must never count as 'no overlay' (Codex r273 P2): its readable paths stay overlays, and a zip whose
+    entries cannot be listed at all makes every /assets/materials/ and /levels/ source count as replaced."""
+
+    ODD = "assets/materials/it\u2019s.png"           # (flag 0x800, UTF-8 e2 80 99 -> 0x91: no UTF-8)
+
+    def odd_zip(self, names):
+        raw = _zip_bytes(names)
+        self.assertEqual(raw.count(b"\xe2\x80\x99"), 2)
+        return raw.replace(b"\xe2\x80\x99", b"\x91zz")     # (local + central name)
+
+    def mods(self, d, files):
+        os.makedirs(os.path.join(d, "mods", "sub"), exist_ok=True)
+        for name, raw in files.items():
+            with open(os.path.join(d, "mods", name), "wb") as f:
+                f.write(raw)
+
+    def test_odd_zip_keeps_its_valid_paths(self):
         with tempfile.TemporaryDirectory() as d:
-            mods = os.path.join(d, "mods")
-            os.makedirs(mods)
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w") as z:
-                z.writestr("assets/materials/it\u2019s.png", b"x")      # (flag 0x800, UTF-8 e2 80 99)
-            raw = buf.getvalue()
-            self.assertEqual(raw.count(b"\xe2\x80\x99"), 2)
-            with open(os.path.join(mods, "odd.zip"), "wb") as f:
-                f.write(raw.replace(b"\xe2\x80\x99", b"\x91zz"))     # (local + central name: 0x91 is no UTF-8)
+            self.mods(d, {"odd.zip": self.odd_zip([self.ODD, "assets/materials/terrain/Rock_d.png", "lua/x.lua"]),
+                          "sub/good.zip": _zip_bytes(["levels/some/art/a.png"])})
             with self.assertRaises(UnicodeDecodeError):
-                zipfile.ZipFile(os.path.join(mods, "odd.zip"))
-            with zipfile.ZipFile(os.path.join(mods, "good.zip"), "w") as z:
-                z.writestr("levels/some/art/a.png", b"x")
+                zipfile.ZipFile(os.path.join(d, "mods", "odd.zip"))
             src = tp.Sources(d, None)
-            self.assertEqual(src._overlay_index(), {"levels/some/art/a.png"})
+            idx = src._overlay_index()
+            self.assertIn("assets/materials/terrain/rock_d.png", idx, "the odd zip's valid override stays")
+            self.assertIn("levels/some/art/a.png", idx, "the good zip beside it")
+            self.assertNotIn("lua/x.lua", idx)
+            self.assertFalse(src._overlay_unknown)
+            self.assertTrue(src.overridden("/assets/materials/terrain/Rock_d.png"))
+            self.assertTrue(src.overridden("/levels/some/art/a.png"))
+            self.assertFalse(src.overridden("/assets/materials/terrain/Grass_d.png"), "an unrelated pack still fills")
+
+    def test_tolerant_names_match_zipfile(self):
+        raw = _zip_bytes(["a/b.png", "levels/\u00e9t\u00e9/x.png", "dir/", "c\\d.png", "z/" + "q" * 300])
+        buf = io.BytesIO(b"SFX stub " * 7 + raw)          # (data before the zip, as a self-extractor has)
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            want = [n.replace("\\", "/") for n in z.namelist()]
+        self.assertEqual(tp.zip_names_tolerant(io.BytesIO(raw)), want)
+        self.assertEqual(tp.zip_names_tolerant(buf), want)
+        odd = tp.zip_names_tolerant(io.BytesIO(self.odd_zip([self.ODD, "levels/k.png"])))
+        self.assertEqual(odd, ["assets/materials/it\u00e6zzs.png", "levels/k.png"], "odd name as cp437, same bytes")
+
+    def test_unreadable_zip_fails_closed(self):
+        good = _zip_bytes(["assets/materials/terrain/Rock_d.png", "levels/some/art/a.png"])
+        cut = good[:good.index(b"PK\x01\x02") + 10]       # (truncated inside its central directory)
+        size = int.from_bytes(good[-10:-6], "little")       # (the end record's directory size, 4 too large)
+        bad_cd = good[:-10] + (size + 4).to_bytes(4, "little") + good[-6:]
+        for name, raw in (("cut.zip", cut), ("junk.zip", b"not a zip at all"),
+                          ("cd.zip", bad_cd)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.mods(d, {name: raw, "sub/fine.zip": _zip_bytes(["levels/other/b.png"])})
+                src = tp.Sources(d, None)
+                self.assertIn("levels/other/b.png", src._overlay_index())
+                self.assertTrue(src._overlay_unknown)
+                self.assertTrue(src.overridden("/assets/materials/terrain/Grass_d.png"))
+                self.assertTrue(src.overridden("/levels/beamng_earth/art/x.png"))
+                self.assertFalse(src.overridden("/temp/beamng_earth/x.png"), "the server's own squares still fill")
+                self.assertFalse(src.overridden("/art/x.png"))
+
+    def test_off_mod_unreadable_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.mods(d, {"broken.zip": b"junk", "db.json": json.dumps({"mods": {"broken": {"active": False}}})
+                          .encode()})
+            src = tp.Sources(d, None)
+            self.assertFalse(src.overridden("/levels/a/b.png"), "a mod the game has off is not mounted")
+
+    def test_corrupt_stock_member_skips_one_pack(self):
+        with tempfile.TemporaryDirectory() as d:
+            mat = os.path.join(d, "game", "content", "assets", "materials")
+            os.makedirs(mat)
+            raw = _zip_bytes(["assets/materials/terrain/a.png", "assets/materials/terrain/b.png"],
+                             deflate_member="assets/materials/terrain/a.png", compress=zipfile.ZIP_DEFLATED)
+            with open(os.path.join(mat, "terrain.zip"), "wb") as f:
+                f.write(zlib_corrupt(raw, "assets/materials/terrain/a.png"))
+            src = tp.Sources(d, os.path.join(d, "game"))
+            self.assertIsNone(src.read("/assets/materials/terrain/a.png"), "a damaged member: no source")
+            self.assertEqual(src.read("/assets/materials/terrain/b.png"), b"x")
+            src.close()
 
 
 if __name__ == "__main__":

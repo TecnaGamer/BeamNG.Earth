@@ -46,9 +46,11 @@ import json
 import logging
 import os
 import re
+import struct
 import sys
 import time
 import zipfile
+import zlib
 
 import numpy as np
 
@@ -258,6 +260,55 @@ def wet_layer_keys(materials, lua_text, px, base_sizes=BASE_SIZES):
     return out
 
 
+# What reading a zip someone else made can raise (as addonrun.ZIP_ERRORS; tq273): never this module's end.
+ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, ValueError,
+              struct.error)
+
+
+def zip_names_tolerant(f):
+    """The entry names of a zip (an open binary file) read from its central directory as zipfile does (the end
+    record's directory size, so data before the zip is allowed), but a name flagged UTF-8 that is not is decoded as
+    cp437 instead of raising: its bytes are kept, and every valid name keeps its path (tq273, Codex r273: one odd name
+    must not hide a mod's other overrides). Backslashes become /. None when the directory cannot be read (no end
+    record, several disks, Zip64, a bad entry header, truncated): the caller treats the zip's contents as unknown."""
+    f.seek(0, os.SEEK_END)
+    size = f.tell()
+    tail_at = max(0, size - (22 + 65535))
+    f.seek(tail_at)
+    tail = f.read()
+    at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or len(tail) - at < 22:
+        return None
+    _, disk, cd_disk, n_disk, n_total, cd_size, cd_off, _ = struct.unpack_from("<4s4H2LH", tail, at)
+    if disk or cd_disk or n_disk != n_total or 0xFFFF in (n_disk, n_total) or 0xFFFFFFFF in (cd_size, cd_off):
+        return None                     # (several disks or Zip64: not read here)
+    start = tail_at + at - cd_size
+    if start < 0:
+        return None
+    f.seek(start)
+    cd = f.read(cd_size)
+    if len(cd) != cd_size:
+        return None
+    names, pos = [], 0
+    while pos < cd_size:
+        if cd_size - pos < 46 or cd[pos:pos + 4] != b"PK\x01\x02":
+            return None
+        flags, = struct.unpack_from("<H", cd, pos + 8)
+        n, m, k = struct.unpack_from("<3H", cd, pos + 28)
+        raw = cd[pos + 46:pos + 46 + n]
+        if len(raw) != n:
+            return None
+        try:
+            name = raw.decode("utf-8") if flags & 0x800 else raw.decode("cp437")
+        except UnicodeDecodeError:
+            name = raw.decode("cp437")  # (the odd name: any bytes decode, the same on every platform)
+        names.append(name.split("\x00", 1)[0].replace("\\", "/"))
+        pos += 46 + n + m + k
+    if len(names) != n_total:
+        return None
+    return names
+
+
 # --- the sources -------------------------------------------------------------------------------------------------
 class Sources:
     """VFS paths -> (bytes, mtime) from the game's archives (content/assets/materials/<x>.zip), the installed mod
@@ -267,6 +318,7 @@ class Sources:
         self.user_dir, self.game_dir, self.mod_src = user_dir, game_dir, mod_src
         self._zips = {}
         self._overlay = None
+        self._overlay_unknown = False   # (a mounted mod whose files could not be listed: every overlay prefix counts)
 
     # Overlays (Codex review 2026-11-14): the game's VFS lets the user folder and mounted mods replace a stock or level
     # file, and the cache key is the path alone, so a pack made here from the stock pixels would be taken by the game
@@ -286,12 +338,43 @@ class Sources:
         except (OSError, ValueError, AttributeError):
             return set()
 
+    def _zip_overlay_names(self, path):
+        """A mod zip's entry names (lower case, /, no leading /), or None when they cannot be listed reliably."""
+        try:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+        except ZIP_ERRORS as e:         # (a name flagged UTF-8 that is not, a damaged or truncated zip)
+            try:
+                with open(path, "rb") as f:
+                    names = zip_names_tolerant(f)
+            except ZIP_ERRORS:
+                names = None
+            log.log(logging.DEBUG if names is not None else logging.WARNING,
+                    "terrain prefill: mod zip %s: %s: %s", os.path.basename(path), type(e).__name__,
+                    "its names read leniently" if names is not None else
+                    "its files are unknown, so no pack whose sources a mod can replace is made")
+            if names is None:
+                return None
+        return [n.replace("\\", "/").lower().lstrip("/") for n in names]
+
     def _overlay_index(self):
+        """The VFS paths (lower case) a mounted mod or unpacked mod replaces. A mod whose files cannot be listed (a
+        damaged zip, an unreadable folder) sets _overlay_unknown: it could replace any of them (tq273, Codex r273:
+        never 'no overlay', or a pack of the stock pixels would sit at the key of the mod's texture after a repair).
+        The set and the flag are unions over the mods: the walk's order does not change them."""
         if self._overlay is None:
             found = set()
+            unknown = False
             off = self._inactive_mods()
             mods = os.path.join(self.user_dir or "", "mods")
-            for dirpath, dirnames, filenames in os.walk(mods):
+
+            def walk_error(e):          # (os.walk would skip an unreadable folder silently)
+                nonlocal unknown
+                if not (isinstance(e, FileNotFoundError) and os.path.normpath(e.filename or "") == os.path.normpath(
+                        mods)):
+                    log.warning("terrain prefill: mods folder %s: %s", e.filename, e)
+                    unknown = True      # (no mods folder at all is no mod; anything else might be one)
+            for dirpath, dirnames, filenames in os.walk(mods, onerror=walk_error):
                 rel_dir = os.path.relpath(dirpath, mods)
                 if rel_dir.split(os.sep)[:2] == ["unpacked", MOD_NAME]:
                     dirnames[:] = []
@@ -303,7 +386,7 @@ class Sources:
                         continue            # (off in the mod manager: not mounted)
                     if os.path.isdir(os.path.join(root, *OUR_CODE.split("/"))):
                         continue            # (a copy of BeamNG.Earth under another name)
-                    for sub, _, files in os.walk(root):
+                    for sub, _, files in os.walk(root, onerror=walk_error):
                         for name in files:
                             vfs = os.path.relpath(os.path.join(sub, name), root).replace(os.sep, "/").lower()
                             if vfs.startswith(self.OVERLAY_PREFIXES):
@@ -313,22 +396,23 @@ class Sources:
                     if not name.lower().endswith(".zip") or name.lower() == MOD_NAME + ".zip" \
                             or name.lower()[:-4] in off:
                         continue
-                    try:
-                        with zipfile.ZipFile(os.path.join(dirpath, name)) as z:
-                            names = [n.lower().lstrip("/") for n in z.namelist()]
-                            if any(n.startswith(OUR_CODE.lower()) for n in names):
-                                continue    # (a copy of BeamNG.Earth: a BeamMP server's download of it, a renamed zip)
-                            found.update(n for n in names if n.startswith(self.OVERLAY_PREFIXES))
-                    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError) as e:
-                        # (ValueError covers UnicodeDecodeError: a name flagged UTF-8 that is not; skip just that zip)
-                        log.debug("terrain prefill: skipped mod zip %s: %s", name, e)
-            self._overlay = found
+                    names = self._zip_overlay_names(os.path.join(dirpath, name))
+                    if names is None:
+                        unknown = True
+                        continue
+                    if any(n.startswith(OUR_CODE.lower()) for n in names):
+                        continue    # (a copy of BeamNG.Earth: a BeamMP server's download of it, a renamed zip)
+                    found.update(n for n in names if n.startswith(self.OVERLAY_PREFIXES))
+            self._overlay, self._overlay_unknown = found, unknown
         return self._overlay
 
     def overridden(self, vfs):
-        """Does a mod (not ours) or a loose file in the user folder replace this source in the game's VFS?"""
+        """Does a mod (not ours) or a loose file in the user folder replace this source in the game's VFS? (Yes for
+        any /assets/materials/ or /levels/ source while a mounted mod's files are unknown.)"""
         rel = vfs.lstrip("/")
         if rel.lower() in self._overlay_index():
+            return True
+        if self._overlay_unknown and rel.lower().startswith(self.OVERLAY_PREFIXES):
             return True
         if vfs.startswith(("/assets/", "/levels/")):  # (a loose user-folder file over the stock or the level's own; the
             # /temp/ squares are the server's own files there: the source itself, not an overlay)
@@ -347,7 +431,7 @@ class Sources:
             try:
                 z = zipfile.ZipFile(path)
                 self._zips[sub] = (z, {n.lower(): n for n in z.namelist()}, os.path.getmtime(path))
-            except (OSError, zipfile.BadZipFile, ValueError) as e:
+            except ZIP_ERRORS as e:
                 if self.game_dir:
                     log.debug("terrain prefill: %s: %s", path, e)
                 self._zips[sub] = (None, {}, 0.0)
@@ -379,7 +463,13 @@ class Sources:
         if vfs.startswith("/assets/materials/"):
             z, names, _ = self._zip(vfs.split("/")[3])
             real = names.get(vfs[1:].lower())
-            return z.read(real) if z is not None and real is not None else None
+            if z is None or real is None:
+                return None
+            try:
+                return z.read(real)
+            except ZIP_ERRORS as e:     # (a damaged member of the game's own zip: that pack is left to the game)
+                log.warning("terrain prefill: %s: %s: %s", vfs, type(e).__name__, e)
+                return None
         p = self._file(vfs)
         if not p:
             return None

@@ -52,6 +52,24 @@ class SheetTest(unittest.TestCase):
             hklidar.Sheet(tiff_zip(np.zeros((4, 4), np.float32), X0, Y0, compression=8))
 
 
+class DamagedSheetTest(unittest.TestCase):
+    """tq273: a sheet zip with damaged compressed data is a ValueError (both callers drop a bad sheet on it)."""
+
+    def test_zlib_damage(self):
+        import io
+        import struct
+        import zipfile
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("s.tif", b"II*\x00" + bytes(2000))
+        raw = b.getvalue()
+        zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo("s.tif")
+        n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+        at = zi.header_offset + 30 + n + m
+        with self.assertRaises(ValueError):
+            hklidar.Sheet(raw[:at] + b"\xff" * zi.compress_size + raw[at + zi.compress_size:])
+
+
 class Fetcher:
     """The sheet index (one sheet) and the sheet, slowly; counts the downloads."""
 

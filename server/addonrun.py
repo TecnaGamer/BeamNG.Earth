@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import zipfile
+import zlib
 
 log = logging.getLogger("addons")
 
@@ -38,6 +39,13 @@ STOCK_TOP = {"core", "ui", "gameplay", "career", "editor", "util", "freeroam", "
 CODE_MAX = 6000             # names sent at most (the Trucking mod has ~910)
 
 
+# What reading a zip someone else made can raise (tq273, Codex r273): a bad or truncated archive (BadZipFile, EOFError,
+# OSError), damaged compressed data (zlib.error), a CRC or size check (BadZipFile, RuntimeError: encrypted), a method
+# the zipfile module lacks (NotImplementedError), a name flagged UTF-8 that is not (UnicodeDecodeError, a ValueError).
+# Each one means "not a usable zip", never an exception for the caller.
+ZIP_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, NotImplementedError, ValueError)
+
+
 def mod_code(path, game_dir=None):
     """What a mod zip's GE Lua is, for loading it live: {extensions: [names of its own extensions: lua/ge/extensions/a/b.lua
     -> a_b], modules: [their require names: a/b], overrides: n (the game's own files it replaces: a restart applies
@@ -50,9 +58,9 @@ def mod_code(path, game_dir=None):
                 try:
                     raw = z.read("beamngEarth_addon.json")
                     manifest = json.loads(raw.decode("utf-8")) if len(raw) <= 64 * 1024 else None
-                except (ValueError, KeyError, RuntimeError):
+                except (KeyError,) + ZIP_ERRORS:        # (a damaged manifest alone: the code is still listed)
                     manifest = None
-    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, NotImplementedError):
+    except ZIP_ERRORS:
         return {"extensions": [], "modules": [], "overrides": 0, "ui": False, "vehicle": False, "manifest": None}
     ext, mods, over = [], [], 0
     pre = "lua/ge/extensions/"

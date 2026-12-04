@@ -273,6 +273,35 @@ class OptionsTest(unittest.TestCase):
         self.assertEqual(addons.parse_options(man["options"])[0]["default"], 3)
 
 
+class DamagedZipTest(unittest.TestCase):
+    """tq273 (Codex r273 P2): a mod zip whose compressed data is damaged (zlib.error, EOFError) is not a usable zip;
+    a damaged manifest alone leaves the mod's code listed (the Add-ons list must not go blank)."""
+
+    def zip_with(self, files, deflate):
+        import struct
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+            for n, data in files.items():
+                z.writestr(n, data)
+        raw = b.getvalue()
+        zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo(deflate)
+        n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+        at = zi.header_offset + 30 + n + m
+        return raw[:at] + b"\xff" * zi.compress_size + raw[at + zi.compress_size:]
+
+    def test_damaged_manifest(self):
+        d = tempfile.mkdtemp(prefix="modcode_")
+        p = os.path.join(d, "m.zip")
+        with open(p, "wb") as f:
+            f.write(self.zip_with({"lua/ge/extensions/m/core.lua": b"x",
+                                   addons.MANIFEST: json.dumps({"options": []}) * 40}, addons.MANIFEST))
+        with self.assertRaises(Exception):
+            zipfile.ZipFile(p).read(addons.MANIFEST)
+        c = addonrun.mod_code(p)
+        self.assertEqual(c["extensions"], ["m_core"], "its code is still known")
+        self.assertIsNone(c["manifest"])
+
+
 class Round7AddonEnvTest(unittest.TestCase):
     """tq259 round 7 (Codex r259f-ecore #1): an add-on's extra variables cannot replace the runner's parent guard, in
     any case variant (Windows keeps the last-inserted of a case-folded name)."""
