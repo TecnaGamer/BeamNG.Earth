@@ -190,11 +190,9 @@ def measure(name, threads=1, approach=None, plans_format=None):
         report = Report()
         with _conflict_named(store):
             _measure_ground(report, cells, site.frame, ground, roads)
-            structures = [s for surface, profiles in
-                          (("bridge", bridges), ("tunnel", tunnels))
-                          for fid, spec, xy, z, _lon in profiles.parts(cells, box)
-                          for s in [_structure(surface, fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
-                          if s is not None]
+            structures = [s for fid, spec, xy, z, _lon in bridges.parts(cells, box)
+                          for s in [_structure("bridge", fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
+                          if s is not None] + _tunnel_chains(tunnels, cells, box, ground)
             nodes = map_nodes(cells, site.frame)
             for st in structures:
                 _measure_structure(report, st, structures, ground, nodes)
@@ -386,8 +384,41 @@ def _structure(surface, fid, spec, xy, z, ground):
     return SimpleNamespace(surface=surface, fid=fid, spec=spec, xy=centre, z=zz)
 
 
+def _tunnel_chains(tunnels, cells, box, ground):
+    """One structure per tunnel chain (roads.TunnelProfiles' "<feature>.<chain>") with a covered section near box: its
+    whole line in section order on its floor, the covered sections' (parts) and the open ones' (open_parts: the road
+    drawn at the floor, the ground graded to it, grading's _open_tunnels; the ground itself is measured as the ground's,
+    _measure_ground). A tunnel road's profile is one curve between its two ends (the user, #412), and so it is
+    measured. Measured section by section, a change
+    that cut a tube into other sections renamed its parts and moved where each one's measure began and ended over the
+    same floor: a crest of the A23's tube under its tracks went from a bad part's to a new part's, a 3 cm bump past a
+    portal fell in or out of the measure with the sections' metre grid, a lead stopped after 1 m where another tube's
+    section joined (#412)."""
+    secs = {}
+    for open_, parts in ((False, tunnels.parts(cells, box)), (True, tunnels.open_parts(cells, box))):
+        for pid, spec, xy, z, _lon in parts:
+            chain, _, n = str(pid).rpartition("#")
+            xy = np.asarray(xy, np.float64)[:, :2]
+            secs.setdefault(chain, []).append((int(n), spec, xy, np.asarray(z, np.float64), open_))
+    out = []
+    for chain, lst in sorted(secs.items()):
+        lst.sort(key=lambda t: t[0])
+        if all(t[4] for t in lst):          # (all of it open: a road on the ground, measured as the ground's)
+            continue
+        xy, z = [lst[0][2]], [lst[0][3]]
+        for _n, _spec, sxy, sz, _open in lst[1:]:
+            if len(sxy) and float(dnp.hypot(*(sxy[0] - xy[-1][-1]))) < 1e-6:     # (a section begins where the last ends)
+                sxy, sz = sxy[1:], sz[1:]
+            xy.append(sxy)
+            z.append(sz)
+        st = _structure("tunnel", chain, lst[0][1], np.concatenate(xy), np.concatenate(z), ground)
+        if st is not None:
+            out.append(st)
+    return out
+
+
 def _feature(fid):
-    """The map feature of a part id: a tunnel's sections are "<feature>.<chain>#<k>"."""
+    """The map feature of a part id: a tunnel's are "<feature>.<chain>" (_tunnel_chains)."""
     return re.split(r"[.#]", fid, maxsplit=1)[0]
 
 
