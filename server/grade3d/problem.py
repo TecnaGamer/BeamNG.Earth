@@ -12,9 +12,12 @@ and the clearances), every coupling a constraint.
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
 - The junctions' ground (#230, samples.shared_ground): two roads on the ground the map joins, side by side on the way
   into their node, are on one pavement while their carriageways overlap, and one pavement holds one height at a
-  place. A sample of one and the other's line beside it differ by JUNCTION_GRADE times their distance at most (the
-  pavement between them leaning that much): a law ("lean"), as a clearance is, named by the two roads' stretch when
-  it cannot hold. The build lays one surface where carriageways overlap (grading.lane_surface), so the solve gives it
+  place. Where their carriageways overlap (their lines nearer than their travel lanes' half widths together) a sample
+  of one and the other's line beside it differ by SHARED_EPS_M at most: one surface (the build lays each carriageway
+  on its own road's surface, grading.lane_surface, so two heights there stepped where the two met: 0.17 to 0.32 m at
+  Prague, Tamar and the M1, 3.8 to 5 m apart, #502). Past the overlap, by JUNCTION_GRADE times how far ground lies
+  between their lanes more (the pavement between them leaning that much): a law ("lean"), as a clearance is, named
+  by the two roads' stretch when it cannot hold. The build lays one surface where carriageways overlap (grading.lane_surface), so the solve gives it
   one: held only by earthwork, the two were left 0.45 m apart on 1.3 m of shared pavement at Tamar and 0.75 m at
   Perth, a step or a 35 % lean across the wheel tracks (#321). So how far from the node each road is on the
   junction's ground depends on that grade and on how far the two move apart there. Not on a stretch where one passes
@@ -28,6 +31,7 @@ import numpy as np
 CLEAR_PAD_M = 1.5           # m past the upper's half width the lower is held under it (a shoulder, a parapet)
 MIN_STEP_M = 0.5            # m: a path whose step is shorter has no vertical curve
 MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least (a crossing at 15 deg reaches 4x as far)
+SHARED_EPS_M = 0.05         # m: two carriageways' heights apart where they overlap, at most (one surface; #502)
 JUNCTION_GRADE = 0.04       # the lean of a junction's ground between two of its roads, at most (a road eased onto its
                             # junction at this grade before: grading.JUNCTION_EASE_GRADE)
 
@@ -257,6 +261,12 @@ def shared(network, samples, couplings, laws):
             alone[c] = {pa: [m for m in marks.get(pa, ()) if (m[1], m[2]) in mine - theirs],
                         pb: [m for m in marks.get(pb, ()) if (m[1], m[2]) in theirs - mine]}
 
+    def lean_of(pa, ia, pb, jb, d):
+        # (one surface where their carriageways overlap; past it, the junction's grade over the ground between them)
+        la = float(network.members[samples.member[samples.of(pa)][ia]].lane)
+        lb = float(network.members[samples.member[samples.of(pb)][jb]].lane)
+        return SHARED_EPS_M + JUNCTION_GRADE * max(d - la - lb, 0.0)
+
     def off(p, i, other, marks_c):
         # (the most its laws must take path p's sample i off the other road's ground, other, for its own clearances)
         si = float(samples.s[samples.of(p)][i])
@@ -269,7 +279,7 @@ def shared(network, samples, couplings, laws):
         sa, sb = samples.of(pa), samples.of(pb)
         ta = float(laws.t[sa.start + ia])
         tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
-        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > JUNCTION_GRADE * d:
+        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > lean_of(pa, ia, pb, jb, d):
             stacked.add(c)
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
@@ -279,5 +289,5 @@ def shared(network, samples, couplings, laws):
         if not (ground[samples.member[sa][ia]] and ground[samples.member[sb][jb]]
                 and ground[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
             continue
-        out.append(((pa, ia, pb, jb, "lean", JUNCTION_GRADE * d, float(t)), int(c)))
+        out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, d), float(t)), int(c)))
     return out

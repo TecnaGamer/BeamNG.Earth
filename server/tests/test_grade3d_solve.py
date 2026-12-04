@@ -802,3 +802,19 @@ def test_a_railway_over_a_road_on_the_ground_takes_the_clearance_the_road_keeps_
     assert np.abs(sol.z[road] - 10.0).max() < 0.02, sol.z[road].min()
     (pu, iu, pl, il, _k, need), = [c for c in pr.couplings if c[4] == "ge"][:1]
     assert sol.z[sm.of(pu)][iu] - sol.z[sm.of(pl)][il] >= need - 1e-6
+
+
+def test_where_two_carriageways_overlap_they_are_one_surface():
+    # (#502: the junction's ground let two converging roads differ by its grade times their distance, and the build
+    # lays each carriageway on its own road's surface: a 0.17 to 0.32 m step where the two met, 3.8 to 5 m apart at
+    # Prague, Tamar and the M1. While their carriageways overlap, one surface; past it they part at the junction's grade
+    # over the ground between them)
+    net, sm, _lw, pr, sol, got = _run(_slip_road(), _hillside)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    slip = sm.of(net.at[key.index("slip")][0])
+    d, z = sm.xy[slip][:, 1], sol.z[slip]
+    over = (d > 0.5) & (d < 4.0 + 4.0)                    # (the two lanes' half widths: overlapping)
+    assert over.sum() >= 3
+    assert (np.abs(z[over] - 10.0) <= problem.SHARED_EPS_M + 1e-6).all(), (d[over], z[over])
