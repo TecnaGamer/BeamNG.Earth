@@ -5478,9 +5478,10 @@ class Server:
         log.info("snowy roads changed: road skins again for %d connections", n)
         return n
 
-    def snow_masks(self, anchor, tile, px, snow):
+    def snow_masks(self, anchor, tile, px, snow, pads):
         """A near far tile's paved ground (plow classes) and mapped water for its snow (snowcover.masks over its
-        texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse."""
+        texture's square, gutter included): (None, None) with no snow, a global tile, texels too coarse. pads: the
+        render's pad rings (_pad_rings of its tile_pads snapshot), never the pads kept since (tq276)."""
         if snow is None or isinstance(tile, farfield.GTile):
             return None, None
         node = tile.base if isinstance(tile, farfield.Piece) else tile
@@ -5488,7 +5489,8 @@ class Server:
         if not surfacemod.far_photo_roads(node.size, px):
             return None, None
         return snowcovermod.masks(anchor.frame, *imagerymod.gutter_square(x, y, node.size, px), px,
-                                  self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata)
+                                  self.surface if roadsmod.ROADS_IN_GROUND else None, self.road_widths, self.mapdata,
+                                  pads=list(pads or ()))
 
     def far_snow(self, anchor, tile):
         """The snow a far tile's texture is made with (snowcover.spec_for_square over tile_where's square; None while
@@ -7681,7 +7683,7 @@ class Server:
         if isinstance(photo, imagerymod.FarPhoto):
             frame, x0, y0, size = self.tile_where(anchor, tile)
             rock = rockfacemod.tile_inputs(frame, x0, y0, size, px, grid)
-            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow))
+            sl = snowcovermod.look_from_rock(snow, frame, rock, *self.snow_masks(anchor, tile, px, snow, pads))
             if isinstance(tile, farfield.GTile):
                 return photo.write(path, rock, imagerymod.FAR_SRGB, snow=sl)
             if not surfacemod.far_photo_roads(size, px):
@@ -7713,7 +7715,7 @@ class Server:
             g = None if grid is None else np.asarray(grid, np.float64)
             rgb = snowcovermod.apply_kept(snow, rgb, frame, *imagerymod.gutter_square(x0, y0, size, px), g, x0, y0,
                                           size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0,
-                                          *self.snow_masks(anchor, tile, px, snow))
+                                          *self.snow_masks(anchor, tile, px, snow, pads))
         return genground.write_far_dds(path, rgb, imagerymod.FAR_SRGB)
 
     def rock_faces(self, anchor, tile, px, rgb, grid):

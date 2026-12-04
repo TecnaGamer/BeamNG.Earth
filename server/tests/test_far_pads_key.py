@@ -167,6 +167,97 @@ class RenderUsesTheSnapshotTest(unittest.TestCase):
         self.assertEqual(seen, [[RING]])
 
 
+class SnowMasksUseTheSnapshotTest(unittest.TestCase):
+    """The winter snow's road mask inside a far render (earthd.Server.snow_masks in finish_tile_texture, the worker's
+    snowcover.masks in blockworker._far_tile_) draws the render's snapshot: pads a road tile publishes mid-render
+    (the live Surface.fuel_pads) never change the bytes, and the worker's mask has the pads its photo has."""
+    FRAME = (40.0005, -77.0005)
+
+    def live(self, rings):
+        return types.SimpleNamespace(fuel_pads=mock.Mock(return_value=list(rings)), gas_pads=True, bus_pads=True,
+                                     extra_pads=None, roads=lambda la, lo: ([], True), urban=None)
+
+    def tile(self):
+        return types.SimpleNamespace(bbox=(-500.0, -500.0, 500.0, 500.0), size=1000.0, level=0, key="t")
+
+    def patches(self, snowroad_on):
+        import snowroad
+        return [mock.patch.object(roadsmod, "ROADS_IN_GROUND", True),
+                mock.patch.object(surfacemod, "PHOTO_ROADS_MAX_TEXEL", 1e12),
+                mock.patch.object(surfacemod, "ROAD_MASK_MAX_TEXEL", 1e12),
+                mock.patch.object(snowroad, "ON", snowroad_on),
+                mock.patch.object(gg, "ON", False),
+                mock.patch.object(gg, "write_far_dds", lambda *a: 1)]
+
+    def run_patched(self, fn, snowroad_on):
+        import contextlib
+        import snowcover
+        got = []
+
+        def apply_kept(spec, rgb, *a):
+            got.append(None if a[-2] is None else np.asarray(a[-2]).tobytes())
+            return rgb
+        with contextlib.ExitStack() as st:
+            for p in self.patches(snowroad_on):
+                st.enter_context(p)
+            st.enter_context(mock.patch.object(snowcover, "apply_kept", apply_kept))
+            fn()
+        self.assertEqual(len(got), 1)
+        return got[0]
+
+    def in_process(self, live, snowroad_on):
+        import geodesy
+        s = types.SimpleNamespace(out_dir="/nonexistent", surface=live, road_widths=None, mapdata=None,
+                                  _pad_rings=earthd.Server._pad_rings)
+        s.snow_masks = lambda *a, **k: earthd.Server.snow_masks(s, *a, **k)
+        frame = geodesy.EnuFrame(*self.FRAME)
+        s.tile_where = lambda anchor, t: (frame, -500.0, -500.0, 1000.0)
+        s.rock_faces = lambda anchor, t, px, rgb, grid: rgb
+        s.road_faces = lambda anchor, t, px, rgb, pads=None: rgb
+        s.write_road_mask = lambda *a, **k: None
+        anchor = types.SimpleNamespace(frame=frame, lat=self.FRAME[0], lon=self.FRAME[1])
+        return self.run_patched(lambda: earthd.Server.finish_tile_texture(
+            s, anchor, self.tile(), 64, np.zeros((64, 64, 3), np.uint8), None, "far_x.dds", snow={"s": 1},
+            pads=[RING]), snowroad_on)
+
+    def worker(self, live, snowroad_on):
+        import imagery
+        built = types.SimpleNamespace(grid=None)
+        with mock.patch.object(blockworker, "_far_geometry", lambda *a: built), \
+                mock.patch.object(blockworker, "_imagery",
+                                  lambda tex: types.SimpleNamespace(quick_all=False, render=None)), \
+                mock.patch.object(blockworker, "_paint_surface", lambda: live), \
+                mock.patch.object(blockworker, "_s", types.SimpleNamespace(widths=None, md=None)), \
+                mock.patch.object(imagery, "render_far", mock.Mock(return_value=(np.zeros((64, 64, 3), np.uint8), ()))), \
+                mock.patch.object(surfacemod, "paint_square", lambda rgb, *a, **k: rgb):
+            return self.run_patched(lambda: blockworker._far_tile_(
+                1, *self.FRAME, self.tile(), 14, None, None, False, ff.V131,
+                {"px": 64, "pads": [RING], "path": "x", "snow": {"s": 1}}, None), snowroad_on)
+
+    def check(self, render):
+        for snowroad_on in (False, True):
+            before = self.live([])
+            after = self.live([RING2])              # (a station's road tile published its pads mid-render)
+            a = render(before, snowroad_on)
+            b = render(after, snowroad_on)
+            self.assertIsNotNone(a, "the snapshot's pad is in the snow's road mask")
+            self.assertEqual(a, b, f"pads published mid-render changed the bytes (snowroad.ON={snowroad_on})")
+            before.fuel_pads.assert_not_called()
+            after.fuel_pads.assert_not_called()
+
+    def test_in_process(self):
+        self.check(self.in_process)
+
+    def test_worker(self):
+        self.check(self.worker)
+
+    def test_genground_far_draws_no_pads(self):
+        """genground.render_far's squares (far_texel: FAR_MIN_T..FAR_MAX_T m) are coarser than the road mask's texel,
+        so its inputs() never reads a pad (surface.road_mask returns before them). Were that to change, its square
+        memo (_far_square, shared by tiles with different snapshots) would need the snapshot in its key."""
+        self.assertGreater(gg.FAR_MIN_T, surfacemod.ROAD_MASK_MAX_TEXEL)
+
+
 @mock.patch.object(gg, "ON", False)
 class OneSnapshotPerRenderTest(_ServerCase):
     """_make_tile and _retexture take the pads once: the key the texture is kept under and the render both get that

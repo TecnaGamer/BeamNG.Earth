@@ -5195,7 +5195,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         road = water = None
         if tex.get("snow") is not None and surfacemod.far_photo_roads(tile.size, px):     # (earthd.Server.snow_masks)
             road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
-                                          _s.widths, getattr(_s, "md", None))
+                                          _s.widths, getattr(_s, "md", None), pads=pads or ())
         n = rgb.write(tex["path"], rock, imagerymod.FAR_SRGB, paint=paint,
                       snow=snowcover.look_from_rock(tex.get("snow"), frame, rock, road, water))
         rgb = None
@@ -5232,7 +5232,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             road = water = None
             if surfacemod.far_photo_roads(tile.size, px):
                 road, water = snowcover.masks(frame, *sq, px, _paint_surface() if roadsmod.ROADS_IN_GROUND else None,
-                                              _s.widths, getattr(_s, "md", None))
+                                              _s.widths, getattr(_s, "md", None), pads=pads or ())
             rgb = snowcover.apply_kept(tex["snow"], rgb, frame, *sq, g, x0, y0,
                                        tile.size / (g.shape[1] - 1) if g is not None and g.ndim == 2 else 1.0, road,
                                        water)
