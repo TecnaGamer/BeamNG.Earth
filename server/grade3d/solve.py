@@ -172,47 +172,81 @@ GOES_ON_DEG = 35.0      # a path's end joined end to end to another's this near 
 
 
 def through(chains, couplings, off):
-    """The drive law's rows across a join: [(path, flat cols (k, 6), coef (k, 6), bound (k,))], chords() of the two
-    paths' lines run on through their joint where a path's end is joined to another's end ("eq") and the road goes on
-    (a turn of GOES_ON_DEG at most between them, read over a chord either side), each chord with a point on either
-    side of it. The measure reads a deck or a tunnel on into the one it joins, as a car drives it (drivability._lead):
-    held along each path alone, Vienna's Suedtiroler Platz bent its four decks' 0.84 g at the node where they meet."""
+    """The drive law's rows across a join: [(path, flat cols (k, 6), coef (k, 6), bound (k,))], chords() of the paths'
+    lines run on through their joint where a path's end is joined to another's end ("eq") and the road goes on: one
+    OSM way (chains' "way"), which the measure reads whole whatever its turns, or another going on straight (a turn of
+    GOES_ON_DEG at most). Each chord has a point on either side of the joint, read on through as many such joints as
+    it reaches (a short piece between two). Suedtiroler Platz's primary deck turns 67 degrees inside its way at that
+    node: two paths, a 0.2 m step at their joint. The measure reads a deck or a tunnel on into the one it
+    joins, as a car drives it (drivability._lead): held along each path alone, Vienna's Suedtiroler Platz bent its
+    four decks' 0.84 g at the node where they meet, a 9 m piece between two of their joints."""
     from . import laws as _laws
     C = _laws.DRIVE_CHORD_M
-    out = []
+
+    def ends(p):
+        n = len(chains[p]["t"])
+        return n, np.r_[0.0, np.cumsum(np.asarray(chains[p]["ds"], np.float64))]
+
+    def heading(p, e):
+        # (unit direction into path p from its end e (0: start, 1: end), over up to 2 C)
+        n, s = ends(p)
+        xy = np.asarray(chains[p]["xy"], np.float64)
+        k = np.flatnonzero(np.abs(s - (s[0] if e == 0 else s[-1])) <= 2.0 * C)
+        j = k[-1] if e == 0 else k[0]
+        v = xy[j] - xy[0 if e == 0 else n - 1]
+        return v / max(float(np.hypot(*v)), 1e-9)
+
+    cos = float(np.cos(np.radians(GOES_ON_DEG)))
+    link, joints = {}, []
     for c in couplings:
         if c[4] != "eq":
             continue
         pa, ia, pb, ib = c[:4]
-        A, B = chains[pa], chains[pb]
-        na, nb = len(A["t"]), len(B["t"])
-        if na < 2 or nb < 2:
+        na, nb = len(chains[pa]["t"]), len(chains[pb]["t"])
+        if pa == pb or na < 2 or nb < 2:
             continue
         ia, ib = ia % na, ib % nb
         if ia not in (0, na - 1) or ib not in (0, nb - 1):
             continue
-        # (each side ordered toward the joint: A's samples ending on it, B's from it on)
-        ka = np.arange(na) if ia == na - 1 else np.arange(na)[::-1]
-        kb = np.arange(nb) if ib == 0 else np.arange(nb)[::-1]
-        sa = np.r_[0.0, np.cumsum(np.asarray(A["ds"], np.float64))]
-        sb = np.r_[0.0, np.cumsum(np.asarray(B["ds"], np.float64))]
-        da = np.abs(sa[ka] - sa[ka[-1]])                                # (m from the joint along A, toward it)
-        db = np.abs(sb[kb] - sb[kb[0]])
-        # (as far as a chord across it reaches, and the sample past that its line runs on to)
-        reach = 2.0 * C + max(float(np.max(A["ds"])), float(np.max(B["ds"]))) + 1e-9
-        ka, kb = ka[da <= reach], kb[db <= reach]
-        if len(ka) < 2 or len(kb) < 2:
+        ea, eb = int(ia == na - 1), int(ib == nb - 1)
+        same = "way" in chains[pa] and "way" in chains[pb] and chains[pa]["way"][ia] == chains[pb]["way"][ib]
+        if not same and float(np.dot(heading(pa, ea), heading(pb, eb))) > -cos:
+            continue                                                    # (a turn into another road: not going on)
+        if (pa, ea) in link or (pb, eb) in link:
             continue
-        xa, xb = np.asarray(A["xy"], np.float64)[ka], np.asarray(B["xy"], np.float64)[kb]
-        ua, ub = xa[-1] - xa[0], xb[-1] - xb[0]
-        cos = float(np.dot(ua, ub) / max(float(np.hypot(*ua) * np.hypot(*ub)), 1e-9))
-        if cos < float(np.cos(np.radians(GOES_ON_DEG))):
+        link[(pa, ea)], link[(pb, eb)] = (pb, eb), (pa, ea)
+        joints.append(((pa, ea), (pb, eb)))
+
+    def run(p, e, reach):
+        # (flat indices and arc lengths walking away from path p's end e, on through further joints, reach m)
+        idx, ss, at, seen = [], [], 0.0, set()
+        while (p, e) not in seen:
+            seen.add((p, e))
+            n, s = ends(p)
+            k = np.arange(n) if e == 0 else np.arange(n)[::-1]
+            d = np.abs(s[k] - s[k[0]])
+            take = k[1:] if idx else k                                  # (a joint's sample once)
+            dd = d[1:] if idx else d
+            idx.append(off[p] + take)
+            ss.append(at + dd)
+            at += float(d[-1])
+            if at >= reach or (p, 1 - e) not in link:
+                break
+            p, e = link[(p, 1 - e)]
+        return np.concatenate(idx), np.concatenate(ss)
+
+    flat_drive = np.concatenate([np.asarray(c.get("drive", np.zeros(len(c["t"]))), np.float64) for c in chains])
+    out = []
+    for (pa, ea), (pb, eb) in joints:
+        reach = 2.0 * C + max(float(np.max(chains[pa]["ds"])), float(np.max(chains[pb]["ds"])))
+        fa, sa = run(pa, ea, reach)
+        fb, sb = run(pb, eb, reach)
+        keep_a, keep_b = sa <= reach + 1e-9, sb <= reach + 1e-9
+        fa, sa, fb, sb = fa[keep_a][::-1], -sa[keep_a][::-1], fb[keep_b][1:], sb[keep_b][1:]
+        flat, s = np.r_[fa, fb], np.r_[sa, sb]
+        if len(s) < 3:
             continue
-        da_, db_ = np.abs(sa[ka] - sa[ka[-1]]), np.abs(sb[kb] - sb[kb[0]])
-        s = np.r_[-da_, db_[1:]]                                        # (the joint at 0; B's first sample is it)
-        flat = np.r_[off[pa] + ka, off[pb] + kb[1:]]
-        drive = np.r_[np.asarray(A["drive"], np.float64)[ka], np.asarray(B["drive"], np.float64)[kb[1:]]]
-        cols, coef, bound = chords({"t": s, "ds": np.maximum(np.diff(s), 1e-3), "drive": drive})
+        cols, coef, bound = chords({"t": s, "ds": np.maximum(np.diff(s), 1e-3), "drive": flat_drive[flat]})
         if not len(bound):
             continue
         across = (s[cols[:, 0]] < -1e-9) & (s[cols[:, 5]] > 1e-9)      # (a chord with a point on either side)
@@ -607,7 +641,7 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R", "drive", "lo"):
+        for key in ("t", "w", "xy", "R", "drive", "lo", "way"):
             if key in ch:
                 ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):
