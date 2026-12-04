@@ -8121,6 +8121,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // road on the ground pushed aside eases as a lane's taper does)
     // 689: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
     // the main road's height at its edge (fork #379, #321); its ramp_m parameter gone
-    m.add("VERSION", 689)?;
+    // 690: specs.rs link_w, a link of two lanes or more at its class's lane width, RoadRules without LINK_M (fork #485);
+    // roadnet::widthlanes::width_rejected's third answer, twin (a one-way road's mapped width its lanes reject, kept
+    // for a twin to cap), and RoadRules.road_specs' re-width of one no twin pairs: its lanes' width (fork #496)
+    m.add("VERSION", 690)?;
     Ok(())
 }

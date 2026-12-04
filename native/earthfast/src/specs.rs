@@ -85,7 +85,6 @@ pub struct RoadRules {
     lane_w_default: f64,
     link_shoulder: f64,
     link_lane: f64,
-    link_m: Vec<(i64, f64)>,
     shoulder: f64,
     shoulder_wide: f64,
     shoulder_wide_lanes: f64,
@@ -127,7 +126,7 @@ impl RoadRules {
         let fl = r.flags;
         let lt = |l: Option<f64>| l.filter(|v| truthy(*v));        // (lanes or ...)
         if built && link && fl & (F_MOTORWAY | F_TRUNK) != 0 {
-            let x = lt(lanes).unwrap_or(if oneway { 1.0 } else { 2.0 }) * self.link_lane + 2.0 * self.link_shoulder;
+            let x = self.link_w(c, lt(lanes).unwrap_or(if oneway { 1.0 } else { 2.0 }));
             return match rule_w.filter(|v| truthy(*v)) {
                 Some(v) => if x > v { (x, false) } else { (v, true) },
                 None => (pmax(0.0, x), false),
@@ -178,15 +177,14 @@ impl RoadRules {
         (w, false)
     }
 
-    /// roads._link_width.
-    fn link_width(&self, lanes: i64) -> f64 {
-        for &(k, v) in &self.link_m {
-            if k == lanes {
-                return v;
-            }
-        }
-        let two = self.link_m.iter().find(|kv| kv.0 == 2).map(|kv| kv.1).unwrap_or(f64::NAN);
-        two + ((lanes - 2) as f64) * self.link_lane
+    /// A link's (a ramp's, a slip road's) paved width with its lanes (class c): its lanes between its shoulders. A
+    /// one-lane link's lane is LINK_LANE_M wide, so that a car can pass one stopped on it. A link of two lanes or more
+    /// already has that room, so each of its lanes is its class's lane width (#485). At LINK_LANE_M a lane, a two-lane
+    /// trunk link was 13.1 m: Voie AZ/16 and Voie AU/16 at the Porte Maillot, whose lines run 5.3 to 9.9 m apart, each
+    /// over the other's lanes.
+    fn link_w(&self, c: usize, lanes: f64) -> f64 {
+        let lane = if lanes > 1.0 { self.row(c).lw_or(self.lane_w_default) } else { self.link_lane };
+        lanes * lane + 2.0 * self.link_shoulder
     }
 
     /// roads.ring_width.
@@ -259,6 +257,7 @@ struct Layer<'a> {
     has_w: Vec<bool>,
     wv: Vec<f64>,
     osm_w: Vec<f64>,
+    w_twin: Option<Vec<bool>>, // a one-way road's mapped width kept only for a twin to cap (roads.width_twin, #496)
     osm_lanes: Vec<f64>,
     osm_ms: Vec<f64>,
     has_ow: Vec<bool>,
@@ -319,7 +318,7 @@ impl<'a> Layer<'a> {
         Ok(Layer {
             n, ll, co: us(co), ro: us(ro), po,
             cls: col(d, "cls", n)?, elig: col(d, "elig", n)?, has_w: col(d, "has_w", n)?, wv: col(d, "wv", n)?,
-            osm_w: col(d, "osm_w", n)?, osm_lanes: col(d, "osm_lanes", n)?, osm_ms: col(d, "osm_ms", n)?,
+            osm_w: col(d, "osm_w", n)?, w_twin: opt_col(d, "w_twin", n)?, osm_lanes: col(d, "osm_lanes", n)?, osm_ms: col(d, "osm_ms", n)?,
             has_ow: col(d, "has_ow", n)?, owv: col(d, "owv", n)?, has_k: col(d, "has_k", n)?, kv: col(d, "kv", n)?,
             ncon: opt_col(d, "ncon", n)?, lens: col(d, "lens", n)?, over: col(d, "over", n)?, gen: col(d, "gen", n)?,
             ring: col(d, "ring", n)?, radius: col(d, "radius", n)?, link: col(d, "link", n)?,
@@ -960,7 +959,7 @@ fn base_bridge(l: &Layer, rules: &RoadRules, i: usize, lanes: Option<i64>) -> (S
     let ow = l.has_ow[i];
     let link = l.link[i];
     if rule_w.is_none() && link {
-        rule_w = Some(rules.link_width(lanes.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
+        rule_w = Some(rules.link_w(c, lanes.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 }) as f64));
     }
     let (w, _) = rules.cw(c, l.built(kind), false, rule_w, ow, lanes.map(|v| v as f64), link);
     // (its speed limit as the ground spec reads it: the bridge is a stretch of the same road, and graded, signed and
@@ -988,10 +987,10 @@ fn built_of(b: &[bool]) -> PyResult<[bool; 4]> {
 impl RoadRules {
     /// names: STYLE's classes in order; tab (len(names), 12): width, oneway width, lane width, urban arterial, edge
     /// strip (NaN: none), then 0 / 1 in HIGHWAYS, PARKING_CLASSES, DUAL_CLASSES, MOUNTAIN_CLASSES, REGIONAL_CLASSES,
-    /// SE_GRAVEL_CLASSES, SE_NO_STRIPS; other_w: STYLE["unknown"]'s width; prm: the scalars by name; link_m: LINK_M.
+    /// SE_GRAVEL_CLASSES, SE_NO_STRIPS; other_w: STYLE["unknown"]'s width; prm: the scalars by name.
     #[new]
-    fn new(names: Vec<String>, tab: PyReadonlyArray2<'_, f64>, other_w: f64, prm: HashMap<String, f64>,
-           link_m: Vec<(i64, f64)>) -> PyResult<RoadRules> {
+    fn new(names: Vec<String>, tab: PyReadonlyArray2<'_, f64>, other_w: f64, prm: HashMap<String, f64>)
+           -> PyResult<RoadRules> {
         let t = tab.as_array();
         if t.nrows() != names.len() || t.ncols() != 12 {
             return Err(PyValueError::new_err("RoadRules: a row of 12 per class"));
@@ -1022,7 +1021,7 @@ impl RoadRules {
             index: names.iter().enumerate().map(|(k, v)| (v.clone(), k)).collect(), names, rows,
             other: ClassRow { w: other_w, ow: f64::NAN, lw: f64::NAN, ua: f64::NAN, es: f64::NAN, flags: 0 },
             lane_w_default: g("LANE_W_DEFAULT")?, link_shoulder: g("LINK_SHOULDER_M")?, link_lane: g("LINK_LANE_M")?,
-            link_m, shoulder: g("SHOULDER_M")?, shoulder_wide: g("SHOULDER_WIDE_M")?,
+            shoulder: g("SHOULDER_M")?, shoulder_wide: g("SHOULDER_WIDE_M")?,
             shoulder_wide_lanes: g("SHOULDER_WIDE_LANES")?, parking: g("PARKING_M")?,
             motorway_rural: g("MOTORWAY_RURAL_M")?, edge_strip: g("EDGE_STRIP_M")?, ring_lane: g("RING_LANE_M")?,
             ring_extra_lane: g("RING_EXTRA_LANE_M")?, ring_small_r: g("RING_SMALL_R_M")?,
@@ -1142,7 +1141,7 @@ impl RoadRules {
             let ow = l.has_ow[i];
             let link = l.link[i];
             if rule_w.is_none() && link {
-                rule_w = Some(self.link_width(ln.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 })));
+                rule_w = Some(self.link_w(c, ln.filter(|&v| v != 0).unwrap_or(if ow { 1 } else { 2 }) as f64));
             }
             let dir = l.dir(i);
             let mut kmh = if l.has_k[i] && l.kv[i] > 0.0 { Some(l.kv[i]) } else { None };
@@ -1267,7 +1266,25 @@ impl RoadRules {
                 sp.urban = false;
                 sp.median = None;
             }
-            dual(&l, self, &prm, &mut out, european, left_hand);
+            let paired = dual(&l, self, &prm, &mut out, european, left_hand);
+            // a one-way road's mapped width its lanes reject, kept for a twin to cap (roads.width_twin): no twin paired
+            // it, so it is judged against its lanes as any road, its lanes' width (Boston's Bowker ramp, one way, mapped
+            // 33.5 m, the overpass structure's width over its roadways: the grading held it as a 16.75 m half
+            // carriageway over the link beside it, #496; Storrow Drive's and Commonwealth Avenue's twins cap theirs)
+            if let Some(tw) = l.w_twin.as_ref() {
+                for i in 0..n {
+                    if !tw[i] || paired[i] != 0 {
+                        continue;
+                    }
+                    let Some(sp) = out[i].as_mut() else { continue };
+                    if !sp.oneway || med_truthy(sp.median) {
+                        continue;
+                    }
+                    sp.width = self.cw(sp.cls, l.built(sp.kind), sp.urban, None, sp.oneway,
+                                       sp.lanes.map(|v| v as f64), sp.link).0;
+                    sp.w32 = false;
+                }
+            }
             // a primary's divided carriageways built up on one side only: rural (after the pairing)
             for j in 0..n {
                 let Some(sp) = out[j].as_ref() else { continue };
