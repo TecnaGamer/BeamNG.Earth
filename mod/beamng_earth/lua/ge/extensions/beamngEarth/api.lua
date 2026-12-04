@@ -14,6 +14,8 @@
 --   onBeamNGEarthTeleported(info)     a teleport finished: info.lat / lon where the player is now
 --   onBeamNGEarthRouteArrived(info)   the GPS destination reached: info.lat / lon / name
 --   onBeamNGEarthWaypointReached(info) a GPS waypoint passed (1.2, has('gpsRoute')): info.lat / lon / name / left
+--                                     (both GPS events fire after the GPS's check finished, routeArrived after the
+--                                     GPS cleared: a handler may call gpsSet / gpsSetRoute / gpsClear, and that stays)
 --   onBeamNGEarthAddonOptions(info)   an add-on's options were saved on its Options tab: info.id, info.values
 --   onBeamNGEarthRebased(info)        the world's origin moved (1.7, has('rebase')): info.lat / lon the new origin,
 --                                     oldLat / oldLon the one before (nil at the first), anchorId, purpose, distance
@@ -97,14 +99,16 @@ function M.inWorld()
 end
 -- The world loaded round the player and nothing on its way (not teleporting, not being set down): the time to read
 -- a position that means something, or to start a job.
-function M.ready()
-  local st, c = state(), core()
+-- (readyOf: M.ready for a core state already read; onUpdate passes its own, read once a frame, tq263)
+local function readyOf(st)
+  local c = core()
   -- (a rebase moves the origin under the player without a stop: still ready; a teleport is not)
   local tp = st and st.pending and st.pending.purpose == 'teleport'
   if not (st and st.inOurLevel and st.anchor and st.player and not tp and M.connected()) then return false end
   local ok, ground = pcall(c.groundReady)
   return ok and ground == true
 end
+function M.ready() return readyOf(state()) end
 
 ------------------------------------------------------------------------------------------
 -- where the player is
@@ -264,15 +268,18 @@ local function copyLegs(legs)
   return out
 end
 
--- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs }, or
--- nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
--- dur s }... } from the start through each waypoint, with waypoints only).
+-- The GPS destination and the way there: { lat, lon, name, remaining (m), eta (s), planning, waypoints, legs, queue },
+-- or nil without one (waypoints: those still ahead, { { lat, lon, name }... }; legs: the planned route's { { dist m,
+-- dur s }... } from the start through each waypoint, with waypoints only). queue: true when the stops are the maps'
+-- (driven to one after another, tq266): then remaining, eta, off and gpsRoute() are to waypoints[1], the next stop,
+-- not to lat, lon (the last one); with a route through waypoints (gpsSetRoute) it is false.
 function M.gps()
   local gps = mod('gps')
   local s = gps and gps.status and gps.status()
   if type(s) ~= 'table' then return nil end
   return { lat = s.lat, lon = s.lon, name = s.name, remaining = s.remaining, eta = s.eta, planning = s.planning == true,
-           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion }
+           waypoints = s.waypoints or {}, legs = copyLegs(s.legs), off = s.off, routeVersion = s.routeVersion,
+           queue = s.queue == true }
 end
 
 local function copyRouteValue(value)
@@ -672,12 +679,17 @@ function M.onUpdate(dtReal)
   if next(placeReqs) then placesTimeouts() end
   local st = state()
   if not st then wasReady, teleporting = false, false return end
+  local fired = false
   if content.kinds then
     if not st.inOurLevel then content.kinds, content.box, content.n = nil, nil, 0
-    elseif clock - content.lastAt >= M.CONTENT_GAP_S then fireContent() end
+    elseif clock - content.lastAt >= M.CONTENT_GAP_S then fireContent(); fired = true end
   end
   if st.pending and st.pending.purpose == 'teleport' then teleporting = true end
-  local ready = M.ready()
+  -- (core's state read once a frame: c._state() returns its st table; read again only after add-on listeners ran,
+  -- one of which could have reloaded the level, which makes a new st)
+  local rst = st
+  if fired then rst = state() end
+  local ready = readyOf(rst)
   if ready and not wasReady then
     local lat, lon = M.position()
     if teleporting then M._event('teleported', { lat = lat, lon = lon }) end

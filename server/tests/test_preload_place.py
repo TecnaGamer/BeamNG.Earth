@@ -522,6 +522,9 @@ class StartPlaceTest(unittest.TestCase):
             with open(os.path.join(d, "settings", "beamngEarth_lastpos.json"), "w") as f:
                 f.write('{"lat": 40.7426, "lon": -73.993, "pad": "' + "x" * startplace.MAX_BYTES + '"}')
             self.assertEqual(startplace.start_point(d)[:2], (36.6, -118.17), "an oversized file: not read")
+            with open(os.path.join(d, "settings", "beamngEarth_lastpos.json"), "w") as f:
+                f.write('{"lat": 4' + "0" * 400 + ', "lon": -73.993}')     # (past float's range: no OverflowError)
+            self.assertEqual(startplace.start_point(d)[:2], (36.6, -118.17), "a lat past float: the next one")
 
 
 if __name__ == "__main__":

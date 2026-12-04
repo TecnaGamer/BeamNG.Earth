@@ -687,6 +687,11 @@ class BadResponse(FetchFailed):
     """A 200 that is not the data (an HTML error page from a tile host)."""
 
 
+class HtmlPage(BadResponse):
+    """A 2xx answer that is an HTML page where a binary policy's host should send data (_classify): the host answered,
+    with no file at that address (a CDN's fallback page; tq187: mtarchive.endpoint_session reads it as no binding)."""
+
+
 class TooLarge(BadResponse):
     """A body past the caller's max_bytes (Fetcher.get), on the wire or decoded: not read further, not asked again."""
 
@@ -713,6 +718,22 @@ def stale_ok(on=True):
         yield
     finally:
         _quiet.on = prev
+
+
+_htmlmiss = threading.local()   # set inside html_missing()
+
+
+@contextmanager
+def html_missing():
+    """with html_missing(): an HTML page a binary policy's host answers this thread's requests with is that host's
+    "no such file" (a CDN's fallback page: mtarchive's archives.json), raised as HtmlPage but, as a 404, no failure of
+    the host's breaker (tq187 final review: a missing binding counted toward opening the CDN host's circuit)."""
+    prev = getattr(_htmlmiss, "on", False)
+    _htmlmiss.on = True
+    try:
+        yield
+    finally:
+        _htmlmiss.on = prev
 
 
 class RequestCancelled(Exception):
@@ -2090,8 +2111,12 @@ class Fetcher:
             ctype = rh.get("content-type", "")
             head = (body or b"")[:64].lstrip().lower()
             if p.binary and ("text/html" in ctype or head.startswith((b"<!doctype html", b"<html"))):
-                self._failed(h)
-                return BadResponse(f"{url}: an HTML page instead of data", url, h.name, status=status)
+                if getattr(_htmlmiss, "on", False):
+                    self._count(h, "s404")
+                    self._succeeded(h)      # (the host answered, with no file there: html_missing)
+                else:
+                    self._failed(h)
+                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status)
             if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
                 self._failed(h)
             else:

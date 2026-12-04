@@ -80,7 +80,7 @@ def _hash01(*vals):
 def _nearest(points, line):
     """(distance (n,), nearest point (n, 2), unit direction of that segment (n, 2)) of points (n, 2) to polyline line
     (Rust: earthfast.line_nearest)."""
-    fast.require(682, "line_nearest")
+    fast.require(699, "line_nearest")
     return fast._ef.line_nearest(np.ascontiguousarray(points, np.float64), np.asarray(line, np.float64)[:, :2])
 
 
@@ -88,7 +88,7 @@ def _mapped_dist(points, rails):
     """Distance (n,) of points (n, 2) to the segments rails (m, 4) (inf if none; Rust: earthfast.segs_min_dist)."""
     if not len(rails):
         return np.full(len(points), np.inf)
-    fast.require(682, "segs_min_dist")
+    fast.require(699, "segs_min_dist")
     return fast._ef.segs_min_dist(np.ascontiguousarray(points, np.float64), np.asarray(rails, np.float64))
 
 

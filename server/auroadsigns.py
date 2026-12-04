@@ -91,7 +91,7 @@ def _near(points, lines, reach):
         reaches.append(float(r))
     if not near:
         return False
-    fast.require(682, "lines_clear")        # (motesfri._distance(points, xy) <= r for any: not all clear)
+    fast.require(699, "lines_clear")        # (motesfri._distance(points, xy) <= r for any: not all clear)
     return not bool(np.asarray(fast._ef.lines_clear(np.ascontiguousarray(points, np.float64), near, reaches,
                                                     _NO_SEGS, 0.0)).all())
 

@@ -657,7 +657,7 @@ class LanesInBoxTest(unittest.TestCase):
         tp._hw[("svc", "g")] = 0.08
         self.assertEqual(len(roads.tube_groups([(f"bore{j}.0#0", main, pool[k][1], zs[j], None)
                                                 for j, k in enumerate(comp)],
-                                               {f"bore{j}.0" for j in range(3)}, set())[0]), 1, "one row")
+                                               {f"bore{j}.0" for j in range(3)})[0]), 1, "one row")
         self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, gap), "under the row's tube between the bores")
         self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("svc", "g"): [np.array([[20.0, 60.0],
                                                                                        [80.0, 60.0]])]}))
@@ -919,7 +919,7 @@ class BoxCoverTest(unittest.TestCase):
         z, ground = np.zeros(11), np.full(11, 5.13)
         tops = {}
         for ov in (portals.COVER_OVER, portals.COVER_OVER_BOX):
-            P = np.asarray(portals.cover(mid, left, z, ground, 4.7, 5.0, (False, False), 4.0, 4.0, None, rec=False,
+            P = np.asarray(portals.cover(mid, left, z, ground, 4.7, 5.0, (False, False), 4.0, 4.0, None,
                                          over=ov)[0])
             tops[ov] = float(P[:, 2].max())
         self.assertAlmostEqual(tops[portals.COVER_OVER], 5.3)
@@ -1312,3 +1312,190 @@ def types_none():
     """A tunnels object with no parts (block_arch_raise's own read)."""
     import types
     return types.SimpleNamespace(parts=lambda cells, box: [], heights={}, subsea=frozenset(), mouths={})
+
+
+class NoRecordTunnels(unittest.TestCase):
+    """(tq259 round 14, THE CUT, after Codex r259k-roadfix) The record-built tunnel is REMOVED from the server, not
+    switched off: no server code asks the kernel for a tunnel record or reads one, every tunnel is TunnelProfiles' own
+    (legacy) solve and dev's mesher, and no environment variable, setting or argument changes that. The native record
+    code (roadsys tunnel.rs, earthfast tunnelrec.rs, roadsys_square's tunnels argument, roadsys_pins_legacy) stays
+    compiled with no server caller until a follow-up after the roadgen merge: these tests are what keeps it unreached."""
+
+    SERVER = Path(__file__).resolve().parents[1]
+    REPO = SERVER.parent
+    GONE = {"tunnelrec", "roadsys_tunnel_kinds", "roadsys_tunnel_mouths", "tunnel_record_holes", "roadsys_pins_legacy",
+            "feature_legacy", "_feat_legacy", "_legacy_line", "_legacy_run", "TUNNELS_KERNEL", "LEGACY_REACH_M",
+            "FOLLOW_DIP", "COVER_EDGE_M"}
+    SWITCH = "BNE_ROADSYS_TUNNELS"
+
+    def _modules(self):
+        import ast
+        for p in sorted(self.SERVER.glob("*.py")):
+            yield p, ast.parse(p.read_text(encoding="utf-8"), str(p))
+
+    @staticmethod
+    def _docstrings(tree):
+        import ast
+        out = set()
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body:
+                b = n.body[0]
+                if isinstance(b, ast.Expr) and isinstance(b.value, ast.Constant) and isinstance(b.value.value, str):
+                    out.add(id(b.value))
+        return out
+
+    def test_no_server_module_reads_a_global_it_never_binds(self):
+        """(tq259 round 14, own pass) The cut's WIP commit 2cdf4fd13 deleted roadsys._square_pins beside the record helpers
+        while pins_near still called it: every BNE_ROADSYS=heights pins query raised NameError, and grading._pin_field
+        swallowed it (graded without pins), on a path no default test ran. A deleted name read only on a rarely run path
+        is found here statically: per scope (symtable), a name read as a global that the module never binds (an
+        assignment, import, def or class at its top level, or a `global` name assigned in a function) and builtins lack.
+        A module with `import *` is skipped (it binds names this cannot see)."""
+        import builtins
+        import symtable
+        known = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__builtins__", "__spec__", "__loader__",
+                                      "__path__", "__annotations__", "__package__", "__cached__"}
+        bad = []
+        for p in sorted(self.SERVER.glob("*.py")):
+            src = p.read_text(encoding="utf-8")
+            if "import *" in src:
+                continue
+            top = symtable.symtable(src, str(p), "exec")
+            bound = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported()}
+            reads = []
+
+            def walk(t, bound=bound, reads=reads, top=top):
+                for s in t.get_symbols():
+                    if t is not top and s.is_declared_global() and s.is_assigned():
+                        bound.add(s.get_name())
+                    # (is_local: a method named "top" reads its own locals as module-scope in symtable's eyes)
+                    if s.is_referenced() and s.is_global() and not (t is not top and s.is_local()):
+                        reads.append((s.get_name(), t.get_name(), t.get_lineno()))
+                for c in t.get_children():
+                    walk(c)
+            walk(top)
+            bad += [f"{p.name}:{line} {name} (in {scope})" for name, scope, line in reads
+                    if name not in bound and name not in known and not (name.startswith("__") and name.endswith("__"))]
+        self.assertEqual(sorted(set(bad)), [])
+
+    def test_no_server_code_names_the_record(self):
+        """Code, not comments or docstrings: no name, attribute, import or string of a server module (tests aside)
+        names tunnelrec, the record's kernel calls or the deleted Python; no square reads tunnel_lines; the old switch's
+        name is a string only in revisit.NOT_SWITCHES; server/tunnelrec.py does not exist."""
+        import ast
+        self.assertFalse((self.SERVER / "tunnelrec.py").exists())
+        bad, switch = [], []
+        for p, tree in self._modules():
+            docs = self._docstrings(tree)
+            for n in ast.walk(tree):
+                names = []
+                if isinstance(n, ast.Name):
+                    names = [n.id]
+                elif isinstance(n, ast.Attribute):
+                    names = [n.attr]
+                    if n.attr == "tunnel_lines" and not (isinstance(n.value, ast.Name) and n.value.id == "bld"):
+                        bad.append((p.name, n.lineno, "tunnel_lines"))
+                    if n.attr == "TUNNELS" and isinstance(n.value, ast.Name) and n.value.id == "roadsys":
+                        bad.append((p.name, n.lineno, "roadsys.TUNNELS"))
+                elif isinstance(n, (ast.Import, ast.ImportFrom)):
+                    names = [a.name.split(".")[0] for a in n.names] + ([n.module.split(".")[0]] if getattr(n, "module", None) else [])
+                elif isinstance(n, ast.FunctionDef):
+                    names = [n.name]
+                elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+                    names = [w for w in self.GONE if w in n.value]
+                    if self.SWITCH in n.value:
+                        switch.append((p.name, n.lineno))
+                bad += [(p.name, getattr(n, "lineno", 0), x) for x in names if x in self.GONE]
+        self.assertEqual(bad, [])
+        self.assertEqual({f for f, _ in switch}, {"revisit.py"}, switch)
+        import revisit
+        self.assertIn(self.SWITCH, revisit.NOT_SWITCHES)
+
+    def test_no_module_has_the_switch_or_the_record(self):
+        import blockworker
+        import grading
+        import plancache
+        import portals
+        import roadsys
+        for mod, names in ((roadsys, ("TUNNELS", "TUNNELS_KERNEL", "_legacy_line", "_legacy_run", "LEGACY_REACH_M")),
+                           (roads.TunnelProfiles, ("feature_legacy", "_feat_legacy", "holes")),
+                           (roads, ("observed_blend", "_observed_heights", "_observed_section")),
+                           (portals, ("inset", "_follow", "FOLLOW_DIP", "COVER_EDGE_M")),
+                           (blockworker, ("_pins_legacy",))):
+            for k in names:
+                self.assertFalse(hasattr(mod, k), (getattr(mod, "__name__", mod), k))
+        self.assertTrue(hasattr(roads.TunnelProfiles, "_observed_floor"), "dev's one observed floor")
+        import inspect
+        self.assertNotIn("legacy", inspect.signature(roadsys.pins_near).parameters)
+        self.assertNotIn("rec", inspect.signature(portals.cover).parameters)
+        self.assertEqual(list(inspect.signature(roads.tube_groups).parameters), ["parts", "subsea"])
+        self.assertEqual(list(inspect.signature(roads.twin_tunnels).parameters), ["parts"])
+        del grading, plancache
+
+    def test_the_square_is_asked_with_six_arguments(self):
+        """Every roadsys_square call passes six arguments: the native seventh (tunnels, the "TUN1" record block) is
+        never given, so the kernel's default (no record) is the only square the server makes."""
+        import ast
+        calls = []
+        for p, tree in self._modules():
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "roadsys_square":
+                    calls.append((p.name, n.lineno, len(n.args), [k.arg for k in n.keywords],
+                                  any(isinstance(a, ast.Starred) for a in n.args)))
+        self.assertTrue(calls)
+        for c in calls:
+            self.assertEqual(c[2:], (6, [], False), c)
+
+    def test_a_leftover_switch_value_changes_no_key(self):
+        """BNE_ROADSYS_TUNNELS=on (or =1) in the environment: revisit keys nothing by it, plancache's plans format is
+        the unset one (no .rst part: none exists any more), whichever road system mode."""
+        import os
+        import plancache
+        import revisit
+        import roadsys
+        env = {k: v for k, v in os.environ.items() if k != self.SWITCH}
+
+        def keys(v):
+            e = dict(env) if v is None else dict(env, **{self.SWITCH: v})
+            with mock.patch.dict(os.environ, e, clear=True):
+                revisit._switches.clear()
+                try:
+                    return revisit.switches_key(), revisit.keyed_env(self.SWITCH), plancache.plans_format()
+                finally:
+                    revisit._switches.clear()
+        for heights, surface in ((False, False), (True, True)):
+            with mock.patch.object(roadsys, "HEIGHTS", heights), mock.patch.object(roadsys, "SURFACE", surface):
+                unset = keys(None)
+                self.assertFalse(unset[1])
+                self.assertNotIn(".rst", unset[2])
+                for v in ("on", "1", "true", "off"):
+                    self.assertEqual(keys(v), unset, (v, heights))
+
+    def test_nothing_outside_the_server_sets_the_switch(self):
+        """No launcher, mod, build, packaging, CI or tool script names BNE_ROADSYS_TUNNELS (only the server's retired
+        entry and history comments, the native record's own docs, and two corpus notes quoting 2026-11 runs)."""
+        import os
+        allow = {"server/revisit.py", "server/experimental.py", "server/roadsys.py", "tools/gallerycorpus.json",
+                 "tools/tunnelcorpus.json"}
+        exts = {".py", ".lua", ".sh", ".ps1", ".bat", ".cmd", ".js", ".ts", ".json", ".toml", ".cfg", ".ini", ".yml",
+                ".yaml", ".iss", ".nsi", ".spec", ".txt", ".md", ".html"}
+        skip = {".git", "native", "node_modules", "__pycache__", "target", "local_models"}
+        hits = []
+        for root, dirs, files in os.walk(self.REPO):
+            rel = os.path.relpath(root, self.REPO).replace(os.sep, "/")
+            dirs[:] = [d for d in dirs if d not in skip and not (rel == "server" and d == "tests")
+                       and not d.startswith(".") or d == ".github"]
+            for f in files:
+                if os.path.splitext(f)[1].lower() not in exts:
+                    continue
+                path = os.path.join(root, f)
+                r = os.path.relpath(path, self.REPO).replace(os.sep, "/")
+                if r in allow or os.path.getsize(path) > 50_000_000:
+                    continue
+                try:
+                    with open(path, "rb") as fh:
+                        if self.SWITCH.encode() in fh.read():
+                            hits.append(r)
+                except OSError:
+                    continue
+        self.assertEqual(hits, [])

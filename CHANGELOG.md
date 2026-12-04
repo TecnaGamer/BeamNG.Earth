@@ -5,6 +5,12 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (or **+ Stop** on a
+  search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
+  order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
+  to a destination: the route, distance, time, Pre-cache route and Autodrive cover the way to the next stop, and when
+  you arrive the next one is planned (Autodrive stops at each stop; turn it on again to go on). The 3D map shows each
+  stop as a numbered amber pin.
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
   (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
   where it would stop every car on your screen, and a game you had paused yourself stays paused.
@@ -117,6 +123,36 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a
+  whole far field was built): the extra far-tile processes of a loading burst are now counted at the size they grow
+  to (about 1.4 GB each) before they start. When the server stays over its limit, the burst is stopped first: its
+  processes finish the tiles they have and exit, and no other processes are replaced until they are gone. While the
+  server is over its limit, the background work (far tiles and far buildings) takes one job at a time;
+  the terrain and roads around the car are not held back. With a server-cores setting chosen, the far-tile
+  processes are also capped at two per core. This should lower the memory peaks; the far field may load more
+  slowly while memory is short. A worker process started just as the server was closed should now leave one line
+  in the log instead of an "Access is denied" traceback, and the road-tile line says "GB of RAM" for the PC's
+  memory.
+- **Black cars and ground above the atmosphere (the 3D map from orbit)** on Linux: this should help in some cases; it
+  is not confirmed to fix it. The game can keep an old compiled copy of the sky shader the launcher patches. When the
+  launcher starts the native Linux game itself, it now adds `-noLoadShaderCache`, which in one test (one PC, Vulkan)
+  made the game compile its shaders for that start; loading took about 3 s longer there. Not tested: other maps, the
+  Steam Deck, starts through Steam, the Windows build under Proton, Windows. When it adds the option, the launcher's
+  "Shader cache" line says so; it does not check what the game did with it.
+- On CPUs with performance and efficiency cores (Intel 12th gen and newer), the world server should no longer sit on
+  the efficiency cores alone: by default (Auto) it is meant to take every efficiency core that fits in half of the CPU
+  threads and at least one performance core (more only while its share is short, e.g. with few efficiency cores),
+  while the game keeps at least four performance cores. That can leave the game fewer threads than before (on a 6
+  performance + 8 efficiency core CPU: 10 of 20 instead of 13), and on some CPUs and settings Auto is the old split
+  exactly. A new Performance setting, **World server CPU core type** (Auto, Performance cores, Efficiency cores
+  first), chooses; Performance cores is meant to start the world server on performance cores only, where the game
+  can spare them; otherwise (for example four or fewer performance cores and no core count picked) it falls back to
+  Auto. A core count you pick is the most the world server takes, within the same limits. It is set once when the
+  world server starts. Where the core types cannot be told apart for sure, the old split is used. On
+  Windows, a world server that a CPU Sets rule (from Process Lasso, for example) places is left alone at its start,
+  and under the new split the game is moved to its cores only when it has no CPU Sets of its own; the loading boosts
+  still move the world server's processes as before. CPUs whose cores are all alike should split as before. We have
+  no such CPU to test on: this was checked with simulated core layouts only, so it may not help on every machine.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
@@ -231,6 +267,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Terrain blocks should be built a little faster on machines with several cores: more of the ground's per-point work
   (elevation, positions, water depth, land cover and the server's maths) is split over the world server's few threads,
   with the same ground as before.
+- Finish fading cirrus to zero when real weather reports no high cloud, so the renderer does not keep an invisible
+  cirrus layer active.
 
 ## 1.10.1 beta (2026-11-15)
 

@@ -478,7 +478,8 @@
     "half": {"type": "num", "optional": true},
     "name": {"type": "str", "optional": true},
     "mode": {"type": "str", "optional": true},
-    "fast": {"type": "bool", "optional": true, "doc": "(fast: areas.py fast mode, the game paused while it runs)"}
+    "fast": {"type": "bool", "optional": true, "doc": "(fast: areas.py fast mode, the game paused while it runs)"},
+    "routeVer": {"type": "int", "optional": true, "doc": "a route's: its estimate's area_plan_result routeVer; the server refuses the add (stale) when the GPS planned another route since"}
    }
   },
   "area_cmd": {
@@ -788,6 +789,7 @@
     "km": {"type": "num", "optional": true},
     "worldTiles": {"type": "int", "optional": true},
     "worldMissing": {"type": "int", "optional": true},
+    "routeVer": {"type": "int", "optional": true, "doc": "a route's estimate: the planned route's version (area_add sends it back)"},
     "error": {"type": "str", "optional": true}
    }
   },

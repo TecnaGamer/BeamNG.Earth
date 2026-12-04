@@ -109,9 +109,9 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 626        # earthfast.roadsys_heights_reads / roadsys_heights
+HEIGHTS_KERNEL = 697        # (697, tq265 friday merge: roadgen's 694 + roadfix's 695 in one native) (695, tq259: SQ_FORMAT 7, run-end owners, no moved portal, legacy per range, the 16-arm cap) (694, tq257: SQ_FORMAT 6, resolve_joint, kcases / tq) (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)  [roads-general-rule: earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))]
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 626        # earthfast.roadsys_decks
+SURFACE_KERNEL = 697        # (697: = HEIGHTS_KERNEL, friday merge) earthfast.roadsys_decks (695, tq259 round 15, Codex r259o B2: = HEIGHTS_KERNEL, surface draws over the heights solve, which already needs 695; one floor, KernelFloorTest) (685: decks over the face floors; 686: QP_FORMAT 9)  [roads-general-rule: earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)]
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows
@@ -130,15 +130,12 @@ def set_water_fn(fn):
     """The process's water layer reader (mapdata.MapData, at its start): the waterways a deck end may cross."""
     global WATER_FN
     WATER_FN = fn
-# (629, T1) BNE_ROADSYS_TUNNELS=on with surface: the tunnels from the road system's record (native/roadsys tunnel.rs,
-# server/tunnelrec.py): the profile squares make it with their profiles; roads.TunnelProfiles hands it on to every
-# consumer (floors, sections, portals, holes), its own solve left to the networks under water (T3)
-# (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
-import revisit as _revisit  # noqa: E402
-TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
-TUNNELS_KERNEL = 659        # (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
+# (tq259 round 14, THE CUT: the tunnels from the road system's record (629, T1: BNE_ROADSYS_TUNNELS, tunnelrec.py) are
+# removed from the server. No switch, setting or argument asks the kernel for a tunnel record or reads one: every
+# tunnel is roads.TunnelProfiles' own solve. tests/test_tunnels.py NoRecordTunnels pins it.)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
+POOL_KERNEL = 697           # (697: the one roadsys floor after the friday merge, KernelFloorTest) (695, tq259, Codex r259-roadfix #1) earthfast.RoadsysSegments(ll=...) and pool_stations: a mapped range's fraction read where the pool (roads.sub_polyline) cuts it, subpoly::pool_station
 
 FRAME_Z = 8                 # the region frames' Web-Mercator zoom
 CUT = (4000.0, 2000.0)       # strokes cut at a joint past every line of this grid (m, offset): net.rs Opts
@@ -400,16 +397,13 @@ def _deck_depth(ll, a, b):
     if roads.bridge_profile_mode() != "curve" or len(ll) < 2:
         return 0.0
     fr = geotiles.WorldFrame(float(ll[0, 1]), float(ll[0, 0]))
-    e, n, _u = fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
-    xy = np.column_stack((e, n))
-    import dnp
-    d = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-    if d[-1] <= 0:
+    # (695, tq259, Codex r259-roadfix #1: the part the pool cuts, roads.sub_polyline's metric, then projected; was the
+    # projected line's own fractions, metres off the deck builder's part on a bent way)
+    pl = np.asarray(roads.sub_polyline(np.ascontiguousarray(ll[:, :2], np.float64), a, b), np.float64)
+    if len(pl) < 2:
         return 0.0
-    s0, s1 = a * d[-1], b * d[-1]
-    keep = (d > s0) & (d < s1)
-    part = np.vstack([[dnp.interp(s0, d, xy[:, 0]), dnp.interp(s0, d, xy[:, 1])], xy[keep],
-                      [dnp.interp(s1, d, xy[:, 0]), dnp.interp(s1, d, xy[:, 1])]])
+    e, n, _u = fr.geodetic_to_enu(pl[:, 1], pl[:, 0], 0.0)
+    part = np.column_stack((e, n))
     span, kind = 0.0, None
     try:
         import bridgetypes
@@ -515,6 +509,10 @@ def _segments(tables, frame, style, areas=None, fit=False, row_ids=None):
     if XSEC:                # (the cross-section model on: every stroke's strips; the texts in the segments' digests)
         fast.require(XSEC_KERNEL, "RoadsysSegments xsec")
         kw["xsec"] = xs
+    # (695, tq259, Codex r259-roadfix #1: the ranges are the pool's fractions; the kernel reads each where the pool cuts
+    # it, subpoly::pool_station, never as a fraction of the projected line's own length)
+    fast.require(POOL_KERNEL, "RoadsysSegments ll")
+    kw["ll"] = np.ascontiguousarray(ll[:, :2], np.float64)
     return fast._ef.RoadsysSegments(
         ids, cells, texts, np.asarray(nums, np.float64).reshape(-1, 4), np.asarray(ints, np.int64).reshape(-1, 9), pts,
         np.asarray(off, np.int64), np.asarray(con_seg, np.int64), con_id, np.asarray(con_v, np.int64),
@@ -707,22 +705,46 @@ _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
 CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
-LEGACY_REACH_M = 250.0      # (636, T1) m along its stroke a line's nearest tunnel decides its legacy weights (pins_near:
-                            # past HAND_MAX_M and TUNNEL_FADE_M, the reach of a mouth's dig and of the old fade)
+
+
+GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional inputs (blockworker._ground_state: tunnel
+                            # lids, embankments): in the keys of every memo that reads the ground or the decks (_squares,
+                            # _short_sq, _pins, _kept_memo, _views, _ceil_memo), as in the squares' disk key. (694, tq257,
+                            # Codex r238b #6) Set ONLY by set_ground_state, called by blockworker._ground_changed whenever
+                            # this process's effective state is made, attached or let go (init, attach_main, detach_main)
+
+
+def set_ground_state(state):
+    """(tq255, Codex r238a #4) A worker state made again (blockworker.init) hands its ground's optional inputs here: the
+    memos are let go and keyed by them. A state at the same place with tunnel lids on and grading toggled read the
+    same map stamps and the same plan_elev name, and _squares / _pins gave the last state's squares and weights before
+    the disk key (which carries the state) was read. (694, tq257, Codex r238b #6) Every memo is let go (clear_memory:
+    _kept_memo and _views were kept, so a state made again at the same place read the last one's ramps and bridge
+    chains), even for an equal tuple (a state made again over other map data); a result computed under the last state
+    and stored after this is stored under its key (each such memo's key carries GROUND_STATE as read when it began)."""
+    global GROUND_STATE
+    clear_memory()
+    with _memo_lock:
+        GROUND_STATE = tuple(state)
 
 
 def clear_memory():
     """This process's road system memos let go (budget.register_shed): the cells' tables, the ceilings, the deck ends,
     the profile squares (read again from DISK) and their pins. None was dropped by a shed before: a Baltimore road
-    process held ~230 MB of them after 80 geotiles (the ceilings 146 MB, the tables 47, the ends 25; 2026-11-26)."""
+    process held ~230 MB of them after 80 geotiles (the ceilings 146 MB, the tables 47, the ends 25; 2026-11-26).
+    (694, tq257, Codex r238b #6) EVERY memo of this module (tests.test_roadsys sweeps the module's dicts): the approach
+    runs, the kept ends' ramps and the bridge chains' views too (set_ground_state lets go through here)."""
     with _memo_lock:
         _cells_of.clear()
         _squares.clear()
         _short_sq.clear()
         _pins.clear()
+        _run_memo.clear()
+        _kept_memo.clear()
     with _ends_lock:
         _ceil_memo.clear()
         _ends_memo.clear()
+        _views.clear()
 
 
 def _reads_of(cell_fn):
@@ -802,7 +824,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
         revisit.fault(here=True)        # (the caller's scope too: what is made from this square is not kept)
     stamps = tuple(cc.rows.get(str(k), (None,))[0] for k in cells)
     gfn = ground_ll or GROUND
-    mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", ""))) + (("tun1",) if TUNNELS else ())
+    mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", "")), GROUND_STATE)
     with _memo_lock:
         got = _squares.get(mk)
         lk = _sq_locks.setdefault((fid, sq), threading.Lock())
@@ -831,7 +853,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
         if disk is not None and b.complete:
             import hashlib
             name = "sq%d.%d_%d_%d_%s" % (FORMAT, int(getattr(fast._ef, "VERSION", 0)), sq[0], sq[1],
-                                          hashlib.sha256(repr((fid, stamps, mk[3]) if not TUNNELS else (fid, stamps, mk[3:])).encode()).hexdigest()[:24])
+                                          hashlib.sha256(repr((fid, stamps, mk[3])).encode()).hexdigest()[:24])
             try:
                 data = disk[0](name)
                 if data is not None:
@@ -851,11 +873,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
                 dump = os.path.join(DUMP_DIR, "%d_%d.rssq" % sq)
             try:
                 with revisit.scope() as sb:     # (what it reads: its ground, the measured decks)
-                    if TUNNELS:     # (T1: with the tunnel record; its bytes and key apart, mk and the disk name too)
-                        fast.require(TUNNELS_KERNEL, "roadsys_tunnel_kinds")
-                        got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame), True)
-                    else:
-                        got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame))
+                    got = fast._ef.roadsys_square(segs, sq, _g(gfn, frame), CUT, dump, _obs(frame))
             except Exception as e:      # (its ground not at hand, a DEM tile missing: no square, the asker not kept)
                 revisit.fault(here=True)
                 with _memo_lock:
@@ -1001,8 +1019,10 @@ def _run_lines(cell_fn, home, frame):
     round it (each feature once: home's copy first, then the cells as str() sorts them; single-part lines only).
     Memoised per frame and cell; None when a cell cannot be read."""
     import dnp
+    import fast
     import mapcells
     import roads
+    fast.require(POOL_KERNEL, "pool_stations")
     mk = (_frame_key(frame), str(home))
     with _memo_lock:
         got = _run_memo.get(mk)
@@ -1037,9 +1057,19 @@ def _run_lines(cell_fn, home, frame):
                 continue
             nodes = []
             if table is not None:
-                for r in table.rows(i):
-                    nodes.append((float(table.start[r]) * L, _node_id(table.value[r])))
-            stops = sorted({float(u) * L for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
+                # (695, tq259, Codex r259c-roadfix #3: a connector at ITS vertex, the one the lane graph picks
+                # (earthfast connector_vertices, roadshape._segment_rows), at that vertex's arc on this line: the
+                # same station metric as the stops below; start * L lay 3.7 m before the vertex on a two-leg way at
+                # the equator, a connector and a remapped stop competing at different stations)
+                rows = table.rows(i)
+                if len(rows):
+                    arc = np.r_[0.0, np.cumsum(seg)]
+                    vs = fast._ef.connector_vertices(np.ascontiguousarray(ll[:, :2], np.float64), table.start[rows])
+                    for r, v in zip(rows.tolist(), vs):
+                        nodes.append((float(arc[v]), _node_id(table.value[r])))
+            # (695, tq259, Codex r259-roadfix #1: a range end where the pool cuts it, subpoly::pool_station; was u * L)
+            us = sorted({float(u) for u0, u1, _kind in roads.tag_level_ranges(feats, i) for u in (u0, u1)})
+            stops = sorted(set(fast._ef.pool_stations(np.ascontiguousarray(ll[:, :2], np.float64), xy, us))) if us else []
             index[fid] = len(lines)
             lines.append((xy, sorted(nodes), stops))
     got = (lines, index)
@@ -1262,10 +1292,17 @@ def chain_heights(store, comp, parts, ground_ll=None):
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
+        # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
+        # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
+        # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
+        # level-aware on-deck test, APPROACH-GROUND-DESIGN.md S2)
         # (M5 round 8: the ends a short chain keeps at its profile's heights, their approaches ramped to them: KEEP_*)
         if KEEP_ON:
             gu, kept_ends = _keep_ends(store, sf, ks, parts_in, plist, ep, gu)
         # (the floors each part holds over other roads, its holds: a dropped end comes back to the profile by its nearest)
+        # ((695, tq259 own pass, Codex r259-roadfix #1) floor_points lie on the knots' chord, matched to the deck part's
+        # pool line within HOLD_M: a hold matches a deck part of its own feature, so its stroke is a structure stroke,
+        # knotted every deck.rs KNOT_M 1 m: the chord is at most 0.5 m off the line (square.rs chord_slack), under HOLD_M)
         fp = fast._ef.roadsys_floor_points(sqs, [box[0] - 5.0, box[1] - 5.0, box[2] + 5.0, box[3] + 5.0])
         holds = []
         for k in ks:
@@ -1337,7 +1374,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     """_square_pins' work, in its own revisit scope: (lines or None, memo entry or None)."""
     import fast
     import revisit
-    mk = (fid, tuple(sq), getattr(ground_ll or GROUND, "tag", getattr(ground_ll or GROUND, "__name__", "")))
+    mk = (fid, tuple(sq), getattr(ground_ll or GROUND, "tag", getattr(ground_ll or GROUND, "__name__", "")), GROUND_STATE)
     with _memo_lock:
         got = _pins.get(mk)
     if got is not None:
@@ -1350,12 +1387,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         return None, None
     out = []
     cache = {tuple(sq): me}
-    # (636, T1) each line as tunnels left off the record have it (pins_near's legacy), only with the record; (640) each
-    # tunnel range on its stroke on its own
-    if TUNNELS:
-        fast.require(TUNNELS_KERNEL, "RoadsysSquare.tunnel_lines")
-    legacy = me.tunnel_lines() if TUNNELS else None
-    for li, (feat, pts, tans, w, share, half, hand, low) in enumerate(me.pins()):
+    for feat, pts, tans, w, share, half, hand, low in me.pins():
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
         for q in fast._ef.roadsys_squares_of_box(box):
@@ -1372,25 +1404,12 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         idx = np.flatnonzero(ok)
         if len(idx) < 2:
             continue
-        tuns = []
-        if legacy is not None:
-            wf, dbase, hand_m, rngs = legacy[li]
-            for tfeat, tdist, tp, dt, dm in rngs:
-                if tfeat and np.isfinite(tdist):
-                    tla, tlo, _ = frame.enu_to_geodetic(np.array([tp[0]]), np.array([tp[1]]), 0.0)
-                    tuns.append((tfeat, round(float(tdist), 2), round(float(np.asarray(tla)[0]), 9),
-                                 round(float(np.asarray(tlo)[0]), 9), np.asarray(dt, np.float64), np.asarray(dm, np.float64)))
         for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
             if len(run) >= 2:
-                # (640: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
-                extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)[run]), np.ascontiguousarray(np.asarray(dbase, np.float64)[run]),
-                          float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
-                                               for t in tuns)),) if tuns else ()
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
-                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4))
-                           + extra)
+                            np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4)))
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1401,17 +1420,14 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     return out, entry
 
 
-def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, legacy=None):
+def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None):
     """grading.PROFILE_PINS under BNE_ROADSYS=heights: the terrain targets of the profile squares within pad_m of the box
     (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share)]:
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares, sorted by content (roadshape.pins_near). today_ll is read only at those points.
-    legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
-    LEGACY_REACH_M along it; asked at the range's end nearest the line) that the record does not build (under water, or a
-    record fallback: TunnelProfiles.feature_legacy) the line takes the weights and lows it had without the record (that
-    tunnel's fade, no digs at its record mouths): its floor is the old solve's. (640) Each tunnel on its own: round
-    round 4 the line's nearest tunnel decided for all, and I-395 N's mouth lost its dig to another range."""
+    (tq259 round 14: the legacy question per tunnel end went with the record-built tunnels; every tunnel is the
+    legacy solve and the squares are solved without the record, so the targets are the squares' own.)"""
     import math
     import dmath
     import fast
@@ -1439,16 +1455,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                 if got is None:
                     revisit.fault(here=True)
                     continue
-                for xy, pla, plo, z, half, w, share, hand, low, *extra in got:
-                    if extra and legacy is not None:
-                        # (640: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
-                        # without the record, the record's own round the rest)
-                        wf, dbase, hand_m, tuns = extra[0]
-                        flags = [t[1] <= LEGACY_REACH_M and bool(legacy(t[0], t[2], t[3])) for t in tuns]
-                        if any(flags):
-                            w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, hand_m, [t[4] for t in tuns],
-                                                                    [t[5] for t in tuns], flags)
-                            w, low = np.round(np.asarray(w2, np.float64), 4), np.round(np.asarray(low2, np.float64), 4)
+                for xy, pla, plo, z, half, w, share, hand, low in got:
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
@@ -1474,6 +1481,11 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         # round its own structures' ends (hand). M2 laid the whole section's profile over the plans' ground: the two
         # smoothings fought everywhere, the buried and the bumps; raising the approaches to the profile's deck ends
         # buried the roads beside them and steepened their ramps)
+        # (687, tq240 S1: hand is 0 wherever a low digs (square.rs pins: the dig is the low's own, dig_w), so a floor's
+        # lower road is dug also inside the reach of its own structure's end; 688/689: hand is 0 and low is the dig weight
+        # dig_w wherever a low digs: a kept deck end (at its own tunnel's mouth or a deck-tunnel joint, square.rs keep_ends)
+        # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)); tq259
+        # round 14: the squares are solved without the tunnel record, so no record mouth reaches this loop)
         d0 = z - t
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
@@ -1524,15 +1536,16 @@ def _kept_near(g0, h0, g1, h1, cell_fn):
     import mapcells
     import math
     import revisit
+    gs = GROUND_STATE           # (read once: the view and the memo's key of one state)
     _fid, fr = region((g0 + g1) / 2, (h0 + h1) / 2)
-    view = _decks_view(fr)
+    view = _decks_view(fr, gs)
     if view is None:
         return []
     bx, by, _u = fr.geodetic_to_enu(np.array([g0, g0, g1, g1]), np.array([h0, h1, h0, h1]), np.zeros(4))
     sn = RAMP_SNAP_M
     box = (float(np.floor(np.min(bx) / sn) * sn), float(np.floor(np.min(by) / sn) * sn),
            float(np.ceil(np.max(bx) / sn) * sn), float(np.ceil(np.max(by) / sn) * sn))
-    mk = (_frame_key(fr), box)
+    mk = (_frame_key(fr), box, gs)     # (r238b #6: the decks' view and their ramps are of the state's ground)
     with _memo_lock:
         got = _kept_memo.get(mk)
     if got is not None:
@@ -1970,11 +1983,12 @@ CEIL_STATS = {"built": 0, "hits": 0, "decks": 0, "short": 0, "cut": 0}
 CEIL_DUMP = os.environ.get("ROADSYS_CEIL_DUMP") or None     # (tools only: each ceiling's whole input, `roadsys ceil`)
 
 
-def _decks_view(frame):
-    """The road bridges' ChainView in frame (DECKS_FN's, one per frame), or None."""
+def _decks_view(frame, gs):
+    """The road bridges' ChainView in frame (DECKS_FN's, one per frame and ground state gs: the caller's GROUND_STATE,
+    read once with its own memo's key), or None."""
     if DECKS_FN is None:
         return None
-    fk = _frame_key(frame)
+    fk = (_frame_key(frame), gs)      # (r238b #6: DECKS_FN's chains are solved on the state's ground)
     with _ends_lock:
         v = _views.get(fk)
     if v is None:
@@ -2141,7 +2155,8 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
     import mapcells
     import revisit
     box = None if box is None else tuple(float(v) for v in box)
-    mk = (_frame_key(frame), str(key), float(heightmap.SQUARE), box)
+    gs = GROUND_STATE           # (read once: the view and the memo's key of one state; r238b #6: the decks' heights)
+    mk = (_frame_key(frame), str(key), float(heightmap.SQUARE), box, gs)
     with _ends_lock:
         got = _ceil_memo.get(mk)
         if got is not None and (got[1] or time.monotonic() - got[2] < CEIL_SHORT_TTL_S):
@@ -2159,7 +2174,7 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
             ends = ends_for_box(frame, cell_fn, box)
         if ends is None:
             return None
-        view = _decks_view(frame)
+        view = _decks_view(frame, gs)
         if view is None:
             return ends.ceil([], [])
         import fast

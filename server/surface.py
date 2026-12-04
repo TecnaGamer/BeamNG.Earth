@@ -1148,15 +1148,26 @@ def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
     return photo_ghosts(rgb, frame, x0, y0, size, feats, surface.urban, widths)
 
 
-def _square_pads(frame, x0, y0, size, surface):
-    """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits)."""
+class PadsShort(Exception):
+    """Surface.fuel_pads(strict=True): extra_pads (the runways) failed; rings: the pads collected before it (gas
+    stations, bus yards), painted by the far-tile process with the render not kept (earthd.Server.tile_pads)."""
+
+    def __init__(self, rings):
+        super().__init__("extra pads failed")
+        self.rings = rings
+
+
+def _square_pads(frame, x0, y0, size, surface, strict=False):
+    """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits; strict:
+    the runways failing raises PadsShort with the others)."""
     if not (getattr(surface, "gas_pads", False) or getattr(surface, "bus_pads", False)) \
             and getattr(surface, "extra_pads", None) is None:
         return []
     gx = x0 + np.array([0.0, size, 0.0, size, size / 2])
     gy = y0 + np.array([0.0, 0.0, size, size, size / 2])
     la, lo, _ = frame.enu_to_geodetic(gx, gy, np.zeros(5))
-    return surface.fuel_pads(np.asarray(la), np.asarray(lo))
+    return surface.fuel_pads(np.asarray(la), np.asarray(lo), strict=True) if strict else \
+        surface.fuel_pads(np.asarray(la), np.asarray(lo))
 
 
 # The near tiles' asphalt (mesh near-visual mode, where the tiles are the ground seen): a mask of the built
@@ -2101,15 +2112,19 @@ class Surface:
         idx = paint_frontage_pads(idx, lat, lon, grass, GRASS)
         return paint_frontage_pads(idx, lat, lon, hard)
 
-    def fuel_pads(self, lat, lon):
+    def fuel_pads(self, lat, lon, strict=False):
         """[(lat (k,), lon (k,))] of the kept pads within the points' bounding box (the painters'; never waits), and
-        extra_pads' (the runways)."""
+        extra_pads' (the runways). strict: extra_pads failing raises PadsShort with the others (a far-tile process
+        told: PADS_SHORT)."""
         out = [r for _, rings in self.fuel_pad_items(lat, lon) for r in rings]
         if self.extra_pads is not None:
             try:
                 out += self.extra_pads(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
-            except Exception as e:      # (no runways rather than no ground)
+            except Exception as e:      # (no runways rather than no ground; not kept, rule K)
                 log.debug("surface: extra pads: %s: %s", type(e).__name__, e)
+                revisit.fault(here=True)
+                if strict:
+                    raise PadsShort(out) from e
         return out
 
     def lots(self, lat, lon):

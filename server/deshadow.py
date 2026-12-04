@@ -907,6 +907,9 @@ class Deshadow:
                     ev = self._events.pop(rk, None)
                 if ev is not None:
                     ev.set()
+                # (reported as a computed region: a texture rendered while it was queued waits for this report,
+                # cm_waiting; with none it waited forever. One report per queued load: _enqueue queues it once)
+                self._report(rk, bool(got.get("ok")))
                 continue
             try:
                 P, grids = self._compute(rk)
@@ -942,11 +945,15 @@ class Deshadow:
             else:
                 log.info("deshadow region %s: left unchanged (%s; sun az %s el %s), %.1f s", rk, P.get("reason"),
                          P.get("az"), P.get("el"), P.get("total_s", 0.0))
-            for fn in list(self._listeners):
-                try:
-                    fn(rk, bool(P.get("ok")))
-                except Exception:
-                    log.exception("deshadow listener")
+            self._report(rk, bool(P.get("ok")))
+
+    def _report(self, rk, changed):
+        """The region is ready: every listener told once (worker thread)."""
+        for fn in list(self._listeners):
+            try:
+                fn(rk, changed)
+            except Exception:
+                log.exception("deshadow listener")
 
     def _compute(self, rk):
         """Fetch the region's z14 imagery and DEM, then compute_region()."""

@@ -1227,6 +1227,7 @@ class ServerRetextureTest(unittest.TestCase):
         self.addCleanup(s.imagery.close)
         res = imagery.ground_res(LAT0, 16)
         a = s.new_anchor(*lonlat(world, world.P[0] - 128 / res, world.P[1] + 128 / res))    # P mid-tile
+        s.anchors[a.id] = a                         # (a kept anchor: farowner O5 admits no writer for a pruned one)
         tile = ff.tile_of("0_0_0")
         ck = (a.id, tile.key)
 
@@ -1278,8 +1279,8 @@ class ServerRetextureTest(unittest.TestCase):
             self.assertEqual(s.tex_rev.get(ck), 1)
             ck2 = (0, "0_0_1")
             s.tiles[ck2] = earthd.TileInfo([0, 0, 0], 0.0, None, 0.0, None, 0, 0.0, "m", "far_0_0_0_1.dds")
-            s._evict_tile(ck2)                      # nothing pending, never re-rendered: the name stays
-            self.assertNotIn(ck2, s.tex_rev)
+            s._evict_tile(ck2)                      # nothing pending, never re-rendered: the next name all the same
+            self.assertEqual(s.tex_rev.get(ck2), 1)  # (restore or a rebuild may write another size: Codex r259p S2)
 
 
 if __name__ == "__main__":

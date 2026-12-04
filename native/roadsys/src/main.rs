@@ -195,13 +195,20 @@ fn main() {
             let mut put = |v: &[f64]| { for x in v { pb.extend_from_slice(&x.to_bits().to_le_bytes()); } };
             for p in square::pins(&out) {
                 put(&p.w); put(&p.low); put(&p.wf); put(&p.dbase); put(&[p.hand_m]);
-                let dts: Vec<&[f64]> = p.tuns.iter().map(|u| u.dt.as_slice()).collect();
-                let dms: Vec<&[f64]> = p.tuns.iter().map(|u| u.dm.as_slice()).collect();
-                for flags in [vec![true; p.tuns.len()], (0..p.tuns.len()).map(|t| t % 2 == 0).collect::<Vec<bool>>()] {
-                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, p.hand_m, &dts, &dms, &flags);
+                // (694, tq257: one flag per question (a tunnel end): all, then alternate ones; the cases through the
+                // blob Python carries)
+                let tuns: Vec<square::LegTun> = p.tuns.iter().map(|u| square::LegTun { face: u.face, q: u.q, dt: &u.dt, dm: [&u.dm[0], &u.dm[1]], dx: [&u.dx[0], &u.dx[1]] }).collect();
+                let cases: Vec<square::KeepCase> = p.kcs.iter().map(|k| k.case.clone()).collect();
+                let kws: Vec<&[f64]> = p.kcs.iter().map(|k| k.kw.as_slice()).collect();
+                let blob = square::legacy_blob(&p.qs, &cases);
+                let (qs, cases) = square::legacy_unblob(&blob).expect("roadsys keep cases");
+                for flags in [vec![true; qs.len()], (0..qs.len()).map(|q| q % 2 == 0).collect::<Vec<bool>>()] {
+                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, p.hand_m, &tuns, &qs, &flags, &cases, &kws);
                     put(&w); put(&low);
                 }
-                for u in &p.tuns { put(&u.dt); put(&u.dm); put(&[u.dist, u.p[0], u.p[1]]); }
+                for u in &p.tuns { put(&u.dt); put(&u.dm[0]); put(&u.dm[1]); put(&u.dx[0]); put(&u.dx[1]); put(&[u.dist, u.face as f64, u.q[0] as f64, u.q[1] as f64]); }
+                for k in &p.kcs { put(&k.kw); }
+                put(&[f64::from_bits(geom::fnv(&blob))]);
             }
             std::fs::write(format!("{}/{}.pins", args[3], name), &pb).ok();
         }

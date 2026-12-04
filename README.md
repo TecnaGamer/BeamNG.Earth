@@ -344,6 +344,10 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Stop fast**.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
+- **Stops on a GPS route** (2D and 3D maps): right-click **Add stop here** (the 2D map also has a search result's
+  **+ Stop**) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
+  can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
+  next stop; Autodrive stops at each one); a stop you arrive at leaves the list; a new destination keeps the stops.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
@@ -415,10 +419,32 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - Offline play from the download cache (with a size cap and "clear cache").
 - Overlapping physics blocks reuse raw land-cover classifications in a bounded native cache. Updated source
   data invalidates them; terrain slopes, underwater materials and road surfaces are still computed afresh.
-- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores, at most half) and its
+- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores; at most half of them, or of the CPU threads on a CPU
+  with two kinds of cores), the
+  **World server CPU core type** for CPUs with performance and efficiency cores (Intel 12th gen and newer;
+  `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; set once when the world server starts) and its
   priority (Low: the game always comes first; Normal: the map loads faster on a busy CPU), from the next world server
-  restart; and
-  **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
+  restart. The core type's choices:
+  - Auto: the world server is meant to take every efficiency core, up to half of the CPU threads, and at least one
+    performance core where the CPU has more than four; more performance cores only while the efficiency cores (each
+    counted as part of a core) fall short of its share, so with few efficiency cores or the bigger share of a machine
+    with little memory it can get several (10 performance + 2 efficiency cores: 2 of each). The game keeps at least
+    four performance cores (all of them on a CPU with four or fewer). This can leave the game fewer threads than
+    before: on a 6 performance + 8 efficiency core CPU (20 threads) the game gets 10 threads (5 performance cores)
+    where the old split gave it 13 (all 6 performance cores and one efficiency core). On some CPUs it is the old split
+    for some settings only: on 8 performance + 4 efficiency cores, with the usual share and no core count or a count of
+    6 or 8; not with a smaller count or the bigger share.
+  - Performance cores: the world server starts on performance cores only, while the game can spare them (the
+    loading boosts can still lend it other cores).
+  - Efficiency cores first: efficiency cores from the last, then performance cores. Close to the old split but not
+    the same: it can take every efficiency core where the old split stopped one short.
+  - A core count you pick counts cores of either kind (in Auto: one performance core, then efficiency cores, then
+    more performance cores if the count needs them) and can leave the game as few as one performance core.
+  CPUs whose cores are all alike, or whose core types cannot be told apart for sure, split as before. On Windows a
+  world server that a CPU Sets rule (Process Lasso, for example) already places is left where it is. This was
+  checked with simulated core layouts only.
+
+  The page's **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
   and the game keeps two until it has loaded.
 - **Restart world server** (at the top of the settings pages): the settings the world server reads only when it starts
   (the Experimental page, Ground grid, Ground, the server's CPU cores and priority, 3D models from 3dmr.eu, Max RAM's cache
@@ -556,6 +582,14 @@ and remembered; `default` goes back. Move the old cache folder there first to ke
 **Deleting the whole map cache:** start the app once with `--clear-cache`. Its folders are moved aside at once and
 deleted in the background while you play (no long wait for the many small files). The in-game **Clear cache** button
 keeps the area around you.
+
+**Cars or the ground black from orbit (the 3D map), Linux:** the game may keep an old compiled copy of the sky shader
+the app patches. When the app starts the native Linux game itself, it adds `-noLoadShaderCache` (the start's
+"Shader cache" line then says so; it does not check what the game did with it). In one test (one PC, Vulkan) the game
+then compiled its shaders for that start and loaded about 3 s slower. This should help in some cases; it is not
+confirmed to fix it. Starts through Steam (including the app's fallback to Steam), a Flatpak / snap Steam, the
+Windows build under Proton and Windows don't get it. If you already put `-noLoadShaderCache` in the game's Steam launch options, the native game the app
+starts gets it twice (the app passes your launch options on); whether the game minds is untested.
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.

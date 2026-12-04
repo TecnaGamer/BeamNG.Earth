@@ -492,7 +492,12 @@ class ConstantsTest(unittest.TestCase):
             self.assertEqual(lay.exact_level, lay.min_level)
         far = (LUA / "farfield.lua").read_text(encoding="utf-8")
         # the lookup key is the server's tile key (Tile.key: L_i_j, i = floor(x / S))
-        self.assertIn("local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)", lua_function(far, "shownAt"))
+        # (the key is kept per level while the player stays in one tile, made the same way: ix, iy never 0 there,
+        # whose "-0" spelling a floor(-0.0) would give)
+        shown = lua_function(far, "shownAt")
+        self.assertIn("local ix, iy = floor(x / s), floor(y / s)", shown)
+        self.assertIn("k = l .. '_' .. ix .. '_' .. iy", shown)
+        self.assertIn("ix ~= 0 and iy ~= 0", shown)
         self.assertEqual(ff.Tile(-2, 3, -1).key, "-2_3_-1")
         core = (LUA / "core.lua").read_text(encoding="utf-8")
         self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)", core)
