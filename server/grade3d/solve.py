@@ -101,7 +101,9 @@ def highs(*args, **kw):
     also says the seconds it was queued (queued_s), its wall seconds (wall_s) and its thread's CPU seconds (cpu_s).
     Without HiGHS's presolve, for every program: its presolve failed on programs that solve as they are (Popoli's block
     (-3, -2), its least-cost program optimal in 2 s with presolve off and "Solve error", Status 4, with it on, whatever
-    row group or tiny bound was changed; Storrow's and Bowker's "Not Set" alike), found by agent de0f6896."""
+    row group or tiny coefficient was changed; Storrow's and Bowker's "Not Set" alike: found by agent de0f6896). One
+    setting for every solve, no retry; the solves take about 1.9 times as long (937 programs of the 33 sites: 1462 s
+    against 759 s)."""
     kw["options"] = dict(kw.get("options") or {}, presolve=False)
     with _HIGHS_LOCK:
         while len(_HIGHS_RUNNING) < HIGHS_THREADS:
