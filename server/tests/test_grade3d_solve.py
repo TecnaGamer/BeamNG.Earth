@@ -671,12 +671,19 @@ def _water_east_of(x0, level=0.0):
     return SimpleNamespace(frame=frame, water=water)
 
 
+SEA_DECK_M = 60.0       # m: the held deck's length in _sea_crossing
+
+
 def _sea_crossing(ground, planner=None):
-    # (a motorway's deck over a residential street, both on flat ground at the given height: the street costs a
-    # sixteenth of the motorway a metre, so it is the street that dips under the deck where it can; the sea 20 m east
-    # of the street unless planner says where the water is)
-    ms = [_m("w", _line(-400, 0, -100, 0), cls="motorway"), _m("deck", _line(-100, 0, 100, 0), "deck", "motorway", 1.0),
-          _m("e", _line(100, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential")]
+    # (a motorway's short deck over a residential street, both on flat ground at the given height, the deck's ends at
+    # junctions whose other motorways hold it: it cannot rise, so the street dips under it where it can. AGENTS.md 3: "a
+    # road that is neither an overpass nor a tunnel stays at ground level ... it is not dug under its ground, nor lifted
+    # off it, to make room for another structure": a deck that can rise takes the clearance (laws.yields, #487); the
+    # floor is tested where it truly cannot. The sea 20 m east of the street unless planner says where the water is)
+    h = SEA_DECK_M / 2.0
+    ms = [_m("w", _line(-400, 0, -h, 0), cls="motorway"), _m("deck", _line(-h, 0, h, 0, 7), "deck", "motorway", 1.0),
+          _m("e", _line(h, 0, 400, 0), cls="motorway"), _m("street", _line(0, -300, 0, 300), cls="residential"),
+          _m("w2", _line(-h, 0, -250, -220), cls="motorway"), _m("e2", _line(h, 0, 250, 220), cls="motorway")]
     return ms, _run(ms, lambda xy: np.full(len(xy), ground), _water_east_of(20.0) if planner is None else planner)
 
 
@@ -704,7 +711,7 @@ def test_a_road_on_dry_ground_by_the_sea_is_never_dug_under_its_surface():
     assert got["floor_short_max"] < 1e-6, got
     street = sol.z[sm.of(net.at[3][0])]
     assert street.min() >= floor - 1e-6, street.min()
-    need = gsh.headroom(ms[3]) + gsh.deck_depth(200.0)
+    need = gsh.headroom(ms[3]) + gsh.deck_depth(SEA_DECK_M)
     assert _z(net, sm, sol, "deck", x=0.0) - _z(net, sm, sol, "street", y=0.0) >= need - 1e-5
     # (the street dips as far as its floor; the deck makes the rest)
     assert abs(_z(net, sm, sol, "street", y=0.0) - floor) < 1e-3
@@ -807,6 +814,57 @@ def test_a_deck_s_curvature_is_spread_along_it_not_piled_at_its_law():
         u = np.abs(np.diff(np.diff(z[sm.of(p)]) / ds)) * R / ell
         return float((ell * u * u)[R > 0].sum())
     assert load(solve.solve(pr).z) < 0.9 * load(_vertex(pr))
+
+
+def test_a_railway_over_a_road_on_the_ground_takes_the_clearance_the_road_keeps_its_ground():
+    # (#487, AGENTS.md 3 and 5: Perth's Ellenbrook Line crosses the Tonkin Hwy roundabout on a 24 m deck, on the ground
+    # either side; the ring, cheaper to move than the railway, was dug 2.9 m under it. The road keeps its ground, the
+    # railway rises from its deck's ends within its grade, filled under)
+    ms = [_m("road", _line(-300, 0, 300, 0, 121), cls="trunk"),
+          _m("r1", _line(0, -400, 0, -12, 41), "rail"), _m("rd", _line(0, -12, 0, 12, 7), "rail_deck", level=1.0),
+          _m("r2", _line(0, 12, 0, 400, 41), "rail")]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    road = sm.of(net.at[key.index("road")][0])
+    assert np.abs(sol.z[road] - 10.0).max() < 0.02, sol.z[road].min()
+    (pu, iu, pl, il, _k, need), = [c for c in pr.couplings if c[4] == "ge"][:1]
+    assert sol.z[sm.of(pu)][iu] - sol.z[sm.of(pl)][il] >= need - 1e-6
+
+
+def test_where_two_carriageways_overlap_they_are_one_surface():
+    # (#502: the junction's ground let two converging roads differ by its grade times their distance, and the build
+    # lays each carriageway on its own road's surface: a 0.17 to 0.32 m step where the two met, 3.8 to 5 m apart at
+    # Prague, Tamar and the M1. While their carriageways overlap, one surface; past it they part at the junction's grade
+    # over the ground between them)
+    net, sm, _lw, pr, sol, got = _run(_slip_road(), _hillside)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    slip = sm.of(net.at[key.index("slip")][0])
+    d, z = sm.xy[slip][:, 1], sol.z[slip]
+    over = (d > 0.5) & (d < 4.0 + 4.0)                    # (the two lanes' half widths: overlapping)
+    assert over.sum() >= 3
+    assert (np.abs(z[over] - 10.0) <= problem.SHARED_EPS_M + 1e-6).all(), (d[over], z[over])
+
+
+def test_two_tracks_into_their_switch_lie_on_one_bed():
+    # (#512: Silistra's two tracks run 0.7 to 1.4 m apart into their switch and were left 0.25 to 0.3 m apart in height
+    # there. Two tracks on the ground the map joins are one bed while their gauges overlap, as two roads one pavement)
+    j = (("sw", 0.0, 0.0),)
+    ms = [_m("a", _line(-300, 0, 300, 0, 151), "rail", nodes=frozenset({"sw"}), node_xy=j),
+          _m("b", _line(0, 0, 300, 12, 76), "rail", nodes=frozenset({"sw"}), node_xy=j)]
+    net, sm, _lw, pr, sol, got = _run(ms, lambda xy: 10.0 + 0.8 * np.maximum(np.asarray(xy, np.float64)[:, 1], 0.0))
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    assert _ground_rows(pr), "the switch's bed"
+    key = [str(m.key) for m in net.members]
+    a, b = (sm.of(net.at[key.index(k)][0]) for k in ("a", "b"))
+    xb = sm.xy[b][:, 0]
+    over = (xb > 5.0) & (sm.xy[b][:, 1] < 2.0 * TRAIN_HALF_M)
+    assert over.sum() >= 3
+    za = np.interp(xb[over], sm.xy[a][:, 0], sol.z[a])
+    assert (np.abs(sol.z[b][over] - za) <= problem.SHARED_EPS_M + 1e-6).all(), (xb[over], sol.z[b][over] - za)
 
 
 def test_a_program_highs_presolve_broke_on_solves():
