@@ -163,7 +163,18 @@ def despiked(frame, elev_fn, spike_m=SPIKE_M):
     """elev_fn for a block's grid (grid_u, grid_u_chunked: a whole block's lattice (n, n), or whole chunks of it, flat)
     with its spikes taken out (despike): each grid read with a ring of lattice samples round it, at the coordinates
     every block computes for them (block_coordinates: index x SQUARE), so a block's edge sample is the same as in the
-    block next to it."""
+    block next to it. An elev_fn with .shaped = (under, shape): the ground under (la, lo -> heights) despiked, then
+    shape(la, lo, z) on it: the ground the structures shape (roads.block_arch_raise: the soil over a low arch, the decks'
+    drop) is despiked before them, never after. Despiked after, the soil over a box beside its mouth band stood over both
+    its diagonal neighbours and took their mean: 1.8 m under the vault of the A25's box at the Bussi exit, a truck in
+    it (#363). A spike is the DEM's (the user 2026-11-27: "... we don't have enough resolution for thin walls"), the
+    structures' shapes the solve's (AGENTS.md 2)."""
+    shaped = getattr(elev_fn, "shaped", None)
+    if shaped is not None:
+        under, shape = shaped
+        inner = despiked(frame, under, spike_m)
+        return lambda lat, lon: shape(lat, lon, inner(lat, lon))
+
     def lattice(lat, lon):
         x, y, _ = frame.geodetic_to_enu(lat, lon, 0.0)
         return (np.rint(np.asarray(x, np.float64) / SQUARE).astype(np.int64),
