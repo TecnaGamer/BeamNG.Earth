@@ -175,6 +175,10 @@ M.RENDER_AFTER_M = 200
 M.URGENT_SURFACES = true
 M.URGENT_SURFACE_S = 4
 M.URGENT_SURFACE_MIN_M = 40
+-- ... and above this many queued meshes the walk loop sorts the queue once a frame by nextWalk's key instead of
+-- scanning it per pop (nextWalk is O(n) a call; a post-teleport queue holds thousands of entries, and at the
+-- governor's few meshes a frame the scans were O(n) each, every frame until it drained)
+M.WALK_SORT_MIN = 16
 -- The governor kind of a walkQ mesh (KIND_SPLIT above), and the far geotiles' parts'.
 function M.walkKind(what)
   if not M.KIND_SPLIT then return 'roadWalk' end
@@ -246,9 +250,19 @@ local parked = {}          -- walkQ entries of colliders whose tile is not near 
 local sinceCollideCheck = stopwatch.new()
 local held = {}            -- walkQ entries of colliding meshes held while the player is in their boxes
 local noteNewColliders, playerIn, releaseHeld, objectBox, logReload, extGap
+local playerNow, sortWalkQ
 local tiles = {}            -- key "a:tx_ty" -> { anchor, objs = { DecalRoad ids }, queued = n, walk = TSStatic id,
                             --   road = TSStatic id }
 local walkQ = {}            -- { key, walk = {shape, pos}, what = 'walk' | 'road' } FIFO
+-- the walk loop's once-a-frame sort of walkQ (sortWalkQ, M.update): WALK_SLOTS packs an entry's key and its index
+-- into one plain number for the default sort (as trees.lua's passOrder does); walkOrd is the packed keys parallel
+-- to walkQ while the loop pops it
+local WALK_SLOTS = 2 ^ 20
+local walkOrd, walkTmp = {}, {}
+-- (M.update's walk loop reaches the sort's helpers and scratch through M rather than as upvalues: LuaJIT caps a
+-- function at 60 upvalues and M.update is already at the cap - one more file-scope local it references and the
+-- file fails to load, "more than 60 upvalues")
+M._WALK_SLOTS, M._walkOrd = WALK_SLOTS, walkOrd
 local createQ = {}          -- { key, chunk } FIFO
 local deleteQ = {}          -- object ids
 local loadedMaterials = false
@@ -3127,6 +3141,12 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   step('held')
   updateCollideRange()
   step('collideRange')
+  -- (the queue's order computed once a frame, not scanned per pop: nextWalk is O(n) a call and its keys do not
+  -- change within the frame - the player, the heading and the view were read above, and walkQ only shrinks in the
+  -- loop below. Sorted by the same key nextWalk ranks by; small queues keep the per-pop scan, cheaper than sorting.)
+  local sortQ = #walkQ > M.WALK_SORT_MIN and M._playerNow() ~= nil
+  local wNear = nil
+  if sortQ then wNear = M._sortWalkQ() end
   local forced = nil
   if #walkQ > 0 and sinceUrgent >= M.URGENT_EVERY_FRAMES and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
     local surface
@@ -3140,11 +3160,20 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     -- (lanes, governor.lua: a mesh within NEAR_FIRST_M of the car, or a forced one, is 'near'; the rest 'mid', which
     -- shares with the far tiles while they wait)
     local idx, key, nearest = forced, nil, nil
-    if not idx then idx, key, nearest = M.nextWalk(walkQ) end
+    if not idx then
+      if sortQ then
+        local packed = M._walkOrd[1]
+        idx, key, nearest = 1, math.floor(packed / M._WALK_SLOTS) / 4, wNear
+      else
+        idx, key, nearest = M.nextWalk(walkQ)
+      end
+    end
     local lane = (key and key > M.NEAR_FIRST_M) and 'mid' or 'near'     -- (no car: as before, unrestricted)
     local kind = M.walkKind(walkQ[idx].what)
     -- (DUE: the queue's nearest mesh within the due reach raises the governor's target; the next one, waiting for
-    -- tokens while due work waits, keeps them from the far tiles)
+    -- tokens while due work waits, keeps them from the far tiles. wNear is the sort-time minimum: the DUE flag
+    -- latches setDue once a frame anyway, and popping the nearest first only makes the rest of the frame's test
+    -- more conservative)
     local due = M.DUE and nearest ~= nil and nearest <= M.dueReach(lastSpeed)
     if due and not dueSaid and gov.setDue then gov:setDue(true); dueSaid = true end
     if not forced and not gov:try(kind, lane) then
@@ -3152,6 +3181,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       break
     end
     local q = table.remove(walkQ, idx)
+    if sortQ then table.remove(M._walkOrd, idx) end
     if forced then forced, sinceUrgent, M.urgentWalks = nil, 0, (M.urgentWalks or 0) + 1 end
     local t = tiles[q.key]
     if t and q.tile and q.tile ~= t then t = nil end
@@ -3363,7 +3393,8 @@ playerIn = function(boxes, what, t, footprints)
   if holdActive or type(boxes) ~= 'table' or #boxes == 0 then return false end
   local veh = getPlayerVehicle and getPlayerVehicle(0)
   if not veh then return false end
-  local p = colliderPosition(veh:getPosition(), t, what)
+  local pos = veh:getPosition()
+  local p = colliderPosition(pos, t, what)
   local walk = what == 'walk' or what == 'walkcol'
   local r, dz = walk and M.WALK_PLAYER_R or M.PLAYER_R, M.PLAYER_DZ
   if what == 'barrier' then r = 1.0 end -- only a car intersecting the narrow median holds its collision
@@ -3424,11 +3455,12 @@ end
 M._noteNewColliders = noteNewColliders
 
 -- The player's position and motion now: p (vec3) and its unit horizontal direction at FAST_MS or more, else nil.
-local function playerNow()
+playerNow = function()
   local veh = getPlayerVehicle and getPlayerVehicle(0)
   if not veh then return nil end
   return veh:getPosition(), lastDir
 end
+M._playerNow = playerNow
 
 -- The last RELOAD_LOG collision rebuilds, why and what they made solid (M.reloadLog(); diagnostics):
 -- { at = os.clock() s, why = 'urgent' | 'due' | 'deletes' | 'hold' | 'commit', v = m/s, n = colliders made since the
@@ -3476,7 +3508,44 @@ local function walkCentre(t, what)
   return x, y
 end
 
--- Also returns the governor key and the nearest mesh before the rendering penalty (the DUE test).
+-- One walkQ entry's nextWalk key: k (the ranking key, after the render-only and the drive-first adjustments),
+-- rk (the key before them: `nearest`), behind. Shared by nextWalk and the walk loop's once-a-frame sort, so the
+-- two rank identically.
+local function walkEntryKey(e, p, dir)
+  local t = tiles[e.key]
+  local k = 1e9
+  local behind = false
+  if t and t.cx then
+    local cx, cy = walkCentre(t, e.what)
+    local dx, dy = cx - p.x, cy - p.y
+    k = math.sqrt(dx * dx + dy * dy)
+    if dir then         -- moving: by the way along the path ahead, sideways counting SIDE_PENALTY times (the server's
+      local along = dx * dir.x + dy * dir.y               -- roads.path_key); behind the car after all of those
+      local side = math.abs(dx * dir.y - dy * dir.x)
+      if along < -M.TILE_M / 2 then k, behind = k * 3 + M.LEAD_MAX_M, true     -- (its centre half a tile behind: left behind)
+      elseif M.DECK_PIECE_SET[e.what] then k = k + (M.SIDE_PENALTY - 1) * side
+      else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+    end
+    if viewAt and (e.renderOnly or e.what == 'wire') then
+      local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
+      local kv = math.sqrt(vx * vx + vy * vy)
+      if kv < k then k, behind = kv, false end
+    end
+  end
+  local rk = k
+  if (e.renderOnly or e.what == 'wire') and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
+    k = k + (M.RENDER_AFTER_M or 1e6)
+  end
+  if M.DECK_PIECE_SET[e.what] then
+    k = k - M.DRIVE_FIRST_M
+  elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
+    k = math.max(0, k - M.DRIVE_FIRST_M)
+  end
+  return k, rk, behind
+end
+
+-- Also returns the key, and the queue's nearest mesh (m: its key before RENDER_AFTER_M, nil for those left behind; the
+-- DUE test).
 function M.nextWalk(q)
   if #q == 0 then return 1 end
   local p = playerNow()
@@ -3484,39 +3553,62 @@ function M.nextWalk(q)
   local dir = orderDir
   local best, bestKey, nearest = 1, math.huge, nil
   for i, e in ipairs(q) do
-    local t = tiles[e.key]
-    local k = 1e9
-    local behind = false
-    if t and t.cx then
-      local cx, cy = walkCentre(t, e.what)
-      local dx, dy = cx - p.x, cy - p.y
-      k = math.sqrt(dx * dx + dy * dy)
-      if dir then         -- moving: by the way along the path ahead, sideways counting SIDE_PENALTY times (the server's
-        local along = dx * dir.x + dy * dir.y               -- roads.path_key); behind the car after all of those
-        local side = math.abs(dx * dir.y - dy * dir.x)
-        if along < -M.TILE_M / 2 then k, behind = k * 3 + M.LEAD_MAX_M, true     -- (its centre half a tile behind: left behind)
-        elseif M.DECK_PIECE_SET[e.what] then k = k + (M.SIDE_PENALTY - 1) * side
-        else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
-      end
-      if viewAt and (e.renderOnly or e.what == 'wire') then
-        local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
-        local kv = math.sqrt(vx * vx + vy * vy)
-        if kv < k then k, behind = kv, false end
-      end
-    end
-    if not behind and (not nearest or k < nearest) then nearest = k end
-    if (e.renderOnly or e.what == 'wire') and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
-      k = k + (M.RENDER_AFTER_M or 1e6)
-    end
-    if M.DECK_PIECE_SET[e.what] then
-      k = k - M.DRIVE_FIRST_M
-    elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
-      k = math.max(0, k - M.DRIVE_FIRST_M)
-    end
+    local k, rk, behind = walkEntryKey(e, p, dir)
+    if not behind and (not nearest or rk < nearest) then nearest = rk end
     if k < bestKey then best, bestKey = i, k end
   end
   return best, bestKey, nearest
 end
+
+-- Pure: the entries of q in nextWalk's pop order (what the walk loop computes once a frame instead of scanning per
+-- pop), the queue's nearest (min rk of the non-behind entries), and the packed keys aligned with the order.
+-- Packed as trees.lua's passOrder packs theirs: floor(key * 4) * WALK_SLOTS + index - plain numbers for the default
+-- sort, quarter-metre resolution, the index keeping nextWalk's first-wins on ties.
+function M._walkOrder(q)
+  local p = playerNow()
+  if not p or #q == 0 then return q, nil, nil end
+  local dir = orderDir
+  local n = #q
+  local ord, out, packed = {}, {}, {}
+  local nearest = nil
+  for i = 1, n do
+    local k, rk, behind = walkEntryKey(q[i], p, dir)
+    if not behind and (not nearest or rk < nearest) then nearest = rk end
+    ord[i] = math.floor(math.min(k, 1e7) * 4) * WALK_SLOTS + i
+  end
+  table.sort(ord)
+  for oi = 1, n do
+    local e = ord[oi] % WALK_SLOTS
+    out[oi], packed[oi] = q[e], ord[oi] - e + oi
+  end
+  return out, nearest, packed
+end
+
+-- Rewrites walkQ sorted by nextWalk's key and leaves walkOrd parallel to it (the packed keys, re-indexed to the
+-- sorted positions; the loop's lane test reads walkOrd[1]); returns the queue's nearest (the min key of the
+-- non-behind entries before the render/drive adjustments). Called once a frame from M.update, only above
+-- M.WALK_SORT_MIN entries and with a player: the keys do not change within the frame. The scratch arrays are kept
+-- from frame to frame: no per-frame garbage while a big queue drains.
+sortWalkQ = function()
+  local p, dir = playerNow(), orderDir
+  local n = #walkQ
+  local ord, tmp = walkOrd, walkTmp
+  local nearest = nil
+  for i = 1, n do
+    local k, rk, behind = walkEntryKey(walkQ[i], p, dir)
+    if not behind and (not nearest or rk < nearest) then nearest = rk end
+    ord[i] = math.floor(math.min(k, 1e7) * 4) * WALK_SLOTS + i
+  end
+  table.sort(ord)
+  for oi = 1, n do
+    local e = ord[oi] % WALK_SLOTS
+    tmp[oi] = walkQ[e]
+    ord[oi] = ord[oi] - e + oi
+  end
+  for oi = 1, n do walkQ[oi] = tmp[oi] end
+  return nearest
+end
+M._sortWalkQ = sortWalkQ
 
 -- The road tiles whose drawn surfaces are urgent (URGENT_SURFACES): the one under the car at p and those it reaches
 -- within URGENT_SURFACE_S along dir (a set of tile keys; geotiles and anchor tiles alike).

@@ -630,6 +630,80 @@ do
 end
 getPlayerVehicle = nil
 
+-- the walk loop's once-a-frame sort (M.WALK_SORT_MIN): the pop order is the repeated nextWalk order
+do
+  local car = { pos = vec3(0, 0, 0.5) }
+  function car:getPosition() return self.pos end
+  function car:getVelocity() return vec3(30, 10, 0) end     -- (moving: ORDER_MS ranks by the way ahead)
+  getPlayerVehicle = function() return car end
+  local check0 = roads.COLLIDE_CHECK_S
+  roads.COLLIDE_CHECK_S = 0
+  roads.update(gov, 2)                    -- (the motion read: updateCollideRange -> orderDir)
+  -- pure: M._walkOrder's order against repeated nextWalk pops on the same queue
+  files['/t/s.json'] = '{ chunks = { } }'
+  local keys = { '0_0', '2_0', '0_1', '-1_0', '3_1', '-2_-2', '1_-1' }
+  for _, k in ipairs(keys) do roads.onTile({ anchorId = 2, key = k, path = '/t/s.json', n = 0 }, 2) end
+  local whats = { 'walkcol', 'deck', 'bld', 'road', 'wire', 'bldcol', 'walk' }
+  local q = {}
+  for i, k in ipairs(keys) do
+    local w = whats[i]
+    q[i] = { key = '2:' .. k, what = w, renderOnly = w == 'bld' or w == 'wire' }
+  end
+  local qq, exp = {}, {}
+  for i, e in ipairs(q) do qq[i] = e end
+  while #qq > 0 do
+    local i = roads.nextWalk(qq)
+    exp[#exp + 1] = qq[i]
+    table.remove(qq, i)
+  end
+  local ord, nearest, packed = roads._walkOrder(q)
+  local same = #ord == #exp
+  for i = 1, #exp do if ord[i] ~= exp[i] then same = false end end
+  T.check(same, 'the once-a-frame sort pops in the repeated nextWalk order')
+  local _, _, nExp = roads.nextWalk(q)
+  T.check(nearest == nExp, "the sort's nearest is nextWalk's (min key before the render/drive adjustments)")
+  T.check(type(packed) == 'table' and #packed == #ord, 'packed keys aligned with the order')
+  for _, k in ipairs(keys) do roads.onDrop({ anchorId = 2, key = k }) end
+  roads.update(gov, 2)
+  -- through M.update with the sort forced on (WALK_SORT_MIN = 1): every queued mesh made, in that order
+  local keys2 = { '5_0', '6_1', '7_-1', '4_2', '8_0', '-3_2', '9_1' }
+  local q2, exp2 = {}, {}
+  for i, k in ipairs(keys2) do
+    files['/t/r' .. k .. '.json'] = '{ chunks = { }, road = { shape = "/t/road_' .. k .. '.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 2, key = k, path = '/t/r' .. k .. '.json', n = 0 }, 2)
+    q2[i] = { key = '2:' .. k, what = 'road' }
+  end
+  local qq2 = {}
+  for i, e in ipairs(q2) do qq2[i] = e end
+  while #qq2 > 0 do
+    local i = roads.nextWalk(qq2)
+    exp2[#exp2 + 1] = qq2[i].key:sub(3)
+    table.remove(qq2, i)
+  end
+  local made, realCreate2 = {}, createObject
+  createObject = function(class)
+    local o = realCreate2(class)
+    if class == 'TSStatic' then made[#made + 1] = o end
+    return o
+  end
+  local min0, us0 = roads.WALK_SORT_MIN, roads.URGENT_SURFACES
+  roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 1, false   -- (no forced urgent surface: the sorted order alone)
+  gov.allow, gov.tries = nil, 0
+  roads.update(gov, 2)
+  roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+  createObject = realCreate2
+  T.check(#made == #keys2, 'the sorted queue made every mesh')
+  local order = {}
+  for i, o in ipairs(made) do order[i] = (o.fields.shapeName or ''):match('road_(.*)%.cdae') end
+  local same2 = #order == #exp2
+  for i = 1, #exp2 do if order[i] ~= exp2[i] then same2 = false end end
+  T.check(same2, 'made in the sorted order (' .. table.concat(order, ',') .. ')')
+  for _, k in ipairs(keys2) do roads.onDrop({ anchorId = 2, key = k }) end
+  roads.update(gov, 2)
+  roads.COLLIDE_CHECK_S = check0
+  getPlayerVehicle = nil
+end
+
 -- a road mesh: the tile's DecalRoads are not made; one TSStatic without collision instead
 files['/t/r.json'] = '{ chunks = { ' .. chunk(0) .. ', ' .. chunk(5) .. ' }, road = { shape = "/t/road_2_6_6.cdae", pos = { 0, 0, 0 } } }'
 S.calls.reloadCollision = 0
