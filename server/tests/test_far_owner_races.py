@@ -564,10 +564,11 @@ class WholeInvariant(unittest.TestCase):
         s._remove = gated_remove
 
         def reslot(ck, info):
+            fails = h.reslot_fails          # (this writer's own: a later ask that only joins it changes nothing, r265t)
             wid, gate = h._enter("reslot", ck)
             try:
                 h.wait(gate, "reslot")
-                if h.reslot_fails:
+                if fails:
                     raise OSError("disk full")
                 h._write(ck, wid)              # (the restamp's copy under a new name: a write of the slot)
                 return dataclasses.replace(info, material=s.matslots.take(ck))
