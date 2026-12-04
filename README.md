@@ -184,7 +184,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   on a ~17 mile grid), about every 15 seconds while you are in the world. Flight routes (adsbdb.com) have their own
   switch. The graphics preset sets how many models and contrails are drawn.
 - **Weather page and radial menu**: Real weather, one of 15 presets (clear to thunderstorm, fog, snow, blizzard,
-  sleet, freezing rain, hail) or Off (the game's own controls); intensity, how fast it changes, rain and snow on or
+  sleet, freezing rain, hail) or Off (the game's own controls; changing the weather in the game's own Time & Weather menu should switch to Off by itself); intensity, how fast it changes, rain and snow on or
   off, rain visibility, the real clouds, fog, wind and rain each on or off, and a limit on how thick fog gets. Rain
   and snow stop in tunnels, parking structures and under bridges, rain thickens the air and turns the fog grey, and
   traffic turns its headlights on and slows down in rain, snow and fog.
@@ -344,8 +344,8 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Stop fast**.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
-- **Stops on a GPS route** (2D and 3D maps): right-click **Add stop here** (the 2D map also has a search result's
-  **+ Stop**) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
+- **Stops on a GPS route** (2D and 3D maps): once a destination is set, right-click **Add stop here** (the 2D map also has a search result's
+  **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
   can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
   next stop; Autodrive stops at each one); a stop you arrive at leaves the list; a new destination keeps the stops.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
@@ -470,7 +470,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
-  **Show the older world while rebuilding** (after an update); **Winter grip** (`BNE_WINTER=on`: roads get slippery
+  **Show the older world while rebuilding** (after an update); **Winter grip** (off by default and still being tested; `BNE_WINTER=on`: roads get slippery
   when the real weather brings snow, slush, frost or ice, from an hourly snow model of the last 10 days' weather; main
   roads are cleared and salted first and bridges freeze first; the road's condition shows in the status bar; broadleaf
   trees go bare tree by tree in their winter, near and far, a few oaks and young beeches keeping their dead leaves; snow

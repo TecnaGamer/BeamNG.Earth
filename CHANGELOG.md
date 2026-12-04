@@ -5,12 +5,14 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
-- **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (or **+ Stop** on a
-  search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
+- **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (once a destination is set;
+  or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
   order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
   to a destination: the route, distance, time, Pre-cache route and Autodrive cover the way to the next stop, and when
   you arrive the next one is planned (Autodrive stops at each stop; turn it on again to go on). The 3D map shows each
-  stop as a numbered amber pin.
+  stop as a numbered amber pin. A new destination keeps the stops; only Clear drops them. Stops are new and have
+  only been tested by unit tests so far: Autodrive should stop at each one, but that is not confirmed in the game, so
+  please report it if the car drives past a stop or the GPS takes a wrong way after one.
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
   (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
   where it would stop every car on your screen, and a game you had paused yourself stays paused.
@@ -54,7 +56,10 @@ What changed in each release of BeamNG.Earth, newest first.
   or off, and a limit on how thick fog can get.
 - **Traffic in bad weather**: AI traffic turns its headlights on in rain, snow and fog and drives a little slower
   (slow enough to stop within the visible distance in thick fog); street lamps come on earlier under a dark stormy sky.
-- **Winter (Experimental): snowy streets.** With Winter on, streets look like their real winter state by road class:
+- **Winter (Experimental, off by default; Experimental page, then Restart world server): snowy streets.** Winter is still
+  being tested: with it on, the snow, the bare trees and the roads' grip should follow the real weather, but some places
+  may show too little or too much snow, and the world server downloads more weather data while it is on. Turn it off on
+  the Experimental page if it costs you frame rate. With Winter on, streets look like their real winter state by road class:
   main roads plowed and salted to wet black lanes with slush along their edges, side streets packed white with grey
   wheel tracks, road markings fading under the snow, snowbanks along plowed roads that grow with each storm and go
   grey with dirt over the days after (never across junctions, crossings or bridges), sidewalks shovelled on main
@@ -120,9 +125,13 @@ What changed in each release of BeamNG.Earth, newest first.
   the app couldn't make in time, plays from the pre-recorded set. With either Rain sound the app makes the rain too
   (the Generated rain outdoors, under shelters and inside the car; the Recorded rain from its recordings). If
   the live sound can't start or stops, the pre-recorded sounds come back by themselves, and the page says why.
-- Each of these can be switched off on the Weather page.
+- Each of these can be switched off on the Weather page. Switching the weather in the game's own Time & Weather menu
+  should turn this mod's weather to Off by itself (the Weather page then shows Off); choose Real weather or a preset on
+  the Weather page to go back.
 
 ### Fixed
+- The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
+  cells (it now orders them the same way every time). Not something a player sees in the game.
 - **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a
   whole far field was built): the extra far-tile processes of a loading burst are now counted at the size they grow
   to (about 1.4 GB each) before they start. When the server stays over its limit, the burst is stopped first: its
@@ -242,6 +251,12 @@ What changed in each release of BeamNG.Earth, newest first.
   without holding back the rest of the area.
 
 ### Changed
+- With the weather set to Off, the mod should do almost no weather work each frame (it no longer looks up the level
+  or asks the engine for the fog several times a second), and a wet look, aquaplaning or storm effect that fails should no longer
+  stay on after Off.
+- The world server remembers the rail-bed join answers it has already worked out (up to 32 MB, same inputs, same
+  result), which should cut the time of the first build near rail yards; `BNGE_RAIL_JOIN_MEMO=off` works every join out
+  again. Not yet measured on a quiet PC.
 - Cached terrain should stay consistent when Mapterhorn updates its elevation data. After this update, go online once
   and let your saved area or route finish downloading before your next offline drive.
 - Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time
