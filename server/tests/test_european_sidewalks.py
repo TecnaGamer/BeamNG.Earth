@@ -42,6 +42,9 @@ class EuropeanSidewalksTest(unittest.TestCase):
                                      lambda feats, mask: ["GB" if m else None for m in mask])
         roads_in.start()
         self.addCleanup(roads_in.stop)
+        side = test_roads.driving_side(True)       # (Britain's roads keep left, #341)
+        side.start()
+        self.addCleanup(side.stop)
 
     def features(self, lines, classes, **kwargs):
         with mock.patch.multiple(test_roads, LAT=LAT, LON=LON, M_LAT=M_LAT, M_LON=M_LON):

@@ -94,6 +94,17 @@ SITES = {       # name: (fixture prefix, what was reported)
                                       "sea (fork #378: where the 3D solve's sea floor binds, #355)"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
 }
+COUNTRY = {     # name: its country (ISO alpha-2): the road rules its roads are read with, their driving side (#341)
+    "torbole_adige_tunnel": "IT", "riva_pontera_tunnel": "IT", "riva_gardesana": "IT", "casagranda_bridge": "IT",
+    "casagranda_portal": "IT", "a5_underpass": "DE", "compiegne_roundabout": "FR", "perth_mount_henry_520": "AU",
+    "tamar_bridge_1112": "GB", "vienna_suedtiroler_1083": "AT", "vienna_s1_rautenweg_1083": "AT",
+    "vienna_s1_breitenleer_1083": "AT", "vienna_a23_1083": "AT", "vienna_kennedy_1083": "AT",
+    "vienna_mooslacken_1083": "AT", "paris_maillot_1083": "FR", "paris_maillot_ax_1083": "FR",
+    "dc_capitol_crossing_1083": "US", "boston_bowker": "US", "boston_storrow_massave": "US",
+    "popoli_sr17_aldo_moro": "IT", "fuji_subaru_235": "JP", "marseille_vieux_port": "FR",
+    "a61_928": "DE", "bologna_929": "IT", "prague_924": "CZ", "a20_921": "DE", "castlegar_939": "CA",
+    "silistra_936": "BG", "italy_967": "IT", "m1_ireland_960": "IE", "perth_915": "AU", "kawazu_nanadaru_148": "JP",
+}
 RADIUS_M = 200.0
 KEEP_M = 600.0          # m of roads round a place the replay plans (interchanges.load keep_m): the planner plans whole
                         # cells (1.6 km and more), most of the time a site took; every site but these measured the same
@@ -155,8 +166,11 @@ def measure(name, threads=1, approach=None, plans_format=None):
     # whatever session last drove there), so with them the replay planned other roads on a machine that had visited a
     # site (2026-11-12: Vienna's and DC's cells got verdicts from a game session; the gate's test_drivability failed on
     # every commit, its steps 0.26 -> 0.34 m at S1 Rautenweg, while BNE_ROADSURF=off runs passed).
+    import navgraph
+    left = navgraph.road_rules(COUNTRY[name])["rightHandDrive"]     # (the site's driving side: its country's, #341)
     with mock.patch.object(revisit, "ON", False), mock.patch.object(grading, "PLAN_THREADS", threads), \
             mock.patch.object(roadsurf, "ON", False), \
+            mock.patch.object(roads, "DRIVING_SIDE_HOOK", lambda _la, _lo: left), \
             mock.patch.object(plancache, "PLANS_FORMAT", plancache.PLANS_FORMAT if plans_format is None else plans_format):
         site = interchanges.load(name, prefix, keep_m=KEEP_M_SITE.get(name, KEEP_M))
         md = site.md

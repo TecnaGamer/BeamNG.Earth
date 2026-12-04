@@ -312,7 +312,7 @@ def _tile_events(frame, box, cell_fn, memo):
     return out
 
 
-def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False):
+def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None):
     """The v3-class roads round box: ({base fid: spec}, ground parts [(fid, spec, xy (k, 2))], structures [(fid, spec,
     xy (k, 2))]) in frame, every segment id from one copy (the most points, then the least cell), sorted by fid. A
     ground part's line as the road tile draws it (roads.ground_parts, the placement's shift)."""
@@ -336,7 +336,7 @@ def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False)
         k, feats = by_cell[ks]
         if feats is None:
             return []
-        specs = roadsmod.road_specs(feats, urban_fn, widths, left_hand)
+        specs = roadsmod.road_specs(feats, urban_fn, widths)
         bspecs = roadsmod.BridgeProfiles.specs_of(feats)
         found = []
         for i in range(len(feats)):
@@ -371,7 +371,7 @@ def tile_roads(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False)
         replaced = lanesections.replaced_roads([f for _k, f in by_cell.values() if f is not None])
     best = {f: v for f, v in best.items() if f not in replaced}
     feats_list = [by_cell[ks][1] for ks in sorted(by_cell) if by_cell[ks][1] is not None]
-    placement = roadsmod.placement_context(feats_list, urban_fn, widths, left_hand)
+    placement = roadsmod.placement_context(feats_list, urban_fn, widths)
     x0, y0, x1, y1 = box
     specs_of, ground, structs = {}, [], []
 
@@ -411,7 +411,7 @@ def _base(fid):
     return str(fid).split("|", 1)[0].split("~", 1)[0]
 
 
-def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=False, country=None, memo=None, build_memo=None, outlines_only=False):
+def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, country=None, memo=None, build_memo=None, outlines_only=False):
     """The kernel's result for the tile box: a dict (mesh: v (n, 2), uv, tri (m, 3), owner, kind; lines: list of
     (kind name, xy (k, 2), phase m, piece); outlines, cut / cut_wide polygons per kept piece; pieces: [(event, main
     spec)]; roads: [(fid, spec)]; status), or None (no v3 road near)."""
@@ -427,7 +427,7 @@ def tile_surface(frame, box, cell_fn, urban_fn=None, widths=None, left_hand=Fals
         roi = [min(roi[0], float(r[:, 1].min())), min(roi[1], float(r[:, 2].min())),
                max(roi[2], float(r[:, 1].max())), max(roi[3], float(r[:, 2].max()))]
     roi = (roi[0] - REACH_M, roi[1] - REACH_M, roi[2] + REACH_M, roi[3] + REACH_M)
-    specs_of, ground, structs = tile_roads(frame, roi, cell_fn, urban_fn, widths, left_hand)
+    specs_of, ground, structs = tile_roads(frame, roi, cell_fn, urban_fn, widths)
     if not ground and not evs:
         return None
     return _mesh_surface(box, country, evs, specs_of, ground, structs, outlines_only)
@@ -519,13 +519,12 @@ def grade_plans(planner, box, plans, specs, country):
     """Give P1a the welded ground outline of a kept lane event on its main road."""
     import fast
     import grading
-    import navgraph
     major = [(fid, p, sp) for (fid, p), sp in zip(plans, specs) if sp.kind == "paved" and sp.cls in V3_CLASSES]
     if not major or box is None:
         return
     fast.require(555, "surface_grade_sections")
-    got = tile_surface(planner.frame, box, planner._roads_cell, widths=planner.widths,
-                       left_hand=navgraph.road_rules(country)["rightHandDrive"], country=country, outlines_only=True)
+    got = tile_surface(planner.frame, box, planner._roads_cell, widths=planner.widths, country=country,
+                       outlines_only=True)
     outlines = {}
     for k, outline in zip((got or {}).get("kept", ()), (got or {}).get("outlines", ())):
         event = got["pieces"][k][0]
@@ -610,7 +609,6 @@ def paint_geometry(surface, frame, box, widths, pending=None):
     """Ground triangles for the terrain painter. Use its cached map cells and queue
     missing ones through Surface, as for the other layers of a terrain block."""
     import countrybounds
-    import navgraph
     import revisit
 
     missing = set()
@@ -626,8 +624,7 @@ def paint_geometry(surface, frame, box, widths, pending=None):
 
     try:
         country = countrybounds.bundled().at(frame.lat0, frame.lon0)
-        got = tile_surface(frame, box, cell, surface.urban, widths, navgraph.road_rules(country)["rightHandDrive"],
-                           country)
+        got = tile_surface(frame, box, cell, surface.urban, widths, country)
         if missing:
             raise LookupError(f"{len(missing)} road cells pending")
         if got is None:
@@ -726,13 +723,13 @@ def _inside_any(q, polys):
     return False
 
 
-def apply(frame, box, chunks, cell_fn, urban_fn=None, widths=None, left_hand=False, country=None, lon=None,
+def apply(frame, box, chunks, cell_fn, urban_fn=None, widths=None, country=None, lon=None,
           surface_v2=False, log=None, build_memo=None, terrain_pavement=False, signal_fn=None):
     """BNE_ROADSURF_V3=surface in a road tile (roads.build_tile, before the dashes are cut): chunks with the v3 ground
     surface added (its mesh as "tri" chunks, its markings and overlays as chunks) and the tile's own lines and overlays
     inside its pieces cut out. box: the tile's own box. Never raises: on a fault the chunks as they were (logged)."""
     try:
-        got = tile_surface(frame, box, cell_fn, urban_fn, widths, left_hand, country, build_memo=build_memo)
+        got = tile_surface(frame, box, cell_fn, urban_fn, widths, country, build_memo=build_memo)
         if got is not None:
             links = _signalled_link_owners(frame, got, signal_fn) if terrain_pavement and signal_fn else ()
             draw = [c for c in chunks if "_v3_fallback" not in c]

@@ -150,6 +150,11 @@ class _State:
             self.dem.tiles = _timed
         # runways graded in (--airports on): the copy the server loaded, never refreshed here
         self.airports = load_airports(cache_dir, self.dem) if airports else None
+        # (the roads' driving side where they are, as the server reads it: its airports, the borders where the regional
+        # scenery is on (regional_poles, set after); GitHub fork #341)
+        import navgraph
+        navgraph.install_driving_side(lambda: getattr(self.airports, "db", None),
+                                      lambda: getattr(self, "regional_poles", "off") != "off")
         md = mapdatamod.MapData(cache_dir, fetcher=net, use_switch=True) if (roads or surface or sea) else None
         if md is not None:
             md.dem = self.dem       # (gradesep's ground)
@@ -2002,8 +2007,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # cutting stood over the cut; hashk014's PR #69)
         items, _custom = buildingsmod.road_tile_items(frame, tx, ty, _s.md, elev,
                                                       decks=_tile_decks(bridges, cells, tx, ty) + _tile_decks(tunnels, cells, tx, ty),
-                                                      skip=skip, cache_dir=cache_dir, urban_fn=urban, widths=_s.widths,
-                                                      left_hand=left_hand)
+                                                      skip=skip, cache_dir=cache_dir, urban_fn=urban, widths=_s.widths)
         _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
             frame, tx, ty, cache_dir,
             cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
@@ -2215,7 +2219,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     pad_parts = []                  # (the bridges' parts with their lateral shifts: the clearance check's decks too)
     try:
         pad_parts = list(bridges.parts(cells, (box[0] - 40, box[1] - 40, box[2] + 40, box[3] + 40)))
-        pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(frame, cells, urban, _s.widths, left_hand))
+        pad_parts = roadsmod.shifted_parts(pad_parts, roadsmod.deck_shift_fn(frame, cells, urban, _s.widths))
         if _bridge_fps:
             pad_parts = buildingsmod.bridge_stub_parts(_bridge_fps, pad_parts)
         pads_near = roadsmod.deck_pads([(f, sp, xy, z) for f, sp, xy, z, _lon in pad_parts], near_roads, box,
@@ -2258,7 +2262,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     guardrail_rows = guardrail_rows + _motesfri_rows(frame, cell_fn, near_roads, box, elev, urban, _s.widths, left_hand,
                                                      country, guardrail_rows, tx, ty, chunks, wide)
     guardrail_rows = guardrail_rows + _kantstolpe_rows(frame, near_roads, box, elev, country, guardrail_rows, tx, ty)
-    guardrail_rows = guardrail_rows + _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, _s.widths, left_hand,
+    guardrail_rows = guardrail_rows + _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, _s.widths,
                                                  country, tx, ty, wide)
     mark("medians")
     for finish in roadside_jobs:
@@ -4028,17 +4032,17 @@ def _kantstolpe_rows(frame, near_roads, box, elev, country, mapped, tx, ty):
         return []
 
 
-def _wide_ways(wide, frame, cell_fn, box, urban, widths, left_hand, tx, ty):
+def _wide_ways(wide, frame, cell_fn, box, urban, widths, tx, ty):
     """motesfri._ways of a tile, read once in dict wide."""
     import motesfri
     import roads as roadsmod
     if "ways" not in wide:
         cells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, motesfri.REACH_M)]
-        wide["ways"] = motesfri._ways(frame, cells, box, urban, widths, left_hand)
+        wide["ways"] = motesfri._ways(frame, cells, box, urban, widths)
     return wide["ways"]
 
 
-def _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, widths, left_hand, country, tx, ty, wide=None):
+def _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, widths, country, tx, ty, wide=None):
     """Sweden's signs' Forest rows of a road tile (sesigns.tile_rows; only there are the wider cells read), [] if they
     fail (logged). After every barrier's rows: medians takes all that come before them for barriers."""
     import sesigns
@@ -4047,7 +4051,7 @@ def _sign_rows(frame, cell_fn, near_roads, nodes, box, elev, urban, widths, left
             return []
         ways = None
         if sesigns.wanted(country, near_roads):
-            ways = _wide_ways({} if wide is None else wide, frame, cell_fn, box, urban, widths, left_hand, tx, ty)
+            ways = _wide_ways({} if wide is None else wide, frame, cell_fn, box, urban, widths, tx, ty)
         return sesigns.tile_rows(frame, ways, near_roads, nodes, box, elev, country)
     except Exception as ex:
         log.warning("signs: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
@@ -4063,7 +4067,7 @@ def _motesfri_rows(frame, cell_fn, near_roads, box, elev, urban, widths, left_ha
     try:
         if not motesfri.wanted(country, near_roads):
             return []
-        ways = _wide_ways({} if wide is None else wide, frame, cell_fn, box, urban, widths, left_hand, tx, ty)
+        ways = _wide_ways({} if wide is None else wide, frame, cell_fn, box, urban, widths, tx, ty)
         if chunks is not None:
             motesfri.bend_lines(chunks, ways)
             chunks.extend(motesfri.drop_marks(ways, box))
@@ -4410,8 +4414,7 @@ def far_buildings_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, lamp_regio
     return _revisit_tile("bldfar", k, aid, tx, ty, out_dir, vfs_dir, f"bldfar_{aid}_{tx}_{ty}.json",
                          lambda: buildingsmod.far_tile(frame, tx, ty, _s.md,
                                                        lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
-                                                       out_dir, vfs_dir, aid, lamp_region, _urban_fn(), _s.widths,
-                                                       left_hand),
+                                                       out_dir, vfs_dir, aid, lamp_region, _urban_fn(), _s.widths),
                          lambda res: {"n": int(res[1])},
                          lambda path, extra: (path, int(extra.get("n", 0))),
                          _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty), md=_md_versions()))

@@ -44,7 +44,7 @@ def build(frame, feats_list, elev, box, urban_fn=None, widths=None, left_hand=Fa
     for feats in feats_list:
         if feats is None or not len(feats):
             continue
-        specs = roads.road_specs(feats, urban_fn, widths, left_hand)
+        specs = roads.road_specs(feats, urban_fn, widths)
         for i, (ground, bridge) in enumerate(zip(specs, roads.bridge_specs(feats))):
             sp = ground if ground is not None else bridge
             if sp is None:
@@ -63,7 +63,7 @@ def build(frame, feats_list, elev, box, urban_fn=None, widths=None, left_hand=Fa
         source, xy = pending
         feats, i = sources[source]
         la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-        shifts = roads.shift_at(roads.lane_shifts(feats, urban_fn, widths, left_hand)[i], lo, la)
+        shifts = roads.shift_at(roads.lane_shifts(feats, urban_fn, widths)[i], lo, la)
         lane = planner.lane_points(np.ascontiguousarray(shifts, np.float64) if shifts is not None else None)
         heights = planner.deck_heights()
         if heights is None:

@@ -482,7 +482,7 @@ class OnlySwedenTest(unittest.TestCase):
         import blockworker
         def boom(_):
             raise AssertionError("read a cell")
-        self.assertEqual(blockworker._sign_rows(None, boom, self.NEAR, self.NODES, (0, 0, 1, 1), None, None, None, False,
+        self.assertEqual(blockworker._sign_rows(None, boom, self.NEAR, self.NODES, (0, 0, 1, 1), None, None, None,
                                                 "NO", 0, 0), [])
 
     def test_the_motesfri_hook_is_shut_to_them_too(self):
@@ -514,7 +514,7 @@ class HookTest(unittest.TestCase):
             read = len(calls)
             self.assertGreater(read, 0)
             self.assertEqual(blockworker._sign_rows(frame, lambda k: calls.append(k), near, {"zebras": []}, box, flat, None,
-                                                    None, False, "SE", 0, 0, wide), [])
+                                                    None, "SE", 0, 0, wide), [])
         self.assertEqual(len(calls), read, "the wider cells are read once")
 
 
