@@ -1787,10 +1787,12 @@ class RaisingPool(concurrent.futures.Executor):
                     pass
 
 
-async def in_thread(fn, what):
+async def in_thread(h, fn, what):
     """fn on a daemon thread of its own, awaited by polling and bounded by WAIT_S. Not loop.run_in_executor(None, ..):
     asyncio.run's exit then joins the default executor, a wait finished only by a call_soon_threadsafe wakeup (lost in
-    a sandbox that refuses the loop's self-pipe write: the run stalled there, Codex r265s)."""
+    a sandbox that refuses the loop's self-pipe write: the run stalled there, Codex r265s). A thread still running at
+    the bound is joined (bounded) before the raise, so it does not outlive the test's mocks and temp dir, and recorded
+    in h.timeouts (close() fails the test; r265t)."""
     errors = []
 
     def body():
@@ -1803,6 +1805,8 @@ async def in_thread(fn, what):
     t0 = time.monotonic()
     while t.is_alive():
         if time.monotonic() - t0 > WAIT_S:
+            t.join(WAIT_S)              # (blocks the loop: the test fails anyway)
+            h.timeouts.append(f"{what} (thread {'still running' if t.is_alive() else 'ended late'})")
             raise AssertionError(f"{what} still running after {WAIT_S} s")
         await asyncio.sleep(0.002)
     if errors:
@@ -1907,7 +1911,7 @@ class DispatchGuard(unittest.TestCase):
                 h.let_deletes_go()
                 second = s.tile(h.anchor, tile)
                 w = await h.entered_n("build", ck, 1 if site != "rebuild" else 1)
-                await in_thread(pool.run_queued, "the queued callables")
+                await in_thread(h, pool.run_queued, "the queued callables")
                 h.open(w)
                 h.open_all()
                 await asyncio.wait_for(second, WAIT_S)
@@ -1954,7 +1958,7 @@ class DispatchGuard(unittest.TestCase):
                         await h.until(lambda: not s.delete_queue and not s._deleting, "the queue drained")
                         await asyncio.sleep(0.01)
                         n = len(removed)
-                        await in_thread(pool.run_queued, "the queued callables")
+                        await in_thread(h, pool.run_queued, "the queued callables")
                         await asyncio.sleep(0.01)
                     self.assertGreater(n, 0)
                     self.assertEqual(len(removed), len(set(removed)), f"{mode}: unlinked twice: {removed}")
