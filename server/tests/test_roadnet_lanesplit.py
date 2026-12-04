@@ -7,7 +7,7 @@ also _ease, _offset (lane_ease, lane_offset) and roads.lane_tag_parts (lane_tag_
 
 The Python is kept here only as the reference (the server has no Python twin: fast.require): lanesections.py's (with R1j's LANE_MAX)
 _arc .. split before earthfast 383, verbatim, its joints remembered under their own name, but for its sections' lines
-since earthfast 686 (GitHub fork #331): each on the map's line, its placement=* its own, its profile its phase alone."""
+since earthfast 686 (GitHub fork #331): each on the map's line, its placement=* its own, its profile its phase (and, since 687, its base: GitHub fork #352)."""
 import math
 import os
 import random
@@ -308,13 +308,13 @@ def split(f, frame=None, context=None):
         if i not in plans:
             jobs.append((str(f.ids[i]), i, 0., 1., None, None, None, None))
             continue
-        rows, _base, _direction = plans[i]
+        rows, base, _direction = plans[i]
         ll = f.parts(i)[0][0]
         for j, (a, b, _way, tags, n, _sig) in enumerate(rows):
             # (GitHub fork #331: each section on the map's line, laid by the build as every road; the profile its
-            # phase alone)
+            # phase and, #352, its base: the lanes its road keeps)
             p, _s = _sample(ll, a, b, dense=False)
-            prof = {"phase": float(_arc(ll)[-1] * a)}
+            prof = {"phase": float(_arc(ll)[-1] * a), "base": int(base)}
             fid = f"{f.ids[i]}~lanes{round(a * 1e9):09d}-{round(b * 1e9):09d}"
             jobs.append((fid, i, a, b, p, tags, n, prof))
     jobs = _ramp_mouths(f, jobs, context)

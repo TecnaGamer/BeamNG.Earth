@@ -785,7 +785,7 @@ fn pyround_int(x: f64) -> PyResult<i128> {
 
 /// lanesections.split's plan: None where the layer is kept as it is, else its jobs sorted by id [(fid, feature, a, b,
 /// line (k, 2) or None, tags, count, profile)]: each section's line its stretch of the map's (where its lanes stand is
-/// the build's: roads.road_layout, GitHub fork #331), its profile {"phase": m of the road before it}. context(lat, lon): the layer of the cell holding a mouth (or None);
+/// the build's: roads.road_layout, GitHub fork #331), its profile {"phase": m of the road before it, "base": the lanes it keeps}. context(lat, lon): the layer of the cell holding a mouth (or None);
 /// joint_specs(layer): lanesections._joint_specs; structure_mouth(i, end): lanesections._structure_mouth(f, i, end).
 #[pyfunction]
 #[pyo3(signature = (ids, kind, po, ro, co, lonlat, cls, oneway, subclass, subclass_attr, osm_lanes, lane_total, parts,
@@ -816,7 +816,7 @@ pub fn lane_split_jobs<'py>(py: Python<'py>, ids: Vec<String>, kind: CArr1<'py, 
     }
     let mut jobs: Vec<Job<'py>> = Vec::new();
     for i in 0..n {
-        let Some((rows, _base, _direction)) = plans.get(&i) else {
+        let Some((rows, base, _direction)) = plans.get(&i) else {
             jobs.push(Job { fid: c.ids[i].clone(), i, a: 0.0, b: 1.0, line: None, tags: None, n: None, prof: None });
             continue;
         };
@@ -830,6 +830,9 @@ pub fn lane_split_jobs<'py>(py: Python<'py>, ids: Vec<String>, kind: CArr1<'py, 
             let (p, _s) = sample(ll, r.a, r.b, false)?;
             let prof = PyDict::new(py);
             prof.set_item("phase", full_len * r.a)?;
+            // (the lanes its road keeps, the fewest of its ways': a section's others are added, on their own side, and
+            // the divided road's cap leaves them be: specs::added_lanes, GitHub fork #352)
+            prof.set_item("base", *base)?;
             let fid = format!("{}~lanes{:09}-{:09}", c.ids[i], pyround_int(r.a * 1e9)?, pyround_int(r.b * 1e9)?);
             jobs.push(Job { fid, i, a: r.a, b: r.b, line: Some(p), tags: Some(r.tags.clone()), n: Some(r.n),
                             prof: Some(prof) });
