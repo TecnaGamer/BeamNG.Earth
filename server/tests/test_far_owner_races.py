@@ -1769,6 +1769,28 @@ class RaisingPool(concurrent.futures.Executor):
                     pass
 
 
+async def in_thread(fn, what):
+    """fn on a daemon thread of its own, awaited by polling and bounded by WAIT_S. Not loop.run_in_executor(None, ..):
+    asyncio.run's exit then joins the default executor, a wait finished only by a call_soon_threadsafe wakeup (lost in
+    a sandbox that refuses the loop's self-pipe write: the run stalled there, Codex r265s)."""
+    errors = []
+
+    def body():
+        try:
+            fn()
+        except BaseException as e:      # (handed to the awaiting test)
+            errors.append(e)
+    t = threading.Thread(target=body, daemon=True)
+    t.start()
+    t0 = time.monotonic()
+    while t.is_alive():
+        if time.monotonic() - t0 > WAIT_S:
+            raise AssertionError(f"{what} still running after {WAIT_S} s")
+        await asyncio.sleep(0.002)
+    if errors:
+        raise errors[0]
+
+
 class DispatchGuard(unittest.TestCase):
     """farowner.dispatch (Codex r259b #1): a callable handed to an executor reaches its file I/O exactly once or never.
     A submit that raises AFTER queuing (a worker may still run it) is cancelled before it can run, so the lease the
@@ -1867,7 +1889,7 @@ class DispatchGuard(unittest.TestCase):
                 h.let_deletes_go()
                 second = s.tile(h.anchor, tile)
                 w = await h.entered_n("build", ck, 1 if site != "rebuild" else 1)
-                await asyncio.get_running_loop().run_in_executor(None, pool.run_queued)
+                await in_thread(pool.run_queued, "the queued callables")
                 h.open(w)
                 h.open_all()
                 await asyncio.wait_for(second, WAIT_S)
@@ -1914,7 +1936,7 @@ class DispatchGuard(unittest.TestCase):
                         await h.until(lambda: not s.delete_queue and not s._deleting, "the queue drained")
                         await asyncio.sleep(0.01)
                         n = len(removed)
-                        await asyncio.get_running_loop().run_in_executor(None, pool.run_queued)
+                        await in_thread(pool.run_queued, "the queued callables")
                         await asyncio.sleep(0.01)
                     self.assertGreater(n, 0)
                     self.assertEqual(len(removed), len(set(removed)), f"{mode}: unlinked twice: {removed}")
@@ -1949,8 +1971,9 @@ class DispatchGuard(unittest.TestCase):
             with concurrent.futures.ThreadPoolExecutor(1) as tp:
                 fut = farowner.dispatch(loop, tp, lambda: 1 / 0)
                 with self.assertRaises(ZeroDivisionError):
-                    await fut
-                self.assertEqual(await farowner.dispatch(loop, tp, lambda a, b: a + b, 2, 3), 5)
+                    await asyncio.wait_for(fut, WAIT_S)
+                self.assertEqual(await asyncio.wait_for(farowner.dispatch(loop, tp, lambda a, b: a + b, 2, 3), WAIT_S),
+                                 5)
         asyncio.run(run())
         self.assertEqual(ran, ["started"])
 
