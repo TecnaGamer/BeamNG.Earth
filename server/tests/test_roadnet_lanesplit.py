@@ -6,7 +6,8 @@ slip roads at their ends (one-way links of 1-2 lanes, at either end, on a struct
 also _ease, _offset (lane_ease, lane_offset) and roads.lane_tag_parts (lane_tag_parts).
 
 The Python is kept here only as the reference (the server has no Python twin: fast.require): lanesections.py's (with R1j's LANE_MAX)
-_arc .. split before earthfast 383, verbatim, its joints remembered under their own name."""
+_arc .. split before earthfast 383, verbatim, its joints remembered under their own name, but for its sections' lines
+since earthfast 686 (GitHub fork #331): each on the map's line, its placement=* its own, its profile its phase alone."""
 import math
 import os
 import random
@@ -307,44 +308,13 @@ def split(f, frame=None, context=None):
         if i not in plans:
             jobs.append((str(f.ids[i]), i, 0., 1., None, None, None, None))
             continue
-        rows, base, direction = plans[i]
+        rows, _base, _direction = plans[i]
         ll = f.parts(i)[0][0]
-        lane_m = roads.LANE_W.get(str(f.attrs["class"][i]), roads.LANE_W_DEFAULT)
-        offsets = [_placement(tags, n, lane_m, direction) or 0. for _, _, _, tags, n, _ in rows]
-        base_offsets = [off for off, row in zip(offsets, rows) if row[4] == base] or [0.]
-        reference = base_offsets[0]
-        common_grid = max(base_offsets) - min(base_offsets) < .05
         for j, (a, b, _way, tags, n, _sig) in enumerate(rows):
-            off = offsets[j]
-            shift = off - reference
-            extra = (n - base) * lane_m
-            if not common_grid or abs(abs(shift) - extra / 2) > .05:
-                extra = 0.
-            p, s = _sample(ll, a, b, dense=bool(extra))
-            length = float(s[-1])
-            reach, ends = [0., 0.], [1., 1.]
-            if extra:
-                for end, nb in ((0, j - 1), (1, j + 1)):
-                    if not 0 <= nb < len(rows):
-                        continue
-                    other = rows[nb][4]
-                    change = (n - other) * lane_m
-                    if change > 0. and abs(off - offsets[nb] - np.sign(shift) * change / 2) < .05:
-                        reach[end] = min(90., change * 20., length * .45)
-                        ends[end] = 1. - change / extra
-                side, turning = _outer_lanes(tags, n)
-                if side * direction != np.sign(shift):
-                    turning = 0
-                placed = reference + shift * _ease(s, length, reach, ends)
-            else:
-                placed, turning = off, 0
-            moved = bool(np.any(np.abs(np.atleast_1d(placed)) > 1e-9))
-            if moved:
-                p = _offset(p, placed)
-            ends_off = (float(np.atleast_1d(placed)[0]), float(np.atleast_1d(placed)[-1])) if moved else (0., 0.)
-            prof = {"offset": off, "shift": shift, "extra": extra, "turning": turning, "end_off": ends_off,
-                    "reach": reach, "ends": ends, "length": length, "phase": float(_arc(ll)[-1] * a),
-                    "stations": s.tolist(), "line": p.tolist()}
+            # (GitHub fork #331: each section on the map's line, laid by the build as every road; the profile its
+            # phase alone)
+            p, _s = _sample(ll, a, b, dense=False)
+            prof = {"phase": float(_arc(ll)[-1] * a)}
             fid = f"{f.ids[i]}~lanes{round(a * 1e9):09d}-{round(b * 1e9):09d}"
             jobs.append((fid, i, a, b, p, tags, n, prof))
     jobs = _ramp_mouths(f, jobs, context)
@@ -388,9 +358,7 @@ def split(f, frame=None, context=None):
         # Preserve the section's tags, rather than repeating the dominant way's turn arrows.
         for key in railtags.LANE_COLUMNS:
             attrs[railtags.lane_attr(key)][z] = tags.get(key)
-        attrs[railtags.lane_attr("lanes")][z] = n
-        if railtags.lane_attr("placement") in attrs:
-            attrs[railtags.lane_attr("placement")][z] = None     # (in its line: prof["end_off"])
+        attrs[railtags.lane_attr("lanes")][z] = n       # (its placement=* its own: GitHub fork #331)
         attrs[railtags.LANE_PARTS][z] = None
     tables = {}
     for name in list(f.rules) + ([] if "connectors" in f.rules else ["connectors"]):
@@ -671,14 +639,15 @@ class LaneSplitParityTest(unittest.TestCase):
             length = float(s[-1]) if rng.random() < 0.8 else rng.uniform(1, 400)
             reach = [rng.choice([0.0, 30.0, 90.0, -1.0]), rng.choice([0.0, 45.0, 120.0])]
             ends = [rng.choice([1.0, 0.25, 0.0]), rng.choice([1.0, 0.5])]
-            self.assertEqual(lanesections._ease(s, length, reach, ends).tobytes(),
+            self.assertEqual(fast._ef.lane_ease(s, float(length), tuple(reach), tuple(ends)).tobytes(),
                              _ease(s, length, reach, ends).tobytes(), k)
             m = rng.randint(1, 9)
             pts = np.c_[np.cumsum([rng.uniform(-1e-3, 1e-3) for _ in range(m)]) - 76.6,
                         np.cumsum([rng.uniform(-1e-3, 1e-3) for _ in range(m)]) + 39.28]
             d = rng.choice([3.5, -2.0, 0.0]) if rng.random() < 0.5 else \
                 np.array([rng.uniform(-5, 5) for _ in range(len(pts))])
-            self.assertEqual(lanesections._offset(pts, d).tobytes(), _offset(pts, d).tobytes(), k)
+            self.assertEqual(fast._ef.lane_offset(pts, np.atleast_1d(np.asarray(d, np.float64))).tobytes(),
+                             _offset(pts, d).tobytes(), k)
         f = random_layer(random.Random(5))
         for i in range(len(f)):
             pa = f.attrs[railtags.LANE_PARTS][i]

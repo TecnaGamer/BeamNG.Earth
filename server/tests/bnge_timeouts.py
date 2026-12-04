@@ -14,6 +14,8 @@ run's log waited with it. Now each test (setup, call and teardown together) has 
                          test_under_decks.)
   no test runs longer than MAX_S (300 s), whatever the table, a marker or the environment says: a test that needs more is
   too slow, to be split or sped up, and fails (the list is in the PR that put the limits in)
+  the tests too slow     SLOW below: run only when asked, BNGE_SLOW=1 (tools/run_tests.py --slow; the whole suite run on
+                         main after merges asks for them), skipped otherwise (#396)
 
 When a test passes its limit:
   1. every thread's stack is written (faulthandler), and the main thread is interrupted (SIGINT, which wakes a sleep,
@@ -51,12 +53,40 @@ LONG = {
     "test_roadgeo.py::RealDataTest": MAX_S,                  # 226 and 198 s measured
     "test_fargeo.py::RealDataTest": MAX_S,                   # 197 and 179 s measured
     "test_otto_bridge.py": MAX_S,                             # 212 s in the class's setup (the first test's)
-    # TOO SLOW, TO BE SPLIT OR SPED UP: they ran into the 300 s cap and fail on time, as they should
-    "test_integration_drive.py::MeshDriveTest": MAX_S,
-    "test_integration_drive.py::MeshDrive64Test": MAX_S,
-    "test_integration_drive.py::MeshDrive64Block2048Test": MAX_S,
-    "test_integration_drive.py::TerrainDriveTest": MAX_S,
 }
+# TOO SLOW, TO BE SPLIT OR SPED UP (node id prefixes, as LONG's): they run into the MAX_S cap, so they run only when asked
+# (BNGE_SLOW=1) and have the cap then. Every pull request ran them in the whole suite, the run 25 to 47 min, #396.
+SLOW = (
+    "test_integration_drive.py::MeshDriveTest",
+    "test_integration_drive.py::MeshDrive64Test",
+    "test_integration_drive.py::MeshDrive64Block2048Test",
+    "test_integration_drive.py::TerrainDriveTest",
+    # (each geotile build copies the providers' data into a cache of its own, geo_test_cache.work_cache: about 14.5 GB,
+    # twice a test; 179 to 226 s when they passed, past the cap since, stopped in the copy. Not the network)
+    "test_roadgeo.py::RealDataTest",
+    "test_fargeo.py::RealDataTest",
+)
+LONG.update({prefix: MAX_S for prefix in SLOW})
+
+
+def _key(item):
+    return item.path.name + item.nodeid[item.nodeid.find("::"):] if "::" in item.nodeid else item.path.name
+
+
+def is_slow(item):
+    """Whether the test is one of SLOW's."""
+    key = _key(item)
+    return any(key.startswith(prefix) for prefix in SLOW)
+
+
+def pytest_collection_modifyitems(config, items):
+    """SLOW's tests skipped unless BNGE_SLOW=1."""
+    if os.environ.get("BNGE_SLOW") == "1":
+        return
+    skip = pytest.mark.skip(reason="too slow: run only when asked (BNGE_SLOW=1, tools/run_tests.py --slow)")
+    for item in items:
+        if is_slow(item):
+            item.add_marker(skip)
 
 
 class TestTimeout(BaseException):
@@ -80,7 +110,7 @@ def limit_for(item):
     mark = item.get_closest_marker("max_seconds")
     if mark is not None:
         return min(MAX_S, max(base, float(mark.args[0])))
-    key = item.path.name + item.nodeid[item.nodeid.find("::"):] if "::" in item.nodeid else item.path.name
+    key = _key(item)
     best, best_len = None, -1
     for prefix, secs in LONG.items():
         if key.startswith(prefix) and len(prefix) > best_len:
