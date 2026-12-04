@@ -375,7 +375,7 @@ class BuildTileTest(unittest.TestCase):
         f = features([[(0, 0), (100, 0)]] * 3, ["trunk", "trunk", "motorway"])
         f.rules["subclass"] = rules([(0, "link"), (1, "link"), (2, "link")])
         f.rules["oneway"] = rules([(0, 1.0), (1, 1.0), (2, 1.0)], "float")
-        f.rules["lanes"] = rules([(0, 1.0), (1, 2.0), (2, 3.0)], "float")
+        f.attrs["osm_lanes"] = np.array([1.0, 2.0, 3.0])
         s = roads.road_specs(f)
         shoulders = 2 * roads.LINK_SHOULDER_M
         self.assertAlmostEqual(s[0].width, roads.LINK_LANE_M + shoulders, places=4, msg="one lane: its passing room")

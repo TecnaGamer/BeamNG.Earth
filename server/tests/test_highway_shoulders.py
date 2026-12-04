@@ -15,7 +15,7 @@ class HighwayShouldersTest(unittest.TestCase):
     def test_dimensions_paint_and_bridges_use_same_travel_lanes(self):
         for direction in (1, -1):
             for link, lanes, lane_w, left, right in ((False, 3, 4., 1.5, 4.5), (True, 1, 4.8, .875, 2.625),
-                                                     (True, 2, 4.8, .875, 2.625)):
+                                                     (True, 2, roads.LANE_W["motorway"], .875, 2.625)):   # (#485)
                 f = highway(link=link, direction=direction)
                 osmtags.join(f, {1: {'lanes': lanes}})
                 sp = roads.road_specs(f)[0]
@@ -41,7 +41,8 @@ class HighwayShouldersTest(unittest.TestCase):
     def test_travel_width_is_the_lanes_a_mapped_width_cannot_widen(self):
         # (#155: Boston's Bowker ramps, two lanes tagged width=33.5, the overpass's: their volume in the 3D solve held a
         # ramp and a track 9 m beside them under them. A road's travel width is at most its mapped lanes' width)
-        for link, lanes, width, want in ((True, 2, 33.5, 9.6), (True, 2, None, 9.6), (False, 3, None, 12.0),
+        # (a link of two lanes: its class's lanes, #485)
+        for link, lanes, width, want in ((True, 2, 33.5, 8.0), (True, 2, None, 8.0), (False, 3, None, 12.0),
                                          (False, 2, 30.0, 8.0)):
             f = highway(link=link)
             osmtags.join(f, {1: dict({'lanes': lanes}, **({'width': width} if width else {}))})

@@ -1665,10 +1665,17 @@ def driving_offset(spec):
     return (edge_margin(spec, -1) - edge_margin(spec, 1)) / 2
 
 
+def lane_width(spec, count):
+    """A travel lane's width (m) on a road of count lanes: a one-lane link's LINK_LANE_M (room to pass a car stopped
+    on it), any other road's its class's lane width, a link of two lanes or more included (as earthfast specs.rs
+    link_w paves it, #485)."""
+    return LINK_LANE_M if spec.link and count <= 1 else LANE_W.get(spec.cls, LANE_W_DEFAULT)
+
+
 def motorway_shoulder(spec):
     """Mean shoulder outside the mapped travel lanes, bounded by the configured width."""
-    lane = LINK_LANE_M if spec.link else LANE_W.get(spec.cls, LANE_W_DEFAULT)
     count = spec.lanes or (1 if spec.link and spec.oneway else 2)
+    lane = lane_width(spec, count)
     cap = LINK_SHOULDER_M if spec.link else SHOULDER_WIDE_M if count >= SHOULDER_WIDE_LANES else SHOULDER_M
     return float(np.clip((spec.width - count * lane) / 2, 0., cap))
 
@@ -8077,12 +8084,12 @@ def lane_counts(lines, spec):
 def travel_width(spec):
     """The width of a road's travel lanes (m), its volume's in the 3D solve (#155: "we should probably ignore shoulder
     for this"): its driving width (lane_layout), and where the map counts its lanes at most that many of its class's
-    lanes (a ramp's LINK_LANE_M). A mapped width its lanes cannot use is not theirs: Boston's Bowker ramps, two lanes
+    lanes (lane_width: a one-lane ramp's LINK_LANE_M). A mapped width its lanes cannot use is not theirs: Boston's Bowker ramps, two lanes
     tagged 33.5 m (110 ft, the overpass's), held a ramp and a track 9 m beside them 6.35 m under them."""
     drive = lane_layout(spec)[0]
     if not spec.lanes:
         return drive
-    return min(drive, float(spec.lanes) * (LINK_LANE_M if spec.link else LANE_W.get(spec.cls, LANE_W_DEFAULT)))
+    return min(drive, float(spec.lanes) * lane_width(spec, spec.lanes))
 
 
 def lane_tags(feats, i):
