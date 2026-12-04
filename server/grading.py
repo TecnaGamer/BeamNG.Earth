@@ -2481,7 +2481,12 @@ class _Planner:
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
-                    p = Plan(xy, z, spec.width / 2 + shoulder(spec))
+                    # (graded over its road's carriageway and shoulders as the road on the ground beside it is, the
+                    # same halves either side of a portal (plan_halves): a trench at its tube's width made the blend
+                    # of two carriageways side by side jump there, a 0.25 m step on a wheel track at Vienna A23's
+                    # portal, GitHub fork #231; the SOP: the earth is cut wide enough for the whole road, #408)
+                    road_half, half = plan_halves(spec)
+                    p = Plan(xy, z, half, road_half=road_half)
                     p.rank = grade_rank(spec)
                     # (a tunnel part open all along, no cover anywhere over it: the map's underpass under a deck or lid
                     # the elevation leaves out. A road crossing it is that deck, mapped on the ground over the tunnel:
@@ -5998,7 +6003,7 @@ class _Planner:
                 continue
             same = lambda m: 0 <= m < len(secs) and secs[m][0] == fid     # noqa: E731
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-            hw = spec.width / 2 + shoulder(spec)
+            road_half, hw = plan_halves(spec)      # (its road's carriageway and shoulders, as on the ground: #231)
             for at_start in (True, False):
                 endpoint = xy[0 if at_start else -1]
                 if portals is not None and portals.get((fid, tuple(np.round(endpoint, 3)))) is False:
@@ -6020,7 +6025,7 @@ class _Planner:
                 else:
                     pxy, pzz = np.r_[p[None], xy[m]], np.r_[pz, z[m]]
                 if len(pxy) >= 2:
-                    mp = Plan(pxy, pzz, hw)
+                    mp = Plan(pxy, pzz, hw, road_half=road_half)
                     mp.rank = GRADE_RANK_NONE    # (no grade rank: PR #1050's rank rule pulled the road over a
                     # portal 1.3-1.9 m down to the floor beside the covered zone, a 2.3 m step: Norway #1137)
                     out.append((fid + TUNNEL_TAG + ("m0" if at_start else "m1"), mp))
@@ -6033,7 +6038,8 @@ class _Planner:
         out = []
         for fid, spec, xy, z, kind in self._tunnel_sections(feats):
             if kind == 0:
-                p = Plan(xy, z, spec.width / 2 + shoulder(spec))
+                road_half, half = plan_halves(spec)    # (as _make_cell's open sections: the road's own halves, #231)
+                p = Plan(xy, z, half, road_half=road_half)
                 p.rank = grade_rank(spec)
                 out.append((fid, p))
         return out
