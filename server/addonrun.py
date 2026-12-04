@@ -52,7 +52,7 @@ def mod_code(path, game_dir=None):
                     manifest = json.loads(raw.decode("utf-8")) if len(raw) <= 64 * 1024 else None
                 except (ValueError, KeyError, RuntimeError):
                     manifest = None
-    except (OSError, zipfile.BadZipFile, RuntimeError):
+    except (OSError, zipfile.BadZipFile, RuntimeError, ValueError, NotImplementedError):
         return {"extensions": [], "modules": [], "overrides": 0, "ui": False, "vehicle": False, "manifest": None}
     ext, mods, over = [], [], 0
     pre = "lua/ge/extensions/"

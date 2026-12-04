@@ -1118,7 +1118,7 @@ def check_mod_zip(path):
             names = z.namelist()
             if z.testzip() is not None:
                 return "the downloaded file is a damaged zip (deleted)"
-    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
+    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError, ValueError):
         return "the downloaded file is not a zip (deleted)"
     if not names:
         return "the downloaded zip is empty (deleted)"

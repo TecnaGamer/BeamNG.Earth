@@ -128,6 +128,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name (such a zip is now skipped).
 - The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
   cells (it now orders them the same way every time). Not something a player sees in the game.
 - **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a

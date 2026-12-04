@@ -518,5 +518,27 @@ class PrefillTest(unittest.TestCase):
         self.assertEqual(len(r["written"]), 1, r)                                       # the macro colour only
 
 
+class OverlayZipTest(unittest.TestCase):
+    """One mod zip with an entry name that is flagged UTF-8 but is not (a cp1252 quote) must not stop the others."""
+
+    def test_odd_zip_name_is_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            mods = os.path.join(d, "mods")
+            os.makedirs(mods)
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as z:
+                z.writestr("assets/materials/it\u2019s.png", b"x")      # (flag 0x800, UTF-8 e2 80 99)
+            raw = buf.getvalue()
+            self.assertEqual(raw.count(b"\xe2\x80\x99"), 2)
+            with open(os.path.join(mods, "odd.zip"), "wb") as f:
+                f.write(raw.replace(b"\xe2\x80\x99", b"\x91zz"))     # (local + central name: 0x91 is no UTF-8)
+            with self.assertRaises(UnicodeDecodeError):
+                zipfile.ZipFile(os.path.join(mods, "odd.zip"))
+            with zipfile.ZipFile(os.path.join(mods, "good.zip"), "w") as z:
+                z.writestr("levels/some/art/a.png", b"x")
+            src = tp.Sources(d, None)
+            self.assertEqual(src._overlay_index(), {"levels/some/art/a.png"})
+
+
 if __name__ == "__main__":
     unittest.main()

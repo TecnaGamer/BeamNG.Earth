@@ -319,8 +319,9 @@ class Sources:
                             if any(n.startswith(OUR_CODE.lower()) for n in names):
                                 continue    # (a copy of BeamNG.Earth: a BeamMP server's download of it, a renamed zip)
                             found.update(n for n in names if n.startswith(self.OVERLAY_PREFIXES))
-                    except (OSError, zipfile.BadZipFile):
-                        pass
+                    except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError) as e:
+                        # (ValueError covers UnicodeDecodeError: a name flagged UTF-8 that is not; skip just that zip)
+                        log.debug("terrain prefill: skipped mod zip %s: %s", name, e)
             self._overlay = found
         return self._overlay
 
@@ -346,7 +347,7 @@ class Sources:
             try:
                 z = zipfile.ZipFile(path)
                 self._zips[sub] = (z, {n.lower(): n for n in z.namelist()}, os.path.getmtime(path))
-            except (OSError, zipfile.BadZipFile) as e:
+            except (OSError, zipfile.BadZipFile, ValueError) as e:
                 if self.game_dir:
                     log.debug("terrain prefill: %s: %s", path, e)
                 self._zips[sub] = (None, {}, 0.0)
