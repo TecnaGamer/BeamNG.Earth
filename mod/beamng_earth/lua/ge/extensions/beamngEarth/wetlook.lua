@@ -15,7 +15,7 @@
 -- Grip (the user, 2026-11-26: "grip should follow the weather shown in game", "yes, plus deep-water aquaplaning"):
 -- the own model's wetness (the rain shown, not the snowstate, which winter.lua has itself) as a road condition, dry /
 -- damp / wet (M.gripCond), handed to winter.lua at its changes only (setShown: its ground-model retune, the wetter of it
--- and the real road, its AI margins); with the setting 'Wet roads' (weather.lua WET_GRIP) on, whether or not the wet
+-- and the real road, its AI margins); with the setting 'Wet road grip' (weather.lua WET_GRIP) on, whether or not the wet
 -- look is. The puddles shown (their alpha step) and the rain's water film go to aquaplane.lua (the player's car).
 --
 -- Not here: the city carriageways are terrain under the aerial photo (the layer bngEarthGroundAsphalt; winter

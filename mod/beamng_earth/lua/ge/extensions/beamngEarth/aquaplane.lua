@@ -2,7 +2,7 @@
 -- player's own car (roads.lua puddleParts: the skins' puddle quads, server roadwear.puddle_spots), how full they are
 -- (wetlook's alpha threshold) and the rain's water film on the road go to the car's vehicle Lua (vehicle extension
 -- beamngEarth_aquaplane), which scales each tyre's grip over water by the speed. Called from weather.lua each frame
--- while the weather shows rain or puddles with the setting 'Wet roads' on; it looks around twice a second and sends
+-- while the weather shows rain or puddles with the setting 'Wet road grip' on; it looks around twice a second and sends
 -- only a changed list (or the same one every RESEND_S: a reset car or a new one gets it again). Nothing runs with the
 -- weather Off, the setting off or a dry road. Each player's own car only (BeamMP: MPVehicleGE.isOwn), every client
 -- its own: the same puddles and the same rain give the same grip on every machine.

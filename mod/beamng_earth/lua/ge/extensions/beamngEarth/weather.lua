@@ -188,7 +188,7 @@ M.LIGHTNING = true         -- the settings' "Lightning and thunder"
 M.STREAKS = false          -- the settings' "Rain streaks" (rainstreaks.lua): off by default (real rain hardly shows as streaks by day:
                            -- the reference photos, ~/bnge-tests/weather/b/refs; one shell costs ~1.5 ms a frame on the Deck)
 M.WET_LOOK = true          -- the settings' "Wet look" (wetlook.lua)
-M.WET_GRIP = true          -- the settings' "Wet roads": the grip follows the weather shown, aquaplaning in its water
+M.WET_GRIP = true          -- the settings' "Wet road grip": the grip follows the weather shown, aquaplaning in its water
                            -- (wetlook.lua -> winter.lua setShown; aquaplane.lua)
 M.PUDDLE_LOOK = false      -- the settings' "New puddle look" (the puddle plan R1: wetlook.lua M.v2, wetstate.lua)
 M.GRAVITY_ENABLED = true

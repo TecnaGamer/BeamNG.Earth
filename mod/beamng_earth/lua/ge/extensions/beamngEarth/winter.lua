@@ -227,7 +227,7 @@ local function envModels()
   return env and env.groundModels or nil
 end
 
--- The weather shown (wetlook.lua: its own model of the rain the weather shows; the setting 'Wet roads') and the real
+-- The weather shown (wetlook.lua: its own model of the rain the weather shows; the setting 'Wet road grip') and the real
 -- road (the snowstate): the wetter of the two, so a preset storm over a dry real road is wet, and a real wet road
 -- under a clear sky stays wet. Snow and ice (anything not a wet condition) keep priority over a shown wet.
 M.WET_RANK = { dry = 0, damp = 1, wet = 2, salt_wet = 3 }
