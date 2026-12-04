@@ -296,7 +296,9 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     # (#155, Porte Maillot: two tubes side by side, their portals 1 m apart along the road, each was asked 5.15 m over
     # the other a few metres apart and its block had no answer. One stretch of two roads overlapping holds one order;
     # asked both, the two are side by side ("beside"). Here two roads 3 m apart, each on a bridge of its own, the
-    # bridges' ends 2 m apart along them)
+    # bridges' ends 2 m apart along them: each comes off its structure onto the other's level within
+    # layers.NEAR_END_M of where they overlap, so the near-end merge by the kinds decides it before beside does
+    # ("merge", #318). Either way no order between them: no clearance)
     def road(way, y, x0, x1):
         return [_m(way + "w", _line(-800, y, x0, y, 41)), _m(way + "b", _line(x0, y, x1, y, 5), "deck", level=1.0),
                 _m(way + "e", _line(x1, y, 800, y, 41))]
@@ -304,7 +306,7 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     _net, sm, _lw, pr, sol, _got = _run(ms)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     between = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb]
-    assert between and all(lay.upper is None and lay.why == "beside" for lay in between)
+    assert between and all(lay.upper is None and lay.need == 0.0 and lay.why == "merge" for lay in between)
 
 
 def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_it():
