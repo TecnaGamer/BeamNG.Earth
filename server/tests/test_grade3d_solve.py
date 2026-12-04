@@ -489,18 +489,29 @@ def test_the_junction_s_ground_ends_where_a_wall_fits_between_their_lanes_whatev
 
 
 def test_the_junction_s_ground_is_one_pavement_only_where_the_map_has_the_two_at_one_level():
-    # (#321: Storrow Drive under the Mass Ave deck beside its ramp, the I-395 link under a street beside a frontage
-    # street, Nanpu's trunk link rising to its deck 34 m from the primary's carriageway: one surface against the map's
-    # levels, no answer. One of the two held under a deck the other is not, within the reach the motorway's grade law
-    # needs to make that clearance: two roads beside each other, no lean)
-    def rows(*extra):
-        return _ground_rows(_pose(_slip_road() + list(extra), _hillside)[3])
-    assert rows()
-    assert not rows(_m("over", _line(-30, -40, -30, 40), "deck", level=1.0))
+    # (#321: Nanpu's trunk link rising to its own deck 34 m from the primary's carriageway, one surface against the
+    # map's levels: no answer. One of the two on its own deck over a third line the other is not, within the reach its
+    # grade law needs to make that clearance: two roads beside each other, no lean)
+    def rows(ms, *extra):
+        # (the rows of the motorway and the slip road's junction)
+        net, sm, _lw, pr = _pose(ms + list(extra), _hillside)
+        key = lambda p: net.members[sm.member[sm.of(p)][0]].key
+        return [c for c in _ground_rows(pr) if {key(c[0]), key(c[2])} in ({"main", "slip"}, {"main", "s1"})]
+    assert rows(_slip_road())
+    rising = [_slip_road()[0], _m("s1", _line(0, 0, 24, 6, 7), cls="service"),
+              _m("s2", _line(24, 6, 80, 20, 15), "deck", cls="service", level=1.0),
+              _m("s3", _line(80, 20, 194, 48.5, 30), cls="service")]
+    assert rows(rising) and not rows(rising, _m("x", _line(64, -2, 64, 70, 37)))
     # (far past that reach the map has them at one level at the junction)
-    assert rows(_m("over", _line(-280, -40, -280, 40), "deck", level=1.0))
+    far = [_slip_road()[0], _m("s1", _line(0, 0, 120, 30, 31), cls="service"),
+           _m("s2", _line(120, 30, 160, 40, 11), "deck", cls="service", level=1.0),
+           _m("s3", _line(160, 40, 194, 48.5, 9), cls="service")]
+    assert rows(far, _m("x", _line(140, 20, 140, 80)))
+    # (a bridge over one of them near the junction: the bridge rises, the road stays on its ground, one pavement:
+    # counted, Perth's Kwinana interchange lost its junctions' ground under the motorway's decks, AGENTS.md 3)
+    assert rows(_slip_road(), _m("over", _line(-30, -40, -30, 40), "deck", level=1.0))
     # (both under one deck: one level, one pavement)
-    assert rows(_m("over", _line(40, -40, 40, 40), "deck", level=1.0))
+    assert rows(_slip_road(), _m("over", _line(40, -40, 40, 40), "deck", level=1.0))
 
 
 def _twin_approaches(kind):

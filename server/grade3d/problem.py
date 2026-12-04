@@ -176,12 +176,21 @@ def shared(network, samples, couplings, laws):
     two at one level (#321):
     - a stretch one of whose samples a clearance of the two paths holds (couplings: "ge") is left out whole: one passes
       over the other there, and the clearance holds them;
-    - so is a stretch where the map holds one of the two over or under a third line and not the other alike, within
-      the reach its grade law needs to make that clearance (need / glim along its path from the stretch): there the
-      two part in height, two roads beside each other, not one pavement (their room and wall, #319). Two roads under
-      one bridge stay one pavement. Storrow Drive under the Mass Ave deck beside its ramp, the I-395 link going under a
-      street beside a frontage street, Nanpu's trunk link rising to its deck 34 m from the primary's carriageway: no
-      answer, the map's levels against one surface;
+    - so is a stretch where the map holds one of the two over or under a third line and not the other alike, and its
+      laws must take it off the other's ground there by more than the junction's lean allows (JUNCTION_GRADE times
+      their distance apart). Its height at the clearance is the clearance's need from the farthest the third line can
+      yield: its ground where it is on the ground; as high as it needs where a deck of its own, or that deck's filled
+      approach (AGENTS.md 5), is within its reach; else from its portals and abutments as far as its grade law goes.
+      Its grade law gains back the rest along its path to the stretch (glim over the distance), against the other
+      road's ground beside it, which a road on the ground keeps (AGENTS.md 3). There the two part in height, two roads
+      beside each other, not one pavement (their room and wall, #319): Storrow Drive under the Mass Ave deck beside its
+      ramp, the I-395 link going under a street beside a frontage street, Nanpu's trunk link rising to its deck 34 m
+      from the primary's carriageway, Marseille's trunk on the quay over a service tunnel's mouth (no answer, the map's
+      levels against one surface). Two roads under one bridge stay one pavement; so do a road with a bridge passing
+      over it near its junction (the bridge rises) and one climbing to its own bridge over a line in a cutting (its
+      ground dipping into the cutting beside the junction, Plymouth's Normandy Hill). Counted alike, Perth's Kwinana
+      interchange lost its junctions' ground under the motorway's decks (1.5 m steps between its trunks), and
+      Plymouth its streets' ground where they rise to their bridges over the A38;
     - roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made to leave it: held to
       the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its portal, its trench
       across a street, a 9.6 m step, #230)."""
@@ -189,17 +198,40 @@ def shared(network, samples, couplings, laws):
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
     held = set()
-    marks = {}                  # (path: [(s, the line it is held over or under, "over"/"under", reach m)])
+    marks = {}                  # (path: [(s, the line it is held over or under, "over"/"under", reach m, need m,
+    #                                      glim, the farthest that line can yield)])
+
+    decked = np.array([m.kind in ("deck", "rail_deck") for m in network.members])
+    graded = np.array([m.kind in ("ground", "rail") for m in network.members])     # (a road or a railway on its ground)
+
+    def reach_of(q, j, side, need):
+        # (the lowest, side "over", or highest that line q's sample j can be: its ground where it is on the ground; a
+        # deck, and its approaches within the reach its grade law needs to make the clearance (filled under it,
+        # AGENTS.md 5), as high as it needs; else from its path's ground, its portals and abutments, as far as its grade
+        # law goes)
+        sl = samples.of(q)
+        on = graded[samples.member[sl]]
+        sq, tq = samples.s[sl], np.asarray(laws.t[sl])
+        g = np.r_[laws.glim[sl.start:sl.stop - 1], laws.glim[max(sl.start, sl.stop - 2)]]
+        if side == "under" and g[j] > 0:
+            near = np.abs(sq - sq[j]) <= need / g[j]
+            if decked[samples.member[sl][near]].any():
+                return np.inf
+        if not on.any():
+            return -np.inf if side == "over" else np.inf
+        dz = g[on] * np.abs(sq[on] - sq[j])
+        return float(np.max(tq[on] - dz)) if side == "over" else float(np.min(tq[on] + dz))
     for pa, ia, pb, ib, kind, *r in couplings:
         if kind == "ge":
             ia, ib = ia % (samples.of(pa).stop - samples.of(pa).start), ib % (samples.of(pb).stop - samples.of(pb).start)
             held.add((pa, ia, pb))
             held.add((pb, ib, pa))
-            for p, i, q, side in ((pa, ia, pb, "over"), (pb, ib, pa, "under")):
+            for p, i, q, j, side in ((pa, ia, pb, ib, "over"), (pb, ib, pa, ia, "under")):
                 sl = samples.of(p)
                 g = laws.glim[sl.start + min(i, sl.stop - sl.start - 2)] if sl.stop - sl.start > 1 else 0.0
                 marks.setdefault(p, []).append((float(samples.s[sl][i]), q, side,
-                                                float(r[0]) / g if g > 0 else np.inf))
+                                                float(r[0]) / g if g > 0 else np.inf, float(r[0]), float(g),
+                                                reach_of(q, j, side, float(r[0]))))
     stacked = {c for pa, ia, pb, jb, t, _d, c in samples.shared
                if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
     span = {}                   # (stretch: {path: [s from, s to]})
@@ -210,12 +242,30 @@ def shared(network, samples, couplings, laws):
             span[c][p] = (min(lo, s), max(hi, s))
 
     def lines(p, lo, hi, pair):
-        return {(q, side) for s, q, side, reach in marks.get(p, ()) if q not in pair and lo - reach <= s <= hi + reach}
+        return {(q, side) for s, q, side, reach, *_m in marks.get(p, ())
+                if q not in pair and lo - reach <= s <= hi + reach}
+    alone = {}                  # (stretch: {path: its marks the other path is not held alike by})
     for c, by in span.items():
         if len(by) == 2:
             (pa, (la, ha)), (pb, (lb, hb)) = by.items()
-            if lines(pa, la, ha, (pa, pb)) != lines(pb, lb, hb, (pa, pb)):
-                stacked.add(c)
+            mine, theirs = lines(pa, la, ha, (pa, pb)), lines(pb, lb, hb, (pa, pb))
+            alone[c] = {pa: [m for m in marks.get(pa, ()) if (m[1], m[2]) in mine - theirs],
+                        pb: [m for m in marks.get(pb, ()) if (m[1], m[2]) in theirs - mine]}
+
+    def off(p, i, other, marks_c):
+        # (the most its laws must take path p's sample i off the other road's ground, other, for its own clearances)
+        si = float(samples.s[samples.of(p)][i])
+        return max([(tq + need - g * abs(si - s) - other) if side == "over" else (other - (tq - need + g * abs(si - s)))
+                    for s, _q, side, _reach, need, g, tq in marks_c.get(p, ())] or [0.0])
+    for pa, ia, pb, jb, t, d, c in samples.shared:
+        marks_c = alone.get(c, {})
+        if c in stacked or not marks_c:
+            continue
+        sa, sb = samples.of(pa), samples.of(pb)
+        ta = float(laws.t[sa.start + ia])
+        tb = float((1.0 - t) * laws.t[sb.start + jb] + t * laws.t[sb.start + min(sb.stop - sb.start - 1, jb + 1)])
+        if max(off(pa, ia, tb, marks_c), off(pb, jb, ta, marks_c)) > JUNCTION_GRADE * d:
+            stacked.add(c)
     out = []
     for pa, ia, pb, jb, t, d, c in samples.shared:
         if c in stacked:
