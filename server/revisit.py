@@ -886,7 +886,15 @@ _formats = {}               # kind -> its current format marker (format_marker),
 
 
 def switches_key():
-    """A hash of the build switches (BNE_*) alone, once per process: code_key's without the code."""
+    """A hash of the build switches (BNE_*) alone, once per process: code_key's without the code.
+
+    Its one consumer (tq279 audit): generation()["switches"], written to this computer's <cache>/revisit/generations.json
+    and matched by older() (the stale fallback: an older generation's items shown only under the same switches). Nothing
+    shared reads it: the decision archives' vkey_doc and earthd's plans "sw" take plans_switches_key, the baked packs and
+    BeamMP shares bakepack.switches (both without PLAN_NEUTRAL). A PLAN_NEUTRAL switch whose default changes moves it (and
+    code_key, which every release moves anyway) for the local cache only: the first start after such an update finds no
+    older generation of the same switches to show while it rebuilds. Kept: its items (catenary, wear strips, signs in the
+    tiles) are other output, never a stand-in."""
     return _switch_keys()[0]
 
 
