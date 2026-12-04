@@ -13,6 +13,7 @@
 - **The whole suite runs on main after merges**, with `--slow`, by its one owner, who files each failure as an issue. Don't run it for a pull request.
 - **Too slow to run unasked.** The tests in `bnge_timeouts.SLOW` (the long integration drives, the geotile RealData builds) are skipped unless `--slow` (`BNGE_SLOW=1`).
 - **One heavy run per machine.** Drivability, an eval build and the whole suite (`tools/run_tests.py` with no modules) each take the machine's heavy-run lock (`server/tests/heavylock.py`).
+  - So does any test that builds sites in worker processes (test_drivability, test_plan_order): its class is marked `@pytest.mark.heavy_run`, and its session takes the lock before its first test. Its pool is `drivability.site_pool` or `measure_all`, never a bare `ProcessPoolExecutor`.
   - The waiters queue first come, first served. A waiter prints who holds the lock and who is ahead of it.
   - An eval build gives its turn between junctions: a run queued behind it goes in between, and the build goes on after.
   - Bound a heavy run by its own limit (drivability's `--timeout`), which counts from when it has the lock. An outer `timeout N` also counts the wait in the queue: if you add one, make it generous.

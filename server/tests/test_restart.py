@@ -518,12 +518,9 @@ class RestartDriveTest(unittest.TestCase):
 
         def pump(until_wall):
             c = st["c"]
-            while c is not None:
+            if c is not None:
                 try:
-                    handle(c.recv(max(until_wall - time.monotonic(), 0.0005)))
-                except TimeoutError:
-                    if time.monotonic() >= until_wall:
-                        return
+                    c.pump(until_wall, handle)              # (polled: a socket wait overshoots Windows' tick, #458)
                 except (ConnectionError, OSError):          # the server died (core.lua '_disconnected')
                     c.close()
                     st["c"], st["session"], st["tp"], st["pending"] = None, None, None, None
