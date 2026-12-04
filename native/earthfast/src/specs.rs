@@ -284,6 +284,8 @@ struct Layer<'a> {
     se_tok: Vec<i32>,
     aisle: Vec<bool>,
     region: Option<Vec<i64>>, // roads.WIDTH_REGIONS' index of the feature's region (None: all 0)
+    sec_base: Option<Vec<i64>>, // a lane section's base (its profile's "base": the lanes its road keeps), -1 for any
+                                // other road (None: none)
     built: [bool; 4],
 }
 
@@ -324,7 +326,8 @@ impl<'a> Layer<'a> {
             skind: col(d, "skind", n)?, stok: col(d, "stok", n)?, reg_pre: col(d, "reg_pre", n)?,
             name: opt_col(d, "name", n)?, eu_country: col(d, "eu_country", n)?, sides: col(d, "sides", n)?,
             sweden: col(d, "sweden", n)?, se_tag: col(d, "se_tag", n)?, se_kind: col(d, "se_kind", n)?,
-            se_tok: col(d, "se_tok", n)?, aisle: col(d, "aisle", n)?, region: opt_col(d, "region", n)?, built,
+            se_tok: col(d, "se_tok", n)?, aisle: col(d, "aisle", n)?, region: opt_col(d, "region", n)?,
+            sec_base: opt_col(d, "sec_base", n)?, built,
         })
     }
 
@@ -764,19 +767,36 @@ fn swedish(l: &Layer, rules: &RoadRules, prm: &Prm, out: &mut [Option<Sp>], widt
     }
 }
 
-/// _dual_width: a divided road carriageway's width (keep: w itself, its type kept).
+/// (m, count) of feature i's added lanes: a lane section's lanes past its base (the lanes its road keeps), which open
+/// on their own side, outside the median (roads.road_layout); (0, 0) for any other road. A divided road's cap bounds
+/// the lanes it keeps alone, and a section is as wide as its lanes: the capped width and these (GitHub fork #352: the
+/// A25's 3-lane merge sections at Bussi-Popoli were capped to the median gap, 7.94 m, two lanes' width).
+fn added_lanes(l: &Layer, rules: &RoadRules, sp: &Sp, i: usize) -> (f64, f64) {
+    let base = l.sec_base.as_ref().map_or(-1, |b| b[i]);
+    match sp.lanes {
+        Some(n) if base > 0 && n > base => {
+            let k = (n - base) as f64;
+            (k * rules.row(sp.cls).lw_or(rules.lane_w_default), k)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// _dual_width: a divided road carriageway's width (keep: w itself, its type kept); a lane section's added lanes on
+/// top of its capped kept lanes (added_lanes).
 fn dual_width(l: &Layer, rules: &RoadRules, sp: &Sp, w: f64, gap: f64, i: usize) -> (f64, bool) {
     if l.mapped_w(i) {
         return (w, true);
     }
-    let mut w = w;
+    let (add, _) = added_lanes(l, rules, sp, i);
+    let mut w = w - add;
     if sp.urban && sp.parking && gap <= rules.urban_median_gap {
         // np.clip(gap - URBAN_MEDIAN_M, w, URBAN_DUAL_MAX_W)
         let x = gap - rules.urban_median;
         let a = if x.is_nan() { x } else if x > w { x } else { w };
         w = if a.is_nan() { a } else if a < rules.urban_dual_max_w { a } else { rules.urban_dual_max_w };
     }
-    (rules.cap(gap, w, None, None), false)
+    (rules.cap(gap, w, None, None) + add, false)
 }
 
 /// _centre_gap: the median distance from a's points to b where b is beside it.
@@ -857,9 +877,13 @@ fn dual(l: &Layer, rules: &RoadRules, prm: &Prm, specs: &mut [Option<Sp>], europ
             let sp = specs[i].clone().unwrap();
             if key.0 < 0 {
                 let other = input[bj].as_ref().unwrap();
-                if (sp.width + other.width) / 2.0 + rules.dual_min_median > gap {
+                // (each side's kept lanes: a lane section's added ones open outside the median, added_lanes)
+                let (add, k) = added_lanes(l, rules, &sp, i);
+                let (add_o, k_o) = added_lanes(l, rules, other, bj);
+                if (sp.width - add + other.width - add_o) / 2.0 + rules.dual_min_median > gap {
                     let s = specs[i].as_mut().unwrap();
-                    s.width = rules.cap(gap, sp.width, sp.lanes.map(|v| v as f64), other.lanes.map(|v| v as f64));
+                    s.width = rules.cap(gap, sp.width - add, sp.lanes.map(|v| v as f64 - k),
+                                        other.lanes.map(|v| v as f64 - k_o)) + add;
                     s.w32 = false;
                     changed[i] = 1;
                 }
@@ -1373,7 +1397,8 @@ impl RoadRules {
             sp.oneway = true;
             sp.dir = gdir[i];
             sp.median = Some(gm);
-            sp.width = self.cap(gm, w, None, None);
+            let (add, _) = added_lanes(&l, self, sp, i);    // (a lane section's added lanes: outside the median)
+            sp.width = self.cap(gm, w - add, None, None) + add;
             sp.w32 = false;
         }
         let d = PyDict::new(py);
