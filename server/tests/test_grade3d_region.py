@@ -202,6 +202,19 @@ def test_a_lines_points_on_its_deck():
     assert on.tolist() == [False] * 8 + [True] * 3
 
 
+def test_a_deck_s_line_runs_from_its_own_end_to_its_own_end_not_from_the_road_s_points_on_it():
+    # (#439: the deck as the build draws it; the road's points on it start up to a step inside its ends, and the
+    # ground before its first one was held to nothing: Porte Maillot's lid deck 3f87a954, 3.8 m)
+    xy = np.stack([np.arange(0.0, 41.0, 4.0), np.zeros(11)], axis=1)
+    z = np.arange(11, dtype=np.float64)
+    (dxy, dz), = region.deck_lines(xy, z, [(np.array([9.0, 0.5]), np.array([30.0, -0.5]))])
+    assert np.allclose(dxy[:, 0], [9.0, 12.0, 16.0, 20.0, 24.0, 28.0, 30.0]) and np.allclose(dxy[:, 1], 0.0)
+    assert np.allclose(dz, dxy[:, 0] / 4.0)
+    (dxy, _dz), = region.deck_lines(xy, z, [(np.array([30.0, 0.0]), np.array([60.0, 0.0]))])
+    assert np.allclose(dxy[[0, -1], 0], [30.0, 40.0])             # (an end past the line's end: the line's end)
+    assert region.deck_lines(xy, z, [(np.array([200.0, 0.0]), np.array([240.0, 0.0]))]) == []
+
+
 def test_a_road_the_solve_makes_a_deck_of_is_read_as_that_deck_or_as_the_road_on_the_ground():
     # (cell_profiles gives such a road's piece both: what it is narrowed by as the road on the ground, and as the deck
     # made of it; the deck's builder reads the one, the ground's the other, and a piece with no deck has the one)
