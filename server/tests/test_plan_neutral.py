@@ -126,6 +126,10 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
               "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC")
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
+    "BNE_PEDESTRIAN_LIGHTING": "selects direct-source lighting road cells and changes generated props",
+    "BNE_HALF_STREET_LAMPS": "changes generated lamp assemblies and distant lamp tiles",
+    "BNE_STRICT_LIGHTING": "selects direct-source lighting road cells",
+    "BNE_STANDALONE_PATHS": "changes path surfaces and vegetation cells",
     "BNE_ROAD_STATE": "local levels are keyed per road skin, outside generation plans",
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
@@ -156,6 +160,7 @@ NOT_LISTED = {
                          "platforms); not yet proven plan-neutral both ways, so it stays keyed with the Revamped "
                          "roads setting",
 }
+
 # Functions of the planning closure that read the environment by a computed name: the keys' own (they hash the
 # switches' names and values), the proxy settings (a fixed list of proxy variables)
 ENV_BY_COMPUTED_NAME = {("revisit", "_switch_keys"), ("revisit", "code_key"), ("bakepack", "switches"),

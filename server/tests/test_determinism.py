@@ -11,6 +11,7 @@ So the server's maths goes through dnp.py / dmath.py (the native module's libm-c
 small native linear algebra) and the Rust kernels through dm.rs. These tests keep platform maths from coming back:
 a call that needs it anyway (where the bits cannot reach any output) carries "# det-ok: <why>" on its line."""
 import ast
+import hashlib
 import io
 import math
 import os
@@ -147,6 +148,42 @@ class NoPlatformMathsTest(unittest.TestCase):
                             bad.append(f"{os.path.relpath(p, ROOT)}:{i}: {line.strip()[:100]}")
         self.assertFalse(bad, "the platform's C maths in a kernel (use dm::Dm: x.dsin() for x.sin(), GitHub #1169):"
                          "\n  " + "\n  ".join(bad[:60]))
+
+
+class PathVergeReplayTest(unittest.TestCase):
+    def test_threshold_bytes(self):
+        from pathlayout import _outside_verges
+
+        def street(a, b, length):
+            a, b = np.array([a]), np.array([b])
+            return a, b - a, np.array([length]), np.array([.5]), np.c_[a - .5, b + .5]
+
+        horizontal = street((-2., 0.), (0., 0.), 2.)
+        # Two nonzero dot products within a few ULPs of the 35-degree threshold.
+        steep = float.fromhex("0x1.44ad16b2af054p-1")
+        shallow = float.fromhex("0x1.040fc79cdf05dp-1")
+        # The midpoint at x=.75 is 1 m from the end of the horizontal street at this y.
+        y = float.fromhex("0x1.52a7fa9d2f8eap-1")
+        eps = np.finfo(np.float64).eps
+        cases = [
+            ("steep", [(0., 0.), (1., steep)], street((-5., -12.), (5., 12.), 26.), [(0., math.inf)]),
+            ("shallow", [(0., 0.), (1., shallow)], street((-8., -15.), (8., 15.), 34.), []),
+            ("inside reach", [(x, y - eps) for x in (.25, 1.25, 2.25)], horizontal, [(1., 2.)]),
+            ("outside reach", [(x, y + eps) for x in (.25, 1.25, 2.25)], horizontal, [(0., math.inf)]),
+            ("short run", [(-1., 0.), (0., 0.), (0., 1 - 2*eps)], horizontal, []),
+            ("minimum run", [(-1., 0.), (0., 0.), (0., 1.)], horizontal, [(1., 2.)]),
+            ("long run", [(-1., 0.), (0., 0.), (0., 1 + 2*eps)], horizontal, [(1., 2. + 2*eps)]),
+        ]
+        digest = hashlib.sha256()
+        for name, path, blocker, chainages in cases:
+            with self.subTest(case=name):
+                runs = _outside_verges(np.array(path), 1., *blocker)
+                self.assertEqual([(a, b) for a, b, _ in runs], chainages)
+                digest.update(np.asarray([len(runs)], dtype="<i8").tobytes())
+                for start, end, xy in runs:
+                    digest.update(np.asarray([start, end, len(xy)], dtype="<f8").tobytes())
+                    digest.update(np.asarray(xy, dtype="<f8").tobytes())
+        self.assertEqual(digest.hexdigest(), "82f82f4a4f17e67aee06bc7905ee3278fb8d811be6fe236ea436c6fde07a4f9c")
 
 
 class DeterministicMathsTest(unittest.TestCase):
