@@ -19,12 +19,14 @@ The guard is polled, never waited on blindly (GUARD_WAIT_S): when it is not had 
 "not now" (take: not taken; break_dead: not broken; release: put off, retried by the heartbeat thread), so callers'
 deadlines and cancel checks still hold with a guard's holder stopped or stuck.
 """
+import atexit
 import json
 import logging
 import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -38,7 +40,9 @@ POLL_S = 0.05
 PRIORITY = 0                # this process's niceness above the server's (blockworker.init's nice)
 KIND_RANK = {"urgent": 0, "demand": 1, "prefetch": 2, "background": 3, "predownload": 4}
 RUN_ENV = "BNGE_ROADZ_SESSION"      # (earthd's; not BNE_: those are part of the revisit cache's code key)
+WAIT_ENV = "BNGE_XPROC_WAITS"       # per-run folder of active external lock waits (pools.py watchdog)
 RUN_KEEP_S = 86400.0
+MAX_WAIT_HOPS = 4
 
 
 _FAVOURED = [0]             # jobs of this process running as favoured() now
@@ -47,6 +51,152 @@ _HELD_LOCK = threading.Lock()
 _HEART = [0]                # the pid whose _heartbeat thread runs (a forked child starts its own)
 _PENDING = {}               # lock -> token: this process's releases still to do (their guard was busy: _retry_pending)
 _MINE = threading.local()   # .held: the locks this thread took and holds (once's live_s: a waiter holding none)
+_WAITS = {}                 # (waiter_pid, tid) -> (holder_pid, lock_path)
+_WAITS_LOCK = threading.Lock()
+
+
+def init_waits():
+    """Shared folder where waiting workers note the external lock holder they wait on (pools.py)."""
+    d = os.environ.get(WAIT_ENV)
+    if d:
+        return d
+    with _WAITS_LOCK:
+        d = os.environ.get(WAIT_ENV)
+        if not d:
+            d = tempfile.mkdtemp(prefix=f"bnge_waits_{os.getpid()}_")
+            os.environ[WAIT_ENV] = d
+            atexit.register(shutil.rmtree, d, ignore_errors=True)
+    return d
+
+
+def _wait_set(holder_pid, lock):
+    """Record that this thread currently waits for `lock` held by `holder_pid`."""
+    if holder_pid is None or int(holder_pid) <= 0:
+        return
+    pid, tid = os.getpid(), threading.get_ident()
+    hpid = int(holder_pid)
+    if hpid == pid:
+        return
+    val = (hpid, lock)
+    with _WAITS_LOCK:
+        if _WAITS.get((pid, tid)) == val:
+            return
+        _WAITS[(pid, tid)] = val
+    d = os.environ.get(WAIT_ENV)
+    if not d:
+        return
+    path = os.path.join(d, f"{pid}_{tid}.wait")
+    tmp = f"{path}.tmp"
+    try:
+        os.makedirs(d, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(f"{hpid}\n{lock}")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _wait_clear():
+    """Clear any external lock-holder wait note for this thread."""
+    pid, tid = os.getpid(), threading.get_ident()
+    with _WAITS_LOCK:
+        had = _WAITS.pop((pid, tid), None)
+    if had is None:
+        return
+    d = os.environ.get(WAIT_ENV)
+    if d:
+        try:
+            os.remove(os.path.join(d, f"{pid}_{tid}.wait"))
+        except OSError:
+            pass
+
+
+def _add_wait_edge(edges, seen, wpid, edge):
+    key = (wpid, *edge)
+    if key not in seen:
+        seen.add(key)
+        edges.setdefault(wpid, []).append(edge)
+
+
+def _read_wait_file(entry, liveness):
+    """(waiter_pid, (holder_pid, lock_path)) from a .wait file, removing dead-PID notes; or None."""
+    name = entry.name
+    if not name.endswith(".wait") or "_" not in name:
+        return None
+    try:
+        wpid = int(name.split("_", 1)[0])
+    except ValueError:
+        return None
+    is_live = liveness.get(wpid)
+    if is_live is None:
+        is_live = liveness[wpid] = alive(wpid)
+    if not is_live:
+        try:
+            os.remove(entry.path)
+        except OSError:
+            pass
+        return None
+    try:
+        with open(entry.path, "r", encoding="utf-8") as fh:
+            raw = fh.read().splitlines()
+        if len(raw) < 2:
+            return None
+        return wpid, (int(raw[0]), raw[1])
+    except (OSError, ValueError):
+        return None
+
+
+def _read_wait_edges():
+    """{waiter_pid: [(holder_pid, lock_path), ...]} across this process and WAIT_ENV."""
+    edges = {}
+    seen = set()
+    with _WAITS_LOCK:
+        local = list(_WAITS.items())
+    for (wpid, _tid), edge in local:
+        _add_wait_edge(edges, seen, wpid, edge)
+    d = os.environ.get(WAIT_ENV)
+    if not d or not os.path.isdir(d):
+        return edges
+    try:
+        entries = list(os.scandir(d))
+    except OSError:
+        return edges
+    liveness = {}
+    for entry in entries:
+        parsed = _read_wait_file(entry, liveness)
+        if parsed is not None:
+            _add_wait_edge(edges, seen, *parsed)
+    return edges
+
+
+def waited_holders(waiter_pids):
+    """Sorted external holder PIDs whose live xproc lock any process in `waiter_pids` is waiting on."""
+    own = {int(p) for p in waiter_pids if p is not None}
+    if not own:
+        return []
+    edges = _read_wait_edges()
+    if not edges:
+        return []
+    frontier = list(own)
+    visited = set(own)
+    holders = set()
+    for _ in range(MAX_WAIT_HOPS):
+        nxt = []
+        for wpid in frontier:
+            for hpid, lock in edges.get(wpid, ()):
+                if hpid <= 0 or hpid in visited:
+                    continue
+                if _works(lock, hpid):
+                    visited.add(hpid)
+                    holders.add(hpid)
+                    nxt.append(hpid)
+        if not nxt:
+            break
+        frontier = nxt
+    return sorted(holders)
 
 
 def _hold(lock, token):
@@ -400,69 +550,83 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient):
     waited = False
     holder = seen = None
     pid, recheck = None, 0.0
-    warned = False
-    while True:
-        if take(lock, kind):
-            got = ready()                   # (written by the process whose lock we just followed)
-            if got is not None:
-                release(lock)
-                return got, False
-            return None, True
-        # the holder's urgency read once per holder (a lock file of another time or size: a new holder), not at every
-        # poll: on Windows a lock open for reading cannot be removed, and its holder's release failed (below)
-        try:
-            st = os.stat(lock)
-            now_holder = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            now_holder = None
-        if now_holder is not None and now_holder[1] > 0 and now_holder != holder:
-            holder = now_holder
-            h = _holder(lock)
-            seen = _token(lock)
-            pid, recheck = (h[2] if h is not None else None), time.monotonic() + ALIVE_RECHECK_S
-            if h is not None and not alive(h[2]):
-                # its process is gone (the game closed mid-download: the server's processes end with it); the
-                # lock was waited out for STALE_S before, a minute a block after a quick restart
-                if break_dead(lock, seen):
-                    holder = None
-                    continue
-                # (not broken now, its guard busy: the deadline and cancel checks below, then looked at again)
-            if not patient and h is not None and h[:2] > _rank(kind):
-                return None, False          # do it here, not wait
-        elif holder is not None and holder == now_holder and pid is not None and time.monotonic() >= recheck:
-            # (the same holder, looked at again now and then: one that died after we first looked, a road tile's
-            # worker killed or a process ended mid-build, kept its lock to the end of wait_s, BUILD_WAIT_S 180 s of
-            # a road tile's cells, 2026-11-11)
-            recheck = time.monotonic() + ALIVE_RECHECK_S
-            if not alive(pid) and break_dead(lock, seen):
-                holder = None
-                continue
-        if not waited:
-            waited = True
-            if on_wait is not None:
-                on_wait()
-        if time.monotonic() - t0 > wait_s:
-            if not (live_s is not None and time.monotonic() - t0 <= live_s and _works(lock, pid) and holds_none()):
-                # (a holder writes its result before it releases: one that finished since the last look has no lock
-                # left to look fresh, and its result is there: read it, not build it again here. Windows CI,
-                # 2026-11-19: LockTest's waiter returned (None, False) in that gap)
-                got = ready()
+    last_warn = 0.0
+    try:
+        while True:
+            if take(lock, kind):
+                _wait_clear()
+                got = ready()                   # (written by the process whose lock we just followed)
                 if got is not None:
+                    release(lock)
                     return got, False
-                return None, False
-            if not warned and time.monotonic() - t0 > LIVE_WARN_S:
-                # (alive and touching its lock, not necessarily getting on: a holder stuck alive is waited out to
-                # live_s by every waiter, each of its cells)
-                warned = True
-                log.warning("%s: waited %.0f s for process %s, still at it (alive, its lock kept fresh)",
-                            live_note or os.path.basename(lock), time.monotonic() - t0, pid)
-        if waited and _cancelled():
-            import pools
-            raise pools.Abandoned()
-        time.sleep(POLL_S)
-        got = ready()
-        if got is not None:
-            return got, False
+                return None, True
+            # the holder's urgency read once per holder (a lock file of another time or size: a new holder), not at every
+            # poll: on Windows a lock open for reading cannot be removed, and its holder's release failed (below)
+            try:
+                st = os.stat(lock)
+                now_holder = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                now_holder = None
+            if now_holder is None:
+                _wait_clear()
+            elif now_holder[1] > 0 and now_holder != holder:
+                holder = now_holder
+                h = _holder(lock)
+                seen = _token(lock)
+                pid, recheck = (h[2] if h is not None else None), time.monotonic() + ALIVE_RECHECK_S
+                if h is not None and not alive(h[2]):
+                    # its process is gone (the game closed mid-download: the server's processes end with it); the
+                    # lock was waited out for STALE_S before, a minute a block after a quick restart
+                    if break_dead(lock, seen):
+                        holder = None
+                        _wait_clear()
+                        continue
+                    # (not broken now, its guard busy: the deadline and cancel checks below, then looked at again)
+                if not patient and h is not None and h[:2] > _rank(kind):
+                    return None, False          # do it here, not wait
+                if pid is not None:
+                    _wait_set(pid, lock)
+                else:
+                    _wait_clear()
+            elif holder is not None and holder == now_holder and pid is not None and time.monotonic() >= recheck:
+                # (the same holder, looked at again now and then: one that died after we first looked, a road tile's
+                # worker killed or a process ended mid-build, kept its lock to the end of wait_s, BUILD_WAIT_S 180 s of
+                # a road tile's cells, 2026-11-11)
+                recheck = time.monotonic() + ALIVE_RECHECK_S
+                if not alive(pid):
+                    _wait_clear()
+                    if break_dead(lock, seen):
+                        holder = None
+                        continue
+            if not waited:
+                waited = True
+                if on_wait is not None:
+                    on_wait()
+            if time.monotonic() - t0 > wait_s:
+                if not (live_s is not None and time.monotonic() - t0 <= live_s and _works(lock, pid) and holds_none()):
+                    # (a holder writes its result before it releases: one that finished since the last look has no lock
+                    # left to look fresh, and its result is there: read it, not build it again here. Windows CI,
+                    # 2026-11-19: LockTest's waiter returned (None, False) in that gap)
+                    got = ready()
+                    if got is not None:
+                        return got, False
+                    return None, False
+                now = time.monotonic()
+                if now - t0 > LIVE_WARN_S and now - last_warn >= LIVE_WARN_S:
+                    # (alive and touching its lock, not necessarily getting on: a holder stuck alive is waited out to
+                    # live_s by every waiter, logged every LIVE_WARN_S)
+                    last_warn = now
+                    log.warning("%s: waited %.0f s for process %s, still at it (alive, its lock kept fresh)",
+                                live_note or os.path.basename(lock), now - t0, pid)
+            if waited and _cancelled():
+                import pools
+                raise pools.Abandoned()
+            time.sleep(POLL_S)
+            got = ready()
+            if got is not None:
+                return got, False
+    finally:
+        _wait_clear()
 
 
 RELEASE_S = 2.0         # s a release keeps trying to remove its lock file
