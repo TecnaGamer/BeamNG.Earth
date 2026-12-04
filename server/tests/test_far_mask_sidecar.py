@@ -5,7 +5,8 @@ revision (surface.road_mask_name, the mod's satmat.maskOf), and the revisit keep
 made, never a file found there: a render with no mask after one with a mask left the earlier one beside the new
 texture and in its cache entry (P1). Also here: the pad digest is canonical (P2c), the piece memo hands on a
 sibling's texture only under its own key and with its mask (P2b), the bulk restore leaves the tiles with pads now to
-the usual build (P2a), and a cache record is written before the side files it declares (Codex r276c P2). The
+the usual build (P2a), and a cache record is appended after the side files it declares, a failed store's
+own files removed (Codex r276c P2, r276f P1). The
 aerial road surface verdicts in the keys are as on dev (round 4 took this branch's verdict key work out: an
 inherited residual). SidecarSitesTest lists every reader and writer of the mask file."""
 import os
@@ -345,7 +346,8 @@ class CacheSideMaskTest(_Cache):
 
     def test_masked_store_failing_before_its_record(self):
         """A masked store whose record is not appended leaves no mask beside the earlier maskless record (the
-        native restore places the side files locate finds: Codex r276c P2)."""
+        native restore places the side files locate finds: Codex r276c P2): the files it wrote are removed, the key
+        a miss."""
         tex, mask = os.path.join(self.root, "t.dds"), os.path.join(self.root, "m.dds")
         for p in (tex, mask):
             with open(p, "wb") as f:
@@ -363,10 +365,11 @@ class CacheSideMaskTest(_Cache):
         got = revisit.locate(self.cache, "farfin", "k")
         self.assertIsNotNone(got)
         self.assertNotIn("mask.dds", got[1], "an undeclared mask beside the maskless record")
+        self.assertIsNone(revisit.load(self.cache, "farfin", "k"), "the record of before beside the new texture")
 
-    def test_record_before_its_sides(self):
-        """The record is appended after the undeclared side files are removed and before its own are written: a
-        reader in between finds a declared side missing (a miss), never one undeclared."""
+    def test_sides_before_their_record(self):
+        """The undeclared side files are removed, then the record's own written, then the record appended (as on
+        dev): a record there means its files are (Codex r276f P1)."""
         tex, mask = os.path.join(self.root, "t.dds"), os.path.join(self.root, "m.dds")
         for p in (tex, mask):
             with open(p, "wb") as f:
@@ -382,8 +385,30 @@ class CacheSideMaskTest(_Cache):
         with mock.patch.object(type(revisitpack.store_for(self.cache)), "put", put):
             revisit.store(self.cache, "fartex", "k2", {"tex.dds": revisit.Side(tex), "mask.dds": revisit.Side(mask)},
                           {})
-        self.assertEqual(seen, [False])
+        self.assertEqual(seen, [True], "the record never appended before its declared sides exist")
         self.assertTrue(os.path.exists(side))
+
+    def test_texture_write_failing_keeps_the_record_of_before(self):
+        """A pending photo replaced under its key by a corrected one whose texture cannot be written: the next load
+        is the pending record with its own texture (or a miss), never the corrected record over the pending photo
+        (Codex r276f P1)."""
+        old, new = os.path.join(self.root, "old.dds"), os.path.join(self.root, "new.dds")
+        for p, b in ((old, b"\x01"), (new, b"\x02")):
+            with open(p, "wb") as f:
+                f.write(b"DDS " + bytes(123) + b)
+        self.assertTrue(revisit.store(self.cache, "fartex", "k", {"tex.dds": revisit.Side(old)}, {"pending": [1]}))
+        revisitpack.reset()
+
+        def fail(*a, **kw):
+            raise OSError("disk full")
+        with mock.patch.object(revisit, "_link_or_copy", fail):
+            self.assertFalse(revisit.store(self.cache, "fartex", "k", {"tex.dds": revisit.Side(new)}, {"pending": []}))
+        revisitpack.reset()
+        got = revisit.load(self.cache, "fartex", "k")
+        if got is not None:
+            blobs, extra = got
+            self.assertEqual(extra, {"pending": [1]}, "the corrected record over the pending photo")
+            self.assertEqual(blobs["tex.dds"].read()[-1:], b"\x01")
 
 
 class SidecarSitesTest(unittest.TestCase):
