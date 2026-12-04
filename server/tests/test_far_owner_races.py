@@ -980,9 +980,9 @@ class ExitsAndIntent(unittest.TestCase):
                 s = h.s
                 tiles = [ff.Tile(1, i, 0) for i in range(3)]
                 conn = h.connect(queue=tiles)
-                h.go("build")
                 s.restore_pool.shutdown(wait=True)
                 if build == "inline":
+                    h.go("build")       # (the build runs inside submit: done before Server.tile returns)
                     real, s.tile_pool = s.tile_pool, SimpleNamespace(submit=lambda fn, *a, **k: fn(*a, **k))
                     real.shutdown(wait=True)
                     s.tile_pool.shutdown = lambda wait=True: None
@@ -994,13 +994,22 @@ class ExitsAndIntent(unittest.TestCase):
                     self.assertIn("far restore not started", logs.output[0])
                     self.assertEqual((s.far_owner, s.restoring, s.restore_tried, s.tile_inflight),
                                      ({}, set(), set(), {}))
-                    info = await asyncio.wait_for(s.tile(h.anchor, tiles[0]), WAIT_S)     # the ordinary build goes on
+                    req = s.tile(h.anchor, tiles[0])                # the ordinary build goes on
+                    ck0 = s.far_ck(1, tiles[0].key)
+                    if build == "thread":
+                        # (its gate held until Server.tile returned: the build still running, a pending future whose
+                        # _tile_done is registered before the awaiter's wakeup; "inline" pins the future already done)
+                        self.assertFalse(req.done(), "the threaded build finished before Server.tile returned")
+                        h.open(await h.entered_n("build", ck0, 1))
+                    else:
+                        self.assertTrue(req.done(), "the inline build not done when Server.tile returned")
+                    info = await asyncio.wait_for(req, WAIT_S)
                     # (one loop turn: a future already done when Server.tile returned it is awaited without yielding,
                     # and its publication (_tile_done, a done callback) runs on the next turn; production's readers
                     # take a done future whose record is not cached yet as not sent: test_collect_sends_only_...)
                     await asyncio.sleep(0)
                     self.assertEqual(s.far_owner, {})
-                    self.assertIs(s.tiles[s.far_ck(1, tiles[0].key)], info)
+                    self.assertIs(s.tiles[ck0], info)
                 asyncio.run(run())
                 self.assertEqual(h.violations, [])
 
