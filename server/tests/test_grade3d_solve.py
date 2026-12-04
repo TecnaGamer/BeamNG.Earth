@@ -81,6 +81,34 @@ def test_a_major_road_over_a_crest_holds_the_drive_law_as_the_measure_reads_it()
     assert _measured_lift(net, sm, old, "road", "primary").max() > laws.DRIVE_LIFT_G * 1.1
 
 
+def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
+    # (#379: Vienna's Suedtiroler Platz, four decks meeting at one node. The network chains one road going straight on
+    # through a node into one path (network.chain); the other, crossing it there, is two paths, each held to the law
+    # along itself alone: the bend left to the node, 0.84 g there. It is read on through the node, as a car drives it)
+    ms = [_m("a", _line(-200, 0, 0, 0, 51), cls="primary", kmh=50), _m("b", _line(0, 0, 200, 0, 51), cls="primary",
+                                                                         kmh=50),
+          _m("c", _line(0, 0, 0, 200, 51), cls="secondary", kmh=50), _m("d", _line(0, 0, 0, -200, 51),
+                                                                         cls="secondary", kmh=50)]
+    sag = lambda xy: 10.0 + 0.08 * np.abs(xy[:, 1])                 # (a sharp sag across the node, along c and d)
+    net, sm, lw, pr, sol, got = _run(ms, sag)
+    _held(got)
+    path = lambda key: net.at[[str(m.key) for m in net.members].index(key)][0]
+    assert path("c") != path("d")
+    y = np.arange(-60.0, 60.0, 1.0)
+    z = np.empty_like(y)
+    for key, on in (("d", y <= 0.0), ("c", y > 0.0)):
+        ys, zs = sm.xy[sm.of(path(key))][:, 1], sol.z[sm.of(path(key))]
+        o = np.argsort(ys)
+        z[on] = np.interp(y[on], ys[o], zs[o])
+    import drivability as dv
+    assert dv._lift(z, "secondary")[0].max() <= laws.DRIVE_LIFT_G + 1e-6
+    # (across that joint only: the turns from it into the other road are no road going on)
+    off = solve._flat(pr.chains, pr.couplings)[0]
+    across = [{int(np.searchsorted(off, f, "right") - 1) for f in cols.ravel()}
+              for _p, cols, _c, _b in solve.through(pr.chains, pr.couplings, off)]
+    assert across and all(a == {path("c"), path("d")} for a in across)
+
+
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]

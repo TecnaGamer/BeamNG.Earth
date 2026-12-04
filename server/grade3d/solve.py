@@ -167,6 +167,60 @@ def chords(c):
     return cols, coef, C * C / rad
 
 
+GOES_ON_DEG = 35.0      # a path's end joined end to end to another's this near straight on: the road goes on (grading's
+                        # CONT_TURN_DEG, one road planned in pieces)
+
+
+def through(chains, couplings, off):
+    """The drive law's rows across a join: [(path, flat cols (k, 6), coef (k, 6), bound (k,))], chords() of the two
+    paths' lines run on through their joint where a path's end is joined to another's end ("eq") and the road goes on
+    (a turn of GOES_ON_DEG at most between them, read over a chord either side), each chord with a point on either
+    side of it. The measure reads a deck or a tunnel on into the one it joins, as a car drives it (drivability._lead):
+    held along each path alone, Vienna's Suedtiroler Platz bent its four decks' 0.84 g at the node where they meet."""
+    from . import laws as _laws
+    C = _laws.DRIVE_CHORD_M
+    out = []
+    for c in couplings:
+        if c[4] != "eq":
+            continue
+        pa, ia, pb, ib = c[:4]
+        A, B = chains[pa], chains[pb]
+        na, nb = len(A["t"]), len(B["t"])
+        if na < 2 or nb < 2:
+            continue
+        ia, ib = ia % na, ib % nb
+        if ia not in (0, na - 1) or ib not in (0, nb - 1):
+            continue
+        # (each side ordered toward the joint: A's samples ending on it, B's from it on)
+        ka = np.arange(na) if ia == na - 1 else np.arange(na)[::-1]
+        kb = np.arange(nb) if ib == 0 else np.arange(nb)[::-1]
+        sa = np.r_[0.0, np.cumsum(np.asarray(A["ds"], np.float64))]
+        sb = np.r_[0.0, np.cumsum(np.asarray(B["ds"], np.float64))]
+        da = np.abs(sa[ka] - sa[ka[-1]])                                # (m from the joint along A, toward it)
+        db = np.abs(sb[kb] - sb[kb[0]])
+        # (as far as a chord across it reaches, and the sample past that its line runs on to)
+        reach = 2.0 * C + max(float(np.max(A["ds"])), float(np.max(B["ds"]))) + 1e-9
+        ka, kb = ka[da <= reach], kb[db <= reach]
+        if len(ka) < 2 or len(kb) < 2:
+            continue
+        xa, xb = np.asarray(A["xy"], np.float64)[ka], np.asarray(B["xy"], np.float64)[kb]
+        ua, ub = xa[-1] - xa[0], xb[-1] - xb[0]
+        cos = float(np.dot(ua, ub) / max(float(np.hypot(*ua) * np.hypot(*ub)), 1e-9))
+        if cos < float(np.cos(np.radians(GOES_ON_DEG))):
+            continue
+        da_, db_ = np.abs(sa[ka] - sa[ka[-1]]), np.abs(sb[kb] - sb[kb[0]])
+        s = np.r_[-da_, db_[1:]]                                        # (the joint at 0; B's first sample is it)
+        flat = np.r_[off[pa] + ka, off[pb] + kb[1:]]
+        drive = np.r_[np.asarray(A["drive"], np.float64)[ka], np.asarray(B["drive"], np.float64)[kb[1:]]]
+        cols, coef, bound = chords({"t": s, "ds": np.maximum(np.diff(s), 1e-3), "drive": drive})
+        if not len(bound):
+            continue
+        across = (s[cols[:, 0]] < -1e-9) & (s[cols[:, 5]] > 1e-9)      # (a chord with a point on either side)
+        if across.any():
+            out.append((pa, flat[cols[across]], coef[across], bound[across]))
+    return out
+
+
 def program(chains, couplings, why):
     """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
     (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
@@ -244,6 +298,9 @@ def program(chains, couplings, why):
             cj = [off[p] + cols[:, k] for k in range(6)]
             rows.add(cj, [coef[:, k] for k in range(6)], bound, ("drive", p))
             rows.add(cj, [-coef[:, k] for k in range(6)], bound, ("drive", p))
+    for p, cols, coef, bound in through(chains, couplings, off):
+        rows.add([cols[:, k] for k in range(6)], [coef[:, k] for k in range(6)], bound, ("drive", p))
+        rows.add([cols[:, k] for k in range(6)], [-coef[:, k] for k in range(6)], bound, ("drive", p))
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
@@ -442,6 +499,8 @@ def measure(problem, z):
             cols, coef, bound = chords(c)
             if len(bound):
                 dx.append(float(max(0.0, (np.abs((coef * zp[cols]).sum(1)) - bound).max())))
+    for _p, cols, coef, bound in through(problem.chains, problem.couplings, off):
+        dx.append(float(max(0.0, (np.abs((coef * z[cols]).sum(1)) - bound).max())))
     moved = np.concatenate(moved) if moved else np.zeros(1)
     gap, short, n_short = 0.0, 0.0, 0
     for c, (what, _k) in zip(problem.couplings, problem.why):
