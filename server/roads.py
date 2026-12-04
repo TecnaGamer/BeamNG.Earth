@@ -10627,6 +10627,8 @@ class TunnelProfiles(BridgeProfiles):
         self.open = set()           # sub-part fids that are open roads
         self.heights = {}           # sub-part fid -> a low arch's tube height
         self.ups = {}               # sub-part fid -> its portal faces' reach over the vault at its start and end
+        self.lids = {}              # sub-part fid -> (start, end): the underside of what the 3D solve holds over its
+                                    # mouth (TUNNEL_CEIL_HOOK), m over the floor there, None where nothing is (portal_lids)
         self.sections = {}          # part fid -> [(i0, i1, kind)] (inclusive sample ranges, sharing their ends)
         self.caps = {}              # sub-part fid -> a low arch's stone top's depth at its start and end (None: the
                                     # full roadmesh.LOW_CAP_M), stopping short of a road over its mouth (_road_caps)
@@ -10885,7 +10887,7 @@ class TunnelProfiles(BridgeProfiles):
         if len(staged) > 5 and staged[5]:
             self._boxed.add(pid)
         self.sections[pid] = secs
-        for n, (kind, th, ups, mouths, caps) in subs.items():
+        for n, (kind, th, ups, mouths, caps, *more) in subs.items():
             sub = f"{pid}#{n}"
             if kind == 0:
                 self.open.add(sub)
@@ -10896,6 +10898,8 @@ class TunnelProfiles(BridgeProfiles):
             self.mouths[sub] = mouths
             if caps is not None:
                 self.caps[sub] = caps
+            if more and more[0] is not None:
+                self.lids[sub] = more[0]
 
     def _mark_drowned(self, comp, pool):
         """Mark every part of the chain comp drowned when one of its parts is under water for more than
@@ -11593,7 +11597,18 @@ class TunnelProfiles(BridgeProfiles):
                 caps = None
                 if kd == 1:
                     caps, ups = self._road_caps(xy[a:b + 1], floor[a:b + 1], th, ups, mouths, pool[k][0].width, ground)
-                subs[n] = (kd, th, ups, mouths, caps)
+                lids = None
+                if ceil is not None:
+                    # (a mouth under a deck or track the 3D solve holds over it: its face and headwall reach that
+                    # underside at most, the deck the box's lid (#269). Raised to the ground just inside, the A25's
+                    # a5c3a6d2 portal at the Bussi exit stood 1.1 m through the deck of 43017a86 passing over its
+                    # mouth, a truck on the deck 0.5 m into its headwall (#363))
+                    lid = [float(ceil[i] - floor[i]) if np.isfinite(ceil[i]) else None for i in (a, b)]
+                    for e in (0, 1):
+                        if lid[e] is not None:
+                            ups[e] = float(max(0.0, min(ups[e], lid[e] - th)))
+                    lids = tuple(lid) if any(v is not None for v in lid) else None
+                subs[n] = (kd, th, ups, mouths, caps, lids)
             self._tls.staged[k] = (secs, subs, underwater, {}, approaches.get(k),
                                    bool(underwater and uw_box and not (olds.get(k) is not None
                                                                        and np.asarray(olds[k], bool).all())))
@@ -12236,6 +12251,12 @@ class TunnelProfiles(BridgeProfiles):
         with self.lock:
             return self.ups.get(fid, [roadmesh.PORTAL_FRAME, roadmesh.PORTAL_FRAME])
 
+    def portal_lids(self, fid):
+        """(at the part's start, at its end): the underside of the deck or track the 3D solve holds over that mouth,
+        m over the floor there (TUNNEL_CEIL_HOOK), None where nothing is: its portal reaches no higher."""
+        with self.lock:
+            return self.lids.get(fid, (None, None))
+
     def height(self, fid):
         """The tube's height (floor to vault) of a sub-part: a low arch's, else roadmesh.TUNNEL_H."""
         import roadmesh
@@ -12293,7 +12314,7 @@ class TunnelProfiles(BridgeProfiles):
         def mine(d):
             return {k: v for k, v in d.items() if str(k).split("#")[0] in pids}
         return {"sections": mine(self.sections), "heights": mine(self.heights), "ups": mine(self.ups),
-                "holes": mine(self.holes),
+                "lids": mine(self.lids), "holes": mine(self.holes),
                 "caps": mine(self.caps), "mouths": mine(self.mouths), "open": {o for o in self.open
                                                                                if o.split("#")[0] in pids},
                 "drowned": {k: v for k, v in self._drowned.items() if k in pids},
@@ -12305,7 +12326,7 @@ class TunnelProfiles(BridgeProfiles):
     def _adopt_take(self, extra):
         if not extra:
             return
-        for name in ("sections", "heights", "ups", "caps", "mouths", "holes"):
+        for name in ("sections", "heights", "ups", "lids", "caps", "mouths", "holes"):
             for k, v in extra.get(name, {}).items():
                 getattr(self, name).setdefault(k, v)
         self.open.update(extra["open"])
@@ -12736,7 +12757,7 @@ class ChainView:
     def _sub(self, method, fid, default):
         for st in self._stores():
             with st.lock:
-                if any(fid in getattr(st, d, {}) for d in ("heights", "ups", "caps", "mouths")):
+                if any(fid in getattr(st, d, {}) for d in ("heights", "ups", "lids", "caps", "mouths")):
                     break
         else:
             st = None
@@ -12749,6 +12770,9 @@ class ChainView:
 
     def portal_ups(self, fid):
         return self._sub("portal_ups", fid, [roadmesh.PORTAL_FRAME, roadmesh.PORTAL_FRAME])
+
+    def portal_lids(self, fid):
+        return self._sub("portal_lids", fid, (None, None))
 
     def cap_m(self, fid):
         return self._sub("cap_m", fid, (None, None))
@@ -15168,6 +15192,11 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                 u0, u1 = tunnels.portal_ups(fid)
                                 at = lambda p: u0 if dnp.hypot(*(p - ends[0])) < 0.5 else u1    # noqa: E731
                                 ch["portal_up"] = [at(c[0, :2]), at(c[-1, :2])]
+                            if getattr(tunnels, "portal_lids", None) is not None:
+                                l0, l1 = tunnels.portal_lids(fid)
+                                if l0 is not None or l1 is not None:    # (the deck over a mouth: its portal's top)
+                                    atl = lambda p: l0 if dnp.hypot(*(p - ends[0])) < 0.5 else l1  # noqa: E731
+                                    ch["portal_lid"] = [atl(c[0, :2]), atl(c[-1, :2])]
                             if getattr(tunnels, "cap_m", None) is not None:
                                 c0, c1 = tunnels.cap_m(fid)
                                 if c0 is not None or c1 is not None:

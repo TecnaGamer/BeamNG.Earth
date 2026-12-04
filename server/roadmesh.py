@@ -3929,6 +3929,9 @@ def _tubes(chunks, origin, walls=()):
             if pup is not None:     # to the ground over the portal (TunnelProfiles.portal_ups); a low arch's at least
                 # LOW_PORTAL_UP (under a hill higher than its top, the ground dipping into its mouth showed over it)
                 up = max(LOW_PORTAL_UP, float(pup)) if low else float(pup)
+            lid = (c.get("portal_lid") or (None, None))[0 if at == 0 else 1]
+            if lid is not None:     # (the deck the 3D solve holds over the mouth: the face's top at its underside at
+                up = max(0.0, min(up, float(lid) - th))     # most, the deck the box's lid, #269 / #363)
             o[:, 0] = np.sign(o[:, 0]) * (np.abs(o[:, 0]) + side)
             # its foot under the ground (2 m into a hillside; a low arch's mouth is flat: just under its floor, or the
             # face's bottom stood as a dark wedge beside the opening)
