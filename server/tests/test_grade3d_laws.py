@@ -124,6 +124,6 @@ def test_a_road_may_follow_ground_steeper_than_its_grade():
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "lo", "step"}
+    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "lo", "tube", "step"}
     assert len(ch["t"]) == len(ch["lo"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12

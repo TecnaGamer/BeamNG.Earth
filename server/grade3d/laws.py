@@ -63,7 +63,8 @@ class Laws:
     """Per sample (N,): urban (a track's sample in a city, cities; False for roads); by the member it lies on (and its
     city): grade (its steepest), R (its vertical curve's least radius, m), kmh; t (its terrain), w (what a metre off it
     costs; 0: nothing), glim (the grade allowed from it to the next sample of its path; 0 at a path's last), lo (the
-    least height it may have, the sea's floor; -inf: none)."""
+    least height it may have, the sea's floor; -inf: none); tube (in a tunnel: its terrain is the hill over it, not
+    its ground, solve._tube_line)."""
     grade: np.ndarray
     R: np.ndarray
     kmh: np.ndarray
@@ -72,14 +73,16 @@ class Laws:
     w: np.ndarray
     glim: np.ndarray
     lo: np.ndarray
+    tube: np.ndarray = None
 
     def chain(self, samples, p):
         """Path p's law as the solve reads it: t, w, xy (its samples' places), ds (m between its samples), glim (per
-        segment), R (per sample), lo (per sample), step."""
+        segment), R (per sample), lo (per sample), tube (per sample), step."""
         sl = samples.of(p)
         ds = np.maximum(np.diff(samples.s[sl]), 1e-3)
+        tube = np.zeros(sl.stop - sl.start, bool) if self.tube is None else self.tube[sl]
         return dict(t=self.t[sl], w=self.w[sl], xy=samples.xy[sl], ds=ds, glim=self.glim[sl][:len(ds)],
-                    R=self.R[sl].copy(), lo=self.lo[sl], step=float(samples.h[p]))
+                    R=self.R[sl].copy(), lo=self.lo[sl], tube=tube, step=float(samples.h[p]))
 
 
 def road_length_near(network, xy, r=URBAN_R_M):
@@ -237,7 +240,7 @@ def lay(network, samples, ground, shore=None):
     dry = np.isin(kind[samples.member], EARTH_KINDS) & (t >= _grading.UNDER_POLDER_M)
     dry &= np.zeros(N, bool) if shore is None else np.asarray(shore, bool)
     lo[dry] = np.minimum(t[dry], _seatiles.SEA_E + _grading.UNDER_SEA_M)
-    return Laws(grade, R, kmh, urban, t, w, glim, lo)
+    return Laws(grade, R, kmh, urban, t, w, glim, lo, kind[samples.member] == "tunnel")
 
 
 def summary(laws):
