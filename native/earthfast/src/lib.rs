@@ -32,6 +32,7 @@ mod deckreach;
 mod demsample;
 mod demtiles;
 mod follow;
+mod ruralbank;
 mod terrainready;
 mod provisional;
 mod dembias;
@@ -2879,6 +2880,13 @@ fn route_samples<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: PyR
 #[pyfunction]
 fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usize) -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    median_core(zs, half).into_pyarray(py)
+}
+
+/// median_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn median_core(z: &[f64], half: usize) -> Vec<f64> {
     let n = z.len();
     let mut buf: Vec<f64> = Vec::with_capacity(2 * half + 1);
     let out: Vec<f64> = (0..n).map(|i| {
@@ -2888,7 +2896,7 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
         buf.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         buf[h]
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// grading.smooth_profile: Gaussian smoothing of a profile sampled every step m (turned about its end points past the
@@ -2897,9 +2905,16 @@ fn median_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, half: usi
 fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64, sigma: f64)
                        -> Bound<'py, PyArray1<f64>> {
     let z = z.as_array();
+    let own;
+    let zs = match z.as_slice() { Some(v) => v, None => { own = z.to_vec(); &own } };
+    smooth_core(zs, step, sigma).into_pyarray(py)
+}
+
+/// smooth_profile's work on a slice (ruralbank.rs calls it too).
+pub(crate) fn smooth_core(z: &[f64], step: f64, sigma: f64) -> Vec<f64> {
     let n = z.len();
     if n < 3 || sigma <= 0.0 {
-        return z.to_vec().into_pyarray(py);
+        return z.to_vec();
     }
     let r = (3.0 * sigma / step).ceil() as usize;
     let mut k: Vec<f64> = (0..=2 * r).map(|i| {
@@ -2936,7 +2951,7 @@ fn smooth_profile<'py>(py: Python<'py>, z: PyReadonlyArray1<'py, f64>, step: f64
         }
         acc
     }).collect();
-    out.into_pyarray(py)
+    out
 }
 
 /// roads._seg_dist_min: the distance from (px, py) to the polyline line (k, >= 2).
@@ -7313,6 +7328,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     demsample::register(m)?;
     demtiles::register(m)?;
     follow::register(m)?;
+    ruralbank::register(m)?;
     farlocal::register(m)?;
     terrainready::register(m)?;
     provisional::register(m)?;
@@ -8077,6 +8093,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // the roads' 697, = fast.MIN_VERSION (the interface itself is still FAR_LEASE_ABI 1).
     // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
     // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
-    m.add("VERSION", 698)?;  // (698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 699: ruralbank.rs, the banked country roads' reads (rural_bench_points, rural_bench_lean, rural_lean: PR #1528,
+    // BNE_RURAL_BANK only; grading.RURAL_KERNEL requires it, MIN_VERSION stays 698).
+    m.add("VERSION", 699)?;  // (699: ruralbank.rs, BNE_RURAL_BANK; 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

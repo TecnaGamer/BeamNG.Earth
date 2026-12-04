@@ -791,9 +791,14 @@ ROADSYS_STRUCTURES_VERSION = 2
 # Surface 18 uses canonical end-cell skews and discovers wide decks across cell boundaries.
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
 ROADSYS_SURFACE_VERSION = 24
+# BNE_RURAL_BANK 1 (PR #1528's review): the banked country roads' own version, so a later change to how the road's lean
+# is read (grading.RURAL_*, earthfast ruralbank.rs) keys its plans apart. The switch itself, the Canadian lidar's
+# (BNE_LIDARBC, BNE_HRDEM_NEAR) and the read zoom (BNE_DEM_ZOOM) are keyed as every build switch is, and the elevation's
+# release and sources by MapData.versions()['dem'] (mapdata.dem_identity).
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1}
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_RURAL_BANK": 1}
 
 
 def keyed_value(k, v):
