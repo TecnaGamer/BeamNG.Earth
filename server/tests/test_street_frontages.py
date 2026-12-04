@@ -23,7 +23,7 @@ import surface
 FRAME = geodesy.EnuFrame(48.82, 7.78)
 BOX = (-6., -12., 30., 28.)
 STREET = roads.Spec(6., "paved", True, "residential")
-STREETS = [("street", STREET, np.array([[-10., 0., 0.], [35., 0., 0.]]), 7.78)]
+STREETS = [roads.near_road("street", STREET, np.array([[-10., 0., 0.], [35., 0., 0.]]), 7.78)]
 
 
 def flat(x, y):

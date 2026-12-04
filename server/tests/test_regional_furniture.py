@@ -136,7 +136,7 @@ class ModelTest(unittest.TestCase):
 class SignsTest(unittest.TestCase):
     def setUp(self):
         self.frame=geodesy.EnuFrame(49.026,7.816)
-        self.road=road('mapped',True)
+        self.road=roads.near_road(*road('mapped',True))
         la,lo,_=self.frame.enu_to_geodetic(100,50,3)
         cla,clo,_=self.frame.enu_to_geodetic(400,50,3)
         self.record={'id':1,'lat':float(la),'lon':float(lo),'name':'Lembach','kind':'both','ref':'D927','centre':[float(clo),float(cla)]}
@@ -184,7 +184,7 @@ class SignsTest(unittest.TestCase):
         la,lo,_=frame.enu_to_geodetic(500,100,0)
         data=townsigns.SignData({'signs':[],'places':[{'id':50,'lat':float(la),'lon':float(lo),'name':'Village-test'}]})
         spec=roads.Spec(8.,'paved',False,'secondary',False)
-        rr=[('r',spec,np.array([[-200.,100.,0.],[900.,100.,0.]]),7.8)]
+        rr=[roads.near_road('r',spec,np.array([[-200.,100.,0.],[900.,100.,0.]]),7.8)]
         def urban(lat,lon):
             x,y,z=frame.geodetic_to_enu(lat,lon,np.zeros_like(lat));return np.asarray(x)>150
         _,_,rec=townsigns.place(frame,rr,(0,0,256,256),pp.FR_KIT,data=data,urban=urban)
@@ -214,7 +214,7 @@ class DirectionTest(unittest.TestCase):
         pos=lonlat(100,42)
         self.record={'id':'relation/sign','lat':pos[1],'lon':pos[0],
                      'origin':lonlat(100,50),'towards':lonlat(150,50),'labels':['Schönau']}
-        self.roads=[road('mapped',True)]
+        self.roads=[roads.near_road(*road('mapped',True))]
     def placed(self,rows,french=lambda *p:True):
         m=signmesh.Mesh()
         data=townsigns.SignData({'signs':rows,'places':[]})
