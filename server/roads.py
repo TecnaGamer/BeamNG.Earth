@@ -12810,10 +12810,55 @@ def arch_raise_over(arches, px, py, z, aprons=True):
             fast._ef.arch_raise_part(zk, np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k]), xy, zf, hw, th,
                                      float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1, *((0.0,) if ho else ()))
             z[k] = zk
+    z = _covers_over_bands(arches, px, py, z)
     if laid:
         fast.require(669, "tunnel_mouth_aprons")
         fast._ef.tunnel_mouth_aprons(z, base, px, py, np.asarray(laid, np.float64), float(LOW_HOLE_M))
     return z
+
+
+def _covers_over_bands(arches, px, py, z):
+    """z (arch_raise_over's, each arch's raise applied in turn) with the ground over every covered section, past its own
+    mouths' bands, at its soil at least (its vault + ARCH_SOIL_MIN, beside it too): another arch's mouth band, lowered
+    to that arch's floor, never stands inside it. Two tubes side by side with their boxes overlapping and their mouths
+    apart (the A25's at the Bussi exit: 7.4 m apart, 8.3 m roads, mouths 2.8 m apart) had the later one's band at its
+    floor 1.4 m off the other's line, inside its box, and the square from the band up to its soil a ramp in its tube
+    (#363). The band keeps its opening only where that soil would be under its own tube's vault and soil (the ground
+    in its opening never inside its tube either). Arches that are not handed over only; nothing where fewer than two
+    reach the points. Pure."""
+    import fast
+    near = []
+    for a in arches:
+        xy, zf, hw, th, m0, m1, lo, hi, ho = a
+        if ho:
+            continue
+        k = np.flatnonzero((px >= lo[0]) & (px <= hi[0]) & (py >= lo[1]) & (py <= hi[1]))
+        if len(k):
+            near.append((a, k))
+    if len(near) < 2:
+        return z
+    cover = np.full(len(z), -np.inf)
+    bands = []
+    for (xy, zf, hw, th, m0, m1, _lo, _hi, _ho), k in near:
+        pk, qk = np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k])
+        own = np.full(len(k), -np.inf)          # (its soil past its own mouths' bands)
+        fast._ef.arch_raise_part(own, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1)
+        cover[k] = np.maximum(cover[k], own)
+        if m0 or m1:
+            whole = np.full(len(k), -np.inf)    # (its soil over its whole footprint)
+            fast._ef.arch_raise_part(whole, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), False,
+                                     False)
+            band = np.full(len(k), np.inf)      # (finite: its mouths' bands)
+            fast._ef.arch_raise_part(band, pk, qk, xy, zf, hw, th, float(ARCH_SOIL_MIN), float(LOW_HOLE_M), m0, m1)
+            on = np.isfinite(band)
+            bands.append((k[on], whole[on]))
+    keep = np.zeros(len(z), bool)
+    for kb, soil in bands:
+        keep[kb] |= np.isfinite(cover[kb]) & (cover[kb] < soil)
+    up = np.isfinite(cover) & ~keep
+    out = np.asarray(z, np.float64).copy()
+    out[up] = np.maximum(out[up], cover[up])
+    return out
 
 
 def arch_cover_over(arches, px, py, z):
