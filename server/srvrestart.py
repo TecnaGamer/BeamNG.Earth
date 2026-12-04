@@ -38,7 +38,7 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
 SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
-SERVER_KEYS = ("serverCores", "serverPriority", "models3dmr")
+SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
 # default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
@@ -64,6 +64,8 @@ def view(settings, environ=None):
     out["groundSource"] = ground_source(d)
     cores = str(d.get("serverCores", "auto"))
     out["serverCores"] = cores if cores in cpupin.CORE_CHOICES else "auto"
+    core_class = str(d.get("serverCoreClass", "auto"))
+    out["serverCoreClass"] = core_class if core_class in cpupin.CORE_CLASSES else "auto"
     out["serverPriority"] = "normal" if str(d.get("serverPriority", "low")) == "normal" else "low"
     out["models3dmr"] = d.get("models3dmr") is not False
     try:
@@ -148,21 +150,30 @@ def supervisor_env(env, settings, base_env=None, times=()):
     """A supervisor's server environment env (a dict, its settings applied) marked restartable, with what it applied
     (START_ENV; base_env: the environment before it applied anything) and its restarts so far (TIMES_ENV)."""
     base_env = {} if base_env is None else base_env
-    env[ENV] = "1"
-    env[START_ENV] = json.dumps(supervisor_part(settings, env, base_env), sort_keys=True, separators=(",", ":"))
-    env[TIMES_ENV] = ",".join(f"{t:.3f}" for t in times)
+    try:        # (the whole bundle computed before any of it is published: never RESTARTABLE=1 without its view)
+        bundle = {START_ENV: json.dumps(supervisor_part(settings, env, base_env), sort_keys=True,
+                                        separators=(",", ":")),
+                  TIMES_ENV: ",".join(f"{t:.3f}" for t in times), ENV: "1"}
+    except BaseException:
+        for k in (ENV, START_ENV, TIMES_ENV):   # (failed: no marks at all, none inherited: tq259 round 7, r259g)
+            env.pop(k, None)
+        raise
+    for k in (ENV, START_ENV, TIMES_ENV):
+        env[k] = bundle[k]
     return env
 
 
-def start_view(user_dir, environ=None, square=None, hand=()):
+def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
     """This server's start-time view: ({setting id: value}, [ids the page cannot change]). The values: the server's
     own settings as it read them now (cpupin), the ground grid as it is in force (square: heightmap.SQUARE), the
     experimental switches as the supervisor applied them (START_ENV; it read the file before this process started).
-    hand: the server's own settings set by hand (an environment variable or option the page's value cannot beat)."""
+    hand: the server's own settings set by hand (an environment variable or option the page's value cannot beat).
+    settings: the file as the server read it at its start (earthd.start_cores, cpupin.settings_file: the read its
+    split used; a choice changed since is a pending restart, not a value in force); None: read now."""
     import experimental
     environ = os.environ if environ is None else environ
     import cliffsettings
-    out = view(experimental.read_settings(user_dir), environ)
+    out = view(experimental.read_settings(user_dir) if settings is None else settings, environ)
     if square is not None:
         out["groundGrid"] = "2" if float(square) == 2.0 else "1"
     out["groundSource"] = _source_of(environ.get(GEN_GROUND_ENV))     # (the one in force, as genground.ON read it)

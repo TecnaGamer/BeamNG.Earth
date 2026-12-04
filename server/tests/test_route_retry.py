@@ -16,7 +16,7 @@ import netfetch  # noqa: E402
 
 def connection():
     sent = []
-    c = types.SimpleNamespace(route_dl_version=0, route_points=[], route_dest=None, s=types.SimpleNamespace(
+    c = types.SimpleNamespace(route_dl_version=0, route_points=[], route_dest=None, route_points_ver=0, s=types.SimpleNamespace(
         ui_pool=concurrent.futures.ThreadPoolExecutor(1), net=None, dem=None), sent=sent, downloads=[])
     c.send = sent.append
     c.route_download = lambda version, points, mode: c.downloads.append(points)
@@ -84,10 +84,12 @@ class RouteRetryTest(unittest.TestCase):
         self.answers(self.PLANNED, netfetch.RateLimited("HTTP 429"))
         c, sent = connection()
         asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
+        ver = c.route_points_ver
         again = dict(self.MSG, id=3, lat0=63.81, lon0=-17.95, lat1=self.MSG["lat1"] + 1e-7)  # off route, re-planned
         asyncio.run(earthd.Connection.route(c, again))
         self.assertIn("error", sent[1])
         self.assertEqual(c.route_points, self.PLANNED["points"], "the route the map still draws")
+        self.assertEqual(c.route_points_ver, ver, "the same points: pre-cache's estimate of them still confirms")
         lats, lons = earthd.Connection._area_route(c, {"route": "current"})
         self.assertEqual(len(lats), 3, "pre-cache still sees it")
         self.assertEqual(c.downloads[1], self.PLANNED["points"], "its corridor prefetch goes on")
@@ -111,6 +113,57 @@ class RouteRetryTest(unittest.TestCase):
         earthd.routingmod.plan = plan
         asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
         self.assertEqual(sent, [])
+
+    def test_a_late_answer_does_not_replace_a_newer_route(self):
+        c, sent = connection()
+
+        def plan(*a):
+            c.route_dl_version += 1             # (the next leg's route() came while this one was planned)
+            return self.PLANNED
+        earthd.routingmod.plan = plan
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
+        self.assertEqual(len(sent), 1, "the mod still gets its answer (it drops it by id)")
+        self.assertEqual((c.route_points, c.downloads), ([], []), "no route_points or download from a late answer")
+
+    def test_pre_cache_confirms_the_route_it_estimated(self):
+        self.answers(self.PLANNED)
+        c, sent = connection()
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
+        ver = c.route_points_ver
+        c.s.areas = types.SimpleNamespace(add_route=lambda *a: (True, {"id": "r1"}))
+        c.s.areas_message = lambda res: {"type": "areas", "result": res}
+        c._area_route = lambda msg: earthd.Connection._area_route(c, msg)
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, lat1=63.3, lon1=-19.0)))   # (the next stop's leg)
+        asyncio.run(earthd.Connection.area_add(c, {"id": 9, "route": "current", "half": 500, "routeVer": ver}))
+        self.assertEqual(sent[-1]["result"]["stale"], True, "estimated on the old leg: refused, estimate again")
+        asyncio.run(earthd.Connection.area_add(c, {"id": 10, "route": "current", "half": 500,
+                                                    "routeVer": c.route_points_ver}))
+        self.assertEqual(sent[-1]["result"]["ok"], True, "the current route's estimate: saved")
+
+    def test_a_confirmation_from_before_a_reconnect_is_refused(self):
+        self.answers(self.PLANNED)
+
+        def ready(c):
+            c.s.areas = types.SimpleNamespace(add_route=lambda *a: (True, {"id": "r1"}),
+                                              plan_route=lambda *a: {"ok": True, "km2": 1.0})
+            c.s.areas_message = lambda res: {"type": "areas", "result": res}
+            c._area_route = lambda msg: earthd.Connection._area_route(c, msg)
+            return c
+        a, sent_a = connection()
+        ready(a)
+        asyncio.run(earthd.Connection.route(a, dict(self.MSG)))                 # (the first route on the connection)
+        asyncio.run(earthd.Connection.area_plan(a, {"id": 4, "route": "current", "half": 500}))
+        token = sent_a[-1]["routeVer"]
+        b, sent_b = connection()                                               # (the mod reconnected)
+        ready(b)
+        asyncio.run(earthd.Connection.route(b, dict(self.MSG, id=1, lat1=63.3, lon1=-19.0)))   # (its first route)
+        asyncio.run(earthd.Connection.area_plan(b, {"id": 5, "route": "current", "half": 500}))
+        self.assertNotEqual(sent_b[-1]["routeVer"], token, "each connection's first route: another version")
+        asyncio.run(earthd.Connection.area_add(b, {"id": 9, "route": "current", "half": 500, "routeVer": token}))
+        self.assertEqual(sent_b[-1]["result"]["stale"], True, "the old connection's estimate: refused")
+        asyncio.run(earthd.Connection.area_add(b, {"id": 10, "route": "current", "half": 500,
+                                                    "routeVer": sent_b[-2]["routeVer"]}))
+        self.assertEqual(sent_b[-1]["result"]["ok"], True, "the new connection's estimate: saved")
 
 
 if __name__ == "__main__":

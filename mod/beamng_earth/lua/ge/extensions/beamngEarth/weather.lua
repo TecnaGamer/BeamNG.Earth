@@ -269,11 +269,12 @@ end
 M.VIEW_FOG_DEPTH = 3.0
 -- The engine's density for that (groundZ, fogHeight: as fogDensityFor, the engine thins its fog with height: 2 km up
 -- under a 1 km fog height a raw 3 / D would give 0.4 optical depths, Codex 2026-11-14), at most FOG_DENSITY_MAX.
+local function settingGet(k)    -- (viewFogFloor's default getter: one function, not a new closure every call, tq265)
+  local st = rawget(_G, 'beamngEarth_settings')
+  return st and st.get and st.get(k)
+end
 function M.viewFogFloor(get, groundZ, fogHeight)
-  get = get or (function(k)
-    local st = rawget(_G, 'beamngEarth_settings')
-    return st and st.get and st.get(k)
-  end)
+  get = get or settingGet
   if get('viewDistanceMode') ~= 'fixed' then return 0 end
   local km = tonumber(get('viewDistanceKm'))
   if not km or km <= 0 then return 0 end
@@ -1593,6 +1594,11 @@ end
 -- paused weather never runs apply): raised to the floor while driving, the density it replaced put back when the floor
 -- goes (the setting, or the 3D map open), unless something else set the fog meanwhile.
 viewFog = function(e, mapOn)
+  -- (no floor wanted and none owned: no engine read, nothing written, read from the settings every time: the cases below
+  -- that return without a write, a strict subset of them. viewFogBase and viewFogSet are only ever set and cleared
+  -- together, so base nil = not owned; a floor of 0 from the settings alone (not 'fixed', or no valid km) is 0 whatever
+  -- the ground and the fog height, tq265)
+  if S.viewFogBase == nil and (mapOn or M.viewFogFloor(nil) == 0) then return end
   if not (e.getFogDensity and e.setFogDensity) then return end
   local have = tonumber((e.getFogDensity()))
   if not have then return end
@@ -1671,6 +1677,13 @@ M._wetInputs = wetInputs     -- (tests)
 function M.wetLookEnabled()
   return M.WET_LOOK and mode ~= 'manual' and not S.mission
 end
+-- A part's update threw: whether it still has something applied, read from its own state (a stored false stopped the
+-- calls in Off, a mission or with the part switched off, with the wet look, the aquaplaning water or a flash left on;
+-- now they go on, as with the weather on, until the part says nothing is left, tq265)
+local function stillOn(f)
+  local ok, on = pcall(f)
+  return ok and on == true
+end
 local function phaseB(e, dt)
   local rain = (M.rainNow or 0) * (S.shelter or 1)
   if (M.STREAKS and rain > 0) or streaks.shown() then
@@ -1687,7 +1700,7 @@ local function phaseB(e, dt)
     local ok, on = pcall(storm.update, dt, cls, { groundZ = S.groundZ, sheltered = S.sheltered, hold = held,
       visM = sig and sig > 0 and M.FOG_K / sig or nil,
       cloudAboveM = (S.cur and S.cur.cloudAboveKm or 1.5) * 1000 })
-    S.storming = ok and on or false
+    S.storming = ok and on == true or (not ok and stillOn(storm.active))
     if not ok then log('W', 'beamngEarth', 'weather storm: ' .. tostring(on)) end
   end
   local wetOn = M.WET_LOOK and mode ~= 'manual' and not S.mission
@@ -1697,7 +1710,7 @@ local function phaseB(e, dt)
   aquaplane.coverCheck = M.PUDDLE_LOOK
   if wetOn or gripOn or S.wetActive then
     local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, wetlook.v2 and wetInputs or nil, dryEnv)
-    S.wetActive = ok and on or false
+    S.wetActive = ok and on == true or (not ok and stillOn(wetlook.active))
     if not ok then log('W', 'beamngEarth', 'weather wet look: ' .. tostring(on)) end
     -- BeamMP 'real-host' on the host: a new seed of its wet state (a teleport, the first history) goes to the others at
     -- once, not with the next real message in 10 min
@@ -1713,14 +1726,22 @@ local function phaseB(e, dt)
   -- aquaplaning (the player's car over the puddles shown or the rain's film): only while there is water or it has sent
   if (gripOn and (rainMmH > 0 or wetlook.puddleRefShown() < 255)) or S.aquaActive then
     local ok, on = pcall(aquaplane.update, dt, wetlook.puddleRefShown(), rainMmH, gripOn)
-    S.aquaActive = ok and on or false
+    S.aquaActive = ok and on == true or (not ok and stillOn(aquaplane.sent))
     if not ok then log('W', 'beamngEarth', 'weather aquaplane: ' .. tostring(on)) end
   end
 end
 M._phaseB = function(e, dt) phaseB(e, dt) end    -- (tests)
 
 local function update(dt)
-  if not S.inOurLevel or not scenetree.MissionGroup then return end
+  if not S.inOurLevel then return end
+  -- (the level's MissionGroup is looked up by name, an engine call: ge_utils.lua's scenetree.__index -> findObject; not
+  -- with the weather Off and nothing of it left to wind down (no storm, wet look, aquaplaning, streak shell or rain /
+  -- snow object shown), where a frame only adds to the timers below: S.inOurLevel is cleared by onClientEndMission,
+  -- before the level's objects go, and what a due timer runs then needs no level and is inside onUpdate's pcall.
+  -- Read from the live state every frame: nothing recorded that could go stale, tq265)
+  if not (mode == 'manual' and not (S.storming or S.wetActive or S.aquaActive) and not streaks.shown()
+      and S.precip[M.RAIN_NAME].hidden ~= false and S.precip[M.SNOW_NAME].hidden ~= false)
+    and not scenetree.MissionGroup then return end
   local e = env()
   if not e then return end
   if S.pending and S.clock >= S.pending.at + M.MISSION_SETUP_S then switchToManual() end

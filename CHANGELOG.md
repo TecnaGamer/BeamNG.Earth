@@ -5,6 +5,14 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (once a destination is set;
+  or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
+  order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
+  to a destination: the route, distance, time, Pre-cache route and Autodrive cover the way to the next stop, and when
+  you arrive the next one is planned (Autodrive should stop at each stop; turn it on again to go on). The 3D map shows each
+  stop as a numbered amber pin. A destination you set on either map keeps the stops; the radial menu's **Nearest station** replaces the destination and empties the stops, and **Clear stops** drops the stops but keeps the destination. Stops are new and have
+  only been tested by unit tests so far: Autodrive should stop at each one, but that is not confirmed in the game, so
+  please report it if the car drives past a stop or the GPS takes a wrong way after one.
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
   (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
   where it would stop every car on your screen, and a game you had paused yourself stays paused.
@@ -43,12 +51,15 @@ What changed in each release of BeamNG.Earth, newest first.
   Ctrl+Alt+F follow.
 - **Weather controls**: a Weather page in the BeamNG.Earth settings and a Weather ring in the radial menu. Real
   weather, one of 15 presets (Clear, Few clouds, Cloudy, Overcast, Drizzle, Rain, Heavy rain, Thunderstorm, Fog, Light
-  snow, Snow, Blizzard, Sleet, Freezing rain, Hail shower) or Off (the game's own Time & Weather controls); intensity,
+  snow, Snow, Blizzard, Sleet, Freezing rain, Hail shower) or Off (the game's own Time & Weather controls; while on Real weather, changing the weather in that menu should switch to Off by itself and the Weather page then shows Off, but not from a preset; choose Real weather or a preset to go back); intensity,
   how fast the weather changes, rain and snow on or off, rain visibility, the real clouds, fog, wind and rain each on
   or off, and a limit on how thick fog can get.
 - **Traffic in bad weather**: AI traffic turns its headlights on in rain, snow and fog and drives a little slower
   (slow enough to stop within the visible distance in thick fog); street lamps come on earlier under a dark stormy sky.
-- **Winter (Experimental): snowy streets.** With Winter on, streets look like their real winter state by road class:
+- **Winter (Experimental, off by default; Experimental page, then Restart world server): snowy streets.** Winter is still
+  being tested: with it on, the snow, the bare trees and the roads' grip should follow the real weather, but some places
+  may show too little or too much snow, and the world server downloads more weather data while it is on. Turn it off on
+  the Experimental page if it costs you frame rate. With Winter on, streets look like their real winter state by road class:
   main roads plowed and salted to wet black lanes with slush along their edges, side streets packed white with grey
   wheel tracks, road markings fading under the snow, snowbanks along plowed roads that grow with each storm and go
   grey with dirt over the days after (never across junctions, crossings or bridges), sidewalks shovelled on main
@@ -117,6 +128,38 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
+  cells (it now orders them the same way every time). Not something a player sees in the game.
+- **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a
+  whole far field was built): the extra far-tile processes of a loading burst are now counted at the size they grow
+  to (about 1.4 GB each) before they start. When the server stays over its limit, the burst is stopped first: its
+  processes finish the tiles they have and exit, and no other processes are replaced until they are gone. While the
+  server is over its limit, the background work (far tiles and far buildings) takes one job at a time;
+  the terrain and roads around the car are not held back. With a server-cores setting chosen, the far-tile
+  processes are also capped at two per core. This should lower the memory peaks; the far field may load more
+  slowly while memory is short. A worker process started just as the server was closed should now leave one line
+  in the log instead of an "Access is denied" traceback, and the road-tile line says "GB of RAM" for the PC's
+  memory.
+- **Black cars and ground above the atmosphere (the 3D map from orbit)** on Linux: this should help in some cases; it
+  is not confirmed to fix it. The game can keep an old compiled copy of the sky shader the launcher patches. When the
+  launcher starts the native Linux game itself, it now adds `-noLoadShaderCache`, which in one test (one PC, Vulkan)
+  made the game compile its shaders for that start; loading took about 3 s longer there. Not tested: other maps, the
+  Steam Deck, starts through Steam, the Windows build under Proton, Windows. When it adds the option, the launcher's
+  "Shader cache" line says so; it does not check what the game did with it.
+- On CPUs with performance and efficiency cores (Intel 12th gen and newer), the world server should no longer sit on
+  the efficiency cores alone: by default (Auto) it is meant to take every efficiency core that fits in half of the CPU
+  threads and at least one performance core (more only while its share is short, e.g. with few efficiency cores),
+  while the game keeps at least four performance cores. That can leave the game fewer threads than before (on a 6
+  performance + 8 efficiency core CPU: 10 of 20 instead of 13), and on some CPUs and settings Auto is the old split
+  exactly. A new Performance setting, **World server CPU core type** (Auto, Performance cores, Efficiency cores
+  first), chooses; Performance cores is meant to start the world server on performance cores only, where the game
+  can spare them; otherwise (for example four or fewer performance cores and no core count picked) it falls back to
+  Auto. A core count you pick is the most the world server takes, within the same limits. It is set once when the
+  world server starts. Where the core types cannot be told apart for sure, the old split is used. On
+  Windows, a world server that a CPU Sets rule (from Process Lasso, for example) places is left alone at its start,
+  and under the new split the game is moved to its cores only when it has no CPU Sets of its own; the loading boosts
+  still move the world server's processes as before. CPUs whose cores are all alike should split as before. We have
+  no such CPU to test on: this was checked with simulated core layouts only, so it may not help on every machine.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
@@ -206,6 +249,13 @@ What changed in each release of BeamNG.Earth, newest first.
   without holding back the rest of the area.
 
 ### Changed
+- With the weather set to Off, the mod should do much less weather work each frame: the per-frame level lookups stop once the
+  active effects have finished winding down (the fog work, 4 times a second, can still run with a fixed view distance or
+  in the high 3D map), and a wet look, aquaplaning or storm effect that fails should no longer
+  stay on after Off.
+- The world server remembers the rail-bed join answers it has already worked out (up to 32 MB per process, same inputs, same
+  result), which should cut the time of the first build near rail yards; `BNGE_RAIL_JOIN_MEMO=off` works every join out
+  again. Not yet measured on a quiet PC.
 - Cached terrain should stay consistent when Mapterhorn updates its elevation data. After this update, go online once
   and let your saved area or route finish downloading before your next offline drive.
 - Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time

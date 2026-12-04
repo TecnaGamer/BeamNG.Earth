@@ -47,7 +47,21 @@ if _ef is not None and sys.version_info < (3, 14):
 # 678: class12-based Mapterhorn ground filtering (demtiles.rs).
 # 679: snowpack.rs (the planet snow pack format: decode, replay, canonical encoder; the offline snowground_build tools use it, the server does not call it, so MIN_VERSION stays 678).
 # 681 (680 is claimed by radio-s13a-impl): snowpack.rs SnowShard.point / road_levels, saved-state caps, snowpack_sample(h0) for server/snowpack.py (W5 J5, off until cdn.json names a snow pack; snowpack.py requires 681, MIN_VERSION stays 678).
-MIN_VERSION = 678 # (673: the deck seat r5 kernels on dev's 672 local road state; 672: roadstate.rs, the local road state L1 (was 665); 671: roadsys_end_groups, the deck seat round 5 hand-over end groups; 670: the deck seat kernels (seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector, roadsys_decks skew_query and roadsys_ceil_covered_box); 669: the tunnel kernels (654, 659, 667 on their branch, then 668 there: shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal hoods, t1k round 4's shell cuts at diverging lanes) on dev's 668; 668: Earth Radio database and tuner; 664: the road paint-list decode, roads.regional_unpaved / merged_surface / osm_surface_column / _regional_rows, mapgeom.RuleTable.rows rule_row_index, roads._cell_ranges range_snapshot / range_todo, roadlayercache.decode road_cache_items, gradesep._layer_rows gradesep_styles (Codex port 9); 663: powerplants.rs, the power plants' index, kit and tower shells, the host's plant tracker; 662: rail_profile's TUNNEL_NEED_M (rail tunnels under the ground) and FarState.forget_shown (far tiles the mod never had, sent again); 656: snow.rs road water film and evaporation, black ice from a thin film, grip pass 2 (was 642); 655: snowobs / snowfield, local weather S1 (was 645); 652: paintpar.rs, the ground photos' tone paint on several threads and paint_step_ms; 651: the terrain block's elementwise kernels threaded, the same bits; 650: the GPU service, gpu_info / gpu_last / gpu_stats / gpu_allowed, and RGBA integer mips for bc7.mips; 649: roadsys_kept_ends / approach_run / ramp_dz and embank_lift / along, M5 round 8 (first numbered 643); 647: airtraffic adsb_compact / adsbdb_route, the live air traffic; 648: phenology leaf_calendar, the trees' leaf cycle, and texdds' coverage derive; 644: snow_band_table_relief, the snow bands cut to the cell's relief; 641: roadwear puddle_spots, the aquaplaning's puddles; 640: winter W3, snowroad.rs and SnowLook's 15 road slots; 639: roadwear puddle_plan) the newest kernel signature the server calls (earthd checks it at start) ...
+# 685 (682, 683 claimed elsewhere; 684 by tq230): roadsys prof.rs QP_FORMAT 8, the crossing floor over the crossed face (BNE_ROADSYS heights / surface only: roadsys.HEIGHTS_KERNEL / SURFACE_KERNEL require it, MIN_VERSION stays 678).
+# 686: roadsys prof.rs QP_FORMAT 9, the face floors at matching points of the two roads (BNE_ROADSYS heights / surface only, as 685).
+# 687: roadsys_end_digs (square.rs dig_w / dig_at, tq240 S1: a low's dig is its own, a deck end's abutment ground the dug one; BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 688: roadsys square.rs SqStroke.keep (SQ_FORMAT 3): a deck end at a tunnel's mouth keeps the plans' ground round it where a low digs (tq240; BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 689: roadsys square.rs keep_ends (SQ_FORMAT 4: deck ends at their own tunnel's mouth or a deck-tunnel joint keep their ground; dig_w = max(kept base dig, record mouth dig)), roadsys_pins_legacy takes kw, roadsys_end_digs removed (unused since 688) (tq240 Codex r240c; BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 690 (tq252; roads-worse-fix holds 689: whichever lands second renumbers): roadsys prof.rs QP_FORMAT 10, no dig credited at a deck's landing (landing_dig, R1) (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 694 (tq255, Codex r252r; roads-worse-fix holds 693 / BNE_ROADSYS 14 / SQ_FORMAT 5: the branch landing second renumbers above the other's): roadsys prof.rs QP_FORMAT 11 (the landing's knot bounds whatever the centre's credit) (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# (tq259 r15, Codex r259m: R2's profile_pin_field(qtaper=) and square.rs' face-edge holds cut, deleted from the source: no server code asks for qtaper; 694 still names QP_FORMAT 11 and R1.)
+# 695 (tq259 Codex r238c / d259, THE CUT): roadsys square.rs SQ_FORMAT 7 (each run end's owner tunnel end in the record, rule P's moved portal shelved, the stub rule in tunnel.rs, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, floors in the key); roadsys_tunnel_mouths a 10-tuple (tunnelrec.KERNEL 695). BNE_ROADSYS heights / surface / tunnels only, MIN_VERSION stays 678. roads-general-rule renumbers above this (696).
+# 694 (tq257 Codex r238b #1-#4): roadsys square.rs SQ_FORMAT 6: one pairing rule at a node (resolve_joint: an arm's active mouth chosen by the legacy flags first, then one maximum matching of deck arms to mouth arms, first by rank), the keep problem stored per stroke (kcases) and one legacy question per tunnel end (tq); tunnel_lines and roadsys_pins_legacy take the questions' flags and an opaque case blob (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678). roads-general-rule renumbers above this (695). (r238b #4: a crossing low over a tunnel range goes with its nearer end: PinTun dx, dropped when that end is flagged legacy)
+# 693 (tq255 Codex r238a #3): roadsys square.rs SQ_FORMAT 5: the record's mouths (mlows) apart from the crossing lows; each keep entry tagged with its tunnel (built mouth, mapped mouth, fixed), tunnel_lines' keep groups and roadsys_pins_legacy's kws / kbuilt / klegacy: a tunnel flagged legacy takes its mapped mouth's keep, not the record's (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 692 (tq255 Codex r238a; 690 roads-general-rule, 691 waterfloor): roadsys square.rs keep_ends pairs one deck arm with one tunnel arm per joint (direction, one-way flow), a ground road keeps only handing over to that deck; tunnel_goes_on (record and mapped fallback): a side tunnel no longer hides a portal; loops read per end (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 697 (tq265 friday merge): roadsys roads-general-rule's 694 (prof.rs QP_FORMAT 11) + roads-worse-fix's 695 (square.rs SQ_FORMAT 7, POOL) in one native with winter-dev-races' 696; the BNE_ROADSYS guards HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL are all 697 (KernelFloorTest: the newest roadsys line here). VERSION and MIN_VERSION are 698 since the native rebuild (next line); this line stays 697.
+# 698 (friday merge): winter's far slot leases renumbered above the roads' 697 (lib.rs VERSION and MIN_VERSION 698; FAR_LEASE_ABI stays 1).
+MIN_VERSION = 698 # (698: winter's far slot leases renumbered above the roads' 697 at the friday merge; 696: the far slot leases, farowner.py: restore_batches publish callable, restore_publish / restore_finished by lease, start_renewal through Server._far_admit, also identified by name: FAR_LEASE_ABI, require_far_lease (682 was first used here, but pr1588-fix numbered its airport kernels 682 too, and 683-695 are taken on other branches); 678: 673: the deck seat r5 kernels on dev's 672 local road state; 672: roadstate.rs, the local road state L1 (was 665); 671: roadsys_end_groups, the deck seat round 5 hand-over end groups; 670: the deck seat kernels (seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector, roadsys_decks skew_query and roadsys_ceil_covered_box); 669: the tunnel kernels (654, 659, 667 on their branch, then 668 there: shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal hoods, t1k round 4's shell cuts at diverging lanes) on dev's 668; 668: Earth Radio database and tuner; 664: the road paint-list decode, roads.regional_unpaved / merged_surface / osm_surface_column / _regional_rows, mapgeom.RuleTable.rows rule_row_index, roads._cell_ranges range_snapshot / range_todo, roadlayercache.decode road_cache_items, gradesep._layer_rows gradesep_styles (Codex port 9); 663: powerplants.rs, the power plants' index, kit and tower shells, the host's plant tracker; 662: rail_profile's TUNNEL_NEED_M (rail tunnels under the ground) and FarState.forget_shown (far tiles the mod never had, sent again); 656: snow.rs road water film and evaporation, black ice from a thin film, grip pass 2 (was 642); 655: snowobs / snowfield, local weather S1 (was 645); 652: paintpar.rs, the ground photos' tone paint on several threads and paint_step_ms; 651: the terrain block's elementwise kernels threaded, the same bits; 650: the GPU service, gpu_info / gpu_last / gpu_stats / gpu_allowed, and RGBA integer mips for bc7.mips; 649: roadsys_kept_ends / approach_run / ramp_dz and embank_lift / along, M5 round 8 (first numbered 643); 647: airtraffic adsb_compact / adsbdb_route, the live air traffic; 648: phenology leaf_calendar, the trees' leaf cycle, and texdds' coverage derive; 644: snow_band_table_relief, the snow bands cut to the cell's relief; 641: roadwear puddle_spots, the aquaplaning's puddles; 640: winter W3, snowroad.rs and SnowLook's 15 road slots; 639: roadwear puddle_plan) the newest kernel signature the server calls (earthd checks it at start) ...
 if os.environ.get("BNE_BATTER", "off") == "vanilla":
     # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
     # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)
@@ -58,18 +72,51 @@ class NativeMissing(RuntimeError):
     """The server's Rust module (native/earthfast) is missing or older than a kernel needs."""
 
 
+# The exact rebuild (tools/build_native.py: the module for this platform from this checkout's native/earthfast; on Linux
+# a release build needs zig on PATH for the glibc 2.35 ceiling, --fast a local-only one that is never shipped).
+REBUILD = ("rebuild it from this source with python3 tools/build_native.py (Linux: zig on PATH, or --fast for a "
+           "local-only build), or reinstall the release (its Python and native module are built together)")
+
+
+def _loaded():
+    """'; loaded: <the module file>' (which earthfast was imported: a stale copy beside the server shows here)."""
+    where = getattr(_ef, "__file__", None) if _ef is not None else None
+    return f"; loaded: {where}" if where else ""
+
+
 def require(version, what):
     """Raise NativeMissing unless the module is loaded at VERSION >= version (what: the kernel, for the message). The
     kernels that have no Python twin any more (the user, 2026-10-21: "we dont need 2 versions of the same thing")."""
     have = getattr(_ef, "VERSION", 0) if _ef is not None else None
     if have is None or have < version:
         raise NativeMissing(f"{what} needs the server's native module (earthfast) version {version} or newer, "
-                            f"{'none was loaded' if have is None else f'version {have} was'}: rebuild it with "
-                            "python3 tools/build_native.py, or use a release build")
+                            f"{'none was loaded' if have is None else f'version {have} was'}: {REBUILD}{_loaded()}")
 
     if version >= 673 and (not callable(getattr(_ef, "road_swap_snapshot", None))
                            or getattr(_ef, "ROAD_SWAP_SNAPSHOT_VERSION", 0) < 2):
         raise NativeMissing(f"{what} needs road_swap_snapshot in earthfast {version}. Rebuild the native module.")
+
+
+FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
+
+
+def require_far_lease(what):
+    """Raise NativeMissing unless the module speaks exactly the far slot lease interface this server's Python does
+    (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,
+    start_renewal through Server._far_admit). The VERSION counter cannot say it: two branches numbered different
+    interfaces 682 (Codex r259 #1), and a binary of another interface with a higher number passed require()."""
+    version = getattr(_ef, "VERSION", 0) if _ef is not None else None
+    have = getattr(_ef, "FAR_LEASE_ABI", None) if _ef is not None else None
+    if version is None or version < MIN_VERSION or have != FAR_LEASE_ABI:
+        # (both sides in one line, versions and the command first: the launcher shows this as "Last error" cut at 400
+        # characters, server_start_diagnostic; Codex r259p B1)
+        raise NativeMissing(
+            f"{what}: a mixed install (Python and native module from different sources): this Python needs earthfast "
+            f"version {MIN_VERSION} with far slot lease interface {FAR_LEASE_ABI}, "
+            + ("none was loaded" if version is None else
+               f"the loaded one is version {version} with interface {'none' if have is None else have}")
+            + f": {REBUILD}{_loaded()}")
+    require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 
 
 class _Missing:

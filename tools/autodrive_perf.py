@@ -481,7 +481,12 @@ def main():
             return float(lua(ROAD_LIMIT_LUA).strip() or 0)
         except (Exception, SystemExit, ValueError):
             return 0.0
-    lua("beamngEarth_settings.uiMapGps(%r, %r, 'autodrive_perf') return 'ok'" % a.to)
+    # the maps' GPS write (settings.uiMapRoute: one point, made from the GPS state's revision)
+    set_ok = lua("return tostring(beamngEarth_settings.uiMapRoute({{%r, %r, 'autodrive_perf'}}, "
+                 "require('beamngEarth/gps').stopsRev()).ok)" % a.to).strip()
+    if set_ok != "true":
+        lua("require('beamngEarth/gps').speedOverride = nil return 1")
+        raise SystemExit("the GPS destination was not set: %s" % set_ok)
     if a.start:                     # on the planned route facing along it, then the autodrive from there: the snap
         for _ in range(15):         # above aims at the goal in a straight line, and on I-10 the car started facing
             time.sleep(2)           # back along the route and turned round first (the user, 2026-10-21: "you seem to
@@ -547,8 +552,10 @@ def main():
         video = obs_stop(obs, os.path.join(a.out, "drive.mp4")) if obs is not None else None
         if grec is not None:
             video = grec.stop(os.path.join(a.out, "drive.mp4"))
-        lua("beamngEarth_settings.uiGpsAutodrive(false) beamngEarth_settings.uiMapGps(nil) "
-            "require('beamngEarth/gps').speedOverride = nil return 'ok'")
+        # (the speed override first: it stays reset if the autodrive or route call fails)
+        lua("local g = require('beamngEarth/gps') g.speedOverride = nil "
+            "pcall(beamngEarth_settings.uiGpsAutodrive, false) "
+            "pcall(beamngEarth_settings.uiMapRoute, {}, g.stopsRev()) return 'ok'")
     evf.close()
     summary = summarize(rows[1:]) if len(rows) > 2 else {"polls": len(rows)}   # the first poll covers the setup
     summary["events"] = checks.events

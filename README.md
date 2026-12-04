@@ -184,7 +184,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   on a ~17 mile grid), about every 15 seconds while you are in the world. Flight routes (adsbdb.com) have their own
   switch. The graphics preset sets how many models and contrails are drawn.
 - **Weather page and radial menu**: Real weather, one of 15 presets (clear to thunderstorm, fog, snow, blizzard,
-  sleet, freezing rain, hail) or Off (the game's own controls); intensity, how fast it changes, rain and snow on or
+  sleet, freezing rain, hail) or Off (the game's own controls; while on Real weather, changing the weather in the game's own Time & Weather menu should switch to Off by itself, but not from a preset); intensity, how fast it changes, rain and snow on or
   off, rain visibility, the real clouds, fog, wind and rain each on or off, and a limit on how thick fog gets. Rain
   and snow stop in tunnels, parking structures and under bridges, rain thickens the air and turns the fog grey, and
   traffic turns its headlights on and slows down in rain, snow and fog.
@@ -346,6 +346,10 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Stop fast**.
 - In multiplayer the map has a **Players** list: follow a player, show everyone, or set the GPS to them. Teleport
   works without a car too (the free camera goes there).
+- **Stops on a GPS route** (2D and 3D maps): once a destination is set, right-click **Add stop here** (the 2D map also has a search result's
+  **+ Stop**; neither is offered before a destination is set) adds up to 10 stops before the destination; the GPS box lists them numbered, in the order driven, and
+  can move, remove or clear them. The GPS goes to each stop in turn like a destination (distance and time are to the
+  next stop; Autodrive should stop at each one; unit-tested only so far); a stop you arrive at leaves the list; a destination set on either map keeps the stops, while the radial menu's **Nearest station** replaces the destination and empties them, and **Clear stops** keeps the destination.
 - **Autodrive**: the car drives itself along the GPS route (in lane, legal speed, minding traffic).
 - Saved places and recent places; "Where you left off" in the level select puts you back where you last drove (it
   is saved as you drive, at teleports and when the game closes).
@@ -417,10 +421,32 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - Offline play from the download cache (with a size cap and "clear cache").
 - Overlapping physics blocks reuse raw land-cover classifications in a bounded native cache. Updated source
   data invalidates them; terrain slopes, underwater materials and road surfaces are still computed afresh.
-- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores, at most half) and its
+- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores; at most half of them, or of the CPU threads on a CPU
+  with two kinds of cores), the
+  **World server CPU core type** for CPUs with performance and efficiency cores (Intel 12th gen and newer;
+  `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; set once when the world server starts) and its
   priority (Low: the game always comes first; Normal: the map loads faster on a busy CPU), from the next world server
-  restart; and
-  **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
+  restart. The core type's choices:
+  - Auto: the world server is meant to take every efficiency core, up to half of the CPU threads, and at least one
+    performance core where the CPU has more than four; more performance cores only while the efficiency cores (each
+    counted as part of a core) fall short of its share, so with few efficiency cores or the bigger share of a machine
+    with little memory it can get several (10 performance + 2 efficiency cores: 2 of each). The game keeps at least
+    four performance cores (all of them on a CPU with four or fewer). This can leave the game fewer threads than
+    before: on a 6 performance + 8 efficiency core CPU (20 threads) the game gets 10 threads (5 performance cores)
+    where the old split gave it 13 (all 6 performance cores and one efficiency core). On some CPUs it is the old split
+    for some settings only: on 8 performance + 4 efficiency cores, with the usual share and no core count or a count of
+    6 or 8; not with a smaller count or the bigger share.
+  - Performance cores: the world server starts on performance cores only, while the game can spare them (the
+    loading boosts can still lend it other cores).
+  - Efficiency cores first: efficiency cores from the last, then performance cores. Close to the old split but not
+    the same: it can take every efficiency core where the old split stopped one short.
+  - A core count you pick counts cores of either kind (in Auto: one performance core, then efficiency cores, then
+    more performance cores if the count needs them) and can leave the game as few as one performance core.
+  CPUs whose cores are all alike, or whose core types cannot be told apart for sure, split as before. On Windows a
+  world server that a CPU Sets rule (Process Lasso, for example) already places is left where it is. This was
+  checked with simulated core layouts only.
+
+  The page's **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
   and the game keeps two until it has loaded.
 - **Restart world server** (at the top of the settings pages): the settings the world server reads only when it starts
   (the Experimental page, Ground grid, Ground, the server's CPU cores and priority, 3D models from 3dmr.eu, Max RAM's cache
@@ -446,7 +472,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the
   default now, the Graphics page's **Ground**);
-  **Show the older world while rebuilding** (after an update); **Winter grip** (`BNE_WINTER=on`: roads get slippery
+  **Show the older world while rebuilding** (after an update); **Winter** (off by default and still being tested; `BNE_WINTER=on`: roads get slippery
   when the real weather brings snow, slush, frost or ice, from an hourly snow model of the last 10 days' weather; main
   roads are cleared and salted first and bridges freeze first; the road's condition shows in the status bar; broadleaf
   trees go bare tree by tree in their winter, near and far, a few oaks and young beeches keeping their dead leaves; snow
@@ -455,7 +481,7 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   black lanes with slush at their edges, side streets packed white with grey wheel tracks, markings fading under the
   snow, snowbanks along plowed roads (never across junctions, crossings or bridges), sidewalks shovelled, trampled or
   left covered, white bridge decks. `BNE_WINTER=light`, `heavy` or `ice` forces a fixed light-snow, snowstorm or
-  ice-storm state; `BNE_WINTER_ROADS=off` leaves the snowy streets out); **Wet roads** (`BNE_WET_ROADS=on`: rain leaves the roads wet for hours as they dry, less grip and tyre spray; part of Winter grip too); **New puddles (server)** (`BNE_PUDDLES=v2`: the weather comes with the last day of real rain, so the Weather page's New puddle look starts with the puddles a wet morning left; later versions add new puddle shapes and water along the kerbs); **Leaf cycle** (`BNE_LEAF_CYCLE=on`, with Winter: broadleaf trees colour and lose their leaves over several weeks in autumn, one tree at a time, and leaf out the same way in spring, by the place's latitude, height and climate); **Local snow** (`BNE_LOCAL_WEATHER=snowfield`, needs Winter: the snow on the ground worked out for every 0.25° area round you by height (every 150 m) and slope, from that area's own weather and NOAA's daily satellite snow map, so mountains are white only above their real snowline and mild places stay bare; more weather downloads while on); **Local road state** (`BNE_ROAD_STATE=local`, needs Winter: the snow on road markings, bridge decks, sidewalks and snowbanks worked out for every ~250 m stretch of road by its own height and slope, changes rolling through the area a few stretches at a time). A switch set by hand in the
+  ice-storm state; `BNE_WINTER_ROADS=off` leaves the snowy streets out); **Wet roads** (`BNE_WET_ROADS=on`: rain leaves the roads wet for hours as they dry, less grip and tyre spray; part of Winter too); **New puddles (server)** (`BNE_PUDDLES=v2`: the weather comes with the last day of real rain, so the Weather page's New puddle look starts with the puddles a wet morning left; later versions add new puddle shapes and water along the kerbs); **Leaf cycle** (`BNE_LEAF_CYCLE=on`, with Winter: broadleaf trees colour and lose their leaves over several weeks in autumn, one tree at a time, and leaf out the same way in spring, by the place's latitude, height and climate); **Local snow** (`BNE_LOCAL_WEATHER=snowfield`, needs Winter: the snow on the ground worked out for every 0.25° area round you by height (every 150 m) and slope, from that area's own weather and NOAA's daily satellite snow map, so mountains are white only above their real snowline and mild places stay bare; more weather downloads while on); **Local road state** (`BNE_ROAD_STATE=local`, needs Winter: the snow on road markings, bridge decks, sidewalks and snowbanks worked out for every ~250 m stretch of road by its own height and slope, changes rolling through the area a few stretches at a time). A switch set by hand in the
   server's environment wins over the page.
 - **Max RAM for BeamNG.Earth** (Performance settings page): the most memory the world server may hold, all its
   processes together (the game's own memory is not counted). **Auto** (the default) takes a third of your computer's
@@ -558,6 +584,14 @@ and remembered; `default` goes back. Move the old cache folder there first to ke
 **Deleting the whole map cache:** start the app once with `--clear-cache`. Its folders are moved aside at once and
 deleted in the background while you play (no long wait for the many small files). The in-game **Clear cache** button
 keeps the area around you.
+
+**Cars or the ground black from orbit (the 3D map), Linux:** the game may keep an old compiled copy of the sky shader
+the app patches. When the app starts the native Linux game itself, it adds `-noLoadShaderCache` (the start's
+"Shader cache" line then says so; it does not check what the game did with it). In one test (one PC, Vulkan) the game
+then compiled its shaders for that start and loaded about 3 s slower. This should help in some cases; it is not
+confirmed to fix it. Starts through Steam (including the app's fallback to Steam), a Flatpak / snap Steam, the
+Windows build under Proton and Windows don't get it. If you already put `-noLoadShaderCache` in the game's Steam launch options, the native game the app
+starts gets it twice (the app passes your launch options on); whether the game minds is untested.
 
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.

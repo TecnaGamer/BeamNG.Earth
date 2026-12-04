@@ -154,12 +154,16 @@ class Runner:
                     f.write(tail)
         except OSError:
             pass
-        env = dict(os.environ)
-        env["BNGEARTH_PARENT"] = str(os.getpid())
-        env["PYTHONUNBUFFERED"] = "1"
+        import childenv
+        env = childenv.canonical(os.environ)
+        childenv.put(env, "PYTHONUNBUFFERED", "1")
         if self.feed_url:
-            env["BNE_FEED"] = self.feed_url
-        env.update(extra_env or {})
+            childenv.put(env, "BNE_FEED", self.feed_url)
+        for k, v in (extra_env or {}).items():
+            childenv.put(env, k, v)
+        # the runner's parent guard after the add-on's variables, in any case variant (Windows keeps the last-inserted
+        # of a case-folded name): an option cannot empty it (tq259 round 7, Codex r259f #1)
+        childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))
         kw = {}
         if os.name == "nt":
             kw["creationflags"] = 0x08000000 | 0x00000200     # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP

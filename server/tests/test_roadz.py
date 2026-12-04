@@ -620,6 +620,125 @@ class TunnelOverrideTest(unittest.TestCase):
             roadz.PROVIDER = old
 
 
+@unittest.skipUnless(NATIVE, "earthfast roadz kernels")
+class FloorAsDevTest(unittest.TestCase):
+    """INVARIANT (tq259 round 18, the joint floor rule CUT): the tunnel floor is dev's (bb9014a92) rule in EVERY road
+    system mode: off / shadow / heights / structures / surface solve and publish the same floor bytes on any network
+    (TunnelProfiles._solve -> per part _observed_floor with the network's joint flags; no mode flag read on the way).
+    Off is dev's code path (its _solve / _chain_pins / _observed_floor AST-equal dev's, the record block aside)."""
+
+    MODES = ("off", "shadow", "heights", "structures", "surface")
+    A, B, C = [(-300.0, 0.0), (0.0, 0.0)], [(0.0, 0.0), (300.0, 0.0)], [(0.0, 0.0), (0.0, 250.0)]
+    REMOVED = ("section_runs", "chain_end_nodes", "observed_targets", "observed_apply")
+    REMOVED_METHODS = ("_part_sections", "_joint_targets", "_observed_measure")
+
+    def run_mode(self, mode, ways, measured, opens=(), force=False, chain_pins=True, approach=False):
+        """(solved floors, chunk bytes) of tunnel ways meeting at (0, 0) in a round hill under BNE_ROADSYS=mode (the
+        roadsys flags as roadsys.py derives them): a ground road out of each far end, approach: one at the joint too;
+        measured(xy, s) the source's floor (NaN: none); opens: the ways whose joint vertex is made open; force: covered
+        within 60 m of the joint."""
+        from unittest import mock
+        import roadsys
+        from test_roads import features, LON, LAT, M_LON, M_LAT
+        lines = [list(w) for w in ways]
+        for w in ways:
+            far = w[-1] if np.hypot(*w[0]) < 1e-6 else w[0]
+            lines.append([far, (far[0] + 60.0 * np.sign(far[0]), far[1] + 60.0 * np.sign(far[1]))])
+        if approach:
+            lines.append([(0.0, 0.0), (0.0, -80.0)])
+        f = features(lines, ["trunk"] * len(lines), flags=[(i, "is_tunnel") for i in range(len(ways))])
+
+        def elev(la, lo):
+            e, n = (np.asarray(lo) - LON) * M_LON, (np.asarray(la) - LAT) * M_LAT
+            return 10.0 + np.maximum(0.0, 60.0 - np.hypot(e, n) * 0.25)
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, elev)
+        orig_cover, orig_solve = roads.TunnelProfiles._cover_roads, roads.TunnelProfiles._solve
+        fars = [w[-1] if np.hypot(*w[0]) < 1e-6 else w[0] for w in ways]
+        solved = []
+
+        def cover(self_, xy, s, kinds, ground, cover=None):
+            k = np.array(orig_cover(self_, xy, s, kinds, ground, cover))
+            if force:
+                k[np.hypot(xy[:, 0], xy[:, 1]) < 60.0] = 2
+            j = 0 if np.hypot(*xy[0, :2]) < 1e-3 else len(k) - 1
+            d = [float(np.hypot(*(xy[-1 if j == 0 else 0, :2] - np.asarray(fp)))) for fp in fars]
+            if min(d) < 2.0 and int(np.argmin(d)) in opens and k.any():
+                k[j] = 0
+            return k
+
+        def solve(self_, comp, *a, **kw):
+            out = orig_solve(self_, comp, *a, **kw)
+            solved.append(tuple((str(k), np.asarray(z, np.float64).tobytes()) for k, z in zip(comp, out or ())))
+            return out
+        flags = {"MODE": mode, "SHADOW": mode == "shadow", "SURFACE": mode == "surface",
+                 "STRUCTURES": mode in ("structures", "surface"), "HEIGHTS": mode in ("heights", "structures", "surface")}
+        old = roadz.PROVIDER
+        roadz.PROVIDER = StubProvider(measured, level=-1)
+        try:
+            # (the import-time switches roads.py derives from the mode too, as a process started in that mode has them)
+            consts = {"UNDERWATER_BOX": flags["SURFACE"], "TUNNEL_CANON": flags["SURFACE"],
+                      "MOUTH_HANDOVER": flags["SURFACE"] and flags["STRUCTURES"]}
+            with mock.patch.multiple(roadsys, **flags), mock.patch.multiple(roads, **consts), \
+                    mock.patch.object(roads, "CHAIN_PINS", chain_pins), \
+                    mock.patch.object(roads.TunnelProfiles, "_cover_roads", cover), \
+                    mock.patch.object(roads.TunnelProfiles, "_solve", solve):
+                ch = roads._tunnel_chunks(tp, [f], (-400.0, -400.0, 400.0, 400.0))
+        finally:
+            roadz.PROVIDER = old
+        return solved, [np.asarray(c["n"], np.float64).tobytes() for c in ch]
+
+    def assert_as_off(self, msg, *a, **kw):
+        base = self.run_mode("off", *a, **kw)
+        self.assertTrue(base[0], ("no tunnel solved",) + msg)
+        for mode in self.MODES[1:]:
+            got = self.run_mode(mode, *a, **kw)
+            self.assertEqual(got[0], base[0], ("solved floor differs from off's (dev's)", mode) + msg)
+            self.assertEqual(got[1], base[1], ("published chunks differ from off's (dev's)", mode) + msg)
+
+    def test_codex_round16_17_joints_as_dev(self):
+        # (the joints the floor rule had classed: a one-sample open section at the pinned joint either way, a ground
+        # road at the joint, a side unmeasured, unequal measurements: every mode as off)
+        flat = lambda xy, s: np.full(len(xy), 4.0)          # noqa: E731
+        half = lambda xy, s: np.where(xy[:, 0] > 1.0, np.nan, 4.0)  # noqa: E731
+        uneq = lambda xy, s: np.where(xy[:, 0] > 0.5, 6.0, np.where(xy[:, 0] < -0.5, 3.0, np.nan))  # noqa: E731
+        for ways in ((self.A, self.B), (self.A, self.B[::-1]), (self.A[::-1], self.B)):
+            for meas in (flat, half, uneq):
+                for opens in ((), (0,), (1,)):
+                    self.assert_as_off((ways, opens), ways, meas, opens=opens)
+            self.assert_as_off((ways, "approach"), ways, flat, force=True, approach=True)
+
+    def test_random_networks_every_mode_as_dev(self):
+        rng = np.random.default_rng(2591818)
+        for it in range(16):
+            ways = [self.A, self.B] + ([self.C] if rng.integers(0, 2) else [])
+            ways = [w[::-1] if rng.integers(0, 2) else w for w in ways]
+            opens = tuple(i for i in range(len(ways)) if rng.integers(0, 3) == 0)
+            lev, amp, gap = float(rng.uniform(-5, 15)), float(rng.uniform(0, 3)), int(rng.integers(-1, 3))
+
+            def meas(xy, s, lev=lev, amp=amp, gap=gap):
+                z = lev + amp * np.sin(s / 40.0)
+                sel = (xy[:, 0] < -1.0, xy[:, 0] > 1.0, xy[:, 1] > 1.0)
+                return np.where(sel[gap], np.nan, z) if gap >= 0 else z
+            self.assert_as_off((it, ways, opens, lev, amp, gap), ways, meas, opens=opens,
+                               force=bool(rng.integers(0, 3) == 0), chain_pins=bool(rng.integers(0, 4)),
+                               approach=bool(rng.integers(0, 4) == 0))
+
+    def test_no_mode_flag_on_the_floor_path(self):
+        # (static: the floor path reads no road-system mode flag, as on dev; the cut's helpers are gone)
+        import ast
+        import inspect
+        import textwrap
+        for fn in (roads.TunnelProfiles._solve, roads.TunnelProfiles._observed_floor, roads.TunnelProfiles._chain_pins):
+            tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+            read = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                    and isinstance(n.value, ast.Name) and n.value.id == "roadsys"}
+            self.assertFalse(read & {"MODE", "SHADOW", "SURFACE", "STRUCTURES", "HEIGHTS"}, (fn.__name__, read))
+        for name in self.REMOVED:
+            self.assertFalse(hasattr(roads, name), name)
+        for name in self.REMOVED_METHODS:
+            self.assertFalse(hasattr(roads.TunnelProfiles, name), name)
+
+
 
 @unittest.skipUnless(NATIVE, "earthfast roadz kernels")
 class MeasuredRampFromPlanTest(unittest.TestCase):
