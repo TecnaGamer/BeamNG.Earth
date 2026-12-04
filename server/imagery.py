@@ -2208,11 +2208,19 @@ class Imagery:
         out = fast._ef.season_img(np.asarray(rgb, np.uint8), *args)
         return rgb if out is None else out
 
+    @staticmethod
+    def _season_lon(where, lat):
+        """The square's mean longitude, for season.evergreen (Australia's box, Koppen A); None in the tropics (the
+        latitude rule alone decides there, no corner grid made)."""
+        if abs(float(np.mean(lat))) < season.EVERGREEN_LAT:
+            return None
+        return float(np.mean(where.grid(1)[1]))
+
     def _season_inputs(self, where):
         if self.season_mode in (None, "off", "summer"):
             return None
         lat, east, north = _photo_grid(where, self.SEASON_GRID - 1).season_grid()
-        amounts = season.amounts_for(self.season_mode, lat)
+        amounts = season.amounts_for(self.season_mode, lat, lon=self._season_lon(where, lat))
         if not any(v > 0 for v in amounts.values()):
             return None
         return (east, north, season._PAL32, season.grade_params(amounts))

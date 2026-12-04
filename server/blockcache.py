@@ -221,6 +221,20 @@ def ground_rules(grading, md, widths, surface, sea, airports, lids):
     return settings(grading, md, widths, surface, sea, airports, lids)[:9]
 
 
+def _palettes_key(frame, cx, cy, side):
+    """vegclass.key_at over the block's corners (None where no palette layer covers it, or on any error: no key)."""
+    try:
+        import vegclass
+        h = side / 2.0
+        xs = np.array([cx - h, cx + h, cx - h, cx + h], np.float64)
+        ys = np.array([cy - h, cy - h, cy + h, cy + h], np.float64)
+        lat, lon, _ = frame.enu_to_geodetic(xs, ys, np.zeros(4))
+        return vegclass.key_at(lat, lon)
+    except Exception as e:
+        log.debug("block cache: palettes key: %s: %s", type(e).__name__, e)
+        return None
+
+
 def _versions(md):
     if md is None or not hasattr(md, "versions"):
         return None
@@ -337,6 +351,9 @@ class Build:
                  "settings": self.setting, "env": env_key(),
                  "frame": (repr(float(f.lat0)), repr(float(f.lon0)), repr(float(getattr(f, "h0", 0.0)))),
                  "dem": int(self.hm_zoom), "lattice": (float(heightmap.SQUARE), int(heightmap.CHUNK))}
+        pal = _palettes_key(f, self.cx, self.cy, self.size * heightmap.SQUARE)
+        if pal:                         # (the palettes / NVIS raster surface.au_cover reads: where they cover alone)
+            parts["palettes"] = pal
         if hasattr(self, "parts"):      # (the end of a build: what changed, for the log)
             self.why = [n if n != "env" else f"env {sorted(set(self.parts[n]) ^ set(v))}"
                         for n, v in parts.items() if self.parts.get(n) != v]
