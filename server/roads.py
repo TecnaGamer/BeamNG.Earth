@@ -417,6 +417,11 @@ class map_only:
         return False
 
 
+def in_map_only():
+    """Whether this thread reads the map's own roads (map_only): the 3D solve's input."""
+    return getattr(_MAP_ONLY, "on", False)
+
+
 def _mode():
     """"" where level_ranges carries the solve's decks, "@map" where it is the map's alone (map_only, no hook)."""
     return "@map" if SOLVED_DECKS_HOOK is None or getattr(_MAP_ONLY, "on", False) else ""
@@ -13035,10 +13040,16 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         parts = tunnels.parts(cells, box)
         if not parts or not tunnels.heights:
             return z
-        e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
-        return arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n),
-                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None),
-                          _subsea_of(tunnels) if MOUTH_HANDOVER else None).reshape(np.shape(z))
+        # (z is an elevation, as every caller's elev gives it, and the tubes' floors are the frame's heights: raised
+        # in the frame's heights and the change carried back to the elevation. Compared as they came, the ground over
+        # a low arch stood the earth's curvature short of its soil, 1.2 m at 3.9 km from the anchor: under the A25's
+        # decks at the Bussi exit the ground over 4.2 m boxes was 0.6 m inside their vaults, trucks in it, #363)
+        zf = np.asarray(z, np.float64).ravel()
+        e, n, up = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), zf)
+        up = np.asarray(up, np.float64)
+        raised = arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n), up, getattr(tunnels, "mouths", None),
+                            _subsea_of(tunnels) if MOUTH_HANDOVER else None)
+        return (zf + (raised - up)).reshape(np.shape(z))
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
         import revisit

@@ -5,7 +5,7 @@ import weakref
 
 import mapcells
 
-_POOL = None
+_POOLS = {}                 # map_only -> the pool its reads run on (_neighbours)
 _POOL_LOCK = threading.Lock()
 
 
@@ -16,15 +16,19 @@ def neighbours_hook(md, key):
     no roads layer a server process decoded was ever freed by MapData's memory cap (GitHub #893: 270 cells driven three
     times at MEM_MB 192, 647 layers alive for the 175 it kept and 500 MB of private memory, still growing; now 180 for
     180 and 241 MB, flat, in the same time)."""
-    lock = threading.Lock()
     keys = _neighbour_keys(key)
     names = [str(k) for k in keys]
-    refs = [_UNREAD] * len(keys)    # per key: a weak reference to its roads layer, None (none there) or _UNREAD
+    # per mode (the build's roads, where the 3D solve put them in plan, or the map's own to the solve: roads.map_only,
+    # MapData._planned): its lock and, per key, a weak reference to its roads layer, None (none there) or _UNREAD. A
+    # lock each: the build's read of a neighbour waits for the 3D blocks under it, whose solve reads the map's own
+    by_mode = {False: (threading.Lock(), [_UNREAD] * len(keys)), True: (threading.Lock(), [_UNREAD] * len(keys))}
 
     def run(want=None):
         """The eight layers (None where a cell has none); want: only the cells with these names are read (the others
         None unless at hand already): a caller that needs a few of them (a road's home cell, the cells a road
         crosses) does not have the rest decoded, and theirs (2026-11-11: most of a cold first block's halo)."""
+        import roads
+        lock, refs = by_mode[bool(roads.in_map_only())]
         with lock:
             got = [r() if r is not None and r is not _UNREAD else None for r in refs]
             todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and got[i] is None))
@@ -50,11 +54,21 @@ def _neighbour_keys(key):
 def _neighbours(md, key, keys=None):
     """The roads layers of the eight cells round key (or of keys), asked at once (one after another, cold, they held a
     fresh place's first road tile ~7 s: 2026-10-27 A/B)."""
-    global _POOL
+    import roads
     keys = _neighbour_keys(key) if keys is None else keys
+    # (the caller's view on the pool's threads: the solve reads the map's own, map_only. A pool each: the build's read
+    # of a cell waits for the 3D blocks under it, whose solve reads its cells' neighbours on the map's pool)
+    mine = bool(roads.in_map_only())
     with _POOL_LOCK:
-        if _POOL is None:
+        pool = _POOLS.get(mine)
+        if pool is None:
             from runtimeprofiler import ThreadPoolExecutor
-            _POOL = ThreadPoolExecutor(8, thread_name_prefix="neighbour-cells")
-    futs = [_POOL.submit(lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), k) for k in keys]
+            pool = _POOLS[mine] = ThreadPoolExecutor(8, thread_name_prefix="neighbour-cells" + ("-map" if mine else ""))
+
+    def read(k):
+        if mine:
+            with roads.map_only():
+                return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+        return md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+    futs = [pool.submit(read, k) for k in keys]
     return [f.result() for f in futs]

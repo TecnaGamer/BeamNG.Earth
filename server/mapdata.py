@@ -497,7 +497,14 @@ def _fresh(arrays, since):
 
 class MapData:
     """See the module docstring. fetcher: the server's netfetch.Fetcher (None: one of its own);
-    release: the Overture release (default: overture.effective(), the process's own)."""
+    release: the Overture release (default: overture.effective(), the process's own).
+
+    plan_store_fn: () -> the process's grading.PlanStore, set by a process whose build reads the 3D solve (--grading
+    on: earthd, its block workers); None: no solve in this process, the roads are the map's. The roads layer it hands a
+    build is the solve's (grading.planned_roads: each road where the solve put it in plan, #319), the map's own to the
+    solve itself (roads.map_only)."""
+
+    plan_store_fn = None
 
     def __init__(self, cache_dir=DEFAULT_CACHE, fetcher=None, release=None,
                  threads=overture.DUCKDB_THREADS, use_switch=False):
@@ -2024,6 +2031,18 @@ class MapData:
         """CellData of one cell with the given layers (fetched / built / cached as needed)."""
         return self._cell_collect(self._cell_submit(key, layers, kind))
 
+    def _planned(self, key, layer, feats):
+        """The layer as this thread's caller reads it: a roads layer the build's (plan_store_fn: grading.planned_roads,
+        the roads where the 3D solve put them in plan), the map's own under roads.map_only (the solve's input)."""
+        fn = self.plan_store_fn
+        if fn is None or layer != "roads" or feats is None or not len(feats):
+            return feats
+        import roads
+        if roads.in_map_only():
+            return feats
+        import grading
+        return grading.planned_roads(fn(), self, key, feats)
+
     def layer_unkept(self, key, layer, kind="background"):
         """One cell's decoded layer (as cell(key, (layer,)).layers[layer]) for a caller that reads many cells once:
         from memory when it is there, else decoded for this call alone and not kept in the MEM_MB cache. The modding
@@ -2037,7 +2056,7 @@ class MapData:
             got, _hit, _dt = self._decoded_layer(key, layer, kind, geodesy.EnuFrame(lat_c, lon_c, 0.0), remember=False)
         if getattr(got[0], "__dict__", {}).get("_bnge_fallback"):
             revisit.fault(here=True)            # (the parquet cell standing in for the tiles': as _cell_collect)
-        return got[0]
+        return self._planned(key, layer, got[0])
 
     def cells(self, keys, layers=LAYERS, kind="demand"):
         """[cell(key, layers, kind) for key in keys], their layers loaded side by side: the loops that asked for a
@@ -2145,6 +2164,7 @@ class MapData:
                 else:
                     provs[pid] = prov
             cd.stats.setdefault(layer, {"wait_s": 0.0, "shared": False}).update(s=dt, hit=hit)
+            cd.layers[layer] = self._planned(key, layer, cd.layers[layer])
         cd.provenance = [provs[k] for k in sorted(provs)]
         return cd
 
