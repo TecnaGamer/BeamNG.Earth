@@ -390,6 +390,24 @@ class ArchRaise(unittest.TestCase):
         self.assertEqual(out[4], 12.0, "past its portal as it was")
         self.assertTrue(np.array_equal(roads.arch_raise([part], {}, px, py, z), z), "a full tunnel: nothing")
 
+    def test_a_blocks_ground_is_raised_over_a_low_arch_in_the_frames_heights_far_from_the_anchor(self):
+        # (a block's ground comes as elevations and the tubes' floors in the frame's heights: 4 km from the anchor
+        # they differ by the earth's curvature, ~1.3 m; compared as they came, the ground over a low box stood inside it)
+        import geodesy
+        frame = geodesy.EnuFrame(42.17, 13.83)
+        xy = np.array([[4000.0, 0.0], [4030.0, 0.0]])
+        floor = np.array([230.0, 230.0])            # (the frame's heights)
+        part = ("a#0", Spec(7.0, "paved", False, "motorway"), xy, floor, 0.0)
+        tunnels = types.SimpleNamespace(parts=lambda cells, box: [part], heights={"a#0": 4.2}, mouths={"a#0": (True, True)})
+        la, lo, _ = frame.enu_to_geodetic(np.array([4015.0]), np.array([0.0]), 0.0)
+        drop = -float(np.asarray(frame.geodetic_to_enu(la, lo, 0.0)[2])[0])
+        self.assertGreater(drop, 1.0)
+        z = np.array([230.0 + drop + 2.0])          # (an elevation: 2 m over the floor, inside the box)
+        with mock.patch.object(roads.mapcells, "cells_for_frame_box", lambda frame, box: []):
+            out = roads._block_arch_raise(tunnels, lambda key: None, frame, la, lo, z, (3900.0, -100.0, 4100.0, 100.0))
+        up = float(np.asarray(frame.geodetic_to_enu(la, lo, out)[2])[0])
+        self.assertAlmostEqual(up, 230.0 + 4.2 + roads.ARCH_SOIL_MIN, places=3)
+
     def test_adjacent_box_fill_keeps_the_graded_lane_at_a_box_mouth(self):
         sp = Spec(7., "paved", False, "motorway")
         road = ("a", sp, np.array([[0., 0.], [30., 0.]]), np.zeros(2), 0.)
