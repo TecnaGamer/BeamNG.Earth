@@ -250,6 +250,42 @@ def rail_yields(network, samples, grade, R):
         free[sl.start + np.flatnonzero(np.abs(s - s[il]) <= reach + STACK_M)] = True
     return keep, free
 
+FILL_REACH_M = 40.0        # m: how far from a deck's mapped end its approach may still be on its embankment's slope (#510)
+
+
+def fill_up(network, samples, t):
+    """t (N,) raised in place where a deck's map line ends down its embankment: its approach stands on the fill, at the
+    embankment's top, from the deck's end to the crest its terrain rises to within FILL_REACH_M (AGENTS.md 5: the bridge
+    lands where the map says, the road meeting it rises from it to the ground, filled under). Tartu mnt's decks over the
+    Juri roundabout (Estonia) end part-way down their embankments: priced against the slope, the approach pulled the
+    deck down 1.5 m over the street under it, dug to clear it (#510, grading's fill_abutment, #684)."""
+    if not getattr(_grading, "ABUT_FILL_ON", True):     # (BNE_ABUT_FILL=off: grading's switch for the fill, #684)
+        return
+    kind = np.array([m.kind for m in network.members], dtype=object)
+    for p in range(len(network.paths)):
+        sl = samples.of(p)
+        dk = np.isin(kind[samples.member[sl]], ("deck", "rail_deck"))
+        if not dk.any() or dk.all():
+            continue
+        s, tp = samples.s[sl], t[sl]
+        n = len(s)
+        for i in np.flatnonzero(dk):
+            for step in (-1, 1):
+                j = i + step
+                if not 0 <= j < n or dk[j]:
+                    continue
+                k, top = j, False       # (up its slope to the top: where its terrain stops rising, within reach)
+                while 0 <= k + step < n and not dk[k + step]:
+                    if tp[k + step] <= tp[k] + 1e-3:
+                        top = True
+                        break
+                    if abs(s[k + step] - s[j]) > FILL_REACH_M:
+                        break
+                    k += step
+                if top and tp[k] > tp[j] + 0.1:
+                    lo, hi = min(j, k), max(j, k)
+                    tp[lo:hi + 1] = np.maximum(tp[lo:hi + 1], tp[k])
+
 def lay(network, samples, ground, shore=None):
     """The Laws of the network's paths (step 1) over their samples (step 3) and smoothed ground (step 4); shore (N,)
     bool: the samples by the sea (region.shore; None: none)."""
@@ -263,6 +299,7 @@ def lay(network, samples, ground, shore=None):
     for p in cities(network):           # (a track's city: where each of its samples is)
         urban[samples.of(p)] = city_at(network, p, samples.s[samples.of(p)])
     earth = np.isin(kind[samples.member], EARTH_KINDS) & ~stacked(network, samples)
+    fill_up(network, samples, t)
     for p, path in enumerate(network.paths):
         sl = samples.of(p)
         key = list(zip(samples.member[sl].tolist(), urban[sl].tolist()))
