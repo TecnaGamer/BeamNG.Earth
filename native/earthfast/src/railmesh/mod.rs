@@ -628,7 +628,7 @@ fn rail_tile_mesh<'p>(
             let cross = cross_heights(py, &cr, &ground)?;
             (all, cr, cross.into_any())
         };
-        let walk_cr = if rw.getattr("FOOT_CLEAR")?.is_truthy()?
+        let walk_cr = if rw.call_method0("foot_clear")?.is_truthy()?
             && !walk.is_empty()
             && true_cross
             && all_cr.len()? + tunnels.len()? > cr.len()?

@@ -81,6 +81,28 @@ impl Tunnel {
         Tunnel { pts, half, seg, total }
     }
 
+    /// Whether a track at p heading u (a unit vector) crosses this road there: p within the road's half width + reach
+    /// of its nearest segment, at MIN_SIN or squarer to it (a track along the road, in its median or beside it, does
+    /// not; rail_bridge_ends).
+    fn crossed_at(&self, p: Pt, u: Pt, reach: f64) -> bool {
+        let mut best = f64::INFINITY;
+        let mut dir: Option<Pt> = None;
+        for &(a, d, len, _) in &self.seg {
+            let t = clip01(((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / (len * len));
+            let ex = p[0] - (a[0] + t * d[0]);
+            let ey = p[1] - (a[1] + t * d[1]);
+            let dd = (ex * ex + ey * ey).sqrt();
+            if dd < best {
+                best = dd;
+                dir = Some([d[0] / len, d[1] / len]);
+            }
+        }
+        match dir {
+            Some(v) => best <= self.half + reach && (u[0] * v[1] - u[1] * v[0]).abs() >= MIN_SIN,
+            None => false,
+        }
+    }
+
     /// railways._underpass_distance of one point: (distance, fraction along); (inf, 0) where no segment is nearer than
     /// infinity (none, or NaNs: dd NaN is inf there).
     fn distance(&self, p: Pt) -> (f64, f64) {
@@ -468,5 +490,126 @@ pub fn rail_span_clip<'py>(py: Python<'py>, parts: Vec<PyReadonlyArray2<'py, f64
         Ok((pi, ai, bi, br))
     });
     let (pi, ai, bi, br) = got?;
+    Ok((pi.into_pyarray(py), ai.into_pyarray(py), bi.into_pyarray(py), br.into_pyarray(py)))
+}
+
+/// railways._carry_bridge_ends (BNE_RAIL_END_CLEAR, 699): a rail bridge whose mapped line ends over a motorway it spans
+/// carried on over it. A bridge part (bridge flags) whose line crosses one of the roads (lines, halves: each carriageway's
+/// half width and its shoulder) and one of whose ends lies within a road's half width, crossing it (its mapped end over
+/// the lanes or the shoulder; not one beside them, nor one along a road) has, from that end, each ground part (ground flags) of the same class (classes) with an end within
+/// join m of it walked outward: its points within any road's half width + reach m, crossing it (MIN_SIN or squarer to its
+/// nearest segment: a track along a motorway's median is not over it), are made bridge while they run on from
+/// the end, max m of arc at most in all, and one point more (the end clear of the band). A ground part walked to its far
+/// end goes on into the ground parts of the same class joined there (a way split at an abutment or a signal), with what
+/// is left of max. The pieces in order as (part, first point, last point, made a bridge): each part whole, or its bridge
+/// piece at the start, its ground piece and its bridge piece at the end.
+#[pyfunction]
+#[pyo3(signature = (parts, bridge, ground, classes, lines, halves, reach, max_m, join))]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn rail_bridge_ends<'py>(py: Python<'py>, parts: Vec<PyReadonlyArray2<'py, f64>>, bridge: Vec<bool>,
+                             ground: Vec<bool>, classes: Vec<String>, lines: Vec<PyReadonlyArray2<'py, f64>>,
+                             halves: Vec<f64>, reach: f64, max_m: f64, join: f64)
+                             -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
+                                          Bound<'py, PyArray1<bool>>)> {
+    let pp = Parts::of(&parts, "rail_bridge_ends")?;
+    if bridge.len() != pp.n() || ground.len() != pp.n() || classes.len() != pp.n() {
+        return Err(pyo3::exceptions::PyValueError::new_err("rail_bridge_ends: one bridge / ground flag and class per part"));
+    }
+    let roads = tunnels_of(&lines, &halves)?;
+    drop(parts);
+    drop(lines);
+    let (pi, ai, bi, br) = py.detach(|| {
+        let n = pp.n();
+        let unit = |a: Pt, b: Pt| {
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l = dx.dhypot(dy);
+            if l > 1e-9 { [dx / l, dy / l] } else { [0.0, 0.0] }
+        };
+        let over = |q: Pt, u: Pt, reach: f64| roads.iter().any(|r| r.crossed_at(q, u, reach));
+        let mut take = vec![[0usize; 2]; n];         // points made bridge from a part's start, from its end
+        for b in 0..n {
+            let bxy = pp.xy(b);
+            if !bridge[b] || bxy.len() < 2 {
+                continue;
+            }
+            if !roads.iter().any(|r| r.pts.len() >= 2 && crossing_runs(bxy, &[(0, bxy.len() - 1)], &r.pts)[0]) {
+                continue;
+            }
+            let last = bxy.len() - 1;
+            for (p, u) in [(bxy[0], unit(bxy[1], bxy[0])), (bxy[last], unit(bxy[last - 1], bxy[last]))] {
+                if !over(p, u, 0.0) {
+                    continue;       // (the bridge's mapped end clear of the lanes, or along a road: as mapped)
+                }
+                // (from this end, then on from each ground part walked whole: (point, budget left, the part it ends))
+                let mut stack: Vec<(Pt, f64, usize)> = vec![(p, max_m, usize::MAX)];
+                let mut steps = 0usize;
+                while let Some((at, budget, prev)) = stack.pop() {
+                    steps += 1;
+                    if steps > 4 * n + 8 {
+                        break;
+                    }
+                    for m in 0..n {
+                        let g = pp.xy(m);
+                        if m == prev || !ground[m] || g.len() < 2 || classes[m] != classes[b] {
+                            continue;
+                        }
+                        for (e, end) in [(0usize, g[0]), (1usize, g[g.len() - 1])] {
+                            if (end[0] - at[0]).dhypot(end[1] - at[1]) > join {
+                                continue;
+                            }
+                            let run: Vec<Pt> = if e == 1 { g.iter().rev().copied().collect() } else { g.to_vec() };
+                            let mut s = 0.0f64;
+                            let mut k = 0usize;
+                            while k + 1 < run.len() {
+                                let q = run[k + 1];
+                                let ds = (q[0] - run[k][0]).dhypot(q[1] - run[k][1]);
+                                if !over(q, unit(run[k], q), reach) || s + ds > budget {
+                                    break;
+                                }
+                                s += ds;
+                                k += 1;
+                            }
+                            if k == 0 {
+                                continue;
+                            }
+                            let whole = k == run.len() - 1;
+                            let kk = (k + 1).min(run.len() - 1);
+                            if kk > take[m][e] {
+                                take[m][e] = kk;
+                            }
+                            if whole && budget - s > 0.0 {
+                                stack.push((run[run.len() - 1], budget - s, m));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let (mut pi, mut ai, mut bi, mut br) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut put = |p: usize, a: usize, b: usize, made: bool| {
+            pi.push(p as i64);
+            ai.push(a as i64);
+            bi.push(b as i64);
+            br.push(made);
+        };
+        for (m, t) in take.iter().enumerate() {
+            let k = pp.xy(m).len();
+            let [a, b] = *t;
+            if a == 0 && b == 0 {
+                put(m, 0, k.wrapping_sub(1), false);
+            } else if a + b >= k - 1 {
+                put(m, 0, k - 1, true);         // (all of it over the road: one bridge)
+            } else {
+                if a > 0 {
+                    put(m, 0, a, true);
+                }
+                put(m, a, k - 1 - b, false);
+                if b > 0 {
+                    put(m, k - 1 - b, k - 1, true);
+                }
+            }
+        }
+        (pi, ai, bi, br)
+    });
     Ok((pi.into_pyarray(py), ai.into_pyarray(py), bi.into_pyarray(py), br.into_pyarray(py)))
 }

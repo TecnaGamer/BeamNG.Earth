@@ -10,6 +10,7 @@ HEIGHT over that (the mapped `height`, else the country's norm: railstations.nor
 the edge's points, smoothed along it, weighted by distance for the points inside.
 """
 import math
+import os
 
 import numpy as np
 import dnp
@@ -233,6 +234,22 @@ def bands(ring, step=BAND_M):
     return out
 
 
+# A platform stands on the ground beside its track: where its top would stand more than PLATFORM_DROP_MAX_M over the
+# ground under it, the track runs on a bridge or a viaduct there (or over water) and no platform is drawn (its slab, kerb
+# walls and strips). The platform mapped at Atlanta's Peachtree Station (OSM railway=platform, 370 m) runs on along the
+# Norfolk Southern line onto its bridge over I-75 / I-85; drawn as a slab with kerb walls from the ground to the track's
+# height, it stood as a 13 m concrete wall across the motorway's lanes (the user's reports 2026-11-20 and 2026-12-02).
+# BNE_PLATFORM_ON_GROUND=off: drawn wherever mapped.
+ON_GROUND = os.environ.get("BNE_PLATFORM_ON_GROUND", "on").strip().lower() not in ("off", "0", "false", "no")
+PLATFORM_DROP_MAX_M = 5.0   # m (a platform on a station's embankment stands 1-4 m over the land beside it)
+
+
+def _on_ground(zt, zd):
+    """(k,) bool: where a platform top zt stands no more than PLATFORM_DROP_MAX_M over the ground zd (all True when off)."""
+    zt, zd = np.asarray(zt, np.float64), np.asarray(zd, np.float64)
+    return np.ones(len(zt), bool) if not ON_GROUND else ~(zt - zd > PLATFORM_DROP_MAX_M)
+
+
 def _slab(mesh, frame, elev, ref, ring, height):
     """The slab of a platform: its top in bands across the platform (bands), every point at the reference height + height
     (the same function along the cut lines on both sides: no cracks); the kerb wall from below the ground to the top."""
@@ -243,11 +260,39 @@ def _slab(mesh, frame, elev, ref, ring, height):
         if not len(T):
             continue
         zt = top_z(ref, piece, fb) + height
+        if not _on_ground(zt, bm.ground(frame, elev, piece)).all():
+            continue                    # (over a bridge's drop: no slab, _on_ground)
         mesh.add(TOP[0], np.column_stack((piece, zt)), piece / TOP[1], T)
     zd = bm.ground(frame, elev, dense)
     zt = top_z(ref, dense, fb) + height
-    bm.walls(mesh, KERB[0], KERB[1], dense, np.minimum(zd, zt - 0.3) - bm.SLAB_FOOT_M, zt)
+    zb = np.minimum(zd, zt - 0.3) - bm.SLAB_FOOT_M
+    ok = _on_ground(zt, zd)
+    if ok.all():
+        bm.walls(mesh, KERB[0], KERB[1], dense, zb, zt)
+    else:                               # (the kerb wall along the runs on the ground only: none over a drop)
+        for run in _ground_runs(ok):
+            if len(run) >= 2:
+                bm.walls(mesh, KERB[0], KERB[1], dense[run], zb[run], zt[run])
     return dense, zt
+
+
+def _ground_runs(ok):
+    """[index arrays]: the runs of a closed ring's points where ok, each in order (a run across the ring's start
+    joined), at least one point off."""
+    ok = np.asarray(ok, bool)
+    n = len(ok)
+    start = int(np.flatnonzero(~ok)[0])
+    order = (np.arange(n) + start + 1) % n          # (from just after an off point round to it)
+    out, cur = [], []
+    for i in order:
+        if ok[i]:
+            cur.append(int(i))
+        elif cur:
+            out.append(np.array(cur, np.int64))
+            cur = []
+    if cur:
+        out.append(np.array(cur, np.int64))
+    return out
 
 
 def _strips(mesh, ref, pl, height, frame, elev):
@@ -270,11 +315,15 @@ def _strips(mesh, ref, pl, height, frame, elev):
             a, b = pts + nrm * off, pts + nrm * (off + w)
             za = top_z(ref, a, fb) + height + LIFT_M
             zb = top_z(ref, b, fb) + height + LIFT_M
+            ok = _on_ground(za, bm.ground(frame, elev, a))
             P = np.vstack((np.column_stack((a, za)), np.column_stack((b, zb))))
             m = len(pts)
             T = []
             for i in range(m - 1):
-                T += [[i, i + 1, m + i + 1], [i, m + i + 1, m + i]]
+                if ok[i] and ok[i + 1]:         # (none over a bridge's drop: _on_ground)
+                    T += [[i, i + 1, m + i + 1], [i, m + i + 1, m + i]]
+            if not T:
+                continue
             s = np.concatenate(([0.0], np.cumsum(dnp.hypot(*np.diff(pts, axis=0).T))))
             UV = np.vstack((np.c_[s / mat[1], np.zeros(m)], np.c_[s / mat[1], np.full(m, w / mat[1])]))
             mesh.add(mat[0], P, UV, T)
