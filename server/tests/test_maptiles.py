@@ -20,6 +20,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import imagery  # noqa: E402
 import maptiles  # noqa: E402
+import symlinks  # noqa: E402  (#427: whether this machine lets a test make a link)
 
 S = imagery.SOURCES
 # The default chain with the CDN's Sentinel-2 packs on (cdn.chain): bngs2 before USGS, its second place after it
@@ -565,7 +566,7 @@ class TileFilesTest(unittest.TestCase):
         self.assertTrue(os.path.exists(old_sat))
         self.assertEqual(maptiles.prune(self.root, keep=0, gap_s=0), 4, "prune never removes the format file")
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "no symlinks")
+    @symlinks.needed
     def test_sweep_never_leaves_the_folder(self):
         # (review of a9a978a9: a numeric entry linked elsewhere was walked and every older file there deleted)
         outside = tempfile.mkdtemp()
@@ -659,7 +660,7 @@ class TileFilesTest(unittest.TestCase):
         os.mkfifo(os.path.join(self.root, maptiles.FORMAT_FILE))
         maptiles.sweep_sat(self.root, time.time(), gap_s=0)    # (would block forever reading the FIFO)
 
-    @unittest.skipUnless(hasattr(os, "symlink"), "symlinks")
+    @symlinks.needed
     def test_a_linked_marker_is_not_followed(self):
         outside = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, outside, True)
