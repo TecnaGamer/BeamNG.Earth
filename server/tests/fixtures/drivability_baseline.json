@@ -1,5 +1,5 @@
 {
- "_measured_on": null,
+ "_measured_on": "a955dcd96cf3",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -270,7 +270,7 @@
   }
  },
  "casagranda_portal": {
-  "steps": 30,
+  "steps": 23,
   "parts": {
    "bridge:24180283-706a-4193-a9d6-18dbee4df38d": {
     "step_m": 0.0155,
@@ -278,7 +278,7 @@
     "lift_g": 0.2512
    },
    "ground:0539dd77-5690-403a-9c73-456a26c03b08": {
-    "step_m": 0.2097,
+    "step_m": 0.21,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -306,11 +306,6 @@
     "step_m": 0.0353,
     "grade": 0.0726,
     "lift_g": 0.2621
-   },
-   "tunnel:d30bf5dc-2bfc-4148-8c72-3f0273b1cc7d.0": {
-    "step_m": 0.2854,
-    "grade": 0.0,
-    "lift_g": 0.0
    }
   }
  },
@@ -413,8 +408,8 @@
     "lift_g": 0.0
    },
    "ground:e461d052-9d20-4492-a441-5dcdecbc59b6": {
-    "step_m": 0.0422,
-    "grade": 0.0146,
+    "step_m": 0.0419,
+    "grade": 0.0141,
     "lift_g": 0.2201
    },
    "tunnel:300df72d-5b34-4c81-892a-e0a28624a3ab.5784000": {
@@ -703,7 +698,7 @@
     "lift_g": 0.2108
    },
    "ground:f222a26e-6b74-4b4e-9143-6899669082af": {
-    "step_m": 3.9261,
+    "step_m": 4.7251,
     "grade": 0.019,
     "lift_g": 0.1444
    },
@@ -1304,10 +1299,10 @@
   }
  },
  "torbole_adige_tunnel": {
-  "steps": 11,
+  "steps": 2,
   "parts": {
    "tunnel:9de2a749-2d8b-4b14-8e89-17f3dc241c75.355472": {
-    "step_m": 4.4223,
+    "step_m": 0.2042,
     "grade": 0.0,
     "lift_g": 0.0
    }
@@ -1357,7 +1352,7 @@
     "lift_g": 0.5185
    },
    "ground:ce590ac8-ef29-4688-af6d-2bb2052cc5f3": {
-    "step_m": 0.2213,
+    "step_m": 0.1367,
     "grade": 0.0524,
     "lift_g": 0.186
    },
@@ -1592,7 +1587,7 @@
     "lift_g": 0.2225
    },
    "ground:2ead720d-768f-45da-8a21-0b22567f7d5f": {
-    "step_m": 0.0702,
+    "step_m": 0.0477,
     "grade": 0.0184,
     "lift_g": 0.2667
    },
@@ -1664,12 +1659,12 @@
   }
  },
  "vienna_suedtiroler_1083": {
-  "steps": 44,
+  "steps": 40,
   "parts": {
    "bridge:19582d0c-f16b-46e9-8a72-eef94ebcba25": {
-    "step_m": 0.1298,
-    "grade": 0.0422,
-    "lift_g": 0.4711
+    "step_m": 0.1305,
+    "grade": 0.0423,
+    "lift_g": 0.4728
    },
    "bridge:56a2dde7-7a8e-4139-ac21-caf76e41afb5": {
     "step_m": 0.0123,
@@ -1768,11 +1763,6 @@
    },
    "ground:osm-busway-001364095440": {
     "step_m": 0.335,
-    "grade": 0.0,
-    "lift_g": 0.0
-   },
-   "tunnel:11be7867-633d-4f26-98d7-48f7f8c25930.0": {
-    "step_m": 0.2427,
     "grade": 0.0,
     "lift_g": 0.0
    },
