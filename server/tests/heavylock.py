@@ -7,6 +7,10 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
     turn(what)      a holder with a run queued behind it lets it go first, and queues again (an eval build between
                     its junctions): True when it did
     release()       the lock given back before the process ends
+    pytest_collection_finish  conftest's hook: a session that will run a test marked heavy_run (MARK: it builds sites in
+                    worker processes) takes it before its first test, so the wait in the queue is no test's time
+    held(what)      a context: the lock taken for its body (unless this process or its starter holds it), given back
+                    after it if it was taken there (drivability's measure_all / measure_guarded: whoever calls them)
 
 A lock and not workers bounded by the memory free when each run starts: two runs starting together read the same free
 memory, and a run's workers reach their peak minutes after it started, so the later run's reading was the earlier's
@@ -20,6 +24,7 @@ per waiter named by when it came and its pid) and only the oldest live one tries
 gone is dropped. Every waiter retrying the lock, whoever tried first after a release had it: drivability runs waited
 hours behind eval builds and probes that came after them (2.5 h, 2026-12-03). A run's own time limit counts from when
 it has the lock (drivability's --timeout), not from when it queued."""
+from contextlib import contextmanager
 import json
 import os
 import sys
@@ -27,6 +32,7 @@ import tempfile
 import time
 
 ENV = "BNGE_HEAVY_LOCK"         # set while held: a process started under the holder takes nothing
+MARK = "heavy_run"              # pytest: a test that builds sites in worker processes (held for its session)
 WAIT_S = 5.0                    # s between tries
 SAY_S = 60.0                    # s between the waiter's messages
 
@@ -181,6 +187,32 @@ def release():
     f.close()
     if os.environ.get(ENV) == str(os.getpid()):
         del os.environ[ENV]
+
+
+def pytest_collection_finish(session):
+    """(conftest's hook) The lock taken before the session's first test where one to run is marked MARK, and held for
+    the session: inside a test, the wait behind the queue's runs counted against its time limit (#455)."""
+    if session.config.option.collectonly:
+        return
+    mods = sorted({i.nodeid.split("::")[0] for i in session.items
+                   if i.get_closest_marker(MARK) is not None and i.get_closest_marker("skip") is None})
+    if mods:
+        take("pytest " + " ".join(mods)[:100])
+
+
+@contextmanager
+def held(what, out=sys.stderr):
+    """The lock held for the body: taken (in the queue) unless this process or one it was started by holds it, and
+    given back after the body only if taken here. Every entry point that builds sites in worker processes holds it, the
+    tests' too: test_drivability's sites measured in ~30 workers at ~1.6 GB apiece outside the lock, under a --changed
+    run, and a locked drivability run failed 23 of 33 sites on MemoryError (#455)."""
+    mine = _held is None and not os.environ.get(ENV)
+    take(what, out)
+    try:
+        yield
+    finally:
+        if mine:
+            release()
 
 
 def turn(what, out=sys.stderr):
