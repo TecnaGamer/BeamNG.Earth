@@ -57,6 +57,19 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
      restriction so it gradualy raise backward from the junction until it meet the actual ground height) then
      earthwork fill underneath the road, and road that pass under clean these earthwork with walls so the earthwork
      doesn't ruin near or crossing roads".
+10. **A car park's roads are built as a car park is, not as a road.**
+    - A car park's roads are its aisles (`service=parking_aisle`) and its service roads inside a car park with
+      storeys (`parking=multi-storey`, or `building:levels` of 2 or more on the parking area). Where no maxheight is
+      tagged, they have a car's storey of headroom: 2.3 m (`roads.CAR_PARK_HEADROOM_M`), not a truck's. The vans
+      and trucks a car park serves park on its roof.
+    - Its ramps meet its floors on vertical curves of 15 m (`roads.CAR_PARK_CURVE_M`), not a road's 60 m.
+    - The structure under a storey is its floor slab, 0.35 m (`roads.CAR_PARK_SLAB_M`), not a bridge's girders.
+    - The real one: Barcelona's car park at Carrer de Santander 67-69 (El Bon Pastor) has two levels and a roof
+      deck, with straight external ramps of about 50 m along its sides. The Spanish car park ordinances give 2.20 m
+      of headroom, ramps of at most 16 % (12 % curved), and a ramp meeting its floor slab on a vertical curve of
+      radius over 15 m (Valencia's ordinance, art. 12).
+    - The user, 2026-12-04, #318: "a car-park aisle with no maxheight gets a car's storey of headroom, not a
+      truck's"; on the curve and the slab, "4 ok".
 
 ## Working on it
 

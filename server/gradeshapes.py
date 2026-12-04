@@ -100,8 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core",
-                    defaults=(None, False, None, None, None))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane core park",
+                    defaults=(None, False, None, None, None, False))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -114,7 +114,13 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # less its shoulders, edge strips and parking lanes, at most its mapped lanes), a track's train (TRAIN_HALF_M); its
 # volume's (grade3d.samples.volumes, #155); core: the half width the build makes of it beside its lanes, as far as it
 # fits (grade3d.shoulders, #161): a road on the ground's graded core (grading.plan_halves: its carriageway as a town's,
-# and its flat verge), None: half
+# and its flat verge), None: half; park: a car park's road (roads.car_park_road: its aisles and its roads inside a car
+# park with storeys), held to a car park's laws (CAR_PARK_CURVE_M, CAR_PARK_SLAB_M)
+
+# a car park's (roads.CAR_PARK_CURVE_M, CAR_PARK_SLAB_M; grading sets them from there): the tightest vertical curve of its
+# roads, and the structure under its storey (its floor slab)
+CAR_PARK_CURVE_M = 15.0
+CAR_PARK_SLAB_M = 0.35
 
 PATHS = gradelaw.PATHS
 MINOR = {"residential", "service", "unclassified", "living_street", "road"}
@@ -153,7 +159,7 @@ def _by_law(fn, name, laws=(), gradelaws=()):
     every time."""
     def run(m):
         key = (name,) + tuple(_law_value(globals()[n]) for n in laws) + tuple(_law_value(getattr(gradelaw, n)) for n in gradelaws) \
-            + (m.kind, m.cls, m.kmh, getattr(m, "level", None))
+            + (m.kind, m.cls, m.kmh, getattr(m, "level", None), bool(getattr(m, "park", False)))
         got = _laws_memo.get(key)
         if got is None:
             got = _laws_memo[key] = fn(m)
@@ -186,10 +192,13 @@ R_MIN_RAIL_M = 2000.0      # m: the tightest on a track
 
 def curve_radius(m):
     """The tightest vertical curve (radius, m) member m may hold at its speed: v^2 / a (a sudden change of grade is
-    smoothed over radius x change of grade, the longer the faster the road), a track's never under R_MIN_RAIL_M."""
+    smoothed over radius x change of grade, the longer the faster the road), a track's never under R_MIN_RAIL_M; a car
+    park's road CAR_PARK_CURVE_M (its ramps meet its floors as its ordinances build them, at a car park's walking pace)."""
     if m.kind in ("rail", "rail_deck"):
         v = (m.kmh or 100.0) / 3.6
         return max(R_MIN_RAIL_M, v * v / A_VERT_RAIL)
+    if getattr(m, "park", False):
+        return CAR_PARK_CURVE_M
     if m.cls in PATHS:
         return R_MIN_ROAD_M
     v = speed(m) / 3.6
@@ -217,10 +226,17 @@ def _deck_depth_unmemoized(span):
     return float(np.clip(float(span) / DECK_SPAN_RATIO, DECK_MIN_DEPTH_M, DECK_FULL_DEPTH_M))
 
 
+def part_depth(m, length):
+    """m of structure under member m's road, a part length m long: a deck's depth for its span (a car park's storey:
+    its slab, CAR_PARK_SLAB_M), a rail deck's, an underpass's roof."""
+    if m.kind == "deck":
+        return CAR_PARK_SLAB_M if getattr(m, "park", False) else deck_depth(length)
+    return RAIL_DECK_DEPTH_M if m.kind == "rail_deck" else COVER_M
+
+
 def structure_depth(net, u):
-    """m of structure under the road of upper part u: a deck's depth for its span, a rail deck's, an underpass's roof."""
-    mu = net.m[u]
-    return deck_depth(net.L[u]) if mu.kind == "deck" else RAIL_DECK_DEPTH_M if mu.kind == "rail_deck" else COVER_M
+    """m of structure under the road of upper part u (part_depth)."""
+    return part_depth(net.m[u], net.L[u])
 
 
 def clearance_need(net, u, d, q=None):
@@ -1121,7 +1137,8 @@ def deck_grade(m):
 _GRADELAWS = ("GAME_GRADE_PLUS",)
 max_grade = _by_law(max_grade, "max_grade", laws=tuple(_GRADELAWS), gradelaws=_GRADELAWS)
 curve_radius = _by_law(curve_radius, "curve_radius",
-                       laws=("A_VERT", "A_VERT_RAIL", "R_MIN_ROAD_M", "R_MIN_RAIL_M", "PATHS"), gradelaws=_GRADELAWS)
+                       laws=("A_VERT", "A_VERT_RAIL", "R_MIN_ROAD_M", "R_MIN_RAIL_M", "PATHS", "CAR_PARK_CURVE_M"),
+                       gradelaws=_GRADELAWS)
 deck_grade = _by_law(deck_grade, "deck_grade", laws=("DECK_MAX_GRADE",), gradelaws=_GRADELAWS)
 _law_span_memo = {}
 

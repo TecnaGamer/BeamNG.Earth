@@ -183,6 +183,20 @@ def test_a_members_laws_are_made_once_and_follow_the_laws_set_anew():
     assert ix.max_grade(t) == ix.railways.GRADE and ix.curve_radius(t) == max(ix.R_MIN_RAIL_M, (100.0 / 3.6) ** 2 / ix.A_VERT_RAIL)
 
 
+def test_a_car_parks_roads_have_a_car_parks_laws():
+    # (the user, 2026-12-04, #318: a car park's roads change grade on a 15 m vertical curve, and its storey stands on a
+    # 0.35 m slab, not a bridge's girders; Barcelona's ramps at Carrer de Santander 67-69 had no answer at a road's 60 m)
+    road = Member("s", _line(0, 0, 200, 0), "deck", "service", None, 1.0, 3.0, None)
+    park = road._replace(park=True)
+    assert ix.curve_radius(road) >= ix.R_MIN_ROAD_M
+    assert ix.curve_radius(park) == ix.CAR_PARK_CURVE_M == 15.0, "(not the road's, memoized under the same class)"
+    assert ix.part_depth(road, 200.0) == ix.deck_depth(200.0)
+    assert ix.part_depth(park, 200.0) == ix.CAR_PARK_SLAB_M == 0.35
+    ground = Member("g", _line(0, 0, 200, 0), "ground", "service", None, 0.0, 3.0, None, park=True)
+    assert ix.curve_radius(ground) == ix.CAR_PARK_CURVE_M and ix.part_depth(ground, 200.0) == ix.COVER_M
+    assert not Member("d", _line(0, 0, 1, 0), "deck", "service", None, 1.0, 3.0, None).park
+
+
 def _scan_rounds(members, rounds, ground):
     """find_interchanges over the members of each round in turn, one Scan kept (a growth's rounds: owner.grow): the
     last round's (net, found)."""
