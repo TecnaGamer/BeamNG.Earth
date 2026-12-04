@@ -14,7 +14,8 @@ import os
 import pickle
 import sys
 import unittest
-from concurrent.futures import ProcessPoolExecutor
+
+import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -64,10 +65,12 @@ def plan_hashes(name, order="fwd", threads=1):
     return out
 
 
+@pytest.mark.heavy_run         # (sites' cells planned in 16 worker processes: the heavy-run lock, #455)
 class PlanOrderTest(unittest.TestCase):
     def test_plans_independent_of_order_threads_and_process(self):
-        with ProcessPoolExecutor(min(16, os.cpu_count() or 1), mp_context=multiprocessing.get_context("spawn"),
-                                 max_tasks_per_child=1) as pool:
+        import drivability as dv    # (its pool under the heavy-run lock, #455: 16 processes planning the sites' cells)
+        with dv.site_pool("test_plan_order", min(16, os.cpu_count() or 1), mp_context=multiprocessing.get_context("spawn"),
+                          max_tasks_per_child=1) as pool:
             runs = []
             for name in SITES:
                 for order, threads in (("fwd", 1), ("rev", 1), ("rev", 4)):
