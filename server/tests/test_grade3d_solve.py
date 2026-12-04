@@ -818,3 +818,21 @@ def test_where_two_carriageways_overlap_they_are_one_surface():
     over = (d > 0.5) & (d < 4.0 + 4.0)                    # (the two lanes' half widths: overlapping)
     assert over.sum() >= 3
     assert (np.abs(z[over] - 10.0) <= problem.SHARED_EPS_M + 1e-6).all(), (d[over], z[over])
+
+
+def test_two_tracks_into_their_switch_lie_on_one_bed():
+    # (#512: Silistra's two tracks run 0.7 to 1.4 m apart into their switch and were left 0.25 to 0.3 m apart in height
+    # there. Two tracks on the ground the map joins are one bed while their gauges overlap, as two roads one pavement)
+    j = (("sw", 0.0, 0.0),)
+    ms = [_m("a", _line(-300, 0, 300, 0, 151), "rail", nodes=frozenset({"sw"}), node_xy=j),
+          _m("b", _line(0, 0, 300, 12, 76), "rail", nodes=frozenset({"sw"}), node_xy=j)]
+    net, sm, _lw, pr, sol, got = _run(ms, lambda xy: 10.0 + 0.8 * np.maximum(np.asarray(xy, np.float64)[:, 1], 0.0))
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    assert _ground_rows(pr), "the switch's bed"
+    key = [str(m.key) for m in net.members]
+    a, b = (sm.of(net.at[key.index(k)][0]) for k in ("a", "b"))
+    xb = sm.xy[b][:, 0]
+    over = (xb > 5.0) & (sm.xy[b][:, 1] < 2.0 * TRAIN_HALF_M)
+    assert over.sum() >= 3
+    za = np.interp(xb[over], sm.xy[a][:, 0], sol.z[a])
+    assert (np.abs(sol.z[b][over] - za) <= problem.SHARED_EPS_M + 1e-6).all(), (xb[over], sol.z[b][over] - za)

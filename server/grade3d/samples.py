@@ -198,7 +198,9 @@ def shared_ground(network, sm):
     (AGENTS.md 3: a road on the ground stays at its ground). Perth's Morley Drive roundabout and the slip lane passing
     it 7 m off, at grade on flat ground and joined only 90 m on, were solved 1.4 m apart, the slip lane's carriageway
     over the roundabout's wheel track: a 1.6 m step there (#321). Which of them hold (not where one passes over the
-    other) is the problem's (problem.pose)."""
+    other) is the problem's (problem.pose). Two tracks on the ground alike, by their gauges (Member.lane): the two
+    the map joins at a switch lie on one bed into it (Silistra's, 0.7 to 1.4 m apart, left 0.25 to 0.3 m apart in
+    height there, #512); a road and a track never (a level crossing is the map's join, not a pavement)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2:
         return []
@@ -206,13 +208,14 @@ def shared_ground(network, sm):
     from . import shoulders
     band = shoulders.wall_band()
     lane = np.array([float(m.lane) for m in network.members])[sm.member]
-    ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
+    ground = np.array([m.kind in ("ground", "rail") for m in network.members])[sm.member]
+    rail = np.array([m.kind == "rail" for m in network.members])[sm.member]
     pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + band + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ok = (pid[a] != pid[b]) & ground[a] & ground[b]
+    ok = (pid[a] != pid[b]) & ground[a] & ground[b] & (rail[a] == rail[b])     # (two roads, or two tracks)
     a, b = a[ok], b[ok]
     apart = _to_line(sm, pid, a, b)
     ok = apart < lane[a] + lane[b] + band

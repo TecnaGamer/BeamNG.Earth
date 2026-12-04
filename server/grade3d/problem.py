@@ -207,6 +207,7 @@ def shared(network, samples, couplings, laws):
     if not samples.shared:
         return []
     ground = np.array([m.kind == "ground" for m in network.members])
+    bed = np.array([m.kind in ("ground", "rail") for m in network.members])     # (roads, or tracks, on the ground)
     held = set()
     marks = {}                  # (path: [(s, the line it is held over or under, "over"/"under", reach m, need m,
     #                                      glim, the farthest that line can yield)])
@@ -286,8 +287,8 @@ def shared(network, samples, couplings, laws):
         if c in stacked:
             continue
         sa, sb = samples.of(pa), samples.of(pb)
-        if not (ground[samples.member[sa][ia]] and ground[samples.member[sb][jb]]
-                and ground[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
+        if not (bed[samples.member[sa][ia]] and bed[samples.member[sb][jb]]
+                and bed[samples.member[sb][min(sb.stop - sb.start - 1, jb + 1)]]):
             continue
         out.append(((pa, ia, pb, jb, "lean", lean_of(pa, ia, pb, jb, d), float(t)), int(c)))
     return out
