@@ -481,7 +481,9 @@ def _lead(st, start, structures, ground, nodes):
     joins the two roads (a map node of both at st's end: _joined_at, nodes from map_nodes), the same road's next part
     where it lies (#143): a structure's end lying within JOIN_M of another's in plan, at any height, was taken for its
     road going on. Paris's deck over the Porte Maillot went on into a tube 8 m under it, a spike no car drives, and
-    whether it did hung on a 4.8 m against a 5.1 m gap."""
+    whether it did hung on a 4.8 m against a 5.1 m gap. A joined structure goes on from its point nearest st's end, as the
+    same road's next part does: the map joins a branch to a tube's middle (an 11 m gallery off the Galleria Casagranda
+    to its cliff face), and its lead, the ground straight on, was the hill 20 m over the floor (#468)."""
     end = st.xy[0] if start else st.xy[-1]
     d = st.xy[0] - st.xy[1] if start else st.xy[-1] - st.xy[-2]
     out = d / dnp.hypot(*d)                                  # (outwards from st's end)
@@ -496,7 +498,7 @@ def _lead(st, start, structures, ground, nodes):
             continue
         for oxy, oz in ((other.xy, other.z), (other.xy[::-1], other.z[::-1])):     # (from its start, from its end)
             gap = float(dnp.hypot(*(oxy[0] - end)))
-            if same and gap > reach:        # (overlapping st's end: on from its point nearest it, every metre)
+            if gap > reach:     # (overlapping st's end, or joined in its middle: on from its point nearest it, every metre)
                 pxy, pz = _every_metre(oxy, oz)
                 near = dnp.hypot(pxy[:, 0] - end[0], pxy[:, 1] - end[1])
                 k = int(np.argmin(near))
@@ -610,11 +612,14 @@ def baseline_entry(result):
             "parts": {k: {m: p.get(m, 0.0) for m in METRICS} for k, p in result["parts"].items()}}
 
 
-def write_baseline(results):
+def write_baseline(results, head):
+    """The results into the baseline, measured on commit head (_head): a baseline names its commit, never None (#477)."""
+    if not head:
+        raise ValueError("the baseline must name the commit it was measured on")
     base = load_baseline()
     for r in results:
         base[r["site"]] = baseline_entry(r)
-    base[MEASURED_ON] = _head()
+    base[MEASURED_ON] = head
     # (LF as the repository keeps it: on Windows write_text made every line CRLF, a 4,000-line diff, #220)
     BASELINE.write_text(json.dumps(dict(sorted(base.items())), indent=1) + "\n", newline="\n")
 
@@ -636,9 +641,13 @@ def main():
     if a.baseline:
         print("\n".join(score_table((n, baseline[n], None) for n in names if n in baseline)))
         return 0
+    head = _head()
+    if a.update and not head:
+        # (#477: git not on PATH, _head() None, and --update wrote "_measured_on": null)
+        ap.error("--update needs the commit it measures, and git rev-parse HEAD failed (is git on PATH?)")
     report = sys.stderr if a.json else sys.stdout
     heavylock.take("drivability " + (" ".join(a.names) or "all sites"), report)
-    print(f"baseline measured on {baseline_commit() or 'an unrecorded commit'}; measuring {_head()}", file=report,
+    print(f"baseline measured on {baseline_commit() or 'an unrecorded commit'}; measuring {head}", file=report,
           flush=True)
     results, failed, worse, better = {}, {}, {}, {}
     for name, result, error in measure_guarded(names, a.jobs, a.timeout):
@@ -660,7 +669,7 @@ def main():
         for line in better.get(name, ()):
             print(f"better {name}: {line}", file=report)
     if a.update:
-        write_baseline(ordered)
+        write_baseline(ordered, head)
     n_worse = sum(bool(worse.get(n)) for n in results)
     n_better = sum(bool(better.get(n)) for n in results)
     new = [n for n in results if n not in baseline]
