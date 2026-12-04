@@ -489,24 +489,23 @@ def _deck_z(decks, fid, x, y):
     return got
 
 
-def _section_shifts(feats_list):
-    """road id -> m the lanes of its sections (lanesections.split) stand off its line at most: a section's placement
-    runs from offset - shift to offset along it (lanesections.unplaced)."""
+def _section_shifts(feats_list, placement, urban_fn=None, widths=None, left_hand=False):
+    """road id -> m the lanes of its sections (lanesections.split) stand off its line at most: where roads.Placement
+    moves each section's line (its placement=*, its lanes' layout: road_layout), at its line's points."""
     out = {}
     for f in feats_list:
         if f is None or lanesections.PROFILE not in f.attrs:
             continue
+        specs, bridge = roads.road_specs(f, urban_fn, widths, left_hand), roads.bridge_specs(f)
         for i, fid in enumerate(f.ids):
-            prof = lanesections.profile(f, i)
-            if not prof:
+            if not lanesections.profile(f, i):
                 continue
-            off = abs(float(prof.get("offset") or 0.0))
-            if prof.get("extra"):
-                off = max(off, abs(float(prof.get("offset") or 0.0) - float(prof.get("shift") or 0.0)))
-            for e in prof.get("end_off") or ():
-                off = max(off, abs(float(e)))
+            line = np.asarray(f.parts(i)[0][0], np.float64)
+            sh = placement.shift(f, i, line[:, 0], line[:, 1], specs[i] or bridge[i], str(fid))
+            if sh is None:
+                continue
             rid = _road_id(fid)
-            out[rid] = max(out.get(rid, 0.0), off)
+            out[rid] = max(out.get(rid, 0.0), float(np.max(np.abs(sh))))
     return out
 
 
@@ -659,8 +658,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     road_routes de_routes, priority: the map's stop and give-way points, secrossings.nodes'; _signals, _give_way).
     The graph's "trafficProfile": the adaptive traffic amount's profile of its centre (_traffic_profile)."""
     cx, cy = centre
+    placement = roads.placement_context(feats_list, urban_fn, widths, left_hand)    # (as the road tiles draw them)
     # (a lane section's nodes read its road's deck / tunnel floor and the other way round: _Roads)
-    shifts = _section_shifts(feats_list) if (decks or tunnels or open_tunnels) else {}
+    shifts = _section_shifts(feats_list, placement, urban_fn, widths, left_hand)         if (decks or tunnels or open_tunnels) else {}
     decks = _Roads(decks, shifts) if decks else decks
     tunnels = _Roads(tunnels, shifts) if tunnels else tunnels
     open_tunnels = _Roads(open_tunnels, shifts) if open_tunnels else open_tunnels
@@ -671,7 +671,6 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
     carriage, carriage_ll = [], []     # sampled ground carriageways, with heights batched below
     signal_parts, signal_walks, signal_depths, signal_seen = [], {}, {}, set()
     copies = roads.copies_of(feats_list)
-    placement = roads.placement_context(feats_list, urban_fn, widths, left_hand)    # (as the road tiles draw them)
     prop_arms = {}          # connector name -> [(fid, spec, unit vector away, point, end, length)] (the props' view)
     pieces = {}             # fid -> [ground part (k, 2)]: the road tiles' roads (designs._arm_line: an arm's own road)
     ring_cands = []         # the roads the road tiles draw (fid, spec, pts, None): roundabout rings (islands.ring_fids)
