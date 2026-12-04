@@ -8115,8 +8115,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // profile {"phase"} alone; lane_split_layer keeps a section's placement=* and takes no placement column;
     // road_tapers eases two roads of one width and count whose centres differ at the joint (a placed one meeting one
     // on its line); median_modules' half per vertex (each carriageway's drawn half width: its tapers)
-    // 687: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
+    // 687: a lane section's base lanes (lane_split_jobs' profile "base", RoadRules.road_specs' sec_base column): a
+    // divided road's cap bounds its kept lanes alone, its added lanes on top (specs::added_lanes, fork #352)
+    // 688: tapers::taper_limits, the speed taper's slope and curvature limits for the 3D solve's plan step (fork #319: a
     // road on the ground pushed aside eases as a lane's taper does)
-    m.add("VERSION", 687)?;
+    m.add("VERSION", 688)?;
     Ok(())
 }

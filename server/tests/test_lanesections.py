@@ -435,6 +435,25 @@ class SectionsAcrossCells(unittest.TestCase):
         alone = lanesections.split(divided(False), FRAME)
         self.assertIsNone(roads.road_specs(alone)[alone.index(sec)].median)
 
+    def test_a_section_is_as_wide_as_its_lanes(self):
+        """GitHub fork #352 (#275 b): the A25's 3-lane merge section beside its other carriageway 8.5 m off was capped
+        to the median gap, two lanes' width. The cap bounds the lanes its road keeps (its profile's base, 2); its added
+        lane comes on top, at the class's lane width, and opens on its own side: its median edge where the 2-lane
+        road's is (roads.road_layout), in every cell alike."""
+        f = lanesections.split(divided(True), FRAME)
+        sec, rest = f.index("id000~lanes000000000-150000000"), f.index("id000~lanes150000000-1000000000")
+        self.assertEqual(lanesections.profile(f, sec)["base"], 2)
+        specs = roads.road_specs(f)
+        a, b = specs[sec], specs[rest]
+        self.assertEqual((a.lanes, b.lanes), (3, 2))
+        bound = roads.dual_cap(a.median, 1e9)          # (the most the gap leaves a carriageway's kept lanes)
+        self.assertAlmostEqual(a.width, bound + roads.LANE_W["motorway"], places=6,
+                               msg="its kept lanes capped, its added lane on top")
+        laid, side, off0, off1 = roads.road_layout(f)[sec]
+        self.assertTrue(laid)
+        # (the median is on its left, north: the added lane opens on the right, its left edge the 2-lane road's)
+        self.assertAlmostEqual(off1 + a.width / 2.0, roads.road_layout(f)[rest][2] + b.width / 2.0, places=6)
+
 
 def deck_fork(ramp_bridge=True):
     """The A7's southbound junction with the B 286 at Schweinfurt (2026-11-16): a motorway whose last section carries

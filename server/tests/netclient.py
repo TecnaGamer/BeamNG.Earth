@@ -9,6 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import protocol  # noqa: E402
 
+PUMP_SLEEP_S = 0.001    # s: Client.pump's longest sleep between polls (a message waits at most about this)
+
 
 def stop_server(proc):
     """Stop an earthd a test started, its worker processes with it. On Windows terminate() kills the server alone:
@@ -57,19 +59,39 @@ class Client:
         self.sock.sendall(protocol.encode(msg))
 
     def recv(self, timeout=60):
+        """The next message, waiting up to timeout s; timeout 0 is a poll (what has come, no wait: TimeoutError)."""
         end = time.monotonic() + timeout
         while not self.pending:
             left = end - time.monotonic()
-            if left <= 0:
+            if left <= 0 and timeout > 0:
                 raise TimeoutError("no message")
-            self.sock.settimeout(left)
-            data = self.sock.recv(65536)
+            self.sock.settimeout(max(left, 0.0))       # (0.0: a non-blocking read)
+            try:
+                data = self.sock.recv(65536)
+            except BlockingIOError:
+                raise TimeoutError("no message") from None
             if not data:
                 raise ConnectionError("server closed")
             self.pending += self.dec.feed(data)
         msg = self.pending.pop(0)
         self.log.append(msg)
         return msg
+
+    def pump(self, until_wall, handle):
+        """Every message that comes until wall time until_wall (time.monotonic) given to handle, as a game frame's loop
+        does: polled, with sleeps of at most PUMP_SLEEP_S between. A socket wait sleeps to Windows' timer tick, ~15.6 ms,
+        past the 8 ms of wall a simulated frame has at a speed-up of 2: TerrainDriveTest's client fell 320 s behind its
+        own schedule over 37,762 frames, waiting for no message; time.sleep is high-resolution (#458)."""
+        while True:
+            try:
+                m = self.recv(0.0)
+            except TimeoutError:
+                left = until_wall - time.monotonic()
+                if left <= 0:
+                    return
+                time.sleep(min(left, PUMP_SLEEP_S))
+                continue
+            handle(m)
 
     def until(self, pred, timeout=120):
         """Receive until pred(msg); returns (match, everything received before it)."""

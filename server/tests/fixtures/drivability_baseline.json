@@ -1,5 +1,5 @@
 {
- "_measured_on": "8017314",
+ "_measured_on": "a0d8f35",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -590,7 +590,7 @@
   }
  },
  "paris_maillot_1083": {
-  "steps": 67,
+  "steps": 45,
   "parts": {
    "bridge:237fb24a-b548-44d5-8740-9ceac2a05ab2": {
     "step_m": 0.2624,
@@ -611,11 +611,6 @@
     "step_m": 0.0102,
     "grade": 0.0197,
     "lift_g": 0.2866
-   },
-   "bridge:9eeccc1a-3c92-4df7-8096-1389dc5a1b59": {
-    "step_m": 6.8323,
-    "grade": 0.0,
-    "lift_g": 0.0
    },
    "bridge:a3ed1d4a-cd82-41a5-87cf-e1b6f91668d0": {
     "step_m": 0.0913,
@@ -687,11 +682,6 @@
     "grade": 0.0462,
     "lift_g": 0.2247
    },
-   "ground:9eeccc1a-3c92-4df7-8096-1389dc5a1b59": {
-    "step_m": 6.9914,
-    "grade": 0.0,
-    "lift_g": 0.0
-   },
    "ground:d089f4da-9aa6-4eaa-afc3-c06ae6afab1e": {
     "step_m": 0.1643,
     "grade": 0.1098,
@@ -703,7 +693,7 @@
     "lift_g": 0.2545
    },
    "ground:ea7bf85b-5eee-46fc-9922-321e0b735929": {
-    "step_m": 0.0187,
+    "step_m": 0.0436,
     "grade": 0.11,
     "lift_g": 0.2142
    },
@@ -780,7 +770,7 @@
   }
  },
  "paris_maillot_ax_1083": {
-  "steps": 43,
+  "steps": 45,
   "parts": {
    "bridge:3f87a954-7293-4225-b097-b311f8c3ff7a": {
     "step_m": 0.0645,
@@ -853,7 +843,7 @@
     "lift_g": 0.2214
    },
    "ground:d089f4da-9aa6-4eaa-afc3-c06ae6afab1e": {
-    "step_m": 0.1789,
+    "step_m": 0.4482,
     "grade": 0.1098,
     "lift_g": 0.2707
    },
@@ -863,7 +853,7 @@
     "lift_g": 0.0448
    },
    "ground:ea7bf85b-5eee-46fc-9922-321e0b735929": {
-    "step_m": 0.0186,
+    "step_m": 0.0405,
     "grade": 0.1013,
     "lift_g": 0.2235
    },
