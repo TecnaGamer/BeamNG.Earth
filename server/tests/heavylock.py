@@ -7,6 +7,8 @@ whole suite. Each starts a worker per core at ~1.5 GB apiece, and two agents' ru
     turn(what)      a holder with a run queued behind it lets it go first, and queues again (an eval build between
                     its junctions): True when it did
     release()       the lock given back before the process ends
+    held(what)      a context: the lock taken for its body (unless this process or its starter holds it), given back
+                    after it if it was taken there (drivability's measure_all / measure_guarded: whoever calls them)
 
 A lock and not workers bounded by the memory free when each run starts: two runs starting together read the same free
 memory, and a run's workers reach their peak minutes after it started, so the later run's reading was the earlier's
@@ -20,6 +22,7 @@ per waiter named by when it came and its pid) and only the oldest live one tries
 gone is dropped. Every waiter retrying the lock, whoever tried first after a release had it: drivability runs waited
 hours behind eval builds and probes that came after them (2.5 h, 2026-12-03). A run's own time limit counts from when
 it has the lock (drivability's --timeout), not from when it queued."""
+from contextlib import contextmanager
 import json
 import os
 import sys
@@ -181,6 +184,21 @@ def release():
     f.close()
     if os.environ.get(ENV) == str(os.getpid()):
         del os.environ[ENV]
+
+
+@contextmanager
+def held(what, out=sys.stderr):
+    """The lock held for the body: taken (in the queue) unless this process or one it was started by holds it, and
+    given back after the body only if taken here. Every entry point that builds sites in worker processes holds it, the
+    tests' too: test_drivability's sites measured in ~30 workers at ~1.6 GB apiece outside the lock, under a --changed
+    run, and a locked drivability run failed 23 of 33 sites on MemoryError (#455)."""
+    mine = _held is None and not os.environ.get(ENV)
+    take(what, out)
+    try:
+        yield
+    finally:
+        if mine:
+            release()
 
 
 def turn(what, out=sys.stderr):

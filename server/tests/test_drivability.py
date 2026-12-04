@@ -2,7 +2,6 @@
 is written to the baseline (python server/tests/drivability.py --update) so that it holds from then on."""
 import sys
 import unittest
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -79,7 +78,7 @@ class IndependenceTest(unittest.TestCase):
     def test_threads_and_approach_change_nothing(self):
         cases = [(name, v) for name in self.SITES for v in self.VARIANTS]
         cases += [(self.RACE_SITE, {"threads": 16})] * (self.RACE_RUNS - 1)
-        with ProcessPoolExecutor() as pool:
+        with dv.site_pool("test_drivability: threads and approach") as pool:
             pinned = {name: pool.submit(dv.measure, name) for name in self.SITES}
             runs = [(name, v, pool.submit(dv.measure, name, **v)) for name, v in cases]
             for name, variant, run in runs:
@@ -98,7 +97,7 @@ class PlansFormatTest(unittest.TestCase):
     def test_the_numbers_change_nothing(self):
         import grading
         self.assertTrue(grading.SHAPES_ON, "the interchange solver (BNE_SHAPES=1) is what the format number reached")
-        with ProcessPoolExecutor() as pool:
+        with dv.site_pool("test_drivability: plans formats") as pool:
             runs = [pool.submit(dv.measure, self.SITE, plans_format=n) for n in self.FORMATS]
             results = [run.result() for run in runs]
         for n, result in zip(self.FORMATS[1:], results[1:]):

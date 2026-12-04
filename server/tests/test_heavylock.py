@@ -1,10 +1,12 @@
 """heavylock: one heavy run (drivability, an eval build, the whole suite) at a time on the machine (#326)."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -68,6 +70,50 @@ class HeavyLockTest(unittest.TestCase):
         out, err = p.communicate(timeout=30)
         self.assertEqual(p.returncode, 0, err)
         self.assertEqual(out.strip(), "held", "no wait: its parent run holds the lock")
+
+
+    def _here(self):
+        was = {k: os.environ.get(k) for k in ("BNGE_HEAVY_LOCK_PATH", heavylock.ENV)}
+        os.environ["BNGE_HEAVY_LOCK_PATH"] = self.lock
+        os.environ.pop(heavylock.ENV, None)
+
+        def back():
+            heavylock.release()
+            for k, v in was.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        self.addCleanup(back)
+
+    def test_held_takes_it_for_its_body_and_gives_back_only_what_it_took(self):
+        self._here()
+        with heavylock.held("measure"):
+            self.assertEqual(os.environ.get(heavylock.ENV), str(os.getpid()))
+            with open(self.lock + ".who", encoding="utf-8") as w:
+                self.assertEqual(json.load(w)["pid"], os.getpid())
+            p = self.child(0, dict(os.environ))
+            out, _err = p.communicate(timeout=60)
+            self.assertEqual(out.strip(), "held", "its workers take nothing (inherited)")
+        self.assertIsNone(os.environ.get(heavylock.ENV), "given back after the body")
+        heavylock.take("the run")
+        with heavylock.held("its measurement"):
+            pass
+        self.assertEqual(os.environ.get(heavylock.ENV), str(os.getpid()), "the run's own lock kept")
+
+    def test_drivability_builds_sites_under_it(self):
+        self._here()
+        import drivability as dv
+        seen = []
+        with mock.patch.object(dv, "measure", lambda n: seen.append((n, os.environ.get(heavylock.ENV))) or n):
+            self.assertEqual(list(dv.measure_all(["a", "b"], jobs=1)), ["a", "b"])
+        self.assertEqual(seen, [("a", str(os.getpid())), ("b", str(os.getpid()))])
+        self.assertIsNone(os.environ.get(heavylock.ENV))
+        with mock.patch.object(heavylock, "held", wraps=heavylock.held) as held:
+            with dv.site_pool("a test", 1) as pool:
+                self.assertEqual(pool.submit(os.getenv, heavylock.ENV).result(), str(os.getpid()),
+                                 "a site's worker started under it")
+        held.assert_called_once()
 
 
 QUEUED = ("import heavylock, sys, time; heavylock.take(sys.argv[1]); print('held', sys.argv[1], time.time(), flush=True); "
