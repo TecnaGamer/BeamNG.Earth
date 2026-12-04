@@ -8114,6 +8114,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // profile {"phase"} alone; lane_split_layer keeps a section's placement=* and takes no placement column;
     // road_tapers eases two roads of one width and count whose centres differ at the joint (a placed one meeting one
     // on its line); median_modules' half per vertex (each carriageway's drawn half width: its tapers)
-    m.add("VERSION", 686)?;
+    // 687: planset::plan_merge's trim keeps a trimmed side road's own (solved) heights on its cut line, no ease from
+    // the main road's height at its edge (fork #379, #321); its ramp_m parameter gone
+    m.add("VERSION", 687)?;
     Ok(())
 }
