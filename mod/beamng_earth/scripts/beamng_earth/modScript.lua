@@ -28,3 +28,5 @@ setExtensionUnloadMode('beamngEarth_api', 'manual')
 setExtensionUnloadMode('beamngEarth_finder', 'manual')
 -- The live air traffic (airtraffic.lua: off by default; while off it has no per-frame hook at all).
 setExtensionUnloadMode('beamngEarth_airtraffic', 'manual')
+-- The traffic's driver styles (trafficstyles.lua: off by default, settings trafficStyles).
+setExtensionUnloadMode('beamngEarth_trafficstyles', 'manual')
