@@ -151,17 +151,11 @@ _ENV_IGNORED = frozenset({
     "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
-    # (where, when and how fast things are built, or from which copy of the same answers, never what: the pools and
-    # their processes, the build order, kernel threads, read-ahead, waits whose short reads are faults, the shared plan
-    # archives and lidar heights, diagnostics. A rollback switch, an A/B run, or a start that sets one itself (earthd:
-    # BNGE_DECISIONS / BNGE_LIDARZ from the CDN and the network, BNGE_NATIVE_THREADS from the core split) found no warm
-    # terrain: Codex r294-livelate P2; tests/test_env_keys.py BLOCK_ROUTE_ONLY gives each one's reason)
-    "BNGE_LIVE_LATE", "BNGE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_REACH", "BNGE_GRADED_SHARE",
-    "BNGE_NATIVE_THREADS", "BNGE_LOOP_RAISE", "BNGE_HOST_MERGE", "BNGE_ENU_AHEAD", "BNGE_DEM_SINGLE_FLIGHT",
-    "BNGE_LIDAR_PREFETCH", "BNGE_LIDAR_PREFETCH_CELLS", "BNGE_LIDAR_PREFETCH_WAIT", "BNGE_PLANCACHE", "BNGE_NET_SHARED",
-    "BNGE_DECISIONS", "BNGE_DECISIONS_PUBKEY", "BNGE_DECISIONS_REQUEST", "BNGE_DECISIONS_REQUEST_URL",
-    "BNGE_DECISIONS_URL", "BNGE_LIDARZ", "BNGE_LIDARZ_URL", "BNGE_LIDARZ_WAIT", "BNGE_BDTOPO_WAIT",
-    "BNGE_REVISIT_SITES", "BNGE_MEMWATCH_LOG_S", "BNGE_PAINT_STATS", "BNGE_GATE_LOG",
+    # (which process pool runs a road job, and the pools' shape, never what the job builds: the same job and arguments
+    # in any process, and which process gets a job is timing's in every setting. No server start sets one, so a
+    # default install's keys and place notes stay 1.11.0's. tests/test_env_keys.py ENV_INVENTORY classifies every
+    # BNGE_* read, each with its reason; Codex r294-livelate)
+    "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS",
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
