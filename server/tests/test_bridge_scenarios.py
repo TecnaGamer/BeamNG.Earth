@@ -450,6 +450,21 @@ class RampTieScenarios(unittest.TestCase):
         _, rz = roads._tie_beside([main, ramp], [main_z, ramp_z + 1.6], [mspec, rspec], [False, True])
         self.assertAlmostEqual(float(rz[0]), 12.0, places=6, msg="a small gap at the fork still closed")
 
+    def test_a_part_the_3d_solve_answered_keeps_its_solved_heights(self):
+        # the build reads the solve's answer (#544, #546): Bowker's link 3cd5f587, solved at 2.0 m where it leaves its
+        # road on the ground, was tied 7.2 m up to the motorway deck beside it, a 7.2 m cliff at its end
+        xs = np.arange(0.0, 301.0, 5.0)
+        main = np.c_[xs, np.zeros_like(xs)]
+        ramp = np.c_[xs, -0.08 * xs]
+        main_z, ramp_z = np.full(len(xs), 12.0), np.full(len(xs), 10.0)
+        mspec = roads.Spec(width=15.0, kind="paved", urban=False, cls="motorway", oneway=True)
+        rspec = roads.Spec(width=8.0, kind="paved", urban=False, cls="motorway", oneway=True, link=True)
+        tied = roads._tie_beside([main, ramp], [main_z, ramp_z + 1.6], [mspec, rspec], [False, True])
+        self.assertGreater(abs(float(tied[1][0]) - 11.6), 0.1, "the legacy tie moves the ramp")
+        out = roads._solved_parts(["main", "ramp"], [main_z, ramp_z + 1.6], {"ramp"}, tied)
+        np.testing.assert_allclose(out[1], ramp_z + 1.6, err_msg="the solved ramp stands as solved")
+        self.assertIs(out[0], tied[0], "a part the solve did not answer keeps the tie's heights")
+
 
 class StackedRampTieScenarios(unittest.TestCase):
     """Two mainlines of one viaduct 3 m apart in plan, one deck over the other (Daikoku Junction: the K5 line's two
