@@ -201,6 +201,11 @@ def shared(network, samples, couplings, laws):
       ground dipping into the cutting beside the junction, Plymouth's Normandy Hill). Counted alike, Perth's Kwinana
       interchange lost its junctions' ground under the motorway's decks (1.5 m steps between its trunks), and
       Plymouth its streets' ground where they rise to their bridges over the A38;
+    - so is a stretch one of whose roads leads into a deck or a tunnel (joined to it, or its own path going on into it)
+      within the reach that structure's clearance over or under the other road needs (its need over its grade law): the
+      stacked rule one join further (the coordinator, #527: Fujiyoshida's Route 139, a street into an underpass's
+      portal 14 m from the trunk it leaves, held to one surface with the trunk at its mouth, left the underpass no room
+      to pass 5.15 m under the trunk, no answer);
     - roads on the ground only: a deck or a tunnel leaving the node is no ground (its part is made to leave it: held to
       the road beside it, DC's Capitol Crossing motorway stayed at the street's level past its portal, its trench
       across a street, a 9.6 m step, #230)."""
@@ -244,12 +249,37 @@ def shared(network, samples, couplings, laws):
                                                 reach_of(q, j, side, float(r[0]))))
     stacked = {c for pa, ia, pb, jb, t, _d, c in samples.shared
                if (pa, ia, pb) in held or (pb, jb, pa) in held or (t > 0 and (pb, jb + 1, pa) in held)}
+    # (one join further: a road joined to a deck or a tunnel within the reach its clearance over or under another road
+    # needs (its need over its grade law) is no one pavement with that road: Fujiyoshida's Route 139, #527, a street
+    # into an underpass's portal 14 m from the trunk, held to one surface with the trunk at its mouth, left the
+    # underpass no room to pass 5.15 m under it)
+    built = np.array([m.kind not in ("ground", "rail") for m in network.members])
+    leads = {}                  # (structure's path: [(s of its clearance, reach m, the road it crosses)])
+    for pa, ia, pb, ib, kind, *r in couplings:
+        if kind != "ge":
+            continue
+        for p, i, q in ((pa, ia, pb), (pb, ib, pa)):
+            sl = samples.of(p)
+            i %= sl.stop - sl.start
+            if built[samples.member[sl][i]] and sl.stop - sl.start > 1:
+                g = float(laws.glim[sl.start + min(i, sl.stop - sl.start - 2)])
+                leads.setdefault(p, []).append((float(samples.s[sl][i]), float(r[0]) / g if g > 0 else np.inf, q))
+    into = set()
+    for ja, ka, jb, kb in samples.joins:
+        for s_, k, p in ((ja, ka, jb), (jb, kb, ja)):
+            sk = float(samples.s[samples.of(s_)][k % (samples.of(s_).stop - samples.of(s_).start)])
+            into.update(frozenset((p, q)) for s, reach, q in leads.get(s_, ()) if q != p and abs(sk - s) <= reach)
+    stacked |= {c for pa, _ia, pb, _jb, _t, _d, c in samples.shared if frozenset((pa, pb)) in into}
     span = {}                   # (stretch: {path: [s from, s to]})
     for pa, ia, pb, jb, _t, _d, c in samples.shared:
         for p, i in ((pa, ia), (pb, jb)):
             s = float(samples.s[samples.of(p)][i])
             lo, hi = span.setdefault(c, {}).get(p, (s, s))
             span[c][p] = (min(lo, s), max(hi, s))
+    for c, by in span.items():  # (the road's own path going on into the structure: no join between them)
+        if any(q in by and q != p and lo - reach <= s <= hi + reach
+               for p, (lo, hi) in by.items() for s, reach, q in leads.get(p, ())):
+            stacked.add(c)
 
     def lines(p, lo, hi, pair):
         return {(q, side) for s, q, side, reach, *_m in marks.get(p, ())
