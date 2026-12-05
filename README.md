@@ -11,8 +11,7 @@ real curvature of the Earth.
 | Your system | Download (direct) | Then |
 |---|---|---|
 | Windows PC | [BeamNG.Earth-1.11.0-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
-| Linux PC | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
-| Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Same file as Linux: make it executable and run it. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
 | Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
 
 Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
