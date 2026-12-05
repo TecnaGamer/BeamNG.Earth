@@ -228,8 +228,8 @@ class MirrorsTest(Case):
 
 
 class MissMarkerTest(Case):
-    """germanroads / lod2roofs: a shard the site did not have (an empty file) past MISS_TTL_S stays "none there"
-    while the site cannot be asked."""
+    """germanroads / lod2roofs: a shard the site did not have (an empty file; lod2roofs: a .miss file naming the build)
+    past MISS_TTL_S stays "none there" while the site cannot be asked."""
 
     def test_germanroads(self):
         import germanroads
@@ -249,9 +249,10 @@ class MissMarkerTest(Case):
         import lod2roofs
         src = lod2roofs.Source.__new__(lod2roofs.Source)
         src.cache_dir, src.fetcher, src.down_at = self.dir, Site(), 0.0
-        path = os.path.join(self.dir, "pagesdata", "lod2x", "5_6.npz")
+        path = os.path.join(self.dir, "pagesdata", "lod2x", "5_6" + lod2roofs.MISS_SUFFIX)    # (of build "b")
         os.makedirs(os.path.dirname(path))
-        open(path, "wb").close()
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("b")
         aged(path, lod2roofs.MISS_TTL_S + 60)
 
         class Shards:
@@ -261,7 +262,7 @@ class MissMarkerTest(Case):
             def get(self, rel):
                 return src.fetcher.get("https://pages.invalid/lod2x/" + rel).body
         src._site = lambda folder: Shards()
-        self.assertEqual(self.no_fault(src._fetched, 5, 6, "lod2x"), b"", "the stale miss")
+        self.assertEqual(self.no_fault(src._fetched, 5, 6, "lod2x", "b"), b"", "the stale miss")
         self.assertEqual(len(src.fetcher.calls), 1)
 
 
