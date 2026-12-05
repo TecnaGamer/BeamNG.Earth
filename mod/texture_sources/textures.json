@@ -121,6 +121,51 @@
    "role": "data",
    "derive": "coverage:100"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_amen_icons.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_amen_icons.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_chevron.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_chevron.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_giveway.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_giveway.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_gravel.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_gravel.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_paling.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_paling.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_speed.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_speed.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_tboard.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_tboard.webp",
+   "format": "BC7",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/bne_au_wrongway.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_au_wrongway.webp",
+   "format": "BC7",
+   "role": "color"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/bne_bld_glasshouse_b.color.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/bne_bld_glasshouse_b.color.webp",
    "format": "BC7_SRGB",

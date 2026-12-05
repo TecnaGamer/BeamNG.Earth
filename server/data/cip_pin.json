@@ -170,7 +170,7 @@
  },
  "bump": {
   "sha": "f0154bc19",
-  "why": "D2 (8ac2a965d, f0154bc19, in dev.665): dem.ELEVATION_ID 2 with SOURCE_ID and source_cache_id() in \"dem\", DECODED_VERSION 5 in \"lidar\".dem; build 77daf2a0b48781b2 (code_ref 1c44ddf8c) is refused by dev.665+ until a rebuild at code with tools/build_cip.py's dem_switch (tq228)",
+  "why": "D2 (8ac2a965d, f0154bc19, in dev.665): dem.ELEVATION_ID 2 with SOURCE_ID and source_cache_id() in \"dem\", DECODED_VERSION 5 in \"lidar\".dem; build 77daf2a0b48781b2 (code_ref 1c44ddf8c) is refused by dev.665+ until a rebuild at code with tools/build_cip.py's dem_switch (tq228); AU (1fa00b02f, PR #1177): mapdata.OSM_POI_VERSION 3, the OSM POI cells also keep telephone and post_box (streetamenities.py), so the same rebuild picks it up",
   "code": {
    "dem": [
     2,
@@ -214,7 +214,8 @@
      "f858b3afb604ec39"
     ],
     "cell": 2
-   }
+   },
+   "osm_poi": 3
   }
  }
 }

@@ -97,6 +97,9 @@ mod levels;
 mod levelrules;
 mod tapers;
 mod islands;
+mod aubuild;
+mod austates;
+mod aulines;
 mod ribbons;
 mod groundpaint;
 mod medians;
@@ -6822,6 +6825,15 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dual_side, m)?)?;
     m.add_function(wrap_pyfunction!(deck_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(point_inside, m)?)?;
+    m.add_function(wrap_pyfunction!(aubuild::rect_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(aubuild::rect_hits_any, m)?)?;
+    m.add_class::<austates::AuStates>()?;
+    m.add_function(wrap_pyfunction!(aubuild::qld_brick_uv, m)?)?;
+    m.add_function(wrap_pyfunction!(aubuild::au_fence_keep, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::line_dists, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::lines_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::line_nearest, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::segs_min_dist, m)?)?;
     m.add_function(wrap_pyfunction!(geodetic_to_enu, m)?)?;
     m.add_function(wrap_pyfunction!(enu_to_geodetic, m)?)?;
     m.add_function(wrap_pyfunction!(geodetic_to_enu_c, m)?)?;
@@ -8077,6 +8089,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // the roads' 697, = fast.MIN_VERSION (the interface itself is still FAR_LEASE_ABI 1).
     // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
     // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
-    m.add("VERSION", 698)?;  // (698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    // 699: Australian scenery, one number for the whole branch (404-408, then 682, collided with dev's):
+    // aubuild::rect_hits / rect_hits_any (the AU side fences', carports' and awnings' clearance test), au_fence_keep
+    // (which fence pieces stand clear), qld_brick_uv (the QLD brick sheet per wall); austates::AuStates (the states'
+    // outlines, climate.au_state / in_australia); aulines (line_nearest, segs_min_dist, lines_clear, line_dists:
+    // aurails' / kantstolpar's / warnsigns' distance tests); bld_roof's au / gable options and bld_lid's uv_v (the AU
+    // eaves, rake, gable infill and roof sheet scale); credit_features' veg:nvis
+    m.add("VERSION", 699)?;  // (699: Australian scenery, above the friday merge's 698; 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

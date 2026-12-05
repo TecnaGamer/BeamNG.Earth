@@ -260,6 +260,21 @@ for i, (name, gm, detail, dsize, macro, msize, strength, far) in enumerate((
     mat["baseColorDetailStrength"] = [strength, far]
     SURFACES.update(made)
 
+# Australia (server/surface.py RED_DIRT, CANE): the dry inland's red / ochre soil (the sand detail pulls the photo toward
+# ochre) and sugarcane (the grass detail; the tall crop itself is groundcover.lua's bngEarthGC_long_grass_distant_cane)
+# and the vegetation palettes' long dry grass (DRY_LONG: woodland ground, often under the crowns' dark photo): a light,
+# grey grass detail, so the photo keeps its own colour. Zero-mean colour copies and 16-32 m macros as LOOKS above
+# (terrain.lua's the same). 2026-12-03, Yeppoon: the long dry grass had the stock straw detail at 0.5 and the stock
+# t_macro_dry_grass (mean sRGB 88 / 98 / 114, not zero-mean) at a 64 m repeat out to 1.5 km, which took up to 0.04 of
+# red off a canopy photo of ~0.05 (near black, blue / purple cast) under pink leaf speckle. persistentIds 80-82: 70-72
+# are upstream's forest / dry grass / crop (NEW_GROUND).
+for i, (name, gm, detail, dsize, macro, msize, strength) in enumerate((
+        ("bngEarthGroundRedDirt", "DIRT_DUSTY", "sand/t_sand/t_sand", 1, "sand/t_macro_sand/t_macro_sand", 16, 0.35),
+        ("bngEarthGroundCane", "GRASS", "grass/t_grass_01/t_grass_01", 1, "grass/macro_dry_grass_02/t_macro_dry_grass_02",
+         8, 0.2),
+        ("bngEarthGroundDryLong", "GRASS", "grass/t_grass_01/t_grass_01", 1,
+         "grass/macro_dry_grass_02/t_macro_dry_grass_02", 8, 0.2))):
+    SURFACES.update(surface(name, gm, f"3b0f6f0e-8f5e-4a51-9a59-0b8e2f6a1c{80 + i}", detail, dsize, macro, msize, strength))
 # Squares (server/surface.py PAVERS / BRICK, the user 2026-11-11: "paint the plaza and apply a texture to it like the
 # roads"): no stock terrain texture has pavers or brick, so the building tileables at the texture set's 1024 detail
 # size (the large grey slabs of West Coast USA's brutalist plazas; the red herringbone brick). A 2 m repeat: 1 m slabs,

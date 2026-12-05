@@ -127,6 +127,7 @@ FEATURES = {
     "air:ourairports": "OurAirports", "grav:egm2008": "NGA EGM2008", "climate:beck-kg": "Beck et al. (Koppen-Geiger)",
     # (winterpacks.py: the winter looks' packs; the consumer names them where it used them)
     "land:esa-cci-lc": "ESA Land Cover CCI", "land:jrc-gsw": "EC JRC/Google (Global Surface Water)",
+    "veg:nvis": "NVIS Version 7.0, (c) Commonwealth of Australia (DCCEEW), CC BY 4.0, resampled",     # vegclass.py
 }
 # Full attributions for sources with specific credit wording (hello.attribution / CREDITS.md).
 LONG = {
@@ -164,13 +165,15 @@ LONG = {
                       "Dachmodell LOD2.1, CC BY 4.0), data changed",
 }
 SHORT.update(FEATURES)
+SHORT["veg:nvis"] = "NVIS 7.0 (DCCEEW, CC BY 4.0)"        # (the overlay trims; the wording of record is full_label)
 GROUPS = [("img", "Imagery", "Far imagery"), ("dem", "Elevation", "Far elevation"), ("map", "Map", "Far map"),
           ("land", "Land cover", "Far land cover"), ("canopy", "Trees", "Far trees"), ("sea", "Sea depth", "Far sea"),
           ("bridge", "Bridges", "Far bridges"), ("model", "3D models", "Far 3D models"),
           ("roof", "Roofs", "Far roofs"), ("bld", "Buildings", "Far buildings"),
           ("roadz", "Road heights", "Far road heights"),
           ("air", "Airports", "Far airports"), ("wx", "Weather", "Far weather"),
-          ("grav", "Gravity", "Far gravity"), ("climate", "Climate", "Far climate")]
+          ("grav", "Gravity", "Far gravity"), ("climate", "Climate", "Far climate"),
+          ("veg", "Vegetation", "Far vegetation")]     # veg
 # Display order of the ids (unknown ones follow, by name)
 ORDER = ([f"img:{n}" for n in IMAGERY] + [f"dem:{n}" for n in ELEVATION] + list(FEATURES) + [WEATHER_ID, IMS_ID])
 

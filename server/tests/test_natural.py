@@ -59,8 +59,10 @@ class SwitchesOffTest(unittest.TestCase):
             self.assertEqual(natural.veg_key(), "")
             self.assertEqual(natural.sea_key(), "")
             self.assertEqual(veg.groups_list(), list(veg.BASE_GROUPS))
-        self.assertEqual(len(veg.BASE_GROUPS), 26, "the base groups' numbers never move (vine_row, PR #1501, the 26th)")
-        self.assertEqual(veg.GROUPS[:26], veg.BASE_GROUPS)
+        self.assertEqual(veg.BASE_GROUPS.index("vine_row"), 25, "the base groups' numbers never move (vine_row, PR #1501, the 26th)")
+        self.assertEqual(veg.BASE_GROUPS[26:], ("eucalypt", "dry_rainforest", "mallee", "scrub", "mangrove"),
+                         "Australia's groups appended after upstream's")
+        self.assertEqual(veg.GROUPS[:len(veg.BASE_GROUPS)], veg.BASE_GROUPS)
         with mock.patch.multiple(natural, TREES=True, VEG_ON=True):
             self.assertTrue(natural.veg_key().startswith("-nat"))
             self.assertEqual(veg.groups_list(), list(veg.GROUPS))
