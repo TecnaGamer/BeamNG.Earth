@@ -4,7 +4,21 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
-## 1.11.1 beta (DATE: set at release)
+## 1.11.1 beta (2026-12-05)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.1-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.1-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.1-beta).
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
 
 ### Improved
 - **Loading may get stuck less often at 94-97 %.** When the first road tiles around you came back incomplete, their rebuilds could wait behind long background jobs and hold up the tiles the game was still missing. Those rebuilds now run in the same pool as the first build, so this should happen less often. The rebuilt tiles are the same as before; a rebuild after an incomplete result may use a little more CPU on slow PCs. For bug reports, `BNGE_LIVE_LATE=1` restores the 1.11.0 behaviour.
