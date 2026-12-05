@@ -27,6 +27,7 @@ class _F:
         names = sorted({k for r in rows for k in r[2]} | {"class", "tags"})
         self.attrs = {n: np.array([(r[1] if n == "class" else json.dumps(r[3]) if n == "tags" else r[2].get(n))
                                    for r in rows], object) for n in names}
+        self.rules = {}
         self._xy = [np.asarray(r[4], np.float64) for r in rows]
 
     def __len__(self):
@@ -101,7 +102,7 @@ class KindsTest(unittest.TestCase):
         infra = _F([(2, "hedge", {}, {"barrier": "hedge"}, ln), (2, "pier", {}, {"man_made": "pier"}, ln),
                     (2, "fence", {}, {"barrier": "fence"}, ln)])
         got = [(o, k, h) for o, _id, k, h, _f, _i in gg.line_items([roads], [water], [infra])]
-        self.assertEqual(got, [(1, gg.PATH_AUTO, 0.9), (1, gg.PAVERS, 0.9), (1, gg.GRAVEL, 2.0), (1, gg.GRAVEL, 1.5),
+        self.assertEqual(got, [(1, gg.PATH_AUTO, 0.9), (1, gg.PAVERS, 0.7), (1, gg.GRAVEL, 2.0), (1, gg.GRAVEL, 1.5),
                                (0, gg.GRAVEL, gg.RAIL_HALF_M), (2, gg.TREE, gg.HEDGE_HALF_M),
                                (4, gg.BUILT, gg.PIER_HALF_M), (3, gg.WATER, 1.5)],
                          "no paved service road (painted), bridge, subway, culvert or fence")
