@@ -227,6 +227,38 @@ class ApplyCutsTest(unittest.TestCase):
         self.assertAlmostEqual(ends[1], -1.0, delta=0.5)
         self.assertAlmostEqual(ends[2], 10.0, delta=0.01)
 
+    def test_many_cuts_at_once(self):
+        # (the cuts evaluated in one (samples, cuts) pass instead of a loop: the pinned pieces and their exact
+        # cut ends are the per-cut loop's, bit for bit)
+        import junctions
+        line = np.c_[np.linspace(-50.0, 50.0, 21), np.full(21, 3.0), np.zeros(21)]
+        cuts = [
+            (np.array([-20.0, 0.0]), np.array([1.0, 0.0]), 0.0),     # removes -21 < x < -20
+            (np.array([10.0, 0.0]), np.array([1.0, 0.0]), 4.0),      # removes 9 < x < 14
+            (np.array([30.0, 0.0]), np.array([0.0, 1.0]), 5.0),      # angled: removes y < 8, |x - 30| < 40
+        ]
+        pieces = junctions.apply_cuts(line, cuts)
+        self.assertEqual([f for _, f in pieces], [(False, True), (True, True)])
+        self.assertEqual([len(p) for p, _ in pieces], [59, 21])
+        for p, (x0, x1) in zip((p for p, _ in pieces), ((-50.0, -20.5), (-20.0, -10.0))):
+            self.assertAlmostEqual(p[0, 0], x0, delta=1e-9)
+            self.assertAlmostEqual(p[-1, 0], x1, delta=1e-9)
+            np.testing.assert_array_equal(p[:, 1], 3.0)
+            np.testing.assert_array_equal(p[:, 2], 0.0)
+
+    def test_ramp_ranges_pinned(self):
+        import junctions
+        run = np.c_[np.linspace(0.0, 60.0, 13), np.zeros(13), np.zeros(13)]
+        ramps = [
+            (np.array([10.0, -2.0]), np.array([1.0, 0.0]), 8.0, 14.0),
+            (np.array([35.0, 2.0]), np.array([1.0, 0.0]), 33.0, 38.0),   # past the run's end: no range
+            (np.array([500.0, 0.0]), np.array([1.0, 0.0]), 1.0, 2.0),     # off the run: no range
+        ]
+        got = junctions.ramp_ranges(run, ramps)
+        self.assertEqual(len(got), 1)
+        self.assertAlmostEqual(got[0][0], 18.0, delta=1e-9)
+        self.assertAlmostEqual(got[0][1], 24.0, delta=1e-9)
+
 
 class RuralTeeTest(unittest.TestCase):
     """A rural T of two tertiary roads (no sidewalks): one fill per corner, the gravel edge and (where the country's
