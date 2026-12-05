@@ -22,6 +22,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockworker  # noqa: E402
 import cdae  # noqa: E402
+import dnp  # noqa: E402
 import revisit  # noqa: E402
 import staging  # noqa: E402
 import threedmr  # noqa: E402
@@ -1946,8 +1947,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_33(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 33)
+    def test_version_is_34(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 34)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
@@ -1971,6 +1972,31 @@ class FeatureVersionTest(unittest.TestCase):
     def test_blockworker_roads_key_includes_feature_version(self):
         src = inspect.getsource(blockworker._roads_tile_cached)
         self.assertIn("threedmr.FEATURE_VERSION", src)
+
+    def test_catalog_geometry_and_yaw_revise_road_and_footprint_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"BNE_3DMR": "on", "BNGE_3DMR_NO_YAW": ""}):
+            root = Path(tmp, "threedmr_cache")
+            root.mkdir()
+            catalog = root / "region_0_0.json"
+            catalog.write_text("[22]", encoding="utf-8")
+            model = root / "22.glb"
+            model.write_bytes(b"one")
+            mesh = mock.Mock(return_value=(None, None, False))
+            first = threedmr.cache_signature(tmp, .1, .1)
+            threedmr.bridge_footprint(22, tmp, mesh)
+            threedmr.bridge_footprint(22, tmp, mesh)
+            self.assertEqual(mesh.call_count, 1)
+            model.write_bytes(b"replacement")
+            changed = threedmr.cache_signature(tmp, .1, .1)
+            self.assertNotEqual(first, changed)
+            threedmr.bridge_footprint(22, tmp, mesh)
+            self.assertEqual(mesh.call_count, 2)
+            with mock.patch.dict(os.environ, {"BNGE_3DMR_NO_YAW": "1"}):
+                self.assertNotEqual(changed, threedmr.cache_signature(tmp, .1, .1))
+                threedmr.bridge_footprint(22, tmp, mesh)
+                self.assertEqual(mesh.call_count, 3)
+            catalog.write_text("[22, 53]", encoding="utf-8")
+            self.assertNotEqual(changed, threedmr.cache_signature(tmp, .1, .1))
 
 
 def _binary_stl(triangles):
@@ -2279,6 +2305,56 @@ class BridgeDeckTest(unittest.TestCase):
         self.assertIn("line_white", {m["name"] for m in approach["materials"]})
         self.assertLess(approach["bounds"][3], -28., "the visual overlay stops before it coincides with the deck")
         self.assertFalse(np.any((top[:, 1] == 0.) & (top[:, 0] < -40. - threedmr.BRIDGE_APRON_M)))
+
+    def test_lower_deck_blend_stays_above_asphalt(self):
+        deck = np.full((7, 2), 10.)
+        ground = np.repeat((10.05 + .30 * np.arange(33))[:, None], 2, axis=1)
+        ramp, inner = threedmr.fast._ef.model_bridge_approach(ground, deck, [0, 1], 4, 6, 2., .18, 6.)
+        self.assertTrue(np.all(np.isfinite(inner)))
+        self.assertTrue(np.all(inner >= deck[1:]))
+        self.assertLessEqual(float(np.max(np.abs(np.diff(np.vstack((ramp[0], inner)), axis=0)))), .36)
+
+    def test_ramp_follows_a_skewed_and_bending_road(self):
+        surf = {"ax": 0, "u0": -40., "du": 2., "v0": -4., "dv": 1., "z": np.full((41, 9), 10.)}
+        path = np.array([[40., 0., 4.], [63., 13.28, 5.], [80., 17., 6.], [104., 17., 6.]])
+        approaches = [(40., 0., 4., "road_asphalt_2lane", path)]
+        slab = threedmr.write_bridge_deck(None, 7654, surf, road_approaches=approaches,
+                                         approach_ground=lambda x, y: np.full_like(x, 5.4))
+        top = slab["verts"][:len(slab["verts"]) // 2]
+        outside = top[top[:, 0] >= 70.]
+        self.assertGreater(len(outside), 0)
+        self.assertTrue(np.all(outside[:, 1] > 10.))
+        self.assertAlmostEqual(float(outside[:, 2].min()), 5.4)
+        np.testing.assert_allclose(top[(top[:, 0] == 40.) & (np.abs(top[:, 1]) <= 2.), 2], 10.)
+
+    def test_skin_bridge_lands_on_the_active_anchor_quantised_ground(self):
+        import geodesy
+        import geotiles
+        import roadmesh
+
+        tile = geotiles.geobox(*geotiles.tile_of(-32., 115.8)[-2:])
+        frame = geodesy.EnuFrame(-32.002, 115.802)
+        pos = [tile.box[2] - 44., 0., 0.]
+        surf = {"ax": 0, "u0": -40., "du": 2., "v0": -4., "dv": 1., "z": np.full((41, 9), 10.)}
+        path = np.array([[40., 0., 4.], [104., 0., 4.]])
+        bridges = [(7654, pos, surf, None, [(40., 0., 4., "road_asphalt_2lane", path)], [])]
+        q = .25
+        base = 6.12
+        drawn = lambda la, lo: np.full_like(la, base)
+        bounds = blockworker._bridge_ground_box(tile, frame, (-1., -1., 1., 1.), bridges)
+        land = geotiles.world_xy_map(tile.frame, frame, [[pos[0] + 104., 0.]])[0]
+        self.assertTrue(bounds[0] < land[0] < bounds[2] and bounds[1] < land[1] < bounds[3])
+        with tempfile.TemporaryDirectory() as tmp:
+            data = {}
+            names = blockworker.geo_names(tile.key, 1)
+            blockworker._write_bridge_skin(data, names, tmp, "/world", tile, frame, bridges, (0., 0., 0.), drawn, q)
+            shape = cdae.read(Path(tmp, names["modelRampCol"]))
+            verts = cdae.mesh_arrays(next(m for m in shape["meshes"] if m["type"] == 0))["verts"]
+            rotation, _, _ = geotiles.placement(tile.frame, frame, (0., 0., 0.))
+            end = verts[dnp.matmul(verts, rotation[:, 0]) >= dnp.matmul(verts, rotation[:, 0]).max() - .001]
+            expected = roadmesh.drawn_ground(frame, drawn, end[:, :2], q)
+            self.assertIn("modelRamp", data)
+            self.assertAlmostEqual(float(np.max(end[:, 2] - expected)), 0., delta=.002)
 
     def test_approach_markings_clip_to_the_surface_and_follow_its_grade(self):
         from roadmesh import MARK_MIN_M
