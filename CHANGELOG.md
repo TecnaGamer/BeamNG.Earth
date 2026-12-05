@@ -9,6 +9,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Improved
 - **Loading may get stuck less often at 94-97 %.** When the first road tiles around you came back incomplete, their rebuilds could wait behind long background jobs and hold up the tiles the game was still missing. Those rebuilds now run in the same pool as the first build, so this should happen less often. The rebuilt tiles are the same as before; a rebuild after an incomplete result may use a little more CPU on slow PCs. For bug reports, `BNGE_LIVE_LATE=1` restores the 1.11.0 behaviour.
 - **Bridges ahead of you may appear sooner.** The road tile of a bridge on the path you are predicted to drive within about 30 seconds is now started before older queued road tiles, so a bridge may be ready sooner when you reach it at speed. It only changes the order tiles are built in, not what is built, and it stays off while a world swap or teleport is being prepared. Not confirmed in the game yet: please report a bridge that still pops in late or stops you at its end. `BNGE_BRIDGE_LANE=0` turns it off.
+- **Reduced the chance of the GPS arrows jumping to the wrong stretch of a new route** (for example the way back on a hairpin): the route progress is now reset when a new route arrives. Covered by mod unit tests; not confirmed in the game yet.
 - **Linux launcher:** a source checkout whose built engine-patch library is older than its C sources now prints a "Problem:" line telling you to run `sh tools/gcpatch/build.sh`, so a stale build is not mistaken for a broken patch.
 
 ### Behind the scenes
