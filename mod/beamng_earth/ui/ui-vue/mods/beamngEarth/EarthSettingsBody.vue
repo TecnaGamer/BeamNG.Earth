@@ -44,11 +44,10 @@
     <!-- Add-ons: the page is the add-ons' own view (EarthAddons.vue) -->
     <EarthAddons v-if="category.addons" />
 
+    <template v-for="item in rows" :key="item.id">
     <BngRow
-      v-for="item in rows"
-      :key="item.id"
       class="earth-row"
-      :vertical="item.type === 'text' || item.type === 'path' || item.type === 'contributors' || consentAsk === item.id"
+      :vertical="item.type === 'text' || item.type === 'path' || item.type === 'contributors'"
       @mouseenter="setHelp(item)"
       @focusin="setHelp(item)"
     >
@@ -61,19 +60,14 @@
         :config="optionConfig"
         @valueChanged="val => selectOption(item, val)"
       />
-      <!-- a switch with a consent text (the live air traffic): what is sent and to whom, before it turns on -->
-      <div v-else-if="item.type === 'bool' && consentAsk === item.id" class="earth-consent">
-        <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
-        <div class="earth-inline">
-          <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
-        </div>
+      <!-- a switch; with a consent text (the live air traffic) what is sent and to whom shows below the row, the switch stays (off) -->
+      <div v-else-if="item.type === 'bool'" class="earth-inline">
+        <BngSwitch
+          :modelValue="config[item.id] === true"
+          @update:modelValue="val => onSwitchChange(item, val)"
+        />
+        <span v-if="item.consent && airPending" class="earth-value">Starting...</span>
       </div>
-      <BngSwitch
-        v-else-if="item.type === 'bool'"
-        :modelValue="config[item.id] === true"
-        @update:modelValue="val => onSwitchChange(item, val)"
-      />
       <BngSlider
         v-else-if="item.type === 'float'"
         :min="item.min"
@@ -143,6 +137,18 @@
         <div class="earth-note" :class="{ 'is-error': pathMsg[item.what] && !pathMsg[item.what].ok }">{{ pathNote(item) }}</div>
       </div>
     </BngRow>
+    <!-- The consent box: a sibling below its row, not in the row's slot. The game's BngRow (bngRow.vue) keeps ONE
+         registered control, the latest; a BngButton in its slot registers itself and takes it from the switch (a click
+         on the switch then ran Cancel, and closing the box left the row with none, so the label and controller OK did
+         nothing). Out here the buttons find no row and are ordinary buttons (Codex r342air). -->
+    <div v-if="item.type === 'bool' && consentAsk === item.id" :ref="el => { consentBox = el }" class="earth-consent">
+      <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+      <div class="earth-inline">
+        <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+      </div>
+    </div>
+    </template>
 
     <!-- Developer: the overlay presets (session only) -->
     <div v-if="category.devPresets" class="earth-presets">
@@ -157,7 +163,7 @@
 </template>
 
 <script setup>
-import { computed, reactive } from "vue"
+import { computed, reactive, watch, nextTick } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
@@ -165,7 +171,7 @@ import {
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
   confirmClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
-  consentAsk, acceptConsent, cancelConsent,
+  consentAsk, acceptConsent, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
@@ -181,6 +187,12 @@ function setHelp(item) { help.value = item }
 function cancelClearCache() { cacheConfirm.value = false }
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
 const numberText = reactive({})
+// the consent box below the air traffic row: scrolled into view when it opens (null again once it closes)
+let consentBox = null
+watch(consentAsk, id => {
+  if (!id) return
+  nextTick(() => { if (consentBox && consentBox.scrollIntoView) consentBox.scrollIntoView({ block: "nearest", behavior: "smooth" }) })
+})
 function applyNumber(item) {
   const t = numberText[item.id]
   if (t === undefined) return

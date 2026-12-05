@@ -4,6 +4,7 @@
 // the setting pointed at in a page shows its help in the side card. Lua side: lua/ge/extensions/beamngEarth/settings.lua.
 import { ref, computed } from "vue"
 import { restartView } from "./earthRestart.js"
+import { consentNeeded, pendingActive } from "./airConsentView.js"
 
 // The settings the world server reads only when it starts (server/srvrestart.py): the page offers "Restart world server"
 // once one of them differs from the value the server started with (earthRestart.js)
@@ -531,6 +532,7 @@ export function applyState(state) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: "No answer from the server" } }
     pathBusy.value = ""
   }
+  if (airPending.value && !pendingActive(true, airPendingAt, Date.now(), status.value.airTraffic)) airPending.value = false
   if (state.dev) dev.value = state.dev
 }
 
@@ -608,11 +610,12 @@ export function onSliderChange(item, val) {
 
 export function onSwitchChange(item, val) {
   // a switch with a consent text (the live air traffic): turning it on asks first, in its row
-  if (item.consent && val === true && (config.value.airTrafficConsent || 0) < (status.value.airTrafficConsent || 1)) {
+  if (consentNeeded(item, val, config.value, status.value)) {
     consentAsk.value = item.id
     return
   }
-  if (item.consent && val !== true) consentAsk.value = ""
+  if (item.consent && val !== true) { consentAsk.value = ""; airPending.value = false }
+  if (item.consent && val === true) startAirPending()
   config.value[item.id] = val
   updateSetting(item.id)
 }
@@ -620,9 +623,13 @@ export function onSwitchChange(item, val) {
 // The consent box (consentAsk: the setting asking): Turn on records the consent version and turns it on (Lua side:
 // settings.uiAirTrafficConsent), Cancel leaves it off.
 export const consentAsk = ref("")
+export const airPending = ref(false)   // the air traffic was turned on and has not shown data yet ("Starting...")
+let airPendingAt = 0
+function startAirPending() { airPending.value = true; airPendingAt = Date.now() }
 export function acceptConsent() {
   const v = status.value.airTrafficConsent || 1
   consentAsk.value = ""
+  startAirPending()
   lastWriteAt = Date.now()
   config.value.airTrafficConsent = v
   config.value.airTraffic = true
