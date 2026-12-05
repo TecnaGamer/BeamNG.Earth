@@ -57,13 +57,13 @@ function harness() {
   const nextTick = fn => Promise.resolve().then(fn || (() => {}))
   const factory = new Function('ref', 'computed', 'watch', 'onUnmounted', 'nextTick', 'setTimeout', 'clearTimeout',
     'engineLua', 'query', 'results', 'searchMsg', 'state', 'view', 'follow', 'sm', 'mm', 'w', 'h', 'screen',
-    'toArray', 'luaStr', 'document', 'searchEl', 'setGps', 'askTeleport',
-    handlers + '\nreturn { liveSearch, searchCategory, clearSearch, moveResult, previewResult, leaveResult, selectResult, onSearch, pickResult, searching, searchWide, resultIndex, hoverIndex, searchPreview, searchFocused, searchToolsVisible, searchPanelVisible, searchFocusOut };')
+    'toArray', 'luaStr', 'document', 'searchEl', 'setGps', 'askTeleport', 'addStopAt',
+    handlers + '\nreturn { liveSearch, searchCategory, clearSearch, moveResult, previewResult, leaveResult, selectResult, onSearch, pickResult, searching, searchWide, resultIndex, hoverIndex, searchPreview, searchFocused, searchToolsVisible, searchPanelVisible, searchFocusOut, searchPicked, categoriesOpen };')
   const api = factory(ref, fn => ({ get value() { return fn() } }), (r, fn) => { r.watcher = fn },
     fn => unmount.push(fn), nextTick, (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId },
     id => timers.delete(id), (script, cb) => calls.push({ script, cb }), query, results, searchMsg, state, view,
     follow, sm, mm, ref(800), ref(600), () => ({ x: 300, y: 200 }), a => Array.isArray(a) ? a : [],
-    JSON.stringify, document, ref(null), (...args) => gps.push(args), () => {})
+    JSON.stringify, document, ref(null), (...args) => gps.push(args), () => {}, () => {})
   return { ...api, query, results, searchMsg, calls, gps, timers, unmount,
     tick: async () => { await nextTick(); await nextTick() },
     run: delay => { const job = [...timers].find(([, t]) => t.delay === delay); assert.ok(job, `timer ${delay}`); timers.delete(job[0]); job[1].fn() } }
@@ -139,6 +139,37 @@ function harness() {
   assert.match(h.calls[2].script, /uiGeocode\("forest", true\)/)
   h.onSearch()
   assert.equal(h.calls.length, 3, 'repeated Enter while wider search runs cannot select old results')
+}
+{
+  // A picked result closes the chips panel over the GPS bar and keeps its name (tq284).
+  const h = harness()
+  h.searchFocused.value = true
+  h.query.value = 'portofino'; await h.tick()
+  assert.equal(h.searchToolsVisible.value, true)
+  h.categoriesOpen.value = true
+  h.pickResult({ ...nearby, name: 'Portofino Hotel' })
+  await h.tick()
+  assert.equal(h.query.value, 'Portofino Hotel', 'the name stays in the box')
+  assert.equal(h.searchToolsVisible.value, false, 'chips hidden after a pick')
+  assert.equal(h.searchPanelVisible.value, false)
+  assert.equal(h.searchFocused.value, false)
+  assert.equal(h.categoriesOpen.value, false)
+  h.pickResult({ ...nearby, name: 'Stop B' }, true)
+  assert.equal(h.searchToolsVisible.value, false, 'a stop pick hides them too')
+  h.searchFocused.value = true; h.searchPicked.value = false      // the input's focusin handler
+  assert.equal(h.searchToolsVisible.value, true, 'focus brings them back')
+  h.pickResult(nearby); await h.tick()
+  h.query.value = 'Test Circuit x'; await h.tick()                 // typing
+  assert.equal(h.searchPicked.value, false)
+  assert.equal(h.searchToolsVisible.value, true, 'typing brings them back')
+  h.pickResult(nearby); await h.tick()
+  h.clearSearch(); await h.tick()
+  assert.equal(h.searchPicked.value, false, 'clear resets')
+  assert.equal(h.query.value, '')
+  assert.equal(h.searchToolsVisible.value, false)
+  h.searchCategory(sm.QUICK[0]); await h.tick()
+  assert.equal(h.searchToolsVisible.value, true, 'a chip query shows the panel again')
+  assert.match(source, /@focusin="searchFocused = true; searchPicked = false"/, 'focusing the search clears the pick')
 }
 console.log('mapsearch presentation, chips, navigation, stale responses, empty/error states and teardown: OK')
 
