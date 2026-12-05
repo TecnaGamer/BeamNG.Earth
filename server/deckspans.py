@@ -49,7 +49,8 @@ WAIT_KEYS = 8           # pose.deckWait: road geotile keys taken at most
 # road_geo) starts anyway on this same pose's own rules, so naming it changes nothing but its rank: a member of THIS
 # pose's car route (roads.geo_wanted on the frame, position, velocity and reach tree road_geo uses, so deck_first's
 # eligibility union adds nothing), the ground not being built (eligible is then the whole wanted set), no generation
-# swap running (deck_first's swap_required keep and a swap start's swap_required add never see a lane tile), not sent,
+# swap or stale state at all (swap_busy: from the stale version shown through the swap's terrain staging to its commit
+# or abort; deck_first's swap_required keep and a swap start's swap_required add never see a lane tile), not sent,
 # building or cooling down (never the guard's immediate retry); and at most LANE_MAX of the tiles it named in flight,
 # counted by the tracker's own building set until the tracker retires each job (LaneJobs), whatever the Spans snapshot
 # (the cells read round the car) holds by then.
@@ -306,6 +307,32 @@ def lane_path(tree, x, y, vx, vy, reach_m):
     return np.array([[x, y, 0.0], [x + vx / v * reach_m, y + vy / v * reach_m, reach_m / v]], np.float64)
 
 
+def swap_busy(tr, anchor=None, conn=None):
+    """Any generation swap / stale-version state on the road tracker tr, the anchor or the connection (earthd
+    Connection.stale_run / stale_swap, roads.GeoTracker.swap_begin .. swap_end): the bridge lane is off while it is
+    true. The one definition (Codex r304b P2: stale_swap sets anchor.swap_gate and awaits the replacement terrain
+    builds before tr.swap is set, swap_required is filled or terrain_wait counts the block requests held at the gate;
+    a lane start then took the last road slot and the swap waited on it). The union of:
+      anchor.stale       an older version shown (Server.stale_probe), its swap pending or given up
+      anchor.swap_gate   stale_swap running, from before its terrain builds to its commit or abort
+      anchor.stale_fresh a block being built as this version's inside the gate
+      conn.swap_token    stale_swap between its barrier ('swap_begin') and its end
+      tr.swap / swap_required / swap_sealed / swap_error / redo
+                         the tracker's swap (swap_begin .. swap_end; redo is filled by redo_all only inside one)
+    Not in it, by review (tests/test_bridgelane304 SwapInventoryTest lists every one): anchor.stale_held / stale_why /
+    stale_terminal / stale_missing / stale_fut / stale_closed (history or the probe, never reset after a commit: anchor
+    .stale covers them while they matter), conn.swap_done (never reset: swap_token covers the same window),
+    tr.swap_epoch (a counter) and the tracker's other swap_* tables (filled only while tr.swap is set)."""
+    if anchor is not None and (getattr(anchor, "stale", None) or getattr(anchor, "swap_gate", None) is not None
+                               or getattr(anchor, "stale_fresh", None)):
+        return True
+    if conn is not None and getattr(conn, "swap_token", None) is not None:
+        return True
+    return tr is not None and bool(getattr(tr, "swap", None) is not None or getattr(tr, "swap_required", None)
+                                   or getattr(tr, "swap_sealed", False) or getattr(tr, "swap_error", None) is not None
+                                   or getattr(tr, "redo", None))
+
+
 class LaneJobs:
     """The lane's tiles in flight (event loop only, one per connection): the keys it named in a pose's deckWait, each
     held while the road tracker's building set has it, i.e. until the tracker retires that job (its build ended,
@@ -330,9 +357,10 @@ class LaneJobs:
         self.keys.add(key)
 
 
-def lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, ground_busy, now, inflight=0):
+def lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, ground_busy, now, inflight=0, anchor=None, conn=None):
     """(the road geotile to start first or None, [the first LANE_MAX unsent bridge tiles on the path]). Pure: reads
-    the road tracker tr (aid, sent, building, retry, swap state), the Spans snapshot lane (aid, x, y, {key: steps}),
+    the road tracker tr (aid, sent, building, retry), swap_busy(tr, anchor, conn) (the anchor aid and the connection;
+    every swap / stale state: nothing while it is true), the Spans snapshot lane (aid, x, y, {key: steps}),
     car: THIS pose's car route {key: m} as road_geo makes it (roads.geo_wanted; or a callable giving it, asked only
     past the cheap gates), and inflight: LaneJobs.inflight. A tile qualifies when this pose's route has it within
     LANE_S of driving and a bridge step of it lies on the predicted path (PATH_TOL_M, PATH_ALIGN), not behind the car,
@@ -345,8 +373,8 @@ def lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, ground_busy, now, i
     laid, lx, ly, bridges = lane
     if laid != aid or not bridges or getattr(tr, "aid", None) != aid:
         return None, []
-    if getattr(tr, "swap", None) is not None or getattr(tr, "swap_required", None):
-        return None, []             # (a swap waits for every start: roads.GeoTracker.swap_begin / start)
+    if swap_busy(tr, anchor, conn):
+        return None, []             # (a swap waits for every start and for its terrain: swap_busy)
     v = dmath.hypot(vx, vy)
     if v < LANE_MIN_V or dmath.hypot(x - lx, y - ly) > RADIUS_M:
         return None, []

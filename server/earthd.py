@@ -12893,8 +12893,10 @@ class Connection:
         dropped below reach.MIN_V as there; its tile keys are kept per tree, so road_geo's ask is then a lookup); the
         rule of what it may start is deckspans' (LANE_ON's comment). Scheduling only: the message's other fields, the
         tracker and every job argument are as without it; off (None, the message untouched) by BNGE_BRIDGE_LANE=0, with
-        no deck guard / map data / snapshot, for another anchor, while not following, on the map, during a teleport or
-        a generation swap, while the guard waits on a tile or while the ground is built."""
+        no deck guard / map data / snapshot, for another anchor, while not following, on the map, during a teleport,
+        in any generation swap or stale state (deckspans.swap_busy on the tracker, this anchor and this connection:
+        from stale_swap's terrain staging on, Codex r304b), while the guard waits on a tile or while the ground is
+        built."""
         msg = self.__dict__.pop("_lane_msg", None)
         d = getattr(self, "decks", None)
         lane = getattr(d, "lane", None)
@@ -12922,7 +12924,7 @@ class Connection:
             path = deckspansmod.lane_path(tree, x, y, vx, vy, deckspansmod.LANE_S * v)
             clock = getattr(tr, "clock", None) or time.monotonic
             key, plan = deckspansmod.lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, self.terrain_wait > 0,
-                                               clock(), inflight)
+                                               clock(), inflight, anchor=self.s.anchors[aid], conn=self)
         except Exception as e:          # (no lane: today's order)
             log.debug("bridge lane: %s: %s", type(e).__name__, e)
             return None
