@@ -1303,7 +1303,9 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
     if c and c > mc then mc = c end
   end
   t.maxCap = mc
-  t.everScanned = old and old.everScanned or nil
+  -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
+  -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
+  -- scanned again and the new rows applied, not skipped with the previous payload's flag)
   setTile(key, t)
   dirty = true
   if M.onKeepupTile then M.onKeepupTile(key, t) end       -- (keepup.lua: a debug recorder, off unless a tool starts it)
@@ -1871,7 +1873,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
         -- (a moved geotile emptied: made again at its placement, the Forest back where it was made)
         if f then f:setPosRot(0, 0, 0, 0, 0, 0, 1) end
         t.flush, t.moved, t.madePl, t.madeYaw = nil, nil, t.pl, nil
-        t.shown, t.band, t.near, t.pending, t.scan = 0, nil, nil, true, nil
+        t.shown, t.band, t.near, t.pending, t.scan, t.farScan = 0, nil, nil, true, nil, nil
         M.geoFlushed = M.geoFlushed + 1
         dirty = true
       elseif not left then
@@ -1933,40 +1935,51 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     local key = tileList[li]
     local t = tiles[key]
     if (not t.geo and t.anchor ~= anchorId) or t.drop or t.flush then goto continue end     -- still being emptied
-    -- (quick reject: a tile scanned at least once, nothing pending or moved, no focus solid for, whose every
-    -- distance that can change its want / band / near - the rings' boundaries, its groups' caps plus the
-    -- furniture lead, the solid radius - lies beyond its radius from the car and the view, is in its settled
-    -- far state: skipping it changes nothing. The pass then scans a drive's ~5,500 tiles only out to that
-    -- radius, not all of them, every EVERY_N-th frame)
-    if rejectOK and t.everScanned and not t.moved and not t.pending and not t.byFocus then
+    -- (quick reject: a tile whose last completed row pass was already beyond every distance that can change
+    -- its want / band / near - the rings' and TILE_CAP's boundaries, its groups' caps plus the furniture lead,
+    -- the car's collision radius with its hysteresis, a focus's solid radius - holds the settled far targets in
+    -- t.shown / t.band / t.near (t.farScan, set where the row pass completes), so if its distances from the car
+    -- and the view are beyond them now as well, skipping it changes nothing. Tiles pending, moved or focus-solid
+    -- are always visited, so a queued transition is finished before the tile can be skipped; a resent tile starts
+    -- without the flag (addTile) and is scanned again. band itself sums the global caps out to 6,000 m, but no row
+    -- decision reads it - rows read their own group's cap against capD, and beyond the radius capD is beyond
+    -- every cap of the tile's groups. The pass then scans a drive's ~5,500 tiles only out to that radius, not
+    -- all of them, every EVERY_N-th frame)
+    if rejectOK and t.farScan and not t.moved and not t.pending and not t.byFocus then
       local h = t.half or 128
       local ax = math.abs(player.x - t.cx) - h
       if ax < 0 then ax = 0 end
       local ay = math.abs(player.y - t.cy) - h
       if ay < 0 then ay = 0 end
+      local car2 = ax * ax + ay * ay
       local R = ringMaxD
       local mc = t.maxCap or 0
       if mc > R then R = mc end
       if t.furn then R = R + M.PROP_LEAD_MAX_M end
       R = R + 512                    -- (past the last boundary by two tile widths: a crossing is caught on the way)
-      if ax * ax + ay * ay > R * R then
+      local R2 = R * R
+      if car2 > R2 then
         local skip = not view
         if view then
           local vx = math.abs(view.x - t.cx) - h
           if vx < 0 then vx = 0 end
           local vy = math.abs(view.y - t.cy) - h
           if vy < 0 then vy = 0 end
-          skip = vx * vx + vy * vy > R * R
+          skip = vx * vx + vy * vy > R2
         end
+        -- (the car's effective collision radius at the current speed - reachRadius with REACH on - plus its
+        -- hysteresis: near can still reach out that far, and the tile's solid items change with it)
+        if skip and (car2 <= reachR * reachR or (t.near and car2 <= (reachR + M.SOLID_HYST_M) ^ 2)) then skip = false end
         if skip and #foci > 0 then
-          local fr = M.SOLID_M + M.SOLID_HYST_M
+          local fr = M.SOLID_M + (t.near and M.SOLID_HYST_M or 0)
+          local fr2 = fr * fr
           for _, f in ipairs(foci) do
             if f.trees then
               local fx = math.abs(f.x - t.cx) - h
               if fx < 0 then fx = 0 end
               local fy = math.abs(f.y - t.cy) - h
               if fy < 0 then fy = 0 end
-              if fx * fx + fy * fy <= fr * fr then skip = false; break end
+              if fx * fx + fy * fy <= fr2 then skip = false; break end
             end
           end
         end
@@ -2235,7 +2248,14 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       end
       t.band = band
       t.near = near
-      t.everScanned = true
+      -- (the quick reject's flag: this row pass completed at these targets; farScan marks that it completed
+      -- beyond every boundary (want is constant there), so the tile's shown / band / near are its settled far
+      -- targets - the reject tests the tile's current distances against the same radius)
+      local R = ringMaxD
+      local mc = t.maxCap or 0
+      if mc > R then R = mc end
+      if t.furn then R = R + M.PROP_LEAD_MAX_M end
+      t.farScan = (dist > R + 512) and not near or nil
       if skipped then t.pending = true; t.scan = { from = skipped, want = want, band = band, near = near }; dirty = true end
     end
     ::nexttile::

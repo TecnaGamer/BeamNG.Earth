@@ -538,8 +538,94 @@ trees.setFoci({ { x = 10368, y = 128, r = 100, trees = true } })
 trees.scanSkipped = 0
 trees.update(3, { x = 50, y = 50 })      -- a focus within SOLID_M of the far tile: it is scanned (solid for it)
 T.check(trees.scanSkipped == 0, 'a tile near a collision focus is not skipped: skipped=' .. tostring(trees.scanSkipped))
+T.check(solidCount() == count() and count() == 70, '... and its shown items collide for the focus: solid=' .. solidCount() .. ' of ' .. count())
 trees.setFoci({})
 trees.clear()
+
+-- a resent tile (same key, new rows, the old items kept) starts without the quick-reject flag and is scanned
+-- again: a row's rank changed past the far threshold loses its item, which a skipped scan would have left standing
+trees.clear()
+tile('40_0', 4, 50)                      -- far at (10368, 128), car at (50, 50): want 0.2, its first 20 ranks made
+trees.update(3, { x = 50, y = 50 })
+T.check(count() == 20, 'the far tile at its far rank: ' .. count())
+T.check(trees.debugTiles()['3:40_0'].farScan == true, 'a row pass completed beyond every boundary: farScan set')
+local resend = {}
+for i = 0, 49 do resend[#resend + 1] = { 0, i, 10, 5, 0, 1, 4, i == 10 and 0.3 or i / 50 / 2 } end   -- row 10: rank 0.10 -> 0.30
+trees.onRows(3, '40_0', resend, {})
+T.check(trees.debugTiles()['3:40_0'].farScan == nil, 'the resent payload starts without the flag')
+trees.scanSkipped = 0
+trees.update(3, { x = 56, y = 50 })      -- a pass (over RECHECK_M), no jump
+T.check(trees.scanSkipped == 0 and count() == 19,
+  'the resent tile is scanned again and the new rows applied: ' .. count() .. ' skipped=' .. tostring(trees.scanSkipped))
+T.check(trees.debugTiles()['3:40_0'].farScan == true, '... and the flag set again once its pass completed')
+trees.clear()
+
+-- returning from a distant free camera to the car (view nil): the tile the camera was on was shown in full, but
+-- its last completed pass was not a far one, so it is scanned again and thinned - not skipped with a stale state
+trees.clear()
+tile('40_0', 4, 50)
+trees.update(3, { x = 50, y = 50 }, { x = 10368, y = 128 })   -- the camera on the far tile: all 50 shown
+T.check(count() == 50, 'the tile under the distant view shown in full: ' .. count())
+trees.scanSkipped = 0
+trees.update(3, { x = 56, y = 50 })      -- the camera back at the car (view nil), 6 m on: a pass, no jump
+T.check(count() == 20 and trees.scanSkipped == 0,
+  'view nil again: the tile is scanned (its last pass was not far) and thinned to its far rank: ' .. count()
+  .. ' skipped=' .. tostring(trees.scanSkipped))
+T.check(solidCount() == 0, '... and nothing collides (no focus, the car far): solid=' .. solidCount())
+-- ... and once it is settled far (farScan set), a focus coming within SOLID_M of it still keeps it scanned
+trees.setFoci({ { x = 10368, y = 128, r = 100, trees = true } })
+trees.scanSkipped = 0
+trees.update(3, { x = 62, y = 50 })
+T.check(trees.scanSkipped == 0 and solidCount() == count() and count() == 20,
+  'a focus within SOLID_M of a settled far tile: scanned, its items solid: skipped=' .. tostring(trees.scanSkipped)
+  .. ' solid=' .. solidCount() .. ' of ' .. count())
+trees.setFoci({})
+trees.clear()
+
+-- a jump whose first pass runs out of rows budget: the tile left untouched that pass (not pending, its shown
+-- still the old near target) is scanned next pass, not skipped - its last completed pass was near, not far
+trees.clear()
+tile('0_0', 4, 50)                       -- at (128, 128) and tile('1_0') at (384, 128): both near the car
+tile('1_0', 4, 50)
+trees.update(3, { x = 50, y = 50 })
+T.check(count() == 100, 'both near tiles in full: ' .. count())
+local savedRows = trees.ROWS_PER_FRAME
+trees.ROWS_PER_FRAME = 0                 -- the first ordered tile uses the rows budget, the rest wait untouched
+trees.update(3, { x = 50, y = 3050 })     -- a ~3 km jump: every tile scanned that pass (the guard)...
+T.check(count() == 70, '... the nearest thinned, the budget then stopped the pass: ' .. count())
+trees.ROWS_PER_FRAME = savedRows
+trees.scanSkipped = 0
+trees.update(3, { x = 56, y = 3050 })     -- no jump now: the left-over tile is scanned, not skipped
+T.check(count() == 40 and trees.scanSkipped == 1,
+  'the tile left untouched by the budgeted pass is scanned next pass: ' .. count()
+  .. ' skipped=' .. tostring(trees.scanSkipped))
+trees.clear()
+
+-- with REACH on, the cutoff accounts for the effective collision radius at speed and its hysteresis: a tile
+-- beyond the rings' radius but within reachRadius of the fast car is near (its items solid), not skipped
+do
+  local realRoads = package.loaded['beamngEarth/roads']
+  package.loaded['beamngEarth/roads'] = { behindDir = function() return nil end,
+    behindBy = function() return 0 end, requestCollision = function() end, requestLate = function() end }
+  trees.REACH = true
+  local savedLead = trees.SOLID_LEAD_S
+  trees.SOLID_LEAD_S = 40                  -- reachRadius(60 m/s) = 2400 m
+  trees.clear()
+  tile('9_0', 4, 50)                      -- at (2432, 128): 2254 m from the car at (50, 50), beyond 1500+512
+  trees.update(3, { x = 50, y = 50, speed = 0 })    -- parked: reachR = SOLID_M, the tile far
+  T.check(count() == 20, 'parked: the far tile at its far rank: ' .. count())
+  local ft9 = trees.debugTiles()['3:9_0']
+  T.check(ft9.farScan == true and ft9.near == false, '... farScan set, not near')
+  trees.scanSkipped = 0
+  trees.update(3, { x = 56, y = 50, speed = 60 })   -- 60 m/s: reachR 2400 m reaches the tile (2254 m)
+  T.check(trees.scanSkipped == 0 and count() == 20 and solidCount() == count(),
+    'REACH at speed: the tile within reachRadius is not skipped, its items solid: skipped='
+    .. tostring(trees.scanSkipped) .. ' solid=' .. solidCount())
+  trees.SOLID_LEAD_S = savedLead
+  trees.REACH = false
+  package.loaded['beamngEarth/roads'] = realRoads
+  trees.clear()
+end
 
 -- origin rebase: a tile's Forest takes the rebase's transform and its items stay until the new anchor's tiles over it
 -- are filled (2026-10-17: every tree went at a rebase and came back over ~25 s)
