@@ -327,6 +327,22 @@ class SplitLaunchOptionsTest(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(launcher.split_launch_options(""), ({}, [], []))
 
+    def test_quoted_values_as_the_shell_gives_them(self):
+        # (r290) Steam runs the line in a shell: the README's quoted LD_PRELOAD is one variable without its quotes
+        line = 'LD_PRELOAD="/p/tools/gcpatch/build/libbngearth_gcpatch.so:$LD_PRELOAD" MANGOHUD_CONFIG="a b" %command% -x'
+        self.assertEqual(launcher.split_launch_options(line),
+                         ({"LD_PRELOAD": "/p/tools/gcpatch/build/libbngearth_gcpatch.so:$LD_PRELOAD",
+                           "MANGOHUD_CONFIG": "a b"}, [], ["-x"]))
+        self.assertEqual(launcher.launch_env({"LD_PRELOAD": "/a.so"}, {"P": "$LD_PRELOAD:${HOME}x", "Q": "$UNSET"}),
+                         {"P": "/a.so:x", "Q": ""})
+
+    def test_unbalanced_quote_as_before(self):
+        self.assertEqual(launcher.split_launch_options('A="b %command%'), ({"A": '"b'}, [], []))
+
+    def test_options_after_the_command_split_at_spaces(self):
+        # (the Windows start reads them too: a shell's backslash rules would eat C:\ paths)
+        self.assertEqual(launcher.split_launch_options('X=1 %command% -userpath C:\\u')[2], ["-userpath", "C:\\u"])
+
 
 class SteamRunningTest(unittest.TestCase):
     """steam_running sees a Flatpak Steam although its steam.pid names a pid inside its own PID namespace (the
@@ -852,6 +868,112 @@ class ShaderFlagRoutesTest(unittest.TestCase):
         proc = self.start(spy, launch=self.launch(mode="folder", store="other"), steam_running=False)
         self.assert_flagged(spy.popens[0])
         self.assertTrue(launcher.started_with_shader_flag(proc))
+
+
+@unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")
+class GamePreloadRoutesTest(unittest.TestCase):
+    """r290 whole invariant on every native Linux start the launcher spawns (start_game's, direct_start's): the game's
+    LD_PRELOAD holds exactly the library the launcher selected (first) and no other copy of the gcpatch library, none
+    with --no-gcpatch, whatever the inherited environment and Steam's launch options (the README's quoted line among
+    them) say; every other library of the winning list stays, in order, unquoted and expanded; "with the grass patch"
+    is printed exactly when the library is passed."""
+
+    LIB = "/d/gcpatch/libbngearth_gcpatch.so"
+    OLD = "/src/tools/gcpatch/build/libbngearth_gcpatch.so"
+    INHERITED = {"none": None, "other": "/i/other.so", "old copy": OLD, "old copy and other": f"/i/other.so {OLD}",
+                 "the selected one": LIB}
+    OPTIONS = {
+        "none": "",
+        "README line": f'LD_PRELOAD="{OLD}:$LD_PRELOAD" %command%',
+        "README braces": f'LD_PRELOAD="{OLD}:${{LD_PRELOAD}}" gamemoderun %command% -console',
+        "another library": "LD_PRELOAD=/o/mangohud.so %command%",
+        "empty": "LD_PRELOAD= %command%",
+        "unquoted copy and more": f"LD_PRELOAD={OLD}:/o/x.so DRI_PRIME=1 %command%",
+    }
+    ROUTES = {"steam running": {}, "own folder": {"steam_running": False, "own": "/g/BeamNG"},
+              "game mode": {"gamescope": True}, "direct": {"direct": True}}
+
+    def start(self, use_gcpatch, inherited, line, steam_running=True, own=None, gamescope=False, direct=False):
+        spy, envs, rows, says = StartSpy(), [], [], []
+
+        def popen(argv, **kw):
+            envs.append(dict(kw.get("env") or {}))
+            return spy.popen(argv, **kw)
+
+        environ = {"BNGE_GAME_ARGS": "", "BNGE_GAME_WRAPPER": ""}
+        launch = None
+        if direct:
+            inst = launcher.gameinstall.Install("/g/BeamNG", "steam", "steam")
+            launch = launcher.gameinstall.Launch(inst, "native", "/u/BeamNG.drive", "direct", "direct", EXE)
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=own), \
+                mock.patch.object(launcher.apppaths, "in_steam_library", return_value=False), \
+                mock.patch.object(launcher, "linux_game_exe", return_value=EXE), \
+                mock.patch.object(launcher, "sandboxed_game", return_value=False), \
+                mock.patch.object(launcher, "steam_running", return_value=steam_running), \
+                mock.patch.object(launcher, "gcpatch_lib", return_value=self.LIB), \
+                mock.patch.object(launcher, "steam_runtime", return_value=None), \
+                mock.patch.object(launcher, "under_gamescope", return_value=gamescope), \
+                mock.patch.object(launcher, "steam_overlay_lib", return_value="/s/overlay.so"), \
+                mock.patch.object(launcher, "DIRECT_FAIL_S", 0.01), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(launcher, "row", side_effect=lambda *a: rows.append(" ".join(map(str, a)))), \
+                mock.patch.object(launcher, "say", side_effect=lambda *a: says.append(" ".join(map(str, a)))), \
+                mock.patch.object(launcher, "problem"), \
+                mock.patch.object(launcher.os.path, "isfile", return_value=True), \
+                mock.patch.object(launcher.subprocess, "Popen", popen), \
+                mock.patch.dict(os.environ, environ):
+            os.environ.pop("LD_PRELOAD", None)
+            if inherited is not None:
+                os.environ["LD_PRELOAD"] = inherited
+            launcher.start_game(use_gcpatch, user_dir="/u/BeamNG.drive/current",
+                                steam_args=launcher.split_launch_options(line), launch=launch)
+        self.assertEqual(len(envs), 1, spy.popens)
+        return envs[0], rows, says
+
+    def test_whole_invariant(self):
+        for route, kw in self.ROUTES.items():
+            for iname, inherited in self.INHERITED.items():
+                for oname, line in self.OPTIONS.items():
+                    for use in (True, False):
+                        with self.subTest(route=route, inherited=iname, options=oname, gcpatch=use):
+                            env, rows, says = self.start(use, inherited, line, **kw)
+                            got = env["LD_PRELOAD"].split(":") if "LD_PRELOAD" in env else []
+                            self.assertNotIn("", got, env.get("LD_PRELOAD"))
+                            copies = [e for e in got if os.path.basename(e) == launcher.GCPATCH_NAME]
+                            self.assertEqual(copies, [self.LIB] if use else [])
+                            if use:
+                                self.assertEqual(got[0], self.LIB)
+                                self.assertEqual(env.get("BNGEARTH_USER_DIR"), "/u/BeamNG.drive/current")
+                            for e in got:
+                                self.assertFalse(set(e) & set("\"'$ "), e)
+                            # every other library of the winning list (the launch options' when they set it), in order
+                            raw = launcher.launch_env({"LD_PRELOAD": inherited or ""},
+                                                      launcher.split_launch_options(line)[0]).get(
+                                "LD_PRELOAD", inherited or "")
+                            listed = [e for e in raw.replace(" ", ":").split(":") if e]
+                            want = [e for e in listed if os.path.basename(e) != launcher.GCPATCH_NAME]
+                            if kw.get("gamescope"):
+                                want = ["/s/overlay.so"] + [e for e in want if e != "/s/overlay.so"]
+                            self.assertEqual([e for e in got if e not in copies], want)
+                            patched = any("with the grass patch" in r for r in rows)
+                            self.assertEqual(patched, use, rows)
+                            dropped = [x for x in says if "another copy of the engine patch library" in x]
+                            # each copy that is not passed is said (the selected one too, with --no-gcpatch)
+                            self.assertEqual(len(dropped), len([e for e in listed if os.path.basename(e) ==
+                                                                launcher.GCPATCH_NAME and not (use and e == self.LIB)]),
+                                             says)
+
+    def test_readme_line_reaches_the_game_as_the_selected_library(self):
+        env, rows, _ = self.start(True, "/i/other.so", self.OPTIONS["README line"])
+        self.assertEqual(env["LD_PRELOAD"], f"{self.LIB}:/i/other.so")
+        self.assertIn("Game starting  (with the grass patch)", rows)
+
+    def test_no_gcpatch_passes_no_copy(self):
+        env, rows, says = self.start(False, self.OLD, self.OPTIONS["README line"])
+        self.assertIsNone(env.get("LD_PRELOAD"))      # (not the whole env in a failure message)
+        self.assertFalse(any("grass patch" in r for r in rows))
+        self.assertTrue(any("--no-gcpatch: it gets none" in x for x in says), says)
 
 
 class WindowsRoutesUnflaggedTest(unittest.TestCase):
