@@ -1291,7 +1291,7 @@ class LeaseInterface(unittest.TestCase):
 
     def test_numbers_and_names_agree(self):
         # (at least 696, not exactly: a later branch renumbers on top at merge, roadgen to 697; adversarial pass)
-        self.assertEqual(fast.MIN_VERSION, 698)    # the floor is pinned: 697 (the roads' number) is refused
+        self.assertGreaterEqual(fast.MIN_VERSION, 698)    # the floor stays above 697 (the roads' number, refused); 699: roadtone's 10-column tone rows (tq340)
         self.assertGreaterEqual(fast.MIN_VERSION, 696)
         self.assertGreaterEqual(fast._ef.VERSION, fast.MIN_VERSION)
         self.assertEqual((fast.FAR_LEASE_ABI, farowner.FAR_LEASE_ABI, earthd.Server.FAR_LEASE_ABI,
