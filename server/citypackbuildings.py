@@ -15,8 +15,10 @@ b. A pack id is its folder's name: lowercase letters, digits and underscores; "o
 when this module is imported (the server's start): a missing or broken pack stops the server with an error naming the
 pack and the file. A pack that is shipped but not enabled is never loaded; a broken pack.json there is only reported.
 
-Left to the stock generator: landmarks, building parts, steeples, decks and ships. Not drawn yet: shop signs, front
-walls and night windows.
+Where road clearance changes a building, its design follows (cleared).
+
+Left to the stock generator: landmarks, building parts, steeples, decks, ships, open roofs (canopies) and footprints
+split round a road's passage. Not drawn yet: shop signs, front walls and night windows.
 """
 from functools import lru_cache
 import hashlib
@@ -234,20 +236,23 @@ def adapt(spec, attrs):
     # (left to the stock generator: France's houses, steeples, parking decks, portals and ships, landmarks, parts off
     # the ground, and blocks round a courtyard: tile_buildings gives those their holes after plan(), which the kernel
     # does not draw)
-    if at is None or spec.fr_house or spec.steeple or spec.deck or attrs.get("portal") or attrs.get("ship") \
-            or attrs.get("landmark") or attrs.get("_holes") or (_num(attrs.get("min_height")) or 0.0) > 0.5:
-        return spec
     import buildings as b
+    if at is None or spec.cls in b.CANOPY_CLASSES or spec.fr_house or spec.steeple or spec.deck \
+            or attrs.get("portal") or attrs.get("ship") or attrs.get("landmark") or attrs.get("_holes") \
+            or (_num(attrs.get("min_height")) or 0.0) > 0.5:
+        return spec
     pack, lat, lon = at
     floors, height = _num(attrs.get("num_floors")), _num(attrs.get("height"))
     rgb = b.parse_color(attrs.get("facade_color"))
     got = _kernel(pack).citypack_classify(pack, json.dumps({
-        "ring": np.asarray(spec.ring, np.float64)[:, :2].tolist(), "lat": float(lat), "lon": float(lon),
+        "ring": np.asarray(spec.ring, np.float64)[:, :2].tolist(),
+        "lat": float(lat), "lon": float(lon),
         "seed": float(spec.seed), "cls": str(attrs.get("class") or "").lower(), "name": str(attrs.get("name") or ""),
         "facade_material": str(attrs.get("facade_material") or ""),
         "floors": int(floors) if floors else None, "height": height,
         "year": b._year_of(attrs.get("_year") or attrs.get("_osm_year")),
-        "facade_rgb": list(rgb) if rgb else None, "roof_shape": str(attrs.get("roof_shape") or "").lower()}))
+        "facade_rgb": list(rgb) if rgb else None,
+        "roof_shape": str(attrs.get("roof_shape") or "").lower()}))
     if got is None:
         return spec
     design, h = got
@@ -263,6 +268,31 @@ def adapt(spec, attrs):
     return spec
 
 
+def cleared(spec):
+    """Road clearance changed spec's ring, height or roof (buildings._clear_roads, _spec_copy): its design follows,
+    with nothing standing out from the walls (balconies and cornices would hang over the carriageway)."""
+    if not spec.citypack:
+        return
+    pack, design = spec.citypack
+    d = json.loads(design)
+    d["balcony"] = d["cornice"] = 0.0
+    span = (spec.min_h or 0.0) > 0.5
+    if abs(d["ground_h"] + (d["floors"] - 1) * d["floor_h"] - spec.height) > 1e-6:
+        floors = max(1, round(spec.height / d["floor_h"]))
+        d["floors"], d["ground_h"], d["floor_h"] = floors, spec.height / floors, spec.height / floors
+        if not span:                        # (a piece under the span: it ends where the span starts)
+            d["parapet"], d["setback_top"] = 0.0, 0
+    if span:
+        d["ground_band"] = d["upper_band"]  # (no doors or shopfronts over the road)
+    if spec.roof == "flat" and d["roof"] != "flat":
+        d["roof"], d["pitch"] = "flat", 0.0
+        flat = _manifest(pack).get("flat_roof")
+        if flat and d["roof_look"][0] in flat["instead_of"]:
+            d["roof_look"] = flat["look"]
+    spec.floors, spec.floor_h = d["floors"], spec.height / d["floors"]
+    spec.citypack = (pack, json.dumps(d))
+
+
 def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     """spec's building (adapt) on m as the kernel draws it: the same quad / tri / poly calls, replayed in order."""
     import buildings as b
@@ -270,11 +300,13 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
     d = json.loads(design)
     if spec.street:                 # (doors(): the footprint's walls facing a street near them)
         d["extras"]["fronts"] = [int(e) for e in spec.street]
-    bottom = gmin - (b.FOUNDATION_M if collision else b.SKIRT_LITE_M if lite else b.SKIRT_M)
+    mh = float(spec.min_h or 0.0)           # (over a road: from there up, as build()'s stock walls)
+    base = float(b.base_z(spec, gmin, gmax)) + mh
+    bottom = base if mh > 0.5 else gmin - (b.FOUNDATION_M if collision else b.SKIRT_LITE_M if lite else b.SKIRT_M)
     lod = "collision" if collision else "lite" if lite else "full"
     looks, ops, P, UV = _kernel(pack).citypack_draw(pack, json.dumps(d),
                                                     np.asarray(spec.ring, np.float64)[:, :2].ravel().tolist(),
-                                                    float(b.base_z(spec, gmin, gmax)), float(bottom), lod)
+                                                    base, float(bottom), lod)
     tok = [mats[b.custom_look(name, (r, g, bl))] for name, r, g, bl in looks]
     i = 0
     for k in range(0, len(ops), 3):
@@ -288,3 +320,5 @@ def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
         else:
             m.poly(pts, uv, tok[lk])
         i += n
+    if mh > 0.5:                            # its underside (the kernel draws none)
+        b._bld.bld_lid(m, np.asarray(b.drawn_ring(spec), np.float64), base, None, True, mats[spec.facade])

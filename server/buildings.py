@@ -4382,6 +4382,7 @@ def _spec_copy(spec, **kw):
     s = Spec(**{k: getattr(spec, k) for k in Spec.__slots__})
     for k, v in kw.items():
         setattr(s, k, v)
+    citypackbuildings.cleared(s)
     return s
 
 
@@ -4480,6 +4481,7 @@ def _clear_roads(items, carriageways, frame, x0, y0, elev, count):
                 pth = Path(r)
                 spec.holes = [h for h in spec.holes if pth.contains_points(np.asarray(h)[:, :2]).all()] or None
             spec.gring = gr
+            citypackbuildings.cleared(spec)
             items[k] = (spec, float(gr.min()), float(gr.max()))
     extra = _split_passages(items, split, seg, half, frame, x0, y0, elev, count, drop) if split else []
     if drop:
@@ -5446,6 +5448,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                     return []
     if len(rings) > 1:                  # the same building mapped twice: one of them (footprint_twins)
         rings, attrs, looks, mins = _drop_twins(rings, attrs, looks, mins)
+    unsplit = list(zip(rings, attrs)) if citypackbuildings.ON else []     # (before the passages split any)
     if bridges_xy or decks:             # a road bridge through a building: a passage (Tower Bridge's towers and gate)
         def ground_at(r, lowest=False):  # (a footprint's highest ground, base_z's (its lowest for a portal building))
             r = np.atleast_2d(np.asarray(r, np.float64))[:, :2]
@@ -5456,6 +5459,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         rings, attrs, looks, mins = _passages(rings, attrs, looks, mins, bridges_xy, decks, ground_at)
     if ROAD_PASSAGE_ON and passage_xy:     # a road mapped inside a building: a passage (a mall's covered way)
         rings, attrs, looks, mins = _road_passages(rings, attrs, looks, mins, passage_xy)
+    unsplit = {(id(r), id(a)) for r, a in unsplit}  # (a pack's buildings: those; split round a passage, stock)
     shared = _shared_walls(rings)
     cover = sum(_area2(r) / 2 for r, mh in zip(rings, mins) if mh <= 0.5) / ((x1 - x0) * (y1 - y0))
     town, dense = cover < TOWN_COVERAGE, cover > BRICK_WALK_COVERAGE
@@ -5546,7 +5550,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
                       _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
-        if citypackbuildings.ON and look is None and mh <= .5 and ok[i0:i1].all():
+        if (id(rings[k]), id(attrs[k])) in unsplit and look is None and mh <= .5 and ok[i0:i1].all():
             slat, slon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
             pack = citypackbuildings.pack_at(slat, slon)    # (a city pack's buildings: its footprint's own centre)
             if pack:

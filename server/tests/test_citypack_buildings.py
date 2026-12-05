@@ -257,6 +257,148 @@ class UseAndMaterialTest(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+def flat(la, lo):
+    return np.zeros(np.shape(la))
+
+
+def enters(mesh, lo, hi):
+    """Does any triangle of a build() / collision_mesh() result reach inside the box lo..hi (x, y, z)? Clipped, not
+    sampled: a wall across a way has every corner outside it."""
+    P, T = np.asarray(mesh[0], float), np.asarray(mesh[2])
+    for tri in P[T]:
+        poly = list(tri)
+        for axis in range(3):
+            for sign, edge in ((1.0, lo[axis]), (-1.0, -hi[axis])):
+                d = [sign * q[axis] - edge for q in poly]
+                out = []
+                for i, q in enumerate(poly):
+                    j = (i + 1) % len(poly)
+                    if d[i] > 0:
+                        out.append(q)
+                    if (d[i] > 0) != (d[j] > 0):
+                        out.append(q + (poly[j] - q) * (d[i] / (d[i] - d[j])))
+                poly = out
+                if not poly:
+                    break
+            if not poly:
+                break
+        if poly:
+            return True
+    return False
+
+
+def near_road(rings, attrs, at=PROVIDENCIA, elev=flat, **kw):
+    """tile_buildings of tile (0, 0) at `at` (the pack's area), the footprints rings with the attributes attrs."""
+    frame = geodesy.EnuFrame(*at)
+    records = [(f"c{i}", r, attrs) for i, r in enumerate(rings)]
+    return b.tile_buildings(frame, 0, 0, 256, 256, [layer(frame, records)], elev, **kw)
+
+
+@unittest.skipUnless(kernel(), "needs earthfast 700 (citypack/): python3 tools/build_native.py")
+class PassageTest(unittest.TestCase):
+    """No pack geometry, drawn or collision, in the way a road takes: STREET runs along y = 100, 8 m wide."""
+    STREET = (np.array([[-100.0, 100.0, 400.0, 100.0]]), np.array([4.0]))
+    WAY = ((-100.0, 96.5, 0.05), (400.0, 103.5, 4.45))    # (0.5 m in from its edges: a roof's eaves reach that far)
+    TOWER = {"class": "apartments", "num_floors": 20}
+
+    def drawn(self, items, way):
+        for name, mesh in (("drawn", b.build(items)), ("lite", b.build(items, lite=True)),
+                           ("collision", b.collision_mesh(items))):
+            self.assertFalse(enters(mesh, *way), f"the {name} mesh is in the way")
+
+    def pack(self, items):
+        return [(s, json.loads(s.citypack[1])) for s, _, _ in items if s.citypack]
+
+    def cleared(self, rings, attrs, outcome):
+        stats = {}
+        with packs("scl"):
+            whole = self.pack(near_road(rings, attrs))
+            items = near_road(rings, attrs, carriageways=self.STREET, clear_stats=stats)
+            self.assertGreaterEqual(stats.get(outcome, 0), 1, stats)
+            self.assertTrue(self.pack(items), "the pack's look kept")
+            self.drawn(items, self.WAY)
+        return whole, items
+
+    def test_a_cut_back_building_hangs_nothing_over_the_road(self):
+        whole, _ = self.cleared([rect(x, 102, 30, 15) for x in range(5, 245, 40)], self.TOWER, "osm_trimmed")
+        self.assertTrue(any(d["balcony"] > 0 for _, d in whole), "(the case: some have balconies)")
+
+    def test_a_cut_back_house_keeps_clear(self):
+        self.cleared([rect(x, 102.5, 12, 9) for x in range(5, 245, 20)], {"class": "house", "num_floors": 1},
+                     "osm_trimmed")
+
+    def test_a_tall_building_goes_over_the_road_from_the_passage_up(self):
+        _, items = self.cleared([rect(x, 80, 30, 40) for x in range(5, 245, 40)], self.TOWER, "osm_passage")
+        over = [s for s, _ in self.pack(items) if s.min_h > 0.5]
+        self.assertTrue(over)
+        with packs("scl"):
+            for s, gmin, gmax in items:
+                if s.citypack and s.min_h > 0.5:        # (a span: it ends over the way, closed underneath)
+                    top = b.base_z(s, gmin, gmax) + s.min_h
+                    for mesh in (b.build([(s, gmin, gmax)]), b.collision_mesh([(s, gmin, gmax)])):
+                        P = np.asarray(mesh[0])
+                        self.assertTrue(np.isclose(P[np.asarray(mesh[2])][:, :, 2], top, atol=1e-3).all(1).any())
+
+    def test_a_low_building_keeps_pieces_beside_the_road(self):
+        self.cleared([rect(x, 80, 20, 40) for x in range(5, 245, 40)], {"class": "house", "num_floors": 2},
+                     "osm_pieces")
+
+    def test_a_footprint_crossed_all_over_stands_over_the_road(self):
+        class Crossed:                       # (footprint_pieces gives up on every footprint)
+            def __init__(self, ef):
+                self.ef = ef
+
+            def __getattr__(self, name):
+                return getattr(self.ef, name)
+
+            def footprint_pieces(self, xy, off, *args):
+                n = len(off) - 1
+                return np.zeros((0, 2)), np.zeros(1, np.int64), np.zeros(0, np.int64), np.ones(n, np.uint8)
+        with patch.object(fast, "_ef", Crossed(fast._ef)):
+            self.cleared([rect(x, 80, 30, 40) for x in range(5, 245, 40)], self.TOWER, "osm_passage")
+
+    def test_an_open_tunnel_stays_open(self):
+        tunnel = b.RoadLines([np.array([[-50.0, 100.0], [300.0, 100.0]])])
+        tunnel.half.append(4.0)
+        with packs("scl"):
+            items = near_road([rect(x, 80, 30, 40) for x in range(5, 245, 40)], self.TOWER, tunnels_xy=tunnel)
+            self.assertTrue([s for s, _ in self.pack(items) if s.min_h > 0.5])
+            self.drawn(items, self.WAY)
+
+    def test_a_footprint_split_round_a_passage_stays_stock(self):
+        """A mapped road inside it, or a road bridge's deck through it (the piece under the deck: the kernel would give
+        it the map's floors, up through the deck)."""
+        road = [np.array([[20.0, 60.0], [20.0, 160.0]])]
+
+        def land(la, lo):                   # (5 m up: at 0 a footprint under a deck counts as over water, left out)
+            return np.full(np.shape(la), 5.0)
+        for name, kw in (("road", {"passage_xy": road}),
+                         ("deck", {"elev": land, "bridges_xy": road,
+                                   "decks": [(road[0], np.array([14.0, 14.0]), 6.0)]})):
+            def split_and_not(at=PROVIDENCIA):
+                items = near_road([rect(5, 85, 30, 30), rect(100, 85, 30, 30)],
+                                  {"class": "apartments", "height": 30.0, "num_floors": 10}, at, **kw)
+                return ([it for it in items if it[0].ring[:, 0].mean() < 60],
+                        [it for it in items if it[0].ring[:, 0].mean() > 60])
+            with self.subTest(name):
+                with packs():
+                    off, outside = digest(split_and_not()[0]), digest(sum(split_and_not(BALTIMORE), []))
+                with packs("scl"):
+                    split, other = split_and_not()
+                    self.assertGreater(len(split), 1)
+                    self.assertEqual(digest(split), off)
+                    self.assertTrue(other[0][0].citypack, "the one the road misses is ours")
+                    self.assertEqual(digest(sum(split_and_not(BALTIMORE), [])), outside)
+
+    def test_bridges_and_open_roofs_stay_stock(self):
+        for cls in ("bridge_structure", "shelter", "roof", "carport"):
+            with self.subTest(cls):
+                with packs():
+                    off = digest(near_road([rect(20, 80, 12, 30)], {"class": cls, "height": 20.0}))
+                with packs("scl"):
+                    self.assertEqual(digest(near_road([rect(20, 80, 12, 30)], {"class": cls, "height": 20.0})), off)
+
+
 class RobustnessTest(unittest.TestCase):
     def test_data_key_hashes_the_data_files_only(self):
         tmp = Path(tempfile.mkdtemp())
