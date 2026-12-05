@@ -2069,8 +2069,8 @@ class OverLimitTest(unittest.TestCase):
         """earthd's pools: over_limit_gate on the far tiles and the far buildings only (the block lanes, the road
         tiles and the photos are what the player waits for). Not the late pool (Codex r248b P1-3): a short-seat
         block's rebuild goes there (Server.block_pool) and stays in hm_inflight, where a request for the block joins
-        its future once its cached copy was evicted, and a live road geotile's retry goes there (short_geo): a held
-        job there was a player's wait behind the gate."""
+        its future once its cached copy was evicted, and with BNGE_LIVE_LATE=1 (earthd.LIVE_LATE, off since tq294) a
+        live road geotile's retry goes there (short_geo): a held job there was a player's wait behind the gate."""
         import re
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "earthd.py"), encoding="utf-8") as f:
             src = f.read()

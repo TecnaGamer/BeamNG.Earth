@@ -645,6 +645,14 @@ VIEW_ANCHOR_Q = 1 / 32          # the 3D map's view-only anchors' height quantum
 # s a road tile's job may run before it counts as hung and its processes are restarted, unless they still use CPU
 # (busy: waited for on, up to pools.HUNG_CEILING_X times this; central London's first visit, 2026-11-13)
 ROAD_TILE_TIMEOUT_S = float(os.environ.get("BNGE_ROAD_TILE_TIMEOUT", "") or 300.0)
+# BNGE_LIVE_LATE=1: a live road geotile's rebuild after a short build goes to the late pool (retry_live: its lidar
+# waited for, a fresh planning state), as 1.11.0 did. Off by default (tq294): there it queued behind late jobs of up to
+# LATE_TIMEOUT_S and held one of the tracker's BUILD_PER_POSE slots meanwhile, four such waits starving every tile the
+# mod lacked (the loading line stuck at 94-97 %); a swap's rebuilds keep that route (build_roads_geo). Scheduling only:
+# the road pool runs the same job with the same arguments as a first build; its content is LateWork's kept copy once
+# there (blockworker._geo_content reads the revisit cache first), and a short result is never kept, so which pool runs
+# it enters no key and no kept byte.
+LIVE_LATE = os.environ.get("BNGE_LIVE_LATE") == "1"
 # s past ROAD_TILE_TIMEOUT_S a road process's job may run before its pool's watchdog restarts the processes (pools
 # hung_s): the road tiles' own wait recycles first; this catches jobs whose waiters have no timeout (GitHub #1058)
 ROAD_HUNG_EXTRA_S = 60.0
@@ -1098,6 +1106,21 @@ def warm_cell_key(frame, key, x, y, vx, vy):
     if v > 1.0 and dx * vx + dy * vy < 0:
         d *= WARM_BEHIND_K
     return d
+
+
+def warm_first(keys, n_own, first):
+    """keys (warm_roads' cells in order) with those of first (the bridge-ahead lane's cells, (z, x, y)) that are listed
+    after the car's own n_own cells moved up to just after them, in first's order; the same cells, nothing added."""
+    want = []
+    for c in first:
+        c = tuple(int(v) for v in c)
+        if c not in want:
+            want.append(c)
+    rest = keys[n_own:]
+    up = [k for c in want for k in rest if tuple(k) == c]
+    if not up:
+        return keys
+    return keys[:n_own] + up + [k for k in rest if k not in up]
 
 
 def ahead_points(x, y, vx, vy, tree=None):
@@ -3315,6 +3338,13 @@ class Server:
         if pending is None:
             pending = anchor.short_geo = OrderedDict()
         pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None
+        if not LIVE_LATE and getattr(anchor, "swap_gate", None) is None:
+            # (tq294: never waits behind the late work; LIVE_LATE. Inside a swap (swap_gate: set before the barrier
+            # clears anchor.stale, cleared once the mod committed or the swap was given up) 1.11.0's route: a road
+            # process's memory replays a short plan for the skin and exact deck, which a swap withholds, so the swap
+            # could only time out and roll back; a late process starts each job from the disk (late_job). Codex
+            # r294-livelate P2 #1)
+            pool = None
         if pool is not None:
             job = functools.partial(blockworker.retry_live, job)
         pool = pool or self.road_pool
@@ -4444,10 +4474,12 @@ class Server:
         log.info("anchor %d: %d of the first block's %d cells handed to worker processes", anchor.id, n, len(keys))
         return n
 
-    def warm_roads(self, anchor, x, y, vx, vy, tree=None):
+    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
-        time-to-reach tree (reach.Tree): along its most probable path instead."""
+        time-to-reach tree (reach.Tree): along its most probable path instead. first: map cells (z, x, y) of the
+        bridge-ahead lane's tiles (Connection.bridge_lane): those of them already listed move up to just after the car's
+        own (the first point's) cells; none is added (only the order of the same plans changes)."""
         g = self.grader_for(anchor)
         if g is None:
             return
@@ -4457,6 +4489,7 @@ class Server:
         steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
         ahead = tree.points_at(steps) if tree is not None else \
             [(x + vx * t, y + vy * t) for t in steps]
+        n_own = None                    # (keys of the first point: the car's own cells)
         for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
             la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
             la, lo = float(la), float(lo)
@@ -4468,6 +4501,10 @@ class Server:
             for k in near:
                 if k not in keys:
                     keys.append(k)
+            if n_own is None:
+                n_own = len(keys)
+        if first and n_own is not None:
+            keys = warm_first(keys, n_own, first)
         import roadz        # (their lidar read ahead, nearest the player first: no plan waits for it, roadz.prefetch)
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
@@ -4788,8 +4825,11 @@ class Server:
     def block_pool(self, key, lane, progress):
         """The process pool block key's build goes to (None: built in this process). A short seat's replacement goes
         to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
-        late work (tq187)."""
-        if (lane != LANE_REQUEST and getattr(self, "roads_need", {}).get(key) == "seat"
+        late work (tq187). Decided on the cached block itself (a short seat in hm now), not on roads_need, which outlives
+        the block (eviction, an anchor's pruning, a swap's pops): a first build or a swap's rebuild of a block once short
+        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2)."""
+        cached = getattr(self, "hm", {}).get(key) if lane != LANE_REQUEST and progress is None else None
+        if (cached is not None and cached.get("seatComplete") is False
                 and getattr(self, "late_pool", None) is not None):
             return self.late_pool
         return self.block_pools[lane][0] if self.block_pools and progress is None else None
@@ -4849,7 +4889,7 @@ class Server:
         key = (anchor.id, cx, cy)
         pool = Server.block_pool(self, key, lane, progress)
         try:
-            if pool is not None:
+            while pool is not None:
                 self.hm_stage[key] = "the block process"
                 submitted, submitted_pc = time.time(), time.perf_counter()
                 # (one block process for both lanes, a lean tier: a prefetched block waits for the requested ones)
@@ -4858,22 +4898,48 @@ class Server:
                 # ends, Connection.stale_run, and this one is built)
                 st = () if key in getattr(anchor, "stale_fresh", ()) else Server.stale_of(self, anchor)
                 info = None
-                for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
-                    if pool is getattr(self, "late_pool", None):
-                        job = functools.partial(blockworker.retry_live, job)
-                    with self.writing_block(key) as names:
-                        pfut = self.hm_proc[key] = submit(
-                            job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
-                            self.layout.block, self.out_dir, *names,
-                            fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
-                        try:
-                            info = poolsmod.result_running(pfut, None, abandon=gone)
-                        finally:
-                            self.hm_proc.pop(key, None)
-                    if info is not None:
-                        break
-                    Server.stale_wait_swap(self, anchor, cx, cy, gone)
-                    submitted, submitted_pc = time.time(), time.perf_counter()
+                # (a short seat's rebuild in the late pool (block_pool): waited for ROAD_TILE_TIMEOUT_S at most, its
+                # processes recycled past it, and given up on while queued once the short block it replaces left hm
+                # (a swap's pops: a request for the block would join this build, terrain()); then built once in the
+                # block process. Unbounded before: a request joined it behind late jobs of up to LATE_TIMEOUT_S, Codex
+                # r294-livelate P2 #2)
+                late = pool is getattr(self, "late_pool", None)
+                try:
+                    for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
+                        if late:
+                            job = functools.partial(blockworker.retry_live, job)
+                        with self.writing_block(key) as names:
+                            pfut = self.hm_proc[key] = submit(
+                                job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
+                                self.layout.block, self.out_dir, *names,
+                                fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
+                            try:
+                                if late:
+                                    info = poolsmod.result_running(
+                                        pfut, ROAD_TILE_TIMEOUT_S, abandon=lambda: gone() or key not in self.hm,
+                                        pool=pool, what=f"block {key}'s seat rebuild")
+                                else:
+                                    info = poolsmod.result_running(pfut, None, abandon=gone)
+                            except concurrent.futures.TimeoutError as e:
+                                # (recycled on this job before it is cancelled: build_roads_geo's order)
+                                if hasattr(pool, "recycle"):
+                                    pool.recycle(f"block {key}'s seat rebuild hung: {str(e) or 'no answer'}", fut=pfut)
+                                pfut.cancel()
+                                raise
+                            finally:
+                                self.hm_proc.pop(key, None)
+                        if info is not None:
+                            break
+                        Server.stale_wait_swap(self, anchor, cx, cy, gone)
+                        submitted, submitted_pc = time.time(), time.perf_counter()
+                except (poolsmod.Abandoned, concurrent.futures.TimeoutError, poolsmod.BrokenProcessPool) as e:
+                    if not late or gone():
+                        raise
+                    why = str(e) or ("its short block left the cache" if isinstance(e, poolsmod.Abandoned) else "no answer")
+                    log.warning("block %s: its seat rebuild in the late pool given up on (%s: %s): built in the block "
+                                "process", key, type(e).__name__, why)
+                    pool = self.block_pools[lane][0] if self.block_pools else None
+                    continue
                 if "started" in info:   # (waiting for the lane's process: a block before it, its road plans ahead)
                     started, finished = info.pop("started"), info.pop("finished", None)
                     info["stages"] = {"pre": submitted_pc - t0, "queue": max(0.0, started - submitted),
@@ -6612,6 +6678,10 @@ class Server:
         last two committed ones, the last two handed to the mod, or `fresh` (the terrain
         just built: a request about to be answered, or the prefetch the mod asks for next)."""
         keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
+        # (and a block being built again (a short seat's retry): its cached revision stays until the new one replaces it
+        # in _hm_done, as a repaint's does; evicted, a request for it joined the rebuild, in the late pool for a short
+        # seat, Codex r294-livelate P2 #2)
+        keep |= set(getattr(self, "hm_inflight", ()))
         if fresh is not None:
             keep.add(fresh)
         # The first terrain of an anchor no connection has committed yet: anchor_ready
@@ -12169,6 +12239,7 @@ class Connection:
         self.send(msg)
 
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        self._lane_msg = msg            # (this pose's message: bridge_lane, in _pose_refresh of the same pose)
         self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
@@ -12189,8 +12260,9 @@ class Connection:
     def _pose_refresh(self, aid, tree):
         self.maybe_prefetch()
         self.send_ready_set()
+        first = self.bridge_lane(aid, tree)
         if aid == self.active and self.following:
-            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
+            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first)
             self.s.warm_imagery(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.download_ahead(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
@@ -12858,6 +12930,57 @@ class Connection:
             finally:
                 d.busy = False
         self.spawn(run())
+
+    def bridge_lane(self, aid, tree):
+        """The bridge-ahead lane (deckspans.lane_pick, tq304): a bridge's road tile on the car's predicted path within
+        deckspans.LANE_S, not yet sent, named in this pose's deckWait when the mod's guard waits on nothing, so the road
+        tracker (tracker_pose, right after this in the same pose: host/pose.rs connection_pose) starts it before older
+        queued tiles (its deck_first rank); returns the map cells of the first LANE_MAX such tiles for warm_roads'
+        order, or None. Called from _pose_refresh, after the reach tree is grown (_pose_blocks). The route it picks from
+        is this pose's own: roads.geo_wanted on the frame, focus, velocity and tree road_geo gets right after (the tree
+        dropped below reach.MIN_V as there; its tile keys are kept per tree, so road_geo's ask is then a lookup); the
+        rule of what it may start is deckspans' (LANE_ON's comment). Scheduling only: the message's other fields, the
+        tracker and every job argument are as without it; off (None, the message untouched) by BNGE_BRIDGE_LANE=0, with
+        no deck guard / map data / snapshot, for another anchor, while not following, on the map, during a teleport,
+        in any generation swap or stale state (deckspans.swap_busy on the tracker, this anchor and this connection:
+        from stale_swap's terrain staging on, Codex r304b), while the guard waits on a tile or while the ground is
+        built."""
+        msg = self.__dict__.pop("_lane_msg", None)
+        d = getattr(self, "decks", None)
+        lane = getattr(d, "lane", None)
+        if msg is None or lane is None or not deckspansmod.LANE_ON or not self.deck_guard \
+                or self.s.mapdata is None or aid != self.active or not self.following or self.map_view \
+                or self.map_open or getattr(self, "teleport_pending", False):
+            return None
+        tr = self.roads
+        if not getattr(tr, "geo", False):
+            return None
+        try:
+            jobs = self.__dict__.get("lane_jobs")
+            if jobs is None:
+                jobs = self.lane_jobs = deckspansmod.LaneJobs()
+            inflight = jobs.inflight(tr)
+            guard = bool(deckspansmod.wait_keys(msg.get("deckWait")))
+            x, y = self.focus
+            vx, vy = self.vel
+            v = math.hypot(vx, vy)
+            frame = self.s.anchors[aid].frame
+            route_tree = tree if v >= reachmod.MIN_V else None      # (road_geo's own rule)
+
+            def car():
+                return roadsmod.geo_wanted(frame, x, y, vx, vy, route_tree)
+            path = deckspansmod.lane_path(tree, x, y, vx, vy, deckspansmod.LANE_S * v)
+            clock = getattr(tr, "clock", None) or time.monotonic
+            key, plan = deckspansmod.lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, self.terrain_wait > 0,
+                                               clock(), inflight, anchor=self.s.anchors[aid], conn=self)
+        except Exception as e:          # (no lane: today's order)
+            log.debug("bridge lane: %s: %s", type(e).__name__, e)
+            return None
+        if key is not None:
+            msg["deckWait"] = [geotilesmod.key(*key)]
+            jobs.named(key)
+            d.stats["lane"] = d.stats.get("lane", 0) + 1
+        return [geotilesmod.tile_cell(*k) for k in plan] or None
 
     def sea_tiles(self, aid, x, y):
         """Send the mod the water tiles around the player (seatiles.plan and plan_lakes; its sea.lua),
