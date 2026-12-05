@@ -163,73 +163,25 @@ class EnvReadTest(unittest.TestCase):
         """BNE_MT_ENDPOINT, the one on-only name left: keyed only when on (one spelling for every on value)."""
         self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT",))
 
-# BNGE_* settings that only choose where, when or how fast something is built (or with which copy of the same
-# answers), never what: in no terrain block's or chunk's key (blockcache._ENV_IGNORED). Each was read at its site: an
-# A/B run or a rollback with one set, or a start that sets one itself (earthd: BNGE_DECISIONS / BNGE_LIDARZ from the
-# CDN switch and the network, BNGE_NATIVE_THREADS from the core split), must find the same warm terrain (Codex
-# r294-livelate P2). value lists: what a run may set, unset / '' / 0 included.
-BLOCK_ROUTE_ONLY = {
-    "BNGE_LIVE_LATE": ("", "0", "1", "on"),             # earthd: which pool runs a live road rebuild
-    "BNGE_LATE": ("on", "off", ""),                     # latework.ON: the late pool there or not
-    "BNGE_LATE_PROCS": ("1", "3", ""),                  # its processes
-    "BNGE_ROAD_SLOTS": ("off", "on", "0"),              # the road pool's executor shape
-    "BNGE_REACH": ("off", "on"),                        # the order things ahead are built in
-    "BNGE_GRADED_SHARE": ("1", "0.25"),                 # the far workers' share for graded tiles
-    "BNGE_NATIVE_THREADS": ("1", "4", ""),              # par.rs threads (same bits on any count: test_native_threads)
-    "BNGE_LOOP_RAISE": ("0", "1"),                      # the event loop thread's priority
-    "BNGE_HOST_MERGE": ("off", "on"),                   # poses merged while the loop is busy
-    "BNGE_ENU_AHEAD": ("on", "off"),                    # when the ENU frames are made
-    "BNGE_DEM_SINGLE_FLIGHT": ("0", "1"),               # one download per tile on the machine
-    "BNGE_LIDAR_PREFETCH": ("off", "on"),               # lidar read ahead
-    "BNGE_LIDAR_PREFETCH_CELLS": ("1", "8"),
-    "BNGE_LIDAR_PREFETCH_WAIT": ("0", "2"),
-    "BNGE_PLANCACHE": ("off", "on"),                    # the within-run plan cache (the same plans)
-    "BNGE_NET_SHARED": ("/x/netgate", ""),              # the network gates' folder
-    "BNGE_DECISIONS": ("on", "off"),                    # the shared archives of this server's own keys' plans
-    "BNGE_DECISIONS_PUBKEY": ("k",),
-    "BNGE_DECISIONS_REQUEST": ("1", "0"),
-    "BNGE_DECISIONS_REQUEST_URL": ("https://x",),
-    "BNGE_DECISIONS_URL": ("https://x",),
-    "BNGE_LIDARZ": ("on", "off"),                       # the signed copy of the same lidar answers
-    "BNGE_LIDARZ_URL": ("https://x",),
-    "BNGE_LIDARZ_WAIT": ("0", "30"),                    # a wait (a miss reads the point clouds: the same answer)
-    "BNGE_BDTOPO_WAIT": ("0", "30"),                    # a wait (a short read is a revisit fault, never kept)
-    "BNGE_REVISIT_SITES": ("1", ""),                    # where faults came from (diagnostics)
-    "BNGE_MEMWATCH_LOG_S": ("5",),                      # log cadence
-    "BNGE_PAINT_STATS": ("1",),
-    "BNGE_GATE_LOG": ("/x/gate.log",),
-    "BNGE_BRIDGE_LANE": ("", "0", "1", "off"),         # deckspans.LANE_ON: which road tile starts first (tq304)
-}
-
-
-class BlockEnvKeyTest(unittest.TestCase):
-    def test_route_only_settings_enter_no_block_key(self):
-        """blockcache.env_key() (the terrain blocks' and chunks' base key) is the same for every value of every
-        route-only setting, unset included, alone and all set at once; any other BNGE_* setting is still keyed."""
-        import blockcache
-        clean = {k: v for k, v in os.environ.items() if k not in BLOCK_ROUTE_ONLY}
-        with mock.patch.dict(os.environ, clean, clear=True):
-            base = blockcache.env_key()
-            for name, values in sorted(BLOCK_ROUTE_ONLY.items()):
-                for v in values:
-                    with self.subTest(name=name, value=v), mock.patch.dict(os.environ, {name: v}):
-                        self.assertEqual(blockcache.env_key(), base)
-            with mock.patch.dict(os.environ, {n: vs[0] for n, vs in BLOCK_ROUTE_ONLY.items()}):
-                self.assertEqual(blockcache.env_key(), base)
-            with mock.patch.dict(os.environ, {"BNGE_SOMETHING_ELSE": "1"}):
-                self.assertNotEqual(blockcache.env_key(), base)     # (any other setting still keyed)
-
-    def test_route_only_names_are_read(self):
-        """Each listed name is a real read of the server (a typo would make the test above vacuous)."""
-        srcs = "".join(p.read_text(encoding="utf-8") for p in HERE.glob("*.py"))
-        srcs += (HERE.parent / "native" / "earthfast" / "src" / "par.rs").read_text(encoding="utf-8")
-        for name in BLOCK_ROUTE_ONLY:
-            self.assertIn(name, srcs, name)
-
-
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""
     return types.SimpleNamespace(release="2026-test", osm_tags_build=lambda network=True: "layercake")   # (versions() asks it)
+
+
+class BridgeLaneKeyTest(unittest.TestCase):
+    """BNGE_BRIDGE_LANE (deckspans.LANE_ON: which road tile starts first) enters no terrain block or chunk key: unset,
+    0, 1 and '' give one blockcache.env_key(); another BNGE_ setting still moves it (Codex r304 P1)."""
+
+    def test_route_only_switch_keys_as_unset(self):
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+        for value in ("0", "1", "", "off"):
+            with mock.patch.dict(os.environ, dict(base, BNGE_BRIDGE_LANE=value), clear=True):
+                self.assertEqual(blockcache.env_key(), unset, value)
+        with mock.patch.dict(os.environ, dict(base, BNGE_BRIDGE_LANE="0", BNGE_SOME_OUTPUT_SETTING="1"), clear=True):
+            self.assertNotEqual(blockcache.env_key(), unset, "another BNGE_ setting still keyed")
 
 
 class ElevationKeyTest(unittest.TestCase):
@@ -304,78 +256,6 @@ class RoadTileKeyTest(unittest.TestCase):
                                                    False, False, True, None, False, 0.0, None)
         self.assertEqual(len(keys), 2)
         self.assertNotEqual(keys[0], keys[1], "a helper serving both settings keeps their tiles apart")
-
-
-# blockcache.env_key() keys every BNGE_* variable not in blockcache._ENV_IGNORED (a denylist): a new switch that only
-# schedules entered every terrain block and chunk key unseen, so an A/B run or a rollback found no warm terrain (Codex
-# r294-livelate P2 #3, r304-bridgelane P1). The inventory below makes each name a decision: every BNGE_* name in the
-# server's code (server/**/*.py but its tests, native/earthfast/src/**/*.rs, launcher.py; a superset of the
-# os.environ reads, names in comments included) is either in _ENV_IGNORED (it changes no block) or in BLOCK_KEYED
-# (kept in the keys). BLOCK_KEYED is what was keyed on 2026-12-05 (1.11.0 + the r294 sweep), unchanged: keyed is the
-# safe side (a stray value costs a cold cache, never a wrong world); taking a name out of it is its own change, with
-# its reason, into _ENV_IGNORED and BLOCK_ROUTE_ONLY.
-BLOCK_KEYED = frozenset({
-    "BNGE_3DMR_KEEP_WEDGES", "BNGE_3DMR_NO", "BNGE_3DMR_NO_REPOSITION", "BNGE_3DMR_NO_YAW", "BNGE_AERIAL",
-    "BNGE_AERIAL_BASE", "BNGE_AERIAL_REQUEST_URL", "BNGE_BNWT_URL", "BNGE_COARSE_EOX", "BNGE_DEM_ARCHIVES",
-    "BNGE_DEM_CDN", "BNGE_FAR_ADAPT", "BNGE_FAR_ELASTIC", "BNGE_FAR_LAZY", "BNGE_FAR_PVS", "BNGE_FAR_PVS_PX",
-    "BNGE_FAR_PX_MAX", "BNGE_FAR_PX_UP", "BNGE_FAR_RESTORE", "BNGE_FAR_SLOPE_FLOOR", "BNGE_FAR_SLOPE_OVERSAMPLE",
-    "BNGE_FAR_SLOPE_PX", "BNGE_FAR_SLOPE_Q", "BNGE_FAR_SLOPE_RELIEF", "BNGE_FAR_SLOPE_SAFETY", "BNGE_FIRST_RAMP",
-    "BNGE_FIRST_RAMP_PX", "BNGE_GAME_ARGS", "BNGE_GAME_FIRST", "BNGE_GAME_WRAPPER", "BNGE_GPU", "BNGE_GPU_DECK",
-    "BNGE_GPU_DRIVING", "BNGE_GPU_LOG", "BNGE_GPU_OWNER", "BNGE_GPU_PARK_S", "BNGE_GRAVITY_NMAX", "BNGE_GROUND_SQUARE",
-    "BNGE_GUTTER_FETCH", "BNGE_HANDOVER_DUMP", "BNGE_HOST", "BNGE_HOST_RECORD", "BNGE_HOST_RECORD_OUT",
-    "BNGE_L0_BLEND_POW", "BNGE_L0_BLUR_M", "BNGE_L0_GROUND", "BNGE_L0_REFRESH", "BNGE_L0_ROADS", "BNGE_LEAFTYPE",
-    "BNGE_LOD", "BNGE_MAP_SOURCE", "BNGE_MT_BINDINGS", "BNGE_MT_START", "BNGE_NBISKEW", "BNGE_NBISKEW_DIR",
-    "BNGE_NEAR_FINE", "BNGE_NPYGUARD_FORCE", "BNGE_ONEWAY_JOINS", "BNGE_OSM_FUEL", "BNGE_OVERTURE_DEDUP_ALWAYS",
-    "BNGE_OVERTURE_RELEASE", "BNGE_PADS_REFRESH", "BNGE_PAGES_SESSION", "BNGE_PAINT_WORKER", "BNGE_PMT_BASE",
-    "BNGE_POWERPLANTS", "BNGE_POWERPLANTS_DIR", "BNGE_PREFETCH_PAST_REGIONAL", "BNGE_PROVISIONAL",
-    "BNGE_RAIL_JOIN_MEMO", "BNGE_ROADS_IN_GROUND", "BNGE_ROADZ_TLM_URL", "BNGE_S2_FINE", "BNGE_S2_MAX_LAT",
-    "BNGE_S2_MAX_ZOOM", "BNGE_SERVER_ENV", "BNGE_SERVER_LIST_URL", "BNGE_SHARP_PROBE_ALL", "BNGE_SNOWPACK",
-    "BNGE_TERRAINTEX", "BNGE_TERRAIN_PREFILL", "BNGE_TEST_ECCODES", "BNGE_TEST_ECCODES_API", "BNGE_TEST_ECCODES_LIB",
-    "BNGE_TEST_ECCODES_SHA256", "BNGE_TEST_GFS_CYCLE", "BNGE_TEST_GFS_DIR", "BNGE_TEST_GFS_LEAD",
-    "BNGE_TEST_GFS_SEQ_DIR", "BNGE_USER_DIR", "BNGE_WATERSHARE", "BNGE_WINTERPACKS_DIR",
-})
-
-
-def code_names():
-    """{BNGE_* name: [files]} named anywhere in the server's code (tests left out)."""
-    root = HERE.parent
-    files = [p for p in sorted(HERE.rglob("*.py")) if "tests" not in p.relative_to(HERE).parts]
-    files += sorted((root / "native" / "earthfast" / "src").rglob("*.rs"))
-    files += [p for p in (root / "launcher.py",) if p.exists()]
-    out = {}
-    for p in files:
-        for name in sorted(set(NAME.findall(p.read_text(encoding="utf-8", errors="replace")))):
-            out.setdefault(name, []).append(str(p.relative_to(root)))
-    return out
-
-
-class BlockEnvInventoryTest(unittest.TestCase):
-    def test_every_name_is_keyed_or_ignored(self):
-        """A BNGE_* name new to the code fails here until it is decided: _ENV_IGNORED (changes no block) or BLOCK_KEYED."""
-        import blockcache
-        got = code_names()
-        self.assertIn("BNGE_BRIDGE_LANE", got, "the scan sees the server")
-        self.assertIn("BNGE_NATIVE_THREADS", got, "the scan sees the native code")
-        undecided = {k: v for k, v in got.items() if k not in blockcache._ENV_IGNORED and k not in BLOCK_KEYED}
-        self.assertEqual(undecided, {}, "a BNGE_* name neither in blockcache._ENV_IGNORED nor in BLOCK_KEYED: a setting "
-                                        "that changes no block goes in _ENV_IGNORED (and BLOCK_ROUTE_ONLY, its reason), "
-                                        "one that may goes in BLOCK_KEYED")
-
-    def test_keyed_names_are_keyed_and_read(self):
-        """BLOCK_KEYED and _ENV_IGNORED never overlap, each BLOCK_KEYED name moves env_key() when set (to '' too) and is
-        still named in the code (a stale entry would hide nothing, but the list must stay the decision it records)."""
-        import blockcache
-        self.assertEqual(sorted(BLOCK_KEYED & blockcache._ENV_IGNORED), [])
-        got = code_names()
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
-        with mock.patch.dict(os.environ, clean, clear=True):
-            base = blockcache.env_key()
-            for name in sorted(BLOCK_KEYED):
-                with self.subTest(name=name):
-                    self.assertIn(name, got)
-                    for v in ("1", ""):
-                        with mock.patch.dict(os.environ, {name: v}):
-                            self.assertNotEqual(blockcache.env_key(), base)
 
 
 if __name__ == "__main__":

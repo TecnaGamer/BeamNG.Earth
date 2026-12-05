@@ -141,6 +141,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_WARM_READ", "BNGE_RANGE_PAR_BLOCKS", "BNGE_HELPER_RADIUS_M", "BNGE_FIN_WORKER", "BNGE_PROVISIONAL_FOLLOW_S",
     "BNGE_TELEPORT_FULL", "BNGE_PROV_HERE", "BNGE_FAST_BASE_V", "BNGE_PHOTO_PNG", "BNGE_NO_BASE_PACK",
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
+    # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
+    "BNGE_BRIDGE_LANE",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
@@ -151,18 +153,6 @@ _ENV_IGNORED = frozenset({
     "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
-    # (where, when and how fast things are built, or from which copy of the same answers, never what: the pools and
-    # their processes, the build order, kernel threads, read-ahead, waits whose short reads are faults, the shared plan
-    # archives and lidar heights, diagnostics. A rollback switch, an A/B run, or a start that sets one itself (earthd:
-    # BNGE_DECISIONS / BNGE_LIDARZ from the CDN and the network, BNGE_NATIVE_THREADS from the core split) found no warm
-    # terrain: Codex r294-livelate P2; tests/test_env_keys.py BLOCK_ROUTE_ONLY gives each one's reason)
-    "BNGE_LIVE_LATE", "BNGE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_REACH", "BNGE_GRADED_SHARE",
-    "BNGE_NATIVE_THREADS", "BNGE_LOOP_RAISE", "BNGE_HOST_MERGE", "BNGE_ENU_AHEAD", "BNGE_DEM_SINGLE_FLIGHT",
-    "BNGE_LIDAR_PREFETCH", "BNGE_LIDAR_PREFETCH_CELLS", "BNGE_LIDAR_PREFETCH_WAIT", "BNGE_PLANCACHE", "BNGE_NET_SHARED",
-    "BNGE_DECISIONS", "BNGE_DECISIONS_PUBKEY", "BNGE_DECISIONS_REQUEST", "BNGE_DECISIONS_REQUEST_URL",
-    "BNGE_DECISIONS_URL", "BNGE_LIDARZ", "BNGE_LIDARZ_URL", "BNGE_LIDARZ_WAIT", "BNGE_BDTOPO_WAIT",
-    "BNGE_REVISIT_SITES", "BNGE_MEMWATCH_LOG_S", "BNGE_PAINT_STATS", "BNGE_GATE_LOG",
-    "BNGE_BRIDGE_LANE",     # (the bridge-ahead lane: which road tile starts first, deckspans.LANE_ON; Codex r304 P1)
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
