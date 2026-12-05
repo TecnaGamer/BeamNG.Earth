@@ -56,9 +56,10 @@ class _Late:
         self.noted.append((gx, gy))
 
 
-def _server(late_pool=None, stale=(), short=(), road_answer=None, late=None):
+def _server(late_pool=None, stale=(), short=(), road_answer=None, late=None, swap=False):
     anchor = types.SimpleNamespace(lat=40., lon=10., zooms=[15], frame=geodesy.EnuFrame(40., 10.), stale=stale,
-                                   stale_missing=set(), short_geo=OrderedDict((k, True) for k in short))
+                                   stale_missing=set(), short_geo=OrderedDict((k, True) for k in short),
+                                   swap_gate=object() if swap else None)
     return types.SimpleNamespace(connections=[], anchors={1: anchor}, mapdata=object(),
                                  road_pool=_Pool("road", road_answer), late_pool=late_pool, late=late,
                                  geo_rules=lambda *_: (False, False, 0, None, None, 15), out_dir="o", vfs_dir="/s",
@@ -80,20 +81,22 @@ def _run(server, key=KEY, res=None):
 
 
 class RoutingTableTest(unittest.TestCase):
-    """All 16 rows of (tile in short_geo, anchor stale, LIVE_LATE, late pool present): the late pool iff all four;
-    the arguments are those of a first build either way."""
+    """All 32 rows of (tile in short_geo, anchor stale, LIVE_LATE, late pool present, a swap under way): the late pool
+    iff short, not stale, a late pool, and LIVE_LATE or a swap (a swap's rebuilds keep 1.11.0's route: a road process
+    replays its short plans for the skin and exact deck a swap withholds, Codex r294-livelate P2 #1); the arguments are
+    those of a first build either way."""
 
     def test_all_rows(self):
         ref = _server()
         _run(ref)
         ref_args = ref.road_pool.calls[0][1]
-        for short, stale, live_late, has_late in itertools.product((False, True), repeat=4):
-            with self.subTest(short=short, stale=stale, live_late=live_late, has_late=has_late), \
+        for short, stale, live_late, has_late, swap in itertools.product((False, True), repeat=5):
+            with self.subTest(short=short, stale=stale, live_late=live_late, has_late=has_late, swap=swap), \
                     mock.patch.object(earthd, "LIVE_LATE", live_late):
                 late = _Pool("late") if has_late else None
-                s = _server(late_pool=late, stale=("old",) if stale else (), short=[KEY] if short else ())
+                s = _server(late_pool=late, stale=("old",) if stale else (), short=[KEY] if short else (), swap=swap)
                 waited = _run(s)
-                to_late = short and not stale and live_late and has_late
+                to_late = short and not stale and has_late and (live_late or swap)
                 used = late if to_late else s.road_pool
                 self.assertIs(waited, used)                 # (result_running and recycle use the pool that ran it)
                 self.assertEqual(len(used.calls), 1)
@@ -132,7 +135,20 @@ class RoutingTableTest(unittest.TestCase):
     def test_the_test_pools_line_is_kept(self):
         src = inspect.getsource(earthd.Server.build_roads_geo)
         self.assertIn('pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None', src)
-        self.assertIn("if not LIVE_LATE:", src)
+        self.assertIn('if not LIVE_LATE and getattr(anchor, "swap_gate", None) is None:', src)
+
+    def test_swap_gate_spans_the_withholding(self):
+        """The swap rule leans on stale_swap's order: swap_gate is set before the barrier clears anchor.stale and
+        tr.swap_begin starts withholding short output, and it is cleared only in the finally after the mod's answer
+        or the abort (so every rebuild a swap waits for sees it)."""
+        src = inspect.getsource(earthd.Connection.stale_swap)
+        gate = src.index("gate = anchor.swap_gate = asyncio.Event()")
+        self.assertLess(gate, src.index("anchor.stale = ()"))
+        self.assertLess(gate, src.index("tr.swap_begin(token"))
+        fin = src.index("finally:\n            self.swap_token = None\n            anchor.swap_gate = None")
+        self.assertLess(src.index("ok = await asyncio.wait_for(self.swap_done"), fin)
+        self.assertLess(src.index("tr.swap_end(False)"), fin)
+        self.assertEqual(src.count("anchor.swap_gate = None"), 1)
 
 
 class EnvSwitchTest(unittest.TestCase):
