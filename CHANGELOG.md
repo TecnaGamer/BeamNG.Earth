@@ -26,7 +26,7 @@ Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the 
 > (BeamMP can't install it for them: it needs its own app), so they only show in the BeamNG.Earth tab of BeamMP's
 > server browser.
 
-Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py; two engine patches do not apply on it yet, see Known issues).
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
 
 > **BeamMP server hosts: please update your server's BeamNG.Earth files** (the Host package or the Docker image of this
 > release). The BeamMP server program itself is no longer inside our host bundles: get it from BeamMP's own releases.
@@ -40,7 +40,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 > Experimental or Weather (Experimental ones apply after Restart world server).
 
 ### Known issues
-- On BeamNG.drive 0.40.6, the engine patches for faster ground texture updates and faster terrain block swaps do not apply yet (the game keeps its stock behaviour; the app says so). A fix is planned first for 1.11.1.
 - On a first visit at high speed, a bridge deck can still be missing when you reach it; the bridge guard may not catch it.
 - First visits, and cold NYC-scale areas, load slowly. The prebuilt tile server may be unreachable at times, so areas then
   build from the original sources (slower). The first visit to each place after this update builds it again (see Changed).
@@ -332,10 +331,9 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 - "Build the world too" in France should now keep its world tiles: France's measured building heights (IGN BD TOPO)
   are now downloaded ahead with the area (they were refused), and one that cannot be had is tried again later
   without holding back the rest of the area.
-- **Engine patches**: the app now says when an engine patch is not applied (before, it was silent). On BeamNG.drive 0.40.6 two of them
-  (faster ground texture updates and faster terrain block swaps) do not apply yet and the game keeps its stock behaviour; the other
-  patches (grass kept across terrain block moves, steady game speed) do apply. Fixing the two for 0.40.6 is the first thing planned for
-  1.11.1. A grid-collider reload on Windows that took about 1.2 s now takes a few ms. Anonymous telemetry (if on) now also reports
+- **Engine patches** should now apply on BeamNG.drive 0.40.6 too (on 0.40.6 they were off without a word), and the app now
+  says when one is not applied. This should reduce the chance of Steam Deck GPU crashes and of collision-rebuild hitches
+  on Windows (a grid-collider reload that took about 1.2 s now takes a few ms). Anonymous telemetry (if on) now also reports
   which patches applied (an `enginePatches` field in the setup report; the consent text is unchanged).
 - Reduced the chance of brown or missing ground, of holes where the near and far ground meet, and of the world rebuilding
   the same failing piece over and over (road tiles and blocks that keep failing now back off instead of retrying every 3 s).
