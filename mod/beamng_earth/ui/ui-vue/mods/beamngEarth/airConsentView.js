@@ -8,10 +8,11 @@ export function consentNeeded(item, val, config, status) {
   return !!(item && item.consent && val === true && ((config && config.airTrafficConsent) || 0) < ((status && status.airTrafficConsent) || 1))
 }
 
-// "Starting..." while the aircraft are asked for: from the turn-on until the Now line shows data
-// (not Off / Waiting for data), or PENDING_MS.
+// "Starting..." while the aircraft are asked for: from the turn-on until the Now line shows data, or PENDING_MS.
+// Lua's line (settings.lua): "Off", "Waiting for data" or "Waiting for data: <error>" (a failed reply, retried),
+// else '%d aircraft (%s)' (0 included), which ends it.
 export function pendingActive(pending, sentAt, now, statusNow) {
   if (!pending) return false
   if (now - sentAt > PENDING_MS) return false
-  return statusNow === undefined || statusNow === "Off" || statusNow === "Waiting for data"
+  return statusNow === undefined || statusNow === "Off" || (typeof statusNow === "string" && statusNow.startsWith("Waiting for data"))
 }
