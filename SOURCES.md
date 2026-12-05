@@ -1,5 +1,15 @@
 # Data sources
 
+Offline tree-material candidates: [Poly Haven](https://polyhaven.com/) (CC0 1.0), pinned in
+[`tools/tree_assets/sources.json`](tools/tree_assets/sources.json). Reproduce with
+`python tools/tree_textures.py fetch`, then `build` and `verify`. These sources are not requested
+by the world server. The orchard prototypes use the credited willow bark maps; the remaining
+candidate materials are available for offline preparation.
+
+Prototype forest bark and foliage also include original image_gen artwork, not external scans.
+The four bark looks use estimated normals/roughness; attribution, source dimensions and isolated
+in-game evidence are recorded in [model notes](tools/tree_assets/MODELS.md).
+
 BeamNG.Earth builds the world around you from open data that the BeamNG.Earth server (the program the app starts
 on your PC) downloads as you drive. This page explains what each source does, when it is used, and what you see if
 it does not answer. Licences and the exact attribution each one asks for are in [CREDITS.md](CREDITS.md).

@@ -31,6 +31,18 @@ def feats(kind, rows, cls, tags=None, surface=None):
 
 
 class TagsTest(unittest.TestCase):
+    def test_precise_species_precedes_genus(self):
+        tags = [{"genus": "Populus", "species": "Populus tremula"},
+                {"genus": "Quercus", "species:la": "Quercus ilex"},
+                {"genus": "Quercus", "taxon": "Quercus suber"},
+                {"genus": "Pinus", "species": "Picea abies"},
+                {"species": "Tilia cordata"}, {"genus": "unidentified"},
+                {"genus": "unidentified", "leaf_type": "needleleaved"},
+                {"genus": "Quercus", "species": "Quercus robur;Quercus ilex"}]
+        slots = ef.natural_tree_info([json.dumps(t) for t in tags])[0]
+        names = [natural.SPECIES[s] if s < len(natural.SPECIES) else None for s in slots]
+        self.assertEqual(names, ["birch", "holm_oak", "holm_oak", "fir", "deciduous", None, "conifer", None])
+
     def test_species_and_sizes(self):
         tags = [{"genus": "Platanus", "species": "Platanus × hispanica", "height": "15", "circumference": "1.10"},
                 {"species": "Pinus sylvestris", "height": "12 m", "diameter_crown": "6"},

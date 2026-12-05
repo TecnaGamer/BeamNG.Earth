@@ -1,0 +1,1034 @@
+[
+  {
+    "model": "bne_tree_oak_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_oak_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_oak_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_oak_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_oak_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_oak_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_oak_tall_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_oak_tall_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_tall_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_tall_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_tall_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_oak_tall_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_oak_tall_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_oak_tall_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_tall_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_tall_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_oak_tall_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_oak_tall_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_maple_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_maple_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_maple_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_maple_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_maple_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_maple_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_maple_tall_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_maple_tall_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_tall_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_tall_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_tall_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_maple_tall_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_maple_tall_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_maple_tall_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_tall_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_tall_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_maple_tall_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_maple_tall_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_birch_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_birch_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_birch_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_birch_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_birch_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_birch_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_birch_tall_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_birch_tall_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_tall_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_tall_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_tall_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_birch_tall_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_birch_tall_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_birch_tall_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_tall_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_tall_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_birch_tall_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_birch_tall_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_beech_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_beech_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_beech_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_beech_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_beech_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_beech_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_beech_tall_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_beech_tall_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_tall_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_tall_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_tall_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_beech_tall_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_beech_tall_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_beech_tall_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_tall_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_tall_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_beech_tall_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_beech_tall_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_apple_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_apple_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_apple_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_apple_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_apple_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_apple_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_apple_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_apple_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_apple_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_apple_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_apple_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_apple_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_pear_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_pear_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_pear_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_pear_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_pear_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_pear_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_pear_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_pear_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_pear_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_pear_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_pear_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_pear_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_cherry_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_cherry_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_cherry_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_cherry_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_cherry_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_cherry_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_cherry_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_cherry_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_cherry_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_cherry_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_cherry_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_cherry_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_plum_a_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_plum_a",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_plum_a",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_plum_a",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_plum_a",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_plum_a",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  },
+  {
+    "model": "bne_tree_plum_b_bark_v3.dae",
+    "shape_info": {
+      "details": [
+        {
+          "meshName": "bne_tree_plum_b",
+          "name": "detail600",
+          "objectDetailNum": 0,
+          "size": 600,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_plum_b",
+          "name": "detail180",
+          "objectDetailNum": 1,
+          "size": 180,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_plum_b",
+          "name": "detail60",
+          "objectDetailNum": 2,
+          "size": 60,
+          "subShapeNum": 0
+        },
+        {
+          "meshName": "bne_tree_plum_b",
+          "name": "bbDetail25",
+          "objectDetailNum": 0,
+          "size": 25,
+          "subShapeNum": -1
+        },
+        {
+          "meshName": "Colmesh_bne_tree_plum_b",
+          "name": "collision-1",
+          "objectDetailNum": 4,
+          "size": -1,
+          "subShapeNum": 0
+        }
+      ],
+      "objects": {}
+    }
+  }
+]

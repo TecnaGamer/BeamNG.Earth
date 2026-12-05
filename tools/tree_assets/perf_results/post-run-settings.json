@@ -1,0 +1,16 @@
+{
+  "background": true,
+  "fps": false,
+  "limiter": {
+    "backgroundActive": true,
+    "backgroundCap": 30,
+    "foregroundActive": false,
+    "foregroundCap": 60,
+    "fpsCap": 29.999998092651,
+    "vr": false,
+    "vsync": false,
+    "windowFocused": false
+  },
+  "resolution": "1600 900",
+  "vsync": false
+}
