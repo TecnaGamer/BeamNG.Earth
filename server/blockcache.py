@@ -153,6 +153,11 @@ _ENV_IGNORED = frozenset({
     "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
+    # (which process pool runs a road job, and the pools' shape, never what the job builds: the same job and arguments
+    # in any process, and which process gets a job is timing's in every setting. No server start sets one, so a
+    # default install's keys and place notes stay 1.11.0's. tests/test_env_keys.py ENV_INVENTORY classifies every
+    # BNGE_* read, each with its reason; Codex r294-livelate)
+    "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS",
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
