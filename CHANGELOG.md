@@ -18,6 +18,9 @@ What changed in each release of BeamNG.Earth, newest first.
 - **Docs:** the README no longer lists the retired "Road surface from aerial photos" setting, TELEMETRY.md lists the ground setting the setup report carries (`groundSource`), and the contributor docs (CONTRIBUTING.md, docs/AI_AGENT_GUIDE.md) have exact CI and test commands.
 - **For people building from source:** `BNGE_LIVE_LATE`, `BNGE_LATE_PROCS`, `BNGE_ROAD_SLOTS` and `BNGE_BRIDGE_LANE` only choose where or when a build runs, so setting them no longer discards saved terrain.
 
+### Known issues
+- First visits can be much slower than in 1.10.1, and Pre-cache can look stuck. Our prebuilt tiles are being rebuilt for this version; until then the world server builds places from the original sources (the server log says "built by other code"). Restarting the world server after the rebuild may help. In some regions the elevation data is not yet set up for reuse, so each start of the world server builds the area again. We are working on both and cannot give a date yet.
+
 ## 1.11.0 beta (2026-12-04)
 
 **TLDR: which file do I need?**
