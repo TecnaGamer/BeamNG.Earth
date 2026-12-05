@@ -22,7 +22,7 @@ Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the 
 **Install:** run the download; it installs the mod and starts the server and the game ([Install and play](#install-and-play)).
 **Chat and help:** [discord.gg/tgf](https://discord.gg/tgf), #beamng-earth. **Support:** [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer).
 
-Status: beta (see VERSION). Tested on BeamNG.drive 0.40.4 on Linux (Vulkan) and 0.40.3 on the Steam Deck. See
+Status: beta (see VERSION). Tested on BeamNG.drive 0.40.6 on Linux (Vulkan); the Steam Deck was last tested on 0.40.3. See
 [docs/ROADMAP.md](docs/ROADMAP.md) for what is coming.
 
 **Community:** join the TGForever Discord, **[discord.gg/tgf](https://discord.gg/tgf)**, and head to the
