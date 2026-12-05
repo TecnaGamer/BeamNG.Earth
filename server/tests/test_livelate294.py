@@ -5,6 +5,7 @@ reads LateWork's kept copy first, blockworker._geo_content; a complete build is 
 is never kept), so with the switch off no live job waits in the late pool, no tracker build slot is held by such a
 wait, and every tile the mod lacks is built while the late pool never answers. The switch on brings back the 1.11.0
 route (and its stall, reproduced). Scheduling only."""
+import contextlib
 import functools
 import inspect
 import itertools
@@ -356,6 +357,315 @@ class ByteIdentityTest(unittest.TestCase):
             self.assertEqual(road[name], late[name], name)
             self.assertEqual(road[name], kept[name], name)
             self.assertEqual(road[name], from_latework[name], name)
+
+
+SKEY = (1, 128.0, 256.0)
+SHORT_BLOCK = {"ter": "hm_1_128_256_1.ter", "zoom": 16, "seconds": 1.0, "zBase": 0.0, "maxHeight": 100.0, "q": 1 / 64,
+               "seatComplete": False, "seatRetryAt": 0.0}
+
+
+class _CtlPool:
+    """A process pool stand-in whose futures the test drives: queued until the test starts them (answer None), or run
+    and answered at once by answer(fn) (an exception instance: raised)."""
+
+    def __init__(self, name, answer=None):
+        self.name, self.answer, self.calls, self.futs, self.recycled = name, answer, [], [], []
+
+    def submit(self, fn, *args, **kw):
+        self.calls.append(fn)
+        f = Future()
+        self.futs.append(f)
+        if self.answer is not None:
+            f.set_running_or_notify_cancel()
+            got = self.answer(fn)
+            if isinstance(got, BaseException):
+                f.set_exception(got)
+            else:
+                f.set_result(got)
+        return f
+
+    def recycle(self, why, force=False, fut=None):
+        self.recycled.append((why, fut))
+        return True
+
+
+def _block(via):
+    return lambda fn: {"via": via, "job": fn}
+
+
+def _seat_server(late=None, block=None, hm=None):
+    """An earthd.Server with only what block_pool, make_heightmap, terrain, _hm_done and evict_heightmaps touch (the
+    real methods; the processes, photos and files stubbed)."""
+    from collections import deque
+    import concurrent.futures as cf
+    s = earthd.Server.__new__(earthd.Server)
+    s.hm = OrderedDict(hm or {})
+    s.hm_inflight, s.hm_removing, s.hm_stage, s.hm_proc = {}, {}, {}, {}
+    s.late_pool = late
+    s.block_pool_ = block = block or _CtlPool("block", _block("block"))
+    s.block_pools = {earthd.LANE_REQUEST: [block], earthd.LANE_PREFETCH: [block]}
+    s.near_visual, s.imagery, s.fast, s.out_dir = "off", None, False, "o"
+    s.layout = types.SimpleNamespace(block=1024)
+    s.hm_committed, s.hm_sent, s.hm_repainting, s.connections, s.anchors = deque(), [], set(), [], {}
+    s.base_stale, s.base_pending, s.roads_rebuild, s.roads_need = set(), {}, set(), {}
+    s.removed = []
+    s.anchor_q = lambda a: 1 / 64
+    s.block_shared = lambda: False
+    s.block_fuel_pads = lambda *a: None
+    s.block_names = lambda key: ("hm_x.png", "hm_x.ter")
+    s.remove_revision_files = lambda paths: s.removed.extend(paths)
+    s.retire_terrain = lambda names: None
+    s.base_name = s.quick_base_name = lambda key: "hm_1_0_0_base.jpg"
+    s._base_paths = lambda name: []
+
+    def off_loop(paths, keep=None, retry_locked=False):
+        f = cf.Future()
+        f.set_result(None)
+        return f
+    s.remove_off_loop = off_loop
+    s._finish_heightmap = lambda anchor, cx, cy, info, t0, base, **kw: {
+        **{k: v for k, v in SHORT_BLOCK.items() if k not in ("seatComplete", "seatRetryAt")},
+        "ter": f"{info['via']}.ter", "via": info["via"], "job": info["job"]}
+    pool = cf.ThreadPoolExecutor(4)
+    s.hm_req_pool = s.hm_pool = pool
+    anchor = types.SimpleNamespace(id=SKEY[0], lat=40., lon=10., hm_zoom=16, first_base=None, stale=(),
+                                   stale_fresh=set(), first_terrain=None)
+    s.anchors[SKEY[0]] = anchor
+    return s, anchor, pool
+
+
+class _SeatPatches:
+    """The gates make_heightmap asks (abandoned: a flag), the queue poll fast, the run limit short."""
+
+    def __init__(self, test, timeout=60.0):
+        self.abandoned = False
+        for target, attr, val in ((earthd.Server, "is_abandoned", lambda srv, aid: self.abandoned),
+                                  (earthd.Server, "left_behind", lambda srv, *a: False),
+                                  (earthd.Server, "block_unwanted", lambda srv, *a: False),
+                                  (earthd.Server, "stale_of", lambda srv, anchor, *a: ()),
+                                  (earthd.Server, "_base_snow_recheck", lambda srv, key, info: None),
+                                  (earthd.poolsmod, "QUEUED_POLL_S", 0.01),
+                                  (earthd, "ROAD_TILE_TIMEOUT_S", timeout)):
+            p = mock.patch.object(target, attr, val)
+            p.start()
+            test.addCleanup(p.stop)
+
+
+def _late_job(fn):
+    return isinstance(fn, functools.partial) and fn.func is blockworker.retry_live and fn.args == (blockworker.build,)
+
+
+def _wait(cond, limit=10.0):
+    t0 = time.monotonic()
+    while not cond():
+        if time.monotonic() - t0 > limit:
+            raise AssertionError("timed out")
+        time.sleep(0.005)
+
+
+class SeatLateWaitTest(unittest.TestCase):
+    """Codex r294-livelate P2 #2. The invariant: a block build waits in the late pool only while the block it replaces
+    is a short seat cached in hm (block_pool decides on hm itself, never on roads_need, which outlives the block); such a
+    wait is bounded (ROAD_TILE_TIMEOUT_S, the processes recycled past it) and given up on while queued once that block
+    leaves hm; any of those ends (and a broken late pool) builds the block once in the block process. And a request
+    arriving while a short seat's rebuild waits gets the cached short block (eviction keeps a block being rebuilt) or,
+    when the block left hm otherwise, a block-process build, never the late wait."""
+
+    def test_route_table(self):
+        """Every row of (hm: none / short / complete, roads_need: none / seat / roads, lane, progress, late pool): the
+        late pool iff the cached block is short, the lane is not the request lane, no progress, and a late pool."""
+        req, pre, late = object(), object(), object()
+        for cached, need, lane, progress, has_late in itertools.product(
+                (None, "short", "full"), (None, "seat", "roads"), (earthd.LANE_REQUEST, earthd.LANE_PREFETCH),
+                (None, print), (False, True)):
+            with self.subTest(cached=cached, need=need, lane=lane, progress=progress, has_late=has_late):
+                s = earthd.Server.__new__(earthd.Server)
+                s.hm, s.roads_need = OrderedDict(), {}
+                s.block_pools = {earthd.LANE_REQUEST: [req], earthd.LANE_PREFETCH: [pre]}
+                s.late_pool = late if has_late else None
+                if cached:
+                    s.hm[SKEY] = dict(SHORT_BLOCK) if cached == "short" else {"ter": "t"}
+                if need:
+                    s.roads_need[SKEY] = need
+                want = (late if cached == "short" and lane != earthd.LANE_REQUEST and progress is None and has_late
+                        else None if progress is not None else s.block_pools[lane][0])
+                self.assertIs(s.block_pool(SKEY, lane, progress), want)
+
+    def test_every_way_a_block_leaves_hm(self):
+        """The removal sites of hm entries are the ones enumerated here (a new one must be checked against the late
+        route), and after each the late route is gone even though roads_need still says 'seat'."""
+        import re
+        src = inspect.getsource(earthd)
+        sites = sorted(set(re.findall(r"(?:del (?:self|s)\.hm\[\w+\]|(?:self|s)\.hm\.pop\(\w+(?:, None)?\))", src)))
+        self.assertEqual(sites, ["del s.hm[key]", "del self.hm[key]", "s.hm.pop(k)", "s.hm.pop(key, None)",
+                                 "self.hm.pop(key)"])
+        self.assertNotIn("hm.clear()", src)
+        late = _CtlPool("late")
+        for how in ("evict", "prune", "swap step 1", "swap tail", "swap finally"):
+            with self.subTest(how=how):
+                s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+                self.addCleanup(pool.shutdown)
+                s._hm_done(SKEY, types.SimpleNamespace(cancelled=lambda: False, exception=lambda: None,
+                                                       result=lambda: dict(SHORT_BLOCK)))
+                self.assertEqual(s.roads_need[SKEY], "seat")
+                self.assertIs(s.block_pool(SKEY, earthd.LANE_PREFETCH, None), late)
+                if how == "evict":
+                    with mock.patch.object(earthd, "HM_CACHE", 0), mock.patch.object(earthd, "HM_CACHE_TIER", {}):
+                        s.evict_heightmaps()
+                else:
+                    s.hm.pop(SKEY)      # (prune: never while one of its blocks is in flight, prune()'s busy set)
+                self.assertNotIn(SKEY, s.hm)
+                self.assertEqual(s.roads_need.get(SKEY), "seat")        # (outlives the block ...)
+                self.assertIs(s.block_pool(SKEY, earthd.LANE_PREFETCH, None), s.block_pool_)   # (... and routes nothing)
+        src_prune = inspect.getsource(earthd.Server.prune)
+        self.assertIn("busy.update(k[0] for k in self.hm_inflight)", src_prune)
+
+    def test_eviction_keeps_a_block_being_rebuilt(self):
+        s, anchor, pool = _seat_server(hm={SKEY: dict(SHORT_BLOCK), (1, 0.0, 0.0): {"ter": "a"}})
+        self.addCleanup(pool.shutdown)
+        s.hm_inflight[SKEY] = object()
+        with mock.patch.object(earthd, "HM_CACHE", 0), mock.patch.object(earthd, "HM_CACHE_TIER", {}):
+            s.evict_heightmaps()
+        self.assertEqual(list(s.hm), [SKEY])
+        del s.hm_inflight[SKEY]
+        with mock.patch.object(earthd, "HM_CACHE", 0), mock.patch.object(earthd, "HM_CACHE_TIER", {}):
+            s.evict_heightmaps()
+        self.assertEqual(list(s.hm), [])
+
+    def _make(self, s, anchor):
+        return earthd.Server.make_heightmap(s, anchor, SKEY[1], SKEY[2], None, earthd.LANE_PREFETCH)
+
+    def test_late_answer_used(self):
+        _SeatPatches(self)
+        late = _CtlPool("late", _block("late"))
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+        info = self._make(s, anchor)
+        self.assertEqual(info["via"], "late")
+        self.assertTrue(_late_job(late.calls[0]))
+        self.assertEqual(s.block_pool_.calls, [])
+        self.assertEqual(late.recycled, [])
+
+    def test_queued_late_job_given_up_when_the_block_leaves_hm(self):
+        _SeatPatches(self)
+        late = _CtlPool("late")                     # (never starts: behind LateWork's jobs)
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+        fut = pool.submit(self._make, s, anchor)
+        _wait(lambda: late.futs)
+        time.sleep(0.05)
+        self.assertFalse(fut.done())                # (still waiting while its short block is cached)
+        s.hm.pop(SKEY)                              # (a swap's pop)
+        info = fut.result(5)
+        self.assertEqual(info["via"], "block")
+        self.assertIs(info["job"], blockworker.build)   # (the plain job: no retry_live)
+        self.assertTrue(late.futs[0].cancelled())
+        self.assertEqual(late.recycled, [])
+        self.assertEqual(len(late.calls), 1)        # (once: never back to the late pool)
+        self.assertIn("hm_x.ter", [os.path.basename(p) for p in s.removed])   # (that revision's names removed)
+
+    def test_running_late_job_bounded_recycled_then_block_pool(self):
+        _SeatPatches(self, timeout=0.2)
+        late = _CtlPool("late")
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+        fut = pool.submit(self._make, s, anchor)
+        _wait(lambda: late.futs)
+        late.futs[0].set_running_or_notify_cancel()     # (running, never answers)
+        t0 = time.monotonic()
+        info = fut.result(10)
+        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertEqual(info["via"], "block")
+        self.assertEqual(len(late.recycled), 1)
+        self.assertIs(late.recycled[0][1], late.futs[0])    # (on that job)
+        self.assertEqual(len(late.calls), 1)
+
+    def test_broken_late_pool_then_block_pool(self):
+        _SeatPatches(self)
+        late = _CtlPool("late", lambda fn: earthd.poolsmod.BrokenProcessPool("late executor broken"))
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+        self.assertEqual(self._make(s, anchor)["via"], "block")
+        self.assertEqual(len(late.calls), 1)
+        self.assertTrue(_late_job(late.calls[0]))      # (asked there first, once)
+
+    def test_abandoned_place_raises_no_fallback(self):
+        pt = _SeatPatches(self)
+        late = _CtlPool("late")
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+        fut = pool.submit(self._make, s, anchor)
+        _wait(lambda: late.futs)
+        pt.abandoned = True
+        with self.assertRaises(earthd.poolsmod.Abandoned):
+            fut.result(5)
+        self.assertEqual(s.block_pool_.calls, [])
+
+    def test_block_job_error_not_retried(self):
+        """Only the late pool's own ends fall back: the job's own error and a block-process wait are as before."""
+        _SeatPatches(self)
+        late = _CtlPool("late", lambda fn: ValueError("bad data"))
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+        with self.assertRaises(ValueError):
+            self._make(s, anchor)
+        self.assertEqual(s.block_pool_.calls, [])
+        seen = []
+        real = earthd.poolsmod.result_running
+
+        def spy(fut, timeout, *a, **kw):
+            seen.append(timeout)
+            return real(fut, timeout, *a, **kw)
+        s2, anchor2, pool2 = _seat_server(late=None, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool2.shutdown)
+        with mock.patch.object(earthd.poolsmod, "result_running", spy):
+            self.assertEqual(self._make(s2, anchor2)["via"], "block")
+        self.assertEqual(seen, [None])              # (the block process: waited for as before)
+
+    def _terrain_case(self, leave):
+        """A short seat's retry due, its rebuild queued in the late pool (never started); then the block leaves hm
+        (leave: "evict" or "pop") and the mod asks for it: what the request gets, and how fast."""
+        import asyncio
+        _SeatPatches(self)
+        late = _CtlPool("late")
+        s, anchor, pool = _seat_server(late=late, hm={SKEY: dict(SHORT_BLOCK)})
+        self.addCleanup(pool.shutdown)
+
+        async def go():
+            pre = asyncio.ensure_future(s.terrain(anchor, SKEY[1], SKEY[2], lane=earthd.LANE_PREFETCH))
+            while not late.futs:
+                await asyncio.sleep(0.005)
+            if leave == "evict":
+                with mock.patch.object(earthd, "HM_CACHE", 0), mock.patch.object(earthd, "HM_CACHE_TIER", {}):
+                    s.evict_heightmaps()
+            else:
+                s.hm.pop(SKEY)
+            t0 = time.monotonic()
+            got = await asyncio.wait_for(s.terrain(anchor, SKEY[1], SKEY[2]), 5)
+            took = time.monotonic() - t0
+            if leave == "evict":
+                inflight = s.hm_inflight[SKEY]
+                late.futs[0].cancel()               # (the test's end: the rebuild let go)
+                with contextlib.suppress(BaseException):
+                    await inflight
+                pre.cancel()
+                return got, took, None
+            return got, took, await asyncio.wait_for(pre, 5)
+        return asyncio.run(go()), late, s
+
+    def test_request_during_a_seat_rebuild_after_eviction_gets_the_cached_block(self):
+        (got, took, _), late, s = self._terrain_case("evict")
+        self.assertEqual(got["ter"], SHORT_BLOCK["ter"])        # (the cached short block, at once)
+        self.assertLess(took, 1.0)
+        self.assertEqual(s.block_pool_.calls, [])
+
+    def test_request_after_the_block_left_hm_gets_a_block_process_build(self):
+        (got, took, res), late, s = self._terrain_case("pop")
+        self.assertEqual(got["via"], "block")
+        self.assertIs(got, res)                     # (it joined the rebuild, which left the late queue)
+        self.assertLess(took, 2.0)
+        self.assertTrue(late.futs[0].cancelled())
+        self.assertEqual(len(late.calls), 1)
 
 
 if __name__ == "__main__":

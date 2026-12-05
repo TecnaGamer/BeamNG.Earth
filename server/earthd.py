@@ -4803,8 +4803,11 @@ class Server:
     def block_pool(self, key, lane, progress):
         """The process pool block key's build goes to (None: built in this process). A short seat's replacement goes
         to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
-        late work (tq187)."""
-        if (lane != LANE_REQUEST and getattr(self, "roads_need", {}).get(key) == "seat"
+        late work (tq187). Decided on the cached block itself (a short seat in hm now), not on roads_need, which outlives
+        the block (eviction, an anchor's pruning, a swap's pops): a first build or a swap's rebuild of a block once short
+        went to the late pool, and a request for it then waited there (Codex r294-livelate P2 #2)."""
+        cached = getattr(self, "hm", {}).get(key) if lane != LANE_REQUEST and progress is None else None
+        if (cached is not None and cached.get("seatComplete") is False
                 and getattr(self, "late_pool", None) is not None):
             return self.late_pool
         return self.block_pools[lane][0] if self.block_pools and progress is None else None
@@ -4864,7 +4867,7 @@ class Server:
         key = (anchor.id, cx, cy)
         pool = Server.block_pool(self, key, lane, progress)
         try:
-            if pool is not None:
+            while pool is not None:
                 self.hm_stage[key] = "the block process"
                 submitted, submitted_pc = time.time(), time.perf_counter()
                 # (one block process for both lanes, a lean tier: a prefetched block waits for the requested ones)
@@ -4873,22 +4876,48 @@ class Server:
                 # ends, Connection.stale_run, and this one is built)
                 st = () if key in getattr(anchor, "stale_fresh", ()) else Server.stale_of(self, anchor)
                 info = None
-                for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
-                    if pool is getattr(self, "late_pool", None):
-                        job = functools.partial(blockworker.retry_live, job)
-                    with self.writing_block(key) as names:
-                        pfut = self.hm_proc[key] = submit(
-                            job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
-                            self.layout.block, self.out_dir, *names,
-                            fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
-                        try:
-                            info = poolsmod.result_running(pfut, None, abandon=gone)
-                        finally:
-                            self.hm_proc.pop(key, None)
-                    if info is not None:
-                        break
-                    Server.stale_wait_swap(self, anchor, cx, cy, gone)
-                    submitted, submitted_pc = time.time(), time.perf_counter()
+                # (a short seat's rebuild in the late pool (block_pool): waited for ROAD_TILE_TIMEOUT_S at most, its
+                # processes recycled past it, and given up on while queued once the short block it replaces left hm
+                # (a swap's pops: a request for the block would join this build, terrain()); then built once in the
+                # block process. Unbounded before: a request joined it behind late jobs of up to LATE_TIMEOUT_S, Codex
+                # r294-livelate P2 #2)
+                late = pool is getattr(self, "late_pool", None)
+                try:
+                    for job in ((revisitmod.StaleJob(blockworker.build, st, only=True),) if st else ()) + (blockworker.build,):
+                        if late:
+                            job = functools.partial(blockworker.retry_live, job)
+                        with self.writing_block(key) as names:
+                            pfut = self.hm_proc[key] = submit(
+                                job, anchor.id, anchor.lat, anchor.lon, anchor.hm_zoom, q, cx, cy,
+                                self.layout.block, self.out_dir, *names,
+                                fuel_pads=self.block_fuel_pads(anchor, cx, cy, self.layout.block * heightmap.SQUARE))
+                            try:
+                                if late:
+                                    info = poolsmod.result_running(
+                                        pfut, ROAD_TILE_TIMEOUT_S, abandon=lambda: gone() or key not in self.hm,
+                                        pool=pool, what=f"block {key}'s seat rebuild")
+                                else:
+                                    info = poolsmod.result_running(pfut, None, abandon=gone)
+                            except concurrent.futures.TimeoutError as e:
+                                # (recycled on this job before it is cancelled: build_roads_geo's order)
+                                if hasattr(pool, "recycle"):
+                                    pool.recycle(f"block {key}'s seat rebuild hung: {str(e) or 'no answer'}", fut=pfut)
+                                pfut.cancel()
+                                raise
+                            finally:
+                                self.hm_proc.pop(key, None)
+                        if info is not None:
+                            break
+                        Server.stale_wait_swap(self, anchor, cx, cy, gone)
+                        submitted, submitted_pc = time.time(), time.perf_counter()
+                except (poolsmod.Abandoned, concurrent.futures.TimeoutError, poolsmod.BrokenProcessPool) as e:
+                    if not late or gone():
+                        raise
+                    why = str(e) or ("its short block left the cache" if isinstance(e, poolsmod.Abandoned) else "no answer")
+                    log.warning("block %s: its seat rebuild in the late pool given up on (%s: %s): built in the block "
+                                "process", key, type(e).__name__, why)
+                    pool = self.block_pools[lane][0] if self.block_pools else None
+                    continue
                 if "started" in info:   # (waiting for the lane's process: a block before it, its road plans ahead)
                     started, finished = info.pop("started"), info.pop("finished", None)
                     info["stages"] = {"pre": submitted_pc - t0, "queue": max(0.0, started - submitted),
@@ -6627,6 +6656,10 @@ class Server:
         last two committed ones, the last two handed to the mod, or `fresh` (the terrain
         just built: a request about to be answered, or the prefetch the mod asks for next)."""
         keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
+        # (and a block being built again (a short seat's retry): its cached revision stays until the new one replaces it
+        # in _hm_done, as a repaint's does; evicted, a request for it joined the rebuild, in the late pool for a short
+        # seat, Codex r294-livelate P2 #2)
+        keep |= set(getattr(self, "hm_inflight", ()))
         if fresh is not None:
             keep.add(fresh)
         # The first terrain of an anchor no connection has committed yet: anchor_ready
