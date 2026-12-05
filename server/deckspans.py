@@ -19,6 +19,7 @@ rounded to 0.1 m.
 """
 import logging
 import math
+import os
 import time
 
 import numpy as np
@@ -39,6 +40,20 @@ MAX_SPANS = 400         # spans in a message at most (the nearest)
 MAX_CELLS = 24          # cells kept read at most
 PROTO = 1               # hello.deckGuard: the mod's deck guard (deckguard.lua PROTO)
 WAIT_KEYS = 8           # pose.deckWait: road geotile keys taken at most
+
+# The bridge-ahead lane (tq304): a bridge's road tile on the car's path started before older queued tiles, so the guard
+# above seldom has to wait. Scheduling only: it names the tile in pose.deckWait (the native scheduler's deck_first rank)
+# when the guard waits on nothing, and moves its map cell up the plans-ahead list (warm_roads first=); it never adds a
+# tile the road tracker did not want, never a cell to plan, and no plan, tile, skin, block or key reads it.
+LANE_ON = os.environ.get("BNGE_BRIDGE_LANE", "1") != "0"   # kill switch: BNGE_BRIDGE_LANE=0 (read at import)
+LANE_S = 30.0           # s ahead at most (roads.LEAD_S: the tracker's route reaches as far); 805 m at 60 mph, 1341 m at
+                        # 100; at 200 mph (2682 m) only as far as the cells read (RADIUS_M + CELL_MARGIN_M, ~18 s)
+LANE_MAX = 2            # of roads.BUILD_PER_POSE's 4 build slots, bridge tiles take at most this many by the lane
+LANE_MIN_V = 8.0        # m/s: slower, nothing (the guard alone)
+LANE_STEP_M = 16.0      # m: a bridge piece cut into steps this long, each step listed by the tile its middle is in
+PATH_TOL_M = 20.0       # m: a bridge step this near the car's predicted path ...
+PATH_ALIGN = 0.7        # ... and along it (|cos| >= this): the car drives ON it, not under it (an overpass)
+LANE_STALE_M = 300.0    # m: the tracker's route (car_m, the last pose's) made farther from the car than this: none
 
 
 def wait_keys(v):
@@ -192,14 +207,137 @@ def message(aid, x, y, pieces, radius=RADIUS_M):
             "r": float(radius), "spans": spans, "abut": abut}
 
 
+def bridge_tiles(frame, pieces):
+    """{(gx, gy): (n, 4) steps x0, y0, x1, y1} of the pieces [(fid, xy)] (frame's world), cut into LANE_STEP_M steps,
+    each listed by the road geotile (geotiles.Z) its middle is in. Pure."""
+    import geotiles
+    segs = []
+    for _fid, xy in pieces:
+        xy = np.asarray(xy, np.float64)
+        for i in range(len(xy) - 1):
+            a, b = xy[i], xy[i + 1]
+            n = max(1, int(math.ceil(dmath.hypot(float(b[0] - a[0]), float(b[1] - a[1])) / LANE_STEP_M)))
+            t = np.arange(n + 1, dtype=np.float64) / n
+            p = a[None, :] + t[:, None] * (b - a)[None, :]
+            segs.append(np.concatenate([p[:-1], p[1:]], 1))
+    if not segs:
+        return {}
+    segs = np.concatenate(segs, 0)
+    mid = np.zeros((len(segs), 3))
+    mid[:, 0] = (segs[:, 0] + segs[:, 2]) * 0.5
+    mid[:, 1] = (segs[:, 1] + segs[:, 3]) * 0.5
+    lla = geotiles.world_to_geodetic(frame, mid)
+    gx, gy = geotiles.tile_of(np.asarray(lla[0], np.float64), np.asarray(lla[1], np.float64))
+    out = {}
+    for k in sorted(set(zip(np.asarray(gx).tolist(), np.asarray(gy).tolist()))):
+        m = (np.asarray(gx) == k[0]) & (np.asarray(gy) == k[1])
+        out[(int(k[0]), int(k[1]))] = segs[m]
+    return out
+
+
+def _on_path(segs, path):
+    """Whether a step of segs (n, 4) lies within PATH_TOL_M of the polyline path (k >= 2, 2) and runs along it."""
+    a, b = path[:-1], path[1:]
+    ab = b - a
+    L = dnp.hypot(ab[:, 0], ab[:, 1])
+    ok = L > 1e-6
+    if not ok.any():
+        return False
+    a, ab, L = a[ok], ab[ok], L[ok]
+    mx = (segs[:, 0] + segs[:, 2]) * 0.5
+    my = (segs[:, 1] + segs[:, 3]) * 0.5
+    t = np.clip(((mx[:, None] - a[None, :, 0]) * ab[None, :, 0] + (my[:, None] - a[None, :, 1]) * ab[None, :, 1])
+                / (L * L)[None, :], 0.0, 1.0)
+    d = dnp.hypot(a[None, :, 0] + t * ab[None, :, 0] - mx[:, None], a[None, :, 1] + t * ab[None, :, 1] - my[:, None])
+    j = np.argmin(d, 1)                         # each step's nearest path leg
+    near = d[np.arange(len(segs)), j] <= PATH_TOL_M
+    if not near.any():
+        return False
+    sx, sy = segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1]
+    sl = np.maximum(dnp.hypot(sx, sy), 1e-9)
+    cos = np.abs((sx * ab[j, 0] + sy * ab[j, 1]) / (sl * L[j]))
+    return bool((near & (cos >= PATH_ALIGN)).any())
+
+
+def lane_path(tree, x, y, vx, vy, reach_m):
+    """The car's predicted path (k, 2): the reach tree's most probable path (it prefers the GPS route) when it has
+    one, else straight on along the heading for reach_m."""
+    if tree is not None:
+        try:
+            p = np.asarray(tree.mpp_xy(), np.float64)
+            if p.ndim == 2 and len(p) >= 2:
+                return p[:, :2]
+        except Exception:               # (an odd tree: the heading line)
+            pass
+    v = dmath.hypot(vx, vy)
+    if v <= 0.0:
+        return np.zeros((0, 2))
+    return np.array([[x, y], [x + vx / v * reach_m, y + vy / v * reach_m]], np.float64)
+
+
+def lane_pick(tr, aid, x, y, vx, vy, lane, path, guard, ground_busy, now):
+    """(the road geotile to start first or None, [the first LANE_MAX unsent bridge tiles on the path]). Pure: reads
+    the road tracker tr (the last pose's car_m route, sent, building, retry) and the Spans snapshot lane (aid, x, y,
+    {key: steps}). A tile qualifies when the tracker's route has it within LANE_S of the car, and a bridge step of it
+    lies on the predicted path (PATH_TOL_M, PATH_ALIGN) not behind the car; nearest by route first (ties by key).
+    Nothing while the guard waits on a tile, the ground is built, the switch is off, slower than LANE_MIN_V, or the
+    snapshot / route is of another anchor or place. The tile to start: the first of them not sent, not building, not
+    cooling down after a failure, while fewer than LANE_MAX bridge tiles build."""
+    if not LANE_ON or guard or ground_busy or lane is None:
+        return None, []
+    laid, lx, ly, bridges = lane
+    if laid != aid or not bridges or getattr(tr, "aid", None) != aid:
+        return None, []
+    v = dmath.hypot(vx, vy)
+    if v < LANE_MIN_V or dmath.hypot(x - lx, y - ly) > RADIUS_M:
+        return None, []
+    car_m = getattr(tr, "car_m", None)
+    at = getattr(tr, "car_at", None)
+    if not car_m or at is None or dmath.hypot(x - float(at[0]), y - float(at[1])) > LANE_STALE_M:
+        return None, []
+    path = np.asarray(path, np.float64)
+    if path.ndim != 2 or len(path) < 2:
+        return None, []
+    reach_m = LANE_S * v
+    cands = []
+    for k in sorted(bridges):
+        d = car_m.get(k)
+        if d is None or float(d) > reach_m:
+            continue
+        segs = bridges[k]
+        ahead = ((segs[:, 0] - x) * vx + (segs[:, 1] - y) * vy >= 0.0) | \
+            ((segs[:, 2] - x) * vx + (segs[:, 3] - y) * vy >= 0.0)
+        if ahead.any() and _on_path(segs[ahead], path):
+            cands.append((float(d), k))
+    if not cands:
+        return None, []
+    cands.sort()
+    sent, building = getattr(tr, "sent", ()), getattr(tr, "building", ())
+    retry = getattr(tr, "retry", None) or {}
+    plan = [k for _d, k in cands if k not in sent][:LANE_MAX]
+    if sum(1 for k in building if k in bridges) >= LANE_MAX:
+        return None, plan
+    for _d, k in cands:
+        if k in sent or k in building:
+            continue
+        if retry.get(k, 0.0) > now:     # (cooling down: never the guard's one immediate retry)
+            continue
+        return k, plan
+    return None, plan
+
+
 class Spans:
     """Per connection: the bridge pieces of the map cells round the car (read once a cell, kept per anchor) and when
-    the list was last made. due() on the event loop, make() in a worker thread (one at a time)."""
+    the list was last made. due() on the event loop, make() in a worker thread (one at a time). lane: the bridge-ahead
+    lane's snapshot (aid, x, y, {road geotile: bridge steps}) of the last make, replaced whole (never changed in place:
+    the event loop reads it while the thread makes the next), or None."""
 
     def __init__(self, mapdata):
         self.md = mapdata
         self.aid = None
         self.cells = {}         # str(cell key) -> its pieces in the anchor's world
+        self.tiles = {}         # str(cell key) -> bridge_tiles of its pieces (LANE_ON only)
+        self.lane = None
         self.last = None        # (aid, x, y, monotonic) of the last list made
         self.sent = None        # (aid, cx, cy, spans, abut, monotonic) last sent
         self.busy = False
@@ -228,11 +366,12 @@ class Spans:
         t0 = time.perf_counter()
         self.last = (aid, x, y, time.monotonic())
         if aid != self.aid:
-            self.aid, self.cells = aid, {}
+            self.aid, self.cells, self.tiles, self.lane = aid, {}, {}, None
         keys = self.keys_near(frame, x, y, RADIUS_M + CELL_MARGIN_M)
         want = {str(k) for k in keys}
         for sk in [sk for sk in self.cells if sk not in want]:
             del self.cells[sk]
+            self.tiles.pop(sk, None)
         for k in keys:
             sk = str(k)
             if sk in self.cells or len(self.cells) >= MAX_CELLS:
@@ -246,6 +385,8 @@ class Spans:
             except Exception as e:      # (a cell that cannot be read: no spans from it)
                 log.debug("deck spans: cell %s: %s: %s", sk, type(e).__name__, e)
         pieces = [p for sk in sorted(self.cells) for p in self.cells[sk]]
+        if LANE_ON:
+            self.lane = self._lane(aid, frame, x, y)
         msg = message(aid, x, y, pieces)
         self.stats["made"] += 1
         self.stats["ms"] += (time.perf_counter() - t0) * 1000.0
@@ -257,3 +398,19 @@ class Spans:
         self.sent = (aid, msg["cx"], msg["cy"], msg["spans"], msg["abut"], now)
         self.stats["sent"] += 1
         return msg
+
+    def _lane(self, aid, frame, x, y):
+        """The lane's snapshot of the cells read (each cell's bridge tiles made once, as its pieces)."""
+        merged = {}
+        for sk in sorted(self.cells):
+            got = self.tiles.get(sk)
+            if got is None:
+                try:
+                    got = bridge_tiles(frame, self.cells[sk])
+                except Exception as e:  # (no lane from that cell)
+                    log.debug("bridge lane: cell %s: %s: %s", sk, type(e).__name__, e)
+                    got = {}
+                self.tiles[sk] = got
+            for k, segs in got.items():
+                merged.setdefault(k, []).append(segs)
+        return (aid, float(x), float(y), {k: np.concatenate(v, 0) for k, v in merged.items()})
