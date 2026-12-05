@@ -1,6 +1,12 @@
-"""The bridge-ahead lane (tq304; deckspans.lane_pick, Spans.lane, earthd Connection.bridge_lane, warm_first): a bridge's
-road tile on the car's path is started before older queued tiles; scheduling only (no tile added, the message's other
-fields and every job argument as without it), off by BNGE_BRIDGE_LANE=0."""
+"""The bridge-ahead lane (tq304; deckspans.lane_pick, LaneJobs, Spans.lane, earthd Connection.bridge_lane, warm_first):
+a bridge's road tile on the car's path is started before older queued tiles; scheduling only (no tile added, the
+message's other fields and every job argument as without it), off by BNGE_BRIDGE_LANE=0. Its one rule (Codex r304 P2):
+it names only a tile the native scheduler starts anyway on this same pose's rules (this pose's car route, no ground
+build, no generation swap), at most LANE_MAX of its starts in flight until the tracker retires them.
+
+The scheduler tests drive the real roads.GeoTracker and native road_geo; TrackerHarness(old_rule=True) runs r1's rule
+(the last pose's route, the cap counted from the Spans snapshot, no swap gate, the tile's route distance as the only
+lookahead) so each regression test shows its scenario breaking r1 (fail-first) and holding now."""
 import math
 import queue
 import sys
@@ -29,17 +35,29 @@ def segs_along(x0, y0, x1, y1, n=8):
     return np.stack([px[:-1], py[:-1], px[1:], py[1:]], 1)
 
 
-def tracker(car_m, aid=1, at=(0.0, 0.0), sent=(), building=(), retry=None):
-    return types.SimpleNamespace(aid=aid, car_m=dict(car_m), car_at=at, sent=set(sent), building=set(building),
-                                 retry=dict(retry or {}))
+def tracker(car_m, aid=1, sent=(), building=(), retry=None, swap=None, swap_required=()):
+    """A road tracker's state as lane_pick reads it; car_m: the test's route of THIS pose (passed as car)."""
+    return types.SimpleNamespace(aid=aid, car_m=dict(car_m), sent=set(sent), building=set(building),
+                                 retry=dict(retry or {}), swap=swap, swap_required=set(swap_required))
+
+
+def timed(path, v):
+    """A path (k, 2) as lane_path makes it (k, 3): x, y, s to reach (its length at speed v)."""
+    path = np.asarray(path, np.float64)
+    if path.ndim == 2 and path.shape[1] >= 3:
+        return path
+    arc = np.concatenate([[0.0], np.cumsum(np.hypot(*(path[1:] - path[:-1]).T))])
+    return np.column_stack([path, arc / max(v, 1e-9)])
 
 
 NORTH = np.array([[0.0, 0.0], [0.0, 5000.0]])     # the predicted path: straight north
 
 
 def pick(tr, bridges, vy=30.0, vx=0.0, x=0.0, y=0.0, path=NORTH, guard=False, busy=False, now=100.0, aid=1,
-         lane_aid=1, at=(0.0, 0.0)):
-    return deckspans.lane_pick(tr, aid, x, y, vx, vy, (lane_aid, at[0], at[1], bridges), path, guard, busy, now)
+         lane_aid=1, at=(0.0, 0.0), car=None, inflight=0):
+    car = tr.car_m if car is None else car
+    return deckspans.lane_pick(tr, aid, x, y, vx, vy, (lane_aid, at[0], at[1], bridges),
+                               timed(path, math.hypot(vx, vy)), car, guard, busy, now, inflight)
 
 
 class LanePickTest(unittest.TestCase):
@@ -66,17 +84,38 @@ class LanePickTest(unittest.TestCase):
         self.assertEqual(pick(self.tr, {}), (None, []))
         self.assertEqual(pick(self.tr, self.b, lane_aid=2), (None, []))
         self.assertEqual(pick(tracker(self.tr.car_m, aid=2), self.b), (None, []))
-        self.assertEqual(deckspans.lane_pick(self.tr, 1, 0, 0, 0, 30, None, NORTH, False, False, 100.0), (None, []))
+        self.assertEqual(deckspans.lane_pick(self.tr, 1, 0, 0, 0, 30, None, timed(NORTH, 30.0), self.tr.car_m,
+                                             False, False, 100.0), (None, []))
 
-    def test_teleport_or_stale_route_or_snapshot(self):
-        """The tracker's route (the last pose's) or the snapshot made far from the car (a teleport, a long stall)."""
-        far = deckspans.LANE_STALE_M + 1.0
-        self.assertEqual(pick(tracker(self.tr.car_m, at=(0.0, -far)), self.b), (None, []))
+    def test_a_generation_swap_turns_it_off(self):
+        """A swap running (tr.swap) or tiles a swap still requires: the lane names nothing (roads.GeoTracker.start adds
+        every start of a local swap to swap_required, and the swap waits for every build)."""
+        self.assertEqual(pick(tracker(self.tr.car_m, swap="tok"), self.b), (None, []))
+        self.assertEqual(pick(tracker(self.tr.car_m, swap_required={(50, 50)}), self.b), (None, []))
+        self.assertEqual(pick(tracker(self.tr.car_m, swap=None, swap_required=()), self.b)[0], (10, 1))
+
+    def test_far_snapshot_or_no_route(self):
+        """The snapshot made far from the car (a teleport, a long stall), or no route this pose: nothing."""
         self.assertEqual(pick(self.tr, self.b, at=(0.0, -deckspans.RADIUS_M - 1.0)), (None, []))
-        self.assertEqual(pick(tracker({}), self.b), (None, []))
-        tr = tracker(self.tr.car_m)
-        del tr.car_at
-        self.assertEqual(pick(tr, self.b), (None, []))
+        self.assertEqual(pick(self.tr, self.b, car={}), (None, []))
+        self.assertEqual(pick(self.tr, self.b, car=lambda: {}), (None, []))
+
+    def test_the_route_is_this_poses_and_asked_only_past_the_cheap_gates(self):
+        """car: THIS pose's route (only its tiles qualify, whatever the tracker's last car_m); a callable is asked once,
+        and never when a cheap gate already says no."""
+        last = tracker({(10, 1): 400.0})
+        self.assertEqual(pick(last, self.b, car={(10, 2): 100.0}), (None, []), "not in this pose's route")
+        calls = []
+
+        def car():
+            calls.append(1)
+            return {(10, 1): 400.0}
+        for kw in ({"guard": True}, {"busy": True}, {"vy": 1.0}, {"lane_aid": 2}):
+            self.assertEqual(pick(self.tr, self.b, car=car, **kw), (None, []), kw)
+        self.assertEqual(pick(tracker({}, swap="tok"), self.b, car=car), (None, []))
+        self.assertEqual(calls, [])
+        self.assertEqual(pick(tracker({}), self.b, car=car)[0], (10, 1))
+        self.assertEqual(calls, [1])
 
     def test_an_overpass_the_car_drives_under_is_not_promoted(self):
         over = {(10, 1): segs_along(-60, 400, 60, 400)}         # across the path: under it
@@ -107,7 +146,26 @@ class LanePickTest(unittest.TestCase):
         self.assertEqual(pick(tr, b, vy=60 * MPH), (None, []))
         self.assertEqual(pick(tr, b, vy=100 * MPH)[0], (10, 1))
         self.assertEqual(pick(tr, b, vy=200 * MPH)[0], (10, 1))
-        self.assertEqual(pick(tracker({}), b, vy=200 * MPH), (None, []), "only tiles the tracker's route wants (I2)")
+        self.assertEqual(pick(tracker({}), b, vy=200 * MPH), (None, []), "only tiles this pose's route wants (I2)")
+
+    def test_a_bridge_far_along_the_path_on_a_near_tile_is_not_promoted(self):
+        """Codex r304 P3: the cutoff is the bridge step's own time to reach along the path, not its tile's route
+        distance. A winding path (a tree's, with its ETAs) meets the tile 450 m from the car (inside LANE_S x v = 900 m)
+        but reaches the bridge on it only 39.5 s ahead: not promoted; the same bridge 29.5 s ahead: promoted. r1's rule
+        (the tile's distance alone: no time column) promoted it."""
+        v = 30.0
+        b = {(10, 1): segs_along(300, 320, 300, 310, n=1)}      # (one step, its middle at (300, 315))
+        tr = tracker({(10, 1): 450.0})
+        far = np.array([[0.0, 0.0, 0.0], [0.0, 600.0, 20.0], [300.0, 600.0, 30.0], [300.0, 0.0, 50.0]])
+        eta = 30.0 + (600.0 - 315.0) / 600.0 * 20.0
+        self.assertAlmostEqual(eta, 39.5)
+        self.assertEqual(pick(tr, b, vy=v, path=far), (None, []))
+        near = far.copy()
+        near[:, 2] *= 29.5 / 39.5
+        self.assertEqual(pick(tr, b, vy=v, path=near), ((10, 1), [(10, 1)]))
+        r1 = far.copy()
+        r1[:, 2] = 0.0                                          # (r1: no time on the path, the route's distance only)
+        self.assertEqual(pick(tr, b, vy=v, path=r1)[0], (10, 1), "the scenario is r1's defect")
 
     def test_sent_building_cooling(self):
         self.assertEqual(pick(tracker(self.tr.car_m, sent={(10, 1)}), self.b), (None, []))
@@ -117,14 +175,17 @@ class LanePickTest(unittest.TestCase):
         self.assertEqual(pick(cool, self.b, now=101.5)[0], (10, 1), "its cooldown over")
 
     def test_nearest_first_one_key_a_pose_and_the_cap(self):
-        """Multiple bridges: the nearest by route (ties by key) alone; while LANE_MAX bridge tiles build, none."""
+        """Multiple bridges: the nearest by route (ties by key) alone; while LANE_MAX of the lane's own starts are in
+        flight (LaneJobs), none; tiles the scheduler started on its own rank do not count."""
         b = {(10, 1): segs_along(0, 400, 0, 460), (10, 3): segs_along(0, 700, 0, 760),
              (10, 0): segs_along(0, 200, 0, 260), (11, 0): segs_along(0, 200, 0, 260)}
         car = {(10, 1): 400.0, (10, 3): 700.0, (10, 0): 200.0, (11, 0): 200.0}
         self.assertEqual(pick(tracker(car), b), ((10, 0), [(10, 0), (11, 0)]))
         self.assertEqual(pick(tracker(car, building={(10, 0)}), b)[0], (11, 0))
-        self.assertEqual(pick(tracker(car, building={(10, 0), (11, 0)}), b), (None, [(10, 0), (11, 0)]))
-        self.assertEqual(pick(tracker(car, building={(10, 0), (50, 50)}), b)[0], (11, 0), "other tiles do not count")
+        self.assertEqual(pick(tracker(car, building={(10, 0), (11, 0)}), b), ((10, 1), [(10, 0), (11, 0)]))
+        self.assertEqual(pick(tracker(car), b, inflight=deckspans.LANE_MAX - 1)[0], (10, 0))
+        self.assertEqual(pick(tracker(car), b, inflight=deckspans.LANE_MAX), (None, [(10, 0), (11, 0)]))
+        self.assertEqual(pick(tracker(car), b, inflight=deckspans.LANE_MAX + 1), (None, [(10, 0), (11, 0)]))
 
     def test_deterministic_whatever_the_dict_order(self):
         rng = np.random.default_rng(3)
@@ -135,10 +196,11 @@ class LanePickTest(unittest.TestCase):
         for _ in range(5):
             order = list(b)
             rng.shuffle(order)
-            self.assertEqual(pick(tracker(car), {k: b[k] for k in order}), want)
+            self.assertEqual(pick(tracker(car), {k: b[k] for k in order}, car={k: car[k] for k in order}), want)
 
     def test_path_test_equals_brute_force(self):
-        """_on_path's leg box prefilter drops no leg that a step is within PATH_TOL_M of (random steps and paths)."""
+        """_on_path's leg box prefilter drops no leg that a step is within PATH_TOL_M of, and its time is the one at
+        the step's foot on its nearest leg (random steps and timed paths, about half of them past LANE_S)."""
         rng = np.random.default_rng(7)
 
         def brute(segs, path):
@@ -147,22 +209,28 @@ class LanePickTest(unittest.TestCase):
                 d = s[2:] - s[:2]
                 best = None
                 for a, b in zip(path[:-1], path[1:]):
-                    ab = b - a
+                    ab = b[:2] - a[:2]
                     L2 = float(ab @ ab)
                     if L2 <= 1e-12:
                         continue
-                    t = min(1.0, max(0.0, float((m - a) @ ab) / L2))
-                    dist = float(np.hypot(*(a + t * ab - m)))
+                    t = min(1.0, max(0.0, float((m - a[:2]) @ ab) / L2))
+                    dist = float(np.hypot(*(a[:2] + t * ab - m)))
                     if best is None or dist < best[0]:
-                        best = (dist, ab)
-                if best and best[0] <= deckspans.PATH_TOL_M and \
+                        best = (dist, ab, a[2] + t * (b[2] - a[2]))
+                if best and best[0] <= deckspans.PATH_TOL_M and best[2] <= deckspans.LANE_S and \
                         abs(float(d @ best[1])) / (np.hypot(*d) * np.hypot(*best[1])) >= deckspans.PATH_ALIGN:
                     return True
             return False
-        for _ in range(300):
-            path = np.cumsum(rng.uniform(-40, 40, (int(rng.integers(2, 12)), 2)), 0)
+        hits = {True: 0, False: 0}
+        for _ in range(600):
+            n = int(rng.integers(2, 12))
+            xy = np.cumsum(rng.uniform(-40, 40, (n, 2)), 0)
+            path = np.column_stack([xy, np.cumsum(rng.uniform(0.0, 9.0, n))])
             segs = rng.uniform(-150, 150, (int(rng.integers(1, 6)), 4))
-            self.assertEqual(deckspans._on_path(segs, path), brute(segs, path))
+            got = deckspans._on_path(segs, path)
+            self.assertEqual(got, brute(segs, path))
+            hits[got] += 1
+        self.assertGreater(min(hits.values()), 30, hits)
 
     def test_at_most_lane_tests_tiles_tested(self):
         b = {(10, i): segs_along(-60, 100 + 10 * i, 60, 100 + 10 * i) for i in range(deckspans.LANE_TESTS)}
@@ -173,18 +241,52 @@ class LanePickTest(unittest.TestCase):
         self.assertEqual(pick(tracker(car, sent={(10, 0)}), b)[0], (11, 0), "tested once a nearer one is sent")
 
     def test_lane_path(self):
+        """(k, 3): x, y, s to reach: the heading line timed at the car's speed; a tree's mpp (its own ETAs) as it is;
+        a tree with only a line, timed by its length at the car's speed; a short or empty tree: the heading line."""
         p = deckspans.lane_path(None, 1.0, 2.0, 0.0, 10.0, 300.0)
-        self.assertEqual(p.tolist(), [[1.0, 2.0], [1.0, 302.0]])
-        self.assertEqual(len(deckspans.lane_path(None, 0.0, 0.0, 0.0, 0.0, 0.0)), 0)
-        tree = types.SimpleNamespace(mpp_xy=lambda: np.array([[0.0, 0.0], [5.0, 50.0], [9.0, 99.0]]))
-        self.assertEqual(deckspans.lane_path(tree, 0.0, 0.0, 0.0, 10.0, 300.0).shape, (3, 2))
-        one = types.SimpleNamespace(mpp_xy=lambda: np.zeros((1, 2)))
-        self.assertEqual(len(deckspans.lane_path(one, 0.0, 0.0, 0.0, 10.0, 300.0)), 2, "a short tree: heading line")
+        self.assertEqual(p.tolist(), [[1.0, 2.0, 0.0], [1.0, 302.0, 30.0]])
+        self.assertEqual(deckspans.lane_path(None, 0.0, 0.0, 0.0, 0.0, 0.0).shape, (0, 3))
+        mpp = np.array([[0.0, 0.0, 0.0], [5.0, 50.0, 4.0], [9.0, 99.0, 9.5]])
+        tree = types.SimpleNamespace(mpp=mpp, mpp_xy=lambda: mpp[:, :2])
+        self.assertEqual(deckspans.lane_path(tree, 0.0, 0.0, 0.0, 10.0, 300.0).tolist(), mpp.tolist())
+        line = types.SimpleNamespace(mpp_xy=lambda: np.array([[0.0, 0.0], [0.0, 50.0], [0.0, 150.0]]))
+        self.assertEqual(deckspans.lane_path(line, 0.0, 0.0, 0.0, 10.0, 300.0).tolist(),
+                         [[0.0, 0.0, 0.0], [0.0, 50.0, 5.0], [0.0, 150.0, 15.0]])
+        heading = [[0.0, 0.0, 0.0], [0.0, 300.0, 30.0]]
+        for short in (np.zeros((1, 3)), np.zeros((0, 3))):
+            got = deckspans.lane_path(types.SimpleNamespace(mpp=short), 0.0, 0.0, 0.0, 10.0, 300.0)
+            self.assertEqual(got.tolist(), heading, len(short))
+
+
+class LaneJobsTest(unittest.TestCase):
+    """deckspans.LaneJobs: the lane's starts counted until the tracker retires them, whatever the snapshot holds."""
+
+    def test_held_while_building_retired_after(self):
+        j = deckspans.LaneJobs()
+        tr = types.SimpleNamespace(aid=1, building=set())
+        self.assertEqual(j.inflight(tr), 0)
+        j.named((1, 1))
+        tr.building = {(1, 1), (5, 5)}
+        self.assertEqual(j.inflight(tr), 1)
+        j.named((2, 2))                         # (named, not started: the slots were full)
+        self.assertEqual(j.inflight(tr), 1, "a named key the tracker did not start leaves at the next pose")
+        tr.building = {(1, 1), (2, 2), (5, 5)}  # (started later on the scheduler's own rank: not the lane's)
+        self.assertEqual(j.inflight(tr), 1)
+        tr.building = {(2, 2), (5, 5)}
+        self.assertEqual(j.inflight(tr), 0, "retired when its build ends")
+
+    def test_a_new_anchor_resets(self):
+        j = deckspans.LaneJobs()
+        tr = types.SimpleNamespace(aid=1, building={(1, 1)})
+        j.inflight(tr)
+        j.named((1, 1))
+        self.assertEqual(j.inflight(tr), 1)
+        tr.aid = 2                              # (GeoTracker.on_pose's new building set comes after: still holds it)
+        self.assertEqual(j.inflight(tr), 0)
 
 
 def bridge_feats(bridges, length=8000.0):
-    """A road north from (0, 0) with the given bridge pieces (y0, y1) on it, and one road west to east at y=over
-    for each 'over' bridge."""
+    """A road north from (0, 0) with the given bridge pieces (y0, y1) on it."""
     flags = [(0, "is_bridge", y0 / length, y1 / length) for y0, y1 in bridges]
     return features([[(0.0, 0.0), (0.0, length)]], ["primary"], flags=flags)
 
@@ -245,23 +347,33 @@ class BridgeTilesTest(unittest.TestCase):
 
 class TrackerHarness:
     """A real roads.GeoTracker driven by the native scheduler (road_geo) with fake builds: each started tile takes
-    build_s, BUILD_PER_POSE at once; poses at 2 Hz; the lane as Connection.bridge_lane runs it (the Spans snapshot
-    remade every MOVE_M from the bridge steps within RADIUS_M + CELL_MARGIN_M of the car: the cells read)."""
+    build_s (s, or a function of the key), BUILD_PER_POSE at once; poses at 2 Hz; the lane as Connection.bridge_lane
+    runs it: this pose's route (roads.geo_wanted on the same frame, position and velocity road_geo gets; no reach tree
+    here), LaneJobs, the Spans snapshot remade every MOVE_M from the bridge steps within RADIUS_M + CELL_MARGIN_M of
+    the car (the cells read). old_rule: r1's lane (the last pose's tr.car_m, the cap = building tiles in the
+    snapshot, no swap gate, the path without times), for fail-first evidence. swap(now) -> 'begin' / 'end' / None: a
+    local generation swap (GeoTracker.swap_begin(local=True) / swap_end(True)) before that pose."""
 
-    def __init__(self, bridges, lane, v, build_s=2.5, guard=None, busy=None):
+    def __init__(self, bridges, lane, v, build_s=2.5, guard=None, busy=None, old_rule=False, length=8000.0,
+                 swap=None):
         self.t = roads.GeoTracker()
         self.t.pool = object()
-        self.lane_on, self.v, self.build_s = lane, v, build_s
+        self.lane_on, self.v, self.build_s, self.old_rule = lane, v, build_s, old_rule
         self.guard, self.busy = guard or (lambda now: None), busy or (lambda now: False)
-        f = bridge_feats(bridges)
+        self.swap = swap or (lambda now: None)
+        f = bridge_feats(bridges, length)
         self.all = deckspans.bridge_tiles(FRAME, deckspans.cell_pieces(f, FRAME))
         self.snap, self.snap_y = None, None
+        self.jobs = deckspans.LaneJobs()
         self.now, self.done = 0.0, {}
         self.starts = []            # (time, key, y of the car)
-        self.promoted, self.lane_started = [], set()     # (lane_started: lane jobs in flight)
+        self.promoted = []          # (time, key, this pose's car set after road_geo, swap running at the lane)
+        self.lane_started = set()   # (lane jobs in flight: named and started that pose, until their build ends)
         self.max_lane_slots = 0
-        self.wanted_each = []       # (keys wanted by the pose, deck_first) per pose
-        self.conn = types.SimpleNamespace(s=None, send=lambda m: None)
+        self.evicted_running = 0    # poses with a lane job in flight whose tile the snapshot no longer has
+        self.wanted_each = []       # (keys wanted by the pose, deck_first, started) per pose
+        self.required_each = []     # (swap running, swap_required after the pose, keys started) per pose
+        self.conn = types.SimpleNamespace(s=None, send=lambda m: None, road_patch=True)
         h = self
 
         class Loop:
@@ -270,7 +382,7 @@ class TrackerHarness:
 
             def run_in_executor(self, _pool, _build, aid, gx, gy, content, skin, make):
                 h.starts.append((h.now, (gx, gy), h.y))
-                h.done[(gx, gy)] = h.now + h.build_s
+                h.done[(gx, gy)] = h.now + (h.build_s((gx, gy)) if callable(h.build_s) else h.build_s)
                 return Future()
 
         self.loop = Loop()
@@ -285,8 +397,9 @@ class TrackerHarness:
                 out[k] = s[m]
         return (1, 0.0, y, out)
 
-    def pose(self, y):
+    def pose(self, y, v=None):
         t, now = self.t, self.now
+        v = self.v if v is None else v
         self.y = y
         for k, at in list(self.done.items()):
             if at <= now:
@@ -296,28 +409,50 @@ class TrackerHarness:
                 t.sent.add(k)
                 t.skins.add(k)          # (content and skin in: GeoTracker._built's whole result)
                 self.lane_started.discard(k)
+        sw = self.swap(now)
+        if sw == "begin":
+            t.swap_begin(("tok", now), local=True)
+        elif sw == "end":
+            t.swap_end(True)
         if self.snap_y is None or abs(y - self.snap_y) >= deckspans.MOVE_M:
             self.snap, self.snap_y = self.snapshot(y), y
         msg = {}
         g = self.guard(now)
         if g is not None:
             msg["deckWait"] = [geotiles.key(*g)]
+        swapping = t.swap is not None or bool(t.swap_required)
         with mock.patch.object(deckspans, "LANE_ON", self.lane_on):
             guard = bool(deckspans.wait_keys(msg.get("deckWait")))
-            path = deckspans.lane_path(None, 0.0, y, 0.0, self.v, deckspans.LANE_S * self.v)
-            key, _plan = deckspans.lane_pick(t, 1, 0.0, y, 0.0, self.v, self.snap, path, guard, self.busy(now), now)
+            path = deckspans.lane_path(None, 0.0, y, 0.0, v, deckspans.LANE_S * v)
+            if self.old_rule:           # (r1: the last pose's route, the snapshot's cap, no swap gate, no times)
+                view = types.SimpleNamespace(aid=t.aid, sent=t.sent, building=t.building, retry=t.retry)
+                car = dict(getattr(t, "car_m", None) or {})
+                inflight = len(t.building & set(self.snap[3]))
+                path = np.column_stack([path[:, :2], np.zeros(len(path))])
+            else:
+                view = t
+                car = lambda: roads.geo_wanted(FRAME, 0.0, y, 0.0, v, None)     # noqa: E731
+                inflight = self.jobs.inflight(t)
+            key, _plan = deckspans.lane_pick(view, 1, 0.0, y, 0.0, v, self.snap, path, car, guard, self.busy(now), now,
+                                             inflight)
         if key is not None:
             msg["deckWait"] = [geotiles.key(*key)]
-            self.promoted.append((now, key, set(t.car)))
+            self.jobs.named(key)
         t.deck_first = deckspans.wait_keys(msg.get("deckWait"))       # (host/trackers/pose.rs)
         n0 = len(self.starts)
-        t.on_pose(self.conn, 1, 0.0, y, self.loop, None, vel=(0.0, self.v), frame=FRAME, ground_busy=self.busy(now))
+        t.on_pose(self.conn, 1, 0.0, y, self.loop, None, vel=(0.0, v), frame=FRAME, ground_busy=self.busy(now))
         new = [k for _t, k, _y in self.starts[n0:]]
-        if key is not None and key in new:
-            self.lane_started.add(key)
-        self.max_lane_slots = max(self.max_lane_slots, len(t.building & self.lane_started))
+        if key is not None:
+            self.promoted.append((now, key, set(t.car), swapping))
+            if key in new:
+                self.lane_started.add(key)
+        running = t.building & self.lane_started
+        self.max_lane_slots = max(self.max_lane_slots, len(running))
+        if running - set(self.snap[3]):
+            self.evicted_running += 1
         wanted = {k for k, at in (t.__dict__.get("wanted_at") or {}).items() if at == now}
         self.wanted_each.append((wanted, set(t.deck_first), new))
+        self.required_each.append((t.swap is not None, set(t.swap_required), new))
         return key, new
 
     def drive(self, y0, y1):
@@ -335,7 +470,7 @@ class TrackerHarness:
 
 class SchedulerTest(unittest.TestCase):
     """The real tracker and native scheduler: the bridge tile starts before older queued tiles; the lane never takes
-    more than LANE_MAX slots, never starts a tile the tracker did not want, and the tile under the car still starts."""
+    more than LANE_MAX slots, never starts a tile this pose did not want, and the tile under the car still starts."""
 
     BRIDGE = (1500.0, 1560.0)
 
@@ -380,20 +515,21 @@ class SchedulerTest(unittest.TestCase):
             self.assertGreaterEqual(res[True], want, (mph, res))
             self.assertGreaterEqual(res[True], res[False] or 0.0, (mph, res))
 
-    def test_no_tile_the_tracker_did_not_want_and_the_car_tile_still_starts(self):
-        """I2 / I3 on a drive over several bridges (a long one across tiles): every started tile was wanted by its
-        pose or the deck set (whose lane key was in the previous pose's route); at most LANE_MAX lane slots; the tile
-        under the car starts every time a pose has it unbuilt and a slot free."""
+    def test_no_tile_this_pose_did_not_want_and_the_car_tile_still_starts(self):
+        """I2 / I3 on a drive over several bridges (a long one across tiles): every started tile was wanted by its own
+        pose (no guard here: the lane's deck_first adds nothing); every lane key is in this pose's route; at most
+        LANE_MAX lane slots; the tile under the car starts every time a pose has it unbuilt and a slot free."""
         v = 100 * MPH
         h = TrackerHarness([(900.0, 960.0), (1500.0, 2300.0), (3100.0, 3140.0)], True, v, build_s=6.0)
         h.drive(0.0, 3000.0)
         self.assertGreaterEqual(len(h.promoted), 3)
         self.assertLessEqual(h.max_lane_slots, deckspans.LANE_MAX)
         for wanted, deck, new in h.wanted_each:
+            self.assertLessEqual(deck, wanted, "the lane's deck_first is in this pose's wanted set")
             for k in new:
-                self.assertTrue(k in wanted or k in deck, k)
-        for _now, key, prev_car in h.promoted:
-            self.assertIn(key, prev_car, "a lane key is a tile the last pose's route wanted")
+                self.assertIn(k, wanted)
+        for _now, key, cur_car, _swap in h.promoted:
+            self.assertIn(key, cur_car, "a lane key is a tile this pose's route wants")
         self.assertEqual(len({k for _t, k, _y in h.starts}), len(h.starts), "no tile started twice")
         under = {geotiles.tiles_near(FRAME, 0.0, y, 1.0, exact=True)[0][:2] for y in range(0, 3000, 200)}
         started = {k for _t, k, _y in h.starts}
@@ -416,27 +552,136 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(runs[1].promoted, [])
 
 
+class OwnershipRuleTest(unittest.TestCase):
+    """Codex r304's replays of the native scheduler (both P2s), each run with r1's rule first (it must break there)
+    and with the rule now."""
+
+    SLOW = (700.0, 740.0)       # a bridge whose tile the corridor wants at 25.1 m/s and only the disc at 24.99 does not
+
+    def slowdown(self, old_rule, swap=False):
+        """Two poses: 25.1 m/s at y=0 (the mod's guard waits on the tile under the car: the lane is off, and the
+        bridge's tile, ~640 m ahead, is not among the nearest four started), then 24.99 m/s (below roads.FAST_MS: the
+        route is the SEND_M disc alone) 0.5 s later with the guard done; builds of 0.4 s, so the slots are free again.
+        swap: a local generation swap begins before the second pose."""
+        under = geotiles.tiles_near(FRAME, 0.0, 0.0, 1.0, exact=True)[0][:2]
+        h = TrackerHarness([self.SLOW], True, 25.1, build_s=0.4, old_rule=old_rule,
+                           guard=lambda now: under if now < 0.25 else None,
+                           swap=(lambda now: "begin" if swap and 0.25 < now < 0.75 else None))
+        h.pose(0.0, 25.1)
+        h.now = 0.5
+        bkeys = set(h.all)
+        first_car = set(h.t.car)
+        h.pose(25.1 * 0.5, 24.99)
+        second_car = set(h.t.car)
+        self.assertTrue(bkeys & first_car, "precondition: the 25.1 m/s route wants the bridge's tile")
+        self.assertFalse(bkeys & second_car, "precondition: the 24.99 m/s route does not")
+        self.assertFalse(bkeys & {k for _t, k, _y in h.starts if _t == 0.0}, "precondition: not started at pose 1")
+        return h, bkeys
+
+    def test_slowing_below_fast_ms_starts_nothing_extra(self):
+        """25.1 -> 24.99 m/s (Codex r304 P2 #2): the bridge's tile left this pose's route; the lane must not name it
+        (r1 named it from the last pose's route and the deck_first union started a tile no rule of this pose wanted)."""
+        h, bkeys = self.slowdown(old_rule=True)
+        started = {k for _t, k, _y in h.starts if _t == 0.5}
+        self.assertTrue(bkeys & started, "fail-first: r1's rule starts the bridge tile")
+        wanted, _deck, new = h.wanted_each[-1]
+        self.assertTrue(set(new) - wanted, "fail-first: r1 starts a tile this pose did not want")
+        h, bkeys = self.slowdown(old_rule=False)
+        started = {k for _t, k, _y in h.starts if _t == 0.5}
+        self.assertFalse(bkeys & started)
+        self.assertEqual(h.promoted, [])
+        for wanted, deck, new in h.wanted_each[1:]:
+            self.assertEqual(deck, set())
+            self.assertLessEqual(set(new), wanted)
+
+    def test_a_local_swap_is_never_extended_by_the_lane(self):
+        """The same slowdown with a local generation swap begun before the second pose (Codex r304 P2 #2): r1's lane
+        tile entered swap_required (the swap then waits for its build); now the lane names nothing while a swap runs,
+        so swap_required holds only what the swap began with and tiles this pose wanted."""
+        h, bkeys = self.slowdown(old_rule=True, swap=True)
+        self.assertTrue(bkeys & h.t.swap_required, "fail-first: r1's lane tile is in swap_required")
+        h, bkeys = self.slowdown(old_rule=False, swap=True)
+        self.assertFalse(bkeys & h.t.swap_required)
+        self.assertEqual(h.promoted, [])
+
+    def test_off_during_a_long_local_swap_and_back_after(self):
+        """A drive at 100 mph over bridges with a local swap running from 4 s to 12 s: no lane key while the swap runs
+        or still requires tiles; every tile that entered swap_required during it was wanted by its pose (the lane's
+        deck_first added none); the lane promotes again once the swap is over; at most LANE_MAX lane jobs."""
+        v = 100 * MPH
+        bridges = [(y, y + 40.0) for y in range(700, 6000, 450)]
+        sw = {8: "begin", 24: "end"}
+        h = TrackerHarness(bridges, True, v, build_s=3.0, length=8000.0,
+                           swap=lambda now: sw.get(int(round(now * 2))))
+        h.drive(0.0, 4500.0)
+        self.assertTrue(any(s for s, _r, _n in h.required_each), "the swap ran")
+        for _now, _key, _car, swapping in h.promoted:
+            self.assertFalse(swapping, "no lane key while a swap runs")
+        self.assertTrue([p for p in h.promoted if p[0] < 4.0], "promoted before the swap")
+        self.assertTrue([p for p in h.promoted if p[0] > 12.0], "promoted again after it")
+        before = set()
+        for (wanted, deck, new), (swapping, req, _n) in zip(h.wanted_each, h.required_each):
+            if swapping:
+                self.assertEqual(deck, set(), "the lane names nothing during the swap")
+                self.assertLessEqual(set(new), wanted)
+                self.assertLessEqual(req - before, wanted | before)
+            before = req
+        self.assertLessEqual(h.max_lane_slots, deckspans.LANE_MAX)
+
+    def test_200_mph_long_builds_never_more_than_lane_max_in_flight(self):
+        """200 mph, builds of 40-50 s (by tile: the slots free at different times), a bridge every ~400 m (Codex r304
+        P2 #1): lane jobs still build long after their cells left the Spans snapshot; r1 counted the cap from the
+        snapshot and a third (and more) lane start took a slot; LaneJobs counts them until the tracker retires them:
+        never more than LANE_MAX in flight."""
+        v = 200 * MPH
+        bridges = [(y, y + 40.0) for y in range(500, 11500, 400)]
+        runs = {}
+        for old in (True, False):
+            h = TrackerHarness(bridges, True, v, build_s=lambda k: 40.0 + (k[0] * 7 + k[1] * 13) % 11, old_rule=old,
+                               length=12000.0)
+            h.drive(0.0, 10000.0)
+            runs[old] = h
+        self.assertGreater(runs[True].max_lane_slots, deckspans.LANE_MAX, "fail-first: r1 exceeds the cap")
+        h = runs[False]
+        self.assertGreater(h.evicted_running, 0, "lane jobs ran on outside the snapshot (the case is exercised)")
+        self.assertLessEqual(h.max_lane_slots, deckspans.LANE_MAX)
+        self.assertGreaterEqual(len({k for _t, k, _c, _s in h.promoted}), 3)
+        for _now, key, cur_car, _swap in h.promoted:
+            self.assertIn(key, cur_car)
+
+
 class ConnectionLaneTest(unittest.TestCase):
-    """earthd Connection.bridge_lane: deckWait written only when the guard waits on nothing; every gate off."""
+    """earthd Connection.bridge_lane: deckWait written only when the guard waits on nothing; every gate off; the
+    route asked of roads.geo_wanted with road_geo's own arguments; LaneJobs kept on the connection."""
 
     def conn(self, **kw):
         import earthd
-        tr = tracker({(10, 1): 400.0}, aid=1)
+        tr = tracker({}, aid=1)
         tr.geo = True
         tr.clock = lambda: 100.0
         d = types.SimpleNamespace(lane=(1, 0.0, 0.0, {(10, 1): segs_along(0, 400, 0, 460)}), stats={})
         c = types.SimpleNamespace(deck_guard=True, active=1, following=True, map_view=False, map_open=False,
                                   teleport_pending=False, decks=d, roads=tr, focus=(0.0, 0.0), vel=(0.0, 30.0),
-                                  terrain_wait=0, s=types.SimpleNamespace(mapdata=object()))
+                                  terrain_wait=0,
+                                  s=types.SimpleNamespace(mapdata=object(),
+                                                          anchors={1: types.SimpleNamespace(frame=FRAME)}))
         for k, v in kw.items():
             setattr(c, k, v)
         return c, earthd.Connection.bridge_lane
 
-    def run_lane(self, msg, tree=None, **kw):
-        c, f = self.conn(**kw)
+    def run_lane(self, msg, tree=None, route=None, calls=None, c=None, **kw):
+        import earthd
+        if c is None:
+            c, _f = self.conn(**kw)
         c._lane_msg = msg
-        with mock.patch.object(deckspans, "LANE_ON", True):
-            got = f(c, 1, tree)
+        route = {(10, 1): 400.0} if route is None else route
+
+        def geo_wanted(frame, x, y, vx=0.0, vy=0.0, tree=None):
+            if calls is not None:
+                calls.append((frame, x, y, vx, vy, tree))
+            return dict(route)
+        with mock.patch.object(deckspans, "LANE_ON", True), mock.patch.object(roads, "geo_wanted", geo_wanted):
+            got = earthd.Connection.bridge_lane(c, 1, tree)
         self.assertFalse(hasattr(c, "_lane_msg"), "the stash cleared")
         return got
 
@@ -449,6 +694,43 @@ class ConnectionLaneTest(unittest.TestCase):
             self.assertEqual(msg["x"], 1.0)
             self.assertEqual(cells, [geotiles.tile_cell(10, 1)])
 
+    def test_the_route_is_road_geos_own(self):
+        """geo_wanted(frame of the anchor, focus, vel, tree), the tree dropped below reach.MIN_V as road_geo drops it;
+        a tile not in that route is not named."""
+        import reach
+        tree = types.SimpleNamespace(mpp=np.array([[0.0, 0.0, 0.0], [0.0, 900.0, 30.0]]))
+        calls = []
+        self.run_lane({}, tree=tree, calls=calls)
+        self.assertEqual(calls, [(FRAME, 0.0, 0.0, 0.0, 30.0, tree)])
+        calls = []
+        with mock.patch.object(reach, "MIN_V", 31.0):
+            self.run_lane({}, tree=tree, calls=calls)
+        self.assertEqual(calls, [(FRAME, 0.0, 0.0, 0.0, 30.0, None)])
+        msg = {}
+        self.assertIsNone(self.run_lane(msg, route={(10, 2): 100.0}))
+        self.assertEqual(msg, {})
+
+    def test_lane_jobs_kept_and_capped(self):
+        """The named key is counted on the connection's LaneJobs while the tracker builds it; at LANE_MAX in flight
+        the lane names nothing more; once they are retired it names again."""
+        c, _f = self.conn()
+        msg = {}
+        self.run_lane(msg, c=c)
+        self.assertEqual(msg["deckWait"], [geotiles.key(10, 1)])
+        self.assertEqual(c.lane_jobs.keys, {(10, 1)})
+        c.roads.building = {(10, 1), (10, 7)}       # (both started: the lane's (10, 1) and an earlier lane key)
+        c.lane_jobs.named((10, 7))
+        c.decks.lane[3][(10, 3)] = segs_along(0, 600, 0, 660)
+        route = {(10, 1): 400.0, (10, 3): 600.0}
+        msg = {}
+        self.assertEqual(self.run_lane(msg, c=c, route=route),
+                         [geotiles.tile_cell(10, 1), geotiles.tile_cell(10, 3)])
+        self.assertEqual(msg, {}, "LANE_MAX lane jobs in flight: nothing named")
+        c.roads.building = set()
+        msg = {}
+        self.run_lane(msg, c=c, route=route)
+        self.assertEqual(msg["deckWait"], [geotiles.key(10, 1)], "retired: the lane names again")
+
     def test_the_guard_keys_kept(self):
         k = geotiles.key(5, 5)
         msg = {"deckWait": [k]}
@@ -456,9 +738,14 @@ class ConnectionLaneTest(unittest.TestCase):
         self.assertEqual(msg, {"deckWait": [k]})
 
     def test_every_gate_leaves_the_message(self):
+        swapping = tracker({}, aid=1, swap="tok")
+        swapping.geo = True
+        required = tracker({}, aid=1, swap_required={(3, 3)})
+        required.geo = True
         gates = [{"deck_guard": False}, {"active": 2}, {"following": False}, {"map_view": True}, {"map_open": True},
                  {"teleport_pending": True}, {"terrain_wait": 1}, {"vel": (0.0, 0.0)}, {"decks": None},
-                 {"roads": types.SimpleNamespace(geo=False)}, {"s": types.SimpleNamespace(mapdata=None)}]
+                 {"roads": types.SimpleNamespace(geo=False)}, {"s": types.SimpleNamespace(mapdata=None)},
+                 {"roads": swapping}, {"roads": required}]
         for g in gates:
             msg = {"type": "pose"}
             self.run_lane(msg, **g)
@@ -474,10 +761,18 @@ class ConnectionLaneTest(unittest.TestCase):
 
     def test_the_tree_path_rejects_a_bridge_off_it(self):
         """The reach tree's most probable path turns off before the bridge: not promoted."""
-        tree = types.SimpleNamespace(mpp_xy=lambda: np.array([[0.0, 0.0], [0.0, 200.0], [600.0, 300.0]]))
+        tree = types.SimpleNamespace(mpp=np.array([[0.0, 0.0, 0.0], [0.0, 200.0, 7.0], [600.0, 300.0, 27.0]]))
         msg = {}
         self.assertIsNone(self.run_lane(msg, tree=tree))
         self.assertEqual(msg, {})
+
+    def test_the_tree_path_too_late_rejects_it(self):
+        """The tree's path reaches the bridge 39.5 s ahead (its own ETAs), though the tile is 400 m along the route:
+        not promoted; 29.5 s: promoted."""
+        for eta, want in ((39.5, None), (29.5, [geotiles.tile_cell(10, 1)])):
+            tree = types.SimpleNamespace(mpp=np.array([[0.0, 0.0, 0.0], [0.0, 400.0, eta], [0.0, 900.0, eta + 15]]))
+            msg = {}
+            self.assertEqual(self.run_lane(msg, tree=tree), want, eta)
 
     def test_kill_switch_read_at_import(self):
         import subprocess

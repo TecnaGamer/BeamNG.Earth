@@ -43,11 +43,20 @@ WAIT_KEYS = 8           # pose.deckWait: road geotile keys taken at most
 
 # The bridge-ahead lane (tq304): a bridge's road tile on the car's path started before older queued tiles, so the guard
 # above seldom has to wait. Scheduling only: it names the tile in pose.deckWait (the native scheduler's deck_first rank)
-# when the guard waits on nothing, and moves its map cell up the plans-ahead list (warm_roads first=); it never adds a
-# tile the road tracker did not want, never a cell to plan, and no plan, tile, skin, block or key reads it.
+# when the guard waits on nothing, and moves its map cell up the plans-ahead list (warm_roads first=); no plan, tile,
+# skin, block or key reads it.
+# Its one rule (what the lane may start, Codex r304 P2): only a tile the native scheduler (host/trackers/roads.rs
+# road_geo) starts anyway on this same pose's own rules, so naming it changes nothing but its rank: a member of THIS
+# pose's car route (roads.geo_wanted on the frame, position, velocity and reach tree road_geo uses, so deck_first's
+# eligibility union adds nothing), the ground not being built (eligible is then the whole wanted set), no generation
+# swap running (deck_first's swap_required keep and a swap start's swap_required add never see a lane tile), not sent,
+# building or cooling down (never the guard's immediate retry); and at most LANE_MAX of the tiles it named in flight,
+# counted by the tracker's own building set until the tracker retires each job (LaneJobs), whatever the Spans snapshot
+# (the cells read round the car) holds by then.
 LANE_ON = os.environ.get("BNGE_BRIDGE_LANE", "1") != "0"   # kill switch: BNGE_BRIDGE_LANE=0 (read at import)
-LANE_S = 30.0           # s ahead at most (roads.LEAD_S: the tracker's route reaches as far); 805 m at 60 mph, 1341 m at
-                        # 100; at 200 mph (2682 m) only as far as the cells read (RADIUS_M + CELL_MARGIN_M, ~18 s)
+LANE_S = 30.0           # s ahead at most: the bridge step's own time to reach along the predicted path (roads.LEAD_S:
+                        # the tracker's route reaches as far); 805 m at 60 mph, 1341 m at 100; at 200 mph (2682 m) only
+                        # as far as the cells read (RADIUS_M + CELL_MARGIN_M, ~18 s)
 LANE_MAX = 2            # of roads.BUILD_PER_POSE's 4 build slots, bridge tiles take at most this many by the lane
 LANE_MIN_V = 8.0        # m/s: slower, nothing (the guard alone)
 LANE_STEP_M = 16.0      # m: a bridge piece cut into steps this long, each step listed by the tile its middle is in
@@ -55,7 +64,6 @@ PATH_TOL_M = 20.0       # m: a bridge step this near the car's predicted path ..
 PATH_ALIGN = 0.7        # ... and along it (|cos| >= this): the car drives ON it, not under it (an overpass)
 LANE_TESTS = 12        # unsent bridge tiles path-tested a pose at most, nearest first (~0.12 ms each on the event loop;
                         # a city's overpass tiles otherwise cost ~7 ms a pose; a farther one is tested once nearer ones are sent)
-LANE_STALE_M = 300.0    # m: the tracker's route (car_m, the last pose's) made farther from the car than this: none
 
 
 def wait_keys(v):
@@ -238,14 +246,18 @@ def bridge_tiles(frame, pieces):
 
 
 def _on_path(segs, path):
-    """Whether a step of segs (n, 4) lies within PATH_TOL_M of the polyline path (k >= 2, 2) and runs along it."""
-    a, b = path[:-1], path[1:]
+    """Whether a step of segs (n, 4) lies within PATH_TOL_M of the polyline path (k >= 2, 3: x, y, s to reach), runs
+    along it (|cos| >= PATH_ALIGN against its nearest leg) and is reached within LANE_S (the time at its foot on that
+    leg, linear between the leg's ends): the bridge's own time to reach, not its tile's (a long tile met early can hold
+    a bridge farther on, Codex r304 P3)."""
+    a, b = path[:-1, :2], path[1:, :2]
+    ea, eb = path[:-1, 2], path[1:, 2]
     ab = b - a
     L = dnp.hypot(ab[:, 0], ab[:, 1])
     ok = L > 1e-6
     if not ok.any():
         return False
-    a, ab, L = a[ok], ab[ok], L[ok]
+    a, ab, L, ea, eb = a[ok], ab[ok], L[ok], ea[ok], eb[ok]
     # (only the legs whose box comes within PATH_TOL_M of the steps' box: a few of the path's ~100-160)
     lo = np.minimum(segs[:, 0:2].min(0), segs[:, 2:4].min(0)) - PATH_TOL_M
     hi = np.maximum(segs[:, 0:2].max(0), segs[:, 2:4].max(0)) + PATH_TOL_M
@@ -254,66 +266,102 @@ def _on_path(segs, path):
         (np.maximum(a[:, 1], e[:, 1]) >= lo[1]) & (np.minimum(a[:, 1], e[:, 1]) <= hi[1])
     if not ok.any():
         return False
-    a, ab, L = a[ok], ab[ok], L[ok]
+    a, ab, L, ea, eb = a[ok], ab[ok], L[ok], ea[ok], eb[ok]
     mx = (segs[:, 0] + segs[:, 2]) * 0.5
     my = (segs[:, 1] + segs[:, 3]) * 0.5
     t = np.clip(((mx[:, None] - a[None, :, 0]) * ab[None, :, 0] + (my[:, None] - a[None, :, 1]) * ab[None, :, 1])
                 / (L * L)[None, :], 0.0, 1.0)
     d = dnp.hypot(a[None, :, 0] + t * ab[None, :, 0] - mx[:, None], a[None, :, 1] + t * ab[None, :, 1] - my[:, None])
     j = np.argmin(d, 1)                         # each step's nearest path leg
-    near = d[np.arange(len(segs)), j] <= PATH_TOL_M
+    n = np.arange(len(segs))
+    near = d[n, j] <= PATH_TOL_M
     if not near.any():
         return False
     sx, sy = segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1]
     sl = np.maximum(dnp.hypot(sx, sy), 1e-9)
     cos = np.abs((sx * ab[j, 0] + sy * ab[j, 1]) / (sl * L[j]))
-    return bool((near & (cos >= PATH_ALIGN)).any())
+    eta = ea[j] + t[n, j] * (eb[j] - ea[j])
+    return bool((near & (cos >= PATH_ALIGN) & (eta <= LANE_S)).any())
 
 
 def lane_path(tree, x, y, vx, vy, reach_m):
-    """The car's predicted path (k, 2): the reach tree's most probable path (it prefers the GPS route) when it has
-    one, else straight on along the heading for reach_m."""
+    """The car's predicted path (k, 3: x, y, s to reach): the reach tree's most probable path (it prefers the GPS
+    route; its own ETAs, from where the car was) when it has one, else straight on along the heading for reach_m (the
+    ETA at the car's speed)."""
+    v = dmath.hypot(vx, vy)
     if tree is not None:
         try:
-            p = np.asarray(tree.mpp_xy(), np.float64)
-            if p.ndim == 2 and len(p) >= 2:
-                return p[:, :2]
+            m = getattr(tree, "mpp", None)
+            m = np.asarray(tree.mpp_xy() if m is None else m, np.float64)
+            if m.ndim == 2 and len(m) >= 2 and m.shape[1] >= 2:
+                if m.shape[1] >= 3:
+                    return np.ascontiguousarray(m[:, :3])
+                if v > 0.0:             # (a line without times: its length at the car's speed)
+                    arc = np.concatenate([[0.0], np.cumsum(dnp.hypot(*(m[1:, :2] - m[:-1, :2]).T))])
+                    return np.column_stack([m[:, :2], arc / v])
         except Exception:               # (an odd tree: the heading line)
             pass
-    v = dmath.hypot(vx, vy)
     if v <= 0.0:
-        return np.zeros((0, 2))
-    return np.array([[x, y], [x + vx / v * reach_m, y + vy / v * reach_m]], np.float64)
+        return np.zeros((0, 3))
+    return np.array([[x, y, 0.0], [x + vx / v * reach_m, y + vy / v * reach_m, reach_m / v]], np.float64)
 
 
-def lane_pick(tr, aid, x, y, vx, vy, lane, path, guard, ground_busy, now):
+class LaneJobs:
+    """The lane's tiles in flight (event loop only, one per connection): the keys it named in a pose's deckWait, each
+    held while the road tracker's building set has it, i.e. until the tracker retires that job (its build ended,
+    failed or was dropped, or the anchor changed), whatever the Spans snapshot holds by then: a long build whose map
+    cell left the cells read still counts (Codex r304 P2). A named key the tracker did not start that pose (its slots
+    full) is not building at the next pose and leaves; one the scheduler starts later on its own rank is not the lane's.
+    Only counted, never iterated for an order."""
+
+    def __init__(self):
+        self.aid, self.keys = None, set()
+
+    def inflight(self, tr):
+        """How many named keys still build (retiring the rest first)."""
+        aid = getattr(tr, "aid", None)
+        if aid != self.aid:
+            self.aid, self.keys = aid, set()
+        building = getattr(tr, "building", None) or ()
+        self.keys = {k for k in self.keys if k in building}
+        return len(self.keys)
+
+    def named(self, key):
+        self.keys.add(key)
+
+
+def lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, ground_busy, now, inflight=0):
     """(the road geotile to start first or None, [the first LANE_MAX unsent bridge tiles on the path]). Pure: reads
-    the road tracker tr (the last pose's car_m route, sent, building, retry) and the Spans snapshot lane (aid, x, y,
-    {key: steps}). A tile qualifies when the tracker's route has it within LANE_S of the car, and a bridge step of it
-    lies on the predicted path (PATH_TOL_M, PATH_ALIGN) not behind the car; nearest by route first (ties by key).
-    Nothing while the guard waits on a tile, the ground is built, the switch is off, slower than LANE_MIN_V, or the
-    snapshot / route is of another anchor or place. The tile to start: the first of them not sent, not building, not
-    cooling down after a failure, while fewer than LANE_MAX bridge tiles build."""
+    the road tracker tr (aid, sent, building, retry, swap state), the Spans snapshot lane (aid, x, y, {key: steps}),
+    car: THIS pose's car route {key: m} as road_geo makes it (roads.geo_wanted; or a callable giving it, asked only
+    past the cheap gates), and inflight: LaneJobs.inflight. A tile qualifies when this pose's route has it within
+    LANE_S of driving and a bridge step of it lies on the predicted path (PATH_TOL_M, PATH_ALIGN), not behind the car,
+    reached within LANE_S; nearest by route first (ties by key). Nothing while the guard waits on a tile, the ground is
+    built, a generation swap runs, the switch is off, slower than LANE_MIN_V, or the snapshot / tracker is of another
+    anchor or place. The tile to start: the first of them not sent, not building, not cooling down after a failure,
+    while fewer than LANE_MAX of the lane's own starts are in flight (the module's rule above)."""
     if not LANE_ON or guard or ground_busy or lane is None:
         return None, []
     laid, lx, ly, bridges = lane
     if laid != aid or not bridges or getattr(tr, "aid", None) != aid:
         return None, []
+    if getattr(tr, "swap", None) is not None or getattr(tr, "swap_required", None):
+        return None, []             # (a swap waits for every start: roads.GeoTracker.swap_begin / start)
     v = dmath.hypot(vx, vy)
     if v < LANE_MIN_V or dmath.hypot(x - lx, y - ly) > RADIUS_M:
         return None, []
-    car_m = getattr(tr, "car_m", None)
-    at = getattr(tr, "car_at", None)
-    if not car_m or at is None or dmath.hypot(x - float(at[0]), y - float(at[1])) > LANE_STALE_M:
-        return None, []
     path = np.asarray(path, np.float64)
-    if path.ndim != 2 or len(path) < 2:
+    if path.ndim != 2 or len(path) < 2 or path.shape[1] < 3:
+        return None, []
+    if callable(car):
+        car = car()
+    if not car:
         return None, []
     reach_m = LANE_S * v
     sent, building = getattr(tr, "sent", ()), getattr(tr, "building", ())
     retry = getattr(tr, "retry", None) or {}
-    capped = sum(1 for k in building if k in bridges) >= LANE_MAX
-    order = sorted((float(d), k) for k, d in ((k, car_m.get(k)) for k in bridges)
+    capped = inflight >= LANE_MAX
+    order = sorted((float(d), k) for k, d in ((k, car.get(k)) for k in bridges)
                    if d is not None and float(d) <= reach_m and k not in sent)
     plan, promote = [], None
     for _d, k in order[:LANE_TESTS]:    # (nearest first; the path test only until both answers are known)

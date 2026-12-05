@@ -12888,10 +12888,13 @@ class Connection:
         deckspans.LANE_S, not yet sent, named in this pose's deckWait when the mod's guard waits on nothing, so the road
         tracker (tracker_pose, right after this in the same pose: host/pose.rs connection_pose) starts it before older
         queued tiles (its deck_first rank); returns the map cells of the first LANE_MAX such tiles for warm_roads'
-        order, or None. Called from _pose_refresh, after the reach tree is grown (_pose_blocks). Scheduling only: the
-        message's other fields, the tracker and every job argument are as without it; off (None, the message
-        untouched) by BNGE_BRIDGE_LANE=0, with no deck guard / map data / snapshot, for another anchor, while not
-        following, on the map, during a teleport, while the guard waits on a tile or while the ground is built."""
+        order, or None. Called from _pose_refresh, after the reach tree is grown (_pose_blocks). The route it picks from
+        is this pose's own: roads.geo_wanted on the frame, focus, velocity and tree road_geo gets right after (the tree
+        dropped below reach.MIN_V as there; its tile keys are kept per tree, so road_geo's ask is then a lookup); the
+        rule of what it may start is deckspans' (LANE_ON's comment). Scheduling only: the message's other fields, the
+        tracker and every job argument are as without it; off (None, the message untouched) by BNGE_BRIDGE_LANE=0, with
+        no deck guard / map data / snapshot, for another anchor, while not following, on the map, during a teleport or
+        a generation swap, while the guard waits on a tile or while the ground is built."""
         msg = self.__dict__.pop("_lane_msg", None)
         d = getattr(self, "decks", None)
         lane = getattr(d, "lane", None)
@@ -12903,18 +12906,29 @@ class Connection:
         if not getattr(tr, "geo", False):
             return None
         try:
+            jobs = self.__dict__.get("lane_jobs")
+            if jobs is None:
+                jobs = self.lane_jobs = deckspansmod.LaneJobs()
+            inflight = jobs.inflight(tr)
             guard = bool(deckspansmod.wait_keys(msg.get("deckWait")))
             x, y = self.focus
             vx, vy = self.vel
-            path = deckspansmod.lane_path(tree, x, y, vx, vy, deckspansmod.LANE_S * math.hypot(vx, vy))
+            v = math.hypot(vx, vy)
+            frame = self.s.anchors[aid].frame
+            route_tree = tree if v >= reachmod.MIN_V else None      # (road_geo's own rule)
+
+            def car():
+                return roadsmod.geo_wanted(frame, x, y, vx, vy, route_tree)
+            path = deckspansmod.lane_path(tree, x, y, vx, vy, deckspansmod.LANE_S * v)
             clock = getattr(tr, "clock", None) or time.monotonic
-            key, plan = deckspansmod.lane_pick(tr, aid, x, y, vx, vy, lane, path, guard, self.terrain_wait > 0,
-                                               clock())
+            key, plan = deckspansmod.lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, self.terrain_wait > 0,
+                                               clock(), inflight)
         except Exception as e:          # (no lane: today's order)
             log.debug("bridge lane: %s: %s", type(e).__name__, e)
             return None
         if key is not None:
             msg["deckWait"] = [geotilesmod.key(*key)]
+            jobs.named(key)
             d.stats["lane"] = d.stats.get("lane", 0) + 1
         return [geotilesmod.tile_cell(*k) for k in plan] or None
 
