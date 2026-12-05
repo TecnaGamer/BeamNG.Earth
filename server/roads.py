@@ -15396,14 +15396,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                        else sp._replace(urban=False, median=None, street=None) if fid in short_apps
                        else sp),
                       pts, lon) for fid, sp, pts, lon in roads]
-    mapped_walks = []
     european_walks = walks is not None and europewalks.enabled()
-    if european_walks:
-        # Use only the drawable parts to replace inferred paths.
-        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
-            clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
-            for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
-                mapped_walks.append((fid, run, style))
     chunks = []
     if roads_out is not None:
         roads_out.extend(roads)
@@ -15588,9 +15581,18 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     crosswalk_look = junctions.CROSSWALK
     trams = []                                  # ... and what no raised sidewalk or median runs over (rails.tram_lines)
     rail_cuts = []                              # ... nor over a railway crossing the road at grade (GitHub #579)
+    tr = _TileRoads(roads) if roads else None
+    mapped_walks = []
     if walks is not None:
         import railways
         rail_cuts = railways.walk_cut_lines(frame, cells, own_box)
+        openings = [*walk_cuts, *rail_cuts]
+        all_roads = np.ones(len(roads), bool)
+        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
+            clear = (_RoadCuts(tr, all_roads, tr.half + style.width / 2, openings)
+                     if tr is not None else openings)
+            for run in cut_outside(line, clear, .5, min_piece=1.):
+                mapped_walks.append((fid, run, style))
     if str(country or "").upper() == "SE":
         import furniture
         import markings as _gw
@@ -15808,7 +15810,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
     # and road was O(roads^2) a tile, each packed again for the kernel)
     if roads:
-        tr = _TileRoads(roads)
         fids_l = tr.fids.tolist()
         straight_of, stems_of, going_of = _pairs_of(straight), _pairs_of(stems), _pairs_of(going_on)
         paintc_of, cornered_of = _pairs_of(paint_continuations), _pairs_of(cornered)
