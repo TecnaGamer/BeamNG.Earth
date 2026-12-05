@@ -879,6 +879,7 @@ do
   answer = { points = { { 0, 0 }, { 0, 0.4 } }, dist = 400, dur = 30 }
   G.update(anchor, { x = 300, y = 0, lat = 0, lon = 0.3 })
   G.update(anchor, { x = 300, y = 0, lat = 0, lon = 0.3 })       -- (300 m along the first route)
+  local v1 = G.route().version
   local reroute = G.REROUTE_S
   G.REROUTE_S = -1
   G.update(anchor, { x = 300, y = 300, lat = 0.3, lon = 0.3 })     -- (off the route: a new one is asked for)
@@ -886,6 +887,9 @@ do
   -- the replacement: out along y = 0, round, and back along y = 20 (the car at 100, 8 is on the way out, 100 m along)
   answer = { points = { { 0, 0 }, { 0, 0.2 }, { 0.02, 0.2 }, { 0.02, 0 } }, dist = 420, dur = 40 }
   G.update(anchor, { x = 100, y = 8, lat = 0.008, lon = 0.1 })
+  T.check(G.route().version > v1, 'the replacement route was accepted on the first update')
+  T.check(G.status().routeVersion == G.route().version and math.abs(G.status().remaining - 328) < 30,
+    'the first update matched the car onto the new route\'s way out (about 330 m left), not a stretch carried from the old one')
   G.update(anchor, { x = 100, y = 8, lat = 0.008, lon = 0.1 })
   T.check(G.status().progress == 1, 'a new route starts the car at its own place, not the old route\'s distance')
   G.clear()
