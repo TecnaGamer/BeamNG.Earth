@@ -59,13 +59,13 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 29  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
-# walkway bridges under it left out too)
+# walkway bridges under it left out too; 30: visible terrain-road approaches follow the deck's collision apron)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
@@ -1438,6 +1438,9 @@ BRIDGE_TILT_MAX_M = 15.0  # an end this far off its ground is not a road's end (
 BRIDGE_RAISE_MAX_M = 150.0  # ... onto the mapped bridge's ends: a model is lifted / lowered at most this far
 BRIDGE_APRON_M = 8.0  # m the collision slab goes on past each end of the deck, sinking into the road ...
 BRIDGE_APRON_DROP_M = 0.6  # ... to this far under its end row's lowest: no lip where the road meets the bridge
+BRIDGE_APPROACH_END_TOL_M = 12.0  # only mapped road ends at this end of the traced deck
+BRIDGE_APPROACH_GRADE_MAX = 0.18
+BRIDGE_APPROACH_GAP_MAX_M = 1.0  # a local join, not a ramp over a separate level
 BRIDGE_SLAB_M = 0.5  # m thick, the collision slab (closed: its top faces up whatever side the engine collides)
 BRIDGE_SLAB_VERTS_MAX = 60000  # Torque's 16-bit index buffer: coarser across the bridge over this
 BRIDGE_REACH_M = 2000.0  # m from a tile a bridge model's centre may stand and its deck still reach into it
@@ -1746,12 +1749,46 @@ def tilt_dz(tilt, xy):
     return da + slope * (u - ua)
 
 
-def write_bridge_deck(out_dir, model_id, surf, tilt=None):
+def _fit_bridge_approach(X, Y, V, z, ok, end, inward, steps, du, approaches, material_ids, ground):
+    """Extend driveable deck columns from the exact seam into the drawn terrain."""
+    u, v, width = approaches.T
+    distance = np.abs(V[end, :, None] - v[None, :])
+    covers = (np.abs(u) < BRIDGE_APPROACH_END_TOL_M) & (distance <= width / 2)
+    columns = np.flatnonzero(ok[end] & ok[end + inward] & covers.any(axis=1))
+    fitted = np.full(ok.shape, -1, np.int64)
+    if len(columns) < 2:
+        return fitted
+    rows = end - inward * np.arange(steps + 1)
+    ix = np.ix_(rows, columns)
+    ground_z = np.asarray(ground(X[ix].ravel(), Y[ix].ravel()), np.float64).reshape(len(rows), len(columns))
+    height = z[end, columns]
+    grade = (height - z[end + inward, columns]) / du
+    gap = height - ground_z[0]
+    good = (np.isfinite(ground_z).all(axis=0) & (abs(grade) <= BRIDGE_APPROACH_GRADE_MAX)
+            & (gap >= -BRIDGE_END_EPS_M) & (gap <= BRIDGE_APPROACH_GAP_MAX_M))
+    t = (np.arange(steps + 1) / steps)[:, None]
+    ground_grade = (ground_z[1] - ground_z[0]) / du
+    # Offset the sampled terrain with a cubic that matches deck height and grade at the seam,
+    # then reaches zero offset and zero offset grade at the outer end.
+    offset = ((1 + 2 * t) * gap + t * steps * du * (grade - ground_grade)) * (1 - t)**2
+    surface = ground_z + offset
+    good &= (abs(np.diff(surface, axis=0)).max(axis=0) <= BRIDGE_APPROACH_GRADE_MAX * du)
+    adjacent = good[:-1] & good[1:] & (np.diff(columns) == 1)
+    good = np.r_[adjacent, False] | np.r_[False, adjacent]
+    ix = np.ix_(rows[1:], columns[good])
+    z[ix] = surface[1:, good]
+    nearest = np.argmin(np.where(covers[columns[good]], distance[columns[good]], np.inf), axis=1)
+    fitted[np.ix_(rows, columns[good])] = material_ids[nearest]
+    return fitted
+
+
+def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), approach_ground=None):
     """threedmr_<id>_deck.cdae: the deck surface (bridge_deck_surface, leaned by tilt and cut to its span) as a closed invisible
     collision slab (cdae collision_only: the mod spawns a "_deck" shape with collisionType "Collision Mesh"),
     BRIDGE_SLAB_M thick, going on BRIDGE_APRON_M past each end sinking BRIDGE_APRON_DROP_M (into the ground road
-    it meets: no lip at the joint). Every face wound outwards (counter-clockwise seen from outside, cdae's).
-    {"shape": file name, "verts", "tris", "ends": [(x, y, z) of each end's middle, after the lean]} or None."""
+    it meets). Where a mapped road approach meets the slab, fit its apron to the drawn terrain and publish the same
+    surface as a visible road strip. The slab itself and the imported model keep their existing fit.
+    Returns the collision shape, vertices, triangles and end positions, plus the approach shape when fitted."""
     if surf is None:
         return None
     Z = np.array(surf["z"], np.float64)
@@ -1781,13 +1818,24 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None):
     X, Y = deck_xy(surf, U, V)
     ok = np.isfinite(Z)
     Zt = np.where(ok, Z, 0.0) + tilt_dz(tilt, np.c_[X.ravel(), Y.ravel()]).reshape(Z.shape)
+    approach_cells = np.full((nu - 1, nv - 1), -1, np.int64)
+    if road_approaches and approach_ground is not None and na and ib > ia:
+        ends = np.asarray([row[:3] for row in road_approaches], np.float64)
+        materials, material_ids = np.unique([row[3] for row in road_approaches], return_inverse=True)
+        u, v = deck_uv(surf, ends[:, :2])
+        for end, inward in ((ia, 1), (ib, -1)):
+            fitted = _fit_bridge_approach(X, Y, V, Zt, ok, end, inward, na, du,
+                                          np.c_[u - U[end, 0], v, ends[:, 2]], material_ids, approach_ground)
+            complete = ((fitted[:-1, :-1] >= 0) & (fitted[1:, :-1] >= 0)
+                        & (fitted[1:, 1:] >= 0) & (fitted[:-1, 1:] >= 0))
+            approach_cells[complete] = fitted[:-1, :-1][complete]
     idx = -np.ones(Z.shape, np.int64)
     idx[ok] = np.arange(int(ok.sum()))
     top = np.c_[X[ok], Y[ok], Zt[ok]]
     nt = len(top)
     verts = np.vstack([top, top - [0.0, 0.0, BRIDGE_SLAB_M]])
     cell = ok[:-1, :-1] & ok[1:, :-1] & ok[1:, 1:] & ok[:-1, 1:]
-    out = []
+    out, approach_faces, approach_materials = [], [], []
 
     def face(a, b, c, outward):
         n = np.cross(verts[b] - verts[a], verts[c] - verts[a])
@@ -1797,6 +1845,9 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None):
         q = (idx[i, j], idx[i + 1, j], idx[i + 1, j + 1], idx[i, j + 1])
         face(q[0], q[1], q[2], up)
         face(q[0], q[2], q[3], up)
+        if approach_cells[i, j] >= 0:
+            approach_faces.extend(out[-2:])
+            approach_materials.extend([int(approach_cells[i, j])] * 2)
         face(q[0] + nt, q[1] + nt, q[2] + nt, -up)
         face(q[0] + nt, q[2] + nt, q[3] + nt, -up)
         # its sides with no slab beyond them: walls down to the slab's bottom
@@ -1818,7 +1869,15 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None):
         ends.append((float(X[i, js].mean()), float(Y[i, js].mean()), float(np.median(Zt[i, js]))))
     name = f"threedmr_{model_id}_deck.cdae"
     cdae.write(os.path.join(out_dir, name), verts, T, collision_only=True, close=False)   # (a placed model, as made)
-    return {"shape": name, "verts": verts, "tris": T, "ends": ends}
+    result = {"shape": name, "verts": verts, "tris": T, "ends": ends}
+    if approach_faces:
+        used, tri = np.unique(np.asarray(approach_faces, np.int64), return_inverse=True)
+        approach_name = f"threedmr_{model_id}_approach.cdae"
+        uv = np.c_[V[ok][used], U[ok][used]] / 11.0
+        cdae.write(os.path.join(out_dir, approach_name), top[used], tri.reshape(-1, 3),
+                   material=materials.tolist(), tri_materials=approach_materials, uvs=uv, close=False)
+        result["approach"] = approach_name
+    return result
 
 
 def bridge_footprint_of(surf):

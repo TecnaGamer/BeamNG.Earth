@@ -1931,6 +1931,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     _custom, _entries = [], []      # the 3dmr.eu / local models in the tile, their baked entries (roads.write_tile)
     _bridge_fps = []                # 3dmr model bridges over the tile: no procedural bridge under them
     _bridge_ends = {}
+    _bridge_approaches = {}
     box = roadsmod.tile_bbox(tx, ty)
     frontage_country = streetfront.country_at_tile(frame, box) if buildings else None
     if frontage_country == "FR" and signs is None:
@@ -1970,7 +1971,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             try:            # (the tile that bakes the model: where the mapped bridge meets the roads)
                 _bridge_ends = buildingsmod.bridge_road_ends(
                     _bridge_fps, bridges, cells, frame,
-                    lambda x, y: elev(*frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]))
+                    lambda x, y: elev(*frame.enu_to_geodetic(x, y, np.zeros(len(x)))[:2]),
+                    road_approaches=_bridge_approaches)
             except Exception as ex:
                 log.warning("3dmr: mapped bridge ends: %s: %s", type(ex).__name__, ex)
         if wrows:
@@ -2279,7 +2281,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         if _custom and out_dir and vfs_dir:
             _entries, _radii, _boxes = buildingsmod.custom_models(frame, _custom, elev, out_dir, vfs_dir,
                                                                   road_ends=_bridge_ends, items=items,
-                                                                  origin=(x0, y0))
+                                                                  origin=(x0, y0), road_approaches=_bridge_approaches,
+                                                                  approach_ground=lambda x, y: roadmeshmod.drawn_ground(
+                                                                      frame, drawn, np.c_[x, y], q))
         bld, _entries = buildingsmod.road_tile(frame, tx, ty, _s.md, elev, None, None, items, custom=_custom,
                                                out_dir=out_dir, vfs_dir=vfs_dir, entries=_entries, radii=_radii)
         mark("bld")
