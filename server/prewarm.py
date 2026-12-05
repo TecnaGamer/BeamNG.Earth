@@ -79,7 +79,8 @@ def materials():
         for name, v in vars(mod).items():
             if name.isupper():
                 _marks(v, out)
-                _named(v, out)
+                if not name.startswith("V2_ORDER_"):    # (roadmesh's draw-order prefixes, "bne_wear_patch": no material)
+                    _named(v, out)
     return sorted(out)
 
 
