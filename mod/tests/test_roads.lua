@@ -594,7 +594,9 @@ do
 end
 getPlayerVehicle = nil
 
--- the walk loop's once-a-frame sort (M.WALK_SORT_MIN): the pop order is the repeated nextWalk order
+-- the walk loop's once-a-frame selection (M.WALK_SORT_MIN): the pop order is the repeated nextWalk order,
+-- full-precision keys with exact ties by queue order, the queue keeping its FIFO order; a shrunk queue leaves no
+-- stale entries; the DUE count follows every removal (forced ones included)
 do
   local car = { pos = vec3(0, 0, 0.5) }
   function car:getPosition() return self.pos end
@@ -603,7 +605,7 @@ do
   local check0 = roads.COLLIDE_CHECK_S
   roads.COLLIDE_CHECK_S = 0
   roads.update(gov, 2)                    -- (the motion read: updateCollideRange -> orderDir)
-  -- pure: M._walkOrder's order against repeated nextWalk pops on the same queue
+  -- pure: M._selOrder's order against repeated nextWalk pops on the same queue
   files['/t/s.json'] = '{ chunks = { } }'
   local keys = { '0_0', '2_0', '0_1', '-1_0', '3_1', '-2_-2', '1_-1' }
   for _, k in ipairs(keys) do roads.onTile({ anchorId = 2, key = k, path = '/t/s.json', n = 0 }, 2) end
@@ -620,16 +622,16 @@ do
     exp[#exp + 1] = qq[i]
     table.remove(qq, i)
   end
-  local ord, nearest, packed = roads._walkOrder(q)
+  local ord, nearest, selKeys = roads._selOrder(q)
   local same = #ord == #exp
   for i = 1, #exp do if ord[i] ~= exp[i] then same = false end end
-  T.check(same, 'the once-a-frame sort pops in the repeated nextWalk order')
+  T.check(same, 'the once-a-frame selection pops in the repeated nextWalk order')
   local _, _, nExp = roads.nextWalk(q)
-  T.check(nearest == nExp, "the sort's nearest is nextWalk's (min key before the render/drive adjustments)")
-  T.check(type(packed) == 'table' and #packed == #ord, 'packed keys aligned with the order')
+  T.check(nearest == nExp, "the selection's nearest is nextWalk's (min key before the render/drive adjustments)")
+  T.check(type(selKeys) == 'table' and #selKeys == #ord, 'full-precision keys aligned with the order')
   for _, k in ipairs(keys) do roads.onDrop({ anchorId = 2, key = k }) end
   roads.update(gov, 2)
-  -- through M.update with the sort forced on (WALK_SORT_MIN = 1): every queued mesh made, in that order
+  -- through M.update with the selection forced on (WALK_SORT_MIN = 0): every queued mesh made, in that order
   local keys2 = { '5_0', '6_1', '7_-1', '4_2', '8_0', '-3_2', '9_1' }
   local q2, exp2 = {}, {}
   for i, k in ipairs(keys2) do
@@ -651,19 +653,153 @@ do
     return o
   end
   local min0, us0 = roads.WALK_SORT_MIN, roads.URGENT_SURFACES
-  roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 1, false   -- (no forced urgent surface: the sorted order alone)
+  roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 0, false   -- (no forced urgent surface: the selection alone)
   gov.allow, gov.tries = nil, 0
   roads.update(gov, 2)
   roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
   createObject = realCreate2
-  T.check(#made == #keys2, 'the sorted queue made every mesh')
+  T.check(#made == #keys2, 'the selected queue made every mesh')
   local order = {}
   for i, o in ipairs(made) do order[i] = (o.fields.shapeName or ''):match('road_(.*)%.cdae') end
   local same2 = #order == #exp2
   for i = 1, #exp2 do if order[i] ~= exp2[i] then same2 = false end end
-  T.check(same2, 'made in the sorted order (' .. table.concat(order, ',') .. ')')
+  T.check(same2, 'made in the selected order (' .. table.concat(order, ',') .. ')')
   for _, k in ipairs(keys2) do roads.onDrop({ anchorId = 2, key = k }) end
   roads.update(gov, 2)
+
+  -- the tiles table, for placing tile centres exactly (roads.update is wrapped in this file; onTile is not)
+  local tilesUp
+  for i = 1, 200 do
+    local n, v = debug.getupvalue(roads.onTile, i)
+    if not n then break end
+    if n == 'tiles' then tilesUp = v end
+  end
+  T.check(tilesUp ~= nil, 'setup: the tiles table reached')
+  local still = { pos = vec3(0, 0, 0.5) }
+  function still:getPosition() return self.pos end
+  function still:getVelocity() return vec3(0, 0, 0) end       -- (stopped: raw distance keys, dueReach 150)
+  getPlayerVehicle = function() return still end
+  -- (the tiles are placed by their centre below, far from the key's own: keep them collide-near so onTile
+  -- queues them, and re-poll the stopped car so orderDir is nil)
+  local collide0 = roads.COLLIDE_M
+  roads.COLLIDE_M = { 1e9, 1e9 }
+  roads.update(gov, 2)
+
+  -- tie and lane: full-precision keys - 400.20 and 400.10 must not share the truncated 400
+  do
+    files['/t/tf.json'] = '{ chunks = { }, road = { shape = "/t/road_tf.cdae", pos = { 0, 0, 0 } } }'
+    files['/t/tn.json'] = '{ chunks = { }, road = { shape = "/t/road_tn.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 2, key = '10_0', path = '/t/tf.json', n = 0 }, 2)   -- queued first, but farther
+    roads.onTile({ anchorId = 2, key = '11_0', path = '/t/tn.json', n = 0 }, 2)
+    tilesUp['2:10_0'].cx, tilesUp['2:10_0'].cy = 400.20, 0
+    tilesUp['2:11_0'].cx, tilesUp['2:11_0'].cy = 400.10, 0
+    local q2 = { { key = '2:10_0', what = 'road' }, { key = '2:11_0', what = 'road' } }
+    local ord2, _, keys2 = roads._selOrder(q2)
+    T.check(ord2[1].key == '2:11_0' and ord2[2].key == '2:10_0'
+      and math.abs(keys2[1] - 400.10) < 1e-9 and math.abs(keys2[2] - 400.20) < 1e-9,
+      'full-precision keys: 400.10 pops before 400.20 although queued after it')
+    local made2, realCreate2 = {}, createObject
+    createObject = function(class)
+      local o = realCreate2(class)
+      if class == 'TSStatic' then made2[#made2 + 1] = o end
+      return o
+    end
+    local g = { lanes = {} }
+    function g:try(_, lane) if lane then self.lanes[#self.lanes + 1] = lane end; return true end
+    function g:charge() end
+    function g:chargeMotion() end
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 0, false
+    roads.update(g, 2)
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+    createObject = realCreate2
+    local madeNames = {}
+    for i, o in ipairs(made2) do madeNames[i] = (o.fields.shapeName or ''):match('road_(%w+)') end
+    T.check(#madeNames == 2 and madeNames[1] == 'tn' and madeNames[2] == 'tf',
+      'made nearer first (' .. table.concat(madeNames, ',') .. ')')
+    T.check(g.lanes[1] == 'mid' and g.lanes[2] == 'mid',
+      'both past NEAR_FIRST_M at full precision: mid lanes, not the truncated key\'s near')
+    for _, k in ipairs({ '10_0', '11_0' }) do roads.onDrop({ anchorId = 2, key = k }) end
+    roads.update(gov, 2)
+  end
+
+  -- DUE: the remaining due entries are counted and updated on every removal - a removed mesh no longer
+  -- reserves budget against the far tiles; a forced (urgent) removal is not counted either
+  do
+    files['/t/dn.json'] = '{ chunks = { }, road = { shape = "/t/road_dn.cdae", pos = { 0, 0, 0 } } }'
+    files['/t/dx.json'] = '{ chunks = { }, road = { shape = "/t/road_dx.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 2, key = '20_0', path = '/t/dn.json', n = 0 }, 2)   -- 100 m: within the due reach
+    roads.onTile({ anchorId = 2, key = '21_0', path = '/t/dx.json', n = 0 }, 2)   -- 500 m: not
+    tilesUp['2:20_0'].cx, tilesUp['2:20_0'].cy = 100, 0
+    tilesUp['2:21_0'].cx, tilesUp['2:21_0'].cy = 500, 0
+    local g = { n = 0, reserved = {}, due = 0 }
+    function g:try() self.n = self.n + 1; return self.n == 1 end   -- (admit the first mesh, refuse the rest)
+    function g:charge() end
+    function g:chargeMotion() end
+    function g:setDue() self.due = self.due + 1 end
+    function g:reserve(kind) self.reserved[#self.reserved + 1] = kind end
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 0, false
+    roads.update(g, 2)
+    T.check(g.due == 1 and #g.reserved == 0,
+      'the due mesh admitted; the refused one after it is not due any more: no reservation')
+    -- a forced (urgentWalk) due mesh: same - after it is removed, a refused import reserves nothing
+    files['/t/dd.json'] = '{ chunks = { }, deck = { shape = "/t/deck_dd.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 2, key = '22_0', path = '/t/dd.json', n = 0 }, 2)   -- a deck 100 m ahead: forced
+    tilesUp['2:22_0'].cx, tilesUp['2:22_0'].cy = 100, 0
+    g.n, g.reserved, g.due = 0, {}, 0
+    roads.update(g, 2)
+    T.check(g.n == 1 and #g.reserved == 0,
+      'the due deck forced at once (no try); the refused one after it reserves nothing')
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+    for _, k in ipairs({ '20_0', '21_0', '22_0' }) do roads.onDrop({ anchorId = 2, key = k }) end
+    roads.update(gov, 2)
+  end
+
+  -- shrink: a queue that got smaller between frames (drops) leaves no stale selection entries - every live
+  -- mesh is made exactly once, in key order, and nothing nil or duplicated is popped
+  do
+    local skeys, made3 = {}, {}
+    for i = 1, 20 do
+      local k = (29 + i) .. '_0'
+      skeys[i] = k
+      files['/t/s' .. i .. '.json'] = '{ chunks = { }, road = { shape = "/t/road_s' .. i .. '.cdae", pos = { 0, 0, 0 } } }'
+      roads.onTile({ anchorId = 2, key = k, path = '/t/s' .. i .. '.json', n = 0 }, 2)
+      tilesUp['2:' .. k].cx, tilesUp['2:' .. k].cy = 100 * i, 0
+    end
+    local realCreate3 = createObject
+    createObject = function(class)
+      local o = realCreate3(class)
+      if class == 'TSStatic' then made3[#made3 + 1] = o end
+      return o
+    end
+    local g = { n = 0 }
+    function g:try() self.n = self.n + 1; return self.n <= 5 end   -- (five a frame)
+    function g:charge() end
+    function g:chargeMotion() end
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 0, false
+    roads.update(g, 2)                                             -- (5 made; the selection built over 15)
+    local madeNames3 = {}
+    for i, o in ipairs(made3) do madeNames3[i] = (o.fields.shapeName or ''):match('road_(s%d+)') end
+    T.check(#madeNames3 == 5, 'five made in the first frame')
+    for i = 6, 15 do roads.onDrop({ anchorId = 2, key = skeys[i] }) end   -- (ten of the remaining dropped)
+    g.n = 0
+    function g:try() return true end
+    roads.update(g, 2)                                             -- (the queue shrank to 5 between frames)
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+    createObject = realCreate3
+    local allNames = {}
+    for i, o in ipairs(made3) do allNames[i] = (o.fields.shapeName or ''):match('road_(s%d+)') end
+    local seen, dup = {}, false
+    for _, m in ipairs(allNames) do if seen[m] then dup = true end seen[m] = true end
+    T.check(#allNames == 10 and not dup, 'after the shrink: the 5 remaining made, each exactly once (got ' .. #allNames .. ')')
+    local tail = {}
+    for i = 6, 10 do tail[#tail + 1] = allNames[i] end
+    T.check(tail[1] == 's16' and tail[2] == 's17' and tail[3] == 's18' and tail[4] == 's19' and tail[5] == 's20',
+      'the survivors made in key order (' .. table.concat(tail, ',') .. ')')
+    for i = 1, 20 do roads.onDrop({ anchorId = 2, key = skeys[i] }) end
+    roads.update(gov, 2)
+  end
+
+  roads.COLLIDE_M = collide0
   roads.COLLIDE_CHECK_S = check0
   getPlayerVehicle = nil
 end
