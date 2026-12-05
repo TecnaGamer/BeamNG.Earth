@@ -490,6 +490,14 @@ def base_ao_vfs(px):
 # 4 (2026-12-04, tq279): one snow spec per photo job (SNOW_LIVE); the older path read the snow again for the render after
 # its key's, and could keep a snowy photo under the dry key (Codex P1 on the weather defaults): those entries never taken
 BASE_PHOTO_VERSION = 4
+# The road paint's compatibility part of a kept base photo's key (tq340, Codex r340dry P2 #3): the ordinary key already
+# changes with the code (code_key: surface.py, paintlist.py, the native module), but the opt-in stale revisit
+# (BNE_STALE_REVISIT=on) looks up an older generation's photo under its code and the SAME other parts, and could show a
+# photo painted before the road tones' green-cast cap (earthfast 699) next to one painted after. A part no older
+# generation wrote: their photos are never a stand-in. Of the stale-served kinds (revisit.STALE_KINDS: roadsg, rskin,
+# vegg, signs, basephoto) only basephoto holds painted road pixels; far textures and terrain blocks are not stale-served.
+# A named part, not a BASE_PHOTO_VERSION bump: two branches bumping the same number would alias each other.
+BASE_PAINT_PARTS = (("paint", "road-tone-cast-v1"),)
 # (a base photo helper's snow argument not given: read now, Server.base_snow. Every photo job hands its one snapshot on:
 # _base_photo, _base_kept_photo, base_refresh; None is a snapshot of no snow)
 SNOW_LIVE = object()
@@ -5382,6 +5390,7 @@ class Server:
                                   self.road_widths is not None, self.surface is not None, anchor.zooms[0],
                                   terraincache.PHOTO_EXT, terraincache.NO_PACK, ("rules", Server.ground_rules(self)),
                                   ("pads", Server._base_pad_digest(self, anchor, cx, cy)),
+                                  *BASE_PAINT_PARTS,
                                   *((("genground", vegetationmod.VERSION, getattr(self, "veg", None) is not None,
                                       ("shade", genground.SHADE_VERSION, getattr(self, "dem", None) is not None),
                                       genground.block_fade_key()),)

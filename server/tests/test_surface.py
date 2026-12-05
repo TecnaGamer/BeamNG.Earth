@@ -886,6 +886,33 @@ class RoadToneTest(unittest.TestCase):
                                delta=1.5)
         self.assertLess(painted((96, 96, 100), "concrete"), 125.0, "tagged concrete under a dark overlay: the photo's")
 
+    def test_green_cast_held_to_the_margin(self):
+        """tq340: a paved or concrete road in a green-cast aerial (an olive pavement such as (110, 112, 101), seen in
+        green-cast aerial imagery) is painted near grey (G - min(R, B) at most the kind's
+        margin, PHOTO_ROAD_TONE's tenth column); a neutral or warm asphalt keeps its tone; a dirt road its brown."""
+        import fast
+        cols = np.array([sf.PHOTO_ROAD_RGBA[k] for k in sf.PHOTO_ROAD_RGBA], np.float32)
+        tone = np.array([sf.PHOTO_ROAD_TONE[k] for k in sf.PHOTO_ROAD_RGBA], np.float32)
+        self.assertEqual(tone.shape[1], 10)
+        segs = np.array([[0.0, 100.0, 200.0, 100.0]])
+        kinds = list(sf.PHOTO_ROAD_RGBA)
+
+        def painted(road_rgb, kind):
+            rgb = np.full((200, 200, 3), (60, 110, 50), np.uint8)
+            rgb[80:120, :] = road_rgb
+            out = fast._ef.paint_lines_toned(rgb, segs, np.array([18.0]), np.array([kinds.index(kind)], np.uint8),
+                                             cols, tone, 12, sf.PHOTO_TONE_SAMPLE_LUMA, sf.PHOTO_TONE_SAMPLE_SAT,
+                                             sf.PHOTO_TONE_GREEN)
+            return np.median(out[90:110, 20:180].reshape(-1, 3).astype(float), axis=0)
+        for kind in ("paved", "concrete"):
+            for road in ((110, 112, 101), (142, 143, 129), (190, 189, 173)):
+                r, g, b = painted(road, kind)
+                self.assertLessEqual(g - min(r, b), sf.PHOTO_ROAD_TONE[kind][9] + 2.0, f"{kind} {road}: {r, g, b}")
+        r, g, b = painted((120, 116, 108), "paved")
+        self.assertGreater(r, g, "warm asphalt keeps its warmth")
+        r, g, b = painted((112, 98, 76), "dirt")
+        self.assertGreater(g - b, 12.0, "dirt keeps its brown")
+
 
 def plazas_mod():
     import plazas
