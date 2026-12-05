@@ -11,11 +11,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import europewalks
+import genground
 import geodesy
 import grading
 import mapgeom
 import roadwidth
 import roads
+import sidewalks
 import streetfront
 import surface
 import test_roads
@@ -86,6 +88,60 @@ class EuropeanSidewalksTest(unittest.TestCase):
         crossing = [w for w in walks if w["fid"] == "id002"]
         self.assertTrue(crossing)
         self.assertTrue(all(np.all(np.abs(w["pts"][:, 1] - 100.) > 4.) for w in crossing))
+
+    def test_independent_pavements_build_visual_and_collision_meshes_outside_europe(self):
+        feats = self.features([[(20, y), (175, y)] for y in range(100, 170, 10)], ["footway"] * 7,
+                              surfaces=[(1, "paving_stones"), (2, "gravel"), (3, "concrete"), (6, "paved")],
+                              widths=[(1, 2.2)], levels=[(6, 1)],
+                              subclasses=[(0, "sidewalk"), (2, "sidewalk"), (3, "crosswalk")])
+        with (mock.patch.dict(os.environ, {"BNE_EU_ROAD_DETAILS": "off"}),
+              mock.patch.object(europewalks, "country_for", return_value=None)):
+            walks, _, carriageways = self.build(feats)
+            xs, ys = np.meshgrid(60 + .25 * np.arange(16), 99 + .25 * np.arange(80))
+            painted = surface.paint_roads(np.full(xs.shape, surface.LAWN), LAT + ys / M_LAT,
+                                          LON + xs / M_LON, [feats], .25, town)
+        self.assertFalse(carriageways)
+        self.assertEqual({w["fid"]: w["surface"] for w in walks}, {"id000": "slabs", "id001": "pavers"})
+        self.assertTrue(all(w["mapped"] and w["detached"] and w["height"] < .05 for w in walks))
+        self.assertAlmostEqual(next(w["w"] for w in walks if w["fid"] == "id001"), 2.2)
+        self.assertEqual(painted[4, 8], surface.ROAD_MATERIAL["paved"])
+        self.assertEqual(painted[24, 8], surface.LAWN)
+        widths = {fid: half for _, fid, _, half, _, _ in genground.line_items([feats], [], [])}
+        self.assertAlmostEqual(widths["id000"], .7)
+        self.assertAlmostEqual(widths["id001"], 1.1)
+        self.assertAlmostEqual(widths["id002"], .9)
+
+        builder = sidewalks.Builder((0., 0., 0.), collision=True)
+        for walk in walks:
+            builder.add_walk(walk, roads.SIDEWALK["w"])
+        _, faces, _, materials = builder.arrays()
+        pavers = sidewalks.TOWN_PAVERS if sidewalks.V2 else sidewalks.EU_SLAB["pavers"]
+        self.assertIn(builder.materials.index("sidewalk1"), materials)
+        self.assertIn(builder.materials.index("curbs"), materials)
+        self.assertIn(pavers, materials)
+        self.assertGreater(len(faces), 0)
+        self.assertGreater(len(builder.col.arrays()[1]), 0)
+
+    def test_mapped_slab_clears_a_cross_slope_across_its_width(self):
+        pts = np.array([[0., 0., 0.], [20., 0., 0.]])
+        for bank in (-.18, .18):
+            def ground(x, y):
+                return bank * y
+
+            walk = {"pts": pts, "side": 1, "w": 2., "height": .035, "surface": "slabs",
+                    "mapped": True, "europe": True, "caps": (False, False)}
+            roads.drape_walks(None, None, [walk], ground)
+            builder = sidewalks.Builder((0., 0., 0.), collision=True)
+            builder.add_walk(walk, roads.SIDEWALK["w"])
+            vertices, faces, _, materials = builder.arrays()
+            slab = builder.materials.index("sidewalk1")
+            top = vertices[np.unique(faces[materials == slab])]
+            self.assertGreater(len(top), 0)
+            self.assertTrue(np.all(top[:, 2] > ground(top[:, 0], top[:, 1])))
+            collision_vertices = builder.col.arrays()[0]
+            boxes = np.asarray([b[:6] for b in roads.collider_boxes([walk], [])["walk"]])
+            self.assertLessEqual(boxes[:, 2].min(), collision_vertices[:, 2].min())
+            self.assertGreaterEqual(boxes[:, 5].max(), collision_vertices[:, 2].max())
 
     def test_village_layout_and_backward_compatible_spec_encoding(self):
         spec = roads.Spec(10.8, "paved", True, "tertiary", False, lanes=2)
