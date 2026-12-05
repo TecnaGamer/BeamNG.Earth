@@ -3,6 +3,7 @@
 the same bits every run; the packs' identity is in the cache key; every shipped pack is complete. The kernel's own
 checks against the Python engine it was ported from: cargo test citypack."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -18,6 +20,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "server")]
 import buildings as b
+import credits
 import fast
 import geodesy
 import mapgeom
@@ -343,6 +346,52 @@ class DataTest(unittest.TestCase):
         self.assertEqual(len(cp.MATERIALS), len(set(cp.MATERIALS)))
         self.assertTrue(set(cp.MATERIALS) <= set(b.MATERIALS))
         self.assertEqual(b.MATERIALS[-len(cp.MATERIALS):], cp.MATERIALS)
+
+
+def credit_ids(at):
+    """credits.feature_ids for a player at `at` with road tiles shown and no map data of its own."""
+    s = types.SimpleNamespace(anchors={1: types.SimpleNamespace(frame=geodesy.EnuFrame(*at))}, mapdata=object(),
+                              surface=None, veg=None, airports=None)
+    conn = types.SimpleNamespace(s=s, active=1, focus=(0.0, 0.0), roads=types.SimpleNamespace(aid=1, sent={(0, 0)}),
+                                 veg=None, sea_sent=None, gravity=None)
+    return credits.feature_ids(conn)
+
+
+class LicenceTest(unittest.TestCase):
+    CREDIT = "bld:citypack-openbuildings"
+
+    @unittest.skipUnless(kernel(), "needs earthfast 700 (citypack/): python3 tools/build_native.py")
+    def test_open_buildings_is_credited_in_game_only_near_an_enabled_pack(self):
+        with packs():
+            off = credit_ids(PROVIDENCIA)
+        self.assertNotIn(self.CREDIT, off)
+        with packs("scl"):
+            self.assertEqual(credit_ids(PROVIDENCIA), off | {self.CREDIT})      # (the pack's credit and nothing else)
+            self.assertNotIn(self.CREDIT, credit_ids(BALTIMORE))
+        self.assertEqual(credits.line({self.CREDIT}), "Buildings: Google Open Buildings 2.5D (CC BY 4.0)")
+        text = " ".join((ROOT / "CREDITS.md").read_text(encoding="utf-8").split())
+        for wording in (credits.label(self.CREDIT), credits.full_label(self.CREDIT)):
+            wording.encode("ascii")
+            self.assertIn(f'"{wording}"', text)
+
+    def test_the_notices_travel_with_the_pack(self):
+        spec = importlib.util.spec_from_file_location("bne_package", ROOT / "tools/package.py")
+        package = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(package)
+        rel = MATERIALS_JSON.format("scl").replace("main.materials.json", "NOTICE.md")
+        self.assertIn(rel.removeprefix("mod/beamng_earth/"), package.client_files())     # (the BeamMP client zip)
+        for p in (ROOT / rel, Path(cp.ROOT) / "scl" / "LICENSES.md"):
+            text = p.read_text(encoding="utf-8")
+            self.assertIn("Copyright (c) 2026 milkucha", text)
+            self.assertIn("Permission is hereby granted", text)
+        texts = (Path(cp.ROOT) / "scl" / "LICENSES.md").read_text(encoding="utf-8")
+        self.assertIn("Foursquare OS Places Notice", texts)
+        self.assertIn("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", texts)
+        notice = (Path(cp.ROOT) / "scl" / "NOTICE.md").read_text(encoding="utf-8")
+        for need in ("https://opendatacommons.org/licenses/odbl/1-0/", "https://creativecommons.org/licenses/by/4.0/",
+                     "https://sites.research.google/gr/open-buildings/", "https://www.apache.org/licenses/LICENSE-2.0",
+                     "Foursquare Labs", "AllThePlaces", "CC0 1.0"):
+            self.assertIn(need, notice)
 
 
 if __name__ == "__main__":

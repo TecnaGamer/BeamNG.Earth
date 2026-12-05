@@ -21,12 +21,14 @@ walls and night windows.
 from functools import lru_cache
 import hashlib
 import json
+import math
 import os
 import re
 import sys
 
 import numpy as np
 
+import dmath
 import fast
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "citypacks")
@@ -162,6 +164,19 @@ def pack_at(lat, lon):
         if x0 <= lon <= x1 and y0 <= lat <= y1 and _kernel(pack).citypack_in_area(pack, float(lat), float(lon)):
             return pack
     return None
+
+
+def credited_near(_cache_dir, lat, lon, near_m):
+    """Is an enabled pack with Open Buildings floors (open_heights.json.gz) within near_m of lat, lon, by its area's
+    box (credits.feature_ids)? Always False when off."""
+    dlat = near_m / 110540.0
+    dlon = near_m / (111320.0 * max(0.05, float(dmath.cos(math.radians(lat)))))
+    for pack in PACKS:
+        if os.path.isfile(os.path.join(ROOT, pack, "open_heights.json.gz")):
+            x0, y0, x1, y1 = _box(pack)
+            if x0 - dlon <= lon <= x1 + dlon and y0 - dlat <= lat <= y1 + dlat:
+                return True
+    return False
 
 
 def _num(v):

@@ -260,8 +260,13 @@ Each pack's data and its sources are in `server/data/citypacks/<id>/NOTICE.md`.
 
 - Pack `scl`, Santiago de Chile: `server/data/citypacks/scl/` holds the zone cells, comuna outline, heritage polygons,
   axis, supermarkets and parks of Santiago, from OpenStreetMap and Overture Maps. **© OpenStreetMap contributors,
-  Overture Maps Foundation.** ODbL 1.0 (Overture places: CDLA Permissive 2.0), separate from the MIT code. Floors per
-  footprint from **Google Open Buildings** 2.5D Temporal, CC BY 4.0. The kernel's test fixtures
+  Overture Maps Foundation.** ODbL 1.0 (Overture places: CDLA Permissive 2.0, Foursquare data Apache 2.0, AllThePlaces
+  CC0 1.0), separate from the MIT code. Floors per
+  footprint from **Google Open Buildings** 2.5D Temporal, CC BY 4.0 (https://sites.research.google/gr/open-buildings/);
+  with the pack on, the data credits overlay shows "Google Open Buildings 2.5D (CC BY 4.0)" near its area, and the
+  full wording is "Building floors: Google Open Buildings 2.5D Temporal, CC BY 4.0,
+  https://sites.research.google/gr/open-buildings/, data changed" (credits.py). The pack's hand-written tables,
+  materials and textures: Copyright (c) 2026 milkucha, MIT (`server/data/citypacks/scl/LICENSES.md`). The kernel's test fixtures
   (`native/earthfast/src/citypack/fixtures/scl/`) are derived from the same OpenStreetMap and Overture data (ODbL 1.0)
   and Google Open Buildings (CC BY 4.0).
   The archetypes and rules were written by milkucha with AI coding agents (Claude Code), from general knowledge of
