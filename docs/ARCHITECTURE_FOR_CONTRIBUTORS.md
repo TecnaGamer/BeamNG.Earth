@@ -21,7 +21,7 @@ The launcher (`launcher.py`, `start.py`, `install.py`) finds the game, copies th
 | Area | Start here |
 |---|---|
 | Server entry point, sessions, messages | `server/earthd.py`, `server/protocol.py`, `server/protocol_table.json` |
-| Rust kernels used by the server | `native/earthfast/src/` (loaded through `server/fast.py`; `fast.MIN_VERSION` is the newest kernel version the server needs) |
+| Rust kernels used by the server | `native/earthfast/src/` (loaded through `server/fast.py`; `fast.MIN_VERSION` is the oldest kernel version the server starts with) |
 | Elevation | `server/dem.py` |
 | Ground imagery and textures | `server/imagery.py` (DDS writers: `write_dds`, `write_picture_dds`) |
 | Map data (Overture, OpenStreetMap) | `server/mapdata.py` |
@@ -39,9 +39,9 @@ The launcher (`launcher.py`, `start.py`, `install.py`) finds the game, copies th
 | Mod settings and reports | `settings.lua`, `report.lua` in the same folder |
 | Map and settings UI | `mod/beamng_earth/ui/ui-vue/mods/beamngEarth/` |
 | BeamMP server plugin | `beammp/` (Lua 5.3) |
-| Other Rust crates | `native/<crate>/Cargo.toml` has a one-line description of each |
+| Other Rust crates | `native/<crate>/`; most `Cargo.toml` files have a one-line description |
 | Data builders, packaging, test runners | `tools/` (`build_*.py`, `package.py`, `build_app.py`, `run_tests.py`, `run_lua_tests.py`, `quality_gate.py`) |
-| Tests | `server/tests/` (Python), `mod/tests/` (Lua and `.mjs`), `cargo test` in each crate |
+| Tests | `server/tests/` (Python), `mod/tests/` (Lua and `.mjs`), `cargo test` in each crate; what CI runs: `.github/workflows/quality.yml` |
 
 Topic notes for many features (bridges, signs, traffic, clouds, regional details) are in `docs/`. Search there for
 the feature name before you start; the note often explains a choice that looks odd in the code.
@@ -51,9 +51,11 @@ the feature name before you start; the note often explains a choice that looks o
 - **The protocol.** Every message field is listed in `server/protocol_table.json`.
   `server/tests/test_protocol_agreement.py` checks the server and the mod against it. A field change touches both
   sides and the table; discuss it first.
-- **Caches keyed by format numbers.** Cached outputs (road plans, road facts, tiles and many more) carry a format
-  number, a `FORMAT`-style constant in the module that writes them. Change what the output contains and you bump it,
-  or players keep the old output. `server/tests/test_bake_formats.py` holds goldens for the plan and facts formats.
+- **Cache keys and format numbers.** Many cached outputs (road plans, road facts and others) carry a format number,
+  a `FORMAT`-style constant in the module that writes them. Change what the output contains and you bump it, or
+  players keep the old output. Keys made with `server/revisit.py`'s `key()` also hash the server code and `BNE_*`
+  switches, but baked packs are read without that hash. `server/tests/test_bake_formats.py` holds goldens for the
+  plan and facts formats only.
 - **Determinism.** The same map data must give the same plans and tiles on every platform.
   `server/tests/test_determinism.py` explains why and refuses platform maths; a call that cannot affect output
   carries a `# det-ok: <why>` comment on its line.

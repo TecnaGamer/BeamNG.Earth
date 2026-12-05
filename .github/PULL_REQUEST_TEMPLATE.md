@@ -13,14 +13,18 @@
 ## Checklist
 
 - [ ] Based on the current `dev` (rebased right before opening), one topic, no unrelated reformatting
-- [ ] No binaries, build output, `VERSION` or workflow changes (or explained below)
+- [ ] No binaries, build output, `VERSION` or workflow changes (or explained below); a needed new Rust kernel is
+      requested above (no rebuilt module, no kernel version bump unless a maintainer asked)
 - [ ] `CHANGELOG.md` line under Unreleased for a change players notice (unverified fixes hedged), or not user-visible
 - [ ] Performance claim: before/after numbers, machine, method and runs included, or no claim made
 - [ ] Determinism: no platform maths, hash/set iteration order, reduction-order or thread-order change in output
-- [ ] Cache keys complete; format number bumped and goldens refreshed if a cached output changed
+- [ ] Cache keys complete (each affected key's inputs named above); if a cached output changed: format number
+      bumped, goldens refreshed, and a test that changes an input after the cache is filled
 - [ ] Mod: no per-frame work when the feature is off; no Forest or collision rebuilds in loops
-- [ ] Security: nothing new downloaded, run or deserialised, or it is checked (hosts, size, digest or signature)
-- [ ] New data, assets or code allow redistribution and are listed in `CREDITS.md` / `SOURCES.md`
+- [ ] Security: nothing new downloaded, run, unpacked or deserialised, or: fixed hosts checked after redirects, size
+      and path limits (unpacking too), digest from authenticated metadata or a signature with a trusted key, no pickle
+- [ ] New data, assets or code: their terms allow how we ship, download or repackage them; their licence and
+      attribution are kept and listed in `CREDITS.md` / `SOURCES.md`
 - [ ] No secrets, player data or private logs in the diff or this description
 
 ## AI assistance

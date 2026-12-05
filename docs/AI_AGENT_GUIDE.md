@@ -27,24 +27,33 @@ Do not include that copy in a PR.
    - No thread or completion order deciding the order of results.
 2. **Cache keys complete.** Every input that changes an output is in its cache key. Changing what a cached output
    contains bumps that cache's format number in the same commit (`PLANS_FORMAT`, `FACTS_FORMAT`, a module's `FORMAT`),
-   then refresh goldens: `BNGE_UPDATE_GOLDEN=1 python3 tools/run_tests.py test_bake_formats`.
+   then refresh goldens: `BNGE_UPDATE_GOLDEN=1 python3 tools/run_tests.py test_bake_formats`. Keys made with
+   `revisit.key()` also hash the server code and `BNE_*` switches (not every such cache has a `FORMAT`), but baked
+   packs are read without that hash, so plans and road facts still need their bump. Any other input must be in the
+   key's parts. Prove it with a test that fills the cache, changes the input, and checks the old result is not
+   served. The goldens cover plans (within 1 mm) and road facts only; they do not prove byte identity.
 3. **Mod frame time.** No per-frame work when a feature is off. No full-tile loops each frame. Time-slice big jobs.
    No engine calls that rebuild Forest or collision in a loop. Mind LuaJIT's limits: 200 locals and 60 upvalues
    per function (some mod functions are close; check before adding file-scope locals).
 4. **Rust for new server logic.** New server algorithms go in `native/earthfast`. Python only marshals and calls.
    Do not add a Python copy of a Rust kernel. The mod stays Lua.
 5. **General rules only.** No code keyed to a place, coordinates, a road name or an OSM id.
-6. **Security.** Anything that downloads, runs or deserialises data uses fixed hosts, size limits, digests or
-   signatures, and keeps paths inside the cache. Never `eval`, `exec`, `loadstring` or `pickle` downloaded data.
+6. **Security.** Anything that downloads, runs, unpacks or deserialises data uses fixed hosts (checked again after
+   every redirect), size limits (on what it unpacks too) and paths kept inside the cache. For code or other
+   security-sensitive files, the expected digest comes from authenticated release metadata, or a signature is checked
+   with a trusted key. Never `eval`, `exec`, `loadstring` or `pickle` downloaded data.
 7. **Textures for the game are DDS** (`imagery.write_dds`), never PNG.
-8. **Licences.** New data, assets or code must allow redistribution; record them in `CREDITS.md` (and `SOURCES.md`
-   for a data source).
+8. **Licences.** New code, data or assets need terms that allow what the project does with them (shipping them, the
+   player's PC downloading them, any repackaging); they keep their own licence and attribution. Record them in
+   `CREDITS.md` (and `SOURCES.md` for a data source).
 
 ## Do not
 
 - Read, print or commit secrets: tokens, keys, `.env` files, credentials.
 - Commit binaries or build output: `server/earthfast.abi3.so`, `server/earthfast.pyd`, `.exe`, `.dll`, `target/`.
-  If the change needs a rebuilt Rust module, say so in the PR.
+  After a local rebuild, `git restore server/earthfast.abi3.so server/earthfast.pyd`. If the change needs a new
+  kernel, say so in the PR; do not raise the kernel version numbers unless a maintainer asks
+  ([CONTRIBUTING.md](../CONTRIBUTING.md#the-rust-kernels) says why, and which CI failure to expect if they are raised).
 - Edit `VERSION`, tag, or touch release files.
 - Change `.github/workflows/`, dependency lists or lockfiles unless that is the task.
 - Refactor broadly, rename, move files, or reformat code you did not need to change.
@@ -63,20 +72,26 @@ Do not include that copy in a PR.
 
 ## Before you open the PR
 
-Run these and paste the real output (last lines) into the PR:
+Run these from the repo root (with the Python that has the test packages, see
+[CONTRIBUTING.md](../CONTRIBUTING.md#tests)) and paste the real output (last lines) into the PR:
 
 ```sh
-git fetch upstream && git rebase upstream/dev        # the main repo as "upstream"; base must be current dev
+git remote add upstream https://github.com/TecnaGamer/BeamNG.Earth.git   # once, in a fork clone
+git fetch upstream && git rebase upstream/dev         # base must be current dev
 git diff --stat upstream/dev...                       # only files you meant to change
-python3 tools/run_tests.py test_<module> ...          # server modules you touched and their importers
-cd mod/tests && luajit test_<name>.lua                # or: python3 tools/run_lua_tests.py test_<name>
-cargo test --locked --manifest-path native/<crate>/Cargo.toml   # if you changed Rust
+python3 tools/run_tests.py test_<module> ...          # the modules for the area you changed and its importers
+python3 tools/run_lua_tests.py test_<name>            # if you changed mod Lua
+cargo test --locked --manifest-path native/<crate>/Cargo.toml   # other Rust crates; earthfast: CONTRIBUTING.md
 python3 tools/build_taginfo.py --check                # if you read new OSM tags
 ```
 
+CI's gate (`tools/quality_gate.py`) runs only a selection of the server test modules, so passing it does not cover
+the area you changed. What CI runs is defined in `.github/workflows/quality.yml`.
+
 Then check by hand, and answer each line in the PR:
 - Determinism: any new maths, sorting, hashing, threading or float accumulation? Which helper did you use?
-- Cache: does any cached output change? Which format number did you bump, and which goldens changed?
+- Cache: does any cached output change? Which inputs feed each affected key or format number, which number did you
+  bump, and which test changes an input after the cache is filled and shows the old result is not reused?
 - Frame time: what does the mod do per frame with the feature off? With it on, in the worst case?
 - Security: does the change download, run, unpack or deserialise anything?
 - Equivalence: if you claim "same output" or "same order", is it exact? Which test covers ties and edge cases?
@@ -105,7 +120,7 @@ Then check by hand, and answer each line in the PR:
 ## Checks
 - Base: rebased on dev at <commit>
 - Determinism: <none touched / how kept>
-- Cache keys / format numbers: <none / bumped X from A to B, goldens refreshed>
+- Cache keys / format numbers: <none / inputs to each affected key; bumped X from A to B; the warm-cache test>
 - Mod frame time: <no per-frame work when off / measured ...>
 - Security: <no downloads or execution / what is checked>
 - Performance: <no claim / before, after, machine, method, runs>
