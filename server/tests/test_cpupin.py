@@ -537,6 +537,9 @@ class HybridSplitTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(cpupin.FAST.clear)
+        w = mock.patch.object(cpupin, "WIN", False)     # (these machines are /sys files: the Linux detection, on Windows too)
+        w.start()
+        self.addCleanup(w.stop)
 
     def split(self, machine, mode="", want="", share=cpupin.SERVER_SHARE):
         cores, files = machine
@@ -1160,6 +1163,9 @@ class DetectionTableTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(cpupin.FAST.clear)
+        w = mock.patch.object(cpupin, "WIN", False)     # (these machines are /sys files: the Linux detection, on Windows too)
+        w.start()
+        self.addCleanup(w.stop)
 
     def split(self, cores, files, want=""):
         os.environ["BNGE_SERVER_CORES"] = want
@@ -1976,6 +1982,11 @@ class Round6ClassEvidenceTest(unittest.TestCase):
     cpu list the kernel would not write, a numeric-only fast tier without the machine's top capacity; Windows: the two
     queries grouping the CPUs differently, a core record of two groups, a legacy query of an undocumented status), and
     auto's worth reaches its share exactly (math.fsum)."""
+
+    def setUp(self):
+        w = mock.patch.object(cpupin, "WIN", False)     # (the /sys detection of these Linux files, on Windows too)
+        w.start()
+        self.addCleanup(w.stop)
 
     def test_malformed_pmu_list_is_no_class_plan(self):
         cores, files = hybrid(6, 8)
