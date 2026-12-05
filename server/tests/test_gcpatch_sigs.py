@@ -154,6 +154,8 @@ class StaleLibrary(unittest.TestCase):
 
     def test_gcpatch_lib_says_so_and_still_preloads(self):
         os.unlink(self.bundled)
+        self.age(os.path.join(self.src, "bngearth_sigs.h"), 1000)
+        self.age(os.path.join(self.src, "bngearth_texkeep.c"), 3000)      # the newest source
         self.age(self.lib, 1)
         said = []
         with mock.patch.object(launcher, "data_dir", return_value=os.path.join(self.root, "data")), \
@@ -162,6 +164,8 @@ class StaleLibrary(unittest.TestCase):
         self.assertEqual(got, os.path.join(self.root, "data", "gcpatch", launcher.GCPATCH_NAME))
         self.assertEqual(len(said), 1)
         self.assertIn("older than its source", said[0][0])
+        self.assertIn("bngearth_texkeep.c", said[0][0])           # the newest source's basename
+        self.assertEqual(Path(got).read_bytes(), Path(self.lib).read_bytes())   # the copy is the (stale) library, as before
         self.assertIn("tools/gcpatch/build.sh", said[0][1])
 
 

@@ -1623,8 +1623,8 @@ def gcpatch_lib():
         if os.path.isfile(src):
             stale = gcpatch_stale_source(src)
             if stale:          # (said, not refused: the old build may still be what a test wants)
-                problem(f"The engine patch library {src} is older than its source {os.path.basename(stale)}: the "
-                        "game gets that old build, and its status lines may not describe the current code.",
+                problem(f"The engine patch library {src} is older than its source {os.path.basename(stale)}: its "
+                        "status lines may not describe the current code.",
                         "Rebuild it: sh tools/gcpatch/build.sh")
             dst = os.path.join(data_dir(), "gcpatch", GCPATCH_NAME)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
