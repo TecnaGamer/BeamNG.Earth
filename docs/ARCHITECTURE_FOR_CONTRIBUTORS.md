@@ -53,8 +53,8 @@ the feature name before you start; the note often explains a choice that looks o
   sides and the table; discuss it first.
 - **Cache keys and format numbers.** Many cached outputs (road plans, road facts and others) carry a format number,
   a `FORMAT`-style constant in the module that writes them. Change what the output contains and you bump it, or
-  players keep the old output. Keys made with `server/revisit.py`'s `key()` also hash the server code and `BNE_*`
-  switches, but baked packs are read without that hash. `server/tests/test_bake_formats.py` holds goldens for the
+  players keep the old output. Keys made with `server/revisit.py`'s `key()` also hash the server code and selected
+  `BNE_*` switches, once per process, but baked packs are read without that hash. `server/tests/test_bake_formats.py` holds goldens for the
   plan and facts formats only.
 - **Determinism.** The same map data must give the same plans and tiles on every platform.
   `server/tests/test_determinism.py` explains why and refuses platform maths; a call that cannot affect output

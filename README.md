@@ -16,7 +16,7 @@ BeamMP.Earth server (see [Multiplayer](#multiplayer-beammp)).
 > problem, not a BeamMP one. Please **don't contact the BeamMP team or open BeamMP support tickets** about it.
 
 You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or [donating](https://ko-fi.com/tecnagamer). Thank You!
-Before sending code, read [CONTRIBUTING.md](CONTRIBUTING.md) (AI coding agents: [docs/AI_AGENT_GUIDE.md](docs/AI_AGENT_GUIDE.md)).
+Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG.Earth/blob/main/CONTRIBUTING.md) (AI coding agents: [docs/AI_AGENT_GUIDE.md](https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/AI_AGENT_GUIDE.md)).
 
 ## Features (working today)
 **The world**

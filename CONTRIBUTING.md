@@ -37,8 +37,9 @@ notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (long, partly historical), [
 
 ## Development setup
 
-You need Python 3.10 or newer, Git and BeamNG.drive. Rust ([rustup.rs](https://rustup.rs)) if you change `native/`.
-Node.js 22 if you change the map UI scripts. Running CI's gate locally needs both (see [Tests](#tests)).
+You need Python 3.10 or newer, Git and BeamNG.drive. If you change `native/`: Rust ([rustup.rs](https://rustup.rs)),
+plus CMake and a C/C++ compiler (the Rust module builds a bundled libjpeg-turbo). Node.js 22 if you change the map UI
+scripts. Running CI's gate locally needs all of them (see [Tests](#tests)).
 
 **Linux.** From the checkout, `python3 install.py` finds the BeamNG.drive user folder (or pass `--user-dir`), copies
 the mod into it, makes the mod's DDS textures there and creates `.venv`. Then `./run_server.sh` starts the server with
@@ -47,51 +48,61 @@ copies your changed mod into the game, textures included. Do not copy `mod/beamn
 generated textures) or start `server/earthd.py` directly (no recommended options, and maybe another user folder).
 
 **Windows.** Double-click `run_server.bat` (it installs the first time, then starts the server), then start the game.
-`python launcher.py` starts the server and the game together, like the release download does.
 
 **macOS.** The server runs natively, the game in CrossOver: follow [docs/MACOS_CROSSOVER.md](docs/MACOS_CROSSOVER.md).
-The repo carries the Rust module for Linux and Windows only, so build it first: `python3 tools/build_native.py`.
+The repo carries the Rust module for Linux and Windows only; that guide builds it (`tools/build_native.py`, without
+`--fast`).
 
 **Logs.** The world server: `~/.cache/beamng-earth/logs/server.log` (Linux, Steam Deck) or
 `%LOCALAPPDATA%\beamng-earth\logs\server.log` (Windows), started over each time the app starts. The game: `beamng.log`
-in the BeamNG user folder. In game, Ctrl+Shift+E saves a report and Ctrl+Shift+Y records a 30 s performance profile
-([docs/QUICKSTART.md](docs/QUICKSTART.md)). Remove names, home folders and exact locations before posting a log.
+in the BeamNG user folder. In game, Ctrl+Shift+E opens the report form (**Save report** writes it) and
+Ctrl+Shift+Y records a 30 s performance profile ([docs/QUICKSTART.md](docs/QUICKSTART.md)). Remove names, home
+folders and exact locations before posting a log.
 
 ## Tests
 
-Install the test packages once into the installer's `.venv` (`.venv/bin/python`, on Windows `.venv\Scripts\python`):
-`python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard`. Run the commands below with that Python.
+Use the installer's `.venv` Python, not the system one: `.venv/bin/python` on Linux and macOS,
+`.\.venv\Scripts\python` on Windows (written `.venv/bin/python` below; on Windows use the other). Install the test
+packages into it once: `.venv/bin/python -m pip install -r server/requirements.txt lupa==2.8 scipy zstandard`.
 
 | What you changed | Run (from the repo root) |
 |---|---|
-| Server Python | `python tools/run_tests.py test_<module> ...` (no names runs all 600+ modules, which takes long) |
-| Mod Lua | `python tools/run_lua_tests.py test_<name>` (no names runs all) |
+| Server Python | `.venv/bin/python tools/run_tests.py test_<module> ...` (no names runs all 600+ modules, which takes long) |
+| Mod Lua | `.venv/bin/python tools/run_lua_tests.py test_<name>` (no names runs all) |
 | Map UI scripts | `node --test mod/tests/test_<name>.mjs` |
-| Rust | `native/earthfast`: [The Rust kernels](#the-rust-kernels); others: `cargo test --locked --manifest-path native/<crate>/Cargo.toml` |
-| OSM tags read | `python tools/build_taginfo.py --check` |
+| Rust | `native/earthfast`: [The Rust kernels](#the-rust-kernels). Another crate: the `cargo` commands quality.yml runs for it, with their feature flags (`native/radio`, `native/weathersynth`); a crate it does not test: `cargo test --locked --manifest-path native/<crate>/Cargo.toml` |
+| OSM tags read | `.venv/bin/python tools/build_taginfo.py --check` |
 
 Always run the test modules for the area you changed and for the code that imports it. CI does not run them all:
 its Python gate selects 64 of the 600+ server test modules (`test_areas` and `test_addons`, for example, are outside).
 
-**What CI runs.** The source of truth is `.github/workflows/quality.yml`; every job in it must pass ("CI green"). In
-short: on Linux and Windows, the OSM tag check, a check of the checked-in Rust module (below), a rebuild of it, then
-`tools/quality_gate.py` (the selected server modules, every Lua test, some `.mjs` tests, the server list crate's tests
-and a package build). Separate jobs test the Rust kernels and the snow and cloud builders (Linux), the radio crates
-(Linux, Windows) and the radar replay crate (Linux, Windows). To run the gate locally, build the Rust module (below),
-then `python tools/quality_gate.py` (it needs Node.js 22 and Rust too). GitHub may hold a new contributor's first
-run until a maintainer starts it. A red job you believe is unrelated: say so in the PR, with the failing test name.
-Name the tests you ran in the PR, and what you could not run ("not tested in game").
+**What CI runs** is defined in `.github/workflows/quality.yml`, the source of truth; every job in it must pass. Its
+`regression` job (Linux and Windows) checks the checked-in Rust module, rebuilds it, then runs `tools/quality_gate.py`
+(the selected server modules, the Lua tests, some `.mjs` tests, one Rust crate's tests and a package build); other
+jobs test Rust crates with their own feature flags. To run the gate locally, build the Rust module (below), then run
+it with the environment quality.yml gives that step and the whole workflow (today these two; check the file):
+
+```sh
+BNE_TELEMETRY=off BNE_REQUIRE_SNOWPACK=1 .venv/bin/python tools/quality_gate.py
+```
+
+In PowerShell: `$env:BNE_TELEMETRY="off"; $env:BNE_REQUIRE_SNOWPACK="1"; .\.venv\Scripts\python tools\quality_gate.py`.
+GitHub may hold a new contributor's first run until a maintainer starts it. A red job you believe is unrelated: say
+so in the PR, with the failing test name. Name the tests you ran in the PR, and what you could not run ("not tested
+in game").
 
 ### The Rust kernels
 
 The server loads `server/earthfast.abi3.so` (Linux) or `server/earthfast.pyd` (Windows), both checked in. After
-changing `native/earthfast`, rebuild: `python3 tools/build_native.py --fast` (a development build for this machine),
-or without `--fast` (the release build: on Linux it targets glibc 2.35 through `zig` and `cargo-zigbuild`, stops
-without them on a newer glibc, and `--host-glibc` builds for this machine only). Test as CI does (Linux):
+changing `native/earthfast`, rebuild it with `.venv/bin/python tools/build_native.py`. That is the release build; on
+Linux it targets glibc 2.35 through `zig` and `cargo-zigbuild`, stops without them on a newer glibc, and there
+`--host-glibc` builds for this machine only. On Linux and Windows, `--fast` gives a quicker development build; not on
+macOS, where only the build without `--fast` adds the linker flags macOS needs. Test the kernels as CI's `kernels` job
+does (Linux; see quality.yml for its other steps):
 
 ```sh
-PYV=$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("LDVERSION"))')
-PYLIB=$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
+PYV=$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_config_var("LDVERSION"))')
+PYLIB=$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')
 RUSTFLAGS="-L native=$PYLIB -C link-arg=-lpython$PYV -C link-arg=-lstdc++" \
   cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
 ```
@@ -99,14 +110,16 @@ RUSTFLAGS="-L native=$PYLIB -C link-arg=-lpython$PYV -C link-arg=-lstdc++" \
 Never commit a rebuilt module: `git restore server/earthfast.abi3.so server/earthfast.pyd` puts the checked-in ones
 back; a maintainer rebuilds both platforms' modules from your source.
 
-**A change that needs a newer kernel** (a new or changed Rust function the Python calls). Version numbers make the
-server refuse an older module: `m.add("VERSION", N)` in `native/earthfast/src/lib.rs`, `MIN_VERSION` in
-`server/fast.py` and the `N` in `fast.require(N, ...)` / `fast.native(N, ...)`. Do not raise them unless a maintainer
-asks: other branches take numbers too, so they are assigned at merge. Write "needs a new kernel" in the PR and name
-the functions. If `MIN_VERSION` or a `require` / `native` number is raised above the checked-in module's, the CI step
-"Verify the checked-in native module before rebuilding it" (`test_shipped_kernel_meets_server_calls` in `test_fast`)
-fails on Linux and Windows until a maintainer commits rebuilt modules. That is expected, not your fault. A locally
-rebuilt module hides this failure: the test checks the module on disk.
+**A change to what the Python calls in the kernels** (a new function or class, or a changed name, arguments or
+result). Leave the version numbers alone: `m.add("VERSION", N)` in `native/earthfast/src/lib.rs`, `MIN_VERSION` in
+`server/fast.py` and the `N` in `fast.require(N, ...)` / `fast.native(N, ...)`. Other branches take numbers too, so
+a maintainer sets them at merge. Test against your local rebuild. In the PR, write "needs a new kernel" and list
+exactly which exports were added and which signatures changed. The maintainer needs that list: with the numbers
+unchanged, the CI step "Verify the checked-in native module before rebuilding it"
+(`test_fast.RequireTest.test_shipped_kernel_meets_server_calls`) passes, yet the checked-in module fails when the
+server reaches the changed call; with a `require` / `native` number raised above `MIN_VERSION` or the checked-in
+module's `VERSION`, that step fails on Linux and Windows (even after a local rebuild, when it is above `MIN_VERSION`).
+The maintainer sets the numbers and rebuilds both platforms' modules when merging.
 
 ## Pull requests
 
@@ -149,20 +162,24 @@ in-game number for a frame-time claim. If you cannot measure in game, say so; ma
   numpy's SIMD paths. No change in float reduction order, no hash map or set iteration order reaching output (sort it,
   or use an ordered map), no threads deciding the order of results. `server/tests/test_determinism.py` checks some of this.
 - **Cache keys and format numbers.** A cache key missing an input that changes the output builds a wrong world and
-  keeps it. If your change alters a cached output, bump that cache's format number in the same commit
+  keeps it. If your change alters a cached output that has a format number, bump it in the same commit
   (`PLANS_FORMAT` in `server/plancache.py` for road plans, `FACTS_FORMAT` in `server/roads.py` for road facts, the
-  module's `FORMAT` otherwise) and refresh the goldens with `BNGE_UPDATE_GOLDEN=1` for `server/tests/test_bake_formats.py`.
-  Speed work keeps the number only if you show the output is byte-identical. Keys made with `revisit.key()` also hash
-  the server code and `BNE_*` switches (baked packs are read without that hash: plans and facts still need the bump);
-  any other input (a setting, a data version) must be in the key's parts. Show it with a test that fills the cache,
-  changes the input and checks the old result is not reused. Watch for old and new data meeting at tile seams.
-  Values computed once and kept (in the mod too) must be recomputed when a setting they depend on changes.
+  module's `FORMAT` otherwise) and refresh the goldens (below). Speed work keeps the number only if you show the
+  output is byte-identical. Keys made with `revisit.key()` also hash the server code and selected `BNE_*` switches,
+  once per process (baked packs are read without that hash: plans and facts still need the bump); any other input
+  (a setting, a data version) must be in the key's parts. Show it with a test that fills the cache,
+  changes the input and checks the old result is not reused (also when you change what invalidates a cache).
+  Watch for old and new data meeting at tile seams. Values computed once and kept (in the mod too) must be recomputed
+  when a setting they depend on changes. Refreshing the goldens (`server/tests/test_bake_formats.py`):
+  `BNGE_UPDATE_GOLDEN=1 .venv/bin/python tools/run_tests.py test_bake_formats`; in PowerShell
+  `$env:BNGE_UPDATE_GOLDEN="1"; .\.venv\Scripts\python tools\run_tests.py test_bake_formats; Remove-Item Env:BNGE_UPDATE_GOLDEN`.
 - **Frame time in the mod.** No per-frame work for a feature that is off. No loops over every tile each frame.
   Spread big jobs over frames. Avoid engine calls that rebuild Forest or collision; batch them. LuaJIT allows 200
   locals and 60 upvalues per function, and some mod functions are near those limits.
-- **Security.** Anything that downloads, runs, unpacks or deserialises data: fixed hosts, checked again after every
-  redirect; size limits on the download and on what it unpacks; paths kept inside the cache; no `eval`, `exec`,
-  `loadstring` or `pickle` on downloaded data. For code or other security-sensitive files, the expected digest comes
+- **Security.** Anything that downloads, runs, unpacks or deserialises data: fixed hosts, with the first URL and every
+  redirect target checked before the request goes to it (as `server/selfupdate.py` does); size limits on the
+  download and on what it unpacks; paths kept inside the cache; no `eval`, `exec`, `loadstring` or `pickle` on
+  downloaded data. For code or other security-sensitive files, the expected digest comes
   from authenticated release metadata, or a signature is checked with a trusted key (a digest from the same place
   as the file proves nothing).
 - **Privacy.** No player data, names, locations or secrets in code, tests or logs. New telemetry or new data sent
@@ -172,8 +189,10 @@ in-game number for a frame-time claim. If you cannot measure in game, say so; ma
   hosting the project does. Third-party material keeps its own licence and attribution. Add the source and its
   licence to [CREDITS.md](CREDITS.md), and to [SOURCES.md](SOURCES.md) for a new data source.
 - **Textures** the server writes for the game are DDS, never PNG (runtime PNG textures have frozen the game).
-- **Exact claims.** "Same output" or "same order" must be exactly true, with a test on the edge cases (ties, empty
-  input, a setting changed at runtime). If it is only approximately true, say how close.
+- **Exact claims.** "Same output" or "same order" must be exactly true, with a test on the edge cases: exact ties,
+  near ties and rounding boundaries (two different values that round into the same bucket, such as two priorities
+  within one quarter-metre step), empty input, a setting changed at runtime. If it is only approximately true, say
+  how close.
 
 ## Reviews: what to expect
 

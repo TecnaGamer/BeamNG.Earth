@@ -26,10 +26,11 @@ Do not include that copy in a PR.
    - No hash map or set iteration order in output. Sort, or use an ordered map (`BTreeMap`).
    - No thread or completion order deciding the order of results.
 2. **Cache keys complete.** Every input that changes an output is in its cache key. Changing what a cached output
-   contains bumps that cache's format number in the same commit (`PLANS_FORMAT`, `FACTS_FORMAT`, a module's `FORMAT`),
-   then refresh goldens: `BNGE_UPDATE_GOLDEN=1 python3 tools/run_tests.py test_bake_formats`. Keys made with
-   `revisit.key()` also hash the server code and `BNE_*` switches (not every such cache has a `FORMAT`), but baked
-   packs are read without that hash, so plans and road facts still need their bump. Any other input must be in the
+   contains bumps that cache's format number, where it has one, in the same commit (`PLANS_FORMAT`, `FACTS_FORMAT`,
+   a module's `FORMAT`), then refresh the goldens ([CONTRIBUTING.md](../CONTRIBUTING.md#what-reviewers-check) gives
+   the command for each shell). Keys made with `revisit.key()` also hash the server code and selected `BNE_*`
+   switches, once per process (not every such cache has a `FORMAT`), but baked packs are read without that hash, so
+   plans and road facts still need their bump. Any other input must be in the
    key's parts. Prove it with a test that fills the cache, changes the input, and checks the old result is not
    served. The goldens cover plans (within 1 mm) and road facts only; they do not prove byte identity.
 3. **Mod frame time.** No per-frame work when a feature is off. No full-tile loops each frame. Time-slice big jobs.
@@ -38,10 +39,11 @@ Do not include that copy in a PR.
 4. **Rust for new server logic.** New server algorithms go in `native/earthfast`. Python only marshals and calls.
    Do not add a Python copy of a Rust kernel. The mod stays Lua.
 5. **General rules only.** No code keyed to a place, coordinates, a road name or an OSM id.
-6. **Security.** Anything that downloads, runs, unpacks or deserialises data uses fixed hosts (checked again after
-   every redirect), size limits (on what it unpacks too) and paths kept inside the cache. For code or other
-   security-sensitive files, the expected digest comes from authenticated release metadata, or a signature is checked
-   with a trusted key. Never `eval`, `exec`, `loadstring` or `pickle` downloaded data.
+6. **Security.** Anything that downloads, runs, unpacks or deserialises data uses fixed hosts (the first URL and
+   every redirect target checked before the request goes to it, as `server/selfupdate.py` does), size limits (on
+   what it unpacks too) and paths kept inside the cache. For code or other security-sensitive files, the expected
+   digest comes from authenticated release metadata, or a signature is checked with a trusted key. Never `eval`,
+   `exec`, `loadstring` or `pickle` downloaded data.
 7. **Textures for the game are DDS** (`imagery.write_dds`), never PNG.
 8. **Licences.** New code, data or assets need terms that allow what the project does with them (shipping them, the
    player's PC downloading them, any repackaging); they keep their own licence and attribution. Record them in
@@ -52,8 +54,8 @@ Do not include that copy in a PR.
 - Read, print or commit secrets: tokens, keys, `.env` files, credentials.
 - Commit binaries or build output: `server/earthfast.abi3.so`, `server/earthfast.pyd`, `.exe`, `.dll`, `target/`.
   After a local rebuild, `git restore server/earthfast.abi3.so server/earthfast.pyd`. If the change needs a new
-  kernel, say so in the PR; do not raise the kernel version numbers unless a maintainer asks
-  ([CONTRIBUTING.md](../CONTRIBUTING.md#the-rust-kernels) says why, and which CI failure to expect if they are raised).
+  kernel, say so in the PR and list exactly which exports were added and which signatures changed; leave the kernel
+  version numbers to the maintainer ([CONTRIBUTING.md](../CONTRIBUTING.md#the-rust-kernels) says why).
 - Edit `VERSION`, tag, or touch release files.
 - Change `.github/workflows/`, dependency lists or lockfiles unless that is the task.
 - Refactor broadly, rename, move files, or reformat code you did not need to change.
@@ -72,21 +74,23 @@ Do not include that copy in a PR.
 
 ## Before you open the PR
 
-Run these from the repo root (with the Python that has the test packages, see
-[CONTRIBUTING.md](../CONTRIBUTING.md#tests)) and paste the real output (last lines) into the PR:
+Run these from the repo root and paste the real output (last lines) into the PR. Use the installer's venv Python
+as written (on Windows `.\.venv\Scripts\python` in place of `.venv/bin/python`); its test packages and the other
+commands are in [CONTRIBUTING.md](../CONTRIBUTING.md#tests).
 
 ```sh
 git remote add upstream https://github.com/TecnaGamer/BeamNG.Earth.git   # once, in a fork clone
 git fetch upstream && git rebase upstream/dev         # base must be current dev
 git diff --stat upstream/dev...                       # only files you meant to change
-python3 tools/run_tests.py test_<module> ...          # the modules for the area you changed and its importers
-python3 tools/run_lua_tests.py test_<name>            # if you changed mod Lua
-cargo test --locked --manifest-path native/<crate>/Cargo.toml   # other Rust crates; earthfast: CONTRIBUTING.md
-python3 tools/build_taginfo.py --check                # if you read new OSM tags
+.venv/bin/python tools/run_tests.py test_<module> ... # the modules for the area you changed and its importers
+.venv/bin/python tools/run_lua_tests.py test_<name>   # if you changed mod Lua
+.venv/bin/python tools/build_taginfo.py --check       # if you read new OSM tags
 ```
 
-CI's gate (`tools/quality_gate.py`) runs only a selection of the server test modules, so passing it does not cover
-the area you changed. What CI runs is defined in `.github/workflows/quality.yml`.
+Rust: for `native/earthfast` follow CONTRIBUTING.md's "The Rust kernels"; for another crate, run the `cargo` steps
+`.github/workflows/quality.yml` has for it, with their feature flags. CI's gate (`tools/quality_gate.py`) runs only a
+selection of the server test modules, so passing it does not cover the area you changed. What CI runs, and with which
+environment, is defined in `.github/workflows/quality.yml`.
 
 Then check by hand, and answer each line in the PR:
 - Determinism: any new maths, sorting, hashing, threading or float accumulation? Which helper did you use?
@@ -94,7 +98,8 @@ Then check by hand, and answer each line in the PR:
   bump, and which test changes an input after the cache is filled and shows the old result is not reused?
 - Frame time: what does the mod do per frame with the feature off? With it on, in the worst case?
 - Security: does the change download, run, unpack or deserialise anything?
-- Equivalence: if you claim "same output" or "same order", is it exact? Which test covers ties and edge cases?
+- Equivalence: if you claim "same output" or "same order", is it exact? Which test covers exact ties, near ties and
+  rounding boundaries (two different values that round into the same bucket), and the other edge cases?
 - Stale state: is anything computed once and kept that a runtime setting change could make wrong?
 
 ## Honest reporting
