@@ -4,6 +4,19 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+## 1.11.1 beta (DATE: set at release)
+
+### Improved
+- **Loading may get stuck less often at 94-97 %.** When the first road tiles around you came back incomplete, their rebuilds could wait behind long background jobs and hold up the tiles the game was still missing. Those rebuilds now run in the same pool as the first build, so this should happen less often. The rebuilt tiles are the same as before; a rebuild after an incomplete result may use a little more CPU on slow PCs. For bug reports, `BNGE_LIVE_LATE=1` restores the 1.11.0 behaviour.
+- **Bridges ahead of you may appear sooner.** The road tile of a bridge on the path you are predicted to drive within about 30 seconds is now started before older queued road tiles, so a bridge may be ready sooner when you reach it at speed. It only changes the order tiles are built in, not what is built, and it stays off while a world swap or teleport is being prepared. Not confirmed in the game yet: please report a bridge that still pops in late or stops you at its end. `BNGE_BRIDGE_LANE=0` turns it off.
+- **Linux launcher:** a source checkout whose built engine-patch library is older than its C sources now prints a "Problem:" line telling you to run `sh tools/gcpatch/build.sh`, so a stale build is not mistaken for a broken patch.
+
+### Behind the scenes
+- **Deck guard diagnostics.** The bridge-deck guard in the mod now writes info lines to the game log when it brakes, when a deck tile arrives, when you leave a deck, when it cannot hold you and when it sees a silent fall (a few per second at most, no coordinates), so reports of cars falling through bridges can say what the guard did. They are logged only and do not change what the guard does.
+- **Reduced the chance of a "[NO-MATERIAL]" line in compat_check on BeamNG 0.40.6:** the prewarm no longer asks for the road mesh's draw-order prefixes as if they were materials. No visual change in the game.
+- **Docs:** the README no longer lists the retired "Road surface from aerial photos" setting, TELEMETRY.md lists the ground setting the setup report carries (`groundSource`), and the contributor docs (CONTRIBUTING.md, docs/AI_AGENT_GUIDE.md) have exact CI and test commands.
+- **For people building from source:** `BNGE_LIVE_LATE`, `BNGE_LATE_PROCS`, `BNGE_ROAD_SLOTS` and `BNGE_BRIDGE_LANE` only choose where or when a build runs, so setting them no longer discards saved terrain.
+
 ## 1.11.0 beta (2026-12-04)
 
 **TLDR: which file do I need?**
