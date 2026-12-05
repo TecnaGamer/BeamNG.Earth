@@ -5,9 +5,21 @@ planet on real elevation data and satellite imagery, with distance-based level o
 real curvature of the Earth.
 
 **TLDR:** a streamed, 1:1 scale Earth for BeamNG.drive (beta).
-**Download:** **[latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)**: Windows `.exe`, Linux / Steam Deck `.AppImage`
-(the file names carry the version, so pick them on that page).
-**Install:** run the download; it installs the mod and starts the server and the game ([QUICKSTART](docs/QUICKSTART.md)).
+
+**Download (BeamNG.Earth 1.11.0 beta; all releases: [latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)):**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.0-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Same file as Linux: make it executable and run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.0-beta).
+
+**Install:** run the download; it installs the mod and starts the server and the game ([Install and play](#install-and-play)).
 **Chat and help:** [discord.gg/tgf](https://discord.gg/tgf), #beamng-earth. **Support:** [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer).
 
 Status: beta (see VERSION). Tested on BeamNG.drive 0.40.4 on Linux (Vulkan) and 0.40.3 on the Steam Deck. See
