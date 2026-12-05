@@ -611,6 +611,73 @@ do
   end
   T.check(order('mesh') == '2,9,40', 'mesh: nearest queued tile imported first (' .. order('mesh') .. ')')
   T.check(order('terrain') == '40,2,9', 'terrain: server order (' .. order('terrain') .. ')')
+  -- several imports in ONE frame come from the same single camera-order scan of the frame, best first
+  -- (the candidate list is built once per update, not rescanned per import)
+  farfield.setNearVisual('mesh')
+  farfield.switchAnchor(52, false, { cx = 100000, cy = 0 })
+  for _, i in ipairs({ 40, 2, 9 }) do farfield.onTile(tile(52, -2, i, 0)) end -- server order
+  local twoImports = { clock = clock, n = 0 }
+  function twoImports:try(kind) if kind ~= 'cdae' then return true end; self.n = self.n + 1; return self.n <= 2 end
+  function twoImports:charge() end
+  function twoImports:chargeMotion() end
+  local camN = { x = 0, y = 0, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 }
+  farfield.update(twoImports, DT, camN)
+  T.check(farfield._pending(key(-2, 2, 0)).loaded and farfield._pending(key(-2, 9, 0)).loaded
+    and not farfield._pending(key(-2, 40, 0)).loaded,
+    'mesh: two imports in one frame take the two nearest, from one scan of the queue')
+  twoImports.n = 0
+  farfield.update(twoImports, DT, camN)
+  T.check(farfield._pending(key(-2, 40, 0)).loaded, 'mesh: the farthest tile imports in the next frame')
+  -- one candidate scan per frame whatever the frame imports: zero-, one- and multi-import frames each build
+  -- it once; a blocked frame (heavy/quiet: every unit refused) builds none and returns the head unranked
+  do
+    farfield.setNearVisual('mesh')
+    farfield.switchAnchor(53, false, { cx = 100000, cy = 0 })
+    for _, i in ipairs({ 40, 2, 9, 5 }) do farfield.onTile(tile(53, -2, i, 0)) end -- server order
+    local b0 = farfield._pickBuilds()
+    local none = setmetatable({ try = function() return false end }, { __index = free })
+    farfield.update(none, DT, camN)                      -- zero-import frame (refused at once)
+    T.check(farfield._pickBuilds() == b0 + 1 and not farfield._pending(key(-2, 2, 0)).loaded,
+      'zero-import frame: one scan, nothing imported')
+    twoImports.n = 0
+    farfield.update(twoImports, DT, camN)                -- multi-import frame: the two nearest
+    T.check(farfield._pickBuilds() == b0 + 2 and farfield._pending(key(-2, 2, 0)).loaded
+      and farfield._pending(key(-2, 5, 0)).loaded and not farfield._pending(key(-2, 9, 0)).loaded,
+      'multi-import frame: one scan for the frame, the two nearest import')
+    oneImport.n = 0
+    farfield.update(oneImport, DT, camN)                 -- one-import frame
+    T.check(farfield._pickBuilds() == b0 + 3 and farfield._pending(key(-2, 9, 0)).loaded,
+      'one-import frame: one more scan, the next nearest imports')
+    local blocked = setmetatable({ blocked = true, try = function() return false end }, { __index = free })
+    farfield.update(blocked, DT, camN)                   -- blocked frame (heavy/quiet), one tile still queued
+    T.check(farfield._pickBuilds() == b0 + 3 and not farfield._pending(key(-2, 40, 0)).loaded,
+      'blocked frame: the ranked scan is skipped, nothing imports')
+    farfield.update(free, DT, camN)
+    T.check(farfield._pickBuilds() == b0 + 4 and farfield._pending(key(-2, 40, 0)).loaded,
+      'the next unblocked frame scans once and imports')
+  end
+  -- the pick cursor stays on a tile until its spawn clears queued: with one material and one mesh of budget
+  -- the NEARER textured tile gets the mesh slot, not a farther mesh-only tile past it
+  do
+    farfield.setNearVisual('mesh')
+    farfield.switchAnchor(54, false, { cx = 100000, cy = 0 })
+    local nearT = tile(54, -2, 2, 0)                     -- nearest queued, with its own imagery material
+    nearT.material, nearT.texture = 'bngEarthFar_pick54', '/temp/beamngEarth/t/pick54.dds'
+    farfield.onTile(nearT)
+    farfield.onTile(tile(54, -2, 40, 0))                 -- farther, mesh-only
+    local budget = { clock = clock, mat = 0, mesh = 0 }
+    function budget:try(kind)
+      if kind == 'material' then self.mat = self.mat + 1; return self.mat == 1 end
+      if kind == 'cdae' or kind == 'cdaeTex' then self.mesh = self.mesh + 1; return self.mesh == 1 end
+      return true
+    end
+    function budget:charge() end
+    function budget:chargeMotion() end
+    farfield.update(budget, DT, camN)
+    T.check(budget.mat == 1 and budget.mesh == 2, 'one material unit ran, one mesh granted (the 2nd refused)')
+    T.check(farfield._pending(key(-2, 2, 0)).loaded and not farfield._pending(key(-2, 40, 0)).loaded,
+      'one material + one mesh: the nearer textured tile spawns, the farther mesh-only tile waits')
+  end
   -- ... and what is on screen first: behind the camera a tile counts VIEW_PENALTY times as far
   farfield.setNearVisual('mesh')
   farfield.switchAnchor(51, false, { cx = 100000, cy = 0 })

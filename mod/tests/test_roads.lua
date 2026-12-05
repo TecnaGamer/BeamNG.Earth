@@ -1208,6 +1208,7 @@ do
   roads.COLLIDE_CHECK_S, roads.BEHIND_JUMP_M = check, jump
   getPlayerVehicle = nil
 end
+
 roads.clear()
 roads.setEnabled(true)
 require('beamngEarth/clifftalus').enabled = true
@@ -1333,4 +1334,165 @@ do
   getPlayerVehicle = gpv0
 end
 
+-- heavy slot (RELOAD_HEAVY_WAIT_FRAMES): a due, non-urgent rebuild is asked for the governor's heavy slot
+-- before any unit runs the frame; granted, the rebuild runs alone in it (no units, logged 'heavy'); a request
+-- pending the cap defers the inline run even on a light frame, and past the cap a light frame runs it inline;
+-- an urgent rebuild never asks (it runs inline at once); a frame already running a heavy op (a teleport's
+-- reloadCollision in core) does not ask again; a grant never bypasses the rolling-car safeguard
+do
+  local every, gap, wait, del, roll, chk = roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.RELOAD_WAIT_FRAMES,
+    roads.RELOAD_DELETES_S, roads.ROLL_DEFER_S, roads.COLLIDE_CHECK_S
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.RELOAD_WAIT_FRAMES, roads.RELOAD_DELETES_S, roads.ROLL_DEFER_S =
+    1e9, 1e9, 3, 1e9, 0     -- (the real denial cap; ROLL_DEFER_S: an earlier block's car left lastSpeed high)
+  roads.clear()
+  S.calls.reloadCollision = 0
+  local function walks()     -- (the walks' statics only: the materials' prewarm shapes stand beside them)
+    local n = 0
+    for _, o in pairs(S.objects) do
+      if o.class == 'TSStatic' and not tostring(o.fields and o.fields.shapeName or ''):find('prewarm', 1, true) then
+        n = n + 1
+      end
+    end
+    return n
+  end
+  local function upd(g, a) elapsedMs = elapsedMs + 16; roads.update(g, a) end   -- (the reloaded module: unwrapped)
+  local hgov = { tries = 0, heavyCalls = 0, grant = false, blocked = false, room = false }
+  function hgov:try() if self.blocked then return false end self.tries = self.tries + 1; return true end
+  function hgov:charge() end
+  function hgov:chargeMotion() end
+  function hgov:roomFor() return self.room end
+  function hgov:requestHeavy() self.heavyCalls = self.heavyCalls + 1
+    if self.grant then self.blocked = true; return true end return false end
+  files['/t/hv.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_0_0.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '0_0', path = '/t/hv.json', n = 1 }, 9)
+  upd(gov, 9)                               -- makes the collider, marks dirty, no rebuild (timer)
+  T.check(S.calls.reloadCollision == 0 and walks() == 1, 'made, rebuild pending')
+  -- granted: the rebuild runs in the heavy frame alone - with a walk queued, no unit runs in that frame
+  roads.RELOAD_EVERY_S = 0
+  files['/t/hv1.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_0_1.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '0_1', path = '/t/hv1.json', n = 1 }, 9)
+  hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls = true, false, 0, 0
+  upd(hgov, 9)
+  T.check(hgov.heavyCalls == 1 and S.calls.reloadCollision == 1, 'granted: the rebuild ran')
+  T.check(hgov.tries == 0 and hgov.blocked and walks() == 1, 'no unit ran in the granted heavy frame (a walk queued)')
+  T.check(roads.reloadLog()[#roads.reloadLog()].why == 'heavy', 'logged as heavy')
+  roads.RELOAD_EVERY_S = 1e9
+  upd(gov, 9)                               -- the queued walk runs in the next (unblocked) frame, no rebuild (timer)
+  T.check(walks() == 2 and S.calls.reloadCollision == 1, 'the queued walk made after the heavy frame')
+  -- not granted: asks each frame while pending; even a light frame (room-for ok) does not run the rebuild
+  -- inline before the cap - the room-for gate and the first light frame must not fire it early
+  files['/t/hv2.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_1_0.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '1_0', path = '/t/hv2.json', n = 1 }, 9)
+  upd(gov, 9)
+  T.check(S.calls.reloadCollision == 1 and walks() == 3, 'second collider made, still pending')
+  roads.RELOAD_EVERY_S = 0
+  hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls, hgov.room = false, false, 0, 0, true   -- light frames
+  for _ = 1, roads.RELOAD_HEAVY_WAIT_FRAMES do upd(hgov, 9) end
+  T.check(hgov.heavyCalls == roads.RELOAD_HEAVY_WAIT_FRAMES and S.calls.reloadCollision == 1,
+    'pending: asked every frame up to the cap, no inline run even on a light frame')
+  upd(hgov, 9)                               -- past the cap the request gave up: this light frame runs it inline
+  T.check(S.calls.reloadCollision == 2 and hgov.heavyCalls == roads.RELOAD_HEAVY_WAIT_FRAMES,
+    'at the cap: the light frame runs the rebuild inline')
+  -- urgent (a collider within reach / the hold): never asks for the slot, runs inline at once
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 1e9, 1e9
+  files['/t/hv3.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_2_0.cdae", pos = { 0, 0, 0 } } }'
+  roads.onTile({ anchorId = 9, key = '2_0', path = '/t/hv3.json', n = 1 }, 9)
+  upd(gov, 9)
+  T.check(S.calls.reloadCollision == 2, 'third collider made, pending')
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 0, 0
+  hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls, hgov.room = true, false, 0, 0, true
+  upd(hgov, 9)
+  T.check(hgov.heavyCalls == 0 and S.calls.reloadCollision == 3, 'urgent: no heavy ask, inline at once')
+  T.check(roads.reloadLog()[#roads.reloadLog()].why == 'urgent', 'logged as urgent')
+  -- the rolling-car safeguard vs a heavy grant (stopped -> 4 m/s on a poll frame): the speed sample is
+  -- refreshed before the request, and a grant bypasses only the room-for gate - the final decision stays due
+  do
+    roads.COLLIDE_CHECK_S = 0.016            -- (every frame a poll frame)
+    roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.ROLL_DEFER_S = 1e9, 1e9, 1e9
+    roads.clear()
+    S.calls.reloadCollision = 0
+    files['/t/hv4.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_3_0.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 9, key = '3_0', path = '/t/hv4.json', n = 1 }, 9)
+    upd(gov, 9)                               -- collider made, dirty, no rebuild (timer)
+    T.check(S.calls.reloadCollision == 0, 'poll-frame setup: collider made, pending')
+    local car = { pos = vec3(0, 0, 0), v = vec3(0, 0, 0), n = 0 }
+    function car:getPosition() return self.pos end
+    function car:getVelocity() self.n = self.n + 1
+      if self.n == 1 then return vec3(0, 0, 0) end   -- (the top-of-frame sample: still stopped)
+      if self.n == 2 then return vec3(4, 0, 0) end   -- (the poll mid-frame: 4 m/s)
+      return self.v end
+    local gpv = getPlayerVehicle
+    getPlayerVehicle = function() return car end
+    roads.RELOAD_EVERY_S = 0
+    files['/t/hv5.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_3_1.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 9, key = '3_1', path = '/t/hv5.json', n = 1 }, 9)   -- queued work
+    hgov.grant, hgov.blocked, hgov.tries, hgov.heavyCalls, hgov.room = true, false, 0, 0, true
+    upd(hgov, 9)
+    -- top sample reads 0 (stopped) so the slot is asked and granted; the poll mid-frame reads 4 m/s, so the
+    -- end-of-frame decision defers (rolling) despite the grant
+    T.check(hgov.heavyCalls == 1 and S.calls.reloadCollision == 0,
+      'granted on a stopped-to-4 m/s poll frame: the rebuild still defers (rolling car)')
+    T.check(hgov.tries == 0 and hgov.blocked, 'the granted frame still ran no units')
+    car.v = vec3(0, 0, 0)                      -- stopped again
+    upd(hgov, 9)
+    T.check(S.calls.reloadCollision == 1 and hgov.heavyCalls == 2, 'stopped again: granted, the rebuild runs heavy')
+    T.check(roads.reloadLog()[#roads.reloadLog()].why == 'heavy', 'logged as heavy')
+    getPlayerVehicle = gpv
+    roads.clear()
+  end
+  -- a frame already running a heavy op (a teleport's reloadCollision in core) does not ask for the slot
+  -- again and runs no second rebuild: one heavy op per frame
+  do
+    roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 1e9, 1e9
+    roads.clear()
+    S.calls.reloadCollision = 0
+    files['/t/hv6.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_4_0.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 9, key = '4_0', path = '/t/hv6.json', n = 1 }, 9)
+    upd(gov, 9)
+    T.check(S.calls.reloadCollision == 0, 'teleport setup: collider made, pending')
+    roads.RELOAD_EVERY_S = 0
+    local hfg = { tries = 0, heavyCalls = 0 }
+    function hfg:try() self.tries = self.tries + 1; return false end    -- (a heavy frame runs no units)
+    function hfg:charge() end
+    function hfg:chargeMotion() end
+    function hfg:roomFor() return false end      -- (no room in a heavy frame)
+    function hfg:isHeavyFrame() return true end
+    function hfg:requestHeavy() self.heavyCalls = self.heavyCalls + 1; return true end
+    upd(hfg, 9)
+    T.check(hfg.heavyCalls == 0 and S.calls.reloadCollision == 0,
+      'a heavy frame (teleport): no second request, no second rebuild')
+    roads.clear()
+  end
+  -- with the real governor: once the request is pending, a light frame does not run the rebuild inline; the
+  -- slot is granted (or the cap passes) and exactly one rebuild runs, never two in a frame
+  do
+    local G = require('beamngEarth/governor')
+    local g = G.new({ clock = function() return elapsedMs end })
+    roads.clear()
+    S.calls.reloadCollision = 0
+    roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 1e9, 1e9
+    files['/t/hv7.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_5_0.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 9, key = '5_0', path = '/t/hv7.json', n = 1 }, 9)
+    local made, perFrame, total, maxD = nil, {}, 0, 0
+    for i = 1, 150 do
+      local rc0, w0 = S.calls.reloadCollision, walks()
+      g:beginFrame(true, 16)
+      elapsedMs = elapsedMs + 16
+      roads.update(g, 9)
+      local d = S.calls.reloadCollision - rc0
+      perFrame[i] = d
+      total, maxD = total + d, math.max(maxD, d)
+      if not made and walks() > w0 then made = i end
+      if made and roads.RELOAD_EVERY_S ~= 0 then roads.RELOAD_EVERY_S = 0 end   -- the collider is in: due now
+    end
+    T.check(made ~= nil, 'real governor: the walk was made')
+    T.check(perFrame[made + 1] == 0, 'real governor: no inline rebuild on the light frame after the collider (pending)')
+    T.check(total == 1, 'real governor: exactly one rebuild in 150 frames (got ' .. total .. ')')
+    T.check(maxD <= 1, 'never two rebuilds in one frame')
+    roads.clear()
+  end
+  roads.RELOAD_EVERY_S, roads.URGENT_GAP_S, roads.RELOAD_WAIT_FRAMES, roads.RELOAD_DELETES_S, roads.ROLL_DEFER_S,
+    roads.COLLIDE_CHECK_S = every, gap, wait, del, roll, chk
+  roads.clear()
+end
 T.done('test_roads')

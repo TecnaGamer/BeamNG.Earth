@@ -227,7 +227,15 @@ M.AHEAD_LEAD_S = 0
 M.AHEAD_MAX_M = 600
 M.RELOAD_ROOM_MS = 8.0
 M.RELOAD_WAIT_FRAMES = 3
+-- A due, non-urgent rebuild is first asked for the governor's heavy slot (M.update asks before any unit runs
+-- the frame): granted, the be:reloadCollision runs alone in its frame - an isolated spike the engine's dt
+-- filter rejects, no imports around it (inline in a busy frame, imports + a rebuild made 70-80 ms frames on a
+-- Steam Deck, 2026-10-23) - instead of in a normal frame up to RELOAD_EVERY_S later. Urgent rebuilds (a
+-- collider the car reaches now, the drop hold) still run at once, inline. A request pending this many frames
+-- gives up on the slot and the rebuild runs inline as before, so a NEED deadline is never missed longer.
+M.RELOAD_HEAVY_WAIT_FRAMES = 60
 local reloadWaits = 0
+local reloadHeavyFrames = 0    -- frames the current heavy-slot request for a rebuild has been pending
 
 local newColliders = {}    -- { id, walkQ entry } of the colliders made since the last reloadCollision
 local extBoxes = {}        -- boxes { x0, y0, z0, x1, y1, z1 } round other modules' colliders made since the last rebuild
@@ -3042,10 +3050,44 @@ local prewarmNow
 M.steps = {}
 local stepClock = stopwatch.clock()
 local stepT0 = 0
+
 local function step(name)
   local t = stepClock()
   M.steps[name] = t - stepT0
   stepT0 = t
+end
+
+-- The player's car's ground speed now (m/s; 0 without a car). updateCollideRange re-reads it at the
+-- COLLIDE_CHECK_S poll; the heavy-slot request at the top of M.update samples it fresh, so a stale stopped
+-- reading cannot ask for the slot as the car pulls away.
+function M._sampleSpeed()
+  local veh = getPlayerVehicle and getPlayerVehicle(0)
+  local v = veh and veh.getVelocity and veh:getVelocity()
+  lastSpeed = v and math.sqrt(v.x * v.x + v.y * v.y) or 0
+end
+
+-- This frame's collision-rebuild decision, from the current flags and timers: urgent (a collider the car
+-- reaches now, or the drop hold), due (the timers, or urgent), and whether a committed generation swap forces
+-- it. Called at the top of M.update (the heavy-slot request) and again at its end (the inline run), so a
+-- collider made in this frame's walks is seen by the end's call, as before.
+local function reloadDecision()
+  local urgent = collisionDirty and (holdActive or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
+      or (#extBoxes > 0 and M.focusDue(extGap)) or M.lateUrgent()) and sinceReload() > M.URGENT_GAP_S * 1000
+  local due = not swapQuiet and ((collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) or urgent
+      or (deletesDirty and sinceReload() > M.RELOAD_DELETES_S * 1000))
+  if due and not urgent and M.deferWhileRolling(lastSpeed, sinceReload()) then due = false end
+  -- (NEED: a fast car's pending colliders wait for their deadline, not for RELOAD_EVERY_S; what else set the
+  -- flag (trees, props, deletes near the car) keeps the timer)
+  if due and not urgent and M.NEED and lastSpeed >= M.FAST_MS and M.onlyColliderDirt(dirtySrc) then due = false end
+  -- (only late colliders since the last rebuild, below FAST_MS: each is due by its own distance, M.lateUrgent; no
+  -- RELOAD_EVERY_S. At speed the timer stays: trees.lua's SOLID_LEAD_S counts on it, the late deadline is the backstop)
+  if due and not urgent and lastSpeed < M.FAST_MS and M.onlyLateDirt(dirtySrc) then due = false end
+  -- a committed generation swap: its skins' collision rebuilt as soon as the terrain swap's quiet frames are
+  -- over, whatever else would wait (the car is held until it is in effect: swapgen.lua)
+  local swapForced = (swapState ~= nil and swapState.committed == true and not swapState.reloaded)
+    or (swapBack ~= nil and not swapBack.reloaded)
+  if swapForced and not swapQuiet then due = true end
+  return urgent, due, swapForced
 end
 function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   M._lodFrame()
@@ -3067,6 +3109,26 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     prewarmId, prewarmWant = nil, prewarmPath
   end
   if currentAnchor then switchAnchor(currentAnchor) end
+  -- Heavy-slot request for a collision rebuild already pending at the frame's start: asked before any unit
+  -- runs, so when the governor grants it no unit runs this frame (the grant blocks them) and the rebuild at
+  -- the end of update runs alone in it - an isolated spike the dt filter rejects, no imports around it (inline
+  -- in a busy frame, imports + a rebuild made 70-80 ms frames on a Steam Deck, 2026-10-23). Only a due,
+  -- non-urgent rebuild asks; urgent ones (a collider the car reaches now, the drop hold) run inline at the end
+  -- as before. The speed sample is refreshed first (lastSpeed is otherwise re-read only at the COLLIDE_CHECK_S
+  -- poll mid-update), and a frame already running a heavy op - a teleport's reloadCollision in core - is
+  -- skipped: one slot per frame. M.RELOAD_HEAVY_WAIT_FRAMES bounds the pending request.
+  local heavyReload = false
+  M._sampleSpeed()
+  local urgent0, due0 = reloadDecision()
+  if due0 and not urgent0 and gov.requestHeavy and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
+    if reloadHeavyFrames < M.RELOAD_HEAVY_WAIT_FRAMES then
+      reloadHeavyFrames = reloadHeavyFrames + 1
+      heavyReload = gov:requestHeavy() and true or false
+    else
+      reloadHeavyFrames = 0     -- the slot did not come: run inline at the end of update, a deadline must not wait
+    end
+  end
+  if heavyReload or not due0 then reloadHeavyFrames = 0 end
   if dtReal then speedtraps.update(not holdActive and player or nil, dtSim, dtReal) end
   step('anchor')
   releaseGhosts(player)
@@ -3238,33 +3300,32 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     swapQuiet.frames = swapQuiet.frames - 1
     if swapQuiet.frames <= 0 and swapQuiet.since() >= M.SWAP_QUIET_MS then swapQuiet = nil end
   end
-  local urgent = collisionDirty and (holdActive or M.extDue(extGap(), lastSpeed, sinceReload()) or M.urgentColliders()
-      or (#extBoxes > 0 and M.focusDue(extGap)) or M.lateUrgent()) and sinceReload() > M.URGENT_GAP_S * 1000
-  local due = not swapQuiet and ((collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) or urgent
-      or (deletesDirty and sinceReload() > M.RELOAD_DELETES_S * 1000))
-  if due and not urgent and M.deferWhileRolling(lastSpeed, sinceReload()) then due = false end
-  -- (NEED: a fast car's pending colliders wait for their deadline, not for RELOAD_EVERY_S; what else set the flag
-  -- (trees, props, deletes near the car) keeps the timer)
-  if due and not urgent and M.NEED and lastSpeed >= M.FAST_MS and M.onlyColliderDirt(dirtySrc) then due = false end
-  -- (only late colliders since the last rebuild, below FAST_MS: each is due by its own distance, M.lateUrgent; no
-  -- RELOAD_EVERY_S. At speed the timer stays: trees.lua's SOLID_LEAD_S counts on it, the late deadline is the backstop)
-  if due and not urgent and lastSpeed < M.FAST_MS and M.onlyLateDirt(dirtySrc) then due = false end
-  if due and not holdActive and reloadWaits < M.RELOAD_WAIT_FRAMES and gov.roomFor and not gov:roomFor(M.RELOAD_ROOM_MS) then
+  -- (the end-of-update decision is made fresh here: colliders made in this frame's walks count from now on,
+  -- as before. A heavy slot granted at the top bypasses only the room-for gate below - every other safeguard,
+  -- the rolling-car defer included, still decides: a rebuild around a rolling car's wheels traps them in
+  -- terrain)
+  local urgent, due, swapForced = reloadDecision()
+  if due and not urgent and not heavyReload and not holdActive and reloadWaits < M.RELOAD_WAIT_FRAMES
+      and gov.roomFor and not gov:roomFor(M.RELOAD_ROOM_MS) then
     reloadWaits = reloadWaits + 1
     due = false
   end
-  -- a committed generation swap: its skins' collision rebuilt as soon as the terrain swap's quiet frames are over,
-  -- whatever else would wait (the car is held until it is in effect: swapgen.lua)
+  -- (a non-urgent rebuild whose heavy-slot request is pending does not also run inline: the room-for gate and
+  -- the first light frame would otherwise fire it long before the governor grants the slot (a 2 ms budget
+  -- needs ~20 frames). Urgent and swap-forced rebuilds still run inline at once. At the cap the request has
+  -- given up (reloadHeavyFrames == 0) and the inline path is free again.)
+  if due and not urgent and not swapForced and not heavyReload and reloadHeavyFrames > 0 then due = false end
+  -- a committed generation swap: its skins' collision rebuilt as soon as the terrain swap's quiet frames are
+  -- over, whatever else would wait (the car is held until it is in effect: swapgen.lua)
   local swapWait = swapState ~= nil and swapState.committed == true
+  if swapForced and not swapQuiet then due = true end
   if swapWait and swapState.reloaded then swapState.frames = swapState.frames + 1 end
-  if swapWait and not swapState.reloaded and not swapQuiet then due = true end
   if swapBack and swapBack.reloaded then swapBack.frames = swapBack.frames + 1 end        -- (a rollback's: swapUndo)
-  if swapBack and not swapBack.reloaded and not swapQuiet then due = true end
   if due then
-    reloadWaits = 0
+    reloadWaits, reloadHeavyFrames = 0, 0
     local t0 = now()
-    logReload(holdActive and 'hold' or urgent and 'urgent' or (collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000)
-      and 'due' or 'deletes')
+    logReload(holdActive and 'hold' or urgent and 'urgent' or heavyReload and 'heavy'
+      or (collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) and 'due' or 'deletes')
     -- (add-ons: the colliders made since the last rebuild are in effect from this one; their box, api contentChanged)
     local cbox = nil
     for _, c in ipairs(newColliders) do
@@ -3972,6 +4033,7 @@ function M.clear()
   M._resetBuildings()
   deleteQ = {}
   walkQ, parked = {}, {}
+  reloadHeavyFrames = 0
   if collisionDirty then be:reloadCollision(); M.collisionRebuilt() end
 end
 
@@ -4001,6 +4063,7 @@ function M.reset()
   held, parked, newColliders, swapQuiet = {}, {}, {}, nil     -- (walkQ entries of objects gone with the level)
   collisionDirty, deletesDirty, dirtyAt, extBoxes, farDeletes = false, false, {}, {}, {}
   M.clearLate()
+  reloadHeavyFrames = 0
   behindState.dir, behindState.slowMs, behindState.x = nil, 0, nil
 end
 
