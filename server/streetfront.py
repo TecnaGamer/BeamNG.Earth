@@ -313,7 +313,7 @@ def widen_walks(walks, photo, buildings, excluded, barriers, carriageways):
     changed = False
     for walk in walks:
         if ("pts" not in walk or not walk.get("europe") or walk.get("detached") or walk.get("median")
-                or walk.get("mapped") or walk.get("bay_shifted") or walk["w"] >= 3.):
+                or walk.get("mapped") or walk.get("kerb_only") or walk.get("bay_shifted") or walk["w"] >= 3.):
             continue
         line = roads.densify(np.asarray(walk["pts"], np.float64), 1.5)
         if dnp.norm(np.diff(line[:, :2], axis=0), axis=1).sum() < 8.:
@@ -591,7 +591,7 @@ def widen_city_walks(walks, targets, rings, excluded, barriers, carriageways):
     n = 0
     for walk in walks:
         if ("pts" not in walk or walk.get("detached") or walk.get("median") or walk.get("mapped")
-                or walk.get("bay_shifted") or walk["w"] >= CITY_WALK_MAX):
+                or walk.get("kerb_only") or walk.get("bay_shifted") or walk["w"] >= CITY_WALK_MAX):
             continue
         line = roads.densify(np.asarray(walk["pts"], np.float64), 1.5)
         if dnp.norm(np.diff(line[:, :2], axis=0), axis=1).sum() < 8.:

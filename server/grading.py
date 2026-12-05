@@ -2948,6 +2948,7 @@ class _Planner:
             specs = roadsmod.road_specs(feats, None, self.widths)
             placement = roadsmod.placement_context([feats], None, self.widths)     # (as the road tiles draw them)
             parts, ids, clipped, rings, pids = [], [], [], [], []
+            end_parts = [] if drivefeat.ENDS else None
             rough = [] if drivefeat.UNPAVED else None       # (BNE_UNPAVED: each part's mapped grade, rough_gain)
             box = self._clip_box(key)
             keeps = []
@@ -2964,8 +2965,11 @@ class _Planner:
                 gps = roadsmod.ground_parts(feats, i)                         # not bridges / tunnels
                 gids = _piece_ids(feats, i, gps) if FAST_GAP else [None] * len(gps)   # (FAST_GAP: its pieces)
                 for ring, pid in zip(gps, gids):
+                    mapped = ring
                     ring = placement.ring(self.frame, feats, i, ring, specs[i])
                     pieces = self._near_cell(np.asarray(ring, np.float64), box)
+                    if end_parts is not None and pieces:
+                        end_parts.append((str(feats.ids[i]), specs[i], mapped))
                     for r in pieces:
                         parts.append((r, specs[i]))
                         ids.append(str(feats.ids[i]))
@@ -3156,7 +3160,9 @@ class _Planner:
                 # the mapped turning circles' bulbs and passing places held at their roads' heights (roadends.py)
                 try:
                     import roadends
-                    epads = roadends.corner_pads(roadends.rows_of(pparts, self.frame), self.frame)
+                    # Match by the same mapped geometry as roadcorners, then use the placed plan for height.
+                    end_parts.sort(key=lambda row: (row[0], tuple(row[2][0])))
+                    epads = roadends.corner_pads(roadends.rows_of(end_parts, self.frame), self.frame)
                     eplans = roadends.grade(epads, plans[:len(pspecs)])
                     plans.extend(eplans)
                     pclip.extend([True] * len(eplans))

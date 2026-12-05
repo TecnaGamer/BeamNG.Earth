@@ -4,6 +4,10 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- Mapped turning circles use their mapped position and diameter where available, with kerbs on residential streets.
+  Residential road edges keep their kerbs where the sidewalk is mapped separately, when the map data has the per-side tags.
+
 ## 1.11.1 beta (DATE: set at release)
 
 ### Improved
