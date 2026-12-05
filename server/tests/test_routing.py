@@ -84,7 +84,8 @@ class OsrmCapTest(unittest.TestCase):
                 self.assertEqual(len(net.urls), 1, "one GET: the same answer would come without the heading")
 
     def test_a_real_sized_long_route_answer_passes_the_cap_and_parses(self):
-        """NY->LA is ~35,000 vertices and ~1,700 steps, ~2 MB as geojson (docs/research/2026-10-10-long-distance-gps.md)."""
+        """NY->LA is ~35,000 vertices, ~2 MB as geojson (docs/research/2026-10-10-long-distance-gps.md: 71 steps and 1,747
+        intersections); this answer uses 1,750 steps, more than the real route has, to be on the safe side."""
         n = 35000
         coords = [[-74.0 + i * 0.0007, 40.7 - i * 0.00009 + (i % 7) * 1e-5] for i in range(n)]
         steps = [{"distance": 2500.0, "duration": 120.0, "name": "Interstate 80 East", "ref": "I 80",
