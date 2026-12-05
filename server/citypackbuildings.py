@@ -1,0 +1,235 @@
+"""City packs' buildings (opt-in: BNE_CITY_PACKS=<pack ids>; off by default).
+
+A city pack is a folder of tables, server/data/citypacks/<id>/ (pack.json: its id, name, materials and the choices the
+kernel reads; then its area, zones, rules, archetypes, facade-sheet atlas and what else it knows, see
+native/earthfast/src/citypack/tables.rs; NOTICE.md: their sources and licences). Inside an enabled pack's area a
+footprint gets one of the pack's archetypes (its zone, floors, area, class, use and facade material, the hand-drawn
+neighbourhoods, parks, known stores, open heights) and its walls and roof are drawn from the archetype's facade sheets,
+one quad per wall floor. All of it is the kernel's (native/earthfast/src/citypack, earthfast.citypack_*); here only the
+switch, the packs' identity for the cache keys, and the glue to plan() and build(). Off, or outside every enabled
+pack's area, nothing changes.
+
+The switch: BNE_CITY_PACKS lists pack ids, separated by commas (or semicolons), case ignored: "a,b" turns on packs a and
+b. A pack id is its folder's name: lowercase letters, digits and underscores; "off", "0", "false" and "no" are not ids
+(they mean none). Where enabled packs' areas overlap, the pack listed first wins. An enabled pack is loaded and checked
+when this module is imported (the server's start): a missing or broken pack stops the server with an error naming the
+pack and the file. A pack that is shipped but not enabled is never loaded; a broken pack.json there is only reported.
+
+Left to the stock generator: landmarks, building parts, steeples, decks and ships. Not drawn yet: shop signs, front
+walls and night windows.
+"""
+from functools import lru_cache
+import hashlib
+import json
+import os
+import re
+import sys
+
+import numpy as np
+
+import fast
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "citypacks")
+KERNEL = 700
+VERSION = "citypack-v1"
+RESERVED = frozenset({"off", "0", "false", "no"})
+ID = re.compile(r"[a-z0-9_]+")
+
+
+def _ids(value):
+    """The pack ids a BNE_CITY_PACKS value names, in its order, without repeats ("", "off", "0", "false", "no": none)."""
+    ids = [p.strip() for p in (value or "").lower().replace(";", ",").split(",")]
+    return tuple(dict.fromkeys(p for p in ids if p and p not in RESERVED))
+
+
+def _where(pack, name):
+    return f"server/data/citypacks/{pack}/{name}"
+
+
+def _manifest(pack):
+    """pack.json of a pack, its id checked against the folder's name."""
+    try:
+        with open(os.path.join(ROOT, pack, "pack.json"), encoding="utf-8") as f:
+            m = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{_where(pack, 'pack.json')}: {e}") from e
+    if not isinstance(m, dict) or m.get("id") != pack:
+        raise ValueError(f"{_where(pack, 'pack.json')}: id {m.get('id') if isinstance(m, dict) else None!r}, not {pack!r}")
+    if not isinstance(m.get("materials"), list) or not all(isinstance(x, str) for x in m["materials"]):
+        raise ValueError(f"{_where(pack, 'pack.json')}: materials is not a list of names")
+    return m
+
+
+# every pack shipped: a folder named as an id, with a pack.json; in id order
+AVAILABLE = tuple(sorted(p for p in os.listdir(ROOT) if ID.fullmatch(p) and p not in RESERVED
+                         and os.path.isfile(os.path.join(ROOT, p, "pack.json")))) if os.path.isdir(ROOT) else ()
+PACKS = _ids(os.environ.get("BNE_CITY_PACKS", ""))
+if set(PACKS) - set(AVAILABLE):
+    raise ValueError(f"BNE_CITY_PACKS names {sorted(set(PACKS) - set(AVAILABLE))}: no such pack in "
+                     f"server/data/citypacks (there are {list(AVAILABLE)})")
+ON = bool(PACKS)
+
+
+def _materials():
+    """Every material the shipped packs' buildings can name, pack by pack in id order. The list does not depend on the
+    switch (it is appended to buildings.MATERIALS whether a pack is on or not), so no material index moves when a pack
+    is turned on or off; it changes only when the shipped packs change, and data_key() holds it. A broken pack.json:
+    an error when the pack is enabled, else the pack is left out and reported."""
+    out = []
+    for p in AVAILABLE:
+        try:
+            out += _manifest(p)["materials"]
+        except ValueError as e:
+            if p in PACKS:
+                raise ValueError(f"city pack {p!r}: {e}") from e
+            print(f"citypackbuildings: pack {p!r} left out (not enabled): {e}", file=sys.stderr)
+    return tuple(out)
+
+
+# each pack's mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/citypacks/<id>/main.materials.json defines them
+MATERIALS = _materials()
+
+
+def enabled_materials():
+    """The materials of the enabled packs only (prewarm.materials: with every pack off, the prewarm shape is dev's)."""
+    return tuple(m for p in PACKS for m in _manifest(p)["materials"])
+
+
+def _files(d):
+    """The regular files under d, as (path relative to d with '/', absolute path), sorted; dotfiles and dot folders,
+    links and the NOTICE (documentation, not data: *.md) left out."""
+    out = []
+    for dp, dn, fn in os.walk(d):
+        dn[:] = sorted(x for x in dn if not x.startswith(".") and not os.path.islink(os.path.join(dp, x)))
+        for name in fn:
+            p = os.path.join(dp, name)
+            if name.startswith(".") or name.endswith(".md") or os.path.islink(p) or not os.path.isfile(p):
+                continue
+            out.append((os.path.relpath(p, d).replace(os.sep, "/"), p))
+    return sorted(out)
+
+
+@lru_cache(maxsize=1)
+def data_key():
+    """The enabled packs' identity (revisit.code_key, when ON): VERSION, their ids, the material list (MATERIALS) and
+    a hash of every data file of their folders (_files)."""
+    h = hashlib.sha256(VERSION.encode())
+    h.update("\0".join(MATERIALS).encode() + b"\1")
+    for pack in PACKS:
+        h.update(pack.encode() + b"\0")
+        for rel, p in _files(os.path.join(ROOT, pack)):
+            with open(p, "rb") as f:
+                h.update(rel.encode() + b"\0" + f.read())
+    return VERSION + ":" + ",".join(PACKS) + ":" + h.hexdigest()[:16]
+
+
+def _rings(g):
+    return g["coordinates"] if g["type"] == "Polygon" else [r for poly in g["coordinates"] for r in poly]
+
+
+@lru_cache(maxsize=None)
+def _box(pack):
+    """(lon0, lat0, lon1, lat1) of the pack's area outline (area.json; an altitude after a position is ignored): the
+    cheap test before the kernel's."""
+    try:
+        with open(os.path.join(ROOT, pack, "area.json"), encoding="utf-8") as f:
+            xy = np.array([p[:2] for ft in json.load(f)["features"] for ring in _rings(ft["geometry"]) for p in ring],
+                          np.float64)
+        if xy.ndim != 2 or len(xy) < 3 or not np.isfinite(xy).all():
+            raise ValueError("no polygon, or a position that is not two numbers")
+    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+        raise ValueError(f"city pack {pack!r}: {_where(pack, 'area.json')}: {e}") from e
+    return (*xy.min(0), *xy.max(0))
+
+
+@lru_cache(maxsize=None)
+def _kernel(pack):
+    """The native module with the pack's tables loaded and checked (a broken pack raises, naming the file)."""
+    fast.require(KERNEL, "city packs' buildings (BNE_CITY_PACKS)")
+    fast._ef.citypack_load(pack, os.path.join(ROOT, pack))
+    return fast._ef
+
+
+for _p in PACKS:                    # (an enabled pack is read and checked at the server's start, not on a footprint)
+    _box(_p)
+    _kernel(_p)
+
+
+def pack_at(lat, lon):
+    """The first enabled pack (in BNE_CITY_PACKS' order) whose area holds (lat, lon), or None (always None when off)."""
+    for pack in PACKS:
+        x0, y0, x1, y1 = _box(pack)
+        if x0 <= lon <= x1 and y0 <= lat <= y1 and _kernel(pack).citypack_in_area(pack, float(lat), float(lon)):
+            return pack
+    return None
+
+
+def _num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if np.isfinite(f) and f > 0 else None
+
+
+def adapt(spec, attrs):
+    """spec with spec.citypack (the pack id and the kernel's Design, JSON) and the walls, roof and height it gives, where
+    the footprint is a pack's (plan() stamped _citypack = (pack, lat, lon) on it), else spec as it was."""
+    at = attrs.get("_citypack")
+    # (left to the stock generator: France's houses, steeples, parking decks, portals and ships, landmarks, parts off
+    # the ground, and blocks round a courtyard: tile_buildings gives those their holes after plan(), which the kernel
+    # does not draw)
+    if at is None or spec.fr_house or spec.steeple or spec.deck or attrs.get("portal") or attrs.get("ship") \
+            or attrs.get("landmark") or attrs.get("_holes") or (_num(attrs.get("min_height")) or 0.0) > 0.5:
+        return spec
+    import buildings as b
+    pack, lat, lon = at
+    floors, height = _num(attrs.get("num_floors")), _num(attrs.get("height"))
+    rgb = b.parse_color(attrs.get("facade_color"))
+    got = _kernel(pack).citypack_classify(pack, json.dumps({
+        "ring": np.asarray(spec.ring, np.float64)[:, :2].tolist(), "lat": float(lat), "lon": float(lon),
+        "seed": float(spec.seed), "cls": str(attrs.get("class") or "").lower(), "name": str(attrs.get("name") or ""),
+        "facade_material": str(attrs.get("facade_material") or ""),
+        "floors": int(floors) if floors else None, "height": height,
+        "year": b._year_of(attrs.get("_year") or attrs.get("_osm_year")),
+        "facade_rgb": list(rgb) if rgb else None, "roof_shape": str(attrs.get("roof_shape") or "").lower()}))
+    if got is None:
+        return spec
+    design, h = got
+    spec.citypack = (pack, design)
+    d = json.loads(design)
+    spec.floors, spec.height, spec.floor_h = d["floors"], h, h / d["floors"]
+    spec.roof, spec.pitch = d["roof"], d["pitch"] if d["roof"] != "flat" else spec.pitch
+    spec.facade = spec.wall = b.custom_look(d["wall"][0], tuple(d["wall"][1]))
+    spec.roof_mat = b.custom_look(d["roof_look"][0], tuple(d["roof_look"][1]))
+    spec.band, spec.plain, spec.porch, spec.stoop, spec.shop, spec.sign = None, True, False, None, False, None
+    # (the kernel draws the roof and the windows: none of the stock roof's skeleton, heightfield or mapped roof height)
+    spec.skel, spec.skel_cap, spec.hf, spec.roof_h, spec.windows = None, None, False, None, False
+    return spec
+
+
+def draw(m, spec, gmin, gmax, mats, lite=False, collision=False):
+    """spec's building (adapt) on m as the kernel draws it: the same quad / tri / poly calls, replayed in order."""
+    import buildings as b
+    pack, design = spec.citypack
+    d = json.loads(design)
+    if spec.street:                 # (doors(): the footprint's walls facing a street near them)
+        d["extras"]["fronts"] = [int(e) for e in spec.street]
+    bottom = gmin - (b.FOUNDATION_M if collision else b.SKIRT_LITE_M if lite else b.SKIRT_M)
+    lod = "collision" if collision else "lite" if lite else "full"
+    looks, ops, P, UV = _kernel(pack).citypack_draw(pack, json.dumps(d),
+                                                    np.asarray(spec.ring, np.float64)[:, :2].ravel().tolist(),
+                                                    float(b.base_z(spec, gmin, gmax)), float(bottom), lod)
+    tok = [mats[b.custom_look(name, (r, g, bl))] for name, r, g, bl in looks]
+    i = 0
+    for k in range(0, len(ops), 3):
+        kind, n, lk = ops[k:k + 3]
+        pts = [tuple(P[3 * j:3 * j + 3]) for j in range(i, i + n)]
+        uv = [tuple(UV[2 * j:2 * j + 2]) for j in range(i, i + n)]
+        if kind == 0:
+            m.quad(*pts, *uv, tok[lk])
+        elif kind == 1:
+            m.tri(*pts, *uv, tok[lk])
+        else:
+            m.poly(pts, uv, tok[lk])
+        i += n

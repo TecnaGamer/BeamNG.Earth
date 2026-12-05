@@ -489,7 +489,8 @@ OUTPUT_ENV = ("BNGE_ONEWAY_JOINS", "BNGE_ROADS_IN_GROUND", "BNGE_ROADZ_TLM_URL")
 # facts' keys: switches_key, plans_switches_key; its version in SWITCH_VERSIONS).
 # BNE_ROADSYS_AREAS (osmareas.py) at audit only reports how the road system's faces meet OSM's mapped road areas;
 # at on the areas shape the carriageways (keyed, with the areas' build in MapData.versions()).
-UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": ("", "off", "audit")}
+UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": ("", "off", "audit"),
+                  "BNE_CITY_PACKS": ("", "off", "0", "false", "no")}
 # On/off switches read as on at any of ON_VALUES (switch_on), off at OFF_VALUES or unset, and off with a warning at any
 # other value: keyed only when on, and as "on" however it was spelt, so 1 and on share their items and an off or
 # unrecognised value keys as the switch unset (BNE_ROADSYS_TUNNELS=1 was read as off but keyed apart: a whole playtest
@@ -844,6 +845,9 @@ def code_key():
             import heightmap        # (the lighter ground's 2 m squares: road tiles drape on its lattice; 1 m keys as before)
             if heightmap.SQUARE != 1.0:
                 h.update(f"square={heightmap.SQUARE:g}".encode())
+            import citypackbuildings     # (city packs' tables are data, not code: their identity, when a pack is on)
+            if citypackbuildings.ON:
+                h.update(citypackbuildings.data_key().encode())
             if SIM_BUMP:            # (tests, measurements: an update's new code without one)
                 h.update(f"sim={SIM_BUMP}".encode())
             _code.append(h.hexdigest()[:16])

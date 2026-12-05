@@ -31,6 +31,7 @@ import osmyears
 import ships
 import staging
 import francehouses
+import citypackbuildings
 
 FLOOR_M = 3.0               # m per storey (residential)
 GROUND_FLOOR_SHOP_M = 4.2   # m, a shop's ground floor
@@ -143,7 +144,7 @@ MATERIALS = (FACADE, SHOP, OFFICE, ROOF_FLAT, ROOF_SLATE, ROOF_SHINGLE, SIDING, 
              STONE, MARBLE, BRICK_WALL, CONCRETE, SKY_WALL, LANDMARK_IRON, LANDMARK_STONE, LANDMARK_LAMP,
              LANDMARK_FLOODLIT, LANDMARK_DIAL) + francehouses.MATERIALS + (GLASSHOUSE, ROOF_TILES, LOBBY, ROOF_SLATE_ROUND,
                                                                   ROOF_SLATE_DARK, ROOF_WOOD, STONE_RUBBLE, CINDER,
-                                                                  SKY_WALL_DAY)
+                                                                  SKY_WALL_DAY) + citypackbuildings.MATERIALS
 LOOKS = {
     "bne_bridge_steel": (METALWALL, (0.50, 0.52, 0.54)),
     "bne_marble": (MARBLE, (1.0, 1.0, 1.0)),
@@ -853,7 +854,7 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "pp")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "pp", "citypack")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1613,7 +1614,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                 skel_cap=skel_cap, slope_dir=_slope_dir(roof, attrs.get("roof_direction")))
     if skel:
         spec.pitch = skel_pitch
-    return francehouses.adapt(spec, attrs, lat, lon)
+    return citypackbuildings.adapt(francehouses.adapt(spec, attrs, lat, lon), attrs)
 
 
 _BLDMESH_V = 519             # earthfast's bldmesh (BldMesh and the bld_* pieces: the full Rust port's r2a19)
@@ -3037,6 +3038,9 @@ def build(specs_and_ground, lite=False):
             landmarks.build(m, spec, gmin, _landmark_token(spec), lite, _landmark_tokens())
             continue
         mat_idx = _Looks(spec.seed)
+        if spec.citypack:
+            citypackbuildings.draw(m, spec, gmin, gmax, mat_idx, lite)
+            continue
         if spec.fr_house:
             import francehouse_mesh
             francehouse_mesh.draw(m, spec, gmin, gmax, mat_idx, lite)
@@ -3136,6 +3140,9 @@ def collision_mesh(specs_and_ground):
     tok = (MATERIALS.index(PANEL), (128, 128, 128, 255))
     zero = (0.0, 0.0)
     for spec, gmin, gmax in specs_and_ground:
+        if spec.citypack:
+            citypackbuildings.draw(m, spec, gmin, gmax, _Looks(spec.seed), collision=True)
+            continue
         if spec.fr_house:
             import francehouse_mesh
             francehouse_mesh.draw(m, spec, gmin, gmax, _Looks(spec.seed), collision=True)
@@ -5539,6 +5546,11 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             at = dict(at, _fr_location=(hlat, hlon), _fr_altitude=float(np.nanmean(g_all[i0:i1])),
                       _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
+        if citypackbuildings.ON and look is None and mh <= .5 and ok[i0:i1].all():
+            slat, slon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
+            pack = citypackbuildings.pack_at(slat, slon)    # (a city pack's buildings: its footprint's own centre)
+            if pack:
+                at = dict(at, _citypack=(pack, slat, slon))
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine)
         spec.min_h = mh
         # (a building drawn from its parts (the map's, New York's 3-D model's): its tank on its topmost part, the
@@ -5881,9 +5893,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 no_door = True
         # shops and big boxes: their sign faces the street, not the alley or the parking aisle behind
         storefront = (spec.shop or spec.windows is False) and not spec.plain and spec.roof == "flat"
-        if no_door and not storefront:
+        if no_door and not storefront and not spec.citypack:
             continue
-        ring = drawn_ring(spec) + np.array([x0, y0])
+        # (a city pack's building: its street walls on its own footprint's edges, for the kernel's facades)
+        ring = (spec.ring[:, :2] if spec.citypack else drawn_ring(spec)) + np.array([x0, y0])
         best = None
         # every wall's middle against every road segment at once (earthfast.nearest_segments: numpy's (walls,
         # segments) arrays per building, the same numbers): each wall's nearest segment K, the nearest point on it QK
@@ -5894,7 +5907,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         K, DK, QK = fast._ef.nearest_segments(np.ascontiguousarray(MID, np.float64), A, D, L2)
         # the walls facing a road near them (a shop's ground floor is a shopfront there only: _walls' street edges;
         # its back and side walls are drawn as its upper floors)
-        if spec.shop or storefront or not no_door:
+        if spec.shop or storefront or not no_door or spec.citypack:
             street = []
             for i in range(len(ring)):
                 Le = float(math.hypot(*E[i]))
@@ -5904,6 +5917,8 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 if float(dnp.dot(QK[i] - MID[i], out)) > 0:
                     street.append(i)
             spec.street = tuple(street) if street else None
+        if spec.citypack:
+            continue
         for i in range(len(ring)):
             a = ring[i]
             e = E[i]
