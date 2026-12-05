@@ -28,8 +28,9 @@ MAX_VIA = 10
 # again. Before, a gzip answer could decode to 256 MiB (netfetch.GZIP_MAX_BYTES) and a plain one had no limit (Codex
 # r323 P1-1). Sizes (estimates, not measured with this URL): NY->LA, 4,497 km with 34,642 vertices and 1,747
 # intersections (docs/research/2026-10-10-long-distance-gps.md), is ~1.9 MB as geojson (the vertices twice: overview
-# and steps) = ~0.4 KB/km; an 8.6 km Paris route is 36 KB = 4.1 KB/km. 6 MiB is ~5,000-15,000 km of route.
-OSRM_MAX_BYTES = 6 * 1024 * 1024
+# and steps) = ~0.4 KB/km; an 8.6 km Paris route is 36 KB = 4.1 KB/km. 16 MiB (the user's choice)
+# is ~13,000-40,000 km of route, several times NY->LA.
+OSRM_MAX_BYTES = 16 * 1024 * 1024
 SIMPLIFY_M = 4.0
 MAX_POINTS = 6000
 ATTRIBUTION = "Routing: OSRM (FOSSGIS), data (c) OpenStreetMap contributors (ODbL)"

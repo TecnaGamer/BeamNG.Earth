@@ -112,7 +112,7 @@ class RouteRetryTest(unittest.TestCase):
         asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
         earthd.routingmod.plan = self.plan              # (the real one from here)
         big = (b'{"code": "Ok", "routes": [{"distance": 9000.0, "duration": 600.0, "geometry": {"coordinates": '
-               b'[[-17.95, 63.81], [-16.18, 64.05]]}}], "pad": "' + b"x" * (6 * 1024 * 1024) + b'"}')  # (valid)
+               b'[[-17.95, 63.81], [-16.18, 64.05]]}}], "pad": "' + b"x" * earthd.routingmod.OSRM_MAX_BYTES + b'"}')  # (valid)
         calls = []
 
         class Transport:
