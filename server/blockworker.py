@@ -2093,8 +2093,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
-        if drives and roadsmod._sw_v2():    # (sidewalks v2: a lowered kerb and apron where a house's drive crosses)
+        if drives and walks is not None and (roadsmod._sw_v2() or any(w.get("mapped_slab") for w in walks)):
             roadsmod.walk_drive_ranges(walks, drives)
+            slabs = [walk for walk in walks if walk.get("mapped_slab")]
+            if slabs and walks_raw is None:
+                roadsmod.drape_walks(frame, elev, slabs,
+                                     lambda x, y: roadmeshmod.drawn_ground(frame, drawn, np.c_[x, y], q))
             if walks_raw is not None:
                 roadsmod.walk_drive_ranges(walks_raw, drives)
         park = parkingmod.clear_of(park, props, drives)
