@@ -137,7 +137,7 @@ for step, list in pairs(terrain.WET_FIELDS) do
   end
 end
 T.check((calls.updateMaterial or 0) == upd0, 'no updateMaterial for it')
-T.check(tostring(asph.fields.baseColorMacroTex):find(terrain.WET_BLACK, 1, true) ~= nil and asph.fields.baseColorMacroStrength == '0.3 0.2'
+T.check(tostring(asph.fields.baseColorMacroTex):find(terrain.WET_BLACK, 1, true) ~= nil and asph.fields.baseColorMacroStrength == '0.024 0.02'
   and asph.fields.aoDetailStrength == '0 0', 'wet: the colour darkened by the black macro map, the AO detail off')
 T.check(dirt.fields.roughnessBaseTex == nil or not tostring(dirt.fields.roughnessBaseTex):find('_rw'), 'the dirt layer stays')
 local sets = terrain.wetSets
