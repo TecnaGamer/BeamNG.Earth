@@ -520,15 +520,13 @@
             <div class="item-name">{{ a.name }}<span v-if="a.route" class="layer-hint"> (route)</span><span
               v-if="a.mode === 'world'" class="layer-hint"> (world built)</span></div>
             <div class="item-sub">{{ areaStateText(a) }}</div>
-            <div class="area-bar"><span class="area-bar-fill" :class="[a.state, { partial: areaUnavailable(a) > 0 }]"
-                                        :style="{ width: areaPct(a) + '%' }"></span></div>
+            <div class="area-bar"><span class="area-bar-fill" :class="a.state" :style="{ width: areaPct(a) + '%' }"></span></div>
           </div>
           <div class="item-btns">
             <button v-if="a.state !== 'done' && areas.fast !== a.id" class="map-btn small" @click="areaCmd(a, 'fast')"
                     title="Pause the game and finish this one on every CPU core">Fast</button>
-            <button v-if="areaAction(a)" class="map-btn small" @click="areaCmd(a, areaAction(a))"
-                    :title="a.state === 'done' ? 'Ask the servers again for the items they did not have' : null">
-              {{ areaAction(a) === "resume" ? "Resume" : "Pause" }}</button>
+            <button v-if="a.state !== 'done'" class="map-btn small" @click="areaCmd(a, a.state === 'paused' ? 'resume' : 'pause')">
+              {{ a.state === "paused" ? "Resume" : "Pause" }}</button>
             <button class="map-btn small" :class="{ danger: confirmAreaId === a.id }" @click="deleteArea(a)"
                     title="Stop and forget this area (its data stays in the cache, no longer kept)">
               {{ confirmAreaId === a.id ? "Confirm" : "Delete" }}</button>
@@ -1840,8 +1838,13 @@ function pollAreas() {
     if (r) areas.value = r
   })
 }
-// an area's line, bar and Pause / Resume (mapmath.js: a done area with unavailable items is partial, with Resume)
-const { areaPct, areaStateText, areaAction, areaUnavailable } = mm
+function areaPct(a) { return a.total ? Math.min(100, Math.round(100 * a.done / a.total)) : (a.state === "done" ? 100 : 0) }
+function areaStateText(a) {
+  const pct = `${areaPct(a)} %`
+  const what = { queued: "queued", checking: "checking what is there", running: "downloading", paused: "paused",
+    waiting: "waiting", done: "downloaded" }[a.state] || a.state
+  return a.msg ? `${pct} · ${what}: ${a.msg}` : `${pct} · ${what}`
+}
 areaTimer = setInterval(() => { if (panelOpen.value || cacheOn.value || selecting.value || fastArea.value) pollAreas() }, 2000)
 pollAreas()
 onUnmounted(() => { clearInterval(areaTimer); clearTimeout(confirmAreaTimer); areaSeq++ })
@@ -2591,7 +2594,6 @@ const fmtLatLon = mm.fmtLatLon
 .area-bar { height: 4px; margin-top: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.12); overflow: hidden; }
 .area-bar-fill { display: block; height: 100%; background: #36a3ff; transition: width 0.3s linear; }
 .area-bar-fill.done { background: #3ddc84; }
-.area-bar-fill.done.partial { background: #e0a030; }
 .area-bar-fill.paused, .area-bar-fill.waiting { background: #9aa4ae; }
 .cache-select { margin: 2px 0 4px; }
 .cache-legend {

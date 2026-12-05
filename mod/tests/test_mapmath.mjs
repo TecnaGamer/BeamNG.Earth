@@ -80,38 +80,3 @@ console.log("mapmath fallback ok:", fb.length, "stand-ins for", tiles.length, "t
   assert.strictEqual(mm.weatherIcon(61, true), mm.weatherIcon(61))
   console.log("mapmath night icon ok")
 }
-
-// a saved area's line (areas.py message(); GitHub #1627, Codex r287-unpinned P2): a done area with unavailable items is
-// partial, never "100 % · downloaded", and keeps Resume; an older server's (no field) and a whole one's as before
-{
-  const msg = "3 items unavailable (DEM tile not pinned; no server had them in 4 tries): Resume tries again"
-  const part = { state: "done", done: 200, total: 200, unavailable: 3, msg }
-  assert.strictEqual(mm.areaUnavailable(part), 3)
-  assert.strictEqual(mm.areaPct(part), 98, "the share had, rounded down")
-  assert.strictEqual(mm.areaStateText(part), `98 % · partial: ${msg}`)
-  assert.ok(!mm.areaStateText(part).includes("downloaded") && !mm.areaStateText(part).startsWith("100"))
-  assert.strictEqual(mm.areaAction(part), "resume", "Resume shown for a partial done area")
-  // one of very many: still not 100
-  assert.strictEqual(mm.areaPct({ state: "done", done: 50000, total: 50000, unavailable: 1 }), 99)
-  assert.strictEqual(mm.areaStateText({ state: "done", done: 9, total: 9, unavailable: 1, msg: "" }),
-    "88 % · partial: 1 item unavailable")
-  assert.strictEqual(mm.areaPct({ state: "done", done: 0, total: 0, unavailable: 2 }), 0)
-  const whole = { state: "done", done: 200, total: 200, unavailable: 0, msg: "" }
-  assert.strictEqual(mm.areaStateText(whole), "100 % · downloaded")
-  assert.strictEqual(mm.areaAction(whole), null, "no button for a whole area")
-  const old = { state: "done", done: 200, total: 200, msg: "" }      // an older server: no field
-  assert.strictEqual(mm.areaUnavailable(old), 0)
-  assert.strictEqual(mm.areaStateText(old), "100 % · downloaded")
-  assert.strictEqual(mm.areaAction(old), null)
-  // a count left from a done pass does not count while the area runs again (resume zeroes it on the server anyway)
-  const running = { state: "running", done: 50, total: 200, unavailable: 3, msg: "" }
-  assert.strictEqual(mm.areaUnavailable(running), 0)
-  assert.strictEqual(mm.areaStateText(running), "25 % · downloading")
-  assert.strictEqual(mm.areaAction(running), "pause")
-  assert.strictEqual(mm.areaAction({ state: "paused", done: 0, total: 9 }), "resume")
-  assert.strictEqual(mm.areaStateText({ state: "queued", done: 0, total: 9, msg: "waiting for X (one at a time)" }),
-    "0 % · queued: waiting for X (one at a time)")
-  assert.strictEqual(mm.areaUnavailable({ state: "done", unavailable: "junk" }), 0)
-  assert.strictEqual(mm.areaUnavailable(null), 0)
-  console.log("mapmath area line ok")
-}

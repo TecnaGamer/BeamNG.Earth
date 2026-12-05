@@ -239,7 +239,7 @@ class AreasTest(unittest.TestCase):
     def test_items_failing_every_pass_end_as_unavailable(self):
         """GitHub #917: a DEM tile no host has failed every pass, and the area stood at 99 % all night (a pass every
         half hour). After MAX_FAILED_PASSES passes in a row the area is done, the tile counted unavailable; a restart
-        keeps the note, Resume tries again."""
+        keeps the note (a done area has no Resume button: the note says to Pre-cache again)."""
         s = StubServer()
         bad = next(st[1:] for st in areas.Areas(self.tmp.name, s).steps(BOX) if st[0] == "dem")
         real = s.dem.predownload
@@ -256,16 +256,12 @@ class AreasTest(unittest.TestCase):
         m = a.message()["areas"][0]
         self.assertEqual(m["done"], m["total"])
         self.assertIn("1 items unavailable", m["msg"])
-        self.assertEqual(m["unavailable"], 1, "the map shows it partial, with Resume (Codex r287-unpinned P2)")
         a.close()
         b, _ = self.make(server=s)
-        m = b.message()["areas"][0]
-        self.assertIn("unavailable", m["msg"], "the note survives a restart")
-        self.assertEqual((m["state"], m["unavailable"]), ("done", 1), "... and the count")
+        self.assertIn("unavailable", b.message()["areas"][0]["msg"], "the note survives a restart")
         self.assertTrue(b.command(aid, "resume"))
         self.assertEqual(b.areas[0]["failedPasses"], 0, "Resume: new tries")
-        m = b.message()["areas"][0]
-        self.assertEqual((m["msg"], m["state"], m["unavailable"]), ("", "queued", 0))
+        self.assertEqual(b.message()["areas"][0]["msg"], "")
 
     def test_refused_requests_wait_and_budgets_wait_for_tomorrow(self):
         s = StubServer()
@@ -942,7 +938,6 @@ class UnpinnedStepTest(unittest.TestCase):
         self.assertEqual({k: calls[k] for k in bad}, {k: areas.MAX_FAILED_PASSES for k in bad}, "once a pass")
         self.assertTrue(all(n == 1 for k, n in calls.items() if k not in bad), "the others had in the first pass")
         self.assertEqual(a.areas[0]["unavailable"], len(bad))
-        self.assertEqual((m["state"], m["done"], m["unavailable"]), ("done", m["total"], len(bad)), "sent to the map")
         self.assertIn(f"{len(bad)} items unavailable (tiles.mapterhorn.com unpinned", m["msg"])
         self.assertTrue(all(not s.dem.has(*k) for k in bad))
 
@@ -968,15 +963,14 @@ class UnpinnedStepTest(unittest.TestCase):
         a.add(*BOX)
         self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
         m = a.message()["areas"][0]
-        self.assertEqual((m["done"], m["msg"], a.areas[0]["failedPasses"], a.areas[0]["unavailable"], m["unavailable"]),
-                         (m["total"], "", 0, 0, 0))
+        self.assertEqual((m["done"], m["msg"], a.areas[0]["failedPasses"], a.areas[0]["unavailable"]),
+                         (m["total"], "", 0, 0))
         self.assertEqual(s.dem.got, [st[1:4] for st in steps if st[0] == "dem"])
         self.assertEqual(s.mapdata.got, [(st[1:4], st[4]) for st in steps if st[0] == "cell"])
 
     def test_the_real_unpinned_skips_but_faults_no_build(self):
         """dem's own: a Deferred (netfetch.FetchError faults no build for one, so a guess's never spoils a live build's
-        keep), with retry_soon False and its own reason; a busy host's Deferred keeps the old ones. The DEM packs off
-        (Codex r287-unpinned P2: with BNGE_DEM_CDN set the z11 read asked TileSetFetcher for the packs' index.bin)."""
+        keep), with retry_soon False and its own reason; a busy host's Deferred keeps the old ones."""
         import dem as demmod
         import revisit
         from test_dem import TileSetFetcher
