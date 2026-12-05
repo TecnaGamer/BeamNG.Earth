@@ -33,11 +33,12 @@ local textU32, backU32, vecs = nil, nil, nil
 M.draws, M.measures, M.requests = 0, 0, 0
 
 -- Pure: the bar's text from the location, the loading line (nil when loaded) and the fps (nil: unknown).
+local PLACE_KEYS = { 'place', 'region', 'country' }
 function M.compose(l, loading, f)
   local parts = {}
   if l and l.street ~= nil and l.street ~= '' then parts[#parts + 1] = l.street end
   local where = {}
-  for _, k in ipairs({ 'place', 'region', 'country' }) do
+  for _, k in ipairs(PLACE_KEYS) do
     local v = l and l[k]
     if v ~= nil and v ~= '' and v ~= where[#where] then where[#where + 1] = v end
   end
@@ -210,8 +211,23 @@ end
 
 -- The bar's location line now (the UI app's too: hudapps.lua), '' when there is nothing to say.
 M.extra = nil      -- a function giving one more part ('' for none): winter.lua's road condition, set when it loads
+-- (compose is pure: its text kept while the location's four values, the separator and compose itself are the same and
+-- no fps is shown: no tables or strings made a frame, tq263)
+local textMemo = { compose = nil }
 function M.text(status, line)
-  local t = M.compose(loc, nil, M.SHOW_FPS and fps or nil)
+  local f, c, t = M.SHOW_FPS and fps or nil, textMemo, nil
+  if f == nil and c.compose == M.compose and c.sep == M.SEP and c.street == loc.street and c.place == loc.place
+      and c.region == loc.region and c.country == loc.country then
+    t = c.text
+  else
+    t = M.compose(loc, nil, f)
+    if f == nil then
+      c.compose, c.sep, c.text = M.compose, M.SEP, t
+      c.street, c.place, c.region, c.country = loc.street, loc.place, loc.region, loc.country
+    else
+      c.compose = nil
+    end
+  end
   if M.extra then
     local x = M.extra()
     if x and x ~= '' then t = t ~= '' and (t .. M.SEP .. x) or x end

@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 
+import { restartView } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/earthRestart.js"
+
 const catalogs = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/locales/", import.meta.url)
 const read = name => JSON.parse(readFileSync(new URL(name + ".json", catalogs), "utf-8"))
 const manifest = read("catalogs")
@@ -196,6 +198,36 @@ test("the in-game selector lists all 13 catalogs and can override automatic lang
   assert.equal(ui.localizationReport().active, "pt-PT")
   await ui.chooseLanguage("auto")
   assert.equal(ui.localizationReport().active, "es-419")
+})
+
+test("settings use localized labels and upstream English in save and restart notices", () => {
+  const ui = createTranslator(manifest, en)
+  ui.load("pl-PL", pl)
+  ui.select("pl-PL")
+  const descriptor = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/earthSettingsStore.js", import.meta.url)
+  const source = readFileSync(descriptor, "utf8")
+    .replace(/^import .*$/gm, "")
+    .replace(/^export \{.*$/gm, "")
+    .replace(/^export /gm, "")
+  const window = { bngApi: { engineLua: (_script, cb) => cb({ error: "Write failed" }) } }
+  const store = new Function("ref", "computed", "t", "restartView", "window",
+    source + "\nreturn { config, status, restart, saveError, updateSetting, defaultSettings, categoryNamed, visibleItems }")
+    (value => ({ value }), get => ({ get value() { return get() } }), ui.t, restartView, window)
+  const experimental = store.categoryNamed("Experimental")
+  for (const id of ["roadSigns", "expDropRails", "expCliffWalls"]) {
+    assert.equal(store.defaultSettings[id], true, id)
+  }
+  store.config.value.roadSigns = false
+  assert.ok(!store.visibleItems(experimental).some(item => item.id === "expNlRoadSigns"))
+  store.status.value.restart = { fixedParents: { roadSigns: true }, pending: ["roadSigns", "serverCoreClass"], restartable: false }
+  assert.ok(store.visibleItems(experimental).some(item => item.id === "expNlRoadSigns"))
+  assert.ok(store.restart.value.text.includes(pl["settings.item.roadSigns.name"]))
+  assert.match(store.restart.value.text, /World server CPU core type/)
+  store.updateSetting("roadSigns")
+  assert.equal(store.saveError.value, pl["settings.item.roadSigns.name"] + ": Write failed.")
+  store.config.value.serverCoreClass = "performance"
+  store.updateSetting("serverCoreClass")
+  assert.equal(store.saveError.value, "World server CPU core type: Write failed.")
 })
 
 test("separately evaluated UI modules share the preference and one request per catalog", async t => {

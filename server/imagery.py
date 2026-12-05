@@ -66,6 +66,7 @@ import fast     # Rust kernels (earthfast): the warp, mips and BC1 blocks
 import dmath
 import dnp
 import netfetch
+import revisit
 import season
 import staging
 
@@ -1438,7 +1439,9 @@ class Imagery:
 
     def img_status(self, token):
         """None while a fetch_later batch downloads, True once done (a texture rendered without it can be better)."""
-        return self._later.get(token[1]) if len(token) == 2 else True
+        if len(token) != 2 or token[1] < 0:     # (done_token's: complete at creation)
+            return True
+        return self._later.get(token[1])
 
     def done_token(self):
         """A pending token that is ready at once ((IMG_PENDING, batch id), img_status True): a texture rendered raw
@@ -1446,8 +1449,7 @@ class Imagery:
         with self._lock:
             self._later_seq += 1
             bid = self._later_seq
-            self._later[bid] = True
-        return (IMG_PENDING, bid)
+        return (IMG_PENDING, -bid)      # (negative: ready by construction, no _later entry kept; Codex r259p S3)
 
     def fetch_later(self, frame, x0, y0, size, px, gutter=False):
         """The tiles a quick render of render(frame, x0, y0, size, px) leaves out (the sources before the chain's
@@ -2016,6 +2018,8 @@ class Imagery:
                 wait.append(("ds", tuple(state[1])))
             elif state != "final":
                 keep = False
+                if state == "error":    # (the raw tile given on in place of its relight: not kept, rule K)
+                    revisit.fault(here=True)
         if relit is not None:
             rgb = relit
         cm = False
@@ -2032,8 +2036,9 @@ class Imagery:
             else:
                 if info == "far" and hasattr(c, "poll"):    # beyond REQUEST_M of the anchor: raw while it is
                     wait.append(("cm", tuple(c.region_of(*key[1:]))))
-                elif info is not True:                      # a neighbour-fetch fallback
+                elif info is not True:                      # a neighbour-fetch fallback (not kept, rule K)
                     keep = False
+                    revisit.fault(here=True)
                 if out is not None:
                     rgb, cm = out, True
         self._count("finished:made")
@@ -2175,7 +2180,8 @@ class Imagery:
             small = max(MATCH_MIN_PX, px // MATCH_DOWN)
             try:
                 ref, ref_used = self._render(where, small, pending, skip_lazy=True, keep_canvas=True)
-            except ImageryError:            # the reference is unreachable: NAIP as served
+            except ImageryError:            # the reference is unreachable: NAIP as served (not kept: rule K)
+                revisit.fault(here=True)
                 ref, ref_used = None, {}
             if ref is not None and ref_used.get("none"):
                 # (texels no source of the reference has, FALLBACK_RGB: none to match to. The roofs' photo, md6in
@@ -2277,9 +2283,10 @@ class Imagery:
                     continue
             try:
                 fin = self.finished(keys.values(), pending)
-            except ImageryError as e:       # this source is unreachable: the next one may do
+            except ImageryError as e:       # this source is unreachable: the next one may do (not kept: rule K)
                 if self.strict:
                     raise
+                revisit.fault(here=True)
                 error = e
                 continue
             tiles, cm_any, jpeg_of = [], False, {}

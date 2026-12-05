@@ -981,15 +981,50 @@ def unghost_square(rgb, frame, x0, y0, size, surface, widths=None):
     return photo_ghosts(rgb, frame, x0, y0, size, feats, surface.urban, widths)
 
 
-def _square_pads(frame, x0, y0, size, surface):
-    """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits)."""
+class PadsShort(Exception):
+    """Surface.fuel_pads(strict=True): extra_pads (the runways) failed; rings: the pads collected before it (gas
+    stations, bus yards), painted by the far-tile process with the render not kept (earthd.Server.tile_pads)."""
+
+    def __init__(self, rings):
+        super().__init__("extra pads failed")
+        self.rings = rings
+
+
+def pads_key(pads):
+    """The far texture keys' part for a far tile's pad snapshot (earthd.Server.tile_pads: [(lat, lon)] rings, None,
+    or blockworker's PADS_SHORT forms): a hash of the set of rings, canonical: each ring's little-endian float64
+    bytes, sorted (the painters union the rings, so their order changes no texel, and the order the pads come in is
+    the dict's: a station published again moves to the end; Codex r276a P2c), the same on every platform. None and
+    [] are one constant: nothing painted either way (and the bulk restore's spec, farrestore, carries no pads: its
+    batch leaves out the tiles with pads now, earthd.Server.restore_far). blockworker._far_tile_key,
+    earthd.Server.tex_key (tq276)."""
+    import hashlib
+    h = hashlib.sha256(b"pads2")
+    rings = pads or ()
+    if isinstance(pads, str):           # (PADS_SHORT: painted without them, not kept)
+        h.update(b"|short:" + pads.encode())
+        rings = ()
+    elif isinstance(pads, tuple) and pads and isinstance(pads[0], str):     # ((PADS_SHORT, rings): the runways short)
+        h.update(b"|short:" + pads[0].encode())
+        rings = pads[1] or ()
+    parts = sorted(np.ascontiguousarray(la, "<f8").tobytes() + b";" + np.ascontiguousarray(lo, "<f8").tobytes()
+                   for la, lo in rings)
+    for b in parts:
+        h.update(b"|%d|" % len(b) + b)
+    return h.hexdigest()
+
+
+def _square_pads(frame, x0, y0, size, surface, strict=False):
+    """The gas station pads (Surface.fuel_pads) of the cells around [x0, x0 + size]² of frame (never waits; strict:
+    the runways failing raises PadsShort with the others)."""
     if not (getattr(surface, "gas_pads", False) or getattr(surface, "bus_pads", False)) \
             and getattr(surface, "extra_pads", None) is None:
         return []
     gx = x0 + np.array([0.0, size, 0.0, size, size / 2])
     gy = y0 + np.array([0.0, 0.0, size, size, size / 2])
     la, lo, _ = frame.enu_to_geodetic(gx, gy, np.zeros(5))
-    return surface.fuel_pads(np.asarray(la), np.asarray(lo))
+    return surface.fuel_pads(np.asarray(la), np.asarray(lo), strict=True) if strict else \
+        surface.fuel_pads(np.asarray(la), np.asarray(lo))
 
 
 # The near tiles' asphalt (mesh near-visual mode, where the tiles are the ground seen): a mask of the built
@@ -1001,19 +1036,47 @@ ROAD_MASK_KINDS = ("paved", "cobble", "concrete")
 
 
 def road_mask_name(texture):
-    """The road mask file beside a far tile's texture (far_<a>_<key>[_r<n>].dds -> far_<a>_<key>_road.dds)."""
-    import re
-    return re.sub(r"(_r\d+)?\.dds$", "_road.dds", texture)
+    """The road mask file beside a far tile's texture, one per texture revision (far_<a>_<key>[_r<n>].dds ->
+    far_<a>_<key>[_r<n>]_road.dds; the mod's satmat.maskOf). Each revision's own: a texture rendered again
+    (Server._retexture) has its own pad snapshot and road mask, and the engine caches textures by path, so a mask
+    shared by the revisions showed the earlier one's (Codex r276a P1)."""
+    return texture[:-4] + "_road.dds" if texture.endswith(".dds") else texture + "_road.dds"
 
 
-def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True):
+def put_road_mask(texture_path, mask):
+    """The one writer of a far texture's road mask file (road_mask_name(texture_path)), called by every render or
+    revisit-cache placement of that texture before the texture itself: the file is then always this texture's mask
+    or absent, never an earlier render's (the mod and the revisit keeps go by the file: satmat.maskOf; Codex r276a
+    P1). mask: a (px, px) uint8 coverage array (written, atomically), a kept file (revisit.Side: placed,
+    hard-linked) or None (no mask: an earlier one removed). The mask path when one is there now, else None: what
+    the caller's keep records (never a check of the file afterwards). earthd.Server.write_road_mask / make_tile /
+    the piece memo, blockworker.far_tile / _far_tile_ (tq276)."""
+    path = road_mask_name(texture_path)
+    if mask is None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return None
+    import revisit
+    if isinstance(mask, (revisit.Side, bytes)):    # (a kept file; the piece memo's copy of a sibling's bytes)
+        revisit.place(mask, path)
+    else:
+        import imagery as imagerymod
+        imagerymod.write_dds(path, np.repeat(np.asarray(mask)[..., None], 3, axis=2))
+    return path
+
+
+def road_mask(frame, x0, y0, size, px, surface, widths=None, corners=True, pads=None):
     """The built carriageways' coverage (px x px uint8, 255 on the road, antialiased) of a tile photo's square
     [x0, x0 + size]² (its gutter included: the mask lines up with it on UV0), or None (texels coarser than
     ROAD_MASK_MAX_TEXEL, no roads, no cell cached). corners: with the junctions' curb corners (corner_pads: 60 % of
-    a city block's mask time; the generated ground's regions go without them, genground.py)."""
+    a city block's mask time; the generated ground's regions go without them, genground.py). pads: the gas station
+    pads [(lat, lon)] drawn (a far tile's snapshot, earthd.Server.tile_pads, the one its texture and keys have);
+    None: the surface's own (_square_pads)."""
     if surface is None or size / max(px, 1) > ROAD_MASK_MAX_TEXEL:
         return None
-    pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface))
+    pads = pads_mask(frame, x0, y0, size, px, _square_pads(frame, x0, y0, size, surface) if pads is None else pads)
     lots = lots_mask(frame, x0, y0, size, px, _square_lots(frame, x0, y0, size, surface))
     feats = _square_roads(frame, x0, y0, size, surface)
     pavement = _photo_pavement(surface, frame, x0, y0, size, widths, px, px) if feats else None
@@ -1928,15 +1991,19 @@ class Surface:
         idx = paint_frontage_pads(idx, lat, lon, grass, GRASS)
         return paint_frontage_pads(idx, lat, lon, hard)
 
-    def fuel_pads(self, lat, lon):
+    def fuel_pads(self, lat, lon, strict=False):
         """[(lat (k,), lon (k,))] of the kept pads within the points' bounding box (the painters'; never waits), and
-        extra_pads' (the runways)."""
+        extra_pads' (the runways). strict: extra_pads failing raises PadsShort with the others (a far-tile process
+        told: PADS_SHORT)."""
         out = [r for _, rings in self.fuel_pad_items(lat, lon) for r in rings]
         if self.extra_pads is not None:
             try:
                 out += self.extra_pads(np.asarray(lat, np.float64), np.asarray(lon, np.float64))
-            except Exception as e:      # (no runways rather than no ground)
+            except Exception as e:      # (no runways rather than no ground; not kept, rule K)
                 log.debug("surface: extra pads: %s: %s", type(e).__name__, e)
+                revisit.fault(here=True)
+                if strict:
+                    raise PadsShort(out) from e
         return out
 
     def lots(self, lat, lon):

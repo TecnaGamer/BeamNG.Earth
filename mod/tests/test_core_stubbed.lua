@@ -709,6 +709,8 @@ T.check(farfield.nearVisual() == 'terrain', 'terrain near visual')
 local roadsMod = require('beamngEarth/roads')
 local roadClears, realClear = 0, roadsMod.clear
 roadsMod.clear = function(...) roadClears = roadClears + 1; return realClear(...) end
+local oldLeaf = { share = 1, spread = { 6, 9 }, cal = { {}, { 110, 130, 270, 282, 293, 313 }, {}, {} } }
+core._state().leaf = oldLeaf    -- (the previous session's calendar: its server had BNE_LEAF_CYCLE on)
 serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's2', farFormat = 'cdae',
   material = 'bngEarthFar_v9', nearVisual = 'mesh' })
 T.check(pumpUntil(function() return #received('prepare_anchor') == nAnchor + 1 end, 10), 'resync requested on hello')
@@ -742,6 +744,7 @@ serverSend({ type = 'anchor_ready', requestId = rs.requestId, anchorId = 6, lat 
   terrain = terrainMsg(rs.cx, rs.cy, '/temp/beamngEarth/s2/hm_6.png', 1120) })
 T.check(pumpUntil(function() return #received('commit_anchor') == nc + 1 end, 10), 'resync committed')
 T.check(last('commit_anchor').anchorId == 6 and last('commit_terrain').anchorId == 6, 'resync commits the new anchor id')
+T.check(core._state().leaf == nil, 'a resync without a leaf calendar (the restarted server\'s Leaf cycle off): the old one dropped')
 T.check(calls.setClusterPosRelRot == movesBefore and calls.setOriginalTransform == setOrig and veh.pos.x == 1300,
   'resync does not move vehicles')
 T.check(tb.pos.x == rs.cx - 1024 and tb.lastImport.path == '/temp/beamngEarth/s2/hm_6.png', 'resync terrain imported')
@@ -1364,8 +1367,25 @@ local rsL = core.restartState(rMine, rOrder)
 T.check(#rsL.pending == 1 and rsL.pending[1] == 'expAiTunnels' and rsL.restartable == true,
   string.format('restart: a level start after the hello keeps the start-time settings and the button (%d pending, %s)',
     #rsL.pending, tostring(rsL.restartable)))
+T.check(next(core.restartState(rMine, rOrder, { expLeafCycle = 'expWinter' }).fixedParents) == nil,
+  'restart: no fixed needed switch, no fixedParents (Codex r279-round2 P2)')
 T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false, serverCores = '2' },
   { 'groundGrid', 'expAiTunnels', 'serverCores' }).pending == 0, 'restart: ... and the fixed list')
+-- (Codex r279-flip3 #4) a user-folder mismatch: no button, the full relaunch text instead; the click still refused
+serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
+for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
+local rsM = core.restartState(rMine, rOrder)
+T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM.pending == 1,
+  'restart: a user-folder mismatch hides the button and says relaunch')
+local okM, whyM = core.restartServer()
+T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+-- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
+core._resetKeepingConnection()
+T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
+  'restart: a level transition on a live connection keeps the user-folder mismatch')
+core.reconnect()                              -- (the connection drops: the mismatch was that connection's)
+T.check(core._state().userDirMismatch == nil, 'restart: a disconnect forgets the user-folder mismatch')
+for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
 
 -- "Where you left off" keeps the car's heading (the user, 2026-11-15): carHeading (degrees clockwise from true north,
 -- the anchor's north at the car) and headingDir (its inverse) agree, away from the anchor too (meridian convergence)

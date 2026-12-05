@@ -111,11 +111,19 @@ class CountryPolesTest(unittest.TestCase):
         self.assertNotEqual(profile, pp.geographic_profile("europe"))
 
     def test_the_server_default_is_europe(self):
-        # (on by default since 2026-11-10, the user's call; the parser is built inside main(): the option's text is
-        # what is checked)
-        src = (Path(__file__).resolve().parents[1] / "earthd.py").read_text(encoding="utf-8")
-        i = src.index('"--regional-poles"')
-        self.assertIn('default=os.environ.get("BNE_REGIONAL_POLES", "europe")', src[i:i + 400])
+        # (on by default since 2026-11-10, the user's call; earthd.main parses with earthargs.build_parser(
+        # parser_spec(), home), test_earthargs checks that: its default is read here, BNE_REGIONAL_POLES unset and set)
+        import earthargs
+        import earthd
+
+        def default():
+            ap = earthargs.build_parser(earthd.parser_spec(), "/home/x")
+            return next(a for a in ap._actions if "--regional-poles" in a.option_strings).default
+        with mock.patch.dict(os.environ):
+            os.environ.pop("BNE_REGIONAL_POLES", None)
+            self.assertEqual(default(), "europe")
+            os.environ["BNE_REGIONAL_POLES"] = "off"
+            self.assertEqual(default(), "off")
 
 
 class PlacementTest(unittest.TestCase):

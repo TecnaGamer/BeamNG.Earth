@@ -120,8 +120,8 @@ export const settingsSchema = [
         options: [ { label: "Generated (default)", value: "generated" }, { label: "Recorded", value: "recorded" } ] },
       { id: "weatherSoundNow", type: "info", name: "Weather sounds now", desc: "Which weather sounds play now, and why the pre-recorded ones play when Live is chosen.", showIf: c => c.weatherMode !== "manual" },
       { id: "weatherWetLook", type: "bool", default: true, name: "Wet look", desc: "City streets, sidewalks, markings, bridges and buildings look darker and glossier while it rains and for a while after, drying slowly (with the winter road conditions on: the road condition). City streets change as new ground loads around you.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherWetGrip", type: "bool", default: true, name: "Wet roads", desc: "Roads lose grip in the rain shown, as real wet roads do: a little when damp, more when wet, and they stay slippery while they dry. At speed, standing water in the puddles and the water on the road in heavy rain can make the tyres aquaplane (from about 60 mph in deep water). Traffic drives a little more carefully on wet roads. Off: the roads keep their dry grip in any weather.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherPuddleLook", type: "bool", default: false, name: "New puddle look", desc: "Experimental. Puddles look like still water mirroring the grey sky (dark at night), the wet streets reflect an overcast sky instead of a sunny one, and the puddles fill by how much it has rained: a drizzle only wets the road, an hour of heavy rain fills them, and the deep ones last for hours after. The roads' wetness and grip follow the same water. In multiplayer with the host's real weather everyone sees the same puddles. No water film in tunnels and under bridges. With New puddles (server) under Experimental, puddles also start from the real rain of the last day.", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherWetGrip", type: "bool", default: true, name: "Wet road grip", desc: "Roads lose grip in the rain shown, as real wet roads do: a little when damp, more when wet, and they stay slippery while they dry. At speed, standing water in the puddles and the water on the road in heavy rain can make the tyres aquaplane (from about 60 mph in deep water). Traffic drives a little more carefully on wet roads. Off: the roads keep their dry grip in any weather, the server's rain history (Experimental, Wet roads (server)) included; Winter's snow, slush, frost and ice still apply. With a preset or Off above, only the weather shown wets the roads.", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherPuddleLook", type: "bool", default: true, name: "New puddle look", desc: "Experimental, on by default and still being tested. Puddles look like still water mirroring the grey sky (dark at night), the wet streets reflect an overcast sky instead of a sunny one, and the puddles fill by how much it has rained: a drizzle only wets the road, an hour of heavy rain fills them, and the deep ones last for hours after. The roads' wetness and grip follow the same water. In multiplayer with the host's real weather everyone sees the same puddles. No water film in tunnels and under bridges. With New puddles (server) under Experimental (off by default), puddles also start from the real rain of the last day.", showIf: c => c.weatherMode !== "manual" },
       { id: "weatherChange", type: "select", default: "60", name: "Changes take", desc: "How long the weather takes to change to a new state: a new real report, another preset or intensity. Instant: at once.", showIf: c => c.weatherMode !== "manual",
         options: [ { label: "Instant", value: "0" }, { label: "30 seconds", value: "30" }, { label: "1 minute (default)", value: "60" }, { label: "2 minutes", value: "120" } ] },
       { id: "realClouds", type: "bool", default: true, name: "Real clouds", desc: "With Real weather: the real cloud cover. Off: clear skies, the rest of the real weather stays.", showIf: c => c.weatherMode === "real" },
@@ -167,15 +167,15 @@ export const settingsSchema = [
   },
   {
     // the BNE_* build switches a player may turn on (server/experimental.py FEATURES: the launcher starts the server
-    // with them; settings.lua SCHEMA); all off by default
+    // with them; settings.lua SCHEMA); off by default but for settings.lua M.DEFAULT_ON (experimental.DEFAULT_ON_SINCE)
     name: "Experimental", label: "settings.page.experimental",
-    intro: "settings.intro.experimental",
+    intro: "Features still being tested. Most are off by default; the ones marked on by default are on unless you turn them off here. Each takes effect when the world server restarts (the Restart world server button at the top of the page; the game stays open). Changing a switch from its default can make BeamNG.Earth build some places itself (the prebuilt shared world data is made for the default settings) and build places you visited again, so first visits may load more slowly.",
     items: [
-      { id: "roadSigns", type: "bool", default: false, name: "settings.item.roadSigns.name", desc: "settings.item.roadSigns.desc",
+      { id: "roadSigns", type: "bool", default: true, name: "settings.item.roadSigns.name", desc: "On by default and still being tested: turn it off here if it looks wrong. Ordinary signs where the road data implies them: no entry, dead end, crossings, bends, roundabouts, give way and stop, tunnels, bus stops, in Ukraine, Czechia, Poland and Germany. Needs Roads. Turning it off applies at once.",
         note: RESTART_NOTE },
       { id: "expNlRoadSigns", type: "bool", default: false, name: "settings.item.expNlRoadSigns.name", desc: "settings.item.expNlRoadSigns.desc",
-        note: RESTART_NOTE, showIf: c => c.roadSigns === true },
-      { id: "expRoadRevamp", type: "bool", default: false, name: "settings.item.expRoadRevamp.name", desc: "settings.item.expRoadRevamp.desc",
+        note: RESTART_NOTE, showIf: c => parentOn(c, "roadSigns") },
+      { id: "expRoadRevamp", type: "bool", default: false, name: "settings.item.expRoadRevamp.name", desc: "Experimental Preview, off by default: the road revamp is still in progress and some places may look worse than with it off. It switches on the road revamp's parts below; Road surface overlay and New sidewalks have their own switches and are not included. Lane and width changes aim to follow what the road's speed needs; bridge decks aim to curve over crests and dips to suit their speed; footbridges should not block the road below; abandoned and disused railways should mostly not cross roads (worn heritage lines are still cut at motorways, and abandoned lines at trunk roads); racetracks aim to keep their surface, with any tunnel dug under the track and no street poles or lamps along it; at level crossings the track should run up to the crossing panel, with no buffer stops where a siding is cut at a road and no station platform worked out across a road; tracks beside a road up a hillside should not be buried in a raised bank. It also turns on: wide, rounded cut and fill slopes like the stock maps (with rocks on steep rural cuts), bridge decks that aim to follow the road's curve and bank, and highways built as one continuous road surface, where lanes widen and narrow smoothly, exits split off at their real gore, and bridge decks follow the same surface, aiming to avoid overlapping slabs or parapets across lanes. Places you visited before are built again once.",
         note: RESTART_NOTE },
       { id: "expSurfaceOverlay", type: "bool", default: false, name: "settings.item.expSurfaceOverlay.name", desc: "settings.item.expSurfaceOverlay.desc",
         note: RESTART_NOTE },
@@ -183,7 +183,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expEuScenery", type: "bool", default: false, name: "settings.item.expEuScenery.name", desc: "settings.item.expEuScenery.desc",
         note: RESTART_NOTE },
-      { id: "expDropRails", type: "bool", default: false, name: "settings.item.expDropRails.name", desc: "settings.item.expDropRails.desc",
+      { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "On by default and still being tested: turn it off here if it looks wrong. Should add steel guard rails where the ground falls away beside paved country roads (high embankments, cliffs, the valley side of mountain roads) and none is mapped. Some drops may be missed.",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "settings.item.expEntranceFlares.name", desc: "settings.item.expEntranceFlares.desc",
         note: RESTART_NOTE },
@@ -201,7 +201,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expRoadFollow", type: "bool", default: false, name: "Roads follow the land", desc: "Experimental. Roads keep more of the real hills and dips in the ground under them instead of being smoothed flat. Best where the elevation comes from lidar (most of the US and much of Europe); on the coarse global elevation roads get bumpier. Motorways and trunk roads are unchanged.",
         note: RESTART_NOTE },
-      { id: "expCliffWalls", type: "bool", default: false, name: "settings.item.expCliffWalls.name", desc: "settings.item.expCliffWalls.desc",
+      { id: "expCliffWalls", type: "bool", default: true, name: "settings.item.expCliffWalls.name", desc: "On by default and still being tested: turn it off here if it looks wrong. Where a country road runs through a deep cutting, the sides should become rock faces instead of dry-stone walls.",
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "settings.item.expTunnelLids.name", desc: "settings.item.expTunnelLids.desc",
         note: RESTART_NOTE },
@@ -225,18 +225,18 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expStaleRevisit", type: "bool", default: false, name: "settings.item.expStaleRevisit.name", desc: "settings.item.expStaleRevisit.desc",
         note: RESTART_NOTE },
-      { id: "expWinter", type: "bool", default: false, name: "Winter", desc: "Experimental. Snow and ice from the real weather. Roads get slippery with snow, slush, frost or ice: grip follows the snow on the ground and the road's class (main roads are cleared and salted first, bridges freeze first); the road's condition shows in the status bar. Snow lies on the ground near and far, cut by the real terrain: lower on slopes facing away from the sun, none on cliffs, evergreen forests dark and bare ones brown, rivers open and lakes frozen after a cold spell, permanent snow on high mountains and the poles; the 3D grass thins under snow and deep snow gets its own ground texture. Broadleaf trees go bare tree by tree through late autumn (some oaks and young beeches keep their dead brown leaves), near and far; evergreens stay green. Streets look their winter state by class: main roads plowed to wet black lanes with slush at the edges, side streets packed white with wheel tracks, markings fading under snow, snowbanks along plowed roads, sidewalks shovelled or trampled, white bridge decks. Not yet: snowy roofs and snow on trees",
+      { id: "expWinter", type: "bool", default: true, name: "Winter", desc: "Experimental, on by default and still being tested (switch it off here if it looks wrong): some places may show too little or too much snow. Snow and ice from the real weather. Roads get slippery with snow, slush, frost or ice: grip follows the snow on the ground and the road's class (main roads are cleared and salted first, bridges freeze first); the road's condition shows in the status bar. Snow lies on the ground near and far, cut by the real terrain: lower on slopes facing away from the sun, none on cliffs, evergreen forests dark and bare ones brown, rivers open and lakes frozen after a cold spell, snow that has lingered where the real weather left it and mapped glaciers and ice; the 3D grass thins under snow and deep snow gets its own ground texture. Broadleaf trees go bare tree by tree through late autumn (some oaks and young beeches keep their dead brown leaves), near and far; evergreens stay green. Streets look their winter state by class: main roads plowed to wet black lanes with slush at the edges, side streets packed white with wheel tracks, markings fading under snow, snowbanks along plowed roads, sidewalks shovelled or trampled, white bridge decks. Not yet: snowy roofs and snow on trees",
         note: RESTART_NOTE },
-      { id: "expWetRoads", type: "bool", default: false, name: "Wet roads", desc: "Experimental. Rain leaves the roads wet for hours as they dry: less grip and tyre spray while they are wet (included in Winter grip).",
+      { id: "expWetRoads", type: "bool", default: true, name: "Wet roads (server)", desc: "Experimental, on by default and still being tested. The world server keeps the roads wet for hours after real rain as they dry: tyre spray, and less grip while Weather is Real weather and Wet road grip (Weather page) is on (included in Winter).",
         note: RESTART_NOTE },
       { id: "expPuddlesV2", type: "bool", default: false, name: "New puddles (server)", desc: "Experimental. The world server sends the last day of real rain with the weather, so New puddle look (Weather page) starts with the puddles a wet morning left. Later versions add new puddle shapes and water along the kerbs. Places you visited are built again once with it.",
         note: RESTART_NOTE },
-      { id: "expLeafCycle", type: "bool", default: false, name: "Leaf cycle", desc: "Experimental. Broadleaf trees follow the real date at the place: in autumn they colour and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates follow the latitude, the height and the climate. Needs Winter.",
-        note: RESTART_NOTE },
-      { id: "expLocalSnow", type: "bool", default: false, name: "Local snow", desc: "Experimental, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
-        note: RESTART_NOTE },
-      { id: "expLocalRoadState", type: "bool", default: false, name: "Local road state", desc: "Experimental, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
-        note: RESTART_NOTE },
+      { id: "expLeafCycle", type: "bool", default: true, name: "Leaf cycle", desc: "Experimental, on by default and still being tested. Broadleaf trees follow the real date at the place: in autumn they colour and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates follow the latitude, the height and the climate. Needs Winter.",
+        note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
+      { id: "expLocalSnow", type: "bool", default: true, name: "Local snow", desc: "Experimental, on by default and still being tested, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
+        note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
+      { id: "expLocalRoadState", type: "bool", default: true, name: "Local road state", desc: "Experimental, on by default and still being tested, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
+        note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
     ],
   },
   {
@@ -284,9 +284,12 @@ export const settingsSchema = [
     name: "Performance", label: "settings.page.performance",
     intro: "settings.intro.performance",
     items: [
-      { id: "serverCores", type: "select", default: "auto", name: "settings.item.serverCores.name", desc: "settings.item.serverCores.desc",
+      { id: "serverCores", type: "select", default: "auto", name: "settings.item.serverCores.name", desc: "The CPU cores the app builds the map on; the game keeps the others. Auto: a quarter of your cores (one on a 4-core CPU). On an older CPU where the map loads slowly or pauses while you drive, 2 can load it much faster, at a few frames per second. The app never takes more than half your cores (on a CPU with two kinds of cores, half your CPU threads).",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.auto", value: "auto" }, { label: "settings.option.1", value: "1" }, { label: "settings.option.2", value: "2" }, { label: "settings.option.3", value: "3" }, { label: "settings.option.4", value: "4" }, { label: "settings.option.6", value: "6" }, { label: "settings.option.8", value: "8" } ] },
+      { id: "serverCoreClass", type: "select", default: "auto", name: "World server CPU core type", desc: "Only for CPUs with two kinds of cores (Intel 12th gen and newer: performance and efficiency cores); on other CPUs this changes nothing. Auto: the app gets the efficiency cores (up to half your CPU threads) plus at least one performance core (more only while its share is short, e.g. with few efficiency cores), and the game keeps at least four performance cores (with four or fewer, the app gets efficiency cores only). A number you pick under World server CPU cores is the most the app takes: it counts cores of either kind (in Auto one performance core, then efficiency cores, then more performance cores if the number needs them), stays within half your CPU threads, and can leave the game fewer than four performance cores (always at least one). Performance: the app starts on performance cores only, which may load the map faster but leaves the game fewer of them; where the game cannot spare one (without a number, a CPU with four or fewer performance cores), the app uses Auto instead. Efficiency: the app takes the efficiency cores first, as before.",
+        note: RESTART_NOTE,
+        options: [ { label: "settings.option.auto", value: "auto" }, { label: "Performance cores", value: "performance" }, { label: "Efficiency cores first", value: "efficiency" } ] },
       { id: "serverPriority", type: "select", default: "low", name: "settings.item.serverPriority.name", desc: "settings.item.serverPriority.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.normal", value: "normal" } ] },
@@ -377,6 +380,12 @@ export const devPresets = [
 
 export const config = ref({})
 export const status = ref({})
+// A dependent row's needed switch as in effect: its running value when the server has it fixed (set by hand:
+// core.restartState fixedParents), else the page's choice (Codex r279-round2 P2: a fixed-on Winter keeps its rows).
+function parentOn(c, k) {
+  const f = status.value.restart && status.value.restart.fixedParents
+  return (f && typeof f[k] === "boolean" ? f[k] : c[k]) !== false
+}
 export const dev = ref({ on: {}, lastPreset: "lod", active: false })
 export const help = ref(null)          // the setting pointed at (the side card's help)
 export const cacheConfirm = ref(false) // Clear cache: the confirmation is showing
@@ -437,7 +446,7 @@ export const restartSent = ref("")     // the request's error, if it was not sen
 export const restart = computed(() => {
   const p = status.value.paths      // (the cache folder chosen for the next start: a restart takes it too)
   const more = p && p.cacheNext && p.cacheDir && p.cacheNext !== p.cacheDir ? [t('settings.downloadCacheFolder')] : []
-  const v = restartView(status.value.restart, id => settingNames[id] && t(settingNames[id]), more, t)
+  const v = restartView(status.value.restart, id => settingText(settingNames[id]), more, t)
   return restartSent.value && !v.busy ? { ...v, show: true, level: "warn", note: restartSent.value } : v
 })
 export function restartServer() {
@@ -571,12 +580,21 @@ export function refresh() {
   engineLua("beamngEarth_settings and beamngEarth_settings.uiState() or nil", applyState)
 }
 
+// The settings file's last failed write, said on the page (settings.lua M.commit: a setting read at the server's start
+// keeps its saved value; Codex r279-flip3 #3: the answer's error was dropped here). Cleared by the next answer.
+export const saveError = ref("")
+function saveAnswer(name, res) {
+  if (res && typeof res.error === "string" && res.error) saveError.value = `${name}: ${res.error}.`
+  else if (res) saveError.value = ""
+}
+
 export function updateSetting(key) {
   const script = `beamngEarth_settings and beamngEarth_settings.uiSet(${JSON.stringify(key)}, ${luaValue(config.value[key])}) or nil`
   lastWriteAt = Date.now()
   engineLua(script, res => {
-    if (res && res.value !== undefined) config.value[key] = res.value // the Lua side clamps
+    if (res && res.value !== undefined) config.value[key] = res.value // the Lua side clamps (or kept the saved value)
     if (res && res.quality) config.value.quality = res.quality         // (a graphics knob moved: Custom, or a preset)
+    saveAnswer(settingText(settingNames[key]) || key, res)
   })
 }
 
@@ -683,6 +701,7 @@ export function setQuality(id) {
   config.value.quality = id
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiSet("quality", ${JSON.stringify(id)}) or nil`, res => {
     if (res && res.settings) config.value = { ...defaultSettings, ...res.settings }
+    saveAnswer("Quality preset", res)
   })
 }
 

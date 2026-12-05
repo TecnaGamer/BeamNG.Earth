@@ -609,9 +609,11 @@ class ServerSurfaceTest(unittest.TestCase):
         self.assertNotIn("layers", conn.terrain_msg((a.id, 0.0, 0.0), info))
 
     def test_cli_flag(self):
-        with open(earthd.__file__) as f:
-            src = f.read()
-        self.assertIn('ap.add_argument("--surface", choices=("on", "off"), default="on"', src)
+        # (earthd.main parses with earthargs.build_parser(parser_spec(), home): test_earthargs checks that)
+        import earthargs
+        ap = earthargs.build_parser(earthd.parser_spec(), "/home/x")
+        act = next(a for a in ap._actions if "--surface" in a.option_strings)
+        self.assertEqual((act.default, tuple(act.choices)), ("on", ("on", "off")))
 
 
 class LotTest(unittest.TestCase):

@@ -1202,4 +1202,32 @@ do
   W.setMode('real')
 end
 
+-- Codex r279-round2 P2: the server's rain film reaches the grip only with this player's real rain shown
+do
+  local W = require('beamngEarth/weather')
+  W.setMode('real')
+  W.setWetGrip(true)
+  W.setPreset(nil)
+  check(W.serverWetGrip() == true and W.realRainShown() == true, 'grip source: the real weather shown')
+  W.setPreset('clear')
+  check(W.serverWetGrip() == false, 'grip source: a BeamMP Clear preset over the Real mode: no server rain film')
+  W.setPreset('real-host', false)
+  check(W.serverWetGrip() == false, 'grip source: a guest of real-host shows the host\'s weather: no own server film')
+  W.setPreset('real-host', true)
+  check(W.serverWetGrip() == true, 'grip source: the real-host host shows its own real weather')
+  W.setPreset(nil)
+  W.setIntensity(0)
+  check(W.serverWetGrip() == false, 'grip source: intensity 0: no rain shown, no server film')
+  W.setIntensity(1)
+  W.setRealPart('precip', false)
+  check(W.serverWetGrip() == false, 'grip source: real precipitation left out: no server film')
+  W.setRealPart('precip', true)
+  W.setMode('preset')
+  check(W.serverWetGrip() == false, 'grip source: the player\'s preset: no server film')
+  W.setMode('real')
+  W.setWetGrip(false)
+  check(W.serverWetGrip() == false, 'grip source: Wet road grip off')
+  W.setWetGrip(true)
+end
+
 T.done('test_weather')

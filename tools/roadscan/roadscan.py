@@ -418,7 +418,8 @@ def cmd_scan(args):
 
 
 def scan_sources(out, sources, jobs, threads, route=None, halfwidth=40.0, force=False):
-    """Packs of the build folders, the scan and the ranking into out; the scan's exit code."""
+    """Packs of the build folders, the scan and the ranking into out; the scan's exit code (0, or 1 when some tiles failed;
+    exit 2, a refused or failed scan, raises SystemExit before the ranking)."""
     sys.path.insert(0, str(HERE))
     import export
     out.mkdir(parents=True, exist_ok=True)
@@ -431,6 +432,10 @@ def scan_sources(out, sources, jobs, threads, route=None, halfwidth=40.0, force=
     wait_for_gate()
     r = subprocess.run(cmd, stdin=subprocess.DEVNULL)
     t2 = time.monotonic()
+    if r.returncode == 2:
+        # the scan refused (a wrong INDEX or a prune it will not do) or died: the outputs are not this scan's, so no rank
+        # (it would rank stale tiles and report them as results). 1 only means some tiles failed: the rest are good.
+        raise SystemExit(f"roadscan scan exited 2 (refused or failed, see its message above); not ranking {out}")
     rank = [str(exe), "rank", str(out), "--halfwidth", str(halfwidth)]
     if route is not None and Path(route).exists():
         rank += ["--route", str(route)]

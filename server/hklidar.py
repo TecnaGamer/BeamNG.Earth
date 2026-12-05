@@ -25,6 +25,8 @@ from collections import OrderedDict
 
 import numpy as np
 
+import addonrun
+
 log = logging.getLogger("earthd.hklidar")
 
 BOUNDS = (22.13, 113.82, 22.57, 114.45)     # the Hong Kong SAR: lat0, lon0, lat1, lon1
@@ -77,11 +79,14 @@ class Sheet:
     _TYPES = {3: ("H", 2), 4: ("I", 4), 12: ("d", 8)}
 
     def __init__(self, zipped):
-        with zipfile.ZipFile(io.BytesIO(zipped)) as z:
-            names = [n for n in z.namelist() if n.lower().endswith((".tif", ".tiff"))]
-            if len(names) != 1:
-                raise ValueError(f"a LiDAR sheet holds one TIFF, not {len(names)}")
-            d = z.read(names[0])
+        try:            # (a damaged download or kept copy is a ValueError as a bad one is, for both callers; tq273)
+            with zipfile.ZipFile(io.BytesIO(zipped)) as z:
+                names = [n for n in z.namelist() if n.lower().endswith((".tif", ".tiff"))]
+                d = z.read(names[0]) if len(names) == 1 else None
+        except addonrun.ZIP_ERRORS as e:
+            raise ValueError(f"not a readable LiDAR sheet zip: {type(e).__name__}: {e}") from e
+        if d is None:
+            raise ValueError(f"a LiDAR sheet holds one TIFF, not {len(names)}")
         if d[:4] != b"II*\x00":
             raise ValueError("not a classic little-endian TIFF")
         ifd = struct.unpack_from("<I", d, 4)[0]

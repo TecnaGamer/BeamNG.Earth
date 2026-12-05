@@ -15,6 +15,17 @@ import os
 import fast
 
 ON = os.environ.get("BNE_LEAF_CYCLE", "").strip().lower() in ("on", "1", "true", "yes")
+
+
+def enabled():
+    """Is the leaf cycle in effect (its switch and Winter: what the calendar publisher, earthd anchor_ready, checks; the
+    one rule of the start view and experimental.apply, experimental.env_effective; Codex r279-round2 P2)?"""
+    if not ON:
+        return False
+    import experimental
+    return experimental.env_effective(os.environ, "expLeafCycle")
+
+
 NATIVE = 648                # earthfast: phenology leaf_calendar
 VERSION = 1                 # leaf.v: the field's layout
 

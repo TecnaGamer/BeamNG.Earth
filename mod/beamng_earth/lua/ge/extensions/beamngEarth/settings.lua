@@ -31,10 +31,39 @@ local credits = require('beamngEarth/credits')
 local places = require('beamngEarth/places')
 
 M.FILE = '/settings/beamngEarth.json'
-M.VERSION = 4     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
+M.VERSION = 5     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
                   -- 3: road signs off by default, a real switch (a version-2 file's roadSigns = true was the hidden default)
                   -- 4: the generated ground by default (groundSource; a version-3 file's expGenGround = false was the
                   --    Experimental switch's default, not a choice of the photos: server srvrestart.GROUND_SOURCE_SINCE)
+                  -- 5: road signs, guard rails at drops, rock faces and the weather switches but New puddles (server)
+                  --    on by default, also the Weather page's New puddle look (M.DEFAULT_ON, M.CLIENT_DEFAULT_ON; a version-4-or-
+                  --    older file's false was the old default: server experimental.DEFAULT_ON / DEFAULT_ON_SINCE)
+-- The Experimental switches on by default, each with the version that made it so (tq279, the user 2026-12-04; server
+-- experimental.DEFAULT_ON_SINCE, the same table): a file older than that had it off as the old default, so M.load turns
+-- it on there once; a false saved in a file of that version or newer is the player's choice and stays. A switch made
+-- default-on later gets its own (higher) version here, so the earlier ones' saved offs stay (Codex r277 #8)
+M.DEFAULT_ON = { roadSigns = 5, expDropRails = 5, expCliffWalls = 5,
+  expWinter = 5, expWetRoads = 5, expLeafCycle = 5, expLocalSnow = 5, expLocalRoadState = 5 }
+-- (the weather switches joined version 5, the user 2026-12-04: "Turn all on for 1.11"; New puddles (server),
+-- expPuddlesV2, stays off: a keyed build switch, on by default it would move the decision archives' key. Not server
+-- switches but on by default from the same version, with the same migration: the Weather page's New puddle look)
+M.CLIENT_DEFAULT_ON = { weatherPuddleLook = 5 }
+-- The Experimental switches that need another (server experimental.NEEDS, FEATURES' third field; server
+-- tests/test_srvrestart.py checks the two): with the needed one off (Winter; Road signs for the Dutch signs) they are not
+-- in effect, their own choice kept for when it is on again; the page hides their rows and the restart status compares
+-- the values in effect (Codex r279-weather P2).
+M.NEEDS = { expNlRoadSigns = 'roadSigns', expLeafCycle = 'expWinter', expLocalSnow = 'expWinter',
+  expLocalRoadState = 'expWinter' }
+-- Pure: a copy of values with each M.NEEDS switch as in effect (off while the switch it needs is off): what the world
+-- server reports at its start (srvrestart.view: experimental.effective), so the two compare alike.
+function M.effectiveValues(values)
+  local out = {}
+  for k, v in pairs(values or {}) do out[k] = v end
+  for k, need in pairs(M.NEEDS) do
+    if out[k] ~= nil and out[need] == false then out[k] = false end
+  end
+  return out
+end
 M.BUTTON_ID = 'beamngEarth-settings' -- index.js: the pause tab's first page button (earthSettingsStore.js pageId)
 M.LEVEL_ID = 'beamng_earth'
 
@@ -124,11 +153,12 @@ M.SCHEMA = {
   weatherWetLook = { kind = 'bool', default = true, label = 'Wet look' },
   -- the grip follows the weather shown (wet, damp roads) and aquaplaning in its puddles and heavy rain (the user,
   -- 2026-11-26: "yes, plus deep-water aquaplaning")
-  weatherWetGrip = { kind = 'bool', default = true, label = 'Wet roads' },
-  -- the puddle plan R1 (~/bnge-tests/puddles/PLAN_FINAL.md, D10: off until the in-game review): puddles that look like
+  weatherWetGrip = { kind = 'bool', default = true, label = 'Wet road grip' },
+  -- the puddle plan R1 (~/bnge-tests/puddles/PLAN_FINAL.md, D10: off until the in-game review; on by default since version 5,
+  -- M.CLIENT_DEFAULT_ON, the user 2026-12-04): puddles that look like
   -- water (the sky mirrored) and fill by how much it rained (wetstate.lua's one wet state, also the wet look's and the
   -- grip's), no rain film under cover
-  weatherPuddleLook = { kind = 'bool', default = false, label = 'New puddle look' },
+  weatherPuddleLook = { kind = 'bool', default = true, label = 'New puddle look' },
   -- the weather sounds: the mod's pre-recorded files, or played live by the world server (native/weathersynth;
   -- liveaudio.lua), which falls back to the files by itself when the live sound fails (the user, 2026-11-25)
   weatherSoundSource = { kind = 'enum', default = 'prerecorded', values = { 'prerecorded', 'live' }, label = 'Weather sounds' },
@@ -205,16 +235,17 @@ M.SCHEMA = {
   -- the 2D map pauses the game while it is open, as the game's own big map does (the user, 2026-11-28, report 5: "2d map
   -- should pause the game"); never in a BeamMP session (it would stop every car on the player's screen: simhold.lua)
   mapPause = { kind = 'bool', default = true, label = 'Pause the game while the map is open' },
-  -- ordinary road signs (server roadsigns.py): one of the Experimental switches below since 2026-11-15 (off by default:
-  -- the server's BNE_ROADSIGNS=on, set from this file when it starts; off again at once through the message road_signs)
-  roadSigns = { kind = 'bool', default = false, label = 'Road signs' },
+  -- ordinary road signs (server roadsigns.py): one of the Experimental switches below since 2026-11-15, on by default
+  -- since version 5 (M.DEFAULT_ON): the server's BNE_ROADSIGNS=on, set from this file when it starts; off again at
+  -- once through the message road_signs)
+  roadSigns = { kind = 'bool', default = true, label = 'Road signs' },
   -- the Experimental page (the user, 2026-11-15: "add the toggles for the features that can only be enabled via
-  -- environment variables"): each the server's BNE_* build switches (server/experimental.py FEATURES), all off by
-  -- default; the app's launcher (start.py for a source install) reads them from this file and starts the server with
+  -- environment variables"): each the server's BNE_* build switches (server/experimental.py FEATURES), off by
+  -- default but for M.DEFAULT_ON (experimental.DEFAULT_ON_SINCE); the app's launcher (start.py for a source install) reads them from this file and starts the server with
   -- them, so a change holds from the next start of BeamNG.Earth. Nothing here applies them in the game itself
   expNlRoadSigns = { kind = 'bool', default = false, label = 'Dutch road signs' },
   expEuScenery = { kind = 'bool', default = false, label = 'French and European road scenery' },
-  expDropRails = { kind = 'bool', default = false, label = 'Guard rails at drops' },
+  expDropRails = { kind = 'bool', default = true, label = 'Guard rails at drops' },
   expEntranceFlares = { kind = 'bool', default = false, label = 'Widened entrances' },
   expPriorityStops = { kind = 'bool', default = false, label = 'Right of way by road class' },
   expRoadBumps = { kind = 'bool', default = false, label = 'Bumpy road surfaces' },
@@ -223,7 +254,7 @@ M.SCHEMA = {
   expGradeGuard = { kind = 'bool', default = false, label = 'Road steepness limit' },
   expTerrainBumps = { kind = 'bool', default = false, label = 'Rougher land off the roads' },
   expRoadFollow = { kind = 'bool', default = false, label = 'Roads follow the land' },
-  expCliffWalls = { kind = 'bool', default = false, label = 'Rock faces in deep road cuts' },
+  expCliffWalls = { kind = 'bool', default = true, label = 'Rock faces in deep road cuts' },
   expTunnelLids = { kind = 'bool', default = false, label = 'Ground over shallow tunnels' },
   expSubseaTunnels = { kind = 'bool', default = false, label = 'More undersea tunnels' },
   expAiTunnels = { kind = 'bool', default = false, label = 'Traffic through tunnels' },
@@ -238,12 +269,12 @@ M.SCHEMA = {
   expNewSidewalks = { kind = 'bool', default = false, label = 'New sidewalks' },
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
-  expWinter = { kind = 'bool', default = false, label = 'Winter' },
-  expWetRoads = { kind = 'bool', default = false, label = 'Wet roads' },
+  expWinter = { kind = 'bool', default = true, label = 'Winter' },
+  expWetRoads = { kind = 'bool', default = true, label = 'Wet roads (server)' },
   expPuddlesV2 = { kind = 'bool', default = false, label = 'New puddles (server)' },
-  expLeafCycle = { kind = 'bool', default = false, label = 'Leaf cycle' },
-  expLocalSnow = { kind = 'bool', default = false, label = 'Local snow' },
-  expLocalRoadState = { kind = 'bool', default = false, label = 'Local road state' },
+  expLeafCycle = { kind = 'bool', default = true, label = 'Leaf cycle' },
+  expLocalSnow = { kind = 'bool', default = true, label = 'Local snow' },
+  expLocalRoadState = { kind = 'bool', default = true, label = 'Local road state' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -278,6 +309,13 @@ M.SCHEMA = {
   -- GitHub #529: an i5-3470 loaded the map in a few seconds instead of 10-20 with 2 of its 4 cores at normal priority)
   serverCores = { kind = 'enum', default = 'auto', values = { 'auto', '1', '2', '3', '4', '6', '8' },
     label = 'World server CPU cores' },
+  -- which kind of core it takes where a CPU has two (Intel 12th gen and later: performance and efficiency cores;
+  -- server cpupin.plan_split, tq256): auto = every E-core that fits and at least one P-core
+  -- (more only while its share is short), performance = P-cores only where the game can spare them (else
+  -- auto: cpupin.plan_split's fallback), efficiency = the
+  -- E-cores first as before. A CPU whose cores are all alike splits the same whatever this says
+  serverCoreClass = { kind = 'enum', default = 'auto', values = { 'auto', 'performance', 'efficiency' },
+    label = 'World server CPU core type' },
   serverPriority = { kind = 'enum', default = 'low', values = { 'low', 'normal' }, label = 'World server priority' },
   -- after a teleport the server on every CPU core and the game on two, until the new place is loaded (server
   -- cpupin.full_split, read at each teleport; the user, 2026-10-31)
@@ -311,7 +349,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'dashboardSatellite',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
-  'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverPriority', 'teleportPriority', 'maxRamGb', 'devOutlineKm',
+  'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
   'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
@@ -416,6 +454,34 @@ values = defaults() -- until load(): the defaults (= today's behaviour)
 -- expGenGround: the Experimental "Generated ground" is the default since 2026-11-27, the Graphics page's groundSource)
 M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 
+-- The settings the world server reads only at its start (the page's "Restart world server": server srvrestart.view's
+-- keys, SERVER_KEYS + SUPERVISOR_KEYS + cliffsettings.KEYS + experimental.IDS, and the memory limit, budget.py;
+-- server tests/test_srvrestart.py checks this list against them). A failed save keeps their last saved values
+-- (M.commit, Codex r279-flip3 #3): the next start reads the file, so a value not in it would be a restart that
+-- applies nothing.
+M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
+  'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
+  'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
+  'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
+  'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide',
+  'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight', 'expCanadaLidar',
+  'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
+M._persisted = {}       -- (the RESTART_KEYS values the file holds: as loaded, then as last saved; M.commit)
+
+-- The ONE grammar of a saved value, the mod's and the server's (server experimental.py's comment, which this follows;
+-- shared cases mod/tests/fixtures/exp_defaults.json, read by both suites; Codex r279-flip3 #1):
+--   a boolean: on for true, "true" or 1; off for false, "false" or 0; anything else ("yes", "True", "0", 2) keeps the
+--     default (M.validate);
+--   a choice: exactly one of its strings ('2', never the number 2) (M.validate);
+--   the version: a finite number as it is (5, 4.5, -1); anything else (a string even "5", true, a table, inf) is 1,
+--     the oldest file (M.fileVersion; M.save writes it as a number).
+function M.fileVersion(data)
+  local v = type(data) == 'table' and data.version or nil
+  if type(v) == 'number' and v == v and v ~= math.huge and v ~= -math.huge then return v end
+  return 1
+end
+
 -- A valid value for key, or nil + error. Numbers are clamped to the range; strings that read as a
 -- number or boolean are accepted (the page sends what its controls hold).
 function M.validate(key, v)
@@ -456,21 +522,31 @@ function M.load(path)
       end
     end
     M.fillNewKnobs(data)
+    local ver = M.fileVersion(data)
     -- (town signs became on by default with version 2, the user 2026-11-10: a file from before had false as the
     -- old default, not as a choice; once saved as version 2 the player's own setting stands)
-    if (tonumber(data.version) or 1) < 2 and data.townSigns == false then values.townSigns = true end
+    if ver < 2 and data.townSigns == false then values.townSigns = true end
     -- (road signs became a real switch, off by default, with version 3, 2026-11-15: a file from before had true as the
     -- hidden switch's default, not as a choice; the server reads it so too, experimental.SINCE_VERSION)
-    if (tonumber(data.version) or 1) < 3 then values.roadSigns = false end
+    if ver < 3 then values.roadSigns = false end
     -- (the generated ground became the default with version 4, 2026-11-27: a file from before had the Experimental
     -- switch's false as its default, not as a choice of the photos; the server reads it so too, srvrestart.ground_source)
-    if (tonumber(data.version) or 1) < 4 then values.groundSource = 'generated' end
+    if ver < 4 then values.groundSource = 'generated' end
+    -- (road signs, guard rails at drops and rock faces became on by default with version 5, 2026-12-04: a file from
+    -- before had false as the old default, not as a choice; the server reads it so too, experimental.DEFAULT_ON_SINCE.
+    -- After the version-3 line above, which this overrides for road signs)
+    for _, t in ipairs({ M.DEFAULT_ON, M.CLIENT_DEFAULT_ON }) do
+      for k, since in pairs(t) do
+        if ver < since then values[k] = true end
+      end
+    end
   elseif ok and data ~= nil then
     warnings[#warnings + 1] = 'settings file is not an object'
   elseif not ok and data ~= nil then
     warnings[#warnings + 1] = 'settings file unreadable: ' .. tostring(data)
   end
   for _, w in ipairs(warnings) do log('W', 'beamngEarth', 'settings: ' .. w) end
+  M.persist()                   -- (the file as read: what the server's next start reads too)
   if values.quality == 'auto' then M.resolveAuto() end
   return values, warnings
 end
@@ -527,7 +603,7 @@ function M.resolveAuto(gpu, ramBytes)
     values.quality = pick
   end
   log('I', 'beamngEarth', 'settings: quality ' .. values.quality .. ' (detected ' .. values.qualityDetected .. ')')
-  if rawget(_G, 'jsonWriteFile') then M.save() end
+  if rawget(_G, 'jsonWriteFile') then return M.commit() end
 end
 
 -- Pick a preset: its knobs set, saved and applied. Returns { ok, settings, error }.
@@ -535,11 +611,11 @@ function M.setQuality(p)
   if not M.PRESETS[p] then return { ok = false, error = 'unknown preset ' .. tostring(p) } end
   for _, k in ipairs(M.PRESET_KEYS) do values[k] = M.PRESETS[p][k] end
   values.quality = p
-  M.save()
+  local saved = M.commit()      -- (not written: its restart-bound knobs, the Ground grid, keep their saved values)
   for _, k in ipairs(M.PRESET_KEYS) do M.apply(k) end
   local at = rawget(_G, 'beamngEarth_airtraffic')
   if at and at.applyBudgets then pcall(at.applyBudgets, p) end       -- (its model and contrail budgets by preset)
-  return { ok = true, settings = M.getAll() }
+  return { ok = saved, settings = M.getAll(), error = (not saved) and M.SAVE_FAILED or nil }
 end
 
 -- Write every value (and the version) to the file. Returns true on success.
@@ -553,6 +629,35 @@ function M.save(path)
   local ok, err = pcall(write, path or M.FILE, out, true)
   if not ok then log('W', 'beamngEarth', 'settings: write failed: ' .. tostring(err)) end
   return ok and err ~= false
+end
+
+-- The RESTART_KEYS values as the file now holds them (M._persisted).
+function M.persist()
+  M._persisted = {}
+  for _, k in ipairs(M.RESTART_KEYS) do M._persisted[k] = values[k] end
+end
+
+function M.isRestartKey(key)
+  for _, k in ipairs(M.RESTART_KEYS) do if k == key then return true end end
+  return false
+end
+
+-- Save every value; written: these are the file's now (M.persist); not written: each RESTART_KEYS value goes back to
+-- the file's (the server's next start reads the file: a value only in memory would be a pending restart that applies
+-- nothing; Codex r279-flip3 #3: set, a preset, the first run's preset and the reset all come here). Returns whether it
+-- was written and the keys put back.
+function M.commit()
+  if M.save() then M.persist(); return true, {} end
+  local back = {}
+  for _, k in ipairs(M.RESTART_KEYS) do
+    if M._persisted[k] ~= nil and values[k] ~= M._persisted[k] then values[k] = M._persisted[k]; back[#back + 1] = k end
+  end
+  for _, k in ipairs(back) do
+    for _, pk in ipairs(M.PRESET_KEYS) do
+      if pk == k then values.quality = M.matchingPreset() or 'custom' end     -- (a preset's knob went back)
+    end
+  end
+  return false, back
 end
 
 function M.get(key) return values[key] end
@@ -873,15 +978,27 @@ function M.set(key, v)
   if val == nil then return { ok = false, error = err, value = values[key] } end
   if key == 'quality' then
     if M.PRESETS[val] then return M.setQuality(val) end
-    if val == 'auto' then M.resolveAuto(); M.applyAll(); return { ok = true, value = values.quality, settings = M.getAll() } end
+    if val == 'auto' then
+      local saved = M.resolveAuto() ~= false
+      M.applyAll()
+      return { ok = saved, value = values.quality, settings = M.getAll(), error = (not saved) and M.SAVE_FAILED or nil }
+    end
   end
   values[key] = val
   local follows = false
   for _, k in ipairs(M.PRESET_KEYS) do if k == key then follows = true end end
   if follows then values.quality = M.matchingPreset() or 'custom' end     -- (a knob moved: Custom, or the preset it now is)
-  M.save()
+  local saved = M.commit()
+  if not saved and M.isRestartKey(key) then
+    -- (a setting read at the server's start counts only through the file: not written, the page keeps the last saved
+    -- value (M.commit put it back) and says so, instead of showing one the next start would not apply, Codex r277 #6,
+    -- r279-flip3 #3)
+    return { ok = false, error = M.SAVE_FAILED, value = values[key], quality = values.quality }
+  end
   M.apply(key)
-  return { ok = true, value = val, quality = values.quality }
+  -- (a setting applied now but not written: in force until the game closes; the page says it was not kept)
+  return { ok = true, value = val, quality = values.quality, saved = saved or nil,
+    error = (not saved) and 'the settings file could not be written: in force until the game closes' or nil }
 end
 
 ------------------------------------------------------------------------------------------
@@ -970,7 +1087,9 @@ function M.uiState()
   status.paths = core and core.appPathState and core.appPathState() or nil
   -- the settings waiting for a world server restart, and a restart under way (core.restartState, srvrestart.lua)
   status.cliffsAvailable = core and core.cliffsAvailable and core.cliffsAvailable() or false
-  status.restart = core and core.restartState and core.restartState(values, M.ORDER) or nil
+  -- (the page's own choices: srvrestart.pending resolves each dependent switch against its needed one as in effect, a
+  -- fixed parent by its running value; restartState's fixedParents drive the rows' visibility, Codex r279-round2 P2)
+  status.restart = core and core.restartState and core.restartState(values, M.ORDER, M.NEEDS) or nil
   local schema = {}
   for _, k in ipairs(M.ORDER) do
     local s = M.SCHEMA[k]
@@ -986,8 +1105,8 @@ function M.uiSet(key, v) return M.set(key, v) end
 
 function M.uiReset()
   values = defaults()
-  M.resolveAuto()                               -- (quality 'auto': the hardware's preset again)
-  M.save()
+  M.resolveAuto()                               -- (quality 'auto': the hardware's preset again; M.commit)
+  M.commit()                                    -- (not written: the restart-bound settings keep their saved values)
   M.applyAll()
   return M.getAll()
 end
@@ -1218,6 +1337,7 @@ function M.uiMapState()
     attribution = core and core.attribution and core.attribution() or '',
     creditsByArea = core and core.creditsByArea and core.creditsByArea() or nil,
     gps = require('beamngEarth/gps').status(),
+    gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
     weather = localWeatherBadge(),
   }
@@ -1237,11 +1357,23 @@ function M.uiMapTeleport(lat, lon, name)
   return { ok = ok and true or false, error = (not ok) and why or nil }
 end
 
--- The map's right-click "Set GPS destination" / "Clear GPS" (gps.lua: the game's own route arrows).
-function M.uiMapGps(lat, lon, name)
+-- The maps' ONE GPS write (tq250/tq257, GitHub #935 / #886): set the destination, the stops, or Clear. points
+-- { {lat, lon, name}... }: the stops in order, the destination last (gps.setQueue: driven to one after another, tq266;
+-- one point: a plain destination; none: Clear). rev: the GPS state's revision the edit was made from (gps.stopsRev, uiMapState's gpsRev), required: a write
+-- from any other (a stop passed, arrived, another edit taken first, a reload, none given) is refused (stale), never
+-- written over the GPS (tq255/tq257, Codex r250a/r250b). { ok, error, stale, rev: the revision now }.
+function M.uiMapRoute(points, rev)
   local gps = require('beamngEarth/gps')
-  if lat == nil then gps.clear() return { ok = true } end
-  return { ok = gps.setDestination(lat, lon, name) }
+  local now = gps.stopsRev()
+  if type(rev) ~= 'number' or rev ~= now then
+    return { ok = false, stale = true, error = 'The GPS changed meanwhile: try again', rev = now }
+  end
+  if type(points) == 'table' and next(points) == nil then
+    gps.clear()
+    return { ok = true, rev = gps.stopsRev() }
+  end
+  local ok, why = gps.setQueue(points)
+  return { ok = ok == true, error = (not ok) and why or nil, rev = gps.stopsRev() }
 end
 
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.
@@ -1391,11 +1523,22 @@ function M.uiAreaAdd(s, w, n, e, name, mode, fast)
     fast == true)
 end
 -- A saved route: the GPS's planned route with half m each side (the estimate, then the download, as an area's).
+-- routeVer: the estimate's (its plan's routeVer): a route planned since (the next stop's leg) is refused, stale.
+-- gpsRev: the GPS state's revision the estimate was made for (uiRoutePlan's): a confirmation from another (Clear, a stop
+-- reached, an edit) is refused, stale, before the server is asked; no estimate while the GPS has no planned route
+-- (cleared, or the next leg still planning: the server still holds the last one).
 function M.uiRoutePlan(half, mode)
-  return areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
+  local gps = require('beamngEarth/gps')
+  if not gps.route() then return { error = 'The GPS has no planned route yet' } end
+  local r = areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
+  r.gpsRev = gps.stopsRev()
+  return r
 end
-function M.uiRouteAdd(half, name, mode, fast)
-  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true)
+function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev)
+  if gpsRev ~= require('beamngEarth/gps').stopsRev() then
+    return { error = 'The GPS changed meanwhile: estimate again', stale = true }
+  end
+  return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer))
 end
 function M.uiAreaCmd(area, op)
   return areaSend('areaCmd', tostring(area or ''), tostring(op or ''))
