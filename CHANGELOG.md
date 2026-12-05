@@ -4,6 +4,16 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Improved
+- **Wet roads should no longer turn green, yellow or red on pale roads.** The wet-weather darkening of the ground used a strength that the game adds to the road colour in a way that shifted pale roads' hue; it is now much weaker, so wet roads should darken without changing colour. Pale concrete now looks only slightly darker when wet (the rest of the wet look comes from its shine). Not confirmed in the game yet; the dry roads are unchanged (some dry roads may still look greenish: a separate issue).
+- **The Live air traffic switch should be easier to turn on.** The first click used to replace the switch with the consent box, so it looked like the switch did nothing. The switch now stays visible with the consent text below it, and a "Starting..." note shows after you turn it on until the first aircraft data arrives (up to 10 seconds). The consent text and what is sent are unchanged. Not confirmed in the game yet: please report any layout or controller problem on the Add-ons/Settings page.
+- **GPS route requests have a size limit (16 MiB).** A route answer from the routing service that is larger than that is now treated as a failed route instead of being read in full. Typical routes, including a New York to Los Angeles drive (about 2 MB), are far below it. If a very long multi-stop trip now fails to route, please report it.
+- **Dry roads on grass-green or gray-green aerial photos should look less green.** The road colour taken from the aerial photo is now held to a margin around a neutral gray-green cast on paved and concrete roads, so roads in photos with a green cast should show less of it. Not confirmed in the game yet; some roads may still look greenish, so please report examples with the place.
+- **Guardrails should stand across a bridge deck's lanes less often.** On stacked decks a rail belonging to one deck could take another deck's height and stand across its lanes; each deck and median rail is now tested against every deck at its own level. Not confirmed in the game yet; very shallow crossings (under about 14 degrees), ground-level crossings and shoulder flares are not covered.
+
+### Known issues
+- The first visit to an area after updating can take longer than usual: the road and guardrail changes above change the saved terrain tiles' keys, so those tiles are rebuilt once (the server log may say "built by other code" until the data is rebuilt). Places you visit again afterwards should load as before.
+
 ## 1.11.1 beta (2026-12-05)
 
 **TLDR: which file do I need?**
