@@ -131,6 +131,22 @@ def test_the_drive_law_runs_on_through_a_junction_where_the_road_goes_on():
     assert across and all(a == {path("c"), path("d")} for a in across)
 
 
+def test_a_street_into_an_underpass_under_the_trunk_it_leaves_is_no_one_pavement_with_that_trunk():
+    # (#527, Fujiyoshida's Route 139: a street leaves the trunk's node and falls into the cut of an underpass's portal
+    # 14 m from the trunk. Held to one surface with the trunk at its mouth, the underpass had no room to pass 5.15 m
+    # under it: no answer. A road leading into a structure within the reach of its clearance under or over another road
+    # is not one pavement with that road)
+    ms = [_m("w", _line(-300, 0, 0, 0, 76), cls="trunk"), _m("e", _line(0, 0, 300, 0, 76), cls="trunk"),
+          _m("street", _line(0, 0, 40, -14, 12), cls="residential"),
+          _m("tube", _line(40, -14, 52, 20, 10), "tunnel", cls="unclassified", level=-1.0),
+          _m("up", _line(52, 20, 70, 120, 26), cls="unclassified")]
+    bank = lambda xy: 10.0 - 4.0 * np.clip((np.abs(xy[:, 1]) - 4.0) / 8.0, 0.0, 1.0)   # (the trunk on its bank)
+    net, sm, _lw, pr, sol, got = _run(ms, bank)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    assert not any(c[4] == "lean" for c in pr.couplings)
+
+
 def test_a_bridge_over_a_road_clears_it_and_its_approaches_meet_the_ground():
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
           _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
@@ -773,6 +789,22 @@ def _least_cost_width(pr, idx):
         hi = solve.highs(-g, A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn).x[k]
         out.append(hi - lo)
     return np.array(out)
+
+
+def test_the_least_cost_face_holds_the_answer_it_was_read_from():
+    # (#423's rule, Compiegne's block (-9, -7) of region (520, 349): HiGHS's prices hold to its tolerances, and a price on
+    # a row its answer leaves slack is its rounding. Held as the row's limit, with another row it had no point in
+    # common: the rule's program had no answer though the first had one. min x, 1 <= x <= 5 as rows: the answer x = 1
+    # with a rounding's price on the slack row x <= 5)
+    from types import SimpleNamespace as NS
+    import scipy.sparse as sp
+    A, b, c = sp.csr_matrix(np.array([[-1.0], [1.0]])), np.array([-1.0, 5.0]), np.array([1.0])
+    res = NS(x=np.array([1.0]), ineqlin=NS(marginals=np.array([-1.0, -1e-6])),
+             lower=NS(marginals=np.array([0.0])), upper=NS(marginals=np.array([0.0])))
+    Au, bu, Ae, be, bn = solve._face(res, c, A, b, None, None, [(None, None)])
+    assert np.all(Au @ res.x <= bu + 1e-9) and np.allclose(Ae @ res.x, be)
+    got = solve.highs(np.zeros(1), A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn)
+    assert got.status == 0 and abs(got.x[0] - 1.0) < 1e-9
 
 
 def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
