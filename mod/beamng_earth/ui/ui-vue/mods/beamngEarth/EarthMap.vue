@@ -2412,7 +2412,12 @@ function pickResult(r, asStop) {
   searchPicked.value = true       // the chips panel closes, the name stays in the box
   searchFocused.value = false
   categoriesOpen.value = false
+  // the input or a row/chip of the search held the focus (or it was nowhere): it goes to the map root, whose keys
+  // (Esc, the pad) stay reachable; the list's rows go with this pick, so a focused row would drop it to the body
+  const act = document.activeElement
+  const lost = !act || act === document.body || (searchEl.value && act === searchEl.value) || !!(act.closest && act.closest(".search"))
   if (searchEl.value && searchEl.value.blur) searchEl.value.blur()
+  if (lost && rootEl.value && rootEl.value.focus) rootEl.value.focus({ preventScroll: true })
   const label = r.detail ? `${name}, ${r.detail}` : name
   follow.value = false
   view.value = { lat: r.lat, lon: r.lon, z: Math.max(view.value.z, 13) }
