@@ -108,3 +108,10 @@ grading (`server/grading.py`) or the builders (`server/roads.py`, `server/railwa
    - Upstream's rule "the default flags are exactly v1.3.1; everything new sits behind a flag" does not hold in this
      fork.
    - The user, 2026-12-03, #261: "yeah retire that".
+11. **Which harness an agent runs on.**
+    - Never use codex.
+    - zai (the pi harness, model GLM 5.4) may be used for read-only investigations only: it reads and reports, and
+      never edits, commits or merges.
+    - Spend tokens sparingly: the plan is nearly used up.
+    - The user, 2026-12-04, #531: "Don't waste tokens we almost out. Dont touch codex but you can use zai for read only
+      investigations"; "Zai = Pi/glm 5.4".
