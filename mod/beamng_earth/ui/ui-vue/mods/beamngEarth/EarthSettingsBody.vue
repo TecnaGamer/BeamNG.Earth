@@ -61,19 +61,23 @@
         :config="optionConfig"
         @valueChanged="val => selectOption(item, val)"
       />
-      <!-- a switch with a consent text (the live air traffic): what is sent and to whom, before it turns on -->
-      <div v-else-if="item.type === 'bool' && consentAsk === item.id" class="earth-consent">
-        <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+      <!-- a switch with a consent text (the live air traffic): the switch stays (off), what is sent and to whom shows beneath it -->
+      <div v-else-if="item.type === 'bool'" class="earth-switch-col">
         <div class="earth-inline">
-          <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+          <BngSwitch
+            :modelValue="config[item.id] === true"
+            @update:modelValue="val => onSwitchChange(item, val)"
+          />
+          <span v-if="item.consent && airPending" class="earth-value">Starting...</span>
+        </div>
+        <div v-if="consentAsk === item.id" :ref="el => { if (el) consentBox = el }" class="earth-consent">
+          <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+          <div class="earth-inline">
+            <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
+            <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+          </div>
         </div>
       </div>
-      <BngSwitch
-        v-else-if="item.type === 'bool'"
-        :modelValue="config[item.id] === true"
-        @update:modelValue="val => onSwitchChange(item, val)"
-      />
       <BngSlider
         v-else-if="item.type === 'float'"
         :min="item.min"
@@ -157,7 +161,7 @@
 </template>
 
 <script setup>
-import { computed, reactive } from "vue"
+import { computed, reactive, watch, nextTick } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
@@ -165,7 +169,7 @@ import {
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
   confirmClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
-  consentAsk, acceptConsent, cancelConsent,
+  consentAsk, acceptConsent, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
@@ -181,6 +185,12 @@ function setHelp(item) { help.value = item }
 function cancelClearCache() { cacheConfirm.value = false }
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
 const numberText = reactive({})
+// the consent box under the air traffic switch: scrolled into view when it opens
+let consentBox = null
+watch(consentAsk, id => {
+  if (!id) return
+  nextTick(() => { if (consentBox && consentBox.scrollIntoView) consentBox.scrollIntoView({ block: "nearest", behavior: "smooth" }) })
+})
 function applyNumber(item) {
   const t = numberText[item.id]
   if (t === undefined) return
@@ -209,6 +219,12 @@ function applyNumber(item) {
 }
 
 .earth-note.is-error { color: var(--bng-add-red-400, #f88); }
+
+.earth-switch-col {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+}
 
 .earth-consent {
   display: flex;
