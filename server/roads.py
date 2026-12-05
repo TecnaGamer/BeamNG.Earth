@@ -7360,6 +7360,39 @@ def _drape_walks_v2(frame, elev, walks, ground):
         wk["drop"] = np.ascontiguousarray(cols[:, 4])
 
 
+def _drape_mapped_walks(frame, elev, walks, ground):
+    """Set the reveal from the ground across the slab, and land its back on the ground."""
+    import sidewalks
+
+    runs, probes = [], []
+    step = WALK_DRAPE_M if ground is None else WALK_GROUND_M
+    fractions = np.array([0., .5, 1.])
+    for walk in walks:
+        pts = densify(np.asarray(walk["pts"], np.float64), step)
+        width = walk["w"]
+        curb, out = sidewalks.run_geometry(pts, walk["side"], width)
+        xy = curb[:, None, :2] + out[:, None, :] * (width * fractions)[None, :, None]
+        probes.append(xy.reshape(-1, 2))
+        runs.append((walk, pts))
+    xy = np.concatenate(probes)
+    if ground is None:
+        la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
+        z = frame.geodetic_to_enu(la, lo, elev(la, lo))[2]
+    else:
+        z = ground(xy[:, 0], xy[:, 1])
+    z = np.asarray(z, np.float64).reshape(-1, 3)
+    start = 0
+    for walk, pts in runs:
+        levels = z[start:start + len(pts)]
+        start += len(pts)
+        slope = walk["w"] * sidewalks.CROSS_SLOPE
+        base = levels[:, 0]
+        top = np.max(levels - slope * fractions, axis=1) + walk["height"]
+        walk["pts"] = np.column_stack((pts[:, :2], base))
+        walk["hv"] = top - base
+        walk["drop"] = top + slope - levels[:, 2] + sidewalks.SINK
+
+
 def drape_walks(frame, elev, walks, ground=None):
     """The sidewalk runs and corner pieces of build_tile's walks put on the ground, in place: z = elev at the curb line,
     as the road mesh's draped edges there. The runs carried the road's centreline z, sampled at its vertices only and
@@ -7372,6 +7405,10 @@ def drape_walks(frame, elev, walks, ground=None):
     2026-10-21: sidewalks on the drawn ground with upstream's road surfaces). One ground call. (Sidewalks v2:
     _drape_walks_v2.)"""
     import sidewalks
+    mapped = [walk for walk in walks if walk.get("mapped")]
+    if mapped:
+        _drape_mapped_walks(frame, elev, mapped, ground)
+        walks = [walk for walk in walks if not walk.get("mapped")]
     if sidewalks.V2:
         for wk in walks:
             if "town" in wk:
@@ -17824,6 +17861,15 @@ def collider_boxes(walks, chunks):
             continue
         curb, outv = sidewalks.run_geometry(wk["pts"], wk["side"], ww)
         if wk.get("europe"):
+            if wk.get("mapped") and "hv" in wk:
+                top_z = curb[:, 2] + wk["hv"] + ww * sidewalks.CROSS_SLOPE
+                drop = wk["drop"]
+                back = curb[:, :2] + outv * (ww + sidewalks.BACK_RUN * drop[:, None])
+                keep = sidewalks.simplify(np.c_[curb, back, top_z], .045)
+                for k, quad in enumerate(sidewalks._slab_quads(curb[keep, :2], back[keep])):
+                    s = slice(keep[k], keep[k + 1] + 1)
+                    precise(quad, np.r_[curb[s, 2], top_z[s], top_z[s] - drop[s]], .05)
+                continue
             top = wk.get("height", sidewalks.CURB_H) + ww * sidewalks.CROSS_SLOPE
             back = curb[:, :2] + outv * (ww + sidewalks.BACK_RUN * top)
             keep = sidewalks.simplify(np.c_[curb, back], .045)
