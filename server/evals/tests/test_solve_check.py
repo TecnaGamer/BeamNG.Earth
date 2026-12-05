@@ -1,0 +1,49 @@
+"""server/evals/solve_check.py: the merge check's own logic (the junction set as earth_eval reads it, a failure's place,
+what is new against a former run); no Earth build.
+
+    python -m pytest tests
+"""
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import solve_check as sc  # noqa: E402
+
+ROOM = ("NotSolved: grade3d: the room between roads beside each other not solved (#319): The HiGHS status code was not "
+        "recognized. (HiGHS Status 15: model_status is Unknown)")
+BLOCK = ("NotSolved: grade3d: block (2, -6) of region (519, 349) at 49.42248, 2.68841 has no answer: its laws and clearances "
+         "cannot hold together with the map's joins (57 paths, 64897 rows, LP {'wall_s': 0.83})")
+
+
+def test_the_junctions_are_the_eval_s_points_with_its_anchors(tmp_path):
+    p = tmp_path / "j.json"
+    p.write_text(json.dumps({"junctions": [
+        {"name": "a", "at": [49.371, 8.6861]},
+        {"name": "b", "at": [35.4, 139.6], "anchor": [35.41, 139.62], "aid": 7},
+        {"name": "c", "anchor": [1.0, 2.0], "xy": [10, 20]}]}), encoding="utf-8")
+    got = sc.junctions(str(p))
+    assert got == [("a", (49.37, 8.69), (49.371, 8.6861), 9), ("b", (35.41, 139.62), (35.4, 139.6), 7)]
+    assert [g[0] for g in sc.junctions(str(p), {"b"})] == ["b"]
+
+
+def test_the_repository_s_set_reads():
+    js = sc.junctions(os.path.join(os.path.dirname(__file__), "..", "junctions.json"))
+    assert len(js) >= 20 and len({j[0] for j in js}) == len(js)
+
+
+def test_a_failure_s_place_is_its_block_or_its_kind():
+    assert sc.failure_key(BLOCK) == "block 2,-6 of region 519,349"
+    assert sc.failure_key(BLOCK.replace("0.83", "1.20")) == sc.failure_key(BLOCK)
+    assert sc.failure_key(ROOM) == sc.failure_key(ROOM.replace("15", "4"))
+    assert sc.failure_key(ROOM) != sc.failure_key(BLOCK)
+
+
+def test_only_a_failure_the_former_run_did_not_have_is_new():
+    before = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "ok", "failures": []},
+              "slow": {"status": "ok", "failures": []}}
+    now = {"a5": {"status": "failed", "failures": [ROOM]}, "comp": {"status": "failed", "failures": [BLOCK]},
+           "slow": {"status": "timeout", "failures": ["no result in 1800 s"]}, "fresh": {"status": "ok", "failures": []}}
+    assert sc.new_failures(now, before) == {"comp": ["block 2,-6 of region 519,349"], "slow": ["timeout"]}
+    # (a failure fixed is not new; nothing failing is nothing new)
+    assert sc.new_failures(before, now) == {}
