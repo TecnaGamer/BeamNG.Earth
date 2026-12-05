@@ -6265,7 +6265,8 @@ def _centred(pos):
     return P
 
 
-def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None):
+def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None,
+                         road_approaches=None, approach_ground=None, approach_paint=None):
     """custom's (tile_buildings') 3dmr.eu models fetched, plus any local (no-3dmr-base, a "local" key -
     road_tile_items') models loaded straight off disk (threedmr.load_local_model, no fetch_model/osm_yaw),
     baked into out_dir and registered in the mod's materials (one per distinct source material a model uses
@@ -6431,7 +6432,15 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
             plate = None
             if surf is not None:
                 try:
-                    plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt)
+                    approaches = [(x - c["xy"][0], y - c["xy"][1], width, material)
+                                  for x, y, width, material, *_ in (road_approaches or {}).get(cid, ())]
+                    local_ground = None
+                    if approaches and approach_ground is not None:
+                        cx, cy = c["xy"]
+                        local_ground = lambda x, y: approach_ground(x + cx, y + cy)
+                    paint = [{**chunk, "n": chunk["n"] - [*c["xy"], 0.]}
+                             for chunk in (approach_paint or {}).get(cid, ())]
+                    plate = threedmr.write_bridge_deck(out_dir, cid, surf, tilt, approaches, local_ground, paint)
                 except Exception:
                     import revisit
 
@@ -6457,6 +6466,8 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                 entries.append(entry)
             if plate is not None:
                 entries.append({"shape": f"{vfs_dir}/{plate['shape']}", "pos": pos_xy})
+                if plate.get("approach"):
+                    entries.append({"shape": f"{vfs_dir}/{plate['approach']}", "pos": pos_xy, "col": False})
                 log.info(
                     "3dmr model %s: deck slab %s (%d tris), ends at %s",
                     cid,
@@ -6491,7 +6502,8 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
     return entries, radii, []
 
 
-def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None):
+def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items=None, origin=None,
+                  road_approaches=None, approach_ground=None, approach_paint=None):
     """(entries, radii) of custom's 3dmr.eu / local models, baked into out_dir (_custom_tile_entries);
     ([], []) without custom footprints or out_dir/vfs_dir. Exposed on its own so a caller that needs
     entries/radii before the road mesh is built can bake the models once here and hand this same
@@ -6501,7 +6513,8 @@ def custom_models(frame, custom, ground, out_dir, vfs_dir, road_ends=None, items
     if not (custom and out_dir and vfs_dir):
         return [], [], []
     return _custom_tile_entries(
-        frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin
+        frame, custom, ground, out_dir, vfs_dir, road_ends=road_ends, items=items, origin=origin,
+        road_approaches=road_approaches, approach_ground=approach_ground, approach_paint=approach_paint
     )
 
 
@@ -6906,13 +6919,15 @@ def bridge_stub_parts(fps, parts):
     return [p for p in parts if not _mostly_under(fps, p[2])]
 
 
-def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None):
+def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None, road_approaches=None):
     """{model id: [(x, y, z)]}: the ends of the mapped bridges (roads.BridgeProfiles.parts: whole, with their deck
     heights - the ground road's where they leave the bridge) under each model bridge of fps, in the tile's frame:
     where the model's deck is to meet the road network (threedmr.bridge_tilt road_ends). A model with no road bridge
     under it (a footbridge: Perth's Elizabeth Quay Bridge, GitHub #1071, its ends sank into the inlet off the deck's
     own ends; a railway's bridge), given frame and ground_xy(x (k,), y (k,)) -> z: the ends of the walkway's or the
-    railway's bridge under it (mapped_bridge_lines) on the ground there."""
+    railway's bridge under it (mapped_bridge_lines) on the ground there. road_approaches, when supplied,
+    also receives the vehicle road ends with their widths and materials."""
+    import roads
     import threedmr
 
     out = {}
@@ -6925,11 +6940,22 @@ def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None):
         box = (centre[0] + float(x.min()), centre[1] + float(y.min()), centre[0] + float(x.max()),
                centre[1] + float(y.max()))
         ends = []
-        for _fid, _spec, xy, z, _lon in bridges.parts(cells, box):
+        for _fid, spec, xy, z, _lon in bridges.parts(cells, box):
             xy = np.asarray(xy, np.float64)[:, :2]
             if len(xy) and threedmr.under_footprint(fp, centre, xy).mean() >= 0.5:
                 ends += [(float(xy[0, 0]), float(xy[0, 1]), float(z[0])),
                          (float(xy[-1, 0]), float(xy[-1, 1]), float(z[-1]))]
+                if (road_approaches is not None and spec is not None and spec.kind in roads.LOOK
+                        and spec.cls in roads.STYLE
+                        and spec.cls not in roads.FOOT_CLASSES | {"cycleway"}):
+                    material = roads.look_of(spec, _fid)["m"] if spec.kind in roads.BUILT else roads.LOOK[spec.kind]["m"]
+                    if len(xy) >= 2:
+                        for at, next_ in ((0, 1), (-1, -2)):
+                            delta = xy[at] - xy[next_]
+                            length = math.hypot(*delta)
+                            if length:
+                                road_approaches.setdefault(mid, []).append((
+                                    *xy[at], spec.width, material, *(delta / length)))
         if not ends and frame is not None and ground_xy is not None:
             tips = []
             for xy in mapped_bridge_lines(frame, cells, box):
@@ -6942,6 +6968,66 @@ def bridge_road_ends(fps, bridges, cells, frame=None, ground_xy=None):
         if ends:
             out[mid] = ends
     return out
+
+
+def bridge_approach_paint(frame, cells, approaches, urban_fn, widths, left_hand, country):
+    """Generate paint from mapped ground roads continuing into a model bridge's approach."""
+    if not approaches:
+        return {}
+    import lanesections
+    import roads
+    import threedmr
+
+    placement = roads.placement_context(cells, urban_fn, widths, left_hand)
+    copies = roads.copies_of(cells)
+    replaced = lanesections.replaced_roads(cells) if lanesections.ON else set()
+    result = {}
+    for mid, ends in approaches.items():
+        tips = np.array([(x, y, dx, dy) for x, y, _, _, dx, dy in ends])
+        reach = threedmr.BRIDGE_APPROACH_MAX_M + max(row[2] for row in ends) / 2
+        bound = np.r_[tips[:, :2].min(axis=0) - reach, tips[:, :2].max(axis=0) + reach]
+        chunks, seen = [], set()
+        for feats in cells:
+            if feats is None or not len(feats):
+                continue
+            specs = roads.road_specs(feats, urban_fn, widths, left_hand)
+            boxes = feats.boxes(frame)
+            for i in np.flatnonzero(np.all(boxes[:, :2] <= bound[2:], axis=1)
+                                    & np.all(boxes[:, 2:] >= bound[:2], axis=1)):
+                spec, fid = specs[i], str(feats.ids[i])
+                if spec is None or spec.kind not in roads.BUILT or fid in seen or fid in replaced:
+                    continue
+                seen.add(fid)
+                for ring in roads.ground_parts(feats, i):
+                    if len(ring) < 2:
+                        continue
+                    ring = placement.ring(frame, feats, i, ring, spec, fid)
+                    e, n = mapgeom.enu_xy(feats, frame, ring)
+                    xy = np.c_[e, n]
+                    d = np.diff(xy, axis=0)
+                    length = np.maximum(np.linalg.norm(d, axis=1), 1e-9)
+                    rel = tips[:, None, :2] - xy[None, :-1]
+                    fraction = np.clip(np.sum(rel * d, axis=2) / length**2, 0., 1.)
+                    close = np.linalg.norm(rel - fraction[:, :, None] * d, axis=2) < 5.0
+                    aligned = np.abs(tips[:, 2:] @ (d / length[:, None]).T) > .85
+                    if not np.any(close & aligned):
+                        continue
+                    road_copies = copies.get(fid, [(feats, i)])
+                    tapers = roads.joint_desc(road_copies, lambda f: roads.road_tapers(f, urban_fn, widths, left_hand))
+                    shifts = roads.joint_desc(road_copies, lambda f: roads.lane_shifts(f, urban_fn, widths, left_hand))
+                    lon, lat = ring.T
+                    ws = roads.taper_widths(spec.width, tapers, lon, lat) if tapers else None
+                    shift = roads.shift_at(shifts, lon, lat) if shifts else None
+                    line = np.c_[xy, np.zeros(len(xy))]
+                    marks = roads.extras(spec, line, float(lon[0]), left_hand, country, roads.lane_tags(feats, i),
+                                         ws, shift, phase=lanesections.phase(feats, i))
+                    for look, width, line in marks:
+                        if look.get("kind") in {"centre", "edge", "lane"}:
+                            for piece in roads.clip_polyline(line, *bound):
+                                chunks.append({**look, "w": width, "n": piece})
+        if chunks:
+            result[mid] = chunks
+    return result
 
 
 def bridge_stub_piers(fps, piers, beams):
