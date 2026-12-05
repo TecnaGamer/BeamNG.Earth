@@ -141,6 +141,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_WARM_READ", "BNGE_RANGE_PAR_BLOCKS", "BNGE_HELPER_RADIUS_M", "BNGE_FIN_WORKER", "BNGE_PROVISIONAL_FOLLOW_S",
     "BNGE_TELEPORT_FULL", "BNGE_PROV_HERE", "BNGE_FAST_BASE_V", "BNGE_PHOTO_PNG", "BNGE_NO_BASE_PACK",
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
+    # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
+    "BNGE_BRIDGE_LANE",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)

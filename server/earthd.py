@@ -1100,6 +1100,21 @@ def warm_cell_key(frame, key, x, y, vx, vy):
     return d
 
 
+def warm_first(keys, n_own, first):
+    """keys (warm_roads' cells in order) with those of first (the bridge-ahead lane's cells, (z, x, y)) that are listed
+    after the car's own n_own cells moved up to just after them, in first's order; the same cells, nothing added."""
+    want = []
+    for c in first:
+        c = tuple(int(v) for v in c)
+        if c not in want:
+            want.append(c)
+    rest = keys[n_own:]
+    up = [k for c in want for k in rest if tuple(k) == c]
+    if not up:
+        return keys
+    return keys[:n_own] + up + [k for k in rest if k not in up]
+
+
 def ahead_points(x, y, vx, vy, tree=None):
     """download_ahead's points (anchor frame): AHEAD_S s ahead on the straight path (AHEAD_MAX_M at most); with the
     car's time-to-reach tree (reach.Tree) at those times along its most probable path (straight on past its end), then
@@ -4444,10 +4459,12 @@ class Server:
         log.info("anchor %d: %d of the first block's %d cells handed to worker processes", anchor.id, n, len(keys))
         return n
 
-    def warm_roads(self, anchor, x, y, vx, vy, tree=None):
+    def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
         """Queue the road plans of the cells the physics block will cover along the player's straight path
         (WARM_STEPS_S; the block's half width + the grading pad), then those within WARM_AROUND. tree: the car's
-        time-to-reach tree (reach.Tree): along its most probable path instead."""
+        time-to-reach tree (reach.Tree): along its most probable path instead. first: map cells (z, x, y) of the
+        bridge-ahead lane's tiles (Connection.bridge_lane): those of them already listed move up to just after the car's
+        own (the first point's) cells; none is added (only the order of the same plans changes)."""
         g = self.grader_for(anchor)
         if g is None:
             return
@@ -4457,6 +4474,7 @@ class Server:
         steps = [max(t, m / v) if v > 1.0 else t for t, m in zip(WARM_STEPS_S, WARM_STEPS_MIN_M)]
         ahead = tree.points_at(steps) if tree is not None else \
             [(x + vx * t, y + vy * t) for t in steps]
+        n_own = None                    # (keys of the first point: the car's own cells)
         for (px, py), r in [(p, reach) for p in ahead] + [((x, y), WARM_AROUND)]:
             la, lo, _ = anchor.frame.enu_to_geodetic(px, py, 0.0)
             la, lo = float(la), float(lo)
@@ -4468,6 +4486,10 @@ class Server:
             for k in near:
                 if k not in keys:
                     keys.append(k)
+            if n_own is None:
+                n_own = len(keys)
+        if first and n_own is not None:
+            keys = warm_first(keys, n_own, first)
         import roadz        # (their lidar read ahead, nearest the player first: no plan waits for it, roadz.prefetch)
         prov = roadz.PROVIDER
         if prov is not None and roadz.PREFETCH_ON:
@@ -12169,6 +12191,7 @@ class Connection:
         self.send(msg)
 
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        self._lane_msg = msg            # (this pose's message: bridge_lane, in _pose_refresh of the same pose)
         self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
@@ -12189,8 +12212,9 @@ class Connection:
     def _pose_refresh(self, aid, tree):
         self.maybe_prefetch()
         self.send_ready_set()
+        first = self.bridge_lane(aid, tree)
         if aid == self.active and self.following:
-            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
+            self.s.warm_roads(self.s.anchors[aid], *self.focus, *self.vel, tree=tree, first=first)
             self.s.warm_imagery(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.download_ahead(self.s.anchors[aid], *self.focus, *self.vel, tree=tree)
             self.s.bake_sync(self.s.anchors[aid], *self.focus)
@@ -12858,6 +12882,57 @@ class Connection:
             finally:
                 d.busy = False
         self.spawn(run())
+
+    def bridge_lane(self, aid, tree):
+        """The bridge-ahead lane (deckspans.lane_pick, tq304): a bridge's road tile on the car's predicted path within
+        deckspans.LANE_S, not yet sent, named in this pose's deckWait when the mod's guard waits on nothing, so the road
+        tracker (tracker_pose, right after this in the same pose: host/pose.rs connection_pose) starts it before older
+        queued tiles (its deck_first rank); returns the map cells of the first LANE_MAX such tiles for warm_roads'
+        order, or None. Called from _pose_refresh, after the reach tree is grown (_pose_blocks). The route it picks from
+        is this pose's own: roads.geo_wanted on the frame, focus, velocity and tree road_geo gets right after (the tree
+        dropped below reach.MIN_V as there; its tile keys are kept per tree, so road_geo's ask is then a lookup); the
+        rule of what it may start is deckspans' (LANE_ON's comment). Scheduling only: the message's other fields, the
+        tracker and every job argument are as without it; off (None, the message untouched) by BNGE_BRIDGE_LANE=0, with
+        no deck guard / map data / snapshot, for another anchor, while not following, on the map, during a teleport,
+        in any generation swap or stale state (deckspans.swap_busy on the tracker, this anchor and this connection:
+        from stale_swap's terrain staging on, Codex r304b), while the guard waits on a tile or while the ground is
+        built."""
+        msg = self.__dict__.pop("_lane_msg", None)
+        d = getattr(self, "decks", None)
+        lane = getattr(d, "lane", None)
+        if msg is None or lane is None or not deckspansmod.LANE_ON or not self.deck_guard \
+                or self.s.mapdata is None or aid != self.active or not self.following or self.map_view \
+                or self.map_open or getattr(self, "teleport_pending", False):
+            return None
+        tr = self.roads
+        if not getattr(tr, "geo", False):
+            return None
+        try:
+            jobs = self.__dict__.get("lane_jobs")
+            if jobs is None:
+                jobs = self.lane_jobs = deckspansmod.LaneJobs()
+            inflight = jobs.inflight(tr)
+            guard = bool(deckspansmod.wait_keys(msg.get("deckWait")))
+            x, y = self.focus
+            vx, vy = self.vel
+            v = math.hypot(vx, vy)
+            frame = self.s.anchors[aid].frame
+            route_tree = tree if v >= reachmod.MIN_V else None      # (road_geo's own rule)
+
+            def car():
+                return roadsmod.geo_wanted(frame, x, y, vx, vy, route_tree)
+            path = deckspansmod.lane_path(tree, x, y, vx, vy, deckspansmod.LANE_S * v)
+            clock = getattr(tr, "clock", None) or time.monotonic
+            key, plan = deckspansmod.lane_pick(tr, aid, x, y, vx, vy, lane, path, car, guard, self.terrain_wait > 0,
+                                               clock(), inflight, anchor=self.s.anchors[aid], conn=self)
+        except Exception as e:          # (no lane: today's order)
+            log.debug("bridge lane: %s: %s", type(e).__name__, e)
+            return None
+        if key is not None:
+            msg["deckWait"] = [geotilesmod.key(*key)]
+            jobs.named(key)
+            d.stats["lane"] = d.stats.get("lane", 0) + 1
+        return [geotilesmod.tile_cell(*k) for k in plan] or None
 
     def sea_tiles(self, aid, x, y):
         """Send the mod the water tiles around the player (seatiles.plan and plan_lakes; its sea.lua),

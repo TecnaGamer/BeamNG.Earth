@@ -91,6 +91,8 @@ NO_OUTPUT = {
     "BNGE_SAMPLE": "a sampling profiler",
     "BNGE_STACK_DUMP_S": "stack dumps",
     "BNGE_TRACEMALLOC": "memory tracing",
+    "BNGE_BRIDGE_LANE": "the bridge-ahead lane: which road tile starts first and the plans-ahead order (scheduling, "
+                        "deckspans.LANE_ON; tq304)",
 }
 
 NAME = re.compile(r"BNGE_[A-Z0-9_]*[A-Z0-9]")
@@ -164,6 +166,22 @@ class EnvReadTest(unittest.TestCase):
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""
     return types.SimpleNamespace(release="2026-test", osm_tags_build=lambda network=True: "layercake")   # (versions() asks it)
+
+
+class BridgeLaneKeyTest(unittest.TestCase):
+    """BNGE_BRIDGE_LANE (deckspans.LANE_ON: which road tile starts first) enters no terrain block or chunk key: unset,
+    0, 1 and '' give one blockcache.env_key(); another BNGE_ setting still moves it (Codex r304 P1)."""
+
+    def test_route_only_switch_keys_as_unset(self):
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+        for value in ("0", "1", "", "off"):
+            with mock.patch.dict(os.environ, dict(base, BNGE_BRIDGE_LANE=value), clear=True):
+                self.assertEqual(blockcache.env_key(), unset, value)
+        with mock.patch.dict(os.environ, dict(base, BNGE_BRIDGE_LANE="0", BNGE_SOME_OUTPUT_SETTING="1"), clear=True):
+            self.assertNotEqual(blockcache.env_key(), unset, "another BNGE_ setting still keyed")
 
 
 class ElevationKeyTest(unittest.TestCase):
