@@ -15,6 +15,33 @@ fn pt2(j: &J) -> Vec<P> {
 }
 
 #[test]
+fn product_error_is_the_correctly_rounded_residual_without_fma() {
+    assert!(!include_str!("../geom.rs").contains("mul_add("), "a fused multiply-add is back in geom.rs");
+    let mut x = 0x9E37_79B9_7F4A_7C15u64; // xorshift64
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        // either sign, a full mantissa, 2^0 down to 2^-400 (hypot's scaled sides are <= 1)
+        let m = f64::from_bits((x >> 12) | (1023u64 << 52));
+        let e = (x >> 1) % 401;
+        let v = m * 0.5 * f64::from_bits((1023 - e) << 52);
+        if x & 1 == 0 { v } else { -v }
+    };
+    for i in 0..200_000 {
+        let a = next();
+        let b = match i % 3 {
+            0 => a,  // the squares of the scaled sides
+            1 => -a, // the square of the root, negated
+            _ => next(),
+        };
+        let p = a * b;
+        // (== and not bits: a zero residual may differ in sign, and hypot only adds it to a sum)
+        assert!(product_error(a, b, p) == libm::fma(a, b, -p), "{a:e} * {b:e}");
+    }
+}
+
+#[test]
 fn small_functions_are_bit_identical() {
     let d = load();
     let u = d.get("units").unwrap();

@@ -11,6 +11,20 @@ pub const COLLINEAR_M: f64 = 0.05; // m: a vertex this close to the line of its 
 pub const MIN_AREA_M2: f64 = 2.0; // footprints smaller than this are not drawn
 pub const MAX_VERTS: usize = 64; // more than this: simplified
 
+/// The rounding error `a * b - p` of `p = a * b`, exactly (Veltkamp's split, Dekker's two-product): plain
+/// multiplications and subtractions, which Rust never fuses, so no CPU runs a hardware FMA here.
+/// shortcut: exact while |a|, |b| < 2^996 and |a * b| > 2^-969; hypot's inputs are scaled to <= 1, and only a side
+/// under 2^-484 of the other one is below that (never in metres).
+pub(crate) fn product_error(a: f64, b: f64, p: f64) -> f64 {
+    let split = |v: f64| {
+        let t = 134_217_729.0 * v; // 2^27 + 1
+        let hi = t - (t - v);
+        (hi, v - hi)
+    };
+    let ((ah, al), (bh, bl)) = (split(a), split(b));
+    al * bl - (((p - ah * bh) - al * bh) - ah * bl)
+}
+
 /// `math.hypot(x, y)` as CPython 3.12 computes it (scaled, with the square's rounding error carried along).
 pub fn hypot(x: f64, y: f64) -> f64 {
     let (ax, ay) = (x.abs(), y.abs());
@@ -36,7 +50,7 @@ pub fn hypot(x: f64, y: f64) -> f64 {
     for v in [ax, ay] {
         let v = v * scale;
         let hi = v * v;
-        let lo = v.dmul_add(v, -hi);
+        let lo = product_error(v, v, hi);
         let s = csum + hi;
         let s_lo = (csum - s) + hi;
         csum = s;
@@ -45,7 +59,7 @@ pub fn hypot(x: f64, y: f64) -> f64 {
     }
     let mut h = (csum - 1.0 + (frac1 + frac2)).sqrt();
     let hi = -h * h;
-    let lo = (-h).dmul_add(h, -hi);
+    let lo = product_error(-h, h, hi);
     let s = csum + hi;
     let s_lo = (csum - s) + hi;
     csum = s;
