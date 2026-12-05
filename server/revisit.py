@@ -569,7 +569,15 @@ def switch_on(name, log=None):
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
 KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
-                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false"),
+                  # (on by default: a footbridge tested against every carriageway near its rail tile, railways.FOOT_CLEAR)
+                  "BNE_FOOT_CLEAR": ("off", "0", "no", "false"),
+                  # (on by default: a rail bridge's ends carried over a motorway's lanes, railways.END_CLEAR_ON; its
+                  # piers kept off a motorway's verge, railways.PIER_SHOULDER_ON)
+                  "BNE_RAIL_END_CLEAR": ("off", "0", "no", "false"),
+                  "BNE_PIER_SHOULDER": ("off", "0", "no", "false"),
+                  # (on by default: no platform slab over a bridge's drop, railstationmesh.ON_GROUND)
+                  "BNE_PLATFORM_ON_GROUND": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -932,6 +940,8 @@ _switches = []
 # A change that makes one of these reach the plans or facts must take it off this list in the same commit.
 PLAN_NEUTRAL = {
     "BNE_DECK_PIECES": "roads.write_tile: partitions the finished bridge mesh for collision, after planning",
+    "BNE_FOOT_CLEAR": "railways.foot_clear: the carriageways a rail tile's footbridges are tested against (earthfast "
+                      "rail_tile_mesh, footbridges.add), nothing planned",
     "BNE_ROADSIGNS": "roadsigns.ON: the sign tiles' road signs (signstream), never the roads layer, plans or facts",
     "BNE_NL_ROADSIGNS": "roadsigns.NL_ON: the Dutch sign system in the sign tiles (roadsigns.system), as above",
     "BNE_WATERTIGHT": "shells.ON: closed collision / building / deck meshes (cdae, buildings, roadmesh): tiles only",

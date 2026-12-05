@@ -77,7 +77,7 @@ NAME_TABLES = {("revisit", "PLAN_NEUTRAL"), ("revisit", "NOT_SWITCHES"), ("exper
 # "Aerial photos" is BNE_GEN_GROUND=off); proven plan-neutral like the Experimental ones
 PAGE_SWITCHES = {"BNE_GEN_GROUND": {"BNE_GEN_GROUND": "off"}}
 # Operator switches with the same tile-only key semantics.
-TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"}}
+TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"}, "BNE_FOOT_CLEAR": {"BNE_FOOT_CLEAR": "off"}}
 # What a listed switch's gated code may write or hand on beyond its locals, with why the planning never sees it; each
 # entry is checked (test_allowed_gated_state_is_never_planning_input): a written attribute or module name is never
 # loaded by a planning function, a call's callee or item kind never runs or is read in the planning.
@@ -149,8 +149,6 @@ NOT_LISTED = {
     "BNE_TUNNEL_ROAD_OVER": "road tiles' tunnel entrances only (portals.fit: the headwall's top under a road crossing "
                             "over the mouth); not yet proven plan-neutral both ways, so it stays keyed with the "
                             "Revamped roads setting",
-    "BNE_FOOT_CLEAR": "railway tiles only (railways.FOOT_CLEAR: a footbridge that cannot clear drops its walls over the "
-                      "road); not yet proven plan-neutral both ways, so it stays keyed with the Revamped roads setting",
     "BNE_RACEWAY_PROPS": "road tiles' props only (furniture.RACEWAY_PROPS: no street poles, wires or lamps along a "
                          "racetrack); comes with the Revamped roads setting, whose other switches the plans read, so "
                          "not proving it plan-neutral costs no shared plans; it stays keyed",
@@ -877,6 +875,32 @@ class KeysTest(unittest.TestCase):
             self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), base)
         for spelling in ("0", " NO ", "false"):
             self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), off)
+
+    def test_foot_clear_keys(self):
+        """BNE_FOOT_CLEAR (on by default, rail tiles only): off keys the tiles apart, never the plans or facts."""
+        base = self.keys({})
+        off = self.keys({"BNE_FOOT_CLEAR": "off"})
+        for key in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertEqual(off[key], base[key], key)
+        for key in ("switches", "code", "other_kind"):
+            self.assertNotEqual(off[key], base[key], key)
+        for spelling in ("on", "1", ""):
+            self.assertEqual(self.keys({"BNE_FOOT_CLEAR": spelling}), base)
+        for spelling in ("0", " NO ", "false"):
+            self.assertEqual(self.keys({"BNE_FOOT_CLEAR": spelling}), off)
+
+    def test_foot_clear_reads_the_off_spellings(self):
+        """railways.FOOT_CLEAR is off at exactly the spellings the key reads as off (KEYED_ONLY_OFF)."""
+        import importlib
+        import railways
+        try:
+            for spelling, on in (("", True), ("on", True), ("1", True), ("off", False), (" OFF ", False),
+                                 ("0", False), ("no", False), ("false", False)):
+                with self.subTest(spelling=spelling), mock.patch.dict(os.environ, {"BNE_FOOT_CLEAR": spelling}):
+                    self.assertIs(importlib.reload(railways).foot_clear(), on)
+                    self.assertEqual(revisit.keyed_env("BNE_FOOT_CLEAR"), not on)
+        finally:
+            importlib.reload(railways)
 
     def test_the_settings_page_neutral_ones(self):
         """The settings page's switches whose variables are all listed keep the archives (the user's tester)."""
