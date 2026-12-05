@@ -452,293 +452,372 @@ do
   G.newFrame(g)
   T.check(#g.spans == 0 and g.aid == nil, 'a new frame: no spans until the next message')
 end
+-- The diagnostics' whole invariant (tq280 round 3): they never change what the guard does. Two guards walked in lockstep
+-- through the same inputs, one with G.DIAG on and one off, every frame: the same mode, engine calls (velocity scales,
+-- holds, set-backs), terrain queries, guard log lines (main's three: held, let go, set back) and guard state (every field of g but the
+-- diagnostics' own g.diag; the spans' cached abutment heights included). The walk: the six cases of Codex r280b first
+-- (two tiles within the limiter's gap, a one-frame pause, a rescue on another span, a mission exit and an update failure
+-- while braking, a perpendicular pass before the terrain is graded, supported driving down a deck dip), then random steps.
+do
+  local fmt, abs = string.format, math.abs
+  local FRAME = 1 / 60
+  -- (the diagnostics' own fields: this round's g.diag; round 2's, so the test runs against f06b360b8 too)
+  local DIAGKEYS = { diag = true, logT = true, lg = true, fzId = true, fzT = true, fzRel = true }
+  local function ser(v, out, seen, path)
+    local t = type(v)
+    if t == 'number' then out[#out + 1] = fmt('%.17g', v)
+    elseif t ~= 'table' then out[#out + 1] = tostring(v)
+    elseif seen[v] then out[#out + 1] = '@' .. seen[v]
+    else
+      seen[v] = path
+      local ks = {}
+      for k in pairs(v) do if not (path == 'g' and DIAGKEYS[k]) then ks[#ks + 1] = k end end
+      table.sort(ks, function(a, b) if type(a) == type(b) then return a < b end return type(a) < type(b) end)
+      out[#out + 1] = '{'
+      for _, k in ipairs(ks) do
+        out[#out + 1] = tostring(k) .. '='
+        ser(v[k], out, seen, path .. '.' .. tostring(k))
+        out[#out + 1] = ','
+      end
+      out[#out + 1] = '}'
+    end
+  end
+  local function guardLine(text)
+    return text:find('went into the gap', 1, true) or (text:find('not loaded after', 1, true)
+      and text:find(': let go', 1, true)) or text:find('deck guard: held ', 1, true)
+  end
+  local realLog, realSpawn = log, rawget(_G, 'spawn')
+  local cur = nil
+  log = function(lvl, tag, text)
+    if guardLine(text) then cur.calls[#cur.calls + 1] = lvl .. ' ' .. text; return end
+    cur.diag = cur.diag + 1
+    for kind, pat in pairs({ brake = 'braking for a bridge', nohold = 'could not hold', ended = 'hold ended',
+        below = 'below the deck line' }) do
+      if text:find(pat, 1, true) then cur.kinds[kind] = (cur.kinds[kind] or 0) + 1 end
+    end
+  end
+  spawn = { safeTeleport = function(veh, pos)
+    cur.calls[#cur.calls + 1] = fmt('t %.17g %.17g %.17g', pos.x, pos.y, pos.z)
+    cur.tp = { pos.x, pos.y, pos.z }
+  end }
+  local function side(on)
+    local s = { on = on, diag = 0, kinds = {}, calls = {}, paused = false, mode = 'n' }
+    s.veh = { applyClusterVelocityScaleAdd = function(_, id, sc)
+      s.calls[#s.calls + 1] = fmt('v%d %.17g', id, sc)
+      if id == -1 then s.scale = sc end
+    end }
+    s.holds = {
+      n = { paused = function() return s.paused end,
+        pause = function(p) s.calls[#s.calls + 1] = 'p' .. tostring(p); s.paused = p end },
+      p = { paused = function() return true end, pause = function(p) s.calls[#s.calls + 1] = 'P' .. tostring(p) end },
+    }
+    s.ctx = { anchorId = 1, getVeh = function() return s.veh end, hold = s.holds.n }
+    return s
+  end
+  -- (the diagnostics' calls counted, their errors too: update pcalls them, an error there must not hide in the test)
+  local derr, dcalls, orig = {}, 0, {}
+  for _, name in ipairs({ '_diagActing', '_diagEnded', '_diagLook' }) do
+    local f = G[name]
+    orig[name] = f
+    if f then
+      G[name] = function(...)
+        dcalls = dcalls + 1
+        local ok, e = pcall(f, ...)
+        if not ok then derr[#derr + 1] = name .. ': ' .. tostring(e) end
+      end
+    end
+  end
+  -- (the walk with the limiter as shipped, then letting every line out: every diagnostic path taken)
+  for _, gap in ipairs({ 5, 0 }) do
+    G.LOG_GAP_S = gap
+    local SA, SB = side(true), side(false)
+    local SIDES = { SA, SB }
+    -- the world: span A along y = 0 and span B along y = 500 (x 300 to 360, both ends on the ground) over a valley at 2 m,
+    -- the ground round them 10 m (graded) or 3 m (not yet: prov); 20 m road tiles, missing where miss; no ground past x 2000
+    local w = { prov = false, miss = {}, boom = false }
+    local function ground(x, y)
+      if x > 2000 then return nil end
+      if x > 303 and x < 357 and (abs(y) < 30 or abs(y - 500) < 30) then return 2 end
+      return w.prov and 3 or 10
+    end
+    local grid = { xy = function(x, y) return x / 20, y / 20 end,
+      at = function(ix, iy)
+        local k = ix .. '_' .. iy
+        if w.miss[k] then return 'missing', 'c' .. k end
+        return 'ready'
+      end }
+    local function groundAt(x, y)
+      cur.ng = cur.ng + 1                   -- (terrain queries: in the trace, so the diagnostics ask none)
+      if w.boom then error('terrain query failed (test)') end
+      return ground(x, y)
+    end
+    local SPANS, ABUT = { SPAN, { 300, 500, 330, 500, 360, 500 } }, { 3, 3 }
+    local function fresh()
+      for _, s in ipairs(SIDES) do
+        s.g = G.new()
+        G.onSpans(s.g, { anchorId = 1, spans = SPANS, abut = ABUT }, 1)
+        s.failed, s.paused = false, false
+      end
+    end
+    fresh()
+    local pl = { x = 150, y = 0, z = 10.5, vx = 30, vy = 0, vehicleId = 1 }
+    local car = { fall = false, vz = 0, zr = 0 }
+    local clock, frames, bad, label = 3, 0, nil, ''
+    local others = false
+    local function frame(dt)
+      clock = clock + dt
+      frames = frames + 1
+      if not SA.paused then
+        pl.x, pl.y = pl.x + pl.vx * dt, pl.y + pl.vy * dt
+        if car.fall then
+          car.vz = car.vz - 9.8 * dt
+          pl.z = pl.z + car.vz * dt
+          local gz = ground(pl.x, pl.y)
+          if gz and pl.z < gz + 0.5 then pl.z, car.fall, car.vz = gz + 0.5, false, 0 end
+        else
+          pl.z = pl.z + car.zr * dt
+        end
+      end
+      for _, s in ipairs(SIDES) do
+        cur, s.calls, s.tp, s.scale, s.ng = s, {}, nil, nil, 0
+        G.DIAG = s.on
+        local g, c = s.g, s.ctx
+        c.clock, c.dtReal, c.dtSim, c.pl, c.grid, c.groundAt = clock, dt, s.paused and 0 or dt, pl, grid, groundAt
+        local mode
+        if s.failed then
+          mode = 'failed'
+        elseif others or (s.paused and not g.held) then   -- (core: another's pause, the car being placed)
+          if g.mode ~= 'off' then pcall(G.release, g, c.hold); g.mode, g.danger = 'off', nil end
+          mode = 'others'
+        else
+          local ok, r = pcall(G.update, g, c)
+          if ok then mode = r else s.failed = true; pcall(G.release, g, c.hold); g.mode = 'off'; mode = 'error' end
+        end
+        local out = { tostring(mode), '|', table.concat(s.calls, ';'), '|', s.ng, '|' }
+        ser(g, out, {}, 'g')
+        s.trace = table.concat(out)
+      end
+      G.DIAG = true
+      if not bad and SA.trace ~= SB.trace then
+        local a, b = SA.trace, SB.trace
+        local i = 1
+        while i <= #a and a:sub(i, i) == b:sub(i, i) do i = i + 1 end
+        bad = fmt('frame %d (%s) at char %d:\n    on:  ...%s\n    off: ...%s', frames, label, i,
+          a:sub(math.max(1, i - 120), i + 60), b:sub(math.max(1, i - 120), i + 60))
+      end
+      if SA.tp then
+        pl.x, pl.y, pl.z, pl.vx, pl.vy, car.fall, car.vz, car.zr = SA.tp[1], SA.tp[2], SA.tp[3], 0, 0, false, 0, 0
+      elseif SA.scale then
+        pl.vx, pl.vy = pl.vx * SA.scale, pl.vy * SA.scale
+      end
+    end
+    local function run(s) local t = clock + s; while clock + FRAME <= t + 1e-9 do frame(FRAME) end end
+    local function pose(x, y, z, vx, vy, fall, zr)
+      pl.x, pl.y, pl.z, pl.vx, pl.vy = x, y, z, vx, vy
+      car.fall, car.vz, car.zr = fall or false, 0, zr or 0
+    end
+    local function miss(...) w.miss = {}; for _, k in ipairs({ ... }) do w.miss[k] = true end end
+    local function hold(m) for _, s in ipairs(SIDES) do s.mode = m; s.ctx.hold = s.holds[m] end end
+    local function othersFrame() others = true; frame(FRAME); others = false end
+    -- the six cases of Codex r280b
+    label = 'perpendicular pass, then graded terrain, then the approach'
+    w.prov = true; miss('16_0'); pose(330, -60, 10.5, 0, 30); run(4)
+    w.prov = false; pose(150, 0, 10.5, 30, 0); run(3)
+    label = 'two tiles within LOG_GAP_S'
+    fresh(); miss('15_0', '16_0'); pose(150, 0, 10.5, 30, 0); run(4); w.miss['15_0'] = nil; run(2); w.miss = {}; run(1)
+    label = 'a one-frame pause while braking'
+    fresh(); miss('16_0'); pose(150, 0, 10.5, 30, 0); run(3); othersFrame(); run(1); w.miss = {}; run(0.5)
+    label = 'a rescue on another span'
+    fresh(); miss('16_0', '16_25'); pose(150, 0, 10.5, 30, 0); run(3)
+    pose(300, 500, 10.5, 25, 0); run(0.5); car.fall = true; run(2)
+    label = 'mission exit and an update failure while braking'
+    fresh(); miss('16_0'); pose(150, 0, 10.5, 30, 0); run(3); fresh(); run(1)
+    pose(150, 0, 10.5, 30, 0); run(3); w.boom = true; frame(FRAME); w.boom = false; run(1); fresh()
+    label = 'supported driving down a deck dip'
+    miss(); pose(300, 0, 10.5, 25, 0); run(0.5); car.zr = -4; run(1); car.zr = 0; run(1)
+    -- (and two more, so that the walk makes every diagnostic line: a hold the tile ends, a fall off a loaded span)
+    label = 'held, then the tile came'
+    fresh(); miss('16_0'); pose(150, 0, 10.5, 30, 0); run(1); pose(285, 0, 10.5, 40, 0); run(0.5); miss(); run(0.5)
+    label = 'off a loaded span, the guard idle'
+    fresh(); pose(300, 0, 10.5, 25, 0); run(0.5); car.fall = true; run(2)
+    -- then random steps
+    local seed = 280280
+    local function rnd(n) seed = (seed * 16807) % 2147483647; return seed % n end
+    local cells = { '15_0', '16_0', '17_0', '15_25', '16_25', '17_25' }
+    local poses = {
+      { 150, 0, 10.5, 30, 0 }, { 520, 0, 10.5, -30, 0 }, { 150, 500, 10.5, 30, 0 }, { 290, 0, 10.5, 0.1, 0 },
+      { 285, 0, 10.5, 40, 0 }, { 330, -60, 10.5, 0, 30 }, { 250, 0, 2.5, 30, 0 }, { 310, 0, 10.5, 25, 0 },
+      { 310, 500, 10.5, 25, 0 }, { -3000, 0, 10.5, 30, 0 }, { 200, 0, 30, 45, 0 }, { 345, 0, 6.5, 25, 0 },
+      { 2100, 0, 10.5, 30, 0 }, { 300, 0, 10.5, 25, 0, 0, -4 } }
+    local vid = 1
+    for step = 1, 500 do
+      local ev = rnd(18)
+      label = 'random step ' .. step .. ' event ' .. ev
+      if ev <= 1 then local c = cells[rnd(#cells) + 1]; w.miss[c] = (not w.miss[c]) or nil
+      elseif ev <= 4 then
+        local p = poses[rnd(#poses) + 1]
+        pose(p[1], p[2], p[3], p[4], p[5], rnd(4) == 0, p[7])
+      elseif ev == 5 then othersFrame()
+      elseif ev == 6 then othersFrame(); clock = clock + rnd(30)
+      elseif ev == 7 then vid = vid + 1; pl.vehicleId = vid
+      elseif ev == 8 then for _, s in ipairs(SIDES) do G.newFrame(s.g); G.onSpans(s.g, { anchorId = 1, spans = SPANS,
+        abut = ABUT }, 1) end
+      elseif ev == 9 then G.setEnabled(not G.ON)
+      elseif ev == 10 then hold(({ 'n', 'p', 'none' })[rnd(3) + 1]); if SA.mode == 'none' then for _, s in ipairs(SIDES)
+        do s.ctx.hold = nil end end
+      elseif ev == 11 then w.prov = not w.prov
+      elseif ev == 12 then fresh()
+      elseif ev == 13 then w.boom = true; frame(FRAME); w.boom = false; if rnd(2) == 0 then fresh() end
+      elseif ev == 14 then frame(0.3)
+      elseif ev == 15 then for _, s in ipairs(SIDES) do s.ctx.anchorId = (s.ctx.anchorId == 1) and 2 or 1 end
+      elseif ev == 16 then for _, s in ipairs(SIDES) do s.paused = false end      -- (the player resumed by hand)
+      else frame(0) end                                                           -- (a frame with no time)
+      run(0.1 + rnd(10) / 10)
+    end
+    G.setEnabled(true)
+    for _, s in ipairs(SIDES) do s.ctx.anchorId = 1 end
+    T.check(bad == nil, 'the diagnostics never change the guard (DIAG on and off, ' .. frames .. ' frames): '
+      .. tostring(bad))
+    T.check(SB.diag == 0, 'diagnostics off: no diagnostic line (' .. SB.diag .. ')')
+    local k = SA.kinds
+    T.check((k.brake or 0) > 0 and (k.nohold or 0) > 0 and (k.ended or 0) > 0 and (k.below or 0) > 0,
+      fmt('the walk makes every diagnostic line: brake %d, could not hold %d, hold ended %d, below the line %d',
+        k.brake or 0, k.nohold or 0, k.ended or 0, k.below or 0))
+    print(fmt('  equivalence walk: %d frames; diagnostic lines %d (brake %d, could not hold %d, hold ended %d, below %d)',
+      frames, SA.diag, k.brake or 0, k.nohold or 0, k.ended or 0, k.below or 0))
+  end
+  G.LOG_GAP_S = 5
+  for name, f in pairs(orig) do G[name] = f end
+  log, spawn, G.DIAG = realLog, realSpawn, true
+  T.check(#derr == 0 and dcalls > 0, 'the diagnostics ran (' .. dcalls .. ' calls) without an error: '
+    .. table.concat(derr, '; ', 1, math.min(#derr, 3)))
+end
 
--- diagnostic log lines (tq280): state changes only, rate limited, no coordinates; a fake clock, every frame updated as
--- core does unless a test skips some (a pause by something else)
+-- the diagnostic lines themselves (tq280): at the moments the guard acts, standalone (no episode), rate limited, no
+-- coordinates, never a claim of a fall; a fake clock, every frame updated as core does
 do
   local lines = {}
-  local realLog, realFormat = log, string.format
-  local hook = nil
-  log = function(lvl, tag, text) lines[#lines + 1] = { lvl, text }; if hook then hook(lvl, text) end end
-  local function count(pat) local n = 0 for _, l in ipairs(lines) do if l[2]:find(pat) then n = n + 1 end end return n end
-  local function last(pat) local r = nil for _, l in ipairs(lines) do if l[2]:find(pat) then r = l[2] end end return r end
-  local function keyOf(text) return text:match('road tile ([^%s%)]+)') end
+  local realLog, realFormat, realSpawn = log, string.format, rawget(_G, 'spawn')
+  spawn = { safeTeleport = function() end }
+  log = function(lvl, tag, text) lines[#lines + 1] = { lvl, text } end
+  local function count(pat) local n = 0 for _, l in ipairs(lines) do if l[2]:find(pat, 1, true) then n = n + 1 end end return n end
+  local function last(pat) local r = nil for _, l in ipairs(lines) do if l[2]:find(pat, 1, true) then r = l[2] end end return r end
   local FRAME = 1 / 60
-  local function mk(w, grid)
+  local function mk(w)
     local veh = { applyClusterVelocityScaleAdd = function() end }
-    local paused = false
-    local hold = { paused = function() return paused end, pause = function(on) paused = on end }
+    local hold = { p = false }
+    hold.paused = function() return hold.p end
+    hold.pause = function(on) hold.p = on end
     local pl = { x = 150, y = 0, z = 10.5, vx = 30, vy = 0, vehicleId = 1 }
     local ctx = { clock = 3, dtSim = FRAME, dtReal = FRAME, pl = pl, anchorId = 1, getVeh = function() return veh end,
-      deckAt = w.deckAt, grid = grid, groundAt = w.groundAt, hold = hold }
-    return ctx, pl
+      deckAt = w.deckAt, groundAt = w.groundAt, hold = hold }
+    return ctx, pl, hold
   end
-  -- every frame updated until clock t
   local function run(g, ctx, t)
     ctx.dtReal, ctx.dtSim = FRAME, FRAME
     while ctx.clock + FRAME <= t + 1e-9 do ctx.clock = ctx.clock + FRAME; G.update(g, ctx) end
   end
-  -- a tile grid of C m cells, missing where miss['<ix>_<iy>'] (key 'c<ix>_<iy>')
-  local function cellGrid(C, miss)
-    return { miss = miss, xy = function(x, y) return x / C, y / C end,
-      at = function(ix, iy)
-        local k = ix .. '_' .. iy
-        if miss[k] then return 'missing', 'c' .. k end
-        return 'ready', 'c' .. k
-      end }
-  end
-  -- (a) braking, then the tile arrived, with the wait
+  -- braking starts: one line, info, the tile key, the span's length, no coordinates; a hold the tile ends: one line
   do
     local w = world()
     local ctx, pl = mk(w)
     local g = guard({ SPAN })
-    run(g, ctx, 13)
-    T.check(count('braking for a bridge') == 1, 'one braking line for one episode: ' .. count('braking for a bridge'))
-    T.check(lines[1][1] == 'I' and lines[1][2]:find('g17_1_2', 1, true), 'info level, with the tile key')
-    T.check(not lines[1][2]:find('300') and not lines[1][2]:find('%-?%d+%.%d'), 'no coordinates in the line')
-    pl.x, pl.vx = 290, 0.1
-    run(g, ctx, 15)
-    w.ready = true
-    run(g, ctx, 15.5)
-    T.check(count('arrived after') == 1, 'arrival logged once')
-    T.check((last('arrived after') or ''):find('g17_1_2 of a bridge ahead arrived after 12 s', 1, true),
-      'with the tile and the wait: ' .. tostring(last('arrived after')))
-    local n = #lines
-    run(g, ctx, 20)
-    T.check(#lines == n and g.lg == nil, 'idle frames log nothing')
-  end
-  -- (c) cannot hold; give up
-  do
-    lines = {}
-    local w = world()
-    local ctx, pl = mk(w)
-    local g = guard({ SPAN })
-    ctx.hold = { paused = function() return true end, pause = function() end }
+    run(g, ctx, 6)
+    T.check(count('braking for a bridge') == 1, 'one line when braking starts: ' .. count('braking for a bridge'))
+    local b = last('braking for a bridge') or ''
+    T.check(lines[1][1] == 'I' and b:find('g17_1_2', 1, true) and b:find('span 60 m long', 1, true),
+      'info level, the tile key and the span: ' .. b)
+    T.check(not b:find('300', 1, true) and not b:find('%d%.%d'), 'no coordinates in the line')
     pl.x, pl.vx = 285, 40
-    ctx.dtReal, ctx.dtSim = 0.3, 0.3
-    for i = 1, 5 do ctx.clock = 3 + i * 0.3; G.update(g, ctx) end
-    T.check(count('not holding the car') == 1 and count('already paused') == 1, 'could not hold: one line')
-    lines = {}
-    pl.vx = 0.1
+    run(g, ctx, 6.5)
+    T.check(g.held and count('braking for a bridge') == 1 and count('could not hold') == 0,
+      'held: the guard\'s own line, no second braking line')
     ctx.dtReal = 1
-    for i = 1, 60 do ctx.clock = 5 + i; G.update(g, ctx) end
-    T.check(count('let go') == 1, 'give-up: one line')
+    for i = 1, 3 do ctx.clock = ctx.clock + 1; G.update(g, ctx) end
+    w.ready = true
+    run(g, ctx, ctx.clock + 0.5)
+    T.check(not g.held and count('hold ended') == 1, 'the tile came: the hold ended, one line')
+    T.check((last('hold ended') or ''):find('after %d+ s waiting %(no gap ahead any more'), tostring(last('hold ended')))
+    local n = #lines
+    run(g, ctx, ctx.clock + 5)
+    T.check(#lines == n, 'idle frames log nothing')
   end
-  -- the car leaves the approach with the tile still missing
-  do
+  -- a hold it could not make: the reason from the hold branch's own test (no pause control, already paused, resumed)
+  for _, case in ipairs({ { 'no pause control', nil }, { 'the game already paused', true }, { 'resumed by hand', false } }) do
     lines = {}
     local w = world()
-    local ctx, pl = mk(w)
+    local ctx, pl, hold = mk(w)
     local g = guard({ SPAN })
-    run(g, ctx, 3.5)
-    pl.x, pl.vx = -3000, 30
-    run(g, ctx, 4)
-    T.check(count('without the tile') == 1 and count('left its approach') == 1 and count('arrived') == 0,
-      'left with the tile missing: one line')
+    if case[2] == nil then ctx.hold = nil else hold.p = case[2] end
+    if case[2] == false then g.vehId, g.resumedAt = 1, 3 end      -- (the same car: resumed by hand a moment ago)
+    pl.x, pl.vx = 285, 40
+    run(g, ctx, 3.3)
+    T.check(count('could not hold') == 1 and count(case[1]) == 1, 'could not hold (' .. case[1] .. '): one line '
+      .. tostring(last('could not hold')))
   end
-  -- (d) a possible fall (Codex r280 P2: one rule, RESCUE_DROP against the deck line, in the air)
+  -- off a loaded span, the guard idle: one line, under the line by so much, no claim of a fall
   do
     lines = {}
     local w = world({ ready = true })
     local g = guard({ SPAN })
-    look(g, w, 320, 0, 10.5, 30, 0, 100)
-    look(g, w, 335, 0, 10.5, 30, 0, 100.5)
-    look(g, w, 345, 0, 6.5, 30, 0, 101)        -- (3.5 m under the line, 4.5 m over the valley floor)
-    T.check(#lines == 1, 'a fall off the deck, seen in the air 3.5 m under it: one line')
-    T.check(not (last('possible fall') or ''):find('%d+%.%d') and not (last('possible fall') or ''):find('345'),
-      'no coordinates in the fall line')
-    T.check((last('') or ''):find('possible fall', 1, true), 'named a possible fall')
-    look(g, w, 350, 0, 4, 30, 0, 101.25)
-    look(g, w, 352, 0, 2.5, 30, 0, 101.5)
-    T.check(#lines == 1, 'not repeated')
-    -- landed with no look in the air: none (the rule wants the car seen in the air)
+    local ctx, pl = mk(w)
+    pl.x, pl.vx = 300, 25
+    run(g, ctx, 3.5)
+    local zf, vz = pl.z, 0
+    for _ = 1, 90 do
+      ctx.clock = ctx.clock + FRAME
+      pl.x, vz = pl.x + 25 * FRAME, vz - 9.8 * FRAME
+      zf = math.max(2.5, zf + vz * FRAME)
+      pl.z = zf
+      G.update(g, ctx)
+    end
+    T.check(count('below the deck line') == 1, 'off the deck, the guard idle: one line: ' .. count('below the deck line'))
+    local t = last('below the deck line') or ''
+    T.check(t:find('car below the deck line by %d+ m on a mapped bridge span %(guard idle; %d+ m lower than 0%.%d+ s')
+      and t:find('road tile under the car ready', 1, true), t)
+    T.check(not t:find('fall', 1, true) and not t:find('air', 1, true), 'no claim of a fall or of the air')
+    -- the same with the guard braking for that span: none (the guard knows)
     lines = {}
-    local g1 = guard({ SPAN })
-    look(g1, w, 320, 0, 10.5, 30, 0, 100); look(g1, w, 335, 0, 10.5, 30, 0, 100.5)
-    look(g1, w, 345, 0, 2.5, 30, 0, 101)
-    T.check(#lines == 0, 'landed between two looks: no line'); lines = {}
-    -- in the air under it, but FALL_WINDOW_S after the car was last at the deck's level: none
-    local g1b = guard({ SPAN })
-    look(g1b, w, 320, 0, 10.5, 30, 0, 100); look(g1b, w, 345, 0, 6.5, 30, 0, 102.5)
-    T.check(#lines == 0, 'outside the window: no line'); lines = {}
-    -- a road under the bridge (never on the deck): none
+    local w2 = world()
     local g2 = guard({ SPAN })
-    look(g2, w, 320, 0, 2.5, 30, 0, 200); look(g2, w, 340, 0, 2.5, 30, 0, 200.3)
-    T.check(#lines == 0, 'a road under the bridge: no line'); lines = {}
-    -- a road beside the deck 5 m under its line, then 7 m (Codex r280): driven on the ground, none
-    local wp = world({ ready = true })
-    wp.groundAt = function(x, y) if y > 1 and y < 7 then return x < 330 and 4.5 or 2.5 end return w.groundAt(x, y) end
-    local gp = guard({ SPAN })
-    look(gp, wp, 320, 4, 5, 30, 0, 250); look(gp, wp, 335, 4, 3, 30, 0, 250.5)
-    T.check(#lines == 0, 'a road 5 m then 7 m under the deck line: no line'); lines = {}
-    -- a ramp beside the deck falling away from its level at 15 % (Codex r280): on the ground, none
-    local wr = world({ ready = true })
-    local function rampZ(x) return 10.5 - 0.15 * (x - 300) end
-    wr.groundAt = function(x, y) if y > 2 and y < 8 then return rampZ(x) - 0.5 end return w.groundAt(x, y) end
-    local gr = guard({ SPAN })
-    for i, x in ipairs({ 300, 315, 330, 345, 355 }) do look(gr, wr, x, 5, rampZ(x), 30, 0, 400 + 0.5 * (i - 1)) end
-    T.check(#lines == 0, 'a descending ramp beside the deck: no line'); lines = {}
-    -- armed on one bridge, in the air under another: none (the same span)
-    local w2s = world({ ready = true })
-    w2s.groundAt = function(x, y)
-      if x > 303 and x < 357 and (math.abs(y) < 20 or math.abs(y - 40) < 20) then return 2 end
-      return 10
-    end
-    local gs = guard({ SPAN, { 300, 40, 330, 40, 360, 40 } }, { 3, 3 })
-    look(gs, w2s, 320, 0, 10.5, 30, 0, 500); look(gs, w2s, 335, 40, 6.5, 30, 0, 500.5)
-    T.check(#lines == 0, 'under another bridge than the one it rode: no line'); lines = {}
-    -- a deck sloping down 10 % whose far end's height is not known (off the block): its line is the near end's level, a
-    -- car driving down the deck over the valley is no fall
-    local wo = world({ ready = true })
-    local function deckZ(x) return 10.5 - 0.10 * (x - 300) end
-    wo.groundAt = function(x, y) if x >= 359 then return nil end return w.groundAt(x, y) end
-    local go = guard({ SPAN })
-    for i, x in ipairs({ 300, 315, 330, 345, 356 }) do look(go, wo, x, 0, deckZ(x), 30, 0, 600 + 0.5 * (i - 1)) end
-    T.check(#lines == 0, 'down a deck whose far end is not known: no line'); lines = {}
-    -- the guard had a gap on that span: none
-    local wg = world()
+    local ctx2, pl2 = mk(w2)
+    pl2.x, pl2.vx = 300, 25
+    run(g2, ctx2, 3.5)
+    pl2.z = 6
+    run(g2, ctx2, 4)
+    T.check(count('below the deck line') == 0, 'the guard had a gap on it: no line')
+    -- a road under the bridge (never riding it): none; a span with one end's height only (its line not known): none
+    lines = {}
     local g3 = guard({ SPAN })
-    look(g3, wg, 320, 0, 10.5, 30, 0, 300); look(g3, wg, 335, 0, 10.5, 30, 0, 300.5)
-    look(g3, wg, 345, 0, 6.5, 30, 0, 301)
-    T.check(#lines == 0, 'the guard had a gap on the span: no line'); lines = {}
+    local ctx3, pl3 = mk(w)
+    pl3.x, pl3.z, pl3.vx = 280, 2.5, 25
+    run(g3, ctx3, 6)
+    T.check(count('below the deck line') == 0, 'a road under it: no line')
+    local g4 = guard({ SPAN }, { 1 })
+    local ctx4, pl4 = mk(w)
+    pl4.x, pl4.vx = 300, 25
+    run(g4, ctx4, 3.5)
+    pl4.z = 6
+    run(g4, ctx4, 4)
+    T.check(count('below the deck line') == 0 and g4.spans[1].z1 == nil, 'one end\'s height known only: no line')
+    -- (the line never asks the terrain: the spans' heights are as the guard left them, z1 still unknown)
   end
-  G.LOG_GAP_S = 0       -- (every transition logged: the episode tests count them)
-  -- 'arrived' asks the cell the scan found, not its point floored again (Codex r280 P2: entered going -x, the first
-  -- sample on the cell's boundary, the neighbour ready)
+  -- diagnostics off: no line
   do
     lines = {}
+    G.DIAG = false
     local w = world()
-    local grid = cellGrid(50, { ['6_0'] = true })
-    local ctx, pl = mk(w, grid)
-    pl.x, pl.vx = 520, -30
+    local ctx, pl = mk(w)
     local g = guard({ SPAN })
-    run(g, ctx, 4)
-    T.check(count('braking for a bridge') == 1 and (last('braking') or ''):find('c6_0', 1, true),
-      'braking for the missing cell entered going -x')
-    pl.x = 3000
-    run(g, ctx, 4.5)
-    T.check(count('arrived after') == 0, 'its cell still missing: not "arrived" (the neighbour is ready)')
-    T.check(count('without the tile') == 1 and (last('without the tile') or ''):find('c6_0 missing', 1, true),
-      'the end line names the cell and its state: ' .. tostring(last('without the tile')))
-  end
-  -- an episode is one span and one tile (Codex r280 P2): a second missing tile on the same bridge is its own episode
-  do
-    lines = {}
-    local w = world()
-    local grid = cellGrid(20, { ['15_0'] = true, ['16_0'] = true })
-    local ctx = mk(w, grid)
-    local g = guard({ SPAN })
-    run(g, ctx, 4)
-    grid.miss['15_0'] = nil
-    run(g, ctx, 6)
-    grid.miss['16_0'] = nil
-    run(g, ctx, 7)
-    local seq = {}
-    for _, l in ipairs(lines) do seq[#seq + 1] = (l[2]:find('braking') and 'B' or 'A') .. keyOf(l[2]) end
-    T.check(table.concat(seq, ' ') == 'Bc15_0 Ac15_0 Bc16_0 Ac16_0', 'braking / arrived per tile: ' .. table.concat(seq, ' '))
-    T.check((last('arrived after') or ''):find('arrived after 2 s', 1, true), 'the second tile\'s own wait: '
-      .. tostring(last('arrived after')))
-  end
-  -- ... and another span's gap ahead ends the first episode with a line before the next starts
-  do
-    lines = {}
-    local w = world()
-    w.groundAt = function(x, y)
-      if x > 303 and x < 357 and (math.abs(y) < 30 or math.abs(y - 500) < 30) then return 2 end
-      return 10
-    end
-    local grid = cellGrid(100, { ['3_0'] = true, ['3_5'] = true })
-    local ctx, pl = mk(w, grid)
-    local g = guard({ SPAN, { 300, 500, 330, 500, 360, 500 } }, { 3, 3 })
-    run(g, ctx, 4)
-    pl.y = 500
     run(g, ctx, 5)
-    local seq = {}
-    for _, l in ipairs(lines) do
-      seq[#seq + 1] = (l[2]:find('braking') and 'B' or (l[2]:find('another gap ahead') and 'R' or '?')) .. keyOf(l[2])
-    end
-    T.check(table.concat(seq, ' ') == 'Bc3_0 Rc3_0 Bc3_5', 'replaced with a line: ' .. table.concat(seq, ' '))
-  end
-  -- a pause by something else (core skips the update): the episode ends there, its wait is not the pause's
-  do
-    lines = {}
-    local w = world()
-    local ctx = mk(w)
-    local g = guard({ SPAN })
-    run(g, ctx, 4)
-    g.danger, g.mode = nil, 'off'        -- (core's: another's pause)
-    ctx.clock = 34
-    run(g, ctx, 35)
+    pl.x, pl.vx = 285, 40
+    run(g, ctx, 5.5)
     w.ready = true
-    run(g, ctx, 35.5)
-    T.check(count('stopped watching') == 1 and count('braking for a bridge') == 2, 'paused: ended, a new episode after')
-    T.check((last('arrived after') or ''):find('arrived after [01] s'), 'the wait after the pause only: '
-      .. tostring(last('arrived after')))
+    run(g, ctx, 6)
+    G.DIAG = true
+    T.check(#lines == 1 and lines[1][2]:find('deck guard: held', 1, true), 'G.DIAG off: the guard\'s own lines only')
   end
-  -- the whole invariant, random sequences: every braking line is followed by exactly one end of that episode (its
-  -- tile, before the next braking line), 'arrived' only with its tile in, g.lg set exactly while one is open
-  do
-    local seed = 4242
-    local function rnd(n) seed = (seed * 16807) % 2147483647; return seed % n end
-    local w = world()
-    w.groundAt = function(x, y)
-      if x > 303 and x < 357 and (math.abs(y) < 30 or math.abs(y - 500) < 30) then return 2 end
-      return 10
-    end
-    local cells = { '15_0', '16_0', '17_0', '15_25', '16_25', '17_25' }
-    local miss = {}
-    for _, c in ipairs(cells) do miss[c] = true end
-    local grid = cellGrid(20, miss)
-    local ctx, pl = mk(w, grid)
-    local SPANS, ABUT = { SPAN, { 300, 500, 330, 500, 360, 500 } }, { 3, 3 }
-    local g = guard(SPANS, ABUT)
-    local poses = { { 150, 0, 30 }, { 520, 0, -30 }, { 150, 500, 30 }, { 520, 500, -30 }, { 290, 0, 0.1 },
-      { -3000, 0, 30 }, { 200, 0, 45 } }
-    local open, bad, ends, brakes, kinds = nil, {}, 0, 0, {}
-    hook = function(lvl, text)
-      local k = keyOf(text)
-      if text:find('braking for a bridge') then
-        brakes = brakes + 1
-        if open then bad[#bad + 1] = 'braking with ' .. open .. ' open' end
-        open = k
-      elseif text:find('arrived after') or text:find('without the tile') or text:find('stopped watching') then
-        ends = ends + 1
-        local kind = text:find('arrived after') and 'arrived' or (text:find('without the tile') and 'done' or 'stopped')
-        kinds[kind] = (kinds[kind] or 0) + 1
-        if open ~= k then bad[#bad + 1] = 'end of ' .. tostring(k) .. ' with ' .. tostring(open) .. ' open' end
-        if text:find('arrived after') and miss[(k or ''):sub(2)] then bad[#bad + 1] = 'arrived with ' .. k .. ' missing' end
-        open = nil
-      elseif text:find('let go') or text:find('set back') then
-        open = nil
-      end
-    end
-    local vid = 1
-    for step = 1, 600 do
-      local ev = rnd(10)
-      if ev == 0 or ev == 1 then local c = cells[rnd(#cells) + 1]; miss[c] = (not miss[c]) or nil
-      elseif ev == 2 or ev == 3 then
-        local p = poses[rnd(#poses) + 1]
-        pl.x, pl.y, pl.vx = p[1], p[2], p[3]
-      elseif ev == 4 then g.danger, g.mode = nil, 'off'; ctx.clock = ctx.clock + 0.2 + rnd(30)   -- (a pause by others)
-      elseif ev == 5 then vid = vid + 1; pl.vehicleId = vid
-      elseif ev == 6 then G.newFrame(g); G.onSpans(g, { anchorId = 1, spans = SPANS, abut = ABUT }, 1)
-      elseif ev == 7 then G.setEnabled(not G.ON) end
-      run(g, ctx, ctx.clock + 0.1 + rnd(10) / 10)
-      if (g.lg == nil) ~= (open == nil) then bad[#bad + 1] = 'step ' .. step .. ': g.lg and the log disagree' end
-    end
-    G.setEnabled(true)
-    G.newFrame(g)
-    T.check(open == nil and g.lg == nil, 'the last episode ended with a line')
-    T.check(#bad == 0, 'episode invariant: ' .. table.concat(bad, '; ', 1, math.min(#bad, 5)))
-    T.check(brakes >= 20 and ends == brakes and (kinds.arrived or 0) > 0 and (kinds.done or 0) > 0
-      and (kinds.stopped or 0) > 0, string.format('random sequences: %d episodes, %d ends (%d arrived, %d done, %d stopped)',
-      brakes, ends, kinds.arrived or 0, kinds.done or 0, kinds.stopped or 0))
-    print(string.format('  episodes %d: arrived %d, done %d, stopped %d', brakes, kinds.arrived or 0, kinds.done or 0,
-      kinds.stopped or 0))
-    hook = nil
-  end
-  G.LOG_GAP_S = 5
-  -- the limiter: one line per kind every LOG_GAP_S, and no text made for a line it turns away (a flapping gap)
+  -- the limiter: one line per kind every LOG_GAP_S, asked before the text is made (a flapping gap)
   do
     lines = {}
     local w = world()
@@ -746,17 +825,26 @@ do
       if x > 303 and x < 357 and (math.abs(y) < 30 or math.abs(y - 500) < 30) then return 2 end
       return 10
     end
-    local grid = cellGrid(100, { ['3_0'] = true, ['3_5'] = true })
-    local ctx, pl = mk(w, grid)
+    local ctx, pl = mk(w)
     local g = guard({ SPAN, { 300, 500, 330, 500, 360, 500 } }, { 3, 3 })
     local nfmt = 0
     string.format = function(...) nfmt = nfmt + 1; return realFormat(...) end
-    for i = 1, 12 do pl.y = (i % 2 == 0) and 500 or 0; run(g, ctx, ctx.clock + 0.25) end
+    for i = 1, 12 do
+      pl.y = (i % 2 == 0) and 500 or 0
+      run(g, ctx, ctx.clock + 0.25)
+      pl.x = (i % 3 == 0) and -3000 or 150
+    end
     string.format = realFormat
-    T.check(count('braking for a bridge') == 1 and count('another gap ahead') == 1, 'flapping: one line per kind')
+    T.check(count('braking for a bridge') == 1, 'flapping: one braking line in LOG_GAP_S: ' .. count('braking for a bridge'))
     T.check(nfmt == #lines, 'text made only for the lines that went out: ' .. nfmt .. ' for ' .. #lines)
+    G.LOG_GAP_S = 0
+    lines = {}
+    for i = 1, 6 do pl.x = (i % 2 == 0) and -3000 or 150; run(g, ctx, ctx.clock + 0.5) end
+    G.LOG_GAP_S = 5
+    T.check(count('braking for a bridge') >= 2, 'without the limiter: a line each time braking starts: '
+      .. count('braking for a bridge'))
   end
-  log = realLog
+  log, spawn = realLog, realSpawn
 end
 
 T.done('test_deckguard')
