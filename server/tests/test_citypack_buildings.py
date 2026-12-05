@@ -249,7 +249,8 @@ class UseAndMaterialTest(unittest.TestCase):
             rules["global"][0]["pick"] = {"no_such_archetype": 1}
             (tmp / "broken" / "rules.json").write_text(json.dumps(rules), encoding="utf-8")
             with self.assertRaises(ValueError) as e:
-                fast._ef.citypack_load("broken_test_pack", str(tmp / "broken"))
+                fast._ef.citypack_load("broken_test_pack",
+                                       {p.name: p.read_bytes() for p in (tmp / "broken").iterdir()})
             self.assertIn("rules.json", str(e.exception))
             self.assertIn("no_such_archetype", str(e.exception))
         finally:
@@ -346,6 +347,79 @@ class DataTest(unittest.TestCase):
         self.assertEqual(len(cp.MATERIALS), len(set(cp.MATERIALS)))
         self.assertTrue(set(cp.MATERIALS) <= set(b.MATERIALS))
         self.assertEqual(b.MATERIALS[-len(cp.MATERIALS):], cp.MATERIALS)
+
+
+def _forget():
+    """What a new process reads again."""
+    for cached in (cp._snapshot, cp._box, cp._kernel, cp.data_key):
+        cached.cache_clear()
+
+
+class SnapshotTest(unittest.TestCase):
+    """An enabled pack's files are read once, checked, and the bytes the cache key hashes are the ones loaded."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.pack = self.tmp / "packs" / "scl"
+        shutil.copytree(Path(cp.ROOT) / "scl", self.pack)
+        p = patch.multiple(cp, ROOT=str(self.tmp / "packs"), PACKS=("scl",), ON=True)
+        p.start()
+        self.addCleanup(_forget)
+        self.addCleanup(p.stop)
+        _forget()
+
+    def refused(self, name):
+        """The enabled pack stops with an error naming `name`."""
+        _forget()
+        with self.assertRaises(ValueError) as e:
+            cp.data_key()
+        self.assertIn(f"server/data/citypacks/scl/{name}", str(e.exception))
+
+    def test_the_key_hashes_the_bytes_the_loaders_get(self):
+        key, before = cp.data_key(), (self.pack / "rules.json").read_bytes()
+        (self.pack / "rules.json").write_bytes(before + b" ")        # (replaced between the hash and the load)
+        got = {}
+        with patch.object(fast, "require"), patch.object(fast, "_ef", types.SimpleNamespace(
+                citypack_load=lambda pack, files: got.update(files))):
+            cp._kernel("scl")
+        self.assertEqual(got["rules.json"], before)
+        h = hashlib.sha256(cp.VERSION.encode() + "\0".join(cp.MATERIALS).encode() + b"\1" + b"scl\0")
+        for rel in sorted(got):
+            h.update(rel.encode() + b"\0" + got[rel])
+        self.assertEqual(key, f"{cp.VERSION}:scl:{h.hexdigest()[:16]}")
+        _forget()
+        self.assertNotEqual(cp.data_key(), key)     # (a new process: the new bytes, a new key)
+
+    def test_a_linked_table_is_refused(self):
+        outside = self.tmp / "rules.json"
+        (self.pack / "rules.json").replace(outside)
+        try:
+            os.symlink(outside, self.pack / "rules.json")
+        except OSError as e:
+            self.skipTest(f"no symlinks here: {e}")
+        self.refused("rules.json")
+
+    def test_a_linked_folder_is_refused(self):
+        (self.tmp / "outside").mkdir()
+        link = self.pack / "more"
+        if os.name == "nt":                          # (a junction needs no privilege, and islink() misses it)
+            import _winapi
+            _winapi.CreateJunction(str(self.tmp / "outside"), str(link))
+        else:
+            os.symlink(self.tmp / "outside", link)
+        self.addCleanup(os.rmdir if os.name == "nt" else os.remove, link)
+        self.refused("more")
+
+    def test_a_folder_named_as_a_table_is_refused(self):
+        (self.pack / "parks.json").unlink()
+        (self.pack / "parks.json").mkdir()
+        self.refused("parks.json")
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "no FIFOs on this system")
+    def test_a_file_that_is_not_regular_is_refused(self):
+        os.mkfifo(self.pack / "extra.json")
+        self.refused("extra.json")
 
 
 def credit_ids(at):

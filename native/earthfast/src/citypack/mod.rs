@@ -29,11 +29,11 @@ pub mod tables;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::{OnceLock, RwLock};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedBytes;
 
 use mesh::Sink;
 use model::{Building, Design};
@@ -55,14 +55,15 @@ fn tables(pack: &str) -> PyResult<&'static Tables> {
         .ok_or_else(|| PyRuntimeError::new_err(format!("citypack_load() was not called for pack {pack:?}")))
 }
 
-/// Read the tables of pack `pack` from `dir` (server/data/citypacks/<pack>) once; later calls for the same pack change
-/// nothing. A missing or malformed file raises.
+/// Load the tables of pack `pack` once from `files` {name: bytes} (its folder's data files as the server read them,
+/// citypackbuildings._snapshot); later calls for the same pack change nothing. A missing or malformed file raises.
 #[pyfunction]
-pub fn citypack_load(pack: &str, dir: &str) -> PyResult<()> {
+pub fn citypack_load(pack: &str, files: HashMap<String, PyBackedBytes>) -> PyResult<()> {
     if packs().read().unwrap().contains_key(pack) {
         return Ok(());
     }
-    let t = std::panic::catch_unwind(|| Tables::load(Path::new(dir)))
+    let bytes: HashMap<&str, &[u8]> = files.iter().map(|(name, data)| (name.as_str(), &data[..])).collect();
+    let t = std::panic::catch_unwind(|| Tables::from_files(&bytes))
         .map_err(|e| e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default())
         .and_then(|r| r)
         .map_err(|why| PyValueError::new_err(format!("city pack {pack:?}: {why}")))?;

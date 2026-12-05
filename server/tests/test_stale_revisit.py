@@ -1125,6 +1125,7 @@ class CityPackDataTest(unittest.TestCase):
     @staticmethod
     def _restart():
         """What a new server process reads again."""
+        citypackbuildings._snapshot.cache_clear()
         citypackbuildings.data_key.cache_clear()
         _Bump(revisit.SIM_BUMP)._reset()
 

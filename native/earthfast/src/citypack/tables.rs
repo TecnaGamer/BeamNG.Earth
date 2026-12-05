@@ -8,6 +8,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
 use std::path::Path;
 
 pub type Mix = BTreeMap<String, f64>;
@@ -435,32 +436,41 @@ pub struct Tables {
     pub atlas: Atlas,
 }
 
-/// A text file, gunzipped when its name ends in `.gz` (the large ones; the tests' fixtures too).
-pub fn try_read(p: &Path) -> Result<String, String> {
+/// A text file of the tests (a table, a fixture), gunzipped when its name ends in `.gz`; panics naming it.
+#[cfg(test)]
+pub fn read(p: &Path) -> String {
     let mut s = String::new();
-    let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let f = std::fs::File::open(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let r = if p.extension().is_some_and(|e| e == "gz") {
         std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(f), &mut s)
     } else {
         std::io::Read::read_to_string(&mut std::io::BufReader::new(f), &mut s)
     };
-    r.map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(s)
+    r.unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    s
 }
 
-/// `try_read`, panicking with the file's name (the tests' fixtures).
-#[cfg(test)]
-pub fn read(p: &Path) -> String {
-    try_read(p).unwrap_or_else(|e| panic!("{e}"))
-}
+/// A pack's data files by name, as the server read them once (citypackbuildings._snapshot: the bytes its cache key
+/// hashes): the tables are parsed from these, never from the disk.
+struct Files<'a>(&'a HashMap<&'a str, &'a [u8]>);
 
-fn json<T: for<'a> Deserialize<'a>>(p: &Path) -> Result<T, String> {
-    serde_json::from_str(&try_read(p)?).map_err(|e| format!("{}: {e}", p.display()))
-}
+impl Files<'_> {
+    /// A table the pack may leave out: None when it has no such file. A `.gz` one is expanded.
+    fn optional<T: for<'a> Deserialize<'a>>(&self, name: &str) -> Result<Option<T>, String> {
+        let Some(&data) = self.0.get(name) else { return Ok(None) };
+        let mut expanded = vec![];
+        let data = if name.ends_with(".gz") {
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(data), &mut expanded).map_err(|e| format!("{name}: {e}"))?;
+            &expanded
+        } else {
+            data
+        };
+        serde_json::from_slice(data).map(Some).map_err(|e| format!("{name}: {e}"))
+    }
 
-/// A table the pack may leave out: None when the file is not there.
-fn optional<T: for<'a> Deserialize<'a>>(p: &Path) -> Result<Option<T>, String> {
-    if p.exists() { json(p).map(Some) } else { Ok(None) }
+    fn json<T: for<'a> Deserialize<'a>>(&self, name: &str) -> Result<T, String> {
+        self.optional(name)?.ok_or_else(|| format!("{name}: no such file"))
+    }
 }
 
 #[derive(Deserialize)]
@@ -528,26 +538,38 @@ fn check_rings<'a>(file: &str, rings: impl IntoIterator<Item = &'a Ring>) -> Res
 }
 
 impl Tables {
-    /// The pack's tables, checked (`check`): an error names the file and what is wrong.
+    /// `from_files` of a pack's folder (the tests).
+    #[cfg(test)]
     pub fn load(dir: &Path) -> Result<Tables, String> {
-        let f = |name: &str| dir.join(name);
-        let pack: Pack = json(&f("pack.json"))?;
-        let rules: Rules = json(&f("rules.json"))?;
-        let archetypes = json(&f("archetypes.json"))?;
-        let traits = optional(&f("traits.json"))?.unwrap_or_default();
-        let income = optional(&f("income.json"))?.unwrap_or_default();
-        let atlas: Atlas = json(&f("atlas.json"))?;
+        let files: HashMap<String, Vec<u8>> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.is_file())
+            .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+            .collect();
+        Tables::from_files(&files.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect())
+    }
+
+    /// The pack's tables, checked (`check`): an error names the file and what is wrong.
+    pub fn from_files(files: &HashMap<&str, &[u8]>) -> Result<Tables, String> {
+        let f = Files(files);
+        let pack: Pack = f.json("pack.json")?;
+        let rules: Rules = f.json("rules.json")?;
+        let archetypes = f.json("archetypes.json")?;
+        let traits = f.optional("traits.json")?.unwrap_or_default();
+        let income = f.optional("income.json")?.unwrap_or_default();
+        let atlas: Atlas = f.json("atlas.json")?;
         let bands = atlas.bands.keys().cloned().collect();
 
-        let area_doc: Collection = json(&f("area.json"))?;
+        let area_doc: Collection = f.json("area.json")?;
         let area: Vec<Poly> = area_doc.features.into_iter().flat_map(|f| polys(f.geometry)).collect();
         if area.is_empty() {
-            return Err(format!("{}: no polygon", f("area.json").display()));
+            return Err("area.json: no polygon".into());
         }
         check_rings("area.json", area.iter().flat_map(|p| &p.rings))?;
 
         // priority order with the open setup: the hand-drawn neighbourhoods, then zones_open.json
-        let mut zones: Vec<Zone> = optional::<Vec<Neighbourhood>>(&f("neighbourhoods.json"))?
+        let mut zones: Vec<Zone> = f.optional::<Vec<Neighbourhood>>("neighbourhoods.json")?
             .unwrap_or_default()
             .into_iter()
             .map(|n| Zone {
@@ -563,13 +585,13 @@ impl Tables {
                 polys: vec![Poly::new(vec![n.ring])],
             })
             .collect();
-        for ft in optional::<Collection>(&f("zones_open.json"))?.map_or(vec![], |c| c.features) {
-            let props = serde_json::from_value(ft.properties).map_err(|e| format!("{}: {e}", f("zones_open.json").display()))?;
+        for ft in f.optional::<Collection>("zones_open.json")?.map_or(vec![], |c| c.features) {
+            let props = serde_json::from_value(ft.properties).map_err(|e| format!("zones_open.json: {e}"))?;
             zones.push(Zone { props, polys: polys(ft.geometry) });
         }
         check_rings("neighbourhoods.json / zones_open.json", zones.iter().flat_map(|z| z.polys.iter().flat_map(|p| &p.rings)))?;
 
-        let parks: Vec<ParkPoly> = optional::<ParksDoc>(&f("parks.json"))?
+        let parks: Vec<ParkPoly> = f.optional::<ParksDoc>("parks.json")?
             .map_or(vec![], |d| d.parks)
             .into_iter()
             .map(|p| ParkPoly { id: p.id, cover: p.cover, poly: Poly::new(p.rings) })
@@ -577,8 +599,8 @@ impl Tables {
         check_rings("parks.json", parks.iter().flat_map(|p| &p.poly.rings))?;
 
         // no axis.json: no corridor (no building is on the avenue); no heritage_osm.json: no heritage polygons
-        let axis = optional::<AxisDoc>(&f("axis.json"))?.unwrap_or(AxisDoc { axis: vec![], buffer_m: 0.0 });
-        let heritage = optional::<HeritageDoc>(&f("heritage_osm.json"))?.map_or(vec![], |d| d.zones);
+        let axis = f.optional::<AxisDoc>("axis.json")?.unwrap_or(AxisDoc { axis: vec![], buffer_m: 0.0 });
+        let heritage = f.optional::<HeritageDoc>("heritage_osm.json")?.map_or(vec![], |d| d.zones);
         check_rings("heritage_osm.json", heritage.iter().map(|h| &h.ring))?;
         let corridor = Corridor {
             axis: axis.axis,
@@ -587,21 +609,21 @@ impl Tables {
         };
 
         let mut stores: Grid<Store> = HashMap::new();
-        for s in optional::<StoresDoc>(&f("supermarkets.json"))?.map_or(vec![], |d| d.stores) {
+        for s in f.optional::<StoresDoc>("supermarkets.json")?.map_or(vec![], |d| d.stores) {
             stores.entry(((s.lat / CELL).floor() as i64, (s.lon / CELL).floor() as i64)).or_default().push(s);
         }
 
-        let heights = match optional::<HeightsDoc>(&f("open_heights.json.gz"))? {
+        let heights = match f.optional::<HeightsDoc>("open_heights.json.gz")? {
             None => None,
             Some(d) => {
                 let (dlat, dlon, fl) = (d.columns.dlat, d.columns.lon, d.columns.floors);
                 if dlat.len() != fl.len() || dlon.len() != fl.len() {
-                    return Err(format!("{}: columns of different lengths", f("open_heights.json.gz").display()));
+                    return Err("open_heights.json.gz: columns of different lengths".into());
                 }
                 let mut tower = vec![0i64; fl.len()];
                 for (i, v) in d.tower {
                     let i = i.parse::<usize>().ok().filter(|i| *i < fl.len());
-                    let i = i.ok_or_else(|| format!("{}: a tower index out of range", f("open_heights.json.gz").display()))?;
+                    let i = i.ok_or("open_heights.json.gz: a tower index out of range")?;
                     tower[i] = v;
                 }
                 let (mut lat, mut lon, mut acc) = (vec![], vec![], d.lat0);
@@ -820,7 +842,7 @@ pub struct Atlas {
 impl Atlas {
     #[cfg(test)]
     pub fn load(dir: &Path) -> Atlas {
-        json(&dir.join("atlas.json")).unwrap_or_else(|e| panic!("{e}"))
+        serde_json::from_str(&read(&dir.join("atlas.json"))).unwrap_or_else(|e| panic!("atlas.json: {e}"))
     }
     /// The metres one repeat of a tile material covers: (3, 3) for a material that is not a tile.
     pub fn tile_m(&self, material: &str) -> (f64, f64) {

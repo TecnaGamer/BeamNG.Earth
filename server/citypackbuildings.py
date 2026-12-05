@@ -48,12 +48,54 @@ def _where(pack, name):
     return f"server/data/citypacks/{pack}/{name}"
 
 
+def _files(d):
+    """The data files under d, as (path relative to d with '/', absolute path), sorted; dotfiles, dot folders and the
+    NOTICE (documentation, not data: *.md) left out. A symlink or junction, a folder named as a table, or anything that
+    is not a regular file raises, its message starting with the relative path: nothing outside d is a pack's data."""
+    real = os.path.realpath(d)
+    out = []
+    for dp, dn, fn in os.walk(d):
+        dn[:] = sorted(x for x in dn if not x.startswith("."))
+        for name in dn + [x for x in fn if not x.startswith(".") and not x.endswith(".md")]:
+            p = os.path.join(dp, name)
+            rel = os.path.relpath(p, d).replace(os.sep, "/")
+            if os.path.normcase(os.path.realpath(p)) != os.path.normcase(os.path.join(real, rel)):
+                raise ValueError(f"{rel}: a link, not a file or folder of the pack's own")
+            if name in dn:
+                if name.endswith((".json", ".json.gz")):
+                    raise ValueError(f"{rel}: a folder, not a file")
+            elif not os.path.isfile(p):
+                raise ValueError(f"{rel}: not a regular file")
+            else:
+                out.append((rel, p))
+    return sorted(out)
+
+
+def _read(path, rel):
+    """The file's bytes; an error starts with rel."""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError as e:
+        raise ValueError(f"{rel}: {e.strerror}") from e
+
+
+@lru_cache(maxsize=None)
+def _snapshot(pack):
+    """{relative path: bytes} of an enabled pack's data files (_files), in path order, read once a process: data_key
+    hashes these bytes and the loaders parse these, so the key is always of the tables in use."""
+    try:
+        return {rel: _read(p, rel) for rel, p in _files(os.path.join(ROOT, pack))}
+    except ValueError as e:
+        raise ValueError(_where(pack, e)) from e
+
+
 def _manifest(pack):
     """pack.json of a pack, its id checked against the folder's name."""
+    files = _snapshot(pack) if pack in PACKS else None       # (a pack not enabled: pack.json alone is read)
     try:
-        with open(os.path.join(ROOT, pack, "pack.json"), encoding="utf-8") as f:
-            m = json.load(f)
-    except (OSError, ValueError) as e:
+        m = json.loads(files["pack.json"] if files else _read(os.path.join(ROOT, pack, "pack.json"), "pack.json"))
+    except ValueError as e:
         raise ValueError(f"{_where(pack, 'pack.json')}: {e}") from e
     if not isinstance(m, dict) or m.get("id") != pack:
         raise ValueError(f"{_where(pack, 'pack.json')}: id {m.get('id') if isinstance(m, dict) else None!r}, not {pack!r}")
@@ -97,31 +139,16 @@ def enabled_materials():
     return tuple(m for p in PACKS for m in _manifest(p)["materials"])
 
 
-def _files(d):
-    """The regular files under d, as (path relative to d with '/', absolute path), sorted; dotfiles and dot folders,
-    links and the NOTICE (documentation, not data: *.md) left out."""
-    out = []
-    for dp, dn, fn in os.walk(d):
-        dn[:] = sorted(x for x in dn if not x.startswith(".") and not os.path.islink(os.path.join(dp, x)))
-        for name in fn:
-            p = os.path.join(dp, name)
-            if name.startswith(".") or name.endswith(".md") or os.path.islink(p) or not os.path.isfile(p):
-                continue
-            out.append((os.path.relpath(p, d).replace(os.sep, "/"), p))
-    return sorted(out)
-
-
 @lru_cache(maxsize=1)
 def data_key():
     """The enabled packs' identity (revisit.code_key, when ON): VERSION, their ids, the material list (MATERIALS) and
-    a hash of every data file of their folders (_files)."""
+    a hash of every data file of their folders (_snapshot)."""
     h = hashlib.sha256(VERSION.encode())
     h.update("\0".join(MATERIALS).encode() + b"\1")
     for pack in PACKS:
         h.update(pack.encode() + b"\0")
-        for rel, p in _files(os.path.join(ROOT, pack)):
-            with open(p, "rb") as f:
-                h.update(rel.encode() + b"\0" + f.read())
+        for rel, data in _snapshot(pack).items():
+            h.update(rel.encode() + b"\0" + data)
     return VERSION + ":" + ",".join(PACKS) + ":" + h.hexdigest()[:16]
 
 
@@ -133,13 +160,13 @@ def _rings(g):
 def _box(pack):
     """(lon0, lat0, lon1, lat1) of the pack's area outline (area.json; an altitude after a position is ignored): the
     cheap test before the kernel's."""
+    files = _snapshot(pack)
     try:
-        with open(os.path.join(ROOT, pack, "area.json"), encoding="utf-8") as f:
-            xy = np.array([p[:2] for ft in json.load(f)["features"] for ring in _rings(ft["geometry"]) for p in ring],
-                          np.float64)
+        xy = np.array([p[:2] for ft in json.loads(files["area.json"])["features"] for ring in _rings(ft["geometry"])
+                       for p in ring], np.float64)
         if xy.ndim != 2 or len(xy) < 3 or not np.isfinite(xy).all():
             raise ValueError("no polygon, or a position that is not two numbers")
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as e:
+    except (ValueError, KeyError, TypeError, IndexError) as e:
         raise ValueError(f"city pack {pack!r}: {_where(pack, 'area.json')}: {e}") from e
     return (*xy.min(0), *xy.max(0))
 
@@ -148,7 +175,7 @@ def _box(pack):
 def _kernel(pack):
     """The native module with the pack's tables loaded and checked (a broken pack raises, naming the file)."""
     fast.require(KERNEL, "city packs' buildings (BNE_CITY_PACKS)")
-    fast._ef.citypack_load(pack, os.path.join(ROOT, pack))
+    fast._ef.citypack_load(pack, _snapshot(pack))
     return fast._ef
 
 
@@ -172,7 +199,7 @@ def credited_near(_cache_dir, lat, lon, near_m):
     dlat = near_m / 110540.0
     dlon = near_m / (111320.0 * max(0.05, float(dmath.cos(math.radians(lat)))))
     for pack in PACKS:
-        if os.path.isfile(os.path.join(ROOT, pack, "open_heights.json.gz")):
+        if "open_heights.json.gz" in _snapshot(pack):
             x0, y0, x1, y1 = _box(pack)
             if x0 - dlon <= lon <= x1 + dlon and y0 - dlat <= lat <= y1 + dlat:
                 return True
