@@ -631,7 +631,11 @@ def _xkind(kind):
 
 
 class Unpinned(netfetch.Deferred):
-    """Only an unversioned endpoint could supply a requested persistent tile."""
+    """Only an unversioned endpoint could supply a requested persistent tile. A Deferred, so it never faults a build
+    (netfetch.FetchError: no revisit.fault for a Deferred); but asking again at once cannot change it (retry_soon:
+    areas._step skips the step for this pass instead of waiting on it as on a busy host; GitHub #1627)."""
+    retry_soon = False
+    area_why = "unpinned (read during play only)"   # (areas.reason: the saved area's note)
 
 
 class DemUnavailable(IOError):
