@@ -4,6 +4,12 @@ A 1:1 scale, streamed Earth for [BeamNG.drive](https://www.beamng.com/): drive a
 planet on real elevation data and satellite imagery, with distance-based level of detail and the
 real curvature of the Earth.
 
+**TLDR:** a streamed, 1:1 scale Earth for BeamNG.drive (beta).
+**Download:** **[latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)**: Windows `.exe`, Linux / Steam Deck `.AppImage`
+(the file names carry the version, so pick them on that page).
+**Install:** run the download; it installs the mod and starts the server and the game ([QUICKSTART](docs/QUICKSTART.md)).
+**Chat and help:** [discord.gg/tgf](https://discord.gg/tgf), #beamng-earth. **Support:** [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer).
+
 Status: beta (see VERSION). Tested on BeamNG.drive 0.40.4 on Linux (Vulkan) and 0.40.3 on the Steam Deck. See
 [docs/ROADMAP.md](docs/ROADMAP.md) for what is coming.
 
@@ -15,7 +21,7 @@ BeamMP.Earth server (see [Multiplayer](#multiplayer-beammp)).
 > runs its own app next to the game), so if something isn't working with BeamMP, it's almost certainly a BeamNG.Earth
 > problem, not a BeamMP one. Please **don't contact the BeamMP team or open BeamMP support tickets** about it.
 
-You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or [donating](https://ko-fi.com/tecnagamer). Thank You!
+You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or donating on [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer). Thank You!
 
 ## Features (working today)
 **The world**
