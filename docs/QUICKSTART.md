@@ -78,8 +78,9 @@ Each report is a folder (the window shows where) with `issue.md`, a ready-to-pos
 can edit first. The **Open GitHub issue page** button in the game opens the new-issue page on
 <https://github.com/TecnaGamer/BeamNG.Earth/issues> with your text; **Open folder** shows the report folder, so you
 can drag `screenshot.jpg` into the issue. If the page opens without the text, copy issue.md's text into it.
-(From a source copy, `python3 tools/reports.py issue` does the same with an edit step first; `python3
-tools/reports.py` lists the reports.)
+(From a source copy, `python3 tools/reports.py --root <reports folder> issue N` does the same with an edit step first;
+`list` shows the numbers. Without `--root` it searches the first reports folder it finds, which may not hold the report
+you just saved: use Open folder to be sure.)
 
 **The log file.** For freezes, stutters or anything slow, the world server's log is the most useful thing to send
 (Discord or the GitHub issue): `%LOCALAPPDATA%\beamng-earth\logs\server.log` on Windows,

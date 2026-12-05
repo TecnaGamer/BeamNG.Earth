@@ -41,7 +41,7 @@ The launcher (`launcher.py`, `start.py`, `install.py`) finds the game, copies th
 | BeamMP server plugin | `beammp/` (Lua 5.3) |
 | Other Rust crates | `native/<crate>/`; most `Cargo.toml` files have a one-line description |
 | Data builders, packaging, test runners | `tools/` (`build_*.py`, `package.py`, `build_app.py`, `run_tests.py`, `run_lua_tests.py`, `quality_gate.py`) |
-| Tests | `server/tests/` (Python), `mod/tests/` (Lua and `.mjs`), `cargo test` in each crate; what CI runs: `.github/workflows/quality.yml` |
+| Tests | `server/tests/` (Python), `mod/tests/` (Lua and `.mjs`), `cargo test` in each crate, but not plain: `native/earthfast` needs libpython linker flags and each crate its feature flags, so copy the `cargo` step in quality.yml (CONTRIBUTING.md, "The Rust kernels"); what CI runs: `.github/workflows/quality.yml` |
 
 Topic notes for many features (bridges, signs, traffic, clouds, regional details) are in `docs/`. Search there for
 the feature name before you start; the note often explains a choice that looks odd in the code.

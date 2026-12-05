@@ -53,7 +53,7 @@ Do not include that copy in a PR.
 
 - Read, print or commit secrets: tokens, keys, `.env` files, credentials.
 - Commit binaries or build output: `server/earthfast.abi3.so`, `server/earthfast.pyd`, `.exe`, `.dll`, `target/`.
-  After a local rebuild, `git restore server/earthfast.abi3.so server/earthfast.pyd`. If the change needs a new
+  After a local rebuild, `git restore --source=HEAD --staged --worktree -- server/earthfast.abi3.so server/earthfast.pyd`. If the change needs a new
   kernel, say so in the PR and list exactly which exports were added and which signatures changed; leave the kernel
   version numbers to the maintainer ([CONTRIBUTING.md](../CONTRIBUTING.md#the-rust-kernels) says why).
 - Edit `VERSION`, tag, or touch release files.
@@ -76,11 +76,13 @@ Do not include that copy in a PR.
 
 Run these from the repo root and paste the real output (last lines) into the PR. Use the installer's venv Python
 as written (on Windows `.\.venv\Scripts\python` in place of `.venv/bin/python`); its test packages and the other
-commands are in [CONTRIBUTING.md](../CONTRIBUTING.md#tests).
+commands are in [CONTRIBUTING.md](../CONTRIBUTING.md#tests). Run `git fetch` and `git rebase` as two separate
+commands (Windows PowerShell 5.1 has no `&&`).
 
 ```sh
 git remote add upstream https://github.com/TecnaGamer/BeamNG.Earth.git   # once, in a fork clone
-git fetch upstream && git rebase upstream/dev         # base must be current dev
+git fetch upstream                                    # base must be current dev
+git rebase upstream/dev                               # run after the fetch succeeded
 git diff --stat upstream/dev...                       # only files you meant to change
 .venv/bin/python tools/run_tests.py test_<module> ... # the modules for the area you changed and its importers
 .venv/bin/python tools/run_lua_tests.py test_<name>   # if you changed mod Lua

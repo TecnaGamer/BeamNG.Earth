@@ -98,7 +98,10 @@ changing `native/earthfast`, rebuild it with `.venv/bin/python tools/build_nativ
 Linux it targets glibc 2.35 through `zig` and `cargo-zigbuild`, stops without them on a newer glibc, and there
 `--host-glibc` builds for this machine only. On Linux and Windows, `--fast` gives a quicker development build; not on
 macOS, where only the build without `--fast` adds the linker flags macOS needs. Test the kernels as CI's `kernels` job
-does (Linux; see quality.yml for its other steps):
+does (Linux; see quality.yml for its other steps). The test binary links libpython, so install its development
+package first (`python3-dev` on Debian and Ubuntu, `python3-devel` on Fedora); a Python without `libpython` fails
+at link time. Plain `cargo test` in the crate omits these linker flags and the feature flags, so use quality.yml's
+cargo step for the crate:
 
 ```sh
 PYV=$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_config_var("LDVERSION"))')
@@ -107,7 +110,7 @@ RUSTFLAGS="-L native=$PYLIB -C link-arg=-lpython$PYV -C link-arg=-lstdc++" \
   cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
 ```
 
-Never commit a rebuilt module: `git restore server/earthfast.abi3.so server/earthfast.pyd` puts the checked-in ones
+Never commit a rebuilt module: `git restore --source=HEAD --staged --worktree -- server/earthfast.abi3.so server/earthfast.pyd` puts the checked-in ones
 back; a maintainer rebuilds both platforms' modules from your source.
 
 **A change to what the Python calls in the kernels** (a new function or class, or a changed name, arguments or

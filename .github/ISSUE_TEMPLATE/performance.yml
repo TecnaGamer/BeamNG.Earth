@@ -8,7 +8,7 @@ body:
       value: |
         Tip: press **Ctrl+Shift+Y** in the game while it happens: the **performance profiler** records 30 s of frame
         times (and every hitch with its place), then opens the report window. issue.md in the report folder has
-        all of this filled in (`python3 tools/reports.py issue` opens this page with it).
+        all of this filled in (`python3 tools/reports.py --root <reports folder> issue N` opens this page with it).
   - type: input
     id: location
     attributes:
