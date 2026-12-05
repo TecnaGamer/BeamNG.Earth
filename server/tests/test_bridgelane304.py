@@ -61,6 +61,19 @@ def r2_swap_busy(tr, anchor=None, conn=None):
     return getattr(tr, "swap", None) is not None or bool(getattr(tr, "swap_required", None))
 
 
+def r3_swap_busy(tr, anchor=None, conn=None):
+    """r3's swap_busy (e5c307f41): the union with any non-empty tr.redo and no probe term; for the r4 fail-first
+    (Codex r304c P2: _built's ordinary short results fill redo)."""
+    if anchor is not None and (getattr(anchor, "stale", None) or getattr(anchor, "swap_gate", None) is not None
+                               or getattr(anchor, "stale_fresh", None)):
+        return True
+    if conn is not None and getattr(conn, "swap_token", None) is not None:
+        return True
+    return tr is not None and bool(getattr(tr, "swap", None) is not None or getattr(tr, "swap_required", None)
+                                   or getattr(tr, "swap_sealed", False) or getattr(tr, "swap_error", None) is not None
+                                   or getattr(tr, "redo", None))
+
+
 def pick(tr, bridges, vy=30.0, vx=0.0, x=0.0, y=0.0, path=NORTH, guard=False, busy=False, now=100.0, aid=1,
          lane_aid=1, at=(0.0, 0.0), car=None, inflight=0):
     car = tr.car_m if car is None else car
@@ -362,12 +375,19 @@ class TrackerHarness:
     snapshot, no swap gate, the path without times), for fail-first evidence. swap(now) -> 'begin' / 'end' / None: a
     local generation swap (GeoTracker.swap_begin(local=True) / swap_end(True)) before that pose; 'gate': stale_swap's
     terrain staging first (the anchor stale and its swap_gate set, the tracker untouched; 'begin' then clears stale as
-    the barrier does, 'end' the gate). r2_rule: the lane's swap gate as r2 had it (the tracker's swap state only)."""
+    the barrier does, 'end' the gate). r2_rule: the lane's swap gate as r2 had it (the tracker's swap state only).
+    complete(key, n) -> bool: each build's result goes through the real GeoTracker._built (its n-th build of key; a
+    content and a skin, the content marked complete or short), the tracker's clock (time.monotonic in _built's retry
+    deadlines) the harness's; without it a build's end only marks the tile sent and skinned. swap_rule: the lane's
+    swap predicate in place of deckspans.swap_busy (an older round's, for fail-first evidence)."""
 
     def __init__(self, bridges, lane, v, build_s=2.5, guard=None, busy=None, old_rule=False, length=8000.0,
-                 swap=None, r2_rule=False):
+                 swap=None, r2_rule=False, complete=None, swap_rule=None):
         self.t = roads.GeoTracker()
         self.r2_rule = r2_rule      # (r2's swap gate: tr.swap / swap_required only, Codex r304b)
+        self.swap_rule = r2_swap_busy if r2_rule else swap_rule
+        self.complete, self.futs, self.builds = complete, {}, {}
+        self.redo_idle = []         # (time, tr.redo) of the poses whose tracker had redo with no swap at all
         self.anchor = types.SimpleNamespace(stale=(), swap_gate=None, stale_fresh=set())
         self.begin_due = None       # s the last build running at swap_begin still had to go
         self.begin_required = None  # swap_required just after swap_begin
@@ -397,7 +417,8 @@ class TrackerHarness:
             def run_in_executor(self, _pool, _build, aid, gx, gy, content, skin, make):
                 h.starts.append((h.now, (gx, gy), h.y))
                 h.done[(gx, gy)] = h.now + (h.build_s((gx, gy)) if callable(h.build_s) else h.build_s)
-                return Future()
+                fut = h.futs[(gx, gy)] = Future()
+                return fut
 
         self.loop = Loop()
 
@@ -418,10 +439,19 @@ class TrackerHarness:
         for k, at in list(self.done.items()):
             if at <= now:
                 del self.done[k]
-                t.building.discard(k)
-                t.futs.pop(k, None)
-                t.sent.add(k)
-                t.skins.add(k)          # (content and skin in: GeoTracker._built's whole result)
+                fut = self.futs.pop(k)
+                if self.complete is not None:
+                    n = self.builds[k] = self.builds.get(k, 0) + 1
+                    name = f"{k[0]}_{k[1]}"
+                    res = {"content": (f"/roads/{name}.json", 1, {"h": name, "complete": bool(self.complete(k, n))}),
+                           "skin": (f"/roads/{name}_s.json", {"h": "s" + name})}
+                    with mock.patch.object(roads.time, "monotonic", lambda: self.now):
+                        fut.set_result(res)     # (the tracker's done callback: the real _built)
+                else:
+                    t.building.discard(k)
+                    t.futs.pop(k, None)
+                    t.sent.add(k)
+                    t.skins.add(k)      # (content and skin in: GeoTracker._built's whole result)
                 self.lane_started.discard(k)
         sw = self.swap(now)
         if sw == "gate":
@@ -441,7 +471,10 @@ class TrackerHarness:
         if g is not None:
             msg["deckWait"] = [geotiles.key(*g)]
         swapping = deckspans.swap_busy(t, self.anchor)
-        r2 = mock.patch.object(deckspans, "swap_busy", r2_swap_busy) if self.r2_rule else contextlib.nullcontext()
+        if t.redo and t.swap is None and not t.swap_required and not t.swap_sealed:
+            self.redo_idle.append((now, set(t.redo)))
+        r2 = (mock.patch.object(deckspans, "swap_busy", self.swap_rule) if self.swap_rule is not None
+              else contextlib.nullcontext())
         with mock.patch.object(deckspans, "LANE_ON", self.lane_on), r2:
             guard = bool(deckspans.wait_keys(msg.get("deckWait")))
             path = deckspans.lane_path(None, 0.0, y, 0.0, v, deckspans.LANE_S * v)
@@ -819,7 +852,7 @@ class SwapBusyTest(unittest.TestCase):
         tr = tracker({(10, 1): 400.0})
         tr.swap_sealed, tr.swap_error, tr.redo = False, None, set()
         anchor = types.SimpleNamespace(stale=(), swap_gate=None, stale_fresh=set(), stale_held=False, stale_why=None,
-                                       stale_terminal=None, stale_missing=set())
+                                       stale_terminal=None, stale_missing=set(), stale_fut=None, stale_closed=False)
         return tr, anchor, types.SimpleNamespace(swap_token=None, swap_done=None)
 
     def lane(self, tr, anchor, conn):
@@ -834,13 +867,47 @@ class SwapBusyTest(unittest.TestCase):
 
     def test_each_state_alone_turns_it_off(self):
         states = [("anchor", "stale", ("gen",)), ("anchor", "swap_gate", object()), ("anchor", "stale_fresh", {(1, 0, 0)}),
+                  ("anchor", "stale_fut", Future()),       # (the probe out, its verdict not in)
                   ("conn", "swap_token", 3), ("tr", "swap", "tok"), ("tr", "swap_required", {(3, 3)}),
-                  ("tr", "swap_sealed", True), ("tr", "swap_error", "limit"), ("tr", "redo", {(10, 2)})]
+                  ("tr", "swap_sealed", True), ("tr", "swap_error", "limit")]
         for where, attr, value in states:
             tr, anchor, conn = self.idle()
             setattr({"tr": tr, "anchor": anchor, "conn": conn}[where], attr, value)
             self.assertTrue(deckspans.swap_busy(tr, anchor, conn), (where, attr))
             self.assertEqual(self.lane(tr, anchor, conn), (None, []), (where, attr))
+
+    def test_redo_counts_only_inside_a_swap(self):
+        """tr.redo alone is an ordinary short build's retry (GeoTracker._built content_short / exact_short, Codex r304c
+        P2): the lane stays on (r3's rule turned it off); a swap's redo (redo_all after swap_begin) comes with tr.swap,
+        and the lane is off then."""
+        tr, anchor, conn = self.idle()
+        tr.redo = {(10, 2)}
+        self.assertTrue(r3_swap_busy(tr, anchor, conn), "fail-first: r3's rule was off on a lone redo")
+        self.assertFalse(deckspans.swap_busy(tr, anchor, conn))
+        self.assertEqual(self.lane(tr, anchor, conn)[0], (10, 1))
+        tr.swap = "tok"
+        self.assertTrue(deckspans.swap_busy(tr, anchor, conn))
+        self.assertEqual(self.lane(tr, anchor, conn), (None, []))
+
+    def test_the_probe_only_while_its_verdict_is_out(self):
+        """anchor.stale_fut (the teleport / join probe, Codex r304c P3): off while it runs with no verdict; on once
+        stale_closed (the verdict in, or stale_of gave up waiting), once it is done or cancelled, or with no probe."""
+        tr, anchor, conn = self.idle()
+        anchor.stale_fut, anchor.stale_closed = Future(), False
+        self.assertFalse(r3_swap_busy(tr, anchor, conn), "fail-first: r3's rule named a tile while the probe ran")
+        self.assertTrue(deckspans.swap_busy(tr, anchor, conn))
+        anchor.stale_closed = True                   # (stale_of's wait given up: a late verdict is ignored)
+        self.assertFalse(deckspans.swap_busy(tr, anchor, conn))
+        self.assertEqual(self.lane(tr, anchor, conn)[0], (10, 1))
+        for end in ("result", "cancel"):
+            anchor.stale_fut, anchor.stale_closed = Future(), False
+            if end == "result":
+                anchor.stale_fut.set_result(())
+            else:
+                anchor.stale_fut.cancel()
+            self.assertFalse(deckspans.swap_busy(tr, anchor, conn), end)
+        anchor.stale_fut, anchor.stale_closed = None, False
+        self.assertFalse(deckspans.swap_busy(tr, anchor, conn))
 
     def test_history_of_a_past_swap_does_not(self):
         """What stays on the anchor after a swap was given up or committed (never reset): the lane is not off for good
@@ -848,6 +915,8 @@ class SwapBusyTest(unittest.TestCase):
         tr, anchor, conn = self.idle()
         anchor.stale_held, anchor.stale_why, anchor.stale_terminal = True, "block (0, 0)", "limit"
         anchor.stale_missing = {(9, 9)}
+        anchor.stale_fut, anchor.stale_closed = Future(), True     # (a probe whose verdict is in)
+        anchor.stale_fut.set_result(())
         loop = asyncio.new_event_loop()
         self.addCleanup(loop.close)
         conn.swap_done = loop.create_future()       # (left pending by an abort before its wait_for)
@@ -939,7 +1008,10 @@ class StaleSwapWalkTest(unittest.TestCase):
         self.mode = mode
         self.real_sleep = asyncio.sleep
         self.ask("idle")
-        self.anchor.stale = ({"id": "older"},)
+        self.anchor.stale_fut, self.anchor.stale_closed = Future(), False
+        self.ask("probe out, no verdict (teleport_pending already cleared)")
+        self.anchor.stale, self.anchor.stale_closed = ({"id": "older"},), True     # (Server.stale_probe's verdict)
+        self.anchor.stale_fut.set_result(self.anchor.stale)
         self.ask("stale detected")
         with mock.patch.object(self.earthd.asyncio, "sleep", self.sleep):
             ok = asyncio.run(self.earthd.Connection.stale_swap(self.c, self.anchor, self.anchor.stale[0], 0.0))
@@ -956,7 +1028,8 @@ class StaleSwapWalkTest(unittest.TestCase):
         self.assertTrue(self.walk("commit"))
         self.ask("cleared")
         got = [p for p, _n in self.phases]
-        for want in ("gate: terrain staging (tr.swap None, swap_required empty, terrain_wait 0)", "tr.swap set, redo building",
+        for want in ("probe out, no verdict (teleport_pending already cleared)",
+                     "gate: terrain staging (tr.swap None, swap_required empty, terrain_wait 0)", "tr.swap set, redo building",
                      "sealed, waiting for the mod", "committed by the mod, swap not resumed"):
             self.assertIn(want, got)
         self.check({"idle", "cleared"})
@@ -1016,20 +1089,70 @@ class GateStagingSchedulerTest(unittest.TestCase):
         self.assertEqual(early, [(tm, k) for tm, k, _y in off.starts if tm < 8.0], "the starts until the swap ends")
 
 
+class OrdinaryShortResultTest(unittest.TestCase):
+    """Codex r304c P2's replay: the real tracker and native scheduler at 100 mph, every build's result through the real
+    GeoTracker._built, one unrelated tile's first build short (content complete false: _built puts it in tr.redo with
+    its short retry, ordinary driving, no swap). r3's swap_busy (any tr.redo) turned the lane off until that tile was
+    built again: the bridge tile started at 16 s instead of 4 s and its 25 s build ended after the car got there. Now
+    the bridge starts as with no short result at all."""
+
+    BRIDGE = (1500.0, 1560.0)
+    BRIDGE_S = 25.0
+
+    def run_(self, lane, short=True, rule=None):
+        first = {}
+
+        def complete(k, n):
+            if short and not first:
+                first[k] = n            # (the first tile whose build ends: short once, whole when built again)
+            return not (k in first and n == 1)
+        h = TrackerHarness([self.BRIDGE], lane, 100 * MPH, build_s=lambda k: self.BRIDGE_S if k in bkeys else 4.0,
+                           complete=complete, swap_rule=rule)
+        bkeys = set(h.all)
+        h.drive(0.0, self.BRIDGE[0])
+        return h, h.first_start(bkeys), set(first), bkeys
+
+    def test_a_short_result_mid_drive_leaves_the_lane_on(self):
+        v = 100 * MPH
+        arrive = self.BRIDGE[0] / v                 # (s: the car at the bridge)
+        whole, t_whole, _, bkeys = self.run_(True, short=False)
+        r3, t_r3, short_r3, _ = self.run_(True, rule=r3_swap_busy)
+        new, t_new, short_new, _ = self.run_(True)
+        self.assertEqual(whole.redo_idle, [], "precondition: no short result, no redo")
+        for h, short in ((r3, short_r3), (new, short_new)):
+            self.assertEqual(len(short), 1)
+            self.assertFalse(short & bkeys, "precondition: the short tile is not the bridge's")
+            self.assertTrue(h.redo_idle, "precondition: _built put it in tr.redo with no swap")
+            self.assertLess(h.redo_idle[0][0], t_whole[0] + 0.5, "precondition: before the bridge would start")
+            self.assertTrue(all(r == short for _t, r in h.redo_idle))
+            self.assertTrue(all(not sw for *_x, sw in h.promoted), "no swap state anywhere")
+        self.assertGreaterEqual(t_r3[0], t_whole[0] + 10.0, ("fail-first: r3's rule held the bridge back", t_r3, t_whole))
+        self.assertGreater(t_r3[0] + self.BRIDGE_S, arrive, "fail-first: r3's bridge build ended after the arrival")
+        self.assertEqual(t_new, t_whole, "the bridge starts as with no short result")
+        self.assertEqual(new.promoted[0][:2], whole.promoted[0][:2])
+        self.assertLess(t_new[0] + self.BRIDGE_S, arrive, "its build ends before the car gets there")
+        self.assertLessEqual(new.max_lane_slots, deckspans.LANE_MAX)
+
+
 class SwapInventoryTest(unittest.TestCase):
-    """Every swap / stale state the server writes is a reviewed decision: in deckspans.swap_busy or left out with its
-    reason. A new one (a swap_* / stale* attribute written in earthd.py, an Anchor field, a GeoTracker swap_* / redo*
-    attribute, a tracker method stale_swap / stale_run call) fails here until it is reviewed (Codex r304b P2: the
-    lane's swap gate missed anchor.swap_gate)."""
+    """Every swap / stale state the server writes is a reviewed decision, at every place it is written: each field in
+    deckspans.swap_busy or left out with its reason (REVIEWED), and each WRITE SITE of those fields (SITES: the
+    function, the field, the kind of write and its order there) checked against that reason. A new field (a swap_* /
+    stale* attribute written in earthd.py, an Anchor field, a GeoTracker swap_* / redo* attribute, a tracker method
+    stale_swap / stale_run call) or a new write of a reviewed field anywhere fails here until it is reviewed (Codex
+    r304b P2: the lane's swap gate missed anchor.swap_gate; r304c: a second kind of tr.redo write, _built's ordinary
+    short retries, hid behind the field's one entry). Writes the AST cannot see: native road_geo's
+    tr.redo.intersection_update(tr.sent) (host/trackers/roads.rs: only removes) and writes through getattr / setattr /
+    __dict__ (none of these fields)."""
 
     BUSY = "in swap_busy"
     REVIEWED = {
-        # earthd Anchor fields (every write below too)
+        # earthd Anchor fields
         "Anchor.stale": BUSY,
         "Anchor.swap_gate": BUSY,
         "Anchor.stale_fresh": BUSY,
-        "Anchor.stale_fut": "the probe's future (a teleport's first block): a verdict sets anchor.stale",
-        "Anchor.stale_closed": "the probe's verdict is in: not a swap",
+        "Anchor.stale_fut": BUSY,
+        "Anchor.stale_closed": BUSY,
         "Anchor.stale_missing": "tiles the older version lacks: history, never cleared; anchor.stale while it matters",
         "Anchor.stale_why": "what forces the swap early: never reset; anchor.stale while it matters",
         "Anchor.stale_terminal": "a swap given up for good: never reset; anchor.stale stays (gen,) then",
@@ -1037,9 +1160,9 @@ class SwapInventoryTest(unittest.TestCase):
         # attribute writes anywhere in earthd.py
         "earthd anchor.stale": BUSY,
         "earthd anchor.swap_gate": BUSY,
-        "earthd anchor.stale_closed": "the probe's verdict",
+        "earthd anchor.stale_closed": BUSY,
         "earthd anchor.stale_why": "never reset (see Anchor.stale_why)",
-        "earthd anchor.stale_fut": "the probe's future",
+        "earthd anchor.stale_fut": BUSY,
         "earthd anchor.stale_held": "never reset (see Anchor.stale_held)",
         "earthd anchor.stale_terminal": "never reset (see Anchor.stale_terminal)",
         "earthd anchor.stale_fresh": BUSY,
@@ -1053,7 +1176,8 @@ class SwapInventoryTest(unittest.TestCase):
         "GeoTracker self.swap_required": BUSY,
         "GeoTracker self.swap_sealed": BUSY,
         "GeoTracker self.swap_error": BUSY,
-        "GeoTracker self.redo": BUSY,
+        "GeoTracker self.redo": "not a swap state alone (_built's ordinary short retries, Codex r304c P2); every "
+                                "swap-owned write is made while tr.swap is set (SITES)",
         "GeoTracker self.swap_epoch": "a counter",
         "GeoTracker self.swap_held": "filled only while tr.swap is set",
         "GeoTracker self.swap_staged": "a count, reset at swap_begin",
@@ -1066,58 +1190,192 @@ class SwapInventoryTest(unittest.TestCase):
         "GeoTracker self.swap_deferred_content": "filled only while tr.swap / swap_sealed is set",
         # the tracker calls of stale_run / stale_swap
         "stale_swap tr.swap_begin()": "sets tr.swap (and swap_required for a local swap)",
-        "stale_swap tr.redo_all()": "fills tr.redo",
+        "stale_swap tr.redo_all()": "fills tr.redo, after swap_begin: tr.swap is set",
         "stale_swap tr.swap_ready()": "a read",
         "stale_swap tr.seal_swap()": "sets tr.swap_sealed",
         "stale_swap tr.swap_end()": "clears them all",
     }
+    # Every write site: '<file> <function> <base>.<field> <write>[ #n]' (n: its order among the same writes in that
+    # function; '=' an assignment, '[]=' an item set, a method name a change in place) -> what it does to the lane.
+    SITES = {
+        # earthd.py
+        "earthd Server.stale_probe anchor.stale_closed =": "the verdict, with anchor.stale under _stale_lock: the "
+                                                          "probe term ends",
+        "earthd Server.stale_probe anchor.stale =": "the verdict: an older version shown, busy",
+        "earthd Server.stale_of anchor.stale_closed =": "the wait given up: a late verdict is ignored, the probe term ends",
+        "earthd Server.stale_wait_swap anchor.stale_why =": "asks stale_run for the swap; only while anchor.stale",
+        "earthd Server.build_roads_geo anchor.stale_missing add": "a tile built behind (only while stale: st)",
+        "earthd Connection.__init__ self.swap_gen =": "no capability yet",
+        "earthd Connection.__init__ self.swap_token =": "None: idle",
+        "earthd Connection.__init__ self.swap_done =": "None",
+        "earthd Connection.dispatch self.swap_gen =": "the mod's hello",
+        "earthd Connection._prepare_anchor anchor.stale_fut =": "the probe out: busy until its verdict, stale_of's "
+                                                               "give-up or the future done",
+        "earthd Connection.stale_run anchor.stale =": "(): the anchor left, nothing swapped",
+        "earthd Connection.stale_run anchor.stale_held =": "after a failed stale_swap: anchor.stale is (gen,) again",
+        "earthd Connection.stale_swap self.swap_serial =": "the next token",
+        "earthd Connection.stale_swap anchor.swap_gate = #1": "an Event before the terrain builds: busy",
+        "earthd Connection.stale_swap anchor.stale_fresh add": "a block built as this version's: busy (and swap_gate)",
+        "earthd Connection.stale_swap anchor.stale_fresh discard": "that build over (swap_gate still set)",
+        "earthd Connection.stale_swap self.swap_done =": "the commit's future (swap_token set beside it)",
+        "earthd Connection.stale_swap self.swap_token = #1": "the barrier: busy",
+        "earthd Connection.stale_swap anchor.stale = #1": "() at the barrier: swap_gate, swap_token and tr.swap hold it",
+        "earthd Connection.stale_swap anchor.stale_terminal =": "a manifest limit: anchor.stale (gen,) again just after",
+        "earthd Connection.stale_swap anchor.stale = #2": "(gen,) on an abort: busy (the older version again)",
+        "earthd Connection.stale_swap self.swap_token = #2": "None in finally: the swap is over",
+        "earthd Connection.stale_swap anchor.swap_gate = #2": "None in finally: the swap is over",
+        # roads.GeoTracker
+        "GeoTracker __init__ self.redo =": "empty",
+        "GeoTracker __init__ self.swap =": "None",
+        "GeoTracker __init__ self.swap_held =": "empty",
+        "GeoTracker __init__ self.swap_staged =": "0",
+        "GeoTracker __init__ self.swap_versions =": "empty",
+        "GeoTracker __init__ self.swap_prior =": "empty",
+        "GeoTracker __init__ self.swap_acquired =": "empty",
+        "GeoTracker __init__ self.swap_decks =": "empty",
+        "GeoTracker __init__ self.swap_error =": "None",
+        "GeoTracker __init__ self.swap_epoch =": "0",
+        "GeoTracker __init__ self.swap_abort_redo =": "empty",
+        "GeoTracker __init__ self.swap_deferred_content =": "empty",
+        "GeoTracker __init__ self.swap_required =": "empty",
+        "GeoTracker __init__ self.swap_sealed =": "False",
+        "GeoTracker reskin self.swap_deferred =": "under swap_sealed",
+        "GeoTracker reskin self.swap_deferred update": "under swap_sealed",
+        "GeoTracker redo_all self.redo =": "swap-owned: only stale_swap calls it, after swap_begin (tr.swap set)",
+        "GeoTracker swap_begin self.swap =": "the token: busy",
+        "GeoTracker swap_begin self.swap_held =": "empty, tr.swap set",
+        "GeoTracker swap_begin self.swap_staged =": "0",
+        "GeoTracker swap_begin self.swap_epoch =": "+1",
+        "GeoTracker swap_begin self.swap_required =": "a local swap's tiles: busy",
+        "GeoTracker swap_begin self.swap_versions clear": "tr.swap set",
+        "GeoTracker swap_begin self.swap_prior clear": "tr.swap set",
+        "GeoTracker swap_begin self.swap_deferred_content clear": "tr.swap set",
+        "GeoTracker swap_begin self.swap_abort_redo =": "tr.swap set",
+        "GeoTracker swap_begin self.swap_error =": "None",
+        "GeoTracker seal_swap self.swap_sealed =": "True: busy (and on_pose starts nothing)",
+        "GeoTracker seal_swap self.swap_deferred =": "swap_sealed set",
+        "GeoTracker seal_swap self.swap_staged =": "+1 a staged deck, swap_sealed set",
+        "GeoTracker _remember_swap_tile self.swap_prior []=": "callers under tr.swap (replacing / local_swap)",
+        "GeoTracker swap_end self.swap =": "None: over",
+        "GeoTracker swap_end self.swap_held =": "emptied",
+        "GeoTracker swap_end self.swap_versions =": "emptied",
+        "GeoTracker swap_end self.swap_prior =": "emptied",
+        "GeoTracker swap_end self.swap_acquired =": "emptied",
+        "GeoTracker swap_end self.swap_decks clear": "emptied",
+        "GeoTracker swap_end self.swap_error =": "None",
+        "GeoTracker swap_end self.swap_deferred_content =": "emptied",
+        "GeoTracker swap_end self.swap_abort_redo clear": "emptied",
+        "GeoTracker swap_end self.swap_required clear": "emptied",
+        "GeoTracker swap_end self.swap_sealed =": "False",
+        "GeoTracker swap_end self.swap_epoch =": "+1 on an abort (its jobs discarded)",
+        "GeoTracker swap_end self.redo clear": "an abort: the swap's redo emptied (asked again as ordinary content)",
+        "GeoTracker again self.swap_deferred_content update": "under swap_sealed",
+        "GeoTracker again self.redo update": "swap-owned: under tr.swap",
+        "GeoTracker again self.swap_abort_redo update": "under tr.swap",
+        "GeoTracker on_pose.start self.redo add": "swap-owned: under tr.swap (a held tile's skin rebuilt as a unit)",
+        "GeoTracker on_pose.start self.swap_required add": "under tr.swap",
+        "GeoTracker _drop_tile self.swap_acquired pop": "a removal",
+        "GeoTracker _drop_tile self.swap_decks pop": "a removal",
+        "GeoTracker _drop_tile self.swap_required discard": "a removal",
+        "GeoTracker _drop_tile self.swap_abort_redo discard": "a removal",
+        "GeoTracker _drop_tile self.swap_versions pop": "a removal",
+        "GeoTracker _drop_tile self.swap_prior pop": "a removal",
+        "GeoTracker _drop_tile self.swap_held pop": "a removal",
+        "GeoTracker _drop_tile self.redo discard": "a removal",
+        "GeoTracker _built self.swap_error =": "a swap job's manifest limit: only snapshot jobs (started under tr.swap; "
+                                             "on_pose starts none while sealed)",
+        "GeoTracker _built self.swap_required add #1": "under local_swap (tr.swap set)",
+        "GeoTracker _built self.swap_versions pop #1": "under local_swap",
+        "GeoTracker _built self.redo add #1": "swap-owned: a local swap's short result (local_swap: tr.swap set)",
+        "GeoTracker _built self.redo add #2": "swap-owned: an exact part of a held tile (key in swap_held: tr.swap set)",
+        "GeoTracker _built self.redo discard": "the tile built again: a removal",
+        "GeoTracker _built self.swap_held pop": "a removal",
+        "GeoTracker _built self.swap_decks pop": "a removal",
+        "GeoTracker _built self.swap_decks []=": "under stage_deck (tr.swap set)",
+        "GeoTracker _built self.swap_acquired []=": "under tr.swap",
+        "GeoTracker _built self.swap_held []= #1": "held_content: replacing (tr.swap set)",
+        "GeoTracker _built self.swap_versions pop #2": "a removal",
+        "GeoTracker _built self.redo add #3": "ORDINARY: a short content result's retry in normal driving (Codex "
+                                              "r304c P2): not swap state",
+        "GeoTracker _built self.redo add #4": "ORDINARY: a short exact result's retry in normal driving: not swap state",
+        "GeoTracker _built self.swap_required add #2": "under local_swap",
+        "GeoTracker _built self.swap_versions pop #3": "a removal",
+        "GeoTracker _built self.swap_staged =": "+1 under tr.swap",
+        "GeoTracker _built self.swap_versions []=": "local_swap or key in swap_held (tr.swap set)",
+        "GeoTracker _built self.swap_held []= #2": "replacing (tr.swap set)",
+    }
     MUT = {"add", "discard", "update", "clear", "pop", "append", "remove", "difference_update", "intersection_update",
            "setdefault"}
 
-    @staticmethod
-    def dotted(n):
-        parts = []
-        while isinstance(n, ast.Attribute):
-            parts.append(n.attr)
-            n = n.value
-        if isinstance(n, ast.Name):
-            parts.append(n.id)
-            return ".".join(reversed(parts))
-        return None
+    def sites(self, tree, prefix, keep):
+        """[site key] of every write of an attribute keep(base, attr) accepts under tree: assignments (also in a tuple,
+        augmented or annotated), item sets / deletes and in-place changes (MUT), keyed by the enclosing function
+        (nested: outer.inner), the base and field, the kind of write, and its order among the same in that function."""
+        out = []
 
-    def writes(self, node):
-        """(base, attr) of every attribute assigned (or changed in place) under node; and tr.<method> calls."""
-        out, calls = set(), set()
-        for n in ast.walk(node):
-            targets = n.targets if isinstance(n, ast.Assign) else [n.target] if isinstance(n, (ast.AugAssign,
-                                                                                               ast.AnnAssign)) else []
-            for t in targets:
-                for e in (t.elts if isinstance(t, ast.Tuple) else [t]):
-                    if isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name):
-                        out.add((e.value.id, e.attr))
-            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
-                v = n.func.value
-                if n.func.attr in self.MUT and isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name):
-                    out.add((v.value.id, v.attr))
-                if isinstance(v, ast.Name) and v.id == "tr":
-                    calls.add(n.func.attr)
-        return out, calls
+        def owner(e):
+            if isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and keep(e.value.id, e.attr):
+                return f"{e.value.id}.{e.attr}"
+            return None
 
-    def inventory(self):
+        def visit(node, scope):
+            for n in ast.iter_child_nodes(node):
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    visit(n, scope + [n.name])
+                    continue
+                where = f"{prefix} {'.'.join(scope) or '<module>'}"
+                targets = (n.targets if isinstance(n, (ast.Assign, ast.Delete)) else
+                           [n.target] if isinstance(n, (ast.AugAssign, ast.AnnAssign)) else [])
+                op = "del" if isinstance(n, ast.Delete) else "="
+                for t in targets:
+                    for e in (t.elts if isinstance(t, ast.Tuple) else [t]):
+                        sub = isinstance(e, ast.Subscript)
+                        o = owner(e.value if sub else e)
+                        if o:
+                            out.append(f"{where} {o} {'[]' if sub else ''}{op}")
+                for c in ([n] if isinstance(n, ast.Call) else []):
+                    if isinstance(c.func, ast.Attribute) and c.func.attr in self.MUT:
+                        o = owner(c.func.value)
+                        if o:
+                            out.append(f"{where} {o} {c.func.attr}")
+                visit(n, scope)
+        visit(tree, [])
+        seen, total = {}, {}
+        for k in out:
+            total[k] = total.get(k, 0) + 1
+        keys = []
+        for k in out:
+            seen[k] = seen.get(k, 0) + 1
+            keys.append(f"{k} #{seen[k]}" if total[k] > 1 else k)
+        return keys
+
+    def trees(self):
         here = Path(__file__).resolve().parents[1]
         e = ast.parse((here / "earthd.py").read_text())
         r = ast.parse((here / "roads.py").read_text())
+        g = next(n for n in r.body if isinstance(n, ast.ClassDef) and n.name == "GeoTracker")
+        return e, g
+
+    def all_sites(self):
+        e, g = self.trees()
+        return (self.sites(e, "earthd", lambda b, a: a.startswith(("stale", "swap")) and b != "info")
+                + self.sites(g, "GeoTracker", lambda b, a: b == "self" and a.startswith(("swap", "redo"))))
+
+    def inventory(self):
+        """The fields: Anchor's declarations, every field written (all_sites) and stale_swap / stale_run's tr calls."""
+        e, _g = self.trees()
         cls = {n.name: n for n in e.body if isinstance(n, ast.ClassDef)}
         found = {f"Anchor.{n.target.id}" for n in cls["Anchor"].body
                  if isinstance(n, ast.AnnAssign) and n.target.id.startswith(("stale", "swap"))}
-        out, _ = self.writes(e)
-        found |= {f"earthd {b}.{a}" for b, a in out if a.startswith(("stale", "swap")) and b != "info"}
+        for site in self.all_sites():
+            file, _fn, field = site.split(" ")[:3]
+            found.add(f"{file} {field}")
         for m in cls["Connection"].body:
             if getattr(m, "name", None) in ("stale_start", "stale_run", "stale_swap"):
-                found |= {f"stale_swap tr.{c}()" for c in self.writes(m)[1]}
-        g = next(n for n in r.body if isinstance(n, ast.ClassDef) and n.name == "GeoTracker")
-        out, _ = self.writes(g)
-        found |= {f"GeoTracker self.{a}" for b, a in out if b == "self" and a.startswith(("swap", "redo"))}
+                for n in ast.walk(m):
+                    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) \
+                            and isinstance(n.func.value, ast.Name) and n.func.value.id == "tr":
+                        found.add(f"stale_swap tr.{n.func.attr}()")
         return found
 
     def test_every_swap_state_is_reviewed(self):
@@ -1125,6 +1383,32 @@ class SwapInventoryTest(unittest.TestCase):
         self.assertEqual(found - set(self.REVIEWED), set(), "a new swap / stale state: add it to swap_busy or "
                                                             "give its reason here")
         self.assertEqual(set(self.REVIEWED) - found, set(), "a reviewed entry no longer exists: drop it")
+
+    def test_every_write_site_is_reviewed(self):
+        """Per write site, not per field (Codex r304c P3): a new write of a reviewed field, in a new function or a
+        second one in the same function, fails here until its own line says what it does to the lane."""
+        got = self.all_sites()
+        self.assertEqual(len(got), len(set(got)))
+        self.assertEqual(sorted(set(got) - set(self.SITES)), [], "a write site not reviewed: give its reason in SITES")
+        self.assertEqual(sorted(set(self.SITES) - set(got)), [], "a reviewed write site no longer exists: drop it")
+        for site in self.SITES:
+            file, _fn, field = site.split(" ")[:3]
+            self.assertIn(f"{file} {field}", self.REVIEWED, site)
+
+    def test_a_new_write_of_a_reviewed_field_fails(self):
+        """The fail-first of the per-site rule: one more tr.redo.add in _built (the field already reviewed, which r3's
+        per-field inventory accepted) and a redo write in a new function are both new sites."""
+        e, g = self.trees()
+        built = next(n for n in g.body if getattr(n, "name", None) == "_built")
+        extra = ast.parse("self.redo.add(key)").body[0]
+        built.body.append(extra)
+        g.body.append(ast.parse("def ordinary_retry(self, key):\n    self.redo.add(key)").body[0])
+        got = set(self.sites(g, "GeoTracker", lambda b, a: b == "self" and a.startswith(("swap", "redo"))))
+        new = got - set(self.SITES)
+        self.assertIn("GeoTracker _built self.redo add #5", new)
+        self.assertIn("GeoTracker ordinary_retry self.redo add", new)
+        fields = {" ".join(s.split(" ")[:3:2]) for s in got}
+        self.assertLessEqual(fields, set(self.REVIEWED), "r3's field-level check alone would have passed")
 
     def test_swap_busy_reads_every_busy_state(self):
         here = Path(__file__).resolve().parents[1]
@@ -1135,10 +1419,11 @@ class SwapInventoryTest(unittest.TestCase):
                 and isinstance(n.args[0], ast.Name) and isinstance(n.args[1], ast.Constant)}
         base = {"Anchor": "anchor", "earthd anchor": "anchor", "earthd self": "conn", "GeoTracker self": "tr"}
         for name, why in self.REVIEWED.items():
-            if why != self.BUSY:
-                continue
             owner, attr = name.rsplit(".", 1)
-            self.assertIn((base[owner], attr), read, name)
+            if why == self.BUSY:
+                self.assertIn((base[owner], attr), read, name)
+            elif owner in base:
+                self.assertNotIn((base[owner], attr), read, f"{name} is read by swap_busy but not marked busy")
 
 
 class WarmFirstTest(unittest.TestCase):

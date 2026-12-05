@@ -316,21 +316,31 @@ def swap_busy(tr, anchor=None, conn=None):
       anchor.stale       an older version shown (Server.stale_probe), its swap pending or given up
       anchor.swap_gate   stale_swap running, from before its terrain builds to its commit or abort
       anchor.stale_fresh a block being built as this version's inside the gate
+      anchor.stale_fut   the probe (Connection._prepare_anchor: a teleport's or a join's first block) still out, its
+                         verdict not in (stale_closed false): the verdict may yet set anchor.stale (Codex r304c P3: a
+                         provisional first block commits the anchor and clears teleport_pending before it); over once
+                         stale_closed (the verdict, or stale_of gave up waiting) or the future is done (cancelled)
       conn.swap_token    stale_swap between its barrier ('swap_begin') and its end
-      tr.swap / swap_required / swap_sealed / swap_error / redo
-                         the tracker's swap (swap_begin .. swap_end; redo is filled by redo_all only inside one)
-    Not in it, by review (tests/test_bridgelane304 SwapInventoryTest lists every one): anchor.stale_held / stale_why /
-    stale_terminal / stale_missing / stale_fut / stale_closed (history or the probe, never reset after a commit: anchor
-    .stale covers them while they matter), conn.swap_done (never reset: swap_token covers the same window),
-    tr.swap_epoch (a counter) and the tracker's other swap_* tables (filled only while tr.swap is set)."""
-    if anchor is not None and (getattr(anchor, "stale", None) or getattr(anchor, "swap_gate", None) is not None
-                               or getattr(anchor, "stale_fresh", None)):
-        return True
+      tr.swap / swap_required / swap_sealed / swap_error
+                         the tracker's swap (swap_begin .. swap_end)
+    Not in it, by review (tests/test_bridgelane304 SwapInventoryTest lists every write site): tr.redo (Codex r304c P2:
+    GeoTracker._built adds a short content / exact build's tile to it in ordinary driving, so one unrelated short
+    result turned the lane off; every swap-owned write of it, redo_all and the again() / start / _built writes guarded
+    by tr.swap or swap_held, happens while tr.swap is set, and swap_end(False) clears it), anchor.stale_held /
+    stale_why / stale_terminal / stale_missing (history, never reset after a commit: anchor.stale covers them while
+    they matter), conn.swap_done (never reset: swap_token covers the same window), tr.swap_epoch (a counter) and the
+    tracker's other swap_* tables (filled only while tr.swap is set)."""
+    if anchor is not None:
+        if getattr(anchor, "stale", None) or getattr(anchor, "swap_gate", None) is not None \
+                or getattr(anchor, "stale_fresh", None):
+            return True
+        probe = getattr(anchor, "stale_fut", None)
+        if probe is not None and not getattr(anchor, "stale_closed", False) and not probe.done():
+            return True
     if conn is not None and getattr(conn, "swap_token", None) is not None:
         return True
     return tr is not None and bool(getattr(tr, "swap", None) is not None or getattr(tr, "swap_required", None)
-                                   or getattr(tr, "swap_sealed", False) or getattr(tr, "swap_error", None) is not None
-                                   or getattr(tr, "redo", None))
+                                   or getattr(tr, "swap_sealed", False) or getattr(tr, "swap_error", None) is not None)
 
 
 class LaneJobs:
