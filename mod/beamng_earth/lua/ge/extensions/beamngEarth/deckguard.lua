@@ -61,6 +61,8 @@ M.RESCUE_GAP_S = 1
 M.GIVE_UP_S = 45            -- s at rest at the line (or held): let go
 M.WAIT_MS = 2.0             -- m/s: slower near the line is waiting (pose.deckWait, guardHold, the give-up clock)
 M.MAX_DT = 0.1
+M.LOG_GAP_S = 5             -- s at least between two diagnostic lines of one kind (state transitions only, never per frame)
+M.FALL_WINDOW_S = 2         -- s: a car seen on a deck's level this recently and now RESCUE_DROP under it has fallen
 
 local sqrt, min, max, abs, floor = math.sqrt, math.min, math.max, math.abs, math.floor
 local cos, sin, atan2, pi = math.cos, math.sin, math.atan2 or math.atan, math.pi
@@ -70,9 +72,21 @@ function M.setEnabled(on) M.ON = on ~= false end
 
 function M.new()
   return { spans = {}, aid = nil, riding = {}, released = {}, nextLook = -math.huge, danger = nil, ep = nil,
-    px = {}, py = {}, pdx = {}, pdy = {}, mode = 'clear',
+    px = {}, py = {}, pdx = {}, pdy = {}, mode = 'clear', logT = {},
     stats = { looks = 0, dangers = 0, frames = 0, lost = 0, holds = 0, rescues = 0, giveUps = 0, spans = 0 } }
 end
+
+-- One diagnostic line (tq280), at most one per kind every LOG_GAP_S. Called on a state change only; the text carries
+-- the tile key (to match the server's log) and durations, no position.
+local function say(g, kind, clock, text)
+  local last = g.logT[kind]
+  if last and clock - last < M.LOG_GAP_S and clock >= last then return end
+  g.logT[kind] = clock
+  log('I', 'beamngEarth', 'deck guard: ' .. text)
+end
+
+-- The episode (a gap the guard braked for) is over: forget it.
+local function endEp(g) g.lgId, g.lgKey, g.lgNoHold, g.lgDg = nil, nil, nil, nil end
 
 -- A span from the message: pts { x1, y1, x2, y2, ... } (>= 2 points), abut bits (1 first end, 2 last end on the ground).
 local function makeSpan(flat, bits)
@@ -117,6 +131,8 @@ end
 -- A new frame (a rebase, a teleport): the spans are the old frame's, the car's history too.
 function M.newFrame(g)
   g.spans, g.aid, g.riding, g.released, g.danger, g.ep, g.theta, g.thetaT = {}, nil, {}, {}, nil, nil, nil, nil
+  g.fzId, g.fzT = nil, nil
+  endEp(g)
 end
 
 -- (span, x, y) -> distance to its line, the along-span m of the nearest point, the segment's unit direction, the point.
@@ -326,6 +342,37 @@ function M.look(g, inp)
     if dx * dx + dy * dy <= r * r then cands = cands or {}; cands[#cands + 1] = spans[i] end
   end
   if not cands then g.danger, g.dNow, g.riding, g.released = nil, nil, {}, {}; return nil end    -- (off them all)
+  -- a fall the guard did not act on (tq280): on a span's deck level a moment ago, now RESCUE_DROP under it, no gap seen
+  -- on that span. Only logged here, once; scalars only.
+  if inp.groundAt and v >= M.MOVE_MIN then
+    for i = 1, #cands do
+      local sp = cands[i]
+      if inBox(sp.box, x, y, M.LAT_M + 4) then
+        local dist, u, sx, sy = nearest(sp, x, y)
+        if dist <= M.LAT_M and abs((vx * sx + vy * sy) / v) >= M.COS_MIN then
+          local lz = levelAt(sp, u, inp.groundAt)
+          if lz then
+            if z >= lz - M.LEVEL_M then
+              if z <= lz + M.LEVEL_M + M.LEVEL_UP_M then g.fzId, g.fzT = sp.id, inp.clock end
+            elseif g.fzId == sp.id and inp.clock - g.fzT <= M.FALL_WINDOW_S and z < lz - M.RESCUE_DROP then
+              g.fzId = nil
+              local dg, ep = g.danger, g.ep
+              local acted = (dg and dg.id == sp.id) or (ep and ep.id == sp.id and (ep.untilT or 0) >= inp.clock - 1)
+                or inp.clock - (g.lastRescue or -math.huge) < 5
+              if not acted then
+                local grid0 = inp.grid or M.pointGrid(inp.deckAt)
+                local fx, fy = grid0.xy(x, y)
+                local st, key = grid0.at(floor(fx), floor(fy))
+                say(g, 'fall', inp.clock, string.format('the car fell %.0f m under a bridge deck and the guard did '
+                  .. 'not act (no gap seen on that span; road tile under the car %s %s, %.0f m/s)', lz - z,
+                  tostring(key), tostring(st), v))
+              end
+            end
+          end
+        end
+      end
+    end
+  end
   -- the path's samples: an arc at the car's turn rate
   local px, py, pdx, pdy = g.px, g.py, g.pdx, g.pdy
   local kappa = w / max(v, M.MOVE_MIN)
@@ -501,6 +548,7 @@ function M.update(g, ctx)
   if not M.ON or not pl or pl.camera or g.aid == nil or g.aid ~= ctx.anchorId then
     M.release(g, ctx.hold)
     g.danger, g.mode = nil, 'off'
+    if g.lgId then endEp(g) end
     return g.mode
   end
   local clock = ctx.clock
@@ -512,6 +560,7 @@ function M.update(g, ctx)
   end
   -- (nothing ahead and no gap just passed: no engine call at all)
   if not g.danger and not (g.ep and g.ep.confirmed and clock <= (g.ep.untilT or -math.huge)) then
+    if g.lgId then M.episodeEnd(g, ctx) end
     M.release(g, ctx.hold)
     g.mode = 'clear'
     return g.mode
@@ -533,9 +582,14 @@ function M.update(g, ctx)
       nil, nil, false)
     veh:applyClusterVelocityScaleAdd(-1, 0, 0, 0, 0)
     g.danger, g.dNow, g.nextLook, g.mode = nil, nil, clock + 0.5, 'rescue'
+    endEp(g)
     return g.mode
   end
-  if not g.danger then M.release(g, ctx.hold); g.mode = 'clear'; return g.mode end
+  if not g.danger then
+    if g.lgId then M.episodeEnd(g, ctx) end
+    M.release(g, ctx.hold); g.mode = 'clear'; return g.mode
+  end
+  g.lgSeen = clock
   local h = ctx.hold
   if g.held then
     if h and not h.paused() then              -- (the player resumed by hand: no new hold for a while)
@@ -554,10 +608,25 @@ function M.update(g, ctx)
         .. 'let go', tostring(g.danger.key), g.waitS))
       M.release(g, h)
       g.danger, g.dNow, g.waitS, g.mode = nil, nil, 0, 'clear'
+      endEp(g)
       return g.mode
     end
   else
     g.waitS = 0
+  end
+  local dg = g.danger
+  if (scale < 1 or hold) and g.lgId ~= dg.id then
+    -- (a) the guard acts on a bridge: one line when the episode starts
+    g.lgId, g.lgKey, g.lgT0, g.lgNoHold, g.lgDg = dg.id, dg.key, clock, nil, dg
+    say(g, 'brake', clock, string.format('braking for a bridge whose road tile %s is missing (%.0f m ahead, %.0f m/s)',
+      tostring(dg.key), g.dNow or -1, v))
+  end
+  if hold and not g.held and not g.lgNoHold and (not h or h.paused()
+      or clock - (g.resumedAt or -math.huge) < M.RESUME_GRACE_S) then
+    -- (c) it would hold the car and cannot
+    g.lgNoHold = true
+    say(g, 'nohold', clock, string.format('not holding the car before a bridge whose road tile %s is missing (%s)',
+      tostring(dg.key), not h and 'no pause control' or (h.paused() and 'already paused' or 'resumed by hand')))
   end
   if hold and not g.held and h and not h.paused() and clock - (g.resumedAt or -math.huge) >= M.RESUME_GRACE_S then
     h.pause(true)
@@ -576,12 +645,34 @@ function M.update(g, ctx)
   return g.mode
 end
 
+-- The gap ahead is gone (not by a give-up or a rescue, which log themselves): (b) its tile came, or the car left.
+function M.episodeEnd(g, ctx)
+  local id, key, t0, dg, seen = g.lgId, g.lgKey, g.lgT0, g.lgDg, g.lgSeen
+  endEp(g)
+  if not id or not t0 or not seen or ctx.clock - seen > 2 then return end     -- (stale: a pause by others in between)
+  local grid = ctx.grid or (ctx.deckAt and M.pointGrid(ctx.deckAt))
+  local state = nil
+  if grid and dg and dg.x then
+    local fx, fy = grid.xy(dg.x, dg.y)
+    state = grid.at(floor(fx), floor(fy))
+  end
+  if state == 'ready' then
+    say(g, 'arrived', ctx.clock, string.format('the road tile %s of the bridge arrived after %.0f s; let go', tostring(key),
+      ctx.clock - t0))
+  else
+    say(g, 'left', ctx.clock, string.format('let go of a bridge (road tile %s %s) after %.0f s without the tile: the '
+      .. 'car left its approach', tostring(key), tostring(state or 'unknown'), ctx.clock - t0))
+  end
+end
+
 -- The player's car is another one (a vehicle switch, a new car; Codex review 2026-11-15): the old one's hold let go, its
 -- gap, approach (the rescue's), riding and heading forgotten; the next look is the new car's.
 function M.switched(g, h, vehId)
   M.release(g, h)
   g.vehId, g.danger, g.dNow, g.ep, g.riding, g.released, g.theta, g.thetaT = vehId, nil, nil, nil, {}, {}, nil, nil
   g.waitS, g.resumedAt, g.nextLook = 0, nil, -math.huge
+  g.fzId, g.fzT = nil, nil
+  endEp(g)
 end
 
 -- Let go of a hold the guard made (the tile came, the guard off, a new frame).

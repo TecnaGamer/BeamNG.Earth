@@ -453,4 +453,93 @@ do
   T.check(#g.spans == 0 and g.aid == nil, 'a new frame: no spans until the next message')
 end
 
+-- diagnostic log lines (tq280): state transitions only, one line each, rate limited, no coordinates; fake clock
+do
+  local lines = {}
+  local realLog = log
+  log = function(lvl, tag, text) lines[#lines + 1] = { lvl, text } end
+  local function count(pat) local n = 0 for _, l in ipairs(lines) do if l[2]:find(pat) then n = n + 1 end end return n end
+  local function mk(w)
+    local calls = 0
+    local veh = { applyClusterVelocityScaleAdd = function() calls = calls + 1 end }
+    local paused = false
+    local hold = { paused = function() return paused end, pause = function(on) paused = on end }
+    local pl = { x = 150, y = 0, z = 10.5, vx = 30, vy = 0 }
+    local ctx = { clock = 0, dtSim = 1 / 60, dtReal = 1 / 60, pl = pl, anchorId = 1, getVeh = function() return veh end,
+      deckAt = w.deckAt, groundAt = w.groundAt, hold = hold }
+    return ctx, pl, guard({ SPAN })
+  end
+  -- (a) brake, (b) arrived with the wait
+  do
+    local w = world()
+    local ctx, pl, g = mk(w)
+    for i = 1, 600 do ctx.clock = 3 + i / 60; G.update(g, ctx) end   -- 10 s of frames, the car held in place below
+    T.check(count('braking for a bridge') == 1, 'one braking line for one episode: ' .. count('braking for a bridge'))
+    T.check(lines[1][1] == 'I' and lines[1][2]:find('g17_1_2', 1, true), 'info level, with the tile key')
+    T.check(not lines[1][2]:find('300') and not lines[1][2]:find('%-?%d+%.%d'), 'no coordinates in the line')
+    pl.x, pl.vx = 290, 0.1
+    w.ready = true
+    ctx.clock = 15
+    G.update(g, ctx); ctx.clock = 15.3; G.update(g, ctx)
+    T.check(count('arrived after') == 1, 'arrival logged once')
+    local l = nil for _, x in ipairs(lines) do if x[2]:find('arrived after') then l = x[2] end end
+    T.check(l and l:find('after 1[0-9] s'), 'with the wait duration: ' .. tostring(l))
+    local n = #lines
+    for i = 1, 300 do ctx.clock = 16 + i / 60; G.update(g, ctx) end
+    T.check(#lines == n, 'idle frames log nothing')
+  end
+  -- (c) cannot hold; give up
+  do
+    lines = {}
+    local w = world()
+    local ctx, pl, g = mk(w)
+    ctx.hold = { paused = function() return true end, pause = function() end }
+    pl.x, pl.vx = 285, 40
+    for i = 1, 5 do ctx.clock = 3 + i * 0.3; G.update(g, ctx) end
+    T.check(count('not holding the car') == 1 and count('already paused') == 1, 'could not hold: one line')
+    lines = {}
+    pl.vx = 0.1
+    ctx.dtReal = 1
+    for i = 1, 60 do ctx.clock = 100 + i; G.update(g, ctx) end
+    T.check(count('let go') == 1, 'give-up: one line')
+  end
+  -- the car leaves the approach with the tile still missing
+  do
+    lines = {}
+    local w = world()
+    local ctx, pl, g = mk(w)
+    for i = 1, 30 do ctx.clock = 3 + i / 60; G.update(g, ctx) end
+    pl.x, pl.vx = -3000, 30
+    ctx.clock = 3.6; G.update(g, ctx); ctx.clock = 3.9; G.update(g, ctx)
+    T.check(count('left its approach') == 1, 'left with the tile missing: one line')
+  end
+  -- (d) a silent fall: on the deck's level, then under it, the tile ready (no gap): the guard did not act
+  do
+    lines = {}
+    local w = world({ ready = true })
+    local g = guard({ SPAN })
+    look(g, w, 320, 0, 10.5, 30, 0, 100)
+    look(g, w, 340, 0, 10.5, 30, 0, 100.3)
+    look(g, w, 350, 0, 3, 30, 0, 100.6)
+    T.check(count('guard did not act') == 1, 'silent fall: one line')
+    look(g, w, 352, 0, 2, 30, 0, 100.9)
+    look(g, w, 356, 0, 2, 30, 0, 101.2)
+    T.check(count('guard did not act') == 1, 'not repeated')
+    -- a road under the bridge (never on the deck): nothing
+    lines = {}
+    local g2 = guard({ SPAN })
+    look(g2, w, 320, 0, 2.5, 30, 0, 200); look(g2, w, 340, 0, 2.5, 30, 0, 200.3)
+    T.check(#lines == 0, 'a road under the bridge: no line')
+    -- the guard acted (a gap seen on the span): no silent-fall line
+    lines = {}
+    local w2 = world()
+    local g3 = guard({ SPAN })
+    look(g3, w2, 280, 0, 10.5, 30, 0, 300)
+    look(g3, w2, 300, 0, 10.5, 30, 0, 300.3)
+    look(g3, w2, 320, 0, 3, 30, 0, 300.6)
+    T.check(count('guard did not act') == 0, 'guard had a danger on the span: no silent-fall line')
+  end
+  log = realLog
+end
+
 T.done('test_deckguard')
