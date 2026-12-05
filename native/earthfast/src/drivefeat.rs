@@ -266,8 +266,16 @@ pub struct Pad {
 
 /// The nearest point of the lines to p: (line, segment, t, distance, point).
 fn nearest(lines: &[Vec<[f64; 2]>], p: [f64; 2]) -> Option<(usize, usize, f64, f64, [f64; 2])> {
+    nearest_allowed(lines, p, None)
+}
+
+fn nearest_allowed(lines: &[Vec<[f64; 2]>], p: [f64; 2], allowed: Option<&[bool]>)
+                   -> Option<(usize, usize, f64, f64, [f64; 2])> {
     let mut best: Option<(usize, usize, f64, f64, [f64; 2])> = None;
     for (li, l) in lines.iter().enumerate() {
+        if allowed.is_some_and(|a| !a[li]) {
+            continue;
+        }
         for i in 0..l.len().saturating_sub(1) {
             let (a, b) = (l[i], l[i + 1]);
             let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
@@ -283,31 +291,38 @@ fn nearest(lines: &[Vec<[f64; 2]>], p: [f64; 2]) -> Option<(usize, usize, f64, f
     best
 }
 
-/// The pads of nodes (x, y, kind, radius, side): kind 1 a turning circle / loop (a disc of `radius` m round the node,
-/// on a road whose end lies within `reach` m of it: a dead end; none on a through road), kind 2 a passing place (a
+/// The pads of nodes (x, y, kind, radius, side, flags): kind 1 a turning circle / loop (a disc round the node),
+/// kind 2 a passing place (a
 /// lay-by on the road's `side` (+1 left of its direction, -1 right), `radius` m wide, PASS_LEN_M long with
 /// PASS_TAPER_M tapers, its inner edge the carriageway's edge (half[line])). `segs`: the disc's sides. Pure; a node on
-/// no road within reach has none.
+/// no road within reach has none. Flag 1: mapped turning circle, through roads allowed, centreline within reach,
+/// only on circle_allowed lines. Other discs need a road end within reach. Flag 2: keep the measured radius;
+/// otherwise discs have at least half[line] + 3 m clearance. Legacy five-column rows have flags = 0.
 pub const PASS_LEN_M: f64 = 15.0;
 pub const PASS_TAPER_M: f64 = 6.0;
 
-pub fn pads(lines: &[Vec<[f64; 2]>], half: &[f64], nodes: &[[f64; 5]], reach: f64, segs: usize) -> Vec<Pad> {
+pub fn pads(lines: &[Vec<[f64; 2]>], half: &[f64], nodes: &[[f64; 6]], reach: f64, segs: usize,
+            circle_allowed: Option<&[bool]>) -> Vec<Pad> {
     let mut out = Vec::new();
     for nd in nodes {
         let p = [nd[0], nd[1]];
         let kind = nd[2] as i64;
         let radius = nd[3];
-        let Some((li, si, t, d, q)) = nearest(lines, p) else { continue };
-        if !(d <= reach + half[li]) || !(radius > 0.0) {
+        let flags = nd[5] as u32;
+        let circle = kind == 1 && flags & 1 != 0;
+        let Some((li, si, t, d, q)) = nearest_allowed(lines, p, if circle { circle_allowed } else { None })
+            else { continue };
+        if !(d <= reach + if circle { 0.0 } else { half[li] }) || !(radius > 0.0) {
             continue;
         }
         let l = &lines[li];
         if kind == 1 {
             // a dead end: one of the road's two ends within reach of the node
             let ends = [l[0], l[l.len() - 1]];
-            if !ends.iter().any(|e| (e[0] - p[0]).dhypot(e[1] - p[1]) <= reach) {
+            if !circle && !ends.iter().any(|e| (e[0] - p[0]).dhypot(e[1] - p[1]) <= reach) {
                 continue;
             }
+            let radius = if flags & 2 != 0 { radius } else { radius.max(half[li] + 3.0) };
             let n = segs.max(8);
             let poly = (0..n).map(|k| {
                 let a = 2.0 * std::f64::consts::PI * k as f64 / n as f64;
@@ -340,23 +355,31 @@ pub fn pads(lines: &[Vec<[f64; 2]>], half: &[f64], nodes: &[[f64; 5]], reach: f6
     out
 }
 
-/// roadends.pads' kernel: [(outline (k, 2), road index, centre (2,))] of nodes (m, 5) on lines.
+/// roadends' kernel: [(outline (k, 2), road index, centre (2,))] of nodes (m, 6) on lines (also accepts legacy m, 5).
 #[pyfunction]
+#[pyo3(signature = (lines, half, nodes, reach, segs, circle_allowed=None))]
 pub fn drive_pads<'py>(py: Python<'py>, lines: Vec<PyReadonlyArray2<'py, f64>>, half: Vec<f64>,
-                       nodes: PyReadonlyArray2<'py, f64>, reach: f64, segs: usize)
+                       nodes: PyReadonlyArray2<'py, f64>, reach: f64, segs: usize, circle_allowed: Option<Vec<bool>>)
                        -> PyResult<Vec<(Bound<'py, PyArray2<f64>>, usize, (f64, f64))>> {
     if half.len() != lines.len() {
         return Err(pyo3::exceptions::PyValueError::new_err("one half width per line"));
     }
+    if circle_allowed.as_ref().is_some_and(|a| a.len() != lines.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("one circle eligibility flag per line"));
+    }
+    if lines.iter().any(|a| a.as_array().ncols() < 2) {
+        return Err(pyo3::exceptions::PyValueError::new_err("lines (k, 2)"));
+    }
     let ls: Vec<Vec<[f64; 2]>> = lines.iter().map(|a| a.as_array().rows().into_iter().map(|r| [r[0], r[1]]).collect())
         .collect();
     let na = nodes.as_array();
-    if na.nrows() > 0 && na.ncols() != 5 {
-        return Err(pyo3::exceptions::PyValueError::new_err("nodes (m, 5)"));
+    if !matches!(na.ncols(), 5 | 6) {
+        return Err(pyo3::exceptions::PyValueError::new_err("nodes (m, 5) or (m, 6)"));
     }
-    let ns: Vec<[f64; 5]> = na.rows().into_iter().map(|r| [r[0], r[1], r[2], r[3], r[4]]).collect();
+    let ns: Vec<[f64; 6]> = na.rows().into_iter()
+        .map(|r| [r[0], r[1], r[2], r[3], r[4], if r.len() == 6 { r[5] } else { 0.0 }]).collect();
     let mut out = Vec::new();
-    for pd in pads(&ls, &half, &ns, reach, segs) {
+    for pd in pads(&ls, &half, &ns, reach, segs, circle_allowed.as_deref()) {
         let flat: Vec<f64> = pd.poly.iter().flat_map(|q| [q[0], q[1]]).collect();
         let arr = numpy::ndarray::Array2::from_shape_vec((pd.poly.len(), 2), flat)
             .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?;
@@ -613,14 +636,45 @@ mod tests {
     #[test]
     fn bulb_only_at_dead_ends() {
         let lines = vec![vec![[0.0, 0.0], [50.0, 0.0]]];
-        let at_end = pads(&lines, &[3.0], &[[50.5, 0.0, 1.0, 12.0, 0.0]], 4.0, 24);
+        let at_end = pads(&lines, &[3.0], &[[50.5, 0.0, 1.0, 12.0, 0.0, 0.0]], 4.0, 24, None);
         assert_eq!(at_end.len(), 1);
         assert_eq!(at_end[0].poly.len(), 24);
-        let mid = pads(&lines, &[3.0], &[[25.0, 0.0, 1.0, 12.0, 0.0]], 4.0, 24);
+        let mid = pads(&lines, &[3.0], &[[25.0, 0.0, 1.0, 12.0, 0.0, 0.0]], 4.0, 24, None);
         assert!(mid.is_empty());
-        let pass = pads(&lines, &[2.0], &[[25.0, 0.3, 2.0, 2.5, -1.0]], 4.0, 24);
+        let pass = pads(&lines, &[2.0], &[[25.0, 0.3, 2.0, 2.5, -1.0, 0.0]], 4.0, 24, None);
         assert_eq!(pass.len(), 1);
         assert!(pass[0].centre[1] < -2.0);
+    }
+
+    #[test]
+    fn mapped_circles_keep_node_and_measured_radius_on_through_roads() {
+        let lines = vec![vec![[0.0, 0.0], [50.0, 0.0]]];
+        for p in [[25.0, 2.0], [51.5, 0.0]] {
+            let got = pads(&lines, &[8.0], &[[p[0], p[1], 1.0, 5.0, 0.0, 3.0]], 4.0, 32, None);
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].centre, p);
+            assert_eq!(got[0].poly.len(), 32);
+            for q in &got[0].poly {
+                assert!(((q[0] - p[0]).dhypot(q[1] - p[1]) - 5.0).abs() < 1e-10);
+            }
+        }
+        let defaults = pads(&lines, &[14.0], &[[25.0, 0.0, 1.0, 9.0, 0.0, 1.0]], 4.0, 32, None);
+        assert_eq!(defaults[0].poly[0], [42.0, 0.0]); // half width + 3 m, only for an unmeasured radius
+        assert!(pads(&lines, &[8.0], &[[25.0, 4.1, 1.0, 5.0, 0.0, 3.0]], 4.0, 32, None).is_empty());
+    }
+
+    #[test]
+    fn circles_choose_only_eligible_roads_without_changing_loops_or_laybys() {
+        let lines = vec![vec![[0.0, 0.0], [50.0, 0.0]], vec![[0.0, 2.0], [50.0, 2.0]]];
+        let allowed = [false, true];
+        let got = pads(&lines, &[3.0, 3.0], &[[25.0, 0.0, 1.0, 9.0, 0.0, 1.0]], 4.0, 32, Some(&allowed));
+        assert_eq!(got[0].line, 1);
+        assert!(pads(&lines, &[3.0, 3.0], &[[25.0, 0.0, 1.0, 9.0, 0.0, 1.0]], 4.0, 32,
+                     Some(&[false, false])).is_empty());
+        let other = pads(&lines, &[3.0, 3.0], &[[50.0, 0.0, 1.0, 12.0, 0.0, 0.0],
+                                               [25.0, 0.0, 2.0, 2.5, -1.0, 0.0]], 4.0, 32, Some(&allowed));
+        assert_eq!(other.len(), 2);
+        assert!(other.iter().all(|p| p.line == 0));
     }
 
     #[test]

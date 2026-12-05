@@ -224,6 +224,8 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 ### Fixed
 - The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name or is damaged.
   While a zip like that is in your mods folder, the ground textures a mod could replace should be left to the game.
+- Mapped turning circles use their mapped position and diameter where available, with kerbs on residential streets.
+  Residential road edges keep their kerbs where the sidewalk is mapped separately, when the map data has the per-side tags.
 - The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should
   be rejected and deleted like any other bad download.
 - Far terrain photos should no longer depend on when gas-station and bus-yard pads were published: a far tile

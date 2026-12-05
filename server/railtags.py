@@ -539,6 +539,7 @@ LANE_COLUMNS = ("lanes", "turn:lanes", "turn:lanes:forward", "turn:lanes:backwar
 # Germany's road rules (tools/build_lane_tags.py: the lane shards' "rules", never in their "ways"), attrs lane_attr(k):
 # kept apart from LANE_COLUMNS, which the markings read as lane data (roads.lane_tags, LANE_PARTS)
 RULE_COLUMNS = ("priority_road", "zone:maxspeed")
+SIDEWALK_COLUMNS = ("sidewalk:left", "sidewalk:right", "sidewalk:both")
 
 
 # per road feature of several ways: [(start, end, way id, its tags)], else None. The tags are the shard's own (Ways'
@@ -638,7 +639,8 @@ class LaneTags(Shards):
         ways = sh.get("ways", {})
         rec = feats.attrs.get("src_record")
         n = len(feats)
-        cols = {c: np.empty(n, object) for c in LANE_COLUMNS}     # (all None)
+        columns = LANE_COLUMNS + SIDEWALK_COLUMNS
+        cols = {c: np.empty(n, object) for c in columns}     # (all None)
         if rec is not None and ways:
             if isinstance(ways, Ways):          # (each distinct tag set once: the rows of its roads)
                 recs = rec[road] if isinstance(rec, np.ndarray) else [str(rec[i]) for i in road]
@@ -662,7 +664,7 @@ class LaneTags(Shards):
             if keep.any():
                 m = keep[inv]
                 rows, inv = rows[m], inv[m]
-                for c in LANE_COLUMNS:
+                for c in columns:
                     vals = [t[c] if c in t else None for t in ts]
                     if all(v is None for v in vals):
                         continue
@@ -670,8 +672,9 @@ class LaneTags(Shards):
                     for j, v in enumerate(vals):
                         tab[j] = v
                     cols[c][rows] = tab[inv]
-        for c in LANE_COLUMNS:
-            feats.attrs[lane_attr(c)] = cols[c]
+        for c in columns:
+            if c in LANE_COLUMNS or any(v is not None for v in cols[c]):
+                feats.attrs[lane_attr(c)] = cols[c]
         # (the road rules of the way covering most of a feature, as the columns above: kept apart from them and from
         # LANE_PARTS, which the markings read as lane data)
         rules = sh.get("rules")
