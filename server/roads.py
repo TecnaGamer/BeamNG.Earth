@@ -4740,6 +4740,14 @@ TIE_OWN_END_M = 1.0     # m: a part's end this near an end of its own road's lin
                         # on from it (_tie_beside's own_ends; fixed()'s 1 m for an end shared with another part)
 
 
+def _solved_parts(comp, zs, solved, tied):
+    """tied (_tie_beside's heights of the parts comp) with the parts in solved (those the 3D solve answered, DECK_Z_HOOK)
+    at their solved heights zs: the build reads the solve's answer, no pass after it moves a deck (invariant 2). Tied
+    to the motorway deck beside it after the solve, Bowker's link 3cd5f587 stood 7.2 m over its solved line along its
+    whole length, a 7.2 m cliff where it leaves its road on the ground (#539, #544). Pure."""
+    return [z if k in solved else t for k, z, t in zip(comp, zs, tied)]
+
+
 def _tie_beside(lines, zs, specs, measured=None, levels=None, own_ends=None):
     """zs with each branch (a ramp, else the narrower part) that leaves or joins another part (its end on that part's
     deck) held at
@@ -9465,6 +9473,9 @@ class BridgeProfiles:
                 got = None
             if got is not None:
                 out = [g[0] if g is not None else z for g, z in zip(got, out)]
+                # (the parts the 3D solve answered: no pass after it moves them, _solved_parts)
+                self.__dict__.setdefault("_obs_tl", threading.local()).solved = {
+                    k for k, g in zip(comp, got) if g is not None}
                 # (drawn as deep as the solve held room for: a deck it made over a tube stands the tube's headroom and
                 # its roof over the floor, whatever its length. By its span, the SR17's deck over Via Aldo Moro at
                 # Popoli, 40 m once its ends cleared the street's lanes, drew 1.83 m of slab and girders in that 1 m,
@@ -9979,11 +9990,13 @@ class BridgeProfiles:
                 return None
         tl = self.__dict__.setdefault("_obs_tl", threading.local())
         tl.measured = set()
+        tl.solved = set()
         reqs = {} if (roadshape.PROFILE and self.STRUCTURES) else None     # (v2 P3a's shadow: what the solve asked)
         zs = self._solve(comp, pool, ground) if reqs is None else self._solve(comp, pool, ground, req_out=reqs)
-        zs = _tie_beside([pool[k][1] for k in comp], zs, [pool[k][0] for k in comp],     # (ramps beside their road)
-                         [k in tl.measured for k in comp], [pool[k][3] for k in comp],
-                         [_own_ground_ends(ground, k[0]) for k in comp])
+        zs = _solved_parts(comp, zs, tl.solved,
+                           _tie_beside([pool[k][1] for k in comp], zs, [pool[k][0] for k in comp],     # (ramps beside
+                                       [k in tl.measured for k in comp], [pool[k][3] for k in comp],   # their road)
+                                       [_own_ground_ends(ground, k[0]) for k in comp]))
         # STAGED until every read the chain depends on is done: the parts' piers (_precommit: the ground under them)
         # and the chain's structure (_structure: the cells round it) can still read something short, and a part
         # published before them was taken by a reader or an adopter in another thread as complete (review,
