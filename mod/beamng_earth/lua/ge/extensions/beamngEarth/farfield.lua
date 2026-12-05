@@ -1500,11 +1500,15 @@ end
 -- fixed for the frame: buildPick keeps the PICK_KEEP best and each import pops the next (popPick re-checks it
 -- still qualifies). The old rescan per import made a frame importing I of n queued tiles pay n*(I+1) key
 -- computations - after a teleport (400+ tiles queued) into the loading cover's large budget, thousands of
--- them a frame, on top of the imports themselves.
+-- them a frame, on top of the imports themselves. The candidate storage (pickD/pickInst) is reused across
+-- scans: no tables are allocated per frame, and a blocked frame (heavy/quiet: the governor refuses every
+-- unit) skips the scan entirely - the queue head is returned unranked, the caller's first try breaks.
 M.PICK_KEEP = 64
-local pickList, pickN, pickPos, pickFrame = {}, 0, 1, -1
+local pickD, pickInst, pickN, pickPos, pickFrame = {}, {}, 0, 1, -1
+local pickBuilds = 0          -- scans done (M._pickBuilds: diagnostics/tests - one per frame at most)
 local function buildPick(cam)
   pickN, pickPos, pickFrame = 0, 1, frameN
+  pickBuilds = pickBuilds + 1
   local fx, fy = cam.fx or 0, cam.fy or 0
   local fn = sqrt(fx * fx + fy * fy)
   local cosmax
@@ -1521,22 +1525,28 @@ local function buildPick(cam)
     if pending[inst.key] == inst and inst.queued then
       local d = pickKey(inst, cam, fx, fy, cosmax, screen, pen2, cov2)
       -- the PICK_KEEP smallest, ascending (ties keep the scan order, as the old rescan's `d < bd` did)
-      if pickN < M.PICK_KEEP or d < pickList[pickN][1] then
+      if pickN < M.PICK_KEEP or d < pickD[pickN] then
         if pickN < M.PICK_KEEP then pickN = pickN + 1 end
         local p = pickN
-        while p > 1 and pickList[p - 1][1] > d do pickList[p] = pickList[p - 1]; p = p - 1 end
-        pickList[p] = { d, inst }
+        while p > 1 and pickD[p - 1] > d do
+          pickD[p], pickInst[p] = pickD[p - 1], pickInst[p - 1]
+          p = p - 1
+        end
+        pickD[p], pickInst[p] = d, inst
       end
     end
   end
 end
 
+function M._pickBuilds() return pickBuilds end
+
 local function popPick()
   while pickPos <= pickN do
-    local c = pickList[pickPos]
-    pickPos = pickPos + 1
-    local inst = c[2]
+    local inst = pickInst[pickPos]
+    -- (the cursor stays on a tile until its spawn attempt clears queued: after its material step a
+    -- still-queued tile is the next candidate again, so a farther tile cannot take the mesh slot over it)
     if pending[inst.key] == inst and inst.queued then return inst end
+    pickPos = pickPos + 1
   end
   return nil
 end
@@ -1547,7 +1557,7 @@ end
 -- imports them (~0.7 textured tiles per frame): in server order the ground the car drives onto
 -- would wait behind distant tiles for seconds (the old anchor's or a coarser tile showing
 -- meanwhile). Terrain mode keeps the server's order (v1.2).
-local function peekImport(cam)
+local function peekImport(cam, gov)
   while mH <= mT do
     local inst = mainQ[mH]
     if pending[inst.key] == inst and inst.queued then break end
@@ -1556,6 +1566,8 @@ local function peekImport(cam)
   end
   if mH <= mT then
     if not meshLayout() or not cam then return mainQ[mH], true end
+    -- (a blocked frame (heavy/quiet) refuses every unit: return the head unranked, skip the ranked scan)
+    if gov and (gov.blocked or (gov.isHeavyFrame and gov:isHeavyFrame())) then return mainQ[mH], true end
     if pickFrame ~= frameN then buildPick(cam) end
     local inst = popPick()
     if not inst and pickN > 0 then     -- the kept list ran out mid-frame: scan again for the rest
@@ -1769,7 +1781,7 @@ function M.update(gov, dt, cam, player, urgentImports)
   local imported = false
   if slowWait > 0 then slowWait = slowWait - 1 end
   while slowWait == 0 or urgentImports or rebaseFill do
-    local inst, main = peekImport(cam)
+    local inst, main = peekImport(cam, gov)
     if not inst or (slowWait > 0 and not main) then break end
     if inst.material and not inst.mat and not inst.matFailed then
       if not satmat.exists(inst.material) then
