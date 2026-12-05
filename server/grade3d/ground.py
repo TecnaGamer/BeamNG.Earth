@@ -1,6 +1,7 @@
 """Step 4 of the 3D solve: the ground under every sample, read once and smoothed along its path.
 
     read(elev, samples) -> raw (N,)       the elevation at every sample, in one call (NaN filled along the path)
+    under_decks(network, samples, raw)    a road's or a track's ground where a deck crosses over it, read beside the deck
     smooth(samples, raw) -> ground (N,)   each path's running median over MEDIAN_M, then a Gaussian of SIGMA_M
 
 The median takes out what a road is not laid on (a wall, a tree, a car on the DEM: narrower than MEDIAN_M / 2), the
@@ -44,6 +45,34 @@ def read(elev, samples):
                 continue
             raw[sl] = np.interp(np.arange(len(z)), np.flatnonzero(ok), z[ok]) if ok.any() else 0.0
     return raw
+
+
+def under_decks(network, samples, raw):
+    """raw with the ground of every road and track on the ground (laws.EARTH_KINDS) capped where a deck or a rail deck
+    of the network crosses over it, as the build's plan reads it (grading.deck_capped, UNDER_DECK_*: at most the
+    straight line between its ground UNDER_DECK_SIDE_M past the deck's sides; never raised). The elevation can hold a
+    short deck as ground (Assaku's Tartu mnt over Jarve tee, a 6 m hump in the road under it, #685): a road under a
+    deck keeps its ground (AGENTS.md 3) and the deck yields to clear it (laws.yields), so the ground it keeps is the
+    one beside the deck, not the deck. Read from the elevation, the street under a 20 m deck on its embankment kept the
+    embankment's top and the deck rose 3.7 m to clear it (test_under_deck)."""
+    from . import laws as _laws
+    if not _grading.UNDER_DECK_ON or not len(samples):
+        return raw
+    decks = [(np.asarray(m.line, np.float64)[:, :2], float(m.half)) for m in network.members
+             if m.kind in ("deck", "rail_deck") and len(m.line) >= 2]
+    if not decks:
+        return raw
+    earth = np.isin(np.array([m.kind for m in network.members], dtype=object), _laws.EARTH_KINDS)
+    out = np.asarray(raw, np.float64).copy()
+    for p in range(len(samples.h)):
+        sl = samples.of(p)
+        on = earth[samples.member[sl]]
+        if sl.stop - sl.start < 2 or not on.any():
+            continue
+        z = out[sl].copy()
+        capped = np.asarray(_grading.deck_capped(samples.xy[sl], z, decks), np.float64)
+        out[sl] = np.where(on, np.minimum(capped, z), z)
+    return out
 
 
 def smooth(samples, raw, median_m=MEDIAN_M, sigma_m=SIGMA_M):
