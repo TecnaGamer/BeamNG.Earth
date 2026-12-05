@@ -47,3 +47,37 @@ def test_only_a_failure_the_former_run_did_not_have_is_new():
     assert sc.new_failures(now, before) == {"comp": ["block 2,-6 of region 519,349"], "slow": ["timeout"]}
     # (a failure fixed is not new; nothing failing is nothing new)
     assert sc.new_failures(before, now) == {}
+
+
+def test_a_program_s_key_is_its_every_entry_and_the_solver_s_code():
+    import numpy as np
+    import scipy.sparse as sp
+    A = sp.csr_matrix(np.array([[1.0, 0.0], [0.5, -2.0]]))
+    args = (np.array([1.0, 2.0]),)
+    kw = dict(A_ub=A, b_ub=np.array([1.0, 3.0]), bounds=[(0.0, None), (None, 5.0)], options={"presolve": False})
+    k = sc.program_key(args, kw, "v1")
+    assert sc.program_key((np.array([1.0, 2.0]),), dict(kw, A_ub=sp.coo_matrix(A.toarray())), "v1") == k
+    assert sc.program_key(args, dict(kw, b_ub=np.array([1.0, 3.0000001])), "v1") != k
+    assert sc.program_key(args, dict(kw, bounds=[(0.0, None), (None, 6.0)]), "v1") != k
+    assert sc.program_key(args, dict(kw, options={"presolve": True}), "v1") != k
+    assert sc.program_key(args, kw, "v2") != k
+
+
+def test_an_unchanged_program_gets_its_kept_answer_without_solving(tmp_path):
+    import types
+    import numpy as np
+    calls = []
+
+    def highs(c, **kw):
+        calls.append(1)
+        return {"x": np.asarray(c) * 2, "status": 0}
+    solve = types.SimpleNamespace(highs=highs)
+    stats = dict(programs=0, kept=0, highs_s=0.0)
+    sc.keep_answers(solve, str(tmp_path), stats)
+    a = solve.highs(np.array([1.0, 2.0]), b_ub=None)
+    again = types.SimpleNamespace(highs=highs)      # (a later run: a new process, the same folder)
+    sc.keep_answers(again, str(tmp_path), stats)
+    b = again.highs(np.array([1.0, 2.0]), b_ub=None)
+    again.highs(np.array([1.0, 3.0]), b_ub=None)
+    assert len(calls) == 2 and stats["programs"] == 3 and stats["kept"] == 1
+    assert np.array_equal(a["x"], b["x"]) and b["status"] == 0

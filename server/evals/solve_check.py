@@ -12,6 +12,10 @@ laws, its least-cost answer, its rule's one answer, its room between roads besid
 raises is a failure, named by its message (grade3d.solve.NotSolved: the block and its region). The map data comes from
 Earth's cache, what it lacks fetched, as the eval does.
 
+Each HiGHS program's answer is kept (--answers, keep_answers, #548): a program an earlier run solved, unchanged and by
+the same solver code, gets its answer back without solving, so a change that leaves a block's programs as they were
+checks it in the time its programs take to build. A program changed in any entry is solved.
+
 The run takes the machine's heavy-run lock (server/tests/heavylock.py) for its whole length. --out writes
 {junction: {"status": ok | failed | timeout | error, "failures": [message], "cells": n, "seconds": s}}; --against
 compares with a former run's file: a failure whose key (failure_key) the former run did not have is new, and a new one
@@ -77,10 +81,86 @@ def _keys(r):
     return {failure_key(m) for m in r.get("failures", [])}
 
 
-def one(name, anchor, at, aid, cache):
+def _arrays_digest(h, v):
+    """Feed v (a program's part: a sparse or dense matrix, a vector, the bounds, None) into hash h, exactly."""
+    import numpy as np
+    import scipy.sparse as sp
+    if v is None:
+        h.update(b"N")
+    elif sp.issparse(v):
+        m = sp.csr_matrix(v)
+        m.sort_indices()
+        h.update(b"S%r" % (m.shape,))
+        for part in (m.data, m.indices, m.indptr):
+            h.update(np.ascontiguousarray(part).tobytes())
+    elif isinstance(v, (list, tuple)) and v and isinstance(v[0], (list, tuple)):
+        h.update(b"B")          # (bounds: (lo, hi) pairs, None unbounded)
+        h.update(np.array([[np.nan if x is None else float(x) for x in p] for p in v], np.float64).tobytes())
+    else:
+        a = np.ascontiguousarray(np.asarray(v, np.float64))
+        h.update(b"A%r" % (a.shape,))
+        h.update(a.tobytes())
+
+
+def program_key(args, kw, version):
+    """The hash of one HiGHS program (its cost, rows, bounds and options) and of version (the solver's code): two calls
+    with one key get one answer."""
+    import hashlib
+    h = hashlib.sha256(version.encode())
+    names = ("c", "A_ub", "b_ub", "A_eq", "b_eq", "bounds")
+    parts = dict(zip(names, args))
+    parts.update({k: v for k, v in kw.items() if k in names})
+    for k in names:
+        h.update(k.encode())
+        _arrays_digest(h, parts.get(k))
+    rest = {k: v for k, v in kw.items() if k not in names}
+    h.update(repr(sorted((k, sorted(v.items()) if isinstance(v, dict) else v) for k, v in rest.items())).encode())
+    return h.hexdigest()
+
+
+def keep_answers(solve, folder, stats):
+    """Wrap solve.highs (grade3d.solve's one door to HiGHS) so each program's answer is kept in folder under
+    program_key: a program solved by an earlier run, unchanged and by the same solver code (solve.highs's own source,
+    scipy's version), gets that run's answer without solving. stats counts the calls, the answers kept and the seconds
+    HiGHS took."""
+    import inspect
+    import pickle
+    import scipy
+    os.makedirs(folder, exist_ok=True)
+    version = "%s\0%s" % (scipy.__version__, inspect.getsource(solve.highs))
+    inner = solve.highs
+
+    def highs(*args, **kw):
+        key = program_key(args, kw, version)
+        p = os.path.join(folder, key[:2], key + ".pkl")
+        stats["programs"] += 1
+        try:
+            with open(p, "rb") as f:
+                res = pickle.load(f)
+            stats["kept"] += 1
+            return res
+        except (OSError, EOFError, pickle.UnpicklingError):
+            pass
+        t0 = time.perf_counter()
+        res = inner(*args, **kw)
+        stats["highs_s"] += time.perf_counter() - t0
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = "%s.%d.tmp" % (p, os.getpid())
+        with open(tmp, "wb") as f:
+            pickle.dump(res, f, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp, p)
+        return res
+    solve.highs = highs
+
+
+def one(name, anchor, at, aid, cache, answers=None):
     """The child: solve every planning cell of the junction's area, print one JSON line of the result."""
     os.environ.update(BNE_SHAPES="1", BNGE_PLANCACHE="off", BNGE_BLOCKCACHE="off")
     sys.path.insert(0, SERVER)
+    stats = dict(programs=0, kept=0, highs_s=0.0)
+    if answers:
+        from grade3d import solve
+        keep_answers(solve, answers, stats)
     import blockworker
     import geodesy
     import mapcells
@@ -114,15 +194,16 @@ def one(name, anchor, at, aid, cache):
                 seen.add(msg)
                 failures.append("%s: %s" % (type(ex).__name__, msg))
     print("SOLVE_CHECK " + json.dumps(dict(status="failed" if failures else "ok", failures=failures, cells=len(cells),
-                                           seconds=round(time.perf_counter() - t0, 1))), flush=True)
+                                           seconds=round(time.perf_counter() - t0, 1), programs=stats["programs"],
+                                           kept=stats["kept"], highs_s=round(stats["highs_s"], 1))), flush=True)
 
 
-def run(js, cache, timeout, log=print):
+def run(js, cache, timeout, answers=None, log=print):
     out = {}
     for name, anchor, at, aid in js:
         t0 = time.time()
-        cmd = [sys.executable, os.path.abspath(__file__), "--one", name, "--anchor", "%r,%r" % anchor,
-               "--at", "%r,%r" % at, "--aid", str(aid), "--cache", cache]
+        cmd = [sys.executable, os.path.abspath(__file__), "--one", name, "--anchor=%r,%r" % anchor,
+               "--at=%r,%r" % at, "--aid", str(aid), "--cache", cache] + (["--answers", answers] if answers else [])
         try:
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=SERVER)
             line = [ln for ln in p.stdout.splitlines() if ln.startswith("SOLVE_CHECK ")]
@@ -132,7 +213,9 @@ def run(js, cache, timeout, log=print):
             r = dict(status="timeout", failures=["no result in %.0f s" % timeout])
         r.setdefault("seconds", round(time.time() - t0, 1))
         out[name] = r
-        log("%-28s %-8s %5.0f s  %s" % (name, r["status"], r["seconds"], "; ".join(r.get("failures", []))[:200]))
+        log("%-28s %-8s %5.0f s  %s/%s programs kept, HiGHS %s s  %s" % (
+            name, r["status"], r["seconds"], r.get("kept", "-"), r.get("programs", "-"), r.get("highs_s", "-"),
+            "; ".join(r.get("failures", []))[:200]))
     return out
 
 
@@ -144,6 +227,8 @@ def main(argv=None):
     ap.add_argument("--against", help="a former run's --out: only a failure it did not have fails the check")
     ap.add_argument("--timeout", type=float, default=TIMEOUT_S, help="s per junction")
     ap.add_argument("--cache", default=os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth"))
+    ap.add_argument("--answers", default=os.path.join(os.path.expanduser("~"), ".cache", "beamng-earth-solve-check"),
+                    help="the folder each program's answer is kept in (keep_answers); 'off': every program solved")
     ap.add_argument("--one", help=argparse.SUPPRESS)
     ap.add_argument("--anchor", help=argparse.SUPPRESS)
     ap.add_argument("--at", help=argparse.SUPPRESS)
@@ -151,13 +236,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.one:
         pair = lambda s: tuple(float(v) for v in s.split(","))
-        one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache)
+        one(a.one, pair(a.anchor), pair(a.at), a.aid, a.cache, None if a.answers == "off" else a.answers)
         return 0
     js = junctions(a.junctions, set(a.only.split(",")) if a.only else None)
     sys.path.insert(0, os.path.join(SERVER, "tests"))
     import heavylock
     with heavylock.held("solve_check: %d eval areas" % len(js)):
-        got = run(js, a.cache, a.timeout)
+        got = run(js, a.cache, a.timeout, a.answers)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(got, f, indent=1, sort_keys=True)
