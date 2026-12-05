@@ -53,6 +53,8 @@ LANE_MIN_V = 8.0        # m/s: slower, nothing (the guard alone)
 LANE_STEP_M = 16.0      # m: a bridge piece cut into steps this long, each step listed by the tile its middle is in
 PATH_TOL_M = 20.0       # m: a bridge step this near the car's predicted path ...
 PATH_ALIGN = 0.7        # ... and along it (|cos| >= this): the car drives ON it, not under it (an overpass)
+LANE_TESTS = 12        # unsent bridge tiles path-tested a pose at most, nearest first (~0.12 ms each on the event loop;
+                        # a city's overpass tiles otherwise cost ~7 ms a pose; a farther one is tested once nearer ones are sent)
 LANE_STALE_M = 300.0    # m: the tracker's route (car_m, the last pose's) made farther from the car than this: none
 
 
@@ -244,6 +246,15 @@ def _on_path(segs, path):
     if not ok.any():
         return False
     a, ab, L = a[ok], ab[ok], L[ok]
+    # (only the legs whose box comes within PATH_TOL_M of the steps' box: a few of the path's ~100-160)
+    lo = np.minimum(segs[:, 0:2].min(0), segs[:, 2:4].min(0)) - PATH_TOL_M
+    hi = np.maximum(segs[:, 0:2].max(0), segs[:, 2:4].max(0)) + PATH_TOL_M
+    e = a + ab
+    ok = (np.maximum(a[:, 0], e[:, 0]) >= lo[0]) & (np.minimum(a[:, 0], e[:, 0]) <= hi[0]) & \
+        (np.maximum(a[:, 1], e[:, 1]) >= lo[1]) & (np.minimum(a[:, 1], e[:, 1]) <= hi[1])
+    if not ok.any():
+        return False
+    a, ab, L = a[ok], ab[ok], L[ok]
     mx = (segs[:, 0] + segs[:, 2]) * 0.5
     my = (segs[:, 1] + segs[:, 3]) * 0.5
     t = np.clip(((mx[:, None] - a[None, :, 0]) * ab[None, :, 0] + (my[:, None] - a[None, :, 1]) * ab[None, :, 1])
@@ -299,31 +310,26 @@ def lane_pick(tr, aid, x, y, vx, vy, lane, path, guard, ground_busy, now):
     if path.ndim != 2 or len(path) < 2:
         return None, []
     reach_m = LANE_S * v
-    cands = []
-    for k in sorted(bridges):
-        d = car_m.get(k)
-        if d is None or float(d) > reach_m:
-            continue
+    sent, building = getattr(tr, "sent", ()), getattr(tr, "building", ())
+    retry = getattr(tr, "retry", None) or {}
+    capped = sum(1 for k in building if k in bridges) >= LANE_MAX
+    order = sorted((float(d), k) for k, d in ((k, car_m.get(k)) for k in bridges)
+                   if d is not None and float(d) <= reach_m and k not in sent)
+    plan, promote = [], None
+    for _d, k in order[:LANE_TESTS]:    # (nearest first; the path test only until both answers are known)
+        if len(plan) >= LANE_MAX and (promote is not None or capped):
+            break
         segs = bridges[k]
         ahead = ((segs[:, 0] - x) * vx + (segs[:, 1] - y) * vy >= 0.0) | \
             ((segs[:, 2] - x) * vx + (segs[:, 3] - y) * vy >= 0.0)
-        if ahead.any() and _on_path(segs[ahead], path):
-            cands.append((float(d), k))
-    if not cands:
-        return None, []
-    cands.sort()
-    sent, building = getattr(tr, "sent", ()), getattr(tr, "building", ())
-    retry = getattr(tr, "retry", None) or {}
-    plan = [k for _d, k in cands if k not in sent][:LANE_MAX]
-    if sum(1 for k in building if k in bridges) >= LANE_MAX:
-        return None, plan
-    for _d, k in cands:
-        if k in sent or k in building:
+        if not (ahead.any() and _on_path(segs[ahead], path)):
             continue
-        if retry.get(k, 0.0) > now:     # (cooling down: never the guard's one immediate retry)
-            continue
-        return k, plan
-    return None, plan
+        if len(plan) < LANE_MAX:
+            plan.append(k)
+        # (cooling down after a failure: never the guard's one immediate retry, roads.GeoTracker.on_pose)
+        if promote is None and not capped and k not in building and retry.get(k, 0.0) <= now:
+            promote = k
+    return promote, plan
 
 
 class Spans:

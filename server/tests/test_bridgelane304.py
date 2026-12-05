@@ -137,6 +137,41 @@ class LanePickTest(unittest.TestCase):
             rng.shuffle(order)
             self.assertEqual(pick(tracker(car), {k: b[k] for k in order}), want)
 
+    def test_path_test_equals_brute_force(self):
+        """_on_path's leg box prefilter drops no leg that a step is within PATH_TOL_M of (random steps and paths)."""
+        rng = np.random.default_rng(7)
+
+        def brute(segs, path):
+            for s in segs:
+                m = (s[:2] + s[2:]) / 2
+                d = s[2:] - s[:2]
+                best = None
+                for a, b in zip(path[:-1], path[1:]):
+                    ab = b - a
+                    L2 = float(ab @ ab)
+                    if L2 <= 1e-12:
+                        continue
+                    t = min(1.0, max(0.0, float((m - a) @ ab) / L2))
+                    dist = float(np.hypot(*(a + t * ab - m)))
+                    if best is None or dist < best[0]:
+                        best = (dist, ab)
+                if best and best[0] <= deckspans.PATH_TOL_M and \
+                        abs(float(d @ best[1])) / (np.hypot(*d) * np.hypot(*best[1])) >= deckspans.PATH_ALIGN:
+                    return True
+            return False
+        for _ in range(300):
+            path = np.cumsum(rng.uniform(-40, 40, (int(rng.integers(2, 12)), 2)), 0)
+            segs = rng.uniform(-150, 150, (int(rng.integers(1, 6)), 4))
+            self.assertEqual(deckspans._on_path(segs, path), brute(segs, path))
+
+    def test_at_most_lane_tests_tiles_tested(self):
+        b = {(10, i): segs_along(-60, 100 + 10 * i, 60, 100 + 10 * i) for i in range(deckspans.LANE_TESTS)}
+        b[(11, 0)] = segs_along(0, 400, 0, 460)                 # (on the path, behind LANE_TESTS overpass tiles)
+        car = {k: 100.0 + i for i, k in enumerate(sorted(b))}
+        car[(11, 0)] = 400.0
+        self.assertEqual(pick(tracker(car), b), (None, []))
+        self.assertEqual(pick(tracker(car, sent={(10, 0)}), b)[0], (11, 0), "tested once a nearer one is sent")
+
     def test_lane_path(self):
         p = deckspans.lane_path(None, 1.0, 2.0, 0.0, 10.0, 300.0)
         self.assertEqual(p.tolist(), [[1.0, 2.0], [1.0, 302.0]])
