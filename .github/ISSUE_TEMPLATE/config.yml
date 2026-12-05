@@ -3,3 +3,9 @@ contact_links:
   - name: How to report from inside the game
     url: https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/QUICKSTART.md
     about: "Press Ctrl+Shift+E in the game: it saves a screenshot, the place, the frame rate and your hardware, and writes a ready-to-post issue (issue.md). Then run: python3 tools/reports.py issue"
+  - name: Contributing code, data or docs
+    url: https://github.com/TecnaGamer/BeamNG.Earth/blob/main/CONTRIBUTING.md
+    about: "Read this before opening a pull request, or an issue to discuss a change first (new data sources, the road or terrain pipeline, the protocol, caches)."
+  - name: Report a security vulnerability privately
+    url: https://github.com/TecnaGamer/BeamNG.Earth/security/advisories/new
+    about: "Please do not open a public issue for security problems. See SECURITY.md."
