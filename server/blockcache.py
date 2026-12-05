@@ -162,6 +162,7 @@ _ENV_IGNORED = frozenset({
     "BNGE_DECISIONS", "BNGE_DECISIONS_PUBKEY", "BNGE_DECISIONS_REQUEST", "BNGE_DECISIONS_REQUEST_URL",
     "BNGE_DECISIONS_URL", "BNGE_LIDARZ", "BNGE_LIDARZ_URL", "BNGE_LIDARZ_WAIT", "BNGE_BDTOPO_WAIT",
     "BNGE_REVISIT_SITES", "BNGE_MEMWATCH_LOG_S", "BNGE_PAINT_STATS", "BNGE_GATE_LOG",
+    "BNGE_BRIDGE_LANE",     # (the bridge-ahead lane: which road tile starts first, deckspans.LANE_ON; Codex r304 P1)
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
