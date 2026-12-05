@@ -64,6 +64,7 @@ TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's 
 LOAD_BANDS = 4              # equal bands of the share of its curve law a sample's grade change uses (_rule's load)
 GROUND_TIE = 1.0e-3         # per m of path and m off its terrain, of the load's unit (_rule)
 FACE_TOL = 1.0e-9           # of the program's largest cost: a price below it is 0 (_face)
+FACE_AT_M = 1.0e-6          # m: an answer this near a row's limit or a bound is at it (_face; HiGHS's feasibility 1e-7)
 FACE_FEAS = 1.0e-8          # HiGHS's primal and dual feasibility tolerance for the least-cost program, a tenth of its
                             # default: _face reads every least-cost answer off its answer and the rule's program holds
                             # them at the default. At the default the answer held a straight run's grade change (both
@@ -544,15 +545,20 @@ def _face(res, c, A, b, A_eq, b_eq, bounds):
     every least-cost answer, and a row whose price is not 0 is at its limit in every one. Any least-cost dual says the
     same set (an answer is least-cost iff it holds every row and is complementary to one), so the prices HiGHS happened
     to reach do not matter. Not a row of cost <= the least: that row's slack, however small, could go anywhere in the
-    block (prices below FACE_TOL of the largest cost are 0: the solver's own tolerance)."""
+    block (prices below FACE_TOL of the largest cost are 0: the solver's own tolerance). A price is read with its
+    answer: a row or a bound is held only where the answer is at it (within FACE_AT_M), as complementary slackness has
+    it. HiGHS's prices hold to its tolerances, and a price on a row the answer leaves slack is its rounding: held, two
+    such rows together had no point in common, and the rule's program had no answer though the first had one
+    (Compiegne's block (-9, -7) of region (520, 349), "_rule: The problem is infeasible", from #423)."""
     tol = FACE_TOL * max(1.0, float(np.abs(c).max()))
+    x = np.asarray(res.x, np.float64)
     lb = np.array([-np.inf if v[0] is None else v[0] for v in bounds], np.float64)
     ub = np.array([np.inf if v[1] is None else v[1] for v in bounds], np.float64)
-    at_lo = np.asarray(res.lower.marginals, np.float64) > tol
-    at_up = np.asarray(res.upper.marginals, np.float64) < -tol
+    at_lo = (np.asarray(res.lower.marginals, np.float64) > tol) & (x - lb <= FACE_AT_M)
+    at_up = (np.asarray(res.upper.marginals, np.float64) < -tol) & (ub - x <= FACE_AT_M)
     ub[at_lo] = lb[at_lo]
     lb[at_up] = ub[at_up]
-    held = np.abs(np.asarray(res.ineqlin.marginals, np.float64)) > tol
+    held = (np.abs(np.asarray(res.ineqlin.marginals, np.float64)) > tol) & (b - A @ x <= FACE_AT_M)
     eqs = [A[held]] if A_eq is None else [A_eq, A[held]]
     beq = [b[held]] if A_eq is None else [b_eq, b[held]]
     return (A[~held], b[~held], sp.vstack(eqs, format="csr"), np.concatenate(beq),
