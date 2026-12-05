@@ -15,7 +15,8 @@ b. A pack id is its folder's name: lowercase letters, digits and underscores; "o
 when this module is imported (the server's start): a missing or broken pack stops the server with an error naming the
 pack and the file. A pack that is shipped but not enabled is never loaded; a broken pack.json there is only reported.
 
-Where road clearance changes a building, its design follows (cleared).
+A long footprint cut into pieces by its ground (buildings.ground_pieces) gets one design, from the whole of it
+(whole). Where road clearance changes a building, its design follows (cleared).
 
 Left to the stock generator: landmarks, building parts, steeples, decks, ships, open roofs (canopies) and footprints
 split round a road's passage. Not drawn yet: shop signs, front walls and night windows.
@@ -229,6 +230,15 @@ def _num(v):
     return f if np.isfinite(f) and f > 0 else None
 
 
+def whole(attrs, frame, e, n):
+    """attrs of a long footprint cut into ground pieces, with what adapt() classifies every piece from: the whole
+    outline (from its first corner), then its centre's lat, lon. e, n: the outline in the frame, not a tile's."""
+    import buildings as b
+    ring = b.clean_ring(np.stack([e, n], 1))
+    lat, lon, _ = frame.enu_to_geodetic(ring[:, 0], ring[:, 1], np.zeros(len(ring)))
+    return dict(attrs, _citypack_whole=(ring - ring[0], float(np.mean(lat)), float(np.mean(lon))))
+
+
 def adapt(spec, attrs):
     """spec with spec.citypack (the pack id and the kernel's Design, JSON) and the walls, roof and height it gives, where
     the footprint is a pack's (plan() stamped _citypack = (pack, lat, lon) on it), else spec as it was."""
@@ -242,17 +252,18 @@ def adapt(spec, attrs):
             or (_num(attrs.get("min_height")) or 0.0) > 0.5:
         return spec
     pack, lat, lon = at
+    cut = attrs.get("_citypack_whole")      # (a ground piece: classified as the whole footprint, flat-roofed)
     floors, height = _num(attrs.get("num_floors")), _num(attrs.get("height"))
     rgb = b.parse_color(attrs.get("facade_color"))
     got = _kernel(pack).citypack_classify(pack, json.dumps({
-        "ring": np.asarray(spec.ring, np.float64)[:, :2].tolist(),
+        "ring": (cut[0] if cut else np.asarray(spec.ring, np.float64)[:, :2]).tolist(),
         "lat": float(lat), "lon": float(lon),
         "seed": float(spec.seed), "cls": str(attrs.get("class") or "").lower(), "name": str(attrs.get("name") or ""),
         "facade_material": str(attrs.get("facade_material") or ""),
         "floors": int(floors) if floors else None, "height": height,
         "year": b._year_of(attrs.get("_year") or attrs.get("_osm_year")),
         "facade_rgb": list(rgb) if rgb else None,
-        "roof_shape": str(attrs.get("roof_shape") or "").lower()}))
+        "roof_shape": "flat" if cut else str(attrs.get("roof_shape") or "").lower()}))
     if got is None:
         return spec
     design, h = got

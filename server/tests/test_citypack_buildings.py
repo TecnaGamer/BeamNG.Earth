@@ -399,6 +399,66 @@ class PassageTest(unittest.TestCase):
                     self.assertEqual(digest(near_road([rect(20, 80, 12, 30)], {"class": cls, "height": 20.0})), off)
 
 
+@unittest.skipUnless(kernel(), "needs earthfast 700 (citypack/): python3 tools/build_native.py")
+class SeamTest(unittest.TestCase):
+    """A long footprint cut into pieces by the ground (ground_pieces), drawn by the two tiles on either side of x = 0:
+    one building, one design."""
+    # (300 m long, 8 m wide at one end and 28 m at the other: its pieces' areas differ, and from the whole's)
+    LONG = np.array([[-150.0, -4.0], [150.0, -14.0], [150.0, 14.0], [-150.0, 4.0]])
+
+    def tiles(self, attrs, elev=flat, at=PROVIDENCIA):
+        frame = geodesy.EnuFrame(*at)
+        got = []
+        for x0 in (-256, 0):
+            items = b.tile_buildings(frame, x0, -128, x0 + 256, 128,
+                                     [layer(frame, [("long", self.LONG, attrs)])], elev)
+            self.assertGreater(len(items), 3)
+            got += items
+        self.assertEqual(len(got), 12)
+        return got
+
+    def test_every_piece_has_the_footprints_design(self):
+        asked = []
+        real = cp.pack_at
+        with packs("scl"), patch.object(cp, "pack_at", lambda la, lo: asked.append((la, lo)) or real(la, lo)):
+            for attrs in ({"class": ""}, {"class": "apartments", "num_floors": 5}):
+                with self.subTest(**attrs):
+                    asked.clear()
+                    items = self.tiles(attrs)
+                    self.assertEqual(len(set(asked)), 1, "membership and centre: the footprint's, not a piece's")
+                    designs = {s.citypack and s.citypack[1] for s, _, _ in items}
+                    self.assertEqual(len(designs), 1)
+                    self.assertEqual(json.loads(designs.pop())["roof"], "flat")
+
+    def test_outside_the_area_the_pieces_are_stock(self):
+        attrs = {"class": "apartments", "height": 24.0}
+        with packs():
+            off = digest(self.tiles(attrs, at=BALTIMORE))
+        with packs("scl"):
+            self.assertEqual(digest(self.tiles(attrs, at=BALTIMORE)), off)
+
+    def test_each_piece_stands_its_height_on_its_own_ground(self):
+        frame = geodesy.EnuFrame(*PROVIDENCIA)
+
+        def slope(la, lo):
+            e = np.asarray(frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))[0])
+            return 0.02 * e
+        with packs("scl"):
+            items = self.tiles({"class": "apartments", "height": 24.0}, slope)
+            self.assertEqual(len({s.citypack[1] for s, _, _ in items}), 1)
+            height = items[0][0].height
+            self.assertLess(height, 21.0, "the ground's drop taken off, as stock does")
+            tops = []
+            for s, gmin, gmax in items:
+                self.assertEqual(s.height, height)
+                top = b.base_z(s, gmin, gmax) + height
+                self.assertAlmostEqual(np.asarray(b.collision_mesh([(s, gmin, gmax)])[0])[:, 2].max(), top, places=3)
+                drawn = np.asarray(b.build([(s, gmin, gmax)])[0])[:, 2].max()
+                self.assertTrue(top - 1e-3 <= drawn <= top + 4.0, (drawn, top))
+                tops.append(top)
+            self.assertGreater(np.ptp(tops), 4.0, "(the case: the ground does differ)")
+
+
 class RobustnessTest(unittest.TestCase):
     def test_data_key_hashes_the_data_files_only(self):
         tmp = Path(tempfile.mkdtemp())

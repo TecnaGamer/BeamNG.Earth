@@ -5369,6 +5369,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                         holes_.append(hr if _area2(hr) < 0 else hr[::-1])       # (clockwise: walls face the yard)
                 if holes_:
                     at = dict(at, _holes=holes_)
+            if citypackbuildings.ON and len(pieces) > 1:    # (a pack classifies the footprint, not its pieces)
+                at = citypackbuildings.whole(at, frame, e, n)
             at0, mh0 = at, mh
             for ring in kept:           # (a long one on varied ground: its pieces, each on its own ground)
                 at, mh = at0, mh0
@@ -5551,8 +5553,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                       _fr_part=look is not None or mh > .5, _fr_neighbours=int(sh),
                       _fr_residential=bool(house_res[k]) if house_res is not None else False)
         if (id(rings[k]), id(attrs[k])) in unsplit and look is None and mh <= .5 and ok[i0:i1].all():
-            slat, slon = float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean())
-            pack = citypackbuildings.pack_at(slat, slon)    # (a city pack's buildings: its footprint's own centre)
+            cut = at.get("_citypack_whole")     # (a city pack's buildings: its footprint's own centre, pieces too)
+            slat, slon = cut[1:] if cut else (float(la_all[i0:i1].mean()), float(lo_all[i0:i1].mean()))
+            pack = citypackbuildings.pack_at(slat, slon)
             if pack:
                 at = dict(at, _citypack=(pack, slat, slon))
         spec = plan(ring, at, int(sh) if look is None else 0, clat, clon, look, town, dense, west_town, alpine)
