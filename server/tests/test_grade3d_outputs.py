@@ -97,13 +97,18 @@ def test_the_hooks_mode_for_each_kind():
     assert railways.TRACK_Z_HOOK is None or callable(railways.TRACK_Z_HOOK)
 
 
+G_X = 297.0         # (the road on the ground over _ceil_case's tube: 3 m from its east portal)
+
+
 def _ceil_case():
-    # (a tunnel under a deck, a track and a road on the ground, each crossing it far from its ends)
+    # (a tunnel under a deck and a track, each crossing it far from its ends, and a road on the ground crossing it by
+    # its east portal, with no room for the opening between them: the solve makes that road a deck over the tube, decks.
+    # Far from the portals it would keep its soil, the tube going down, and be the tube's lid, #526)
     ms = [_m(("t", "ground", "0"), _line(-500, 0, -300, 0)), _m(("t", "tunnel", 0), _line(-300, 0, 300, 0, 61), "tunnel", -1.0),
           _m(("t", "ground", "1"), _line(300, 0, 500, 0)),
           _m(("d", "ground", "0"), _line(-150, -300, -150, -100)), _m(("d", "deck", 1), _line(-150, -100, -150, 100), "deck", 1.0),
           _m(("d", "ground", "1"), _line(-150, 100, -150, 300)),
-          _rail("w1", _line(0, -300, 0, 300, 31)), _m(("g", "ground", "0"), _line(150, -300, 150, 300))]
+          _rail("w1", _line(0, -300, 0, 300, 31)), _m(("g", "ground", "0"), _line(G_X, -300, G_X, 300))]
     net, sm, z, _prof = _solved(ms)
     pr = problem.pose(net, sm, laws.lay(net, sm, ground.smooth(sm, ground.read(lambda xy: 10.0 + xy[:, 0] * 0.01, sm))))
     return ms, net, sm, z, pr
@@ -137,12 +142,12 @@ def test_a_tunnels_ceiling_is_the_underside_of_what_the_solve_holds_over_it():
     far = (np.abs(xy[:, 0] + 75.0) < 20.0) | (np.abs(xy[:, 0] - 75.0) < 20.0)
     assert far.any() and not np.isfinite(cz[far]).any()
     # (the road on the ground over it: a ceiling, COVER_M under its road, only where the solve makes it a deck over the
-    # tube (decks.spans: here it held the road at the clearance alone, no soil over the vault))
+    # tube (decks.spans: here by the portal, no room for the opening))
     from grade3d import decks
     on = any(f == "g" for (_p, f) in decks.spans(net, sm, pr, z))
-    at = int(np.argmin(np.abs(xy[:, 0] - 150.0)))
+    at = int(np.argmin(np.abs(xy[:, 0] - G_X)))
     assert on and np.isfinite(cz[at])
-    zg, _ = _at(prof, np.array([[150.0, 0.0]]), "g", ("set",))
+    zg, _ = _at(prof, np.array([[G_X, 0.0]]), "g", ("set",))
     assert abs(cz[at] - (zg[0] - gsh.COVER_M)) < 0.3
 
 
