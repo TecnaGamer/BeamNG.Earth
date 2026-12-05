@@ -58,15 +58,25 @@ def valid(name, url):
     return u.scheme == "https" and u.hostname == SHEET_HOST and bool(re.fullmatch(r"[0-9A-Z]{4,8}", name))
 
 
-def arcgis(get_json, url, params):
-    """The features of an ArcGIS REST query, every page (ordered by OBJECTID: the same pages each time)."""
+def arcgis(get_json, url, params, max_records=PAGES * PAGE):
+    """The features of an ArcGIS REST query, every page (ordered by OBJECTID: the same pages each time). A page is kept
+    only when it is an object with a list of feature objects, no longer than the PAGE asked for, and the features so
+    far stay within max_records: ValueError otherwise, with nothing returned."""
     feats = []
     for page in range(PAGES):
         q = dict(params, f="json", resultOffset=page * PAGE, resultRecordCount=PAGE)
         d = get_json(f"{url}?{urllib.parse.urlencode(q, safe=',')}")
+        if not isinstance(d, dict):
+            raise ValueError(f"ArcGIS {url}: an answer that is not an object")
         if "error" in d:            # (ArcGIS answers its errors with a 200)
             raise ValueError(f"ArcGIS {url}: {d['error']}")
-        feats += d.get("features") or []
+        got = d.get("features")
+        if not isinstance(got, list) or not all(isinstance(f, dict) for f in got):
+            raise ValueError(f"ArcGIS {url}: a page without a list of features")
+        if len(got) > PAGE or len(feats) + len(got) > max_records:
+            raise ValueError(f"ArcGIS {url}: page {page} of {len(got)} features past the {PAGE} asked or "
+                             f"{max_records} in all")
+        feats += got
         if not d.get("exceededTransferLimit"):
             return feats
     raise ValueError(f"ArcGIS {url}: over {PAGES} pages")
