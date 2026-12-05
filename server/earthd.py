@@ -14175,7 +14175,18 @@ def prune_own_caches(cache_dir, started=None):
     limit (35 GB on a Steam Deck under a 20 GB cap, 2026-10-23: players' C: drives filled). Then the older versions'
     folders of the per-cell caches (cache.prune_versions: never read again, never deleted before: 8 GB of
     vegetation/v1..v17 here, 2026-10-28) and the revisit sidecar's compaction (revisit.compact: the files written
-    before `started`, without the lines whose item the prune removed)."""
+    before `started`, without the lines whose item the prune removed). Run on a thread of its own at start, in Windows'
+    background mode (cache.BackgroundIO: its deletes behind the join's reads on a slow disk) until the map's cache view
+    waits for the compaction (revisit.COMPACT_SOON, covermap's query): from the next step on at normal priority."""
+    bg = cachemod.BackgroundIO(revisitmod.COMPACT_SOON)
+    try:
+        _prune_own_caches(cache_dir, started, bg.poll)
+    finally:
+        bg.end()
+
+
+def _prune_own_caches(cache_dir, started, poll):
+    """prune_own_caches' steps; poll() between them (BackgroundIO.poll)."""
     try:
         n = mapdatamod.prune_mirror(cache_dir)
         if n:
@@ -14188,12 +14199,14 @@ def prune_own_caches(cache_dir, started=None):
                             lambda n: n.endswith((".npy", ".f32z"))),
                            ("peercache", 0, None),     # (compute sharing v1's kept replies: gone, 2026-11-16)
                            ("roadwidth", roadwidthmod.STORE_MB, lambda n: n.endswith(".npy"))):
+        poll()
         try:
             n, left = cachemod.prune_dir(os.path.join(cache_dir, sub), mb * 1e6, match=match)
             if n:
                 log.info("cache: %s cut back: %d files removed, %.2f GB left", sub, n, left / 1e9)
         except Exception as e:      # a cache's trim must never stop the server
             log.warning("cache: %s not cut back: %s", sub, e)
+    poll()
     try:        # (its packs whole, the zips of before and the files kept beside the items; saved areas' items kept)
         n, merged, left = revisitmod.prune(cache_dir, areasmod.pinned_world(cache_dir), started)
         if n or merged:
@@ -14201,6 +14214,7 @@ def prune_own_caches(cache_dir, started=None):
                      merged, left / 1e9)
     except Exception as e:
         log.warning("cache: revisit not cut back: %s", e)
+    poll()
     try:
         n, left = blockcachemod.prune(cache_dir)     # (the terrain blocks kept on disk: BNGE_BLOCKCACHE_MB)
         if n:
@@ -14209,12 +14223,14 @@ def prune_own_caches(cache_dir, started=None):
         log.warning("cache: %s not cut back: %s", blockcachemod.SUBDIR, e)
     for sub, version in (("vegetation", vegetationmod.VERSION), ("seacarve", seacarvemod.VERSION),
                          ("roadwidth", roadwidthmod.WALLS_VERSION)):
+        poll()
         try:
             n, freed = cachemod.prune_versions(os.path.join(cache_dir, sub), f"v{version}")
             if n:
                 log.info("cache: %s: %d older version folders removed (%.2f GB)", sub, n, freed / 1e9)
         except Exception as e:
             log.warning("cache: %s's older versions not removed: %s", sub, e)
+    poll()
     try:        # (past endpoint sessions' lake cells and lidar fits: each start keys its own; round 2 #17)
         n, freed = cachemod.prune_endpoint_namespaces([os.path.join(cache_dir, "seacarve"),
                                                        os.path.join(cache_dir, "roadz")], revisitmod.endpoint_token())
@@ -14222,6 +14238,7 @@ def prune_own_caches(cache_dir, started=None):
             log.info("cache: %d past endpoint sessions' folders removed (%.2f GB)", n, freed / 1e9)
     except Exception as e:
         log.warning("cache: past endpoint sessions' folders not removed: %s", e)
+    poll()
     try:
         kept = revisitmod.compact(cache_dir, started)
         if kept:
