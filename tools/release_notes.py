@@ -6,6 +6,9 @@ section first written for 1.8.1-beta).
 
     python3 tools/release_notes.py 1.8.2-beta > .claude/work/release_notes_1.8.2-beta.md
     python3 tools/release_notes.py --launch-only 1.8.2-beta     # just the launch steps (the release workflow)
+
+Every release: update the README's direct download links (its TLDR table) to the new version, and check each link
+returns 200 after the assets are published (the last release step). The table is not generated here.
 """
 import argparse
 import os
