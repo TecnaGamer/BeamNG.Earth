@@ -1,14 +1,14 @@
 # City pack `scl`: Santiago de Chile's buildings (`server/data/citypacks/scl/`)
 
 The tables `native/earthfast/src/citypack` reads for this pack when `BNE_CITY_PACKS` names `scl`. They are exported
-from the Santiago pack's own files (its hand-written rules and archetypes, and its open-data pipeline). Open data
+from the Santiago pack's own files (its rules and archetypes, and its open-data pipeline). Open data
 only: no cadastre, heritage register or other restricted source, and no photo pixels.
 
 | File | What it is | Source | Licence |
 |---|---|---|---|
-| `pack.json` | the pack's id, name and materials, and its choices the kernel reads: trim and flat-roof looks, floor cap, top floors tier, and what a supermarket's format and chain make of its building (archetype, fascia board, own building or chain family, express band) | written by hand from general knowledge of the city | MIT, with the code |
-| `rules.json`, `archetypes.json`, `traits.json`, `income.json`, `atlas.json` | which archetype a footprint gets (zone, floors, area, class, use and facade material, with the words the rules use for the map's building classes and facade materials), the 21 archetypes (floors, roofs, palettes, facade bands) and the facade sheets' band layout | written by hand from general knowledge of the city | MIT, with the code |
-| `neighbourhoods.json` | hand-drawn neighbourhood outlines (a handful of points each) with their era and floors | drawn by hand, placed on OSM `place=neighbourhood` points | ODbL 1.0, © OpenStreetMap contributors |
+| `pack.json` | the pack's id, name and materials, and its choices the kernel reads: trim and flat-roof looks, floor cap, top floors tier, and what a supermarket's format and chain make of its building (archetype, fascia board, own building or chain family, express band) | written from general knowledge of the city (see Authorship below) | MIT, with the code |
+| `rules.json`, `archetypes.json`, `traits.json`, `income.json`, `atlas.json` | which archetype a footprint gets (zone, floors, area, class, use and facade material, with the words the rules use for the map's building classes and facade materials), the 21 archetypes (floors, roofs, palettes, facade bands) and the facade sheets' band layout | written from general knowledge of the city (see Authorship below) | MIT, with the code |
+| `neighbourhoods.json` | neighbourhood outlines (a handful of points each) with their era and floors | drawn from general knowledge of the city (see Authorship below), placed on OSM `place=neighbourhood` points | ODbL 1.0, © OpenStreetMap contributors |
 | `area.json` | the pack's area: the outline of the 15 comunas (Santiago, Recoleta, Quinta Normal, Lo Prado, Estación Central, Providencia, Ñuñoa, Las Condes, La Florida, La Reina, Macul, Peñalolén, Vitacura, Puente Alto, Pudahuel) | OSM administrative boundaries | ODbL 1.0, © OpenStreetMap contributors |
 | `zones_open.json` | 250 m zone cells (residential, mixed, commercial ...) | derived from OSM land use, place names and heritage polygons and from Overture building footprints | ODbL 1.0, © OpenStreetMap contributors, Overture Maps Foundation |
 | `heritage_osm.json` | OSM heritage polygons | OSM | ODbL 1.0, © OpenStreetMap contributors |
@@ -18,6 +18,12 @@ only: no cadastre, heritage register or other restricted source, and no photo pi
 | `open_heights.json.gz` | floors per footprint centre (delta-coded points) | Google Open Buildings 2.5D Temporal | CC BY 4.0, "Google Open Buildings" |
 
 A zone's, neighbourhood's or rule's `district` is a comuna (Chile's municipality).
+
+Authorship: `pack.json`, the rules, archetypes, traits, income table, atlas and neighbourhood outlines were written by
+milkucha with AI coding agents (Claude Code), from general knowledge of the city. No third-party material went into
+them beyond the open data listed above; street photos were looked at as references only. The facade textures this
+pack's materials name are drawn by script (`urbiq/textures` in https://github.com/milkucha/BeamNG.Earth-Santiago, MIT), not by an image
+generator, and hold no photo pixels.
 
 The databases are under their own licences (ODbL 1.0, CC BY 4.0), separate from the MIT code.
 

@@ -264,8 +264,10 @@ Each pack's data and its sources are in `server/data/citypacks/<id>/NOTICE.md`.
   footprint from **Google Open Buildings** 2.5D Temporal, CC BY 4.0. The kernel's test fixtures
   (`native/earthfast/src/citypack/fixtures/scl/`) are derived from the same OpenStreetMap and Overture data (ODbL 1.0)
   and Google Open Buildings (CC BY 4.0).
-  The archetypes, rules and facade textures are original (the Santiago pack's, drawn by script). Street photos were
-  looked at as references only; no photo pixels are redistributed.
+  The archetypes and rules were written by milkucha with AI coding agents (Claude Code), from general knowledge of
+  the city. The facade textures are drawn by script (`urbiq/textures` in
+  https://github.com/milkucha/BeamNG.Earth-Santiago, MIT), not by an image generator. Street photos were looked at as
+  references only; no photo pixels are redistributed.
 
 ## European infrastructure experiment v4 (opt-in)
 
