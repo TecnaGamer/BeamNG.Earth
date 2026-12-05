@@ -1085,12 +1085,16 @@ def mod_version():
 def generation():
     """This process's generation: the key parts an update or a format bump changes ("code": code_key, "block": the
     terrain blocks' code id, "plans": the plans' and facts' formats), the build switches (items made with other
-    switches are other content, never a stand-in), what it takes to read its items ("read") and its id."""
+    switches are other content, never a stand-in), the enabled city packs' data ("packs", only with one on: the same),
+    what it takes to read its items ("read") and its id."""
     import blockcache
+    import citypackbuildings
     import plancache
     g = {"code": code_key(), "block": blockcache._code_id(), "plans": plancache.plans_format(),
          "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version()),
          "names": sorted(k for k in os.environ if keyed_env(k))}
+    if citypackbuildings.ON:    # (the switch names the packs, not their tables: far tiles built now, near ones kept)
+        g["packs"] = citypackbuildings.data_key()
     g["id"] = hashlib.sha1(repr((g["code"], g["block"], g["plans"])).encode()).hexdigest()[:16]
     return g
 
@@ -1156,7 +1160,7 @@ def register(cache_dir, now=None):
 
 def older(cache_dir, now=None):
     """The generations a stale scope may fall back to: those of the file that are not this one, were the server's own
-    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most; never a retired one
+    within STALE_DAYS and had the same build switches and city pack data, newest first, STALE_GENS at most; never a retired one
     (retired(): a key part of an output no code makes, whatever the override). [] with the switch off, the revisit cache
     off or a pinned world."""
     if not (STALE_ON and ON):
@@ -1171,7 +1175,8 @@ def older(cache_dir, now=None):
     any_switches = bool(os.environ.get("BNGE_STALE_ANY_SWITCHES"))
     gens = [g for g in _read_gens(cache_dir)
             if g["id"] != cur["id"] and not retired(g) and now - g["t"] <= keep_s
-            and (g["switches"] == cur["switches"] or (any_switches and isinstance(g.get("names"), list)))]
+            and ((g["switches"], g.get("packs")) == (cur["switches"], cur.get("packs"))
+                 or (any_switches and isinstance(g.get("names"), list)))]
     gens.sort(key=lambda g: -g["t"])
     return gens[:STALE_GENS]
 
