@@ -314,7 +314,9 @@ class EvictedTest(unittest.TestCase):
     def test_fetched_again_after_the_back_off(self):
         import revisit
         pages = Pages(borderfixtures.DIR)
-        with tempfile.TemporaryDirectory() as cache, borders(cache=cache, fetcher=pages):
+        now = [1000.0]
+        with tempfile.TemporaryDirectory() as cache, borders(cache=cache, fetcher=pages), \
+                mock.patch.object(germany, "time", mock.Mock(monotonic=lambda: now[0])):
             self.assertEqual(germany.contains(SCHROBENHAUSEN[1], SCHROBENHAUSEN[0]).tolist(), [True])
             self.assertEqual(pages.asked, ["manifest.json", countrybounds.FILE])
             path = regionaldata.file(countrybounds.FILE)
@@ -327,7 +329,7 @@ class EvictedTest(unittest.TestCase):
             self.assertTrue(germany.signature().endswith(germany.ABSENT), "(its RETRY_S: keys say no borders)")
             self.assertEqual(germany.contains(KONSTANZ[1], KONSTANZ[0]).tolist(), [False])
             self.assertEqual(pages.asked, ["manifest.json", countrybounds.FILE], "(nothing fetched meanwhile)")
-            germany._failed[0] -= germany.RETRY_S        # (RETRY_S over)
+            now[0] += germany.RETRY_S               # (RETRY_S over)
             self.assertEqual(germany.contains(KONSTANZ[1], KONSTANZ[0]).tolist(), [True])
             self.assertEqual(pages.asked, ["manifest.json", countrybounds.FILE, countrybounds.FILE])
             self.assertTrue(os.path.exists(path))

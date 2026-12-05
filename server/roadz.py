@@ -292,35 +292,48 @@ def _await_part(lock, pp, wait_s=None):
     end = time.monotonic() + (PART_WAIT_S if wait_s is None else wait_s)
     seen = token = None
     pid, recheck = None, 0.0
-    while True:
-        if os.path.exists(pp):
-            return pp, False
-        if xproc.take(lock):
-            if os.path.exists(pp):              # (written just before its holder let go)
-                xproc.release(lock)
+    try:
+        while True:
+            if os.path.exists(pp):
                 return pp, False
-            return None, True
-        try:
-            st = os.stat(lock)
-            now = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            now = None
-        if now is not None and now[1] > 0 and now != seen:     # (a new holder: its pid read once, as xproc.once)
-            seen = now
-            h = xproc._holder(lock)
-            token = xproc._token(lock)
-            pid, recheck = (h[2] if h is not None else None), time.monotonic() + xproc.ALIVE_RECHECK_S
-            if h is not None and not xproc.alive(h[2]) and xproc.break_dead(lock, token):
-                seen = None                         # (that holder's lock only; not broken now: the deadline below)
-                continue
-        elif seen is not None and now == seen and pid is not None and time.monotonic() >= recheck:
-            recheck = time.monotonic() + xproc.ALIVE_RECHECK_S       # (one that died since: xproc.once's)
-            if not xproc.alive(pid) and xproc.break_dead(lock, token):
-                seen = None
-                continue
-        if time.monotonic() > end:
-            return None, False
-        time.sleep(xproc.POLL_S)
+            if xproc.take(lock):
+                xproc._wait_clear()
+                if os.path.exists(pp):              # (written just before its holder let go)
+                    xproc.release(lock)
+                    return pp, False
+                return None, True
+            try:
+                st = os.stat(lock)
+                now = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                now = None
+            if now is None:
+                xproc._wait_clear()
+            elif now[1] > 0 and now != seen:     # (a new holder: its pid read once, as xproc.once)
+                seen = now
+                h = xproc._holder(lock)
+                token = xproc._token(lock)
+                pid, recheck = (h[2] if h is not None else None), time.monotonic() + xproc.ALIVE_RECHECK_S
+                if h is not None and not xproc.alive(h[2]) and xproc.break_dead(lock, token):
+                    seen = None                         # (that holder's lock only; not broken now: the deadline below)
+                    xproc._wait_clear()
+                    continue
+                if pid is not None:
+                    xproc._wait_set(pid, lock)
+                else:
+                    xproc._wait_clear()
+            elif seen is not None and now == seen and pid is not None and time.monotonic() >= recheck:
+                recheck = time.monotonic() + xproc.ALIVE_RECHECK_S       # (one that died since: xproc.once's)
+                if not xproc.alive(pid):
+                    xproc._wait_clear()
+                    if xproc.break_dead(lock, token):
+                        seen = None
+                        continue
+            if time.monotonic() > end:
+                return None, False
+            time.sleep(xproc.POLL_S)
+    finally:
+        xproc._wait_clear()
 
 
 _TOKEN = re.compile(r"[a-z0-9]+")
