@@ -133,8 +133,20 @@ def test_a_deck_over_a_tube_is_drawn_as_deep_as_the_roof_the_solve_held():
     assert roof == gradeshapes.COVER_M
 
 
-def test_a_thin_cover_is_a_deck():
-    # (flat ground: the street held over the tube by the clearance alone, no soil over its vault)
+def test_a_thin_cover_far_from_the_portals_is_kept_by_the_tube_going_down():
+    # (flat ground, the portals 250 m off: the tube goes down under the street to keep SOIL_M over its vault, and the
+    # street on the ground is its cover, no deck. Was: a deck over the tube, held by the clearance alone, opened under
+    # it as its roof; near Fuji that laid a deck the map does not have with a cut beside it, #526: the coordinator's
+    # decision, invariants 3 and 4)
     ms = _tube(-600, 600, -250, 250) + [_m("street", _line(0, -200, 0, 200))]
-    (fid, _a, _b), = _decks(ms, lambda xy: np.full(len(xy), 10.0))
-    assert fid == "street"
+    net = network.build(ms)
+    sm = samples.sample(net, layers.order(net))
+    g = ground.smooth(sm, ground.read(lambda xy: np.full(len(xy), 10.0), sm))
+    pr = problem.pose(net, sm, laws.lay(net, sm, g))
+    z = solve.solve(pr).z
+    assert decks.find(net, sm, pr, z) == []
+    clear = [(c, w) for c, (w, _k) in zip(pr.couplings, pr.why) if w == "clear"]
+    assert clear
+    for (pu, iu, pl, il, _kind, need), _w in clear:
+        assert z[sm.off[pu] + iu] - z[sm.off[pl] + il] >= need - 1e-6
+        assert need >= decks.SOIL_M

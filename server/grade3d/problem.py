@@ -90,6 +90,24 @@ def _off_line(pts, line):
     return np.hypot(*(a + ab * t[..., None] - pts[:, None, :]).transpose(2, 0, 1)).min(axis=1)
 
 
+def _soil(network, samples, pu, iu, mu, pl, il, ml):
+    """m of soil a crossing's clearance keeps on top of its need: decks.SOIL_M where a road on the ground crosses over a
+    tube whose portals lie past decks.MOUTH_M of its carriageway, else 0. The tube is closed under the road's whole
+    carriageway and the road is its cover: the line in the tube yields (invariant 1: as little as the laws need), the
+    road on the ground keeps its ground (invariants 3 and 4). Held to the clearance alone, the solve made the road a
+    deck over the tube wherever its soil came short (decks.find), the builder opened the tube under that deck as its
+    roof, and the road stood on a deck the map does not have with a cut beside it: secondary 707 over the old
+    Fujisaki road's 37 m tube near Fuji, its portals 16-20 m away, 4.4-4.8 m over its floor (#526). Near a portal the
+    road still becomes a deck over the mouth (decks.find)."""
+    from . import decks as _decks
+    if network.members[mu].kind not in _decks.UPPER or not _decks._in_tube(network.members[ml]):
+        return 0.0
+    t1, t2 = tangent(samples, pu, iu), tangent(samples, pl, il)
+    sin = max(MIN_SIN, abs(float(t1[0] * t2[1] - t1[1] * t2[0])))
+    gap = min(_decks._to_portals(network, samples, pl, il)) - float(network.members[mu].half) / sin
+    return _decks.SOIL_M if gap >= _decks.MOUTH_M else 0.0
+
+
 def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
     """The clearance pairs {(upper sample, lower sample)} of a crossing of member mu (path pu, its sample iu) over
     member ml (path pl, sample il). The windows round it (_reach) extend the crossing across the angle as if both were
@@ -168,8 +186,9 @@ def pose(network, samples, laws):
             ((pb, ib, lay.b), (pa, ia, lay.a))
         half_u = float(network.members[mu].half) + CLEAR_PAD_M
         half_l = float(network.members[ml].half) + CLEAR_PAD_M
+        need = float(lay.need) + _soil(network, samples, pu, iu, mu, pl, il, ml)
         for ju, jl in sorted(over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l)):
-            add((pu, ju, pl, jl, "ge", float(lay.need)), ("clear", k))
+            add((pu, ju, pl, jl, "ge", need), ("clear", k))
     for pa, ia, pb, ib, lay in samples.volumes:
         if lay.upper is None:
             continue
