@@ -874,7 +874,8 @@ class Areas:
 
     def message(self):
         """The 'areas' message's fields. A queued area with no note of its own, while another one runs, says so (one
-        area downloads at a time)."""
+        area downloads at a time). unavailable: a done area's items no server had in MAX_FAILED_PASSES passes (done
+        is total all the same): the map shows it partial, with Resume (command 'resume' asks them again)."""
         with self.lock:
             cur = next((x for x in self.areas if x["id"] == self.current), None)
 
@@ -883,7 +884,7 @@ class Areas:
                     return f"waiting for {cur['name']} (one at a time)"
                 return a["msg"]
             out = {"areas": [dict({k: a[k] for k in ("id", "name", "s", "w", "n", "e", "state", "done", "total",
-                                                     "mode")}, msg=note(a),
+                                                     "mode")}, msg=note(a), unavailable=int(a.get("unavailable", 0)),
                                   **({"route": self._preview(a), "half": a["route"]["half"]} if a["route"] else {}))
                              for a in self.areas]}
         if self.pinned_bytes is not None:

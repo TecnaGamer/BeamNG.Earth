@@ -794,7 +794,7 @@
    }
   },
   "areas": {
-   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, route?}] after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
+   "doc": "the saved areas [{id, name, s, w, n, e, state, done, total, msg, mode, unavailable, route?}] (unavailable: a done area's items no server had, additive; the map shows it partial with Resume) after hello, a change and while one downloads (at most every areas.STATUS_S); result: the answer to an area_add / area_cmd",
    "fields": {
     "areas": {"type": "list"},
     "pinnedBytes": {"type": "int", "optional": true},

@@ -256,12 +256,16 @@ class AreasTest(unittest.TestCase):
         m = a.message()["areas"][0]
         self.assertEqual(m["done"], m["total"])
         self.assertIn("1 items unavailable", m["msg"])
+        self.assertEqual(m["unavailable"], 1, "the map shows it partial, with Resume (Codex r287-unpinned P2)")
         a.close()
         b, _ = self.make(server=s)
-        self.assertIn("unavailable", b.message()["areas"][0]["msg"], "the note survives a restart")
+        m = b.message()["areas"][0]
+        self.assertIn("unavailable", m["msg"], "the note survives a restart")
+        self.assertEqual((m["state"], m["unavailable"]), ("done", 1), "... and the count")
         self.assertTrue(b.command(aid, "resume"))
         self.assertEqual(b.areas[0]["failedPasses"], 0, "Resume: new tries")
-        self.assertEqual(b.message()["areas"][0]["msg"], "")
+        m = b.message()["areas"][0]
+        self.assertEqual((m["msg"], m["state"], m["unavailable"]), ("", "queued", 0))
 
     def test_refused_requests_wait_and_budgets_wait_for_tomorrow(self):
         s = StubServer()
@@ -938,6 +942,7 @@ class UnpinnedStepTest(unittest.TestCase):
         self.assertEqual({k: calls[k] for k in bad}, {k: areas.MAX_FAILED_PASSES for k in bad}, "once a pass")
         self.assertTrue(all(n == 1 for k, n in calls.items() if k not in bad), "the others had in the first pass")
         self.assertEqual(a.areas[0]["unavailable"], len(bad))
+        self.assertEqual((m["state"], m["done"], m["unavailable"]), ("done", m["total"], len(bad)), "sent to the map")
         self.assertIn(f"{len(bad)} items unavailable (tiles.mapterhorn.com unpinned", m["msg"])
         self.assertTrue(all(not s.dem.has(*k) for k in bad))
 
@@ -963,18 +968,19 @@ class UnpinnedStepTest(unittest.TestCase):
         a.add(*BOX)
         self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
         m = a.message()["areas"][0]
-        self.assertEqual((m["done"], m["msg"], a.areas[0]["failedPasses"], a.areas[0]["unavailable"]),
-                         (m["total"], "", 0, 0))
+        self.assertEqual((m["done"], m["msg"], a.areas[0]["failedPasses"], a.areas[0]["unavailable"], m["unavailable"]),
+                         (m["total"], "", 0, 0, 0))
         self.assertEqual(s.dem.got, [st[1:4] for st in steps if st[0] == "dem"])
         self.assertEqual(s.mapdata.got, [(st[1:4], st[4]) for st in steps if st[0] == "cell"])
 
     def test_the_real_unpinned_skips_but_faults_no_build(self):
         """dem's own: a Deferred (netfetch.FetchError faults no build for one, so a guess's never spoils a live build's
-        keep), with retry_soon False and its own reason; a busy host's Deferred keeps the old ones."""
+        keep), with retry_soon False and its own reason; a busy host's Deferred keeps the old ones. The DEM packs off
+        (Codex r287-unpinned P2: with BNGE_DEM_CDN set the z11 read asked TileSetFetcher for the packs' index.bin)."""
         import dem as demmod
         import revisit
         from test_dem import TileSetFetcher
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", None):
             reader = demmod.Dem(root, fetcher=TileSetFetcher(lambda z, x, y: True))
             with revisit.scope() as build:
                 with self.assertRaises(demmod.Unpinned) as got:
@@ -1019,7 +1025,9 @@ class ProducerHooksTest(unittest.TestCase):
         import dem as demmod
         from test_netfetch import fetcher
         f, _, _, tr = fetcher({"mapterhorn": [(200, {}, b"RIFF\x00\x00\x00\x00WEBPVP8 tile", 0.0)]})
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE):
+        # (the DEM packs off: with BNGE_DEM_CDN set the packs' index.bin was asked too, 2 calls; tq287)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE), \
+                mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", None):
             dm = demmod.Dem(d, fetcher=f)
             self.assertTrue(dm.predownload(12, 1176, 1561))
             self.assertTrue(dm.has(12, 1176, 1561))

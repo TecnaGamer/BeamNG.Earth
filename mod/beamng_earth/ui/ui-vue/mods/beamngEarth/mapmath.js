@@ -491,3 +491,34 @@ export function fmtRes(m, metric) {
   const ft = m * 3.28084
   return ft < 10 ? `${ft.toFixed(1)} ft` : `${Math.round(ft)} ft`
 }
+
+// ---- a saved area's line in the Places panel (server areas.py message()) ----------------------------------------
+// A done area some of whose items no server had in its passes (areas.py MAX_FAILED_PASSES; GitHub #1627) has done ==
+// total all the same, and its note says "Resume tries again": the field unavailable (an older server sends none: 0)
+// shows it partial, not "100 % · downloaded", and keeps the Resume button (command 'resume' asks them again). Pure.
+export function areaUnavailable(a) {
+  const n = a && a.state === "done" ? Math.floor(Number(a.unavailable) || 0) : 0
+  return n > 0 ? n : 0
+}
+// the bar's percent: a partial area's share of items had, never shown as 100
+export function areaPct(a) {
+  if (!a) return 0
+  const lack = areaUnavailable(a)
+  if (lack) return a.total > 0 ? Math.max(0, Math.min(99, Math.floor(100 * (a.total - lack) / a.total))) : 0
+  return a.total ? Math.min(100, Math.round(100 * a.done / a.total)) : (a.state === "done" ? 100 : 0)
+}
+const AREA_STATES = { queued: "queued", checking: "checking what is there", running: "downloading", paused: "paused",
+  waiting: "waiting", done: "downloaded" }
+export function areaStateText(a) {
+  const pct = `${areaPct(a)} %`
+  const lack = areaUnavailable(a)
+  if (lack) return `${pct} · partial: ${a.msg || `${lack} ${lack === 1 ? "item" : "items"} unavailable`}`
+  const what = AREA_STATES[a.state] || a.state
+  return a.msg ? `${pct} · ${what}: ${a.msg}` : `${pct} · ${what}`
+}
+// the area's Pause / Resume button's command, null for none (a fully downloaded area)
+export function areaAction(a) {
+  if (!a) return null
+  if (a.state !== "done") return a.state === "paused" ? "resume" : "pause"
+  return areaUnavailable(a) ? "resume" : null
+}
