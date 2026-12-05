@@ -645,6 +645,13 @@ VIEW_ANCHOR_Q = 1 / 32          # the 3D map's view-only anchors' height quantum
 # s a road tile's job may run before it counts as hung and its processes are restarted, unless they still use CPU
 # (busy: waited for on, up to pools.HUNG_CEILING_X times this; central London's first visit, 2026-11-13)
 ROAD_TILE_TIMEOUT_S = float(os.environ.get("BNGE_ROAD_TILE_TIMEOUT", "") or 300.0)
+# BNGE_LIVE_LATE=1: a live road geotile's rebuild after a short build goes to the late pool (retry_live: its lidar
+# waited for, a fresh planning state), as 1.11.0 did. Off by default (tq294): there it queued behind late jobs of up to
+# LATE_TIMEOUT_S and held one of the tracker's BUILD_PER_POSE slots meanwhile, four such waits starving every tile the
+# mod lacked (the loading line stuck at 94-97 %). Scheduling only: the road pool runs the same job with the same
+# arguments as a first build; its content is LateWork's kept copy once there (blockworker._geo_content reads the
+# revisit cache first), and a short result is never kept, so which pool runs it enters no key and no kept byte.
+LIVE_LATE = os.environ.get("BNGE_LIVE_LATE") == "1"
 # s past ROAD_TILE_TIMEOUT_S a road process's job may run before its pool's watchdog restarts the processes (pools
 # hung_s): the road tiles' own wait recycles first; this catches jobs whose waiters have no timeout (GitHub #1058)
 ROAD_HUNG_EXTRA_S = 60.0
@@ -3315,6 +3322,8 @@ class Server:
         if pending is None:
             pending = anchor.short_geo = OrderedDict()
         pool = getattr(self, "late_pool", None) if (gx, gy) in pending and not st else None
+        if not LIVE_LATE:
+            pool = None                 # (tq294: never waits behind the late work; LIVE_LATE)
         if pool is not None:
             job = functools.partial(blockworker.retry_live, job)
         pool = pool or self.road_pool
