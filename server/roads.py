@@ -7190,12 +7190,37 @@ def _merge_drives(ranges):
     return out
 
 
-def walk_drive_ranges(walks, drives):
+def _mapped_walk_half(line, width):
+    """Conservative footprint radius, including the mitres of a vertical-backed slab."""
+    import sidewalks
+
+    return width / 2 * float(np.max(dnp.norm(sidewalks.normals_2d(np.asarray(line, np.float64)[:, :2]), axis=1)))
+
+
+def walk_drive_ranges(walks, drives, mapped_only=False):
     """Sidewalks v2: the drives of build_tile's walks (in place) gain where the road tile's house and garage driveways
     (buildings.doors / garage_drives chunks: centreline n, width w) cross them, merged with the mapped ones."""
     lines = [(np.asarray(ch["n"], np.float64)[:, :2], float(ch["w"]) / 2) for ch in drives
              if ch.get("n") is not None and len(ch["n"]) >= 2 and ch.get("w")]
     if not lines:
+        return
+    if any(walk.get("mapped_slab") for walk in walks):
+        pieces = []
+        for walk in walks:
+            if not walk.get("mapped_slab"):
+                pieces.append(walk)
+                continue
+            pts = walk["pts"]
+            hw = _mapped_walk_half(pts, walk["w"])
+            cols = [k for k in ("hv", "drop") if k in walk]
+            data = np.column_stack([pts, *(walk[k] for k in cols)])
+            for run in cut_outside(data, [(line, half + hw) for line, half in lines], .25, min_piece=1.):
+                caps = tuple(cap if np.allclose(end[:2], edge[:2], rtol=0, atol=1e-5) else True
+                             for cap, end, edge in zip(walk["caps"], (run[0], run[-1]), (pts[0], pts[-1])))
+                pieces.append({**walk, "pts": run[:, :3], "caps": caps,
+                               **{k: run[:, 3 + i] for i, k in enumerate(cols)}})
+        walks[:] = pieces
+    if mapped_only:
         return
     for wk in walks:
         if "corner" in wk or "disc" in wk or "roll" not in wk or wk.get("median") or not wk.get("minor"):
@@ -7360,6 +7385,41 @@ def _drape_walks_v2(frame, elev, walks, ground):
         wk["drop"] = np.ascontiguousarray(cols[:, 4])
 
 
+def _drape_mapped_walks(frame, elev, walks, ground):
+    """Set the reveal from the ground across the slab, and land its back on the ground."""
+    import sidewalks
+
+    runs, probes = [], []
+    step = WALK_GROUND_M
+    for walk in walks:
+        pts = densify(np.asarray(walk["pts"], np.float64), step)
+        width = walk["w"]
+        curb, out = sidewalks.run_geometry(pts, walk["side"], width)
+        samples = int(math.ceil(width * float(np.max(dnp.norm(out, axis=1))) / step))
+        fractions = np.linspace(0., 1., max(1, samples) + 1)
+        xy = curb[:, None, :2] + out[:, None, :] * (width * fractions)[None, :, None]
+        probes.append(xy.reshape(-1, 2))
+        runs.append((walk, pts, fractions))
+    xy = np.concatenate(probes)
+    if ground is None:
+        la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
+        z = frame.geodetic_to_enu(la, lo, elev(la, lo))[2]
+    else:
+        z = ground(xy[:, 0], xy[:, 1])
+    z = np.asarray(z, np.float64)
+    start = 0
+    for walk, pts, fractions in runs:
+        count = len(pts) * len(fractions)
+        levels = z[start:start + count].reshape(len(pts), len(fractions))
+        start += count
+        slope = walk["w"] * sidewalks.CROSS_SLOPE
+        base = levels[:, 0]
+        top = np.max(levels - slope * fractions, axis=1) + walk["height"]
+        walk["pts"] = np.column_stack((pts[:, :2], base))
+        walk["hv"] = top - base
+        walk["drop"] = top + slope - levels[:, -1] + sidewalks.SINK
+
+
 def drape_walks(frame, elev, walks, ground=None):
     """The sidewalk runs and corner pieces of build_tile's walks put on the ground, in place: z = elev at the curb line,
     as the road mesh's draped edges there. The runs carried the road's centreline z, sampled at its vertices only and
@@ -7372,6 +7432,10 @@ def drape_walks(frame, elev, walks, ground=None):
     2026-10-21: sidewalks on the drawn ground with upstream's road surfaces). One ground call. (Sidewalks v2:
     _drape_walks_v2.)"""
     import sidewalks
+    mapped = [walk for walk in walks if walk.get("mapped_slab")]
+    if mapped:
+        _drape_mapped_walks(frame, elev, mapped, ground)
+        walks = [walk for walk in walks if not walk.get("mapped_slab")]
     if sidewalks.V2:
         for wk in walks:
             if "town" in wk:
@@ -15396,14 +15460,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                        else sp._replace(urban=False, median=None, street=None) if fid in short_apps
                        else sp),
                       pts, lon) for fid, sp, pts, lon in roads]
-    mapped_walks = []
     european_walks = walks is not None and europewalks.enabled()
-    if european_walks:
-        # Use only the drawable parts to replace inferred paths.
-        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
-            clear = [(p[:, :2], sp.width / 2 + style.width / 2) for _, sp, p, _ in roads]
-            for run in cut_outside(line, clear + list(walk_cuts), .5, min_piece=1.):
-                mapped_walks.append((fid, run, style))
     chunks = []
     if roads_out is not None:
         roads_out.extend(roads)
@@ -15588,9 +15645,21 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     crosswalk_look = junctions.CROSSWALK
     trams = []                                  # ... and what no raised sidewalk or median runs over (rails.tram_lines)
     rail_cuts = []                              # ... nor over a railway crossing the road at grade (GitHub #579)
+    tr = _TileRoads(roads) if roads else None
+    mapped_walks = []
+    mapped_slabs = walks is not None and europewalks.mapped_slabs_enabled()
     if walks is not None:
         import railways
-        rail_cuts = railways.walk_cut_lines(frame, cells, own_box)
+        rail_cuts = railways.walk_cut_lines(frame, cells, near if mapped_slabs else own_box)
+    if mapped_slabs or european_walks:
+        for fid, line, style in europewalks.mapped_walks(frame, cells, near):
+            half = _mapped_walk_half(line, style.width) if mapped_slabs else style.width / 2
+            openings = ([(part, width + half) for part, width in (*walk_cuts, *rail_cuts)]
+                        if mapped_slabs else list(walk_cuts))
+            clear = (_RoadCuts(tr, np.ones(len(roads), bool), tr.half + half, openings)
+                     if tr is not None else openings)
+            for run in cut_outside(line, clear, .25 if mapped_slabs else .5, min_piece=1.):
+                mapped_walks.append((fid, run, style))
     if str(country or "").upper() == "SE":
         import furniture
         import markings as _gw
@@ -15808,7 +15877,6 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     # (the cut lists below as masks of the tile's roads packed once, _RoadCuts: a list of every other road per cut kind
     # and road was O(roads^2) a tile, each packed again for the kernel)
     if roads:
-        tr = _TileRoads(roads)
         fids_l = tr.fids.tolist()
         straight_of, stems_of, going_of = _pairs_of(straight), _pairs_of(stems), _pairs_of(going_on)
         paintc_of, cornered_of = _pairs_of(paint_continuations), _pairs_of(cornered)
@@ -16002,7 +16070,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                    + [(mapped[:, :2], 2.9) for _, mapped, _ in mapped_walks])
         for fid, run, style in mapped_walks:
             runs_near.append({"fid": fid, "pts": run, "w": style.width, "side": 1,
-                              "j": (False, False), "footway": style, "mapped": True})
+                              "j": (False, False), "footway": style, "mapped": True, "mapped_slab": mapped_slabs})
         legacy_surfaces = {}
         import sidewalks as _sw
         v2_walks = _sw_v2() and bool(roads)
@@ -16056,6 +16124,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 style = {"surface": footway.surface, "height": footway.height, "europe": True, "detached": detached}
                 if rn.get("mapped"):
                     style["mapped"] = True
+                if rn.get("mapped_slab"):
+                    style["mapped_slab"] = True
             else:
                 style = {}
                 if european_walks and not rn.get("median") and fid in seen:
@@ -16070,15 +16140,19 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                             region, str(names[i]) if names is not None else "", spec.cls, lon, lat) if region else None
                     if legacy_surfaces[fid] is not None:
                         style = {"surface": legacy_surfaces[fid], "europe": True}
-            for run in clip_polyline(run0, *walk_box):
+            clip_box = walk_box
+            if sm and rn.get("mapped_slab"):
+                reach = _mapped_walk_half(run0, w) + WALK_GROUND_M
+                clip_box = (x0 - reach, y0 - reach, x1 + reach, y1 + reach)
+            for run in clip_polyline(run0, *clip_box):
                 if len(run) < 2:
                     continue
                 first = dnp.hypot(*(run[0, :2] - run0[0, :2])) < 1e-6
                 last = dnp.hypot(*(run[-1, :2] - run0[-1, :2])) < 1e-6
                 at_j0 = first and rn["j"][0]
                 at_j1 = last and rn["j"][1]
-                caps = (first and not at_j0 and not _on_box(run[0], walk_box),
-                        last and not at_j1 and not _on_box(run[-1], walk_box))
+                caps = (first and not at_j0 and not _on_box(run[0], clip_box),
+                        last and not at_j1 and not _on_box(run[-1], clip_box))
                 rl = [r for key in rn.get("ramp_keys", [(fid, side)]) for r in jramps.get(key, [])]
                 ramps = [] if detached else junctions.ramp_ranges(run, rl)
                 walks.append({"pts": run, "side": side, "caps": caps, "ramps": ramps, "w": w, "fid": fid,
@@ -17823,6 +17897,15 @@ def collider_boxes(walks, chunks):
             continue
         curb, outv = sidewalks.run_geometry(wk["pts"], wk["side"], ww)
         if wk.get("europe"):
+            if wk.get("mapped_slab") and "hv" in wk:
+                top_z = curb[:, 2] + wk["hv"] + ww * sidewalks.CROSS_SLOPE
+                drop = wk["drop"]
+                back = curb[:, :2] + outv * ww
+                keep = sidewalks.simplify(np.c_[curb, back, top_z], .045)
+                for k, quad in enumerate(sidewalks._slab_quads(curb[keep, :2], back[keep])):
+                    s = slice(keep[k], keep[k + 1] + 1)
+                    precise(quad, np.r_[curb[s, 2], top_z[s], top_z[s] - drop[s]], .05)
+                continue
             top = wk.get("height", sidewalks.CURB_H) + ww * sidewalks.CROSS_SLOPE
             back = curb[:, :2] + outv * (ww + sidewalks.BACK_RUN * top)
             keep = sidewalks.simplify(np.c_[curb, back], .045)

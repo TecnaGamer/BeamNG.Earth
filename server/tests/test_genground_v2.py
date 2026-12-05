@@ -27,6 +27,7 @@ class _F:
         names = sorted({k for r in rows for k in r[2]} | {"class", "tags"})
         self.attrs = {n: np.array([(r[1] if n == "class" else json.dumps(r[3]) if n == "tags" else r[2].get(n))
                                    for r in rows], object) for n in names}
+        self.rules = {}
         self._xy = [np.asarray(r[4], np.float64) for r in rows]
 
     def __len__(self):

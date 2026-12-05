@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- **Mapped footpath slabs** (experimental, off by default). Mapped sidewalks and explicitly paved footpaths can appear as low, textured slabs with openings at driveways and crossings. Set `BNE_MAPPED_FOOTPATHS=on` before starting the world server to try it.
+
 ## 1.11.1 beta (DATE: set at release)
 
 ### Improved
