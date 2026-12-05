@@ -358,7 +358,10 @@ class GitHubCache:
             r = None
             for attempt in range(RETRIES + 1):
                 try:
-                    r = self.net.get(url, kind="demand", headers=headers, lane=LANE)
+                    # (the add-ons page's data, no build's input: its failures fault no build, netfetch.stale_ok;
+                    # it runs in the loop's default executor, where a fault was every running build's)
+                    with netfetch.stale_ok():
+                        r = self.net.get(url, kind="demand", headers=headers, lane=LANE)
                     break
                 except netfetch.NotFound:
                     raise
@@ -750,7 +753,11 @@ class Addons:
             part = os.path.join(self.mods, e["modFile"] + PART)
             tmp = os.path.join(self.mods, e["modFile"] + TMP)
             self._fetch(a, part, progress)
-            why = check_mod_zip(part)
+            try:
+                why = check_mod_zip(part)
+            except BaseException:       # (an error the check did not expect: the download is still not kept; tq273)
+                _remove(part)
+                raise
             if why:
                 _remove(part)
                 raise AddonError(why)
@@ -1113,9 +1120,12 @@ def check_mod_zip(path):
     try:
         with zipfile.ZipFile(path) as z:
             names = z.namelist()
-            if z.testzip() is not None:
+            try:
+                if z.testzip() is not None:
+                    return "the downloaded file is a damaged zip (deleted)"
+            except Exception:   # (damaged compressed data, whatever the method raises: zlib, LZMA, Zstandard; tq273)
                 return "the downloaded file is a damaged zip (deleted)"
-    except (zipfile.BadZipFile, OSError, RuntimeError, NotImplementedError):
+    except addonrun.ZIP_ERRORS:
         return "the downloaded file is not a zip (deleted)"
     if not names:
         return "the downloaded zip is empty (deleted)"

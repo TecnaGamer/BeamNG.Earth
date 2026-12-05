@@ -22,8 +22,8 @@ hosts get DEFAULT_POLICY):
     Retry-After), then requests raise HostUnavailable without touching the network; after the open
     time one probe goes through (half-open): its success closes it (open time back to breaker_open;
     a late success of a request sent before it opened does not), failure re-opens it for twice as
-    long (up to breaker_max). Callers fail over along their own chains (imagery usgs -> eox2023 ->
-    eox2016 -> palette; DEM Mapterhorn -> AWS);
+    long (up to breaker_max). Callers fail over along their own chains (imagery bngs2 -> usgs ->
+    bngs2fine -> eox2016 -> palette; DEM Mapterhorn -> AWS);
   * daily budgets (soft: at 80 % prefetch / background stop with one warning, at 100 % demand runs
     at half rate with a warning per hour; hard: BudgetExceeded), counted per UTC day and persisted
     in <stats_dir>/<YYYY-MM-DD>.json (every STATS_FLUSH_S and at close), so a restart keeps them;
@@ -49,16 +49,19 @@ import logging
 import missindex
 import os
 import random
+import re
+import socket
 import ssl
 import threading
 import weakref
 import time
-from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import base64
 import errno
 import urllib.request
+import zlib
 from urllib.parse import urlsplit
 
 log = logging.getLogger("earthd.net")
@@ -181,7 +184,10 @@ class HostPolicy:
     referer: bool = False                   # send PROJECT_URL as Referer (hosts that ask for one)
     optional: bool = False                  # the world builds without it (gravity, weather, search, routing,
                                             # updates): left out of the player's "Degraded" status (GitHub #23)
+    gzip: bool = False                      # ask for gzip, decoded here (JSON / text hosts; never with a Range, nor
+                                            # where the caller sets Accept-Encoding itself: airports, bdtopo)
     shared: bool = False                    # admitted across the server's processes (SharedGate: SHARED_DIR)
+    max_bytes: int | None = None            # optional hard response cap (wire and decoded bytes)
 
 
 TILE_HOST = dict(redirect_limited=True, binary=True)
@@ -229,26 +235,57 @@ POLICIES = {
     # Mapterhorn's regional PMTiles archives (dem.py / mtarchive.py: zoom 13+ by range reads, the maintainer's wish
     # instead of the tile endpoint): Source Cooperative's mirror first, then Mapterhorn's own download host (which also
     # serves its file list). One range read is a run of neighbouring tiles (up to 4 MB) or a ~10 KB directory: fewer,
-    # larger requests than the endpoint's; admitted across the server's processes (shared), politely.
+    # larger requests than the endpoint's; admitted across the server's processes (shared), politely. gzip: the file
+    # list (dem.py, ~160 KB of JSON, about once a week) comes compressed; range reads never ask for it.
     "data.source.coop": HostPolicy(rate=20.0, burst=60.0, max_conc=12, daily_budget=60000, shared=True,
                                    allow_prefetch=True, offline_ok=True, miss_ttl=None, timeout=30.0, optional=True,
                                    **TILE_HOST),
     "download.mapterhorn.com": HostPolicy(rate=10.0, burst=30.0, max_conc=6, daily_budget=30000, shared=True,
                                           allow_prefetch=True, offline_ok=True, miss_ttl=None, timeout=30.0,
-                                          optional=True, **TILE_HOST),
+                                          optional=True, gzip=True, **TILE_HOST),
     "s3.amazonaws.com": HostPolicy(rate=50.0, burst=100.0, max_conc=8, daily_budget=None,
                                    allow_prefetch=True, offline_ok=True, miss_ttl=None, **TILE_HOST),
     # BeamNG.Earth's own data on GitHub Pages (railtags.py: the weekly OSM rail shards, ~300 km each, kept on disk)
     "tecnagamer.github.io": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=2000, allow_prefetch=True,
                                        offline_ok=True, miss_ttl=7 * DAY, timeout=20.0, max_attempts=2,
-                                       base_delay=2.0, breaker_threshold=6, breaker_window=120.0, optional=True),
+                                       base_delay=2.0, breaker_threshold=6, breaker_window=120.0, optional=True,
+                                       gzip=True),
     # the clouds seen from space (spaceclouds.py: NASA GIBS's latest VIIRS true-colour day, up to 144 small tiles when a
     # camera rises above the clouds; public domain, no key)
     "gibs.earthdata.nasa.gov": HostPolicy(rate=8.0, burst=40.0, max_conc=6, daily_budget=6000, cache_ttl=3 * 3600.0,
                                           miss_ttl=3600.0, timeout=20.0, max_attempts=2, optional=True, **TILE_HOST),
-    # 20 variables a request = 2 Open-Meteo calls: 500 requests = 1,000 calls a day, hard
-    "api.open-meteo.com": HostPolicy(rate=0.1, burst=2.0, max_conc=1, daily_budget=500, daily_hard=500,
-                                     cache_ttl=900.0, miss_ttl=None, max_wait=15.0, timeout=10.0, optional=True),
+    # NOAA IMS 1 km snow cover (snowfield.py): one ~3 MB file a day (two after a gap), fetched on demand.
+    # NSIDC lists no rate limit for G02156. We keep the rate and daily caps low to be polite.
+    # A 404 means "not published yet" (the day's file comes ~14 UTC).
+    "noaadata.apps.nsidc.org": HostPolicy(rate=0.2, burst=2.0, max_conc=1, daily_budget=24, daily_hard=48,
+                                          miss_ttl=3 * 3600.0, timeout=60.0, max_attempts=2, optional=True,
+                                          binary=True),
+    # At 2 calls per forecast request, our daily caps are 2,000 soft and 3,000 hard calls.
+    # Free tier: 10,000/day, 5,000/hour and 600/minute per IP and application (terms read 2026-11-30).
+    "api.open-meteo.com": HostPolicy(rate=0.25, burst=4.0, max_conc=1, daily_budget=1000, daily_hard=1500,
+                                     cache_ttl=900.0, miss_ttl=None, max_wait=15.0, timeout=10.0, optional=True,
+                                     gzip=True),
+    # live air traffic (airtraffic.py; off by default, the player's own switch): one ask per ~15 s while it is on and
+    # the player is in the world, about a 28 km cell's point (never the exact position); 4-5 a minute for a whole day
+    # is ~6,000, so the hard cap leaves a margin and stops a runaway. adsb.lol first; airplanes.live and adsb.fi
+    # only while it is slow or refusing (the user, 2026-11-27), each with a smaller day. burst 1: a demand request
+    # takes a token with none left over (admission floor), one every 12 s. Answers are not kept (cache_ttl 0)
+    "api.adsb.lol": HostPolicy(rate=1 / 12, burst=1.0, max_conc=1, daily_budget=6000, daily_hard=8000, cache_ttl=0,
+                               miss_ttl=None, max_wait=3.0, timeout=8.0, connect_timeout=4.0, max_attempts=1,
+                               breaker_threshold=3, breaker_window=120.0, breaker_open=120.0, optional=True,
+                               gzip=True),
+    "api.airplanes.live": HostPolicy(rate=1 / 12, burst=1.0, max_conc=1, daily_budget=1500, daily_hard=2000,
+                                     cache_ttl=0, miss_ttl=None, max_wait=3.0, timeout=8.0, connect_timeout=4.0,
+                                     max_attempts=1, breaker_threshold=3, breaker_window=120.0, breaker_open=300.0,
+                                     optional=True, gzip=True),
+    "opendata.adsb.fi": HostPolicy(rate=1 / 12, burst=1.0, max_conc=1, daily_budget=1500, daily_hard=2000,
+                                   cache_ttl=0, miss_ttl=None, max_wait=3.0, timeout=8.0, connect_timeout=4.0,
+                                   max_attempts=1, breaker_threshold=3, breaker_window=120.0, breaker_open=300.0,
+                                   optional=True, gzip=True),
+    # ... and flight routes by airline callsign (its own switch, memory-only: adsbdb's terms forbid copying them into
+    # another database); one lookup every 2 s at most
+    "api.adsbdb.com": HostPolicy(rate=0.5, burst=1.0, max_conc=1, daily_budget=1500, daily_hard=2500, cache_ttl=0,
+                                 miss_ttl=None, max_wait=3.0, timeout=10.0, max_attempts=1, optional=True, gzip=True),
     # the EGM2008 coefficients (74 MB once; gravity.py resumes and checks the SHA-256 itself)
     "downloads.sourceforge.net": HostPolicy(rate=1.0, burst=1.0, max_conc=1, daily_budget=None,
                                             offline_ok=True, miss_ttl=None, max_attempts=1, timeout=30.0, optional=True),
@@ -288,22 +325,24 @@ POLICIES = {
     # Photon (komoot's OpenStreetMap geocoder, made for search-as-you-type; geocode.py): the map's search box,
     # debounced and cached; a modest rate, a daily cap (fair use of a free public service)
     "photon.komoot.io": HostPolicy(rate=2.0, burst=4.0, max_conc=1, daily_budget=2000, daily_hard=3000,
-                                   cache_ttl=7 * DAY, miss_ttl=None, max_wait=5.0, timeout=12.0, max_attempts=1, optional=True),
+                                   cache_ttl=7 * DAY, miss_ttl=None, max_wait=5.0, timeout=12.0, max_attempts=1, optional=True,
+                                   gzip=True),
     # Nominatim (OpenStreetMap's own geocoder; geocode.py): streets and house numbers when the player presses Enter.
     # Its usage policy: one request a second at most, no autocomplete, a User-Agent that names the app
     "nominatim.openstreetmap.org": HostPolicy(rate=1.0, burst=1.0, max_conc=1, daily_budget=300, daily_hard=500,
                                               cache_ttl=7 * DAY, miss_ttl=None, max_wait=2.5, timeout=8.0,
-                                              max_attempts=1, optional=True),
+                                              max_attempts=1, optional=True, gzip=True),
     # Wikidata and Wikipedia (geocode.py): landmarks as you type, debounced by the map; a modest rate and a User-Agent
     # that names the app, as their API etiquette asks (the Wikipedias: WIKIPEDIA_LANGS below)
     "www.wikidata.org": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=3000, daily_hard=5000,
                                    cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0, max_attempts=1,
-                                   optional=True),
+                                   optional=True, gzip=True),
     # OSRM on OpenStreetMap by FOSSGIS (routing.py): one request per GPS destination or re-route; their fair use:
     # ~1 request a second at most, no bulk (burst 1: two destinations set 2 s apart were the second answered 429,
     # GitHub #1027; the second now waits its turn, earthd.route asks again after a 429)
     "routing.openstreetmap.de": HostPolicy(rate=0.5, burst=1.0, max_conc=1, daily_budget=300, daily_hard=500,
-                                           cache_ttl=DAY, miss_ttl=None, max_wait=10.0, timeout=20.0, max_attempts=1, optional=True),
+                                           cache_ttl=DAY, miss_ttl=None, max_wait=10.0, timeout=20.0, max_attempts=1, optional=True,
+                                           gzip=True),
     # the BeamNG.Earth server list (native/serverlist on the project's mini PC): the tab in BeamMP's server browser,
     # fetched when the player opens it or presses Refresh
     "earth.tgforever.net": HostPolicy(rate=0.2, burst=3.0, max_conc=1, daily_budget=3000, daily_hard=6000,
@@ -312,11 +351,11 @@ POLICIES = {
     # the update check (updates.py): the project's VERSION file on GitHub, a few times a day at most
     "raw.githubusercontent.com": HostPolicy(rate=0.1, burst=1.0, max_conc=1, daily_budget=24, daily_hard=48,
                                             cache_ttl=6 * 3600, miss_ttl=None, max_wait=5.0, timeout=8.0,
-                                            max_attempts=1, optional=True),
+                                            max_attempts=1, optional=True, gzip=True),
     # the one-click update (selfupdate.py, the player's button): the latest release's details, then its file (a
     # redirect from github.com to GitHub's asset host, followed by urllib inside the session)
     "api.github.com": HostPolicy(rate=0.2, burst=2.0, max_conc=1, daily_budget=20, daily_hard=40, max_wait=10.0,
-                                 timeout=30.0, max_attempts=1, optional=True),
+                                 timeout=30.0, max_attempts=1, optional=True, gzip=True),
     "github.com": HostPolicy(rate=0.2, burst=2.0, max_conc=1, daily_budget=10, daily_hard=20, max_wait=10.0,
                              timeout=60.0, max_attempts=1, optional=True),
     # OSM US Layercake (osmtags.py): the OSM highways GeoParquet on Cloudflare, read in ranges (the footer once, a few
@@ -336,18 +375,18 @@ POLICIES = {
     # once, kept on disk; a modest rate for a public API that asks clients to name themselves (X-Client, no user data)
     "nvdbapiles.atlas.vegvesen.no": HostPolicy(rate=2.0, burst=4.0, max_conc=2, daily_budget=3000, daily_hard=6000,
                                                allow_prefetch=True, offline_ok=True, miss_ttl=None, timeout=30.0,
-                                               max_attempts=3, base_delay=2.0, optional=True),
+                                               max_attempts=3, base_delay=2.0, optional=True, gzip=True),
     # 3DBAG's WFS (threedbag.py: the Netherlands' measured roofs): one request per 250 m square of the Dutch grid as road
     # tiles there are built, kept on disk; a modest rate for a university's public service
     "data.3dbag.nl": HostPolicy(rate=2.0, burst=4.0, max_conc=2, daily_budget=3000, daily_hard=6000,
                                 allow_prefetch=True, offline_ok=True, miss_ttl=None, timeout=30.0,
-                                max_attempts=3, base_delay=2.0, optional=True),
+                                max_attempts=3, base_delay=2.0, optional=True, gzip=True),
     # Hong Kong's road heights (roadz.py "hk", BNE_ROADZ_HK): the CSDI Portal's ArcGIS services (the Transport
     # Department's road centrelines, the CEDD LiDAR sheet index) a few requests per map-data cell, and the LiDAR sheets
     # themselves (zips of 5-6 MB, kept in a size-capped folder; ~0.8 MB/s a connection, 2026-11-10); optional
     "portal.csdi.gov.hk": HostPolicy(rate=2.0, burst=4.0, max_conc=2, daily_budget=3000, daily_hard=6000,
                                      allow_prefetch=True, offline_ok=True, miss_ttl=None, timeout=30.0,
-                                     max_attempts=3, base_delay=2.0, optional=True),
+                                     max_attempts=3, base_delay=2.0, optional=True, gzip=True),
     "bulkdata.csdi.gov.hk": HostPolicy(rate=1.0, burst=4.0, max_conc=4, daily_budget=1000, daily_hard=2000,
                                        allow_prefetch=True, offline_ok=True, miss_ttl=None, binary=True, timeout=120.0,
                                        max_attempts=3, base_delay=2.0, optional=True),
@@ -365,9 +404,37 @@ POLICIES = {
 # The Wikipedias the map's search asks (geocode.wiki_langs): by the player's country and the computer's language
 WIKIPEDIA_LANGS = ("en", "de", "fr", "it", "es", "pt", "nl", "pl", "cs", "sk", "sv", "no", "da", "fi", "hu", "ro", "el",
                    "tr", "ru", "uk", "ja", "ko", "zh", "hr", "sl", "bg", "sr")
+# Directory requests only. The synth opens every station stream, including a mount's redirect.
+RB_HOST = re.compile(r"[a-z0-9]+\.api\.radio-browser\.info", re.ASCII)
+
+
+def _radio_policy(rate, soft, hard, cap):
+    return HostPolicy(rate=rate, burst=1, max_conc=1, daily_budget=soft, daily_hard=hard,
+                      optional=True, interactive_only=True, gzip=True, max_attempts=1,
+                      max_wait=1, timeout=5, connect_timeout=3, max_bytes=cap)
+
+
+RADIO_BROWSER_POLICY = _radio_policy(1, 2000, 3000, 8 << 20)
+POLICIES.update({
+    "transition.fcc.gov": _radio_policy(0.2, 200, 400, 8 << 20),
+    "www.fcc.gov": _radio_policy(0.2, 200, 400, 8 << 20),
+    "dir.xiph.org": _radio_policy(1 / 60, 10, 20, 32 << 20),
+    "www.weather.gov": _radio_policy(0.1, 20, 40, 4 << 20),
+    "api.weather.gov": _radio_policy(0.2, 500, 800, 512 << 10),
+    "radio.garden": _radio_policy(1, 150, 250, 8 << 20),
+    "opml.radiotime.com": _radio_policy(0.5, 100, 150, 4 << 20),
+    "us.api.iheart.com": _radio_policy(1 / 60, 10, 20, 8 << 20),
+    "playerservices.streamtheworld.com": _radio_policy(0.5, 100, 150, 16 << 10),
+})
+# The radio's station lookups get their own lane and day's count ("query.wikidata.org#radio"): the map search's
+# Enter-only category searches keep their own 50/100 a day.
+POLICIES["query.wikidata.org#radio"] = replace(POLICIES["query.wikidata.org"], daily_budget=150, daily_hard=250,
+                                               max_bytes=4 << 20)
+
 POLICIES.update({f"{lang}.wikipedia.org": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=3000, daily_hard=5000,
                                                      cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0,
-                                                     max_attempts=1, optional=True) for lang in WIKIPEDIA_LANGS})
+                                                     max_attempts=1, optional=True, gzip=True)
+                 for lang in WIKIPEDIA_LANGS})
 # Any other host: the conservative WMS-type row of §5.2 (2/s, 2 at once, no prefetch).
 # Regional orthophoto services (imagery_regional.py): tile caches at a modest shared rate, exports one at a time.
 # Optional: the global imagery stands in while one is down (Lower Saxony's WMS answered a maintenance page for hours,
@@ -391,6 +458,13 @@ def _regional_policies():
 
 
 POLICIES.update(_regional_policies())
+
+# (routing.py: "Avoid highways", #330; FOSSGIS's Valhalla, the user's OK 2026-11-17): the normal route waits for it, so
+# it is asked once, briefly (a slow or stalled service: the normal route after a few s; Codex review of PR #1263)
+POLICIES["valhalla1.openstreetmap.de"] = HostPolicy(rate=0.5, burst=1.0, max_conc=1, daily_budget=300, daily_hard=500,
+                                                    cache_ttl=DAY, miss_ttl=None, max_wait=2.0, timeout=6.0,
+                                                    connect_timeout=3.0, max_attempts=1, optional=True, gzip=True)
+
 # swisstopo's WMTS (SWISSIMAGE, the "swiss" photos): the FSDI's General Terms of Use (geo.admin.ch/en/general-terms-of-use-
 # fsdi, §2.3's table, read 2026-11-13) allow wmts.geo.admin.ch 1'200 requests / minute (20/s; 631 M a year in all;
 # doubled on 2025-01-01, geo.admin.ch/en/change-limits-fair-use) as fair use, and desktop applications are fair use. The
@@ -403,10 +477,13 @@ POLICIES["wmts.geo.admin.ch"] = replace(POLICIES["wmts.geo.admin.ch"], rate=15.0
 # can use web services"; the server's own caps: 4096 px images). One request at a time (~1.4 s each) kept a cold
 # Manhattan's photos fetching for 177 s: 3 at once at 2/s, still a few times under what one map viewer asks for.
 POLICIES["orthos.its.ny.gov"] = replace(POLICIES["orthos.its.ny.gov"], rate=2.0, burst=6.0, max_conc=3)
+
 # The project's own tile host (cdn.py, imagery "bngs2": Cloudflare R2 behind its CDN; tile packs, ~64 tiles a request)
 _CDN_HOST = os.environ.get("BNGE_CDN_BASE", "https://tiles.tgforever.net").split("://", 1)[-1].split("/", 1)[0]
 POLICIES[_CDN_HOST] = HostPolicy(rate=50.0, burst=200.0, max_conc=16, daily_budget=60000, allow_prefetch=True,
                                  offline_ok=True, miss_ttl=30 * DAY, **TILE_HOST)
+POLICIES[_CDN_HOST + "#snowpack"] = replace(POLICIES[_CDN_HOST], max_attempts=1, timeout=5.0, connect_timeout=3.0,
+                                           miss_ttl=None, optional=True)
 # A self-hosted BeamMP collector gets the server list's limits too (keep existing policies for known hosts).
 _SERVER_LIST_HOST = urlsplit(os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforever.net/servers")).hostname
 if _SERVER_LIST_HOST:
@@ -420,6 +497,12 @@ if _BNWT_HOST:
     # a host that does not answer is given up quickly: 2 s to connect, 2 tries)
     POLICIES[_BNWT_HOST + "#bnwt"] = replace(POLICIES.get(_BNWT_HOST, POLICIES[_CDN_HOST]), connect_timeout=2.0,
                                              timeout=10.0, max_attempts=2, base_delay=0.25)
+# Architecture v2's compact per-cell inputs (cip.py, BNE_V2_CIP=on: the CDN's cip<N>/, or BNE_V2_CIP_URL): a lane of
+# their own like the BNWT archives' (the sources are the fallback), the CDN's rate (a cold place reads its ring at once)
+_CIP_URL = (os.environ.get("BNE_V2_CIP_URL") or "").strip()
+_CIP_HOST = (urlsplit(_CIP_URL).hostname or "") if _CIP_URL.startswith(("http://", "https://")) else _CDN_HOST
+POLICIES[_CIP_HOST + "#cip"] = replace(POLICIES.get(_CIP_HOST, POLICIES[_CDN_HOST]), connect_timeout=2.0,
+                                       timeout=15.0, max_attempts=2, base_delay=0.25)
 # The shared decision archives (decisions.py: the CDN's dec/, or BNGE_DECISIONS_URL): a lane of their own, given up
 # quickly like the BNWT archives' (the server plans the cell itself when they do not answer)
 _DEC_URL = (os.environ.get("BNGE_DECISIONS_URL") or "").strip()
@@ -440,10 +523,17 @@ POLICIES[_LZ_HOST + "#lz"] = replace(POLICIES.get(_LZ_HOST, POLICIES[_CDN_HOST])
 # WMTS »" (a limit exceeded: HTTP 429 for 5 s, retry-after; netfetch honours it and its breaker stays on). The WFS
 # ("ign_wfs" lane: roadz, bdtopo; 30/s published) keeps its own 25/s. BNGE_IGN_RATE: the photo tiles' rate (25: before).
 _IGN_RATE = float(os.environ.get("BNGE_IGN_RATE") or 50.0)
+# The WFS's open data (BD TOPO, Etalab Licence Ouverte 2.0: reuse and copies allowed) may be pre-downloaded for offline
+# play (offline_ok): a saved area in France asked its measured buildings at "predownload" and was refused (PolicyDenied)
+# every time, so their records never came ahead of play and the world phase's French tiles were never kept (GitHub
+# #1573). Within PREDOWNLOAD_SHARE of the lane's day like every other host; the photo tiles' policy is unchanged.
 POLICIES["data.geopf.fr#ign_wfs"] = replace(POLICIES["data.geopf.fr"], rate=25.0, burst=50.0, max_conc=12,
-                                            daily_budget=100000)
+                                            daily_budget=100000, gzip=True, offline_ok=True)
 POLICIES["data.geopf.fr"] = replace(POLICIES["data.geopf.fr"], rate=_IGN_RATE, burst=2.0 * _IGN_RATE,
                                     max_conc=max(12, int(_IGN_RATE / 2)), daily_budget=100000)
+# A saved area's pre-download of Mapterhorn's endpoint (dem.py: only once the regional archives are out): a lane of its
+# own, its own day (PREDOWNLOAD_SHARE of it), so a long route never spends the endpoint's (GitHub #1573 review)
+POLICIES["tiles.mapterhorn.com#predl"] = replace(POLICIES["tiles.mapterhorn.com"], max_conc=8, daily_budget=8000)
 DEFAULT_POLICY = HostPolicy()
 
 # What each source gives the world, and what the player gets while it does not answer (the user, 2026-10-27: "in case
@@ -492,7 +582,21 @@ ROLES = {
     "tecnagamer.github.io": "railway details, US railroad crossing equipment, lane markings and New York's "
                             "building setbacks; estimated meanwhile",
     "gibs.earthdata.nasa.gov": "the clouds seen from space; a clear sky from orbit meanwhile",
+    "noaadata.apps.nsidc.org": "the satellites' snow map (Local snow); the snow from the weather alone meanwhile",
     "api.open-meteo.com": "live weather; the weather stays as it is meanwhile",
+    "transition.fcc.gov": "US radio transmitter records for the weekly FCC pack",
+    "www.fcc.gov": "US radio transmitter records for the weekly FCC pack",
+    "dir.xiph.org": "Icecast streams for radio stations",
+    "www.weather.gov": "NOAA Weather Radio transmitters",
+    "api.weather.gov": "National Weather Service forecasts and alerts",
+    "radio.garden": "local radio stations and channels from Radio Garden",
+    "opml.radiotime.com": "radio station matches from TuneIn",
+    "us.api.iheart.com": "US radio stations from iHeart",
+    "playerservices.streamtheworld.com": "stream addresses for identified radio stations",
+    "api.adsb.lol": "live air traffic; the other aircraft sources stand in",
+    "api.airplanes.live": "live air traffic (a stand-in source)",
+    "opendata.adsb.fi": "live air traffic (a stand-in source)",
+    "api.adsbdb.com": "flight routes of the live air traffic",
     "downloads.sourceforge.net": "the gravity model; standard gravity meanwhile",
     "photon.komoot.io": "the map's address search (the other search sources stand in)",
     "nominatim.openstreetmap.org": "street and address search on Enter",
@@ -500,6 +604,7 @@ ROLES = {
     "overpass-api.de": "nearby category search on Enter",
     "query.wikidata.org": "notable category search on Enter",
     "routing.openstreetmap.de": "GPS routes",
+    "valhalla1.openstreetmap.de": "GPS routes without highways (the normal route meanwhile)",
     "earth.tgforever.net": "the BeamNG.Earth server list in BeamMP",
     "raw.githubusercontent.com": "the update check",
     "api.github.com": "one-click updates",
@@ -577,6 +682,174 @@ class BadResponse(FetchFailed):
     """A 200 that is not the data (an HTML error page from a tile host)."""
 
 
+class HtmlPage(BadResponse):
+    """A 2xx answer that is an HTML page where a binary policy's host should send data (_classify): the host answered,
+    with no file at that address (a CDN's fallback page; tq187: mtarchive.endpoint_session reads it as no binding)."""
+
+
+class TooLarge(BadResponse):
+    """A body past the caller's max_bytes (Fetcher.get), on the wire or decoded: not read further, not asked again."""
+
+
+# --- stale-if-error refreshes ------------------------------------------------------------------
+# A cached input past its time to live (a dataset's manifest, Mapterhorn's file list, the switch file...) is asked
+# again while its older copy stays usable. That ask failing (offline, a host down, an HTTP error, a malformed answer)
+# keeps the older copy: the build read a whole input, not a short one, so the refresh's error must not fault it
+# (revisit.fault: FetchError does at its construction; a background thread's fault is every running build's). 2026-11-24:
+# a frozen test cache, offline players and a GitHub Pages outage had every plan made "short" by the daily manifest
+# refreshes of the rail and lane datasets, and by the weekly one of Mapterhorn's file list.
+
+@contextmanager
+def stale_ok(on=True):
+    """with stale_ok(have_copy): the requests this thread makes inside fault no build when they fail (on: an older copy
+    is in hand and is used then: stale-if-error). on False: as without it (no copy at all: a failure is a genuinely
+    missing input, the build is short)."""
+    if not on:
+        yield
+        return
+    prev = getattr(_quiet, "on", False)
+    _quiet.on = True
+    try:
+        yield
+    finally:
+        _quiet.on = prev
+
+
+_htmlmiss = threading.local()   # set inside html_missing()
+
+
+@contextmanager
+def html_missing():
+    """with html_missing(): an HTML page a binary policy's host answers this thread's requests with is that host's
+    "no such file" (a CDN's fallback page: mtarchive's archives.json), raised as HtmlPage but, as a 404, no failure of
+    the host's breaker (tq187 final review: a missing binding counted toward opening the CDN host's circuit)."""
+    prev = getattr(_htmlmiss, "on", False)
+    _htmlmiss.on = True
+    try:
+        yield
+    finally:
+        _htmlmiss.on = prev
+
+
+class RequestCancelled(Exception):
+    """The caller abandoned this work. Host health and retry budgets are unaffected."""
+
+
+_window = ContextVar("fetch_window", default=None)
+
+
+class RequestWindow:
+    """An absolute monotonic deadline shared by all fetches in a refresh."""
+    def __init__(self, deadline, cancel):
+        self.deadline, self.cancel = deadline, cancel
+
+    def remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0 or self.cancel.is_set():
+            raise RequestCancelled
+        return left
+
+    def acquire(self, lock, timeout=None):
+        end = time.monotonic() + timeout if timeout is not None else self.deadline
+        while True:
+            left = self.remaining()
+            if lock.acquire(timeout=max(0, min(0.05, left, end - time.monotonic()))):
+                return True
+            self.remaining()
+            if timeout is not None and time.monotonic() >= end:
+                return False
+
+    @contextmanager
+    def watch_socket(self, sock):
+        # getresponse and even read1 (chunk headers/trailers) may read repeatedly
+        # inside http.client. Wake a blocked read, including a silent connection.
+        done = threading.Event()
+
+        def watch():
+            while not done.wait(max(0, min(0.05, self.deadline - time.monotonic()))):
+                if self.cancel.is_set() or time.monotonic() >= self.deadline:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+
+        worker = threading.Thread(target=watch, daemon=True, name="fetch-deadline")
+        worker.start()
+        try:
+            yield
+        finally:
+            done.set()
+            worker.join()
+
+
+@contextmanager
+def request_window(deadline, cancel):
+    window = RequestWindow(deadline, cancel)
+    token = _window.set(window)
+    try:
+        yield window
+    finally:
+        _window.reset(token)
+
+
+@contextmanager
+def request_lock(lock):
+    window = _window.get()
+    if window is None:
+        lock.acquire()
+    else:
+        window.acquire(lock)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _pause(sleep, seconds):
+    window = _window.get()
+    if window is None:
+        sleep(seconds)
+    else:
+        window.cancel.wait(min(seconds, window.remaining()))
+        window.remaining()
+
+
+class Backoff:
+    """When a cached input's failed refresh is tried again: base_s after the first failure, twice as long after each
+    further one in a row, at most max_s; ok() (an answer) starts over. Not locked: under the owner's lock.
+    failed() is True for the first failure in a row (log it at info, the others at debug: no log line per try)."""
+
+    def __init__(self, base_s, max_s=None):
+        self.base_s = float(base_s)
+        self.max_s = float(max(base_s, max_s if max_s is not None else 8 * base_s))
+        self.failures = 0
+        self.at = None              # when the last failure was (the clock the caller passes)
+        self.until = None           # no try before this (None: due)
+
+    def due(self, now):
+        return self.until is None or now >= self.until
+
+    def failed(self, now):
+        self.failures += 1
+        self.at = now
+        self.until = now + min(self.max_s, self.base_s * 2 ** min(self.failures - 1, 30))
+        return self.failures == 1
+
+    def ok(self):
+        self.failures = 0
+        self.at = self.until = None
+
+
+def refresh_failed(logger, backoff, now, what, e):
+    """Note a failed refresh of a cached input (what) whose older copy stays in use: backoff.failed(now), logged at
+    info the first time in a row, then at debug."""
+    first = backoff.failed(now)
+    logger.log(logging.INFO if first else logging.DEBUG,
+               "%s: refresh failed (%s: %s); the older copy stays in use, asked again in %.0f s",
+               what, type(e).__name__, e, backoff.until - now)
+
+
 @dataclass
 class Response:
     status: int
@@ -625,79 +898,50 @@ class TokenBucket:
     """rate tokens/s up to burst, refilled on read. take() waits (demand), try_take() does not."""
 
     def __init__(self, rate, burst, clock=time.monotonic, sleep=time.sleep):
-        self.rate, self.burst = float(rate), float(burst)
+        import fast
+        fast.require(566, "netfetch admission")
         self.clock, self.sleep = clock, sleep
-        self.tokens = float(burst)
-        self.t = clock()
-        self.paused_until = None
+        self._bucket = fast._ef.NetBucket(rate, burst, clock())
         self.lock = threading.Lock()
 
-    def _refill(self, now):
-        if self.paused_until is not None:
-            if now < self.paused_until:
-                return
-            self.t, self.paused_until = max(self.t, self.paused_until), None
-        if now > self.t:
-            self.tokens = min(self.burst, self.tokens + (now - self.t) * self.rate)
-            self.t = now
+    @property
+    def rate(self):
+        return self._bucket.rate
 
     def level(self):
         with self.lock:
-            self._refill(self.clock())
-            return self.tokens
-
-    def _wait(self, now, floor=0.0):
-        """Seconds until one token (and floor more) is available (lock held)."""
-        self._refill(now)
-        need = 1.0 + floor
-        if self.paused_until is not None:
-            return self.paused_until - now + max(0.0, need - self.tokens) / self.rate
-        return 0.0 if self.tokens >= need - TOKEN_EPS else (need - self.tokens) / self.rate
+            return self._bucket.level(self.clock())
 
     def take(self, timeout=None, floor=0.0):
         """Take one token, sleeping until there is one; False (nothing taken) if that would take
         longer than timeout seconds, or the bucket is paused (a Retry-After, also while waiting: the
         host's breaker is open for as long, so the caller fails over instead of sleeping it out). floor: tokens that
         must stay in the bucket (demand leaves URGENT_TOKENS to urgent requests)."""
-        floor = min(float(floor), max(0.0, self.burst - 1.0))
         deadline = None if timeout is None else self.clock() + timeout
         while True:
             with self.lock:
-                now = self.clock()
-                wait = self._wait(now, floor)
-                if self.paused_until is not None:
-                    return False
-                if wait <= 0.0:
-                    self.tokens -= 1.0
-                    return True
-            if deadline is not None and now + wait > deadline:
-                return False
-            self.sleep(wait)
+                wait = self._bucket.take(self.clock(), deadline, floor)
+            if wait is None or wait == 0.0:
+                return wait is not None
+            _pause(self.sleep, wait)
 
     def wait_time(self):
         with self.lock:
-            return self._wait(self.clock())
+            return self._bucket.wait_time(self.clock(), 0.0)
 
     def try_take(self, reserve=0.0):
         """Take one token now if the bucket holds more than reserve x burst (and at least one)."""
         with self.lock:
-            self._refill(self.clock())
-            if self.paused_until is None and self.tokens >= 1.0 - TOKEN_EPS and self.tokens > reserve * self.burst:
-                self.tokens -= 1.0
-                return True
-            return False
+            return self._bucket.try_take(self.clock(), reserve)
 
     def pause(self, until):
         """No tokens until `until` (clock time); the bucket is emptied."""
         with self.lock:
-            self._refill(self.clock())
-            self.tokens = 0.0
-            self.paused_until = max(until, self.paused_until or until)
+            self._bucket.pause(self.clock(), until)
 
     def set_rate(self, rate):
         with self.lock:
-            self._refill(self.clock())
-            self.rate = float(rate)
+            self._bucket.set_rate(self.clock(), rate)
 
 
 # --- circuit breaker ---------------------------------------------------------------------------
@@ -707,95 +951,65 @@ class CircuitBreaker:
     re-opens it for twice as long (up to max_open)."""
 
     def __init__(self, threshold=5, window=30.0, open_s=30.0, max_open=900.0, clock=time.monotonic):
-        self.threshold, self.window = threshold, window
-        self.base_open, self.max_open = open_s, max_open
-        self.open_s = open_s
+        import fast
+        fast.require(566, "netfetch circuit breaker")
+        self._breaker = fast._ef.NetBreaker(threshold, window, open_s, max_open)
         self.clock = clock
-        self.state = "closed"
-        self.failures = deque()
-        self.open_until = 0.0
-        self.probing = False
-        self.trips = 0
         self.lock = threading.Lock()
+
+    @property
+    def open_s(self):
+        return self._breaker.open_s
+
+    @property
+    def open_until(self):
+        return self._breaker.open_until
+
+    @property
+    def state(self):
+        return self._breaker.state
+
+    @property
+    def trips(self):
+        return self._breaker.trips
+
+    def is_open(self):
+        """Not closed: open, or half-open and not yet proven."""
+        with self.lock:
+            return self._breaker.is_open()
+
+    def release_probe(self):
+        """The probe ended without a verdict (dropped before the network): the next request probes."""
+        with self.lock:
+            self._breaker.release_probe()
+
+    def success(self):
+        """True if this closed the breaker. A success while open is a request that started before it
+        opened (a late answer after a Retry-After): only the probe may close it."""
+        with self.lock:
+            return self._breaker.success()
 
     def allow(self):
         """(allowed, is_probe, seconds until it may be asked again)."""
         with self.lock:
-            now = self.clock()
-            if self.state == "closed":
-                return True, False, 0.0
-            if self.state == "open":
-                if now < self.open_until:
-                    return False, False, self.open_until - now
-                self.state = "half-open"
-            if self.probing:
-                return False, False, 1.0
-            self.probing = True
-            return True, True, 0.0
+            return self._breaker.allow(self.clock())
 
     def may_try(self):
         """Would a request be let through now (allow()): closed, or its open time over with no probe out. An open
         breaker closes only through a request's probe, so a caller waiting for is_open() to clear would wait for
         ever when nothing else asks the host."""
         with self.lock:
-            if self.state == "closed":
-                return True
-            if self.state == "open" and self.clock() < self.open_until:
-                return False
-            return not self.probing
-
-    def is_open(self):
-        """Not closed: open, or half-open and not yet proven."""
-        with self.lock:
-            return self.state != "closed"
-
-    def release_probe(self):
-        """The probe ended without a verdict (dropped before the network): the next request probes."""
-        with self.lock:
-            self.probing = False
-
-    def success(self):
-        """True if this closed the breaker. A success while open is a request that started before it
-        opened (a late answer after a Retry-After): only the probe may close it."""
-        with self.lock:
-            if self.state == "open":
-                return False
-            self.failures.clear()
-            self.probing = False
-            if self.state == "closed":
-                return False
-            self.state, self.open_s = "closed", self.base_open
-            return True
+            return self._breaker.may_try(self.clock())
 
     def failure(self):
         """True if this opened the breaker."""
         with self.lock:
-            now = self.clock()
-            if self.state == "half-open":
-                self.open_s = min(self.max_open, self.open_s * 2)
-                self._open(now, self.open_s)
-                return True
-            if self.state == "open":
-                return False            # a request that started before it opened
-            self.failures.append(now)
-            while self.failures and now - self.failures[0] > self.window:
-                self.failures.popleft()
-            if len(self.failures) >= self.threshold:
-                self._open(now, self.open_s)
-                return True
-            return False
+            return self._breaker.failure(self.clock())
 
     def trip(self, seconds):
         """Open now for `seconds` (a Retry-After)."""
         with self.lock:
-            self._open(self.clock(), seconds)
-
-    def _open(self, now, seconds):
-        was_open = self.state == "open"
-        self.open_until = max(now + seconds, self.open_until) if was_open else now + seconds
-        self.state, self.probing = "open", False
-        self.failures.clear()
-        self.trips += 1
+            self._breaker.trip(self.clock(), seconds)
 
 
 # --- transport ---------------------------------------------------------------------------------
@@ -825,6 +1039,102 @@ def default_ssl_context():
         return make(11) if make is not None else ssl.create_default_context()
     except (TypeError, ValueError, ssl.SSLError):
         return None
+
+
+# System DNS and platform certificate verification can block without a usable
+# socket. Bound the workers that may outlive their caller in those OS calls.
+_DIAL_SLOTS = threading.BoundedSemaphore(4)
+
+
+class _WindowDial:
+    """Own a new connection until setup finishes or the requester abandons it."""
+    def __init__(self, window, conn):
+        self.window, self.conn = window, conn
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.interrupt = self.error = None
+        self.abandoned = False
+
+    def _tcp(self, address, timeout, source_address):
+        self.window.remaining()
+        addresses = socket.getaddrinfo(*address, 0, socket.SOCK_STREAM)
+        error = OSError("getaddrinfo returned an empty list")
+        for family, kind, proto, _, addr in addresses:
+            try:
+                with self.lock:
+                    self.window.remaining()
+                    if self.abandoned:
+                        raise RequestCancelled
+                    self.interrupt = sock = socket.socket(family, kind, proto)
+                sock.settimeout(min(timeout, self.window.remaining()))
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(addr)
+                with self.lock:
+                    sock.settimeout(min(timeout, self.window.remaining()))
+                    # http.client now owns sock. TLS detaches it, so keep a
+                    # duplicate for shutdown throughout proxy CONNECT and TLS.
+                    self.interrupt = sock.dup()
+                return sock
+            except OSError as exc:
+                error = exc
+            with self.lock:
+                self._disarm()
+        self.window.remaining()
+        raise error
+
+    def _disarm(self):
+        if self.interrupt is not None:
+            try:
+                self.interrupt.close()
+            except OSError:
+                pass
+            self.interrupt = None
+
+    def _run(self):
+        original = self.conn._create_connection
+        try:
+            self.conn._create_connection = self._tcp
+            self.conn.connect()  # http.client owns proxy headers, SNI and TLS verification
+        except BaseException as exc:
+            self.error = exc
+        finally:
+            self.conn._create_connection = original
+            try:
+                with self.lock:
+                    self._disarm()
+                    discard = self.abandoned or self.error is not None
+                    self.done.set()
+                if discard:
+                    self.conn.close()
+            finally:
+                _DIAL_SLOTS.release()
+
+    def connect(self):
+        self.window.acquire(_DIAL_SLOTS)
+        try:
+            threading.Thread(target=self._run, daemon=True, name="fetch-connect").start()
+        except BaseException:
+            _DIAL_SLOTS.release()
+            raise
+        try:
+            while not self.done.wait(min(0.05, self.window.remaining())):
+                pass
+            self.window.remaining()
+        except BaseException:
+            with self.lock:
+                self.abandoned = True
+                if self.done.is_set() and self.error is None:
+                    self.conn.close()
+                elif self.interrupt is not None:
+                    try:
+                        self.interrupt.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    self._disarm()
+            raise
+        if self.error is not None:
+            raise self.error
 
 
 class HttpsTransport:
@@ -974,8 +1284,12 @@ class HttpsTransport:
         else:
             log.debug("net: %s -> proxy %s:%d", url, proxy[0], proxy[1])
             key = (u.scheme, u.netloc, proxy[0], proxy[1])
+        window = _window.get()
         fresh = False                   # (once a reused connection failed: a new one)
         while True:
+            if window is not None:
+                connect_timeout = min(connect_timeout, window.remaining())
+                timeout = min(timeout, window.remaining())
             conn = None if fresh else self._take(key)
             reused = conn is not None
             if reused:                  # (this request's timeout, not the one the connection was opened with)
@@ -1013,11 +1327,26 @@ class HttpsTransport:
                         conn = http.client.HTTPSConnection(u.netloc, **kwargs)
                     else:
                         conn = http.client.HTTPConnection(u.netloc, timeout=connect_timeout)
+            if window is not None and conn.sock is None:
+                conn.timeout = connect_timeout
+                try:
+                    _WindowDial(window, conn).connect()
+                except (http.client.HTTPException, OSError):
+                    if not reused:
+                        raise
+                    fresh = True
+                    continue
+                conn.timeout = timeout
+            cleanup = ExitStack()
             try:
-                if not reused and connect_timeout != timeout:   # (connected within connect_timeout; reads: timeout)
+                if window is None and not reused and connect_timeout != timeout:
+                    conn.timeout = connect_timeout
                     conn.connect()
                     conn.timeout = timeout
                     conn.sock.settimeout(timeout)
+                if window is not None:
+                    conn.sock.settimeout(min(timeout, window.remaining()))
+                    cleanup.enter_context(window.watch_socket(conn.sock))
                 req_headers = dict(headers, Connection="keep-alive")
                 if proxy is not None and u.scheme == "http":
                     phost, pport, puser, ppass = proxy
@@ -1025,10 +1354,13 @@ class HttpsTransport:
                         req_headers["Proxy-Authorization"] = conn._proxy_auth
                     # absolute URL for the proxy
                     full_url = url
-                    conn.request("GET", full_url, headers=req_headers)
+                    conn.request(getattr(_body_cap, "method", "GET"), full_url, headers=req_headers)
                 else:
-                    conn.request("GET", path, headers=req_headers)
+                    conn.request(getattr(_body_cap, "method", "GET"), path, headers=req_headers)
                 r = conn.getresponse()
+                if window is not None:
+                    cleanup.callback(r.close)
+                    window.remaining()
                 ioprofiler.headers_received()
                 rh = {k.lower(): v for k, v in r.getheaders()}
                 if r.status == 200 and (headers or {}).get("Range") and \
@@ -1040,10 +1372,30 @@ class HttpsTransport:
                                 headers.get("Range"))
                     conn.close()
                     return r.status, rh, b""
-                body = r.read()
+                cap = getattr(_body_cap, "n", None)
+                if window is None:
+                    body = r.read() if cap is None else r.read(cap + 1)
+                else:
+                    data = bytearray()
+                    while cap is None or len(data) <= cap:
+                        window.remaining()
+                        chunk = r.read1(65536 if cap is None else min(65536, cap + 1 - len(data)))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    window.remaining()
+                    body = bytes(data)
+                if cap is not None and len(body) <= cap and r.length:
+                    # (a bounded read ends short at EOF without IncompleteRead: the declared length not met)
+                    raise http.client.IncompleteRead(body, r.length)
                 out = r.status, rh, body
+                if cap is not None and not r.isclosed():    # (the rest not read: the connection is not given back)
+                    conn.close()
+                    return out
             except (http.client.HTTPException, OSError):
                 conn.close()
+                if window is not None:
+                    window.remaining()
                 if not reused:          # a fresh connection failed: that is the attempt's result (the
                     raise               # Fetcher retries through the bucket, with backoff)
                 fresh = True            # the server may have closed the idle keep-alive connection: reconnect once
@@ -1051,8 +1403,53 @@ class HttpsTransport:
             except BaseException:       # (not given back half read)
                 conn.close()
                 raise
+            finally:
+                cleanup.close()
+            if window is not None:
+                # The watcher has joined. Never pool a socket it shut down as the read finished.
+                try:
+                    window.remaining()
+                except RequestCancelled:
+                    conn.close()
+                    raise
             self._give(key, conn)
             return out
+
+
+GZIP_MAX_BYTES = 256 * 1024 * 1024    # a gzip answer decoded to more than this is a failed attempt (a gzip bomb)
+_ENCODED = ("content-encoding", "content-length")     # (describe the bytes on the wire, not the decoded body)
+_body_cap = threading.local()   # n: the bytes past which the transport stops reading a body (Fetcher.get max_bytes)
+
+
+class _GzipTooLarge(OSError):
+    """_gunzip: the body decodes past its limit."""
+
+
+def _gunzip(rh, body, limit=GZIP_MAX_BYTES):
+    """(headers, body) decoded when the answer says Content-Encoding: gzip (a request of ours that asked for it), else
+    as they came. Every member of a multi-member stream (RFC 1952) is decoded. A broken or truncated stream raises
+    OSError (a failed attempt, retried as one); one that decodes past limit bytes in all _GzipTooLarge (an OSError)."""
+    rh = rh or {}
+    if not body or rh.get("content-encoding", "").strip().lower() != "gzip":
+        return rh, body
+    out, rest = [], body
+    room = limit
+    while rest:
+        if room <= 0:       # (max_length 0 would mean no limit)
+            raise _GzipTooLarge(f"gzip body decodes past {limit} bytes")
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        try:
+            part = d.decompress(rest, room)
+        except zlib.error as e:
+            raise OSError(f"bad gzip body: {e}") from None
+        if d.unconsumed_tail:
+            raise _GzipTooLarge(f"gzip body decodes past {limit} bytes")
+        if not d.eof:
+            raise OSError("bad gzip body: truncated")
+        out.append(part)
+        room -= len(part)
+        rest = d.unused_data
+    return {k: v for k, v in rh.items() if k.lower() not in _ENCODED}, b"".join(out)
 
 
 RANGE_IGNORED_MIN = 16 * 1024 * 1024    # bytes: a 200 this big (and 8x the range) for a range request is not read
@@ -1124,9 +1521,9 @@ class Host:
         self.day = dict.fromkeys(COUNTERS, 0)       # this UTC day (persisted)
         self.total = dict.fromkeys(COUNTERS, 0)     # this process's lifetime (telemetry.py sums every process's)
         self.minute = dict.fromkeys(COUNTERS, 0)    # since the last summary
-        self.warned = 0.0                           # wall time of the 80 % budget warning (0 = none)
-        self.warned_over = 0.0                      # ... and of the last over-budget one
-        self.half_rate = False
+        import fast
+        self.budget = fast._ef.NetBudget(policy.daily_budget, policy.daily_hard,
+                                        PREDOWNLOAD_SHARE, BUDGET_WARN, BUDGET_REPEAT_S)
 
 
 # --- every process's totals, for telemetry.py -------------------------------------------------------------------------
@@ -1235,44 +1632,6 @@ SHARED_ENV = "BNGE_NET_SHARED"
 SHARED_DIR = os.environ.get(SHARED_ENV) or None
 SHARED_POLL_S = 0.02                # s between tries for a request slot another process holds
 GATE_LOG = os.environ.get("BNGE_GATE_LOG") or None      # (measuring: a line per gate admission that waited)
-_SHARED_FMT = "<3d"                 # the gate file: tokens, their time (monotonic), blocked until (monotonic)
-_SHARED_SIZE = 24
-IS_WIN = os.name == "nt"
-
-
-def _flock(fd, blocking=True):
-    """An exclusive lock on fd's file (byte 0 on Windows); True when held. Released by the system when the process
-    ends, so a dead process never holds a gate."""
-    if IS_WIN:
-        import msvcrt
-        while True:
-            try:
-                os.lseek(fd, 0, os.SEEK_SET)
-                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-                return True
-            except OSError:
-                if not blocking:
-                    return False
-                time.sleep(SHARED_POLL_S)
-    import fcntl
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-        return True
-    except BlockingIOError:
-        return False
-
-
-def _funlock(fd):
-    try:
-        if IS_WIN:
-            import msvcrt
-            os.lseek(fd, 0, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    except OSError:
-        pass
 
 
 class SharedGate:
@@ -1291,53 +1650,26 @@ class SharedGate:
         os.makedirs(d, exist_ok=True)
         self.path = os.path.join(d, safe + ".gate")
         self.slots = [os.path.join(d, f"{safe}.{i}.slot") for i in range(self.max_conc)]
+        import fast
+        fast.require(566, "netfetch shared gate")
+        self._gate = fast._ef.NetGate(self.path, self.slots, self.rate, self.burst)
 
-    def _state(self, fn):
-        """fn(tokens, t, blocked, now) -> (tokens, t, blocked, result) under the gate's lock; result."""
-        import struct
-        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
-        try:
-            _flock(fd)
-            try:
-                os.lseek(fd, 0, os.SEEK_SET)
-                raw = os.read(fd, _SHARED_SIZE)
-                now = self.clock()
-                if len(raw) == _SHARED_SIZE:
-                    tokens, t, blocked = struct.unpack(_SHARED_FMT, raw)
-                    if t > now + 1.0:           # (written before a restart of the clock: the machine's reboot)
-                        tokens, t, blocked = self.burst, now, 0.0
-                else:
-                    tokens, t, blocked = self.burst, now, 0.0
-                tokens = min(self.burst, tokens + max(0.0, now - t) * self.rate)
-                tokens, t, blocked, res = fn(tokens, max(t, now), blocked, now)
-                os.lseek(fd, 0, os.SEEK_SET)
-                os.write(fd, struct.pack(_SHARED_FMT, tokens, t, blocked))
-                return res
-            finally:
-                _funlock(fd)
-        finally:
-            os.close(fd)
+    def _state(self, max_wait):
+        return self._gate.take(self.clock, max_wait)
 
     def blocked(self):
-        """Seconds the host is blocked for (another process's Retry-After or open breaker), 0 when not."""
-        return self._state(lambda tk, t, b, now: (tk, t, b, max(0.0, b - now)))
+        return self._gate.blocked(self.clock)
 
     def block(self, seconds):
-        """The host blocked for every process for seconds (at least: a longer block stands)."""
-        self._state(lambda tk, t, b, now: (tk, t, max(b, now + float(seconds)), None))
+        self._gate.block(self.clock, seconds)
 
     def _slot(self, wait_s):
-        """A request slot (its open fd, locked), or None when none came free within wait_s."""
         deadline = self.clock() + max(0.0, wait_s)
         while True:
-            for p in self.slots:
-                fd = os.open(p, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
-                if _flock(fd, blocking=False):
-                    return fd
-                os.close(fd)
-            if self.clock() >= deadline:
-                return None
-            self.sleep(SHARED_POLL_S)
+            slot = self._gate.slot()
+            if slot is not None or self.clock() >= deadline:
+                return slot
+            _pause(self.sleep, SHARED_POLL_S)
 
     def acquire(self, kind, max_wait, url=None, host=None):
         """A slot and a token for one request: (the slot: release() it after the request, the seconds waited for
@@ -1355,17 +1687,8 @@ class SharedGate:
                 raise RateLimited(f"{host}: no free request slot within {max_wait:.0f} s (shared)", url, host)
             raise Deferred(f"{host}: busy (shared), {kind} dropped", url, host)
 
-        def take(tk, t, blocked, now):
-            if blocked > now:
-                return tk, t, blocked, ("blocked", blocked - now)
-            if tk >= 1.0 - TOKEN_EPS:
-                return tk - 1.0, t, blocked, ("go", 0.0)
-            need = (1.0 - tk) / self.rate
-            if not wait or need > max_wait:
-                return tk, t, blocked, ("full", need)
-            return tk - 1.0, t, blocked, ("go", need)    # (reserved: the debt is paid by the refill while it sleeps)
         try:
-            what, s = self._state(take)
+            what, s = self._state(max_wait if wait else None)
             if what == "blocked":
                 raise HostUnavailable(f"{host}: unavailable for {s:.0f} s (another process's answer)", url, host,
                                       retry_after=s)
@@ -1374,7 +1697,7 @@ class SharedGate:
                     raise RateLimited(f"{host}: rate limited for {s:.1f} s (shared)", url, host, retry_after=s)
                 raise Deferred(f"{host}: bucket low (shared), {kind} dropped", url, host)
             if s > 0:
-                self.sleep(s)
+                _pause(self.sleep, s)
         except BaseException:
             self.release(fd)
             raise
@@ -1389,13 +1712,8 @@ class SharedGate:
 
     @staticmethod
     def release(fd):
-        if fd is None:
-            return
-        _funlock(fd)
-        try:
-            os.close(fd)
-        except OSError:
-            pass
+        if fd is not None:
+            fd.release()
 
 
 _GATES = {}
@@ -1460,7 +1778,10 @@ class Fetcher:
         # bucket and breaker: get's lane)
         if "#" in host and host in self.policies:
             return self.policies[host]
-        return self.policies.get(host.split("#", 1)[0], self.default_policy)
+        base = host.split("#", 1)[0]
+        if RB_HOST.fullmatch(base):
+            return self.policies.get(base, RADIO_BROWSER_POLICY)
+        return self.policies.get(base, self.default_policy)
 
     def host(self, name):
         with self._lock:
@@ -1537,36 +1858,23 @@ class Fetcher:
             return h.day["requests"] / h.policy.daily_budget
 
     def _check_budget(self, h, url, kind):
-        p = h.policy
+        now = self.wall() if h.policy.daily_budget is not None else 0.0
         with self._lock:
             used = h.day["requests"]
-        if p.daily_hard is not None and used >= p.daily_hard:
-            self._bump(h, "budget")
-            raise BudgetExceeded(f"{h.name}: daily limit of {p.daily_hard} requests reached", url, h.name)
-        if kind == "predownload" and p.daily_hard is not None and used >= PREDOWNLOAD_SHARE * p.daily_hard:
-            raise BudgetExceeded(f"{h.name}: past {round(100 * PREDOWNLOAD_SHARE)} % of the daily limit (downloads "
-                                 "ahead)", url, h.name)
-        if p.daily_budget is None:
-            return
-        now = self.wall()
-        if used >= p.daily_budget:
-            if not h.half_rate:
-                h.half_rate = True
-                h.bucket.set_rate(p.rate / 2)
-            if not h.warned_over or now - h.warned_over >= BUDGET_REPEAT_S:
-                h.warned = h.warned_over = now
-                log.warning("net: %s: %d requests today, over the daily budget of %d: half rate, demand only",
-                            h.name, used, p.daily_budget)
-        elif used >= BUDGET_WARN * p.daily_budget and not h.warned:
-            h.warned = now
+            halve, warning, refusal = h.budget.check(used, kind, now)
+            if halve:
+                h.bucket.set_rate(h.policy.rate / 2)
+        if warning == "over":
+            log.warning("net: %s: %d requests today, over the daily budget of %d: half rate, demand only",
+                        h.name, used, h.policy.daily_budget)
+        elif warning == "near":
             log.warning("net: %s: %d requests today, %d %% of the daily budget of %d: no more prefetch",
-                        h.name, used, round(100 * BUDGET_WARN), p.daily_budget)
-        if kind == "predownload" and used >= PREDOWNLOAD_SHARE * p.daily_budget:
-            raise BudgetExceeded(f"{h.name}: past {round(100 * PREDOWNLOAD_SHARE)} % of the daily budget (downloads "
-                                 "ahead)", url, h.name)
-        if kind not in ("demand", "urgent") and used >= BUDGET_WARN * p.daily_budget:
-            self._bump(h, "budget")
-            raise BudgetExceeded(f"{h.name}: past {round(100 * BUDGET_WARN)} % of the daily budget", url, h.name)
+                        h.name, used, round(100 * BUDGET_WARN), h.policy.daily_budget)
+        if refusal is not None:
+            message, count = refusal
+            if count:
+                self._bump(h, "budget")
+            raise BudgetExceeded(f"{h.name}: {message}", url, h.name)
 
     def allow(self, host, kind="prefetch"):
         """Would a request of this kind be admitted now (without taking anything)?"""
@@ -1607,23 +1915,23 @@ class Fetcher:
 
     def _acquire_now(self, h, url, kind):
         p = h.policy
-        if kind == "urgent":
-            sem = h.urgent_sem if h.urgent_sem.acquire(blocking=False) else h.sem
-            if sem is h.sem and not h.sem.acquire(timeout=p.max_wait):
-                raise RateLimited(f"{h.name}: no free request slot within {p.max_wait:.0f} s", url, h.name)
-            if not h.bucket.take(p.max_wait):
+        if kind in ("urgent", "demand"):
+            window = _window.get()
+            if kind == "urgent" and h.urgent_sem.acquire(blocking=False):
+                sem = h.urgent_sem
+            else:
+                sem = h.sem
+                acquired = sem.acquire(timeout=p.max_wait) if window is None else window.acquire(sem, p.max_wait)
+                if not acquired:
+                    raise RateLimited(f"{h.name}: no free request slot within {p.max_wait:.0f} s", url, h.name)
+            try:
+                if not h.bucket.take(p.max_wait, floor=0.0 if kind == "urgent" else URGENT_TOKENS):
+                    wait = h.bucket.wait_time()
+                    raise RateLimited(f"{h.name}: rate limited for {wait:.1f} s", url, h.name, retry_after=wait)
+            except BaseException:
                 sem.release()
-                wait = h.bucket.wait_time()
-                raise RateLimited(f"{h.name}: rate limited for {wait:.1f} s", url, h.name, retry_after=wait)
+                raise
             return sem
-        if kind == "demand":
-            if not h.sem.acquire(timeout=p.max_wait):
-                raise RateLimited(f"{h.name}: no free request slot within {p.max_wait:.0f} s", url, h.name)
-            if not h.bucket.take(p.max_wait, floor=URGENT_TOKENS):
-                h.sem.release()
-                wait = h.bucket.wait_time()
-                raise RateLimited(f"{h.name}: rate limited for {wait:.1f} s", url, h.name, retry_after=wait)
-            return h.sem
         if not h.sem.acquire(blocking=False):
             self._bump(h, "deferred")
             raise Deferred(f"{h.name}: busy, {kind} dropped", url, h.name)
@@ -1661,30 +1969,44 @@ class Fetcher:
         with self._rng_lock:
             return self.rng.uniform(0.0, min(p.max_delay, p.base_delay * 2 ** attempt))
 
-    def get(self, url, *, kind="demand", headers=None, lane=None):
+    def get(self, url, *, kind="demand", headers=None, lane=None, max_bytes=None):
         """GET url under its host's policy: a Response with status 2xx, or one of the errors above. lane: a name of
         its own (its own rate bucket, breaker and day's count under the host's policy): one kind of request whose
-        failures must not shut another out (the status bar's town lookups and the map's search, GitHub #350)."""
+        failures must not shut another out (the status bar's town lookups and the map's search, GitHub #350).
+        max_bytes: a body longer than this, on the wire or decoded, raises TooLarge (no more than one byte past it is
+        read; a small document from a host we do not control: the switch file)."""
         if kind != "predownload":
-            return self._get(url, kind, headers, lane)
+            return self._get(url, kind, headers, lane, max_bytes)
         prev = getattr(_quiet, "on", False)
         _quiet.on = True        # (its failures mark no build incomplete: revisit.fault)
         try:
-            return self._get(url, kind, headers, lane)
+            return self._get(url, kind, headers, lane, max_bytes)
         finally:
             _quiet.on = prev
 
-    def _get(self, url, kind, headers, lane):
+    def head(self, url):
+        """Budgeted metadata probe. Return the redirect header to the caller without following it."""
+        return self._get(url, "demand", None, None, 0, head=True)
+
+    def _get(self, url, kind, headers, lane, max_bytes=None, head=False):
+        window = _window.get()
+        if window is not None:
+            window.remaining()
         h, probe = self._admit(url, kind, lane)
         p = h.policy
+        if p.max_bytes is not None:
+            max_bytes = p.max_bytes if max_bytes is None else min(max_bytes, p.max_bytes)
         attempts = 1 if probe else max(1, p.max_attempts)
         hd = self.headers(h.name, headers)
+        gz = p.gzip and not head and not any(k.lower() in ("range", "accept-encoding") for k in hd)
+        if gz:
+            hd["Accept-Encoding"] = "gzip"
         err = None
         try:
             for attempt in range(attempts):
                 if attempt:
                     self._bump(h, "retries")
-                    self.sleep(self._backoff(p, attempt - 1))
+                    _pause(self.sleep, self._backoff(p, attempt - 1))
                     ok, probe2, wait = h.breaker.allow()   # another worker may have opened it meanwhile
                     if not ok:
                         self._bump(h, "unavailable")
@@ -1692,21 +2014,46 @@ class Fetcher:
                                               h.name, retry_after=wait)
                     probe = probe or probe2
                 sem = self._acquire(h, url, kind)
-                gate, slot = shared_gate(h.name.split("#", 1)[0], p), None
-                try:
+                with ExitStack() as permits:
+                    permits.callback(sem.release)
+                    gate = shared_gate(h.name.split("#", 1)[0], p)
                     slot = self._gate_admit(h, gate, url, kind)
-                except BaseException:
-                    sem.release()       # (every way out without the request: the slot is this process's again)
-                    raise
-                try:
+                    permits.callback(SharedGate.release, slot)
                     self._count(h, "requests")
                     t0 = self.clock()
                     netstate.begin(h.name)  # (the loading line's "downloading" part, across the server's processes)
-                    body = None
+                    body = wire = None        # (wire: as it came, before _gunzip; what the counters count)
+                    permits.callback(lambda: netstate.end(len(wire) if wire else 0, h.name))
                     try:
-                        status, rh, body = ioprofiler.request(
-                            self.transport, url, hd,
-                            p.timeout if p.connect_timeout is None else (p.connect_timeout, p.timeout))
+                        _body_cap.n = max_bytes
+                        _body_cap.method = "HEAD" if head else "GET"
+                        try:
+                            if window is not None:
+                                window.remaining()
+                            status, rh, body = ioprofiler.request(
+                                self.transport, url, hd,
+                                p.timeout if p.connect_timeout is None else (p.connect_timeout, p.timeout))
+                        finally:
+                            _body_cap.n = None
+                            _body_cap.method = "GET"
+                        if window is not None:
+                            window.remaining()
+                        wire = body
+                        if max_bytes is not None and len(wire or b"") > max_bytes:
+                            raise TooLarge(f"{url}: body past {max_bytes} bytes", url, h.name, status=status)
+                        if gz:
+                            rh, body = _gunzip(rh, body, GZIP_MAX_BYTES if max_bytes is None else max_bytes)
+                    except TooLarge:
+                        self._count(h, "errors")
+                        raise
+                    except _GzipTooLarge as e:
+                        self._count(h, "errors")
+                        if max_bytes is None:       # (a gzip bomb: a failed attempt, as before)
+                            self._failed(h, gate)
+                            probe = False
+                            err = FetchFailed(f"{url}: {type(e).__name__}: {e}", url, h.name)
+                            continue
+                        raise TooLarge(f"{url}: {e}", url, h.name, status=status) from None
                     except (http.client.HTTPException, OSError) as e:
                         self._count(h, "errors")
                         self._failed(h, gate)
@@ -1715,20 +2062,21 @@ class Fetcher:
                         continue
                     elapsed = self.clock() - t0
                     if TEST_MBPS > 0 or TEST_LATENCY_S > 0:       # (testing: a slow connection)
-                        want = TEST_LATENCY_S + (len(body or b"") / (TEST_MBPS * 1e6) if TEST_MBPS > 0 else 0.0)
+                        want = TEST_LATENCY_S + (len(wire or b"") / (TEST_MBPS * 1e6) if TEST_MBPS > 0 else 0.0)
                         if want > elapsed:
-                            time.sleep(want - elapsed)
+                            _pause(time.sleep, want - elapsed)
                             elapsed = want
-                    if body and len(body) >= RATE_MIN_BYTES and elapsed > 0:
+                    if wire and len(wire) >= RATE_MIN_BYTES and elapsed > 0:
                         with self._lock:
-                            self._rates.append((t0 + elapsed, len(body) / elapsed / 1e6))
+                            self._rates.append((t0 + elapsed, len(wire) / elapsed / 1e6))
                     if NETLOG:
-                        _netlog(url, hd, status, body)
-                finally:
-                    netstate.end(len(body) if body else 0, h.name)
-                    SharedGate.release(slot)
-                    sem.release()
-                res = self._classify(h, url, status, {k.lower(): v for k, v in (rh or {}).items()}, body, elapsed)
+                        _netlog(url, hd, status, wire)
+                if head and status in (301, 302, 303, 307, 308):
+                    self._count(h, "s3xx")
+                    self._succeeded(h)
+                    return Response(status, b"", rh, elapsed)
+                res = self._classify(h, url, status, {k.lower(): v for k, v in (rh or {}).items()}, body, elapsed,
+                                     len(wire or b""))
                 probe = False               # the breaker has its verdict
                 if gate is not None:        # (the others hold off too: its Retry-After, its breaker opened here)
                     if isinstance(res, RateLimited) and res.retry_after:
@@ -1747,18 +2095,23 @@ class Fetcher:
             if probe:                       # dropped before the network answered: let the next one probe
                 h.breaker.release_probe()
 
-    def _classify(self, h, url, status, rh, body, elapsed):
-        """A Response (success) or the error for this attempt; updates counters and the breaker."""
+    def _classify(self, h, url, status, rh, body, elapsed, nbytes=None):
+        """A Response (success) or the error for this attempt; updates counters and the breaker. nbytes: the bytes on
+        the wire (a gzip answer's, before decoding; default len(body))."""
         p = h.policy
-        self._count(h, "bytes", len(body or b""))
+        self._count(h, "bytes", len(body or b"") if nbytes is None else nbytes)
         cls = f"s{status // 100}xx" if 200 <= status < 600 else "errors"
         self._count(h, cls)
         if 200 <= status < 300:
             ctype = rh.get("content-type", "")
             head = (body or b"")[:64].lstrip().lower()
             if p.binary and ("text/html" in ctype or head.startswith((b"<!doctype html", b"<html"))):
-                self._failed(h)
-                return BadResponse(f"{url}: an HTML page instead of data", url, h.name, status=status)
+                if getattr(_htmlmiss, "on", False):
+                    self._count(h, "s404")
+                    self._succeeded(h)      # (the host answered, with no file there: html_missing)
+                else:
+                    self._failed(h)
+                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status)
             if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
                 self._failed(h)
             else:
@@ -1898,9 +2251,7 @@ class Fetcher:
             self._date, self._loaded = d, {}
             for h in self._hosts.values():
                 h.day = dict.fromkeys(COUNTERS, 0)
-                h.warned = h.warned_over = 0.0
-                if h.half_rate:
-                    h.half_rate = False
+                if h.budget.reset():
                     h.bucket.set_rate(h.policy.rate)
 
     def _stats_path(self, date):

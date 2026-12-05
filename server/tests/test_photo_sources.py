@@ -12,6 +12,10 @@ import geodesy  # noqa: E402
 import imagery  # noqa: E402
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class PhotoSourcesTest(unittest.TestCase):
     def test_maryland_reads_its_own_photo_first(self):
         got = buildings._photo_sources(geodesy.EnuFrame(39.2822, -76.5931), -50, -50, 50, 50)

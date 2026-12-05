@@ -156,6 +156,7 @@ end
 -- the session
 
 local core = require('beamngEarth/core')
+T.check(not core.autodriveReady(), 'Autodrive waits for a connected session and committed block')
 local gps = require('beamngEarth/gps')
 local gpsUpdate, gpsFrames = gps.update, {}
 gps.update = function(anchor, player)
@@ -217,6 +218,7 @@ T.check(tb and tb.lastImport.sq == SQ and tb.pos.x == -1024 and tb.pos.y == -102
 frames(3)
 T.check(#received('hello') == 1 and received('hello')[1].protocol == 4 and received('hello')[1].format == 4,
   'hello (protocol 4, format 4: the newest the mod reads) sent on connect')
+T.check(received('hello')[1].deckPieces == 1, 'split deck capability sent on connect')
 T.check(received('hello')[1].turbineGeo == 1, 'far turbine geotile capability sent on connect')
 T.check(calls.safeTeleport == 1, 'player placed on flat ground')
 
@@ -228,7 +230,7 @@ local function warned(pat)
   for _, w in ipairs(warnings) do if w:match(pat) then return true end end
   return false
 end
-serverSend({ type = 'hello', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's1', farFormat = 'cdae',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's1', farFormat = 'cdae',
   material = 'bngEarthFar_v3', nearVisual = 'terrain', attribution = 'Imagery: test credits; Elevation: test' })
 T.check(pumpUntil(function() return #received('prepare_anchor') == 1 end), 'auto-teleport requested in our level')
 do -- the level start's teleport is the first recent place (places.lua; no file API here: memory only)
@@ -327,9 +329,124 @@ veh.pos = vec3(301, 0, 1200)
 T.check(pumpUntil(function() return #received('prepare_terrain') == 1 end, 5), 'prepare_terrain past 300 m')
 local pt = received('prepare_terrain')[1]
 T.check(pt.anchorId == 1 and pt.cx == 256 and pt.cy == 0, 'target = snap256(player + 4 s * v) = (256, 0)')
+frames(101) -- a real pending request passes the five-second health threshold
+T.check(not core.serverHealthy(), 'late terrain prefetch still marks normal server health unhealthy')
+-- (the STUCK_S guess is the guard's own: a CPU-bound build sends no progress. The warning distance Autodrive and the banner
+-- go by keeps its healthy cap until the request is TERRAIN_LATE_MAX_S old or an error came, Codex stallfix #9)
+T.check(core._state().guard.warnCap ~= nil, 'a block late past STUCK_S without progress: the warning keeps its healthy cap')
+T.check(core.autodriveReady(), 'late prefetch leaves the existing block usable by Autodrive')
+T.check(core._state().guard.mode ~= 'hold' and calls.importMaps == imports,
+  'the existing terrain stays loaded and the distant edge guard does not hold')
+-- the guard at the edge while the block is late: the server answers (connected, no terrain_error), so the banner says
+-- the ground is still building (info), never the red "until the server answers terrain requests again" (tq187)
+local edgeguardM, bannerM = require('beamngEarth/edgeguard'), require('beamngEarth/banner')
+local egUpdate = edgeguardM.update
+local function guardAs(mode)
+  edgeguardM.update = function(g) g.mode = mode; return mode end
+  frames(1)
+  edgeguardM.update = egUpdate
+  return bannerM.current()
+end
+local bs = guardAs('hold')
+T.check(bs.level == 'info' and bs.text:find('Next ground is still building', 1, true) ~= nil
+  and not bs.text:find('answers terrain requests', 1, true) and not bs.text:find('resume', 1, true),
+  'late block, server answering, held: the calm building line (' .. tostring(bs.level) .. ': ' .. tostring(bs.text) .. ')')
+bs = guardAs('warn')
+T.check(bs.level == 'info' and bs.text == 'Next ground is still building',
+  'late block, server answering, near the edge: info (' .. tostring(bs.text) .. ')')
+-- ... a server that sent nothing at all for TERRAIN_SILENT_S since the request does not answer: the red edge line (the
+-- wording only: Autodrive and the guard's health do not use the silence)
+do
+  local s_ = core._state()
+  local tp = s_.terrainPending
+  local sent, heard = tp.sentAt, s_.serverHeardAt
+  tp.sentAt, s_.serverHeardAt = s_.clock - core.TERRAIN_SILENT_S - 10, s_.clock - core.TERRAIN_SILENT_S - 5
+  bs = guardAs('hold')
+  T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+    'a silent server at the edge: the red edge line (' .. tostring(bs.text) .. ')')
+  tp.sentAt, s_.serverHeardAt = sent, heard
+  frames(1)
+  T.check(core.autodriveReady(), '... a message since the request: answering again')
+end
+-- a late block on a server that reports progress (load_progress, terrain_*) is not stuck: normal health holds while it
+-- comes; it ends STUCK_S after the last one (tq187 C2)
+local ptFirstId
+do
+  local function progress()
+    serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 2, 1.5, 0.4, '', false } })
+  end
+  for _ = 1, 8 do progress(); frames(20) end
+  T.check(core.serverHealthy(), 'late block with load_progress every second: healthy (late, not stuck)')
+  frames(120)
+  T.check(not core.serverHealthy(), '... six seconds after the last progress: unhealthy again')
+  -- only the request's own progress counts (Codex stallfix #9): far tiles and roads counting (no downloads), another
+  -- anchor's progress, other terrain_* messages keep a hung request unhealthy
+  for _ = 1, 8 do
+    serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 0, 0, 0, '', false } })
+    serverSend({ type = 'load_progress', anchorId = 7, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 2, 1.5, 0.4, '', false } })
+    serverSend({ type = 'terrain_ready_set', anchorId = 1, centres = {} })
+    frames(20)
+  end
+  T.check(not core.serverHealthy(), 'unrelated progress (no downloads, another anchor, terrain_ready_set): still stuck')
+  -- ... and a request unanswered for TERRAIN_LATE_MAX_S is stuck whatever comes
+  local tp = core._state().terrainPending
+  local sent = tp.sentAt
+  tp.sentAt = core._state().clock - (core.TERRAIN_LATE_MAX_S or 120) - 1
+  local nPt9 = #received('prepare_terrain')
+  for _ = 1, 3 do progress(); frames(20) end
+  T.check(not core.serverHealthy(), 'unanswered for TERRAIN_LATE_MAX_S with downloads reported: stuck')
+  T.check(core._state().guard.warnCap == nil, '... the warning loses its healthy cap')
+  -- bounded recovery: a request unanswered for TERRAIN_LATE_MAX_S is sent again once (a new id, the same block), never
+  -- more for it (here already by the silence check above set its age past the limit)
+  local function since()
+    local n, found = 0, false
+    for _, m in ipairs(received('prepare_terrain')) do
+      if found then n = n + 1 end
+      if m.requestId == pt.requestId then found = true end
+    end
+    return n
+  end
+  local re = last('prepare_terrain')
+  T.check(since() == 1 and re.requestId ~= pt.requestId and re.cx == pt.cx and re.cy == pt.cy
+    and tp.requestId == re.requestId and tp.prevId == pt.requestId,
+    string.format('unanswered for TERRAIN_LATE_MAX_S: sent again once, the same block (%d)', since()))
+  frames(60)
+  T.check(since() == 1 and #received('prepare_terrain') == nPt9, '... once only')
+  ptFirstId, pt = pt.requestId, re
+  tp.sentAt = sent
+end
+-- (to its first id: an answer to the request before its re-send is taken)
+serverSend({ type = 'terrain_error', requestId = ptFirstId, error = 'fixture terrain failure' })
+-- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one frame to arrive)
+T.check(pumpUntil(function() return core._state().terrainErrorAt ~= nil end, 20), 'the terrain_error arrives')
+T.check(not core.autodriveReady(), 'an actual terrain error still holds Autodrive')
+bs = guardAs('hold')
+T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+  'a terrain error at the edge: the red edge line (' .. tostring(bs.text) .. ')')
+T.check(pumpUntil(function() return last('prepare_terrain').requestId ~= pt.requestId end, 120),
+  'terrain error is retried through the normal request lifecycle')
+pt = last('prepare_terrain')
+-- the retry still unanswered past ERROR_HOLD_S: the error hold stays until usable terrain arrives (Codex stallfix #9)
+do
+  local errAt = core._state().terrainErrorAt
+  T.check(pumpUntil(function() return core._state().clock - errAt > 12 end, 400), 'twelve seconds after the error')
+  T.check(core._state().terrainPending and core._state().terrainPending.requestId == pt.requestId,
+    '... its retry still pending')
+  T.check(not core.autodriveReady(), 'terrain error, retry unanswered past ERROR_HOLD_S: Autodrive still held')
+end
+-- a refresh of the block (a repaint, the graded one) before the request's answer: kept for it, not dropped; the answer
+-- that follows (an older revision it captured) does not replace it (Codex stallfix #8, client half)
+serverSend({ type = 'terrain_refresh', anchorId = 1, cx = 256, cy = 0,
+  heightmap = '/temp/beamngEarth/s1/hm_1_256_0r.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
+frames(10)
+T.check(core._state().terrainPending and not core._state().terrainPending.ready, 'a refresh is no answer: still pending')
 serverSend({ type = 'terrain_ready', requestId = pt.requestId, anchorId = 1, cx = 256, cy = 0,
   heightmap = '/temp/beamngEarth/s1/hm_1_256_0.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
 frames(40)
+T.check(core.autodriveReady(), 'a successful terrain reply clears the error hold')
 T.check(calls.importMaps == imports, 'ready but below 450 m: no commit yet')
 local farBefore = {}
 for _, o in ipairs(S.liveOf('TSStatic')) do farBefore[o.id] = o:getPosition() end
@@ -346,12 +463,25 @@ end
 serverSend({ type = 'far_swap', anchorId = 1, id = 2, add = col, remove = {}, dIn = 0, dOut = 0 })
 T.check(pumpUntil(function() return farfield._tile('0_-4_0') ~= nil end, 300), 'covered L0 tiles swapped in')
 local colObj = objects[farfield._tile('0_-4_0').id]
-T.check(not colObj.hidden and colObj.pos.z == 1100 - 1.0, 'edge ring tile under the block: shown, sunk by its sink')
+T.check(colObj.hidden, 'W edge ring tile under the block: hidden (all block ground)')
+local neObj = objects[farfield._tile('0_-4_3').id]
+T.check(not neObj.hidden and neObj.pos.z <= 1100 - 1.0, 'NW corner tile (N strip under-floor): shown, sunk at least by its sink')
 -- every block import drops the grass on the block: loadBlock asks for its rebuild right after the
 -- import, in the same call (groundcover.lua, docs/ARCHITECTURE.md "Ground surfaces")
 local gcmod = require('beamngEarth/groundcover')
 local gcOrig, gcAt = gcmod.afterBlockChange, {}
 gcmod.afterBlockChange = function() gcAt[#gcAt + 1] = calls.importMaps; return gcOrig() end
+T.check(tb.renderEnabled == nil and (calls.setRenderEnabled or 0) == 0, 'terrain mode: the block is drawn, render flag never touched')
+core.PHOTOLESS_FAR_GROUND = true  -- (the opt-in far ground under a photo-less block; off by default: checked below)
+-- (the block before's photo still on the block's material: a photo-less block elsewhere must not keep it, drawn where
+-- the block has moved)
+local terrainmod = require('beamngEarth/terrain')
+local blockMat = scenetree.findObject(terrainmod.MATERIAL)
+if not blockMat then
+  blockMat = S.newObject('TerrainMaterial'); blockMat.name = terrainmod.MATERIAL; objects[blockMat.id] = blockMat
+end
+blockMat:setField('baseColorBaseTex', 0, '/before.jpg')
+core.setNearVisual('detail')  -- its ready block has no base photo
 T.check(pumpUntil(function() return calls.importMaps == imports + 1 end, 100), 'terrain-follow commit once the strip is live')
 T.check(#gcAt == 1 and gcAt[1] == imports + 1, 'grass rebuild requested once, right after the import')
 gcmod.afterBlockChange = gcOrig
@@ -359,11 +489,29 @@ T.check(core._governor():isHeavyFrame(), 'the commit ran in a governor heavy slo
 T.check(colObj.pos.z == 1100 and not colObj.hidden, 'uncovered strip tile at true height in the commit frame')
 T.check(tb.lastImport.maxH == 1024, 'maxHeight = q * 65536')
 T.check(tb.pos.x == 256 - 1024 and tb.pos.y == -1024 and tb.pos.z == 1110, 'block moved to (cx-1024, cy-1024, zBase)')
-T.check(tb.lastImport.path == '/temp/beamngEarth/s1/hm_1_256_0.png', 'imported the prepared heightmap')
+T.check(tb.lastImport.path == '/temp/beamngEarth/s1/hm_1_256_0r.png',
+  'imported the prepared heightmap (the refresh that came before its answer)')
 ct = last('commit_terrain')
 T.check(ct.anchorId == 1 and ct.cx == 256 and ct.cy == 0, 'commit_terrain sent')
 T.check(calls.setClusterPosRelRot == clusterMoves and veh.pos.x == 451, 'terrain-follow does not move vehicles')
 for id, p in pairs(farBefore) do T.check(objects[id].pos.x == p.x, 'terrain-follow does not move far tiles') end
+T.check(not tb.renderEnabled and farfield.rawView(), 'missing base: collision moved but far tiles draw the ground')
+T.check(blockMat:getField('baseColorBaseTex') == terrainmod.LEVEL_BASE.tex and terrainmod.base() == nil,
+  "missing base: the level's flat base, not the block before's photo where the block has moved")
+veh.vel = vec3(58, 0, 0)
+serverSend({ type = 'block_base', anchorId = 1, cx = 0, cy = 0, base = '/old.jpg', baseSize = 2048 })
+frames(2)
+T.check(not tb.renderEnabled, 'late photo of the previous block leaves the far tiles visible')
+serverSend({ type = 'block_base', anchorId = 1, cx = 256, cy = 0, base = '/current.jpg', baseSize = 2048 })
+frames(2)
+T.check(tb.renderEnabled and not farfield.rawView() and require('beamngEarth/terrain').base() == '/current.jpg',
+  'first photo replaces the far ground even at 130 mph')
+core.PHOTOLESS_FAR_GROUND = false
+core._blockPhotoInstalled(nil)
+T.check(tb.renderEnabled and not farfield.rawView(), 'by default a photo-less block is drawn, its far tiles covered')
+core._blockPhotoInstalled('/current.jpg')
+veh.vel = vec3(0, 0, 0)
+core.setNearVisual('terrain')
 -- stale / foreign answers are ignored
 serverSend({ type = 'terrain_ready', requestId = 999, anchorId = 1, cx = 0, cy = 0, heightmap = '/x.png', size = 1024 })
 frames(5)
@@ -544,6 +692,7 @@ serverSend({ type = 'far_tile', anchorId = 4, key = '1_1_0', shape = '/temp/beam
 server.failErr = 'connection reset by peer'
 T.check(pumpUntil(function() return calls.createObject_TSStatic == before + 1 end, 50), 'final frame decoded before close')
 T.check(pumpUntil(function() return #received('hello') == connects + 1 end, 100), 'reconnected after reset')
+T.check(not core.autodriveReady(), 'a new transport awaiting its session still holds Autodrive')
 
 -- the (restarted) server says hello again: re-register the SAME origin under a new anchorId,
 -- terrain where terrain-follow would put it; nothing in the world moves
@@ -553,19 +702,23 @@ veh.pos = vec3(700, 30, 1200)
 veh.vel = vec3(20, 0, 0)
 frames(2)
 local movesBefore, setOrig = calls.setClusterPosRelRot, calls.setOriginalTransform
-T.check(tb.renderEnabled == nil and (calls.setRenderEnabled or 0) == 0, 'terrain mode: the block is drawn, render flag never touched')
-T.check(tb.fields.castShadows == '0', 'the block casts no shadows (no shadow-map redraw at its moves)')
+T.check(tb.fields.castShadows == '1', 'the block casts its shadows (the settings\' terrainShadows, default on: the far tiles cast theirs)')
+T.check(require('beamngEarth/terrain').setCastShadows(false) == false and tb.fields.castShadows == '0', 'terrainShadows off: none')
+require('beamngEarth/terrain').setCastShadows(true)
 T.check(farfield.nearVisual() == 'terrain', 'terrain near visual')
 local roadsMod = require('beamngEarth/roads')
 local roadClears, realClear = 0, roadsMod.clear
 roadsMod.clear = function(...) roadClears = roadClears + 1; return realClear(...) end
-serverSend({ type = 'hello', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's2', farFormat = 'cdae',
+local oldLeaf = { share = 1, spread = { 6, 9 }, cal = { {}, { 110, 130, 270, 282, 293, 313 }, {}, {} } }
+core._state().leaf = oldLeaf    -- (the previous session's calendar: its server had BNE_LEAF_CYCLE on)
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 3, serverVersion = '0.4.0', sessionId = 's2', farFormat = 'cdae',
   material = 'bngEarthFar_v9', nearVisual = 'mesh' })
 T.check(pumpUntil(function() return #received('prepare_anchor') == nAnchor + 1 end, 10), 'resync requested on hello')
+T.check(not core.autodriveReady(), 'an outstanding resync still holds Autodrive')
 T.check(roadClears == 1, 'a new server session: the old session\'s road tiles cleared')
 roadsMod.clear = realClear
 T.check(tb.renderEnabled == false and farfield.nearVisual() == 'mesh', 'hello nearVisual = mesh: block render disabled, far field in mesh mode')
-T.check(tb.fields.castShadows == '0', 'mesh mode: still no shadows')
+T.check(tb.fields.castShadows == '0', 'mesh mode: no shadows (the block is not drawn)')
 T.check(warned('material mismatch: server bngEarthFar_v9, mod bngEarthFar_v3'), 'hello: a different far-tile material is reported')
 log = stubLog
 local rs = last('prepare_anchor')
@@ -591,6 +744,7 @@ serverSend({ type = 'anchor_ready', requestId = rs.requestId, anchorId = 6, lat 
   terrain = terrainMsg(rs.cx, rs.cy, '/temp/beamngEarth/s2/hm_6.png', 1120) })
 T.check(pumpUntil(function() return #received('commit_anchor') == nc + 1 end, 10), 'resync committed')
 T.check(last('commit_anchor').anchorId == 6 and last('commit_terrain').anchorId == 6, 'resync commits the new anchor id')
+T.check(core._state().leaf == nil, 'a resync without a leaf calendar (the restarted server\'s Leaf cycle off): the old one dropped')
 T.check(calls.setClusterPosRelRot == movesBefore and calls.setOriginalTransform == setOrig and veh.pos.x == 1300,
   'resync does not move vehicles')
 T.check(tb.pos.x == rs.cx - 1024 and tb.lastImport.path == '/temp/beamngEarth/s2/hm_6.png', 'resync terrain imported')
@@ -603,11 +757,47 @@ veh.pos = vec3(rs.cx + 320, rs.cy, 1200)
 veh.vel = vec3(20, 0, 0)
 T.check(pumpUntil(function() return last('prepare_terrain').anchorId == 6 end, 10), 'mesh: terrain-follow prepares')
 local pt6 = last('prepare_terrain')
-serverSend({ type = 'terrain_ready', requestId = pt6.requestId, anchorId = 6, cx = pt6.cx, cy = pt6.cy,
+-- tq187 final review #5: a refresh of the block kept for the request (ticket 41), then the answer delivered after it
+-- (ticket 42: it carries a later repaint the server swapped in meanwhile, the refresh's revision retired): the refresh's
+-- files are held while it waits (the release sweep freed them: the server deleted them), and the answer is committed, not the older refresh
+local function held(ticket)       -- (the tickets a hello would report held: terrainfiles.using)
+  for _, t in ipairs(core._terrainFiles.snapshot(core._state(), { head = 1, q = {} }, 's2', require('beamngEarth/terrain'))) do
+    if t == ticket then return true end
+  end
+  return false
+end
+serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 41,
+  heightmap = '/temp/beamngEarth/s2/hm_6r.png', size = 1024, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+frames(40)
+T.check(core._state().terrainPending.refresh and core._state().terrainPending.refresh.terrainTicket == 41
+  and held(41), 'a refresh kept for the request: its ticket held meanwhile')
+serverSend({ type = 'terrain_ready', requestId = pt6.requestId, anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 42,
   heightmap = '/temp/beamngEarth/s2/hm_6b.png', size = 1024, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
 frames(5)
 veh.pos = vec3(rs.cx + 460, rs.cy, 1200)
 T.check(pumpUntil(function() return calls.importMaps == imp6 + 1 end, 100), 'mesh: commit without far tiles live (no gating)')
+T.check(tb.lastImport.path == '/temp/beamngEarth/s2/hm_6b.png',
+  'an answer delivered after the kept refresh (a newer ticket) is committed, not the refresh')
+T.check(not held(41) and held(42), '... the refresh not taken is held no more, the answer is')
+-- tq187 final review #6: the same revision again as a refresh (a repeat after its answer took it): not loaded again (no
+-- extra reloadCollision hitch); a refresh with another revision still is
+do
+  local function loads() return core._state().followCount end
+  serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 43,
+    heightmap = '/temp/beamngEarth/s2/hm_6c.png', ter = '/temp/beamngEarth/s2/hm_6c.ter', size = 1024, squareSize = SQ,
+    zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  local n = loads()
+  T.check(pumpUntil(function() return loads() == n + 1 end, 40) and core._state().blockMsg.ter == '/temp/beamngEarth/s2/hm_6c.ter',
+    'a refresh with another revision of the block: loaded')
+  n = loads()
+  local coll = calls.reloadCollision or 0
+  serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 44,
+    heightmap = '/temp/beamngEarth/s2/hm_6c.png', ter = '/temp/beamngEarth/s2/hm_6c.ter', size = 1024, squareSize = SQ,
+    zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  frames(40)
+  T.check(loads() == n and (calls.reloadCollision or 0) == coll and held(43) and not held(44),
+    '... the same revision again: not loaded again, its repeat\'s ticket let go')
+end
 T.check(tb.renderEnabled == false and calls.setRenderEnabled > renderCalls, 'mesh: render disabled again after the follow commit')
 -- protocol-4 far tiles with satellite imagery: per-tile Material, attribution line
 local satName = 'bngEarthSat_6_1_9_0'
@@ -682,13 +872,13 @@ local function said(pat)
   for _, w in ipairs(infos) do if w:match(pat) then return true end end
   return false
 end
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's3',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's3',
   farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(2)
 T.check(crossover.cells() == 64 and crossover.defaultErr(0) == 1, 'hello.cells 64: crossover.defaultErr from it')
 T.check(farfield.stats().exactLevel == -1, 'hello.cells 64: the exact level (exactMiss metric) is L-1')
 T.check(not said('Format mismatch'), 'FORMAT 4 accepted')
-serverSend({ type = 'hello', protocol = 4, format = 5, serverVersion = '0.4.0', sessionId = 's4', farFormat = 'cdae',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 5, serverVersion = '0.4.0', sessionId = 's4', farFormat = 'cdae',
   material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(2)
 T.check(said('Format mismatch: server 5, mod 3/4'), 'an unknown format is reported')
@@ -701,7 +891,7 @@ local lattice = require('beamngEarth/lattice')
 local rebase = require('beamngEarth/rebase')
 veh.vel = vec3(0, 0, 0)
 local nA = #received('prepare_anchor')
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, blockSize = 512, serverVersion = '0.4.0', sessionId = 's5',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, blockSize = 512, serverVersion = '0.4.0', sessionId = 's5',
   farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 T.check(pumpUntil(function() return #received('prepare_anchor') == nA + 1 end, 10), '512: resync requested on hello')
 T.check(lattice.N == 512 and lattice.HALF == 512 and follow.GRID == 128 and follow.REACH == 260 and follow.PREPARE_DIST == 128
@@ -748,7 +938,7 @@ T.check(calls.importMaps == impFlat + 1 and tb.lastImport.path:match('beamngEart
 T.check(tb.lastImport.maps[1].path:match('beamngEarth_layer_512%.png$') ~= nil and tb.pos.x == -512 and tb.pos.y == -512,
   '512: flat block 1024 m centred on the origin')
 -- a server without hello.blockSize: back to the v1.3.1 block
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
   farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(3)
 T.check(lattice.N == 1024 and follow.GRID == 256 and follow.REACH == 420 and rebase.STALE_DIST == 450,
@@ -767,7 +957,7 @@ T.check(scenetree.theLevelInfo.visibleDistance == 100000 and sky.atmoPlanetRadiu
 serverSend({ type = 'status', text = 'x', backlog = 0, radius = 300000 })
 frames(3)
 T.check(scenetree.theLevelInfo.visibleDistance == 100000 and postApplies == 0, 'status.radius without hello.horizon: ignored')
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
   sessionId = 's7', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(3)
 T.check(sky.atmoPlanetRadius == 6371, 'hello.horizon: sky planet radius 6371 km')
@@ -795,12 +985,12 @@ T.check(sky.atmoPlanetRadius == 6371, 'level start in horizon mode: planet radiu
 T.near(scenetree.theLevelInfo.visibleDistance, 440000, 1e-6, 'level start: visibleDistance from the known radius')
 -- a server without horizon: the level's values back
 local pa = postApplies
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's8',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's8',
   farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(3)
 T.check(sky.atmoPlanetRadius == 6360, 'no hello.horizon: the level\'s sky planet radius back')
 T.check(scenetree.theLevelInfo.visibleDistance == 100000 and postApplies == pa + 1, 'no hello.horizon: 100 km back, with postApply')
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
   sessionId = 's9', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(3)
 serverSend({ type = 'status', text = 'x', backlog = 0, radius = 500000 })
@@ -820,7 +1010,7 @@ beamngEarth_weather = { onGravity = function(m) gotGravity = m end, clearGravity
 serverSend({ type = 'gravity', v = 1, g = 9.7867, lat = 36.58, lon = -118.29, h = 4400, source = 'egm2008' })
 frames(2)
 T.check(gotGravity and gotGravity.g == 9.7867 and gotGravity.source == 'egm2008', 'gravity message handed to beamngEarth_weather')
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
   sessionId = 's10', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(3)
 T.check(cleared == 1, 'hello: the previous session\'s gravity cleared')
@@ -841,7 +1031,7 @@ frames(1)
 local function words(x) return (x:gsub('%s+', ' ')) end -- the overlay wraps long lines at spaces
 T.check(#drawnCredits == 1 and words(drawnCredits[1]) == words(core.attribution()), 'credits: the attribution line before any credits message')
 serverSend({ type = 'credits', v = 1, near = 'Imagery: USGS The National Map | Elevation: Mapterhorn (see mapterhorn.com/attribution)',
-  far = 'Far imagery: EOX', ids = { 'img:usgs', 'dem:mapterhorn' }, farIds = { 'img:eox2023' } })
+  far = 'Far imagery: EOX', ids = { 'img:usgs', 'dem:mapterhorn' }, farIds = { 'img:eox2016' } })
 drawnCredits = {}
 frames(3)
 T.check(#drawnCredits == 3, 'credits: one text draw per frame')
@@ -855,7 +1045,7 @@ T.check(#drawnCredits == 0, 'credits: hidden while the pause menu is open')
 core.onUiChangedState('play', 'menu')
 frames(1)
 T.check(#drawnCredits == 1, 'credits: back after the pause menu')
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
   sessionId = 's11', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', attribution = 'Elevation: s11' })
 drawnCredits = {}
 frames(3)
@@ -869,8 +1059,17 @@ do
   local trees = require('beamngEarth/trees')
   local loadprogress = require('beamngEarth/loadprogress')
   local stC = core._state()
-  local realUpdate, savedCap, lastFill = trees.update, governor.FAR_CAP_MS, nil
-  trees.update = function(a, p, v, ms, fill) lastFill = fill; return realUpdate(a, p, v, ms, fill) end
+  local realUpdate, savedCap = trees.update, governor.FAR_CAP_MS
+  local lastFill, lastCover
+  trees.update = function(a, p, v, ms, fill, cover)
+    lastFill, lastCover = fill, cover
+    return realUpdate(a, p, v, ms, fill, cover)
+  end
+  local farUpdate, urgentImports = farfield.update, nil
+  farfield.update = function(gov, dt, cam, player, urgent)
+    urgentImports = urgent
+    return farUpdate(gov, dt, cam, player, urgent)
+  end
   stC.placeFrames, stC.loadingUntil, stC.teleportAt = nil, 0, nil
   stC.slowFor = 10                       -- parked past SLOW_S: loading mode without a teleport
   frame()
@@ -880,12 +1079,14 @@ do
   stC.slowFor = 10
   frame()
   T.check(core._governor().farCap == nil, 'FAR_CAP_MS 0: the cap is off')
-  T.check(lastFill == true, 'cap off: a stop fills as before (the old behaviour, both halves)')
+  T.check(lastFill == true and lastCover == false, 'cap off: a stop fills shapes and keeps the driving spare pool')
+  T.check(not urgentImports, 'a plain stop keeps normal far import pacing')
   governor.FAR_CAP_MS = savedCap
   stC.slowFor = 10
   stC.loadingUntil = stC.clock + 5       -- a teleport's fill
   frame()
-  T.check(core._governor().farCap ~= nil and lastFill == true, 'cap on: a teleport still fills')
+  T.check(core._governor().farCap ~= nil and lastFill == true and lastCover == true, 'teleport cover reaches tree scheduling')
+  T.check(urgentImports, 'teleport cover requests required far imports')
   stC.loadingUntil = 0
 
   -- the loading cover (core M._loadCover): past the 3 s, on while the load is on and the player stays put, at most
@@ -927,7 +1128,7 @@ do
   stC.teleportAt, stC.loadingUntil, stC.player = nil, 0, savedPlayer
   loadprogress.reset()
   frames(2)                              -- (loading mode off again before the next sections)
-  trees.update = realUpdate
+  trees.update, farfield.update = realUpdate, farUpdate
 end
 
 -- the download cache (server cache.py) for the settings page: hello sends the page's cap, the
@@ -936,7 +1137,7 @@ end
 local function sentCaches() return received('cache') end
 local nCache = #sentCaches()
 beamngEarth_settings = { cacheCapGb = function() return 50 end }
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, horizon = true, serverVersion = '0.4.0',
   sessionId = 's12', farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh' })
 frames(3)
 T.check(#sentCaches() == nCache + 1 and sentCaches()[nCache + 1].capGb == 50, 'hello: the page\'s cache cap sent')
@@ -945,7 +1146,8 @@ local okClear, whyClear = core.cacheClear()
 T.check(not okClear and whyClear == 'the server has no download cache' and #sentCaches() == nCache + 1,
   'clear: not sent to a server without a cache (no answer would come; the page would wait 2 min)')
 serverSend({ type = 'cache', v = 1, usedBytes = 1234567890, capBytes = 50000000000, files = 321, ready = true, managed = true })
-frames(2)
+-- (the fake socket delivers a random 0..40-byte slice per frame: a message can take more than two frames to arrive)
+pumpUntil(function() return core.cacheState() ~= nil end, 40)
 local cs = core.cacheState()
 T.check(cs and cs.usedBytes == 1234567890 and cs.capBytes == 50e9 and cs.files == 321 and cs.ready and cs.managed
   and cs.clears == 0 and cs.clearedBytes == nil, 'cache message kept for the page')
@@ -982,7 +1184,7 @@ do
     session = function(id, available) seen.id, seen.available = id, available end,
     reset = function() seen = {} end,
     hasWork = function() return false end, update = function() end, onTeleport = function() end }
-  serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, sessionId = 'traffic-reload',
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, sessionId = 'traffic-reload',
     streamLease = 1, leaseId = 'game-owner',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', trafficVisuals = 2 })
   frames(3)
@@ -1035,6 +1237,18 @@ do
   local a, b, c = core.safeSpot(5, 5, function() return 7 end)
   T.check(a == 5 and b == 5 and c == 7, 'safeSpot: ground under the spot: the spot itself')
   T.check(core.safeSpot(0, 0, function() return nil end) == nil, 'safeSpot: no ground anywhere near: nil')
+end
+-- a ready block without its photo waits (the gate, until the hard commit distance) while the block in use shows one
+do
+  local core = require('beamngEarth/core')
+  local shown = '/temp/beamngEarth/s2/hm_6_768_-128_base.jpg'
+  T.check(not core.photoGateOpen({ cx = 896, cy = -128 }, shown, 'detail'), 'photo gate: no photo, one shown: waits')
+  T.check(not core.photoGateOpen({ base = false }, shown, 'detail'), 'photo gate: base false: waits')
+  T.check(core.photoGateOpen({ base = '/temp/beamngEarth/s2/hm_6_896_-128_base_q.jpg' }, shown, 'detail'),
+    'photo gate: a stand-in photo is a photo')
+  T.check(core.photoGateOpen({ base = false }, nil, 'detail'), 'photo gate: nothing shown either: no reason to wait')
+  T.check(core.photoGateOpen({ base = false }, shown, 'terrain'), 'photo gate: only in detail mode')
+  T.check(core.photoGateOpen(nil, shown, 'detail'), 'photo gate: no message: open')
 end
 -- a block's refreshed base photo (block_base) waits while the car is fast and comes once it is slower (core.applyBaseLater)
 do
@@ -1104,17 +1318,35 @@ do -- a computer with too little memory (the server's emergency tier): one warni
     end
     if oldGh and oldGh.trigger then return oldGh.trigger(name, data) end
   end }
-  local hello = { type = 'hello', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's5',
+  local hello = { type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's5',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'emergency',
     memoryNote = 'This computer has 4 GB of memory.' }
+  local ordinaryUpdate = roadsMod.update
+  hello.roadPatch = 1
   serverSend(hello)
-  core.onUpdate(0.05, 0.05)
+  -- (the fake socket delivers a random 0..40-byte slice per frame: the hello can take more than one update to arrive)
+  for _ = 1, 40 do
+    core.onUpdate(0.05, 0.05)
+    if #toasts > 0 then break end
+  end
   T.check(#toasts == 1 and toasts[1].msg == hello.memoryNote and toasts[1].type == 'warning',
     'emergency memory tier: a warning toast with the server\'s note')
+  serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })
+  -- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one update to arrive)
+  for _ = 1, 20 do
+    core.onUpdate(0.05, 0.05)
+    if core._roadstate and core._roadstate.isActive() then break end
+  end
+  T.check(core._roadstate and core._roadstate.isActive(), 'capable hello accepts its roadpatch')
+  T.check(roadsMod.update ~= ordinaryUpdate, 'only a negotiated patch installs local frame work')
+  hello.roadPatch = nil
   serverSend(hello)
-  core.onUpdate(0.05, 0.05)
+  for _ = 1, 8 do core.onUpdate(0.05, 0.05) end
+  T.check(core._roadstate == nil and not require('beamngEarth/winterroad').localMode,
+    'off hello releases the local updater and winter materials')
+  T.check(roadsMod.update == ordinaryUpdate, 'off connection runs the original frame function')
   T.check(#toasts == 1, 'the same server session: not again')
-  serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
+  serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'lean', memoryNote = 'x' })
   core.onUpdate(0.05, 0.05)
   T.check(#toasts == 1, 'the lean tier: no toast (the app window says it)')
@@ -1122,7 +1354,7 @@ do -- a computer with too little memory (the server's emergency tier): one warni
 end
 -- the settings page's "Restart world server": the hello comes at the main menu, a level starts (and ends) after it;
 -- the server's start-time settings and its restart capability outlive both (the user, 2026-11-15: no button)
-serverSend({ type = 'hello', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's99r',
+serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's99r',
   farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', restartable = true,
   startSettings = { groundGrid = '1', expAiTunnels = false }, startFixed = { 'serverCores' } })
 for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
@@ -1135,8 +1367,25 @@ local rsL = core.restartState(rMine, rOrder)
 T.check(#rsL.pending == 1 and rsL.pending[1] == 'expAiTunnels' and rsL.restartable == true,
   string.format('restart: a level start after the hello keeps the start-time settings and the button (%d pending, %s)',
     #rsL.pending, tostring(rsL.restartable)))
+T.check(next(core.restartState(rMine, rOrder, { expLeafCycle = 'expWinter' }).fixedParents) == nil,
+  'restart: no fixed needed switch, no fixedParents (Codex r279-round2 P2)')
 T.check(#core.restartState({ groundGrid = '1', expAiTunnels = false, serverCores = '2' },
   { 'groundGrid', 'expAiTunnels', 'serverCores' }).pending == 0, 'restart: ... and the fixed list')
+-- (Codex r279-flip3 #4) a user-folder mismatch: no button, the full relaunch text instead; the click still refused
+serverSend({ type = 'user_dir_mismatch', server = '/a', game = '/b' })
+for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
+local rsM = core.restartState(rMine, rOrder)
+T.check(rsM.restartable == false and rsM.relaunch == core.RELAUNCH_TEXT and #rsM.pending == 1,
+  'restart: a user-folder mismatch hides the button and says relaunch')
+local okM, whyM = core.restartServer()
+T.check(okM == false and whyM == core.RELAUNCH_TEXT, 'restart: ... and the click is refused')
+-- (Codex r279-round2 P2) a level start on the same socket keeps the mismatch (as it keeps the restart capability)
+core._resetKeepingConnection()
+T.check(core._state().userDirMismatch ~= nil and core.restartState(rMine, rOrder).restartable == false,
+  'restart: a level transition on a live connection keeps the user-folder mismatch')
+core.reconnect()                              -- (the connection drops: the mismatch was that connection's)
+T.check(core._state().userDirMismatch == nil, 'restart: a disconnect forgets the user-folder mismatch')
+for _ = 1, 3 do core.onUpdate(0.05, 0.05) end
 
 -- "Where you left off" keeps the car's heading (the user, 2026-11-15): carHeading (degrees clockwise from true north,
 -- the anchor's north at the car) and headingDir (its inverse) agree, away from the anchor too (meridian convergence)

@@ -34,6 +34,7 @@
         />
       </template>
       <!-- the cache view (server covermap.py): what is downloaded where, at what detail; under the grid and markers -->
+      <canvas v-show="debugOn" ref="debugEl" class="debug-canvas" :width="w" :height="h" />
       <canvas v-show="cacheOn" ref="cacheEl" class="cache-canvas" :width="w" :height="h" />
       <!-- saved areas (server areas.py) and the box being picked -->
       <div v-for="a in areaRects" :key="'ar' + a.id" class="area-rect" :class="a.cls"
@@ -108,9 +109,42 @@
         <div class="station-icon">{{ ms.ICON[m.kind] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name || ms.NAMES[m.kind] }}</div>
       </div>
+      <!-- power plants (Layers; server powerplants.py): an icon by fuel, faded when closed; click to set the GPS -->
+      <div
+        v-for="m in plantMarkers"
+        :key="'p' + m.id"
+        class="marker station plant"
+        :class="{ closed: m.closed }"
+        :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
+        :title="mp.title(m)"
+        @mousedown.stop
+        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+      >
+        <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
+        <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
+      </div>
+      <!-- the live air traffic (Layers; airtraffic.lua, only while it is on): click one to set the GPS to where it is -->
+      <div
+        v-for="a in airMarkers"
+        :key="'a' + a.h"
+        class="marker aircraft"
+        :class="{ ground: a.g }"
+        :style="{ left: a.sx + 'px', top: a.sy + 'px' }"
+        :title="a.title"
+        @mousedown.stop
+        @click.stop="setGps(a.lat, a.lon, a.label)"
+      >
+        <svg class="aircraft-icon" viewBox="-12 -12 24 24" :style="{ transform: 'rotate(' + a.rot + 'deg)' }"><path :d="ma.PLANE" /></svg>
+        <div v-if="a.showLabel" class="marker-label">{{ a.label }}</div>
+      </div>
       <!-- the GPS destination -->
       <div v-if="gpsScreen" class="marker gps" :style="{ left: gpsScreen.x + 'px', top: gpsScreen.y + 'px' }">
         <div class="flag"></div>
+      </div>
+      <!-- the route's stops, numbered in the order driven (mapstops.js; gps.lua's waypoints still ahead) -->
+      <div v-for="m in stopMarkers" :key="'st' + m.n" class="marker stop" :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
+           :title="m.name">
+        <div class="stop-pin">{{ m.n }}</div>
       </div>
       <!-- Search preview is an event-driven marker; distant results are pinned to the view edge. -->
       <div v-if="searchPreview" class="marker search-preview" :class="{ outside: searchPreview.offscreen }"
@@ -144,7 +178,7 @@
         <span v-if="weatherBadge.temp != null">{{ weatherBadge.temp }}</span>
         <span v-if="weatherBadge.localTime">{{ weatherBadge.localTime }}</span>
       </div>
-      <div class="search" @mousedown.stop @focusin="searchFocused = true" @focusout="searchFocusOut">
+      <div class="search" @mousedown.stop @focusin="searchFocused = true; searchPicked = false" @focusout="searchFocusOut">
         <div class="search-field">
           <input ref="searchEl" v-model="query" class="search-input" role="combobox" aria-autocomplete="list" aria-label="Search places, categories or addresses"
                  aria-controls="earth-search-results" :aria-expanded="!!(searching || results.length || searchMsg)"
@@ -183,7 +217,9 @@
               <svg class="result-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="r.icon" /></svg>
               <span class="result-copy">
                 <span class="result-heading"><span class="result-name">{{ r.saved ? '★ ' : '' }}{{ r.name }}</span>
-                  <span class="result-kind">{{ r.groupLabel }}</span></span>
+                  <span class="result-kind">{{ r.groupLabel }}</span>
+                  <span v-if="state.gps" class="result-stop" role="button" title="Add as a stop on the GPS route, before the destination"
+                        @click.stop="pickResult(r, true)">+ Stop</span></span>
                 <span class="result-meta">{{ r.meta }}</span>
                 <span v-if="r.description" class="result-description">{{ r.description }}</span>
               </span>
@@ -246,10 +282,20 @@
             <input type="checkbox" v-model="fuelOn" /> Gas stations <span class="layer-hint">(zoom in)</span></label>
           <label class="layer-opt" title="EV chargers where the map data is downloaded (around the car, where you have driven, pre-cached areas); click one to set the GPS">
             <input type="checkbox" v-model="evOn" /> EV chargers <span class="layer-hint">(zoom in)</span></label>
+          <label class="layer-opt" title="Coal, nuclear, gas, oil, biomass and geothermal power plants (the biggest first when zoomed out; faded: closed but still standing); click one to set the GPS">
+            <input type="checkbox" v-model="plantsOn" /> Power plants</label>
+          <label v-if="airFeature" class="layer-opt" title="The live air traffic's aircraft (Settings, Air traffic); click one to set the GPS to where it is">
+            <input type="checkbox" v-model="airOn" /> Aircraft <span class="layer-hint">(live)</span></label>
           <label class="layer-opt" title="What is downloaded on this computer, and at what detail (LB / RB: the next view)">
             <input type="checkbox" v-model="cacheOn" /> Cache <span class="layer-hint">(downloaded data)</span></label>
           <BngSelect v-if="cacheOn" class="cache-select" :value="cacheMode" :options="cacheModeOptions"
                      :config="cacheSelectConfig" @valueChanged="v => (cacheMode = v)" />
+          <template v-if="debugAvail">
+          <div class="panel-sub">Debug Overlays</div>
+          <label class="layer-opt"><input type="checkbox" v-model="debugOn" /> Cliff placement</label>
+          <BngSelect v-if="debugOn" class="cache-select" :value="debugMode" :options="debugOptions"
+                     :config="cacheSelectConfig" @valueChanged="v => (debugMode = v)" />
+          </template>
         </div>
       </div>
       <button v-if="!embedded" class="map-btn" @click="open3d" title="The 3D map (experimental): fly over the real world like a map app">3D map</button>
@@ -272,6 +318,14 @@
       <div v-if="cacheMsg" class="cache-legend-hint">{{ cacheMsg }}</div>
     </div>
 
+    <div v-if="debugOn" class="debug-legend" :class="{ 'beside-panel': panelOpen }" @mousedown.stop @wheel.stop aria-live="polite">
+      <div class="cache-legend-title">Debug: {{ debugTitle }}</div>
+      <div v-for="item in debugData?.legend || []" :key="item.id" class="cache-legend-row">
+        <span class="cache-swatch" :style="{ background: item.color }"></span>{{ item.label }}
+      </div>
+      <div v-if="debugMessage" class="debug-note">{{ debugMessage }}</div>
+    </div>
+
     <!-- status: tiles unavailable / not connected -->
     <div v-if="notice" class="map-notice">{{ notice }}</div>
     <div v-if="toast" class="map-toast">{{ toast }}</div>
@@ -280,7 +334,8 @@
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmtLatLon(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!state.cannotGo }" @click="ctxTeleport">Teleport here</div>
-      <div class="ctx-item" @click="ctxGps">Set GPS destination</div>
+      <div class="ctx-item" @click="ctxGps">Set as destination</div>
+      <div v-if="state.gps" class="ctx-item" @click="ctxStop">Add stop here</div>
       <div class="ctx-item" @click="ctxNearest">Nearest station from here</div>
       <div class="ctx-item" @click="ctxSave">Save this place</div>
       <div class="ctx-item" @click="ctxCopy">Copy coordinates</div>
@@ -294,14 +349,18 @@
         <span>GPS: {{ state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }}</span>
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">planning route…</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
-          v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template></span>
+          v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
+          v-if="state.gps.queue"> to the next stop</template></span>
         <span v-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">no road route: heading straight there</span>
+        <span v-else-if="state.gps.avoidHighways && state.gps.avoided === false && routePts.length" class="gps-warn"
+              title="Only a motorway reaches this destination">no route without highways</span>
         <span v-if="state.gps.routeDownload && state.gps.routeDownload.active" class="gps-download"
               title="Downloading the route's road and elevation data ahead of time so driving it is smoother">
           <span class="gps-download-bar"><span class="gps-download-fill" :style="{ width: (state.gps.routeDownload.total
             ? (100 * state.gps.routeDownload.done / state.gps.routeDownload.total) : 0) + '%' }"></span></span>
           {{ state.gps.routeDownload.done }} / {{ state.gps.routeDownload.total }}
         </span>
+        <button class="map-btn small" :class="{ primary: state.gps.avoidHighways }" @click="toggleAvoidHighways()">Avoid highways</button>
         <button class="map-btn small" @click="showOnMap(state.gps)">Show</button>
         <button v-if="routePts.length >= 2" class="map-btn small" @click="askRoute(routeHalf)"
                 title="Pre-cache this route: its data (elevation, roads, buildings, aerial photos) downloaded and kept, and the world built too if you like">Pre-cache route</button>
@@ -311,6 +370,29 @@
           {{ state.gps.autodrive ? "Autodrive on" : "Autodrive" }}
         </button>
         <button class="map-btn small" @click="clearGps">Clear</button>
+      </div>
+      <!-- the stops on the way (right-click "Add stop here", a search result's "+ Stop"): in the order driven, each
+           with its leg; a stop passed leaves the list -->
+      <div v-if="stops.length" class="gps-stops">
+        <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
+          <span class="stop-num">{{ i + 1 }}</span>
+          <span class="stop-name" :title="fmtLatLon(s.lat, s.lon)">{{ s.name || fmtLatLon(s.lat, s.lon) }}</span>
+          <span v-if="stopRows && stopRows[i].dist != null" class="gps-dist">{{ fmtMiles(stopRows[i].dist) }}<template
+            v-if="stopRows[i].dur != null">, {{ fmtDur(stopRows[i].dur) }}</template></span>
+          <button class="map-btn small stop-btn" :disabled="i === 0" title="Earlier" @click="moveStopAt(i, -1)">&#9650;</button>
+          <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" title="Later" @click="moveStopAt(i, 1)">&#9660;</button>
+          <button class="map-btn small stop-btn" title="Remove this stop" @click="removeStopAt(i)">&#10005;</button>
+        </div>
+        <div class="gps-stop">
+          <span class="stop-num dest">&#9873;</span>
+          <span class="stop-name">{{ state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }}</span>
+          <span v-if="stopRows && stopRows[stops.length].dist != null" class="gps-dist">{{ fmtMiles(stopRows[stops.length].dist) }}<template
+            v-if="stopRows[stops.length].dur != null">, {{ fmtDur(stopRows[stops.length].dur) }}</template></span>
+        </div>
+        <div class="gps-stop">
+          <button class="map-btn small" @click="clearStops">Clear stops</button>
+          <span v-if="state.gps.avoidHighways && !state.gps.queue" class="gps-warn">Avoid highways does not apply to an add-on's route through waypoints</span>
+        </div>
       </div>
     </div>
     <!-- the route's elevation profile (server routing.resample + dem.sample, smoothed), with where the car is on it: a
@@ -322,6 +404,7 @@
         <svg :width="ELEV_W" :height="ELEV_H" class="elev-svg">
           <polygon :points="elevStats.area" class="elev-area" />
           <polyline :points="elevStats.line" class="elev-line" />
+          <line v-for="(x, i) in elevStats.ticks" :key="'et' + i" :x1="x" y1="0" :x2="x" :y2="ELEV_H" class="elev-stop" />
           <line :x1="elevStats.markerX" y1="0" :x2="elevStats.markerX" :y2="ELEV_H" class="elev-marker" />
         </svg>
         <div class="elev-minmax"><span>{{ fmtHeight(elevStats.maxE) }}</span><span>{{ fmtHeight(elevStats.minE) }}</span></div>
@@ -482,9 +565,13 @@
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { vBngOnUiNav } from "@/common/directives"
+import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"
 import * as ms from "./mapstations.js"
+import * as mp from "./mapplants.js"
+import * as ma from "./mapaircraft.js"
 import * as sm from "./mapsearch.js"
+import * as st from "./mapstops.js"
 import layerData from "./maplayers.js"
 import { BngSelect } from "@/common/components/base"
 
@@ -516,10 +603,12 @@ function engineLua(script, cb) {
 }
 
 // ---- state from Lua (every second) -------------------------------------------------------
+let gpsWrites = 0       // GPS writes sent (sendGps): a poll sent before one has the GPS from before it (st.adoptPoll)
 function poll() {
+  const writes = gpsWrites
   engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", s => {
     if (!s) { state.value = { places: [], recent: [], missing: true }; return }
-    state.value = { ...s, places: toArray(s.places), recent: toArray(s.recent) }
+    state.value = st.adoptPoll({ ...s, places: toArray(s.places), recent: toArray(s.recent) }, state.value, writes, gpsWrites)
     if (!s.others && playersPanel.value) closePlayers()   // (out of the session: not open again by itself in the next)
     if (followingPlayer()) {
       const o = followedPlayer.value
@@ -546,7 +635,7 @@ function centreOn(lat, lon, z) {
 // http request, even to 127.0.0.1): beamngEarth_settings.mapTiles reports which are there and asks for the rest.
 // Layers (the Layers panel, remembered): the base map, "sat" (the imagery) or "map" (EOX terrain-light), and the
 // "labels" overlay (EOX overlay_bright: roads and names, transparent PNG) over it.
-const TILE_DIR = "/temp/beamngEarth/maptiles/"
+const TILE_DIR = "/temp/beamngEarth/maptiles2/"      // (server maptiles.MAP_DIR)
 function stored(key, def) { try { const v = localStorage.getItem(key); return v === null ? def : v } catch (e) { return def } }
 function store(key, v) { try { localStorage.setItem(key, v) } catch (e) { /* storage blocked: not kept */ } }
 const BASE_LAYERS = new Set(["sat", "map", "dark"])
@@ -1290,12 +1379,71 @@ onUnmounted(() => {
   mapSlot.seq++; nearSlot.seq++; nearSearchState.gen++
   clearTimeout(stationTimer); clearTimeout(mapSlot.timer); clearTimeout(nearSlot.timer); clearTimeout(nearSearchState.retry)
 })
+// ---- power plants (server powerplants.py map_items: the bundled index, no download): asked PLANT_ASK_MS after the view
+// stops moving
+const plantsOn = ref(stored("beamngEarth.map.plants", "0") === "1")
+watch(plantsOn, on => store("beamngEarth.map.plants", on ? "1" : "0"), { flush: "sync" })
+const plantItems = shallowRef([])
+const PLANT_ASK_MS = 400
+let plantTimer = null, plantPoll = null, plantGen = 0
+function askPlants() {
+  plantTimer = null
+  clearTimeout(plantPoll)
+  const v = view.value
+  if (!plantsOn.value || v.z < mp.ICON_Z) { plantItems.value = []; return }
+  const gen = ++plantGen
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlants and beamngEarth_settings.uiPlants(${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(mp.radiusKm(v, w.value, h.value))}) or nil`, r => {
+    if (gen !== plantGen || !r || !r.id) return
+    let tries = 0
+    const poll = () => {
+      engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlantsResult(${r.id}) or nil`, res => {
+        if (gen !== plantGen) return
+        if (res) { plantItems.value = toArray(res.items); return }
+        if (++tries < STATION_POLL_TRIES) plantPoll = setTimeout(poll, STATION_POLL_MS)
+      })
+    }
+    plantPoll = setTimeout(poll, STATION_POLL_MS)
+  })
+}
+function schedulePlants(ms_) {
+  clearTimeout(plantTimer)
+  plantTimer = setTimeout(askPlants, ms_)
+}
+watch([view, w, h], () => { if (plantsOn.value) schedulePlants(PLANT_ASK_MS) })
+watch(plantsOn, () => schedulePlants(0), { immediate: true })
+onUnmounted(() => { clearTimeout(plantTimer); clearTimeout(plantPoll) })
+const plantMarkers = computed(() => {
+  const v = view.value
+  const shown = mp.visible(plantItems.value, v.z)
+    .map(i => { const s = screen(i.lat, i.lon); return { ...i, sx: s.x, sy: s.y } })
+    .filter(m => onScreen({ x: m.sx, y: m.sy }))
+  return v.z >= mp.LABEL_Z ? ms.labels(shown, ms.LABEL_Z, w.value, h.value) : shown.map(m => ({ ...m, showLabel: false }))
+})
 const stationMarkers = computed(() => {
   const v = view.value
   const shown = ms.visible(stationItems.value, { fuel: fuelOn.value, ev: evOn.value, z: v.z })
     .map(i => { const s = screen(i.lat, i.lon); return { ...i, sx: s.x, sy: s.y } })
     .filter(m => onScreen({ x: m.sx, y: m.sy }))
   return ms.labels(shown, v.z, w.value, h.value)
+})
+// ---- the live air traffic (airtraffic.lua mapItems through settings.uiAirTraffic): asked every ma.POLL_MS while the
+// map is open; the layer's switch shows only while the feature is on
+const airOn = ref(stored("beamngEarth.map.air", "1") === "1")
+watch(airOn, on => store("beamngEarth.map.air", on ? "1" : "0"), { flush: "sync" })
+const airFeature = ref(false)
+const airItems = shallowRef([])
+function pollAir() {
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiAirTraffic and beamngEarth_settings.uiAirTraffic(${airOn.value ? "true" : "false"}) or nil`, r => {
+    airFeature.value = !!(r && r.status && r.status.on)
+    airItems.value = (r && Array.isArray(r.items)) ? r.items : []
+  })
+}
+const airTimer = setInterval(pollAir, ma.POLL_MS)
+pollAir()
+onUnmounted(() => clearInterval(airTimer))
+const airMarkers = computed(() => {
+  if (!airOn.value || !airFeature.value) return []
+  return ma.markers(airItems.value, view.value.z, screen, onScreen)
 })
 // Nearest for the car (finder.lua: its kind, the GPS, the message saying where)
 function nearestStation() {
@@ -1318,6 +1466,88 @@ function ctxNearest() {
     scheduleStations(0)
   }, { limitMs: NEAR_FROM_HERE_MS })
 }
+
+// Regional debug providers share one bounded, opt-in query and canvas renderer.
+const debugEl = ref(null)
+const debugOn = ref(false)
+// the overlay only with cliffs available on the server (BNE_CLIFFS) or its BNE_CLIFFS_DEBUG (asked when the map opens)
+const debugAvail = ref(false)
+function askDebugAvail() {
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiCliffDebugAvailable and beamngEarth_settings.uiCliffDebugAvailable() or false`,
+            r => { debugAvail.value = r === true; if (!debugAvail.value) debugOn.value = false })
+}
+const debugMode = ref("cliff_regions")
+const debugOptions = ref([
+  { label: "Natural cliff regions", value: "cliff_regions" },
+  { label: "Generated cliffs & road cuts", value: "cliff_generated" },
+  { label: "Cliff outcrops & rubble", value: "cliff_rocks" },
+  { label: "Road-cut material regions", value: "cliff_cuts" },
+])
+const debugData = ref(null), debugMessage = ref("")
+const debugTitle = computed(() => debugOptions.value.find(o => o.value === debugMode.value)?.label || "Cliff placement")
+let debugTimer = null, debugPoll = null, debugSeq = 0, debugFrame = null
+function scheduleDebug(delay = 350) {
+  clearTimeout(debugTimer)
+  debugTimer = setTimeout(askDebug, delay)
+}
+function askDebug() {
+  if (!debugOn.value) return
+  const v = view.value, box = mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0)
+  const [west, south, rawEast, north] = box
+  const east = rawEast < west ? rawEast + 360 : rawEast
+  const seq = ++debugSeq
+  clearTimeout(debugPoll)
+  debugMessage.value = "Loading placement rules…"
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiDebugMap and beamngEarth_settings.uiDebugMap(${luaStr(debugMode.value)},${south},${west},${north},${east}) or nil`, r => {
+    if (seq !== debugSeq) return
+    if (!r?.id) {
+      debugMessage.value = r?.error || "Connect to the companion server to view debug overlays."
+      scheduleDebug(5000)
+      return
+    }
+    let tries = 0
+    const poll = () => engineLua(`beamngEarth_settings.uiDebugMapResult(${r.id})`, result => {
+      if (seq !== debugSeq) return
+      if (!result) {
+        if (++tries < 50) debugPoll = setTimeout(poll, 100)
+        else { debugMessage.value = "No response from the server. Retrying…"; scheduleDebug(5000) }
+        return
+      }
+      debugMessage.value = result.error || result.note || ""
+      if (!result.error) {
+        debugData.value = result
+        if (result.layers?.length) debugOptions.value = result.layers.map(o => ({ label: o.label, value: o.id }))
+      }
+      scheduleDebug(5000)
+    })
+    debugPoll = setTimeout(poll, 50)
+  })
+}
+function drawDebug() {
+  debugFrame = null
+  const ctx = debugEl.value?.getContext("2d")
+  if (!ctx) return
+  ctx.clearRect(0, 0, w.value, h.value)
+  if (!debugOn.value || !debugData.value) return
+  paintDebugFeatures(ctx, debugData.value, {
+    screen, width: w.value, world: 256 * Math.pow(2, view.value.z),
+    alpha: ["cliff_generated", "cliff_rocks"].includes(debugMode.value) ? 0.68 : 0.28,
+  })
+}
+function queueDebugDraw() {
+  if (debugFrame === null) debugFrame = requestAnimationFrame(drawDebug)
+}
+watch([view, w, h], () => { if (debugOn.value) { scheduleDebug(); nextTick(queueDebugDraw) } })
+watch([debugData, debugOn], () => nextTick(queueDebugDraw))
+watch([debugOn, debugMode], () => {
+  debugSeq++; clearTimeout(debugTimer); clearTimeout(debugPoll)
+  debugData.value = null; debugMessage.value = ""
+  if (debugOn.value) scheduleDebug(0)
+})
+onUnmounted(() => {
+  debugSeq++; clearTimeout(debugTimer); clearTimeout(debugPoll)
+  if (debugFrame !== null) cancelAnimationFrame(debugFrame)
+})
 
 // the bumpers: off -> each view in turn -> off
 function cycleCache(dir) {
@@ -1395,6 +1625,9 @@ const areaMsg = ref(""), areaMsgError = ref(false)
 const confirmAreaId = ref(null)
 let areaSeq = 0, areaTimer = null, confirmAreaTimer = null
 const areaList = computed(() => toArray(areas.value && areas.value.areas))
+// an answer for the dialog of this areaSeq (an estimate, its polls, the Pre-cache confirmation and its polls): Cancel and
+// a newer estimate bump areaSeq, so a late answer leaves the dialog shown since alone
+function areaLive(seq) { return seq === areaSeq && !!areaAsk.value }
 const selectHint = computed(() => (areaAsk.value ? "X: pre-cache this area · B: cancel"
   : padMode.value ? (boxStart.value ? "A: the other corner · B: cancel" : "A: one corner of the area · B: cancel")
     : "Drag a box over the area to download · Esc: cancel"))
@@ -1494,13 +1727,14 @@ function askRoute(half) {
   areaAsk.value = { route: true, half, plan: null, error: "" }
   areaName.value = state.value.gps && state.value.gps.name ? String(state.value.gps.name).slice(0, 60) : ""
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiRoutePlan and beamngEarth_settings.uiRoutePlan(${half}, ${luaStr(areaMode())}) or nil`, r => {
-    if (seq !== areaSeq || !areaAsk.value) return
+    if (!areaLive(seq)) return
     if (!r || r.error || !r.id) { areaAsk.value = { ...areaAsk.value, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
+    areaAsk.value = { ...areaAsk.value, gpsRev: r.gpsRev }     // (the GPS leg it estimates: confirmArea sends it back)
     let tries = 0
     const poll = () => {
-      if (seq !== areaSeq || !areaAsk.value) return
+      if (!areaLive(seq)) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaPlanResult(${r.id}) or nil`, res => {
-        if (seq !== areaSeq || !areaAsk.value) return
+        if (!areaLive(seq)) return
         if (!res) {
           if (++tries < 200) setTimeout(poll, 150)
           else areaAsk.value = { ...areaAsk.value, error: "No answer from the companion server" }
@@ -1521,13 +1755,13 @@ function askArea(again) {
   areaAsk.value = { box: b, plan: null, error: "" }
   if (!again) areaName.value = ""
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaPlan and beamngEarth_settings.uiAreaPlan(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaMode())}) or nil`, r => {
-    if (seq !== areaSeq || !areaAsk.value) return
+    if (!areaLive(seq)) return
     if (!r || r.error || !r.id) { areaAsk.value = { ...areaAsk.value, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
     let tries = 0
     const poll = () => {
-      if (seq !== areaSeq || !areaAsk.value) return
+      if (!areaLive(seq)) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaPlanResult(${r.id}) or nil`, res => {
-        if (seq !== areaSeq || !areaAsk.value) return
+        if (!areaLive(seq)) return
         if (!res) {
           if (++tries < 100) setTimeout(poll, 150)
           else areaAsk.value = { ...areaAsk.value, error: "No answer from the companion server" }
@@ -1546,17 +1780,23 @@ const areaHosts = computed(() => {
 function confirmArea() {
   const a = areaAsk.value
   if (!a || !a.plan || !a.plan.ok || a.busy) return
+  const seq = areaSeq      // (Cancel stays enabled while busy: its answers then come too late, as do a newer estimate's)
   areaAsk.value = { ...a, busy: true }
   const b = a.box
   const call = a.route
-    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"})`
+    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"})`
     : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"})`
   engineLua(`beamngEarth_settings and ${call} or nil`, r => {
+    if (!areaLive(seq)) return
+    if (r && r.stale && a.route) { askRoute(a.half); return }   // (the GPS changed: estimated again)
     if (!r || r.error) { areaAsk.value = { ...a, busy: false, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
     let tries = 0
     const poll = () => {
+      if (!areaLive(seq)) return
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaResult(${r.id}) or nil`, res => {
+        if (!areaLive(seq)) return
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: "No answer from the companion server" }; return }
+        if (!res.ok && res.stale && a.route) { askRoute(a.half); return }   // (another leg since: estimated again)
         if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
         cancelSelect()
         panelOpen.value = true
@@ -1716,7 +1956,7 @@ function onContext(ev) {
   const p = localXY(ev)
   const v = view.value
   const ll = mm.fromScreen(p.x, p.y, v.lat, v.lon, v.z, w.value, h.value)
-  ctx.value = { x: Math.min(p.x, w.value - 210), y: Math.min(p.y, h.value - 170), lat: ll.lat, lon: ll.lon }
+  ctx.value = { x: Math.min(p.x, w.value - 210), y: Math.min(p.y, h.value - 250), lat: ll.lat, lon: ll.lon }
 }
 function closeCtx() { ctx.value = null }
 // picked from the right-click menu: straight away (a second "Teleport here?" with the same choices was one click too
@@ -1781,15 +2021,67 @@ function ctxGps() {
   closeCtx()
   setGps(c.lat, c.lon, "")
 }
-function setGps(lat, lon, name, then) {
-  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${luaNum(lat)}, ${luaNum(lon)}, ${luaStr(name || "")}) or nil`, r => {
-    if (r && r.ok) {
-      state.value = { ...state.value, gps: { lat, lon, name, planning: true } }
-      routePts.value = []
-      routeVersion = 0
-      if (then) then()
+function ctxStop() {
+  if (!ctx.value) return
+  const c = ctx.value
+  closeCtx()
+  addStopAt(c.lat, c.lon, "")
+}
+// The route's stops (tq250, GitHub #935 / #886): gps.lua keeps them (its waypoints still ahead, read back every poll);
+// every change sends the whole list again with the destination (settings.uiMapRoute: one new plan).
+const stops = computed(() => st.toStops(state.value.gps && state.value.gps.waypoints))
+const stopRows = computed(() => {
+  const g = state.value.gps
+  return g && stops.value.length ? st.legRows(g.legs, stops.value.length, g.remaining, g.eta, g.queue) : null
+})
+const stopMarkers = computed(() => {
+  view.value; w.value; h.value
+  return stops.value.map((s, i) => { const p = screen(s.lat, s.lon); return { n: i + 1, name: s.name, sx: p.x, sy: p.y } })
+    .filter(m => onScreen({ x: m.sx, y: m.sy }))
+})
+// Every GPS write (tq257): points, the stops and the destination last (one: a plain destination; none: Clear), sent
+// with the GPS state's revision the page has (st.currentRev) through settings.uiMapRoute. Taken: the page adopts the
+// answer's revision and gps (null: cleared). Stale (the GPS changed meanwhile: a stop passed, arrived, another edit):
+// nothing written, said, and the page polls the GPS's state at once.
+function sendGps(points, gps, then) {
+  const call = st.routeCall(points, st.currentRev(state.value))
+  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? "The GPS is not ready yet" : "Not a place on the map"); poll(); return }
+  gpsWrites++
+  engineLua(call, r => {
+    if (!r || !r.ok) {
+      showToast((r && r.error) || "The GPS could not take the stops")
+      if (r && r.stale) poll()
+      return
     }
+    state.value = { ...state.value, gpsRev: r.rev, gps: gps && { ...gps, stopsRev: r.rev } }
+    routePts.value = []
+    routeVersion = 0
+    if (then) then()
   })
+}
+function sendRoute(list, dest, then) {
+  sendGps(st.routePoints(list, dest), { ...(state.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
+    waypoints: list, legs: null, remaining: null, eta: null, planning: true }, then)
+}
+function addStopAt(lat, lon, name) {
+  const g = state.value.gps
+  const r = st.addStop(stops.value, { lat, lon: mm.wrapLon(lon), name }, g)
+  if (r.error) { showToast(r.error); return }
+  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(`Stop ${r.stops.length} added`))
+}
+function gpsDest() { const g = state.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
+function removeStopAt(i) { if (state.value.gps) sendRoute(st.removeStop(stops.value, i), gpsDest()) }
+function moveStopAt(i, dir) { if (state.value.gps) sendRoute(st.moveStop(stops.value, i, dir), gpsDest()) }
+function clearStops() { if (state.value.gps) sendRoute([], gpsDest()) }
+// A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
+function setGps(lat, lon, name, then, plain) {
+  if (!plain && stops.value.length) {
+    const c = st.checkDest(stops.value, { lat, lon })
+    if (c.error) return showToast(c.error)
+    return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
+  }
+  const p = st.place(lat, lon, name)
+  sendGps([p], { lat: p.lat, lon: p.lon, name, planning: true }, then)
 }
 // the car drives itself along the route; turned on, the map closes so the drive can be watched
 function setAutodrive(on) {
@@ -1799,11 +2091,14 @@ function setAutodrive(on) {
     if (r.autodrive && !embedded) close()
   })
 }
+function toggleAvoidHighways() {          // (the GPS plans the route again by itself: gps.lua)
+  const on = !state.value.gps.avoidHighways
+  engineLua(`beamngEarth_settings.uiSet('routeAvoidHighways', ${on})`)
+  state.value.gps.avoidHighways = on
+}
 function clearGps() {
   closeCtx()
-  engineLua("beamngEarth_settings and beamngEarth_settings.uiMapGps(nil) or nil", () => {
-    state.value = { ...state.value, gps: null }
-  })
+  sendGps([], null)
 }
 // the planned route (server routing.py), fetched when its version changes; drawn done (grey) / ahead (blue)
 const routePts = ref([])
@@ -1846,7 +2141,8 @@ const elevStats = computed(() => {
   const line = pts.map(p => `${xs(p[0]).toFixed(1)},${ys(p[1]).toFixed(1)}`).join(" ")
   const remaining = state.value.gps && state.value.gps.remaining
   const frac = remaining != null ? Math.max(0, Math.min(1, 1 - remaining / total)) : 0
-  return { line, area: `0,${ELEV_H} ${line} ${ELEV_W},${ELEV_H}`, minE, maxE, up, down, markerX: xs(frac * total) }
+  const ticks = st.stopTicks(state.value.gps && state.value.gps.legs, total).map(d => xs(d).toFixed(1))
+  return { line, area: `0,${ELEV_H} ${line} ${ELEV_W},${ELEV_H}`, minE, maxE, up, down, markerX: xs(frac * total), ticks }
 })
 function routePath(from, to) {
   const pts = routePts.value.slice(from, to)
@@ -1900,7 +2196,10 @@ function goTo(lat, lon, name) {
 const MAP_WAIT_TRIES = 100      // x 150 ms: longer than the server's own limit (geocode.py ENTER_DEADLINE_S)
 const searching = ref(false), searchWide = ref(false), categoriesOpen = ref(false)
 const searchFocused = ref(false)
-const searchToolsVisible = computed(() => searchFocused.value || !!query.value.trim())
+// A picked result keeps its name in the box but closes the chips panel (it covered the GPS bar, user report 2026-12-04);
+// focusing or editing the field, or clearing it, brings the chips back.
+const searchPicked = ref(false)
+const searchToolsVisible = computed(() => (searchFocused.value || !!query.value.trim()) && !searchPicked.value)
 // Before category chips, search attribution was shown whenever results were visible. Preserve that case.
 const searchPanelVisible = computed(() => searchToolsVisible.value || !!results.value.length || searching.value || !!searchMsg.value)
 function searchFocusOut(event) {
@@ -1985,6 +2284,7 @@ function liveSearch(full = false) {
 }
 watch(query, () => {
   if (skipSearchWatch) { skipSearchWatch = false; return }
+  searchPicked.value = false     // the user edited the text
   // Invalidate as soon as text changes, not 300 ms later: a stale answer must never replace this query.
   searchSeq++
   clearTimeout(searchTimer)
@@ -2010,7 +2310,7 @@ function dismissSearch() {
   searchMsg.value = moreFor.value = ''
   fullText = ''
 }
-function clearSearch() { dismissSearch(); query.value = '' }
+function clearSearch() { dismissSearch(); searchPicked.value = false; query.value = '' }
 
 async function searchCategory(category) {
   if (query.value !== category.query) {
@@ -2097,7 +2397,7 @@ function onSearch() {
   })
 }
 
-function pickResult(r) {
+function pickResult(r, asStop) {
   searchSeq++
   clearTimeout(searchTimer)
   clearTimeout(searchPollTimer)
@@ -2109,10 +2409,20 @@ function pickResult(r) {
   fullText = ''
   const name = r.name || ""
   if (query.value !== name) { skipSearchWatch = true; query.value = name }
+  searchPicked.value = true       // the chips panel closes, the name stays in the box
+  searchFocused.value = false
+  categoriesOpen.value = false
+  // the input or a row/chip of the search held the focus (or it was nowhere): it goes to the map root, whose keys
+  // (Esc, the pad) stay reachable; the list's rows go with this pick, so a focused row would drop it to the body
+  const act = document.activeElement
+  const lost = !act || act === document.body || (searchEl.value && act === searchEl.value) || !!(act.closest && act.closest(".search"))
+  if (searchEl.value && searchEl.value.blur) searchEl.value.blur()
+  if (lost && rootEl.value && rootEl.value.focus) rootEl.value.focus({ preventScroll: true })
   const label = r.detail ? `${name}, ${r.detail}` : name
   follow.value = false
   view.value = { lat: r.lat, lon: r.lon, z: Math.max(view.value.z, 13) }
-  setGps(r.lat, r.lon, label)      // a search result: the route there (Teleport: the GPS box or right-click)
+  if (asStop) addStopAt(r.lat, r.lon, label)     // its "+ Stop": a stop before the destination
+  else setGps(r.lat, r.lon, label)      // a search result: the route there (Teleport: the GPS box or right-click)
 }
 
 // ---- teleport ------------------------------------------------------------------------------
@@ -2179,6 +2489,7 @@ onMounted(() => {
   }
   viewEl.value.addEventListener("mousemove", onHover)
   engineLua("if beamngEarth_settings and beamngEarth_settings.mapOpened then beamngEarth_settings.mapOpened(true) end")
+  askDebugAvail()
   poll()
   pollTimer = setInterval(poll, 1000)
   nextTick(() => rootEl.value && rootEl.value.focus())
@@ -2340,6 +2651,14 @@ const fmtLatLon = mm.fmtLatLon
   font-size: 13px; border-radius: 50%; background: rgba(20, 24, 28, 0.85); border: 2px solid #f0a020;
 }
 .marker.station.ev .station-icon { border-color: #3cc8ff; }
+.marker.station.plant .station-icon { border-color: #f2d22e; }
+.marker.station.plant.closed { opacity: 0.55; }
+.marker.aircraft { cursor: pointer; z-index: 3; }
+.marker.aircraft .aircraft-icon {
+  position: absolute; left: -11px; top: -11px; width: 22px; height: 22px;
+  fill: #ffd84a; stroke: rgba(0, 0, 0, 0.8); stroke-width: 1.2px;
+}
+.marker.aircraft.ground .aircraft-icon { fill: #b9c2cc; width: 16px; height: 16px; left: -8px; top: -8px; }
 .marker.place .pin {
   position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%;
   background: #ff9a3c; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
@@ -2537,6 +2856,27 @@ const fmtLatLon = mm.fmtLatLon
 .map-grid .route-line { stroke: #3aa0ff; stroke-width: 5; }
 .map-grid .route-done { stroke: rgba(200, 200, 200, 0.6); stroke-width: 4; }
 .marker.gps { z-index: 3; }
+.marker.stop { z-index: 3; }
+.marker.stop .stop-pin {
+  position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  border: 2px solid #36a3ff; color: #0d3a66; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+.gps-stops { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid #2a3a4a; padding-top: 5px; }
+.gps-stop { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.stop-num {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; background: #fff; color: #0d3a66; font-size: 10px;
+  font-weight: 700; line-height: 16px; text-align: center;
+}
+.stop-num.dest { background: #36a3ff; color: #fff; }
+.stop-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-btn.small.stop-btn { padding: 1px 5px; font-size: 10px; }
+.elev-stop { stroke: rgba(255, 255, 255, 0.55); stroke-width: 1; stroke-dasharray: 2 2; }
+.result-stop {
+  flex-shrink: 0; margin-left: auto; padding: 1px 6px; border: 1px solid #36a3ff; border-radius: 3px; color: #9fd3ff;
+  font-size: 10px; cursor: pointer;
+}
+.result-stop:hover { background: rgba(54, 163, 255, 0.3); }
 .marker.gps .flag {
   position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50% 50% 50% 0;
   transform: rotate(-45deg); background: #36a3ff; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
@@ -2578,4 +2918,9 @@ const fmtLatLon = mm.fmtLatLon
 .map-bottom.beside-panel .attribution { max-width: 100%; }
 .map-view { bottom: 0; }
 .earth-map.embedded .map-bottom { bottom: 6px; }
+.debug-canvas { position: absolute; inset: 0; pointer-events: none; }
+.debug-legend { position: absolute; right: 12px; bottom: calc(6.5vh + 40px); z-index: 9; width: min(330px, calc(100% - 24px)); box-sizing: border-box; padding: 12px; background: #202832; color: #edf1f5; border: 1px solid #64707c; border-radius: 4px; font-size: 12px; max-height: 40%; overflow: auto; }
+.debug-legend.beside-panel { right: 386px; max-width: calc(100% - 398px); }
+.debug-legend .cache-legend-row { white-space: normal; }
+.debug-note { margin-top: 8px; color: #c7d0d9; line-height: 1.45; }
 </style>

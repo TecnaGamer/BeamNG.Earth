@@ -45,13 +45,16 @@ def runs(frame, rows, blockers, box, elev):
             if len(group) < 2:
                 continue
             source = np.c_[centres[group], z[group], normals[group], station[group]]
+            bands = getattr(elev, "content_bands", None)
+            if bands and bands.intersects(centres[group], .5):
+                continue
             for piece in roads.clip_polyline(source, *box):
                 piece = piece[np.r_[True, dnp.norm(np.diff(piece[:, :2], axis=0), axis=1) > 1e-6]]
                 if len(piece) < 2:
                     continue
                 ticks = np.arange(np.ceil(piece[0, 5]/POST_SPACING)*POST_SPACING,
                                   piece[-1, 5]+1e-7, POST_SPACING)
-                posts = np.column_stack([np.interp(ticks, piece[:, 5], piece[:, d]) for d in range(5)])
+                posts = np.column_stack([dnp.interp(ticks, piece[:, 5], piece[:, d]) for d in range(5)])
                 # One owner for posts at a shared tile edge; wires meet exactly.
                 posts = posts[(posts[:, 0] >= box[0]) & (posts[:, 0] < box[2]) &
                               (posts[:, 1] >= box[1]) & (posts[:, 1] < box[3])]

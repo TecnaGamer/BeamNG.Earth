@@ -25,6 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import deshadow as ds  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import standins  # noqa: E402  (a second global layer for the golden renders, "s2other")
 
 RES_F = 1.92                # fine pixel (z16 at ~36 N)
 F = 4                       # fine px per grid cell (z14)
@@ -444,9 +446,19 @@ class DeshadowObjectTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def copy_cache(self):
+    def copy_cache(self, region=None):
+        """A copy of the class cache (region: only that region's finished files). setUpClass's worker and fetches can
+        still be writing in it (im.close() only signals): a temporary file ("<path>[.<thread>].tmp", deshadow and
+        imagery atomic writes) listed and then renamed made copytree raise; a finished file is only ever replaced
+        whole (os.replace), so the copy skips the temporary names."""
         dst = tempfile.mkdtemp(dir=self.tmp.name)
-        shutil.copytree(self.cache, dst, dirs_exist_ok=True)
+        if region is None:
+            shutil.copytree(self.cache, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.tmp"))
+            return dst
+        rel = os.path.join("deshadow", ds.SOURCE, str(ds.REGION_Z), str(region[0]))
+        os.makedirs(os.path.join(dst, rel))
+        for name in (f"{region[1]}.json", f"{region[1]}.npz"):
+            shutil.copy2(os.path.join(self.cache, rel, name), os.path.join(dst, rel, name))
         return dst
 
     def test_region_fitted_in_the_background(self):
@@ -612,7 +624,12 @@ class DeshadowObjectTest(unittest.TestCase):
             shutil.rmtree(f)        # (the finished pyramid's relit tiles too)
         d = ds.Deshadow(root, FakeDem(block=gate), "full", wait_s=0)
         heard, done = [], threading.Event()
-        d.add_listener(lambda rk, changed: (heard.append((rk, changed, threading.current_thread().name)), done.set()))
+
+        def listener(rk, changed):
+            heard.append((rk, changed, threading.current_thread().name))
+            if rk == RK:
+                done.set()
+        d.add_listener(listener)
         im = RegionImagery(os.path.join(root, "imagery"), deshadow=d, tone=0.0)
         d.prepare(*region_xy(1800, -4000))
         pending = set()
@@ -622,7 +639,10 @@ class DeshadowObjectTest(unittest.TestCase):
         self.assertIsNone(d.status(RK))
         gate.set()
         self.assertTrue(done.wait(120))
-        self.assertEqual(heard, [(RK, True, "deshadow")])
+        # (the worker goes on with the queued neighbours meanwhile: one already on disk, from setUpClass's worker, is
+        # reported at once, deshadow._report; so only the region under test is checked here. The neighbour report:
+        # test_region_on_disk_reported_once)
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, True, "deshadow")])
         self.assertIs(d.status(RK), True)
         pending = set()
         rgb, used = im.render(self.frame, *self.square, pending=pending)
@@ -631,11 +651,37 @@ class DeshadowObjectTest(unittest.TestCase):
         self.assertTrue((rgb == self.relit).all())
         # without pending= (or beyond REQUEST_M) nothing is reported
         self.assertIsNone(d.pending_region((im.chain[0], 9, 0, 0), None))
-        far = ds.Deshadow(root, FakeDem(fail=True), "full", wait_s=0)
+        d.close()
+        d._thread.join(60)              # (every report the worker made is in heard)
+        self.assertFalse(d._thread.is_alive())
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, True, "deshadow")], "the region reported once")
+        self.assertEqual({h[2] for h in heard}, {"deshadow"}, "listeners are called on the worker thread")
+        far =ds.Deshadow(root, FakeDem(fail=True), "full", wait_s=0)
         far._center = (0.0, 0.0)            # an anchor far away: the test region is beyond REQUEST_M
         key = (im.chain[0], 14, RK[0] * 4, RK[1] * 4)
         self.assertIsNone(far.pending_region(key, imagery.as_tile(np.zeros((256, 256, 3), np.uint8) + 7)))
         far.close()
+
+    def test_region_on_disk_reported_once(self):
+        """A queued region whose parameters are already on disk (an earlier session) is reported to the listeners
+        once, from the worker, as a computed one is (deshadow._report: a texture rendered while it was queued waits
+        for that report, earthd cm_waiting); queued twice before the worker gets to it, still once."""
+        root = self.copy_cache(RK)          # (setUpClass computed RK: on disk, relights; only its files)
+        dem = FakeDem(fail=True)            # (a recompute would fail: no report, and RK would not say True)
+        d = ds.Deshadow(root, dem, "full", wait_s=0)
+        heard, done = [], threading.Event()
+        d.add_listener(lambda rk, changed: (heard.append((rk, changed, threading.current_thread().name)), done.set()))
+        with d._lock:
+            d._enqueue(RK)
+            d._enqueue(RK)
+            self.assertEqual([e[2] for e in d._queue], [RK], "queued once")     # (the worker waits for the lock)
+        self.assertTrue(done.wait(30))
+        d.close()
+        d._thread.join(30)                  # (the worker exits only between regions: no report still to come)
+        self.assertFalse(d._thread.is_alive())
+        self.assertEqual(heard, [(RK, True, "deshadow")])
+        self.assertEqual(dem.calls, 0, "loaded from disk, not computed")
+        self.assertIs(d.status(RK), True)
 
     def test_gated_region_unchanged_status(self):
         root = tempfile.mkdtemp(dir=self.tmp.name)
@@ -647,10 +693,11 @@ class DeshadowObjectTest(unittest.TestCase):
         d.prepare(*region_xy(1800, -4000))
         self.assertFalse(d.region(RK).params["ok"])     # waits for the worker
         for _ in range(200):
-            if heard:
+            if any(h[0] == RK for h in heard):
                 break
             time.sleep(0.01)
-        self.assertEqual(heard, [(RK, False)])          # gated off: tiles rendered raw stay right
+        # gated off: tiles rendered raw stay right (the queued neighbours are reported too as each is done: RK's only)
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, False)])
         self.assertIs(d.status(RK), False)
 
 
@@ -667,10 +714,15 @@ class SeededImagery(imagery.Imagery):
         return imagery.as_tile(rng.integers(0, 256, (256, 256, 3), dtype=np.uint8))
 
 
+# The default chain with a second global layer before EOX 2016 (EOX 2023 there until 2026-11-23; the stand-in "s2other"
+# has its name's length, which seeds the noise: the same pixels)
+GOLDEN_CHAIN = tuple(n for d in imagery.DEFAULT_CHAIN for n in ((standins.ALT, "eox2016") if d == "eox2016" else (d,)))
+
+
 def golden(**kw):
     h = hashlib.sha256()
     with tempfile.TemporaryDirectory() as d:
-        im = SeededImagery(d, **kw)
+        im = SeededImagery(d, chain=GOLDEN_CHAIN, **kw)
         f = geodesy.EnuFrame(36.5785, -118.2923)
         for (x0, y0, size, px) in [(0, 0, 64, 256), (-12000, 300, 64, 256), (-2000, -3000, 512, 256),
                                    (-9000, 5000, 4096, 512), (-40000, -20000, 32768, 256)]:
@@ -683,9 +735,10 @@ def golden(**kw):
 
 class FlagOffTest(unittest.TestCase):
     # sha256 of these renders by the imagery code without the de-shadow hook: the finished pyramid's (geotiles phase 3a,
-    # 2026-10-29: the tone curve per source tile, kept as JPEGs; before it, commit 6465d26's a280901f / b9ef73bd)
-    GOLDEN = {1.0: "f0b36dae73d66c9d15d056a6bfbf4b37aee3e0af42ccc53e1de4bdd208790b3c",
-              0.0: "a8c2eedb16fa69f148c11b613099c8d7501e60a2a9cbef2fa1cc48f420a01e47"}
+    # 2026-10-29: the tone curve per source tile, kept as JPEGs; before it, commit 6465d26's a280901f / b9ef73bd;
+    # 2026-11-23: the stand-in layer's name in the per-source counts, the pixels those of f0b36dae / a8c2eedb)
+    GOLDEN = {1.0: "b623879eeec89ebce3aac0ec36f947eb1fdc4c7cc1721a02ca3c57b94495918b",
+              0.0: "f647e1532b661e6941b08883ed71f47f5d5b57f9ad4bde2bad24d4b152828eac"}
 
     def test_render_byte_identical_without_deshadow(self):
         for tone, digest in self.GOLDEN.items():
@@ -703,16 +756,19 @@ class FlagOffTest(unittest.TestCase):
             self.assertIs(s2.imagery.deshadow, s2.deshadow)
             self.assertEqual(s2.deshadow.mode, "full")
             s2.imagery.close()
-            s3 = earthd.Server(tmp, os.path.join(tmp, "cache"), imagery=("eox2023",), deshadow="full")
+            s3 = earthd.Server(tmp, os.path.join(tmp, "cache"), imagery=("eox2016",), deshadow="full")
             self.assertIsNone(s3.deshadow)          # no USGS in the chain: nothing to de-shadow
             s3.imagery.close()
             with self.assertRaises(ValueError):
                 ds.Deshadow(tmp, None, "off")
 
     def test_cli_flag_defaults_off(self):
+        import earthargs
         import earthd
-        src = Path(earthd.__file__).read_text()
-        self.assertIn('ap.add_argument("--deshadow", choices=deshadowmod.MODES, default="off"', src)
+        # (earthd.main parses with earthargs.build_parser(parser_spec(), home): test_earthargs checks that)
+        ap = earthargs.build_parser(earthd.parser_spec(), "/home/x")
+        act = next(a for a in ap._actions if "--deshadow" in a.option_strings)
+        self.assertEqual((act.default, tuple(act.choices)), ("off", tuple(ds.MODES)))
         self.assertEqual(ds.MODES[0], "off")
 
 

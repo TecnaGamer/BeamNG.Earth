@@ -320,15 +320,19 @@ local function updateClouds(dt)
   local veh = getPlayerVehicle and getPlayerVehicle(0)
   if not veh or not scenetree.MissionGroup then return end
   local p = veh:getPosition()
+  -- (both coordinates read before lastPos is touched: it is nil or one whole earlier pair, never half of one, so a
+  -- failed read leaves it as it was, tq263 r263d)
+  local px, py = p.x, p.y
   -- rebase: the player jumps by kilometres in one frame without moving; shift the weather map too
-  if lastPos and ((p.x - lastPos.x) ^ 2 + (p.y - lastPos.y) ^ 2) > M.JUMP_M * M.JUMP_M
+  if lastPos and ((px - lastPos.x) ^ 2 + (py - lastPos.y) ^ 2) > M.JUMP_M * M.JUMP_M
     and rawget(_G, 'CloudLayer') and CloudLayer.getWeatherOffsetKm and CloudLayer.setWeatherOffsetKm then
     pcall(function()
       local off = CloudLayer.getWeatherOffsetKm()
-      CloudLayer.setWeatherOffsetKm(Point3F(M.shiftedOffsetKm(off, lastPos.x, lastPos.y, p.x, p.y)))
+      CloudLayer.setWeatherOffsetKm(Point3F(M.shiftedOffsetKm(off, lastPos.x, lastPos.y, px, py)))
     end)
   end
-  lastPos = { x = p.x, y = p.y }
+  if lastPos then lastPos.x, lastPos.y = px, py   -- (one table kept, not a new one a frame: tq263)
+  else lastPos = { x = px, y = py } end
   cloudTimer = cloudTimer + (dt or 0)
   if cloudTimer < M.CLOUD_CHECK_S then return end
   cloudTimer = 0

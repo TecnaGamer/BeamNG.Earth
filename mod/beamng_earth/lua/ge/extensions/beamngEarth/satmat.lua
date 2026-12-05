@@ -74,22 +74,46 @@ M.ASPHALT_FIELDS = {
   { 'useAnisotropic', '1' },
 }
 
--- The road mask beside a far tile's texture (its revision suffix dropped), or nil.
+-- The road mask beside a far tile's texture, one per revision (server surface.road_mask_name: a texture rendered again
+-- has its own mask, and the engine caches textures by path), or nil.
 function M.maskOf(texture)
   if type(texture) ~= 'string' then return nil end
-  local base = texture:gsub('_r%d+%.dds$', '.dds')
-  return (base:gsub('%.dds$', '_road.dds'))
+  return (texture:gsub('%.dds$', '_road.dds'))
+end
+
+-- The near/far ground border (the user, 2026-11-16: "the texture between the ground with collision vs no collision is
+-- very different ... noticeable in mountain areas"): a version 1.0 Material's legacy lighting drew the far tiles' shaded
+-- and mid-dark ground ~10-12 % darker than the same photo on the terrain block's v1.5 material (Stelvio, in game: block
+-- 105 luma, far tiles 94, the far tiles as v1.5 materials 106). The server now tags the tiles' DXT1 textures sRGB (a DX10
+-- header, BC1_UNORM_SRGB: server imagery.FAR_SRGB), which a v1.5 Material reads right (a plain DXT1 it reads as linear:
+-- washed out), so a texture tagged so gets a v1.5 Material; a plain one (an older server, BNE_FAR_SRGB=off, a tile kept
+-- from before) keeps the 1.0 Material it always had.
+M.SRGB_V15 = true
+local srgbOf, nSrgb = {}, 0     -- texture path -> its DDS header says sRGB (read once a path)
+function M.isSrgb(texture)
+  local v = srgbOf[texture]
+  if v ~= nil then return v end
+  local data = type(texture) == 'string' and readFile and readFile(texture)
+  v = type(data) == 'string' and data:sub(85, 88) == 'DX10'
+  if nSrgb >= 8192 then srgbOf, nSrgb = {}, 0 end
+  srgbOf[texture], nSrgb = v, nSrgb + 1
+  return v
 end
 
 -- Point material m at texture, with the asphalt layer where the tile has a road mask and world-locked UV1 (detail:
--- the layer's grain is laid out on it), and without it otherwise (a pooled material moves between tiles).
+-- the layer's grain is laid out on it), and without it otherwise (a pooled material moves between tiles); a v1.5
+-- Material for an sRGB texture or the road layer, else 1.0.
 local function setTexture(m, texture, detail)
   require('beamngEarth/texdbg').log('farTex', texture)
   m:setField('colorMap', 0, texture)
   local mask = M.maskOf(texture)
   local on = M.ASPHALT_LAYER and detail ~= false and mask ~= nil and FS:fileExists(mask)
+  local srgb = M.SRGB_V15 and M.isSrgb(texture)
   local v15 = tostring(m:getField('version', 0)) == '1.5'
-  if not on and not v15 then return end
+  if not on and not srgb then
+    if v15 then m:setField('version', 0, '1') ; m:setField('activeLayers', 0, '1') end
+    return
+  end
   m:setField('version', 0, '1.5')
   m:setField('baseColorMap', 0, texture)
   if on then
@@ -251,6 +275,13 @@ end
 -- Queue the material's switch to `texture` (far_retex, or a re-sent tile's newer revision). Returns
 -- false when there is no such material (a tile whose material is not created yet takes the texture
 -- from its own record when it is) or when `texture` is older than the one it shows or will show.
+-- A texture the server wrote less than RETEX_MIN_AGE_S ago is not assigned yet: the engine logged "Failed to create
+-- resource: /TEMP/.../FAR_..._R1.DDS" when colorMap was set ~0.2 s after the server hardlinked the file (FS:fileExists
+-- already true, nothing failed on our side, the tile stayed blurry); no engine call tells whether the assign took, so
+-- the switch waits instead (the age counts from the last request for that material).
+M.RETEX_MIN_AGE_S = 1.0
+M._now = function() return (os.clockhp or os.clock)() end
+local retexAt = {}
 function M.requestRetex(name, texture)
   local e = mats[name]
   if not e or type(texture) ~= 'string' or texture == '' then return false end
@@ -262,11 +293,16 @@ function M.requestRetex(name, texture)
     retexQ[rqT] = name
   end
   retexWant[name] = texture
+  retexAt[name] = M._now()
   return true
 end
 
--- Texture switches waiting.
-function M.hasRetex() return rqH <= rqT end
+-- Texture switches waiting and old enough (the queue's head decides: requests come in order).
+function M.hasRetex()
+  if rqH > rqT then return false end
+  local at = retexAt[retexQ[rqH]]
+  return at == nil or M._now() - at >= M.RETEX_MIN_AGE_S
+end
 
 -- Run the next texture switch (a governor unit 'retex'): colorMap + flush + reload. Returns true if a
 -- material was switched, false if the entry was stale (material deleted meanwhile, already on that
@@ -278,7 +314,7 @@ function M.retexNext()
   rqH = rqH + 1
   if rqH > rqT then retexQ, rqH, rqT = {}, 1, 0 end
   local want = retexWant[name]
-  retexWant[name] = nil
+  retexWant[name], retexAt[name] = nil, nil
   local e = mats[name]
   if not e or not want or want == e.texture then return false end
   -- the material took a later revision meanwhile (re-sent while unused: ref points it at the file at
@@ -342,8 +378,9 @@ function M.clearAll()
     if m then m:delete() end
   end
   mats, delQ, queued, nMats = {}, {}, {}, 0
-  retexQ, rqH, rqT, retexWant = {}, 1, 0, {}
+  retexQ, rqH, rqT, retexWant, retexAt = {}, 1, 0, {}, {}
   detailChecked = false
+  srgbOf, nSrgb = {}, 0
 end
 
 function M.count() return nMats end

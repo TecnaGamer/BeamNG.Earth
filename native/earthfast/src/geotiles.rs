@@ -286,7 +286,9 @@ pub fn geo_tile_of<'py>(py: Python<'py>, lat: PyReadonlyArray1<'py, f64>, lon: P
                         -> (Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>) {
     let (la, lo) = (lat.as_array(), lon.as_array());
     let m = la.len();
-    let (xs, ys): (Vec<i64>, Vec<i64>) = crate::release(py, m * 40, || (0..m).map(|i| tile_of(la[i], lo[i], z)).unzip());
+    // (each point's tile from its own coordinates, over par's threads for a block's million: the same on any number)
+    let (xs, ys): (Vec<i64>, Vec<i64>) =
+        crate::release(py, m * 40, || crate::par::map(m, |i| tile_of(la[i], lo[i], z)).into_iter().unzip());
     (xs.into_pyarray(py), ys.into_pyarray(py))
 }
 
@@ -351,7 +353,7 @@ pub fn geo_tiles_near(py: Python<'_>, lat0: f64, lon0: f64, z: u32, x: f64, y: f
     let f = Frame::new(lat0, lon0);
     // (a few tiles round a point: released only for a big radius; the call itself cost 5-28 ms waiting for the GIL
     // back behind the server's busy threads, .claude/work/rust_port_plan.md 1b)
-    let n_est = ((r / (40_075_016.0 / (1u64 << z) as f64)).powi(2) * 4.0 + 1.0) as usize;
+    let n_est = ((r / (40_075_016.0 / (1u64 << z) as f64)).sq() * 4.0 + 1.0) as usize;
     crate::release(py, n_est * 400, || near(&f, z, x, y, r))
 }
 

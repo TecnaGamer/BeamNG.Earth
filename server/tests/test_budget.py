@@ -55,7 +55,17 @@ class BudgetTest(unittest.TestCase):
     def test_small_caches(self):
         with mock.patch.object(budget, "total_gb", return_value=64.0):     # (Auto's cap: the desktop sizes)
             self.assertFalse(budget.apply(False))
-        self.assertEqual(dem.MEM_TILES, self.saved[0], "the desktop sizes stay")
+        # (the desktop sizes stay, the decoded DEM tiles at most dem.PACKED_MEM_TILES with the packed mirror)
+        self.assertEqual(dem.MEM_TILES, min(self.saved[0], dem.PACKED_MEM_TILES) if dem.MIRROR_ZSTD else self.saved[0],
+                         "the desktop sizes stay")
+        dem.MEM_TILES = self.saved[0]
+        with mock.patch.object(budget, "total_gb", return_value=64.0), mock.patch.object(dem, "MIRROR_ZSTD", False):
+            budget.apply(False)
+        self.assertEqual(dem.MEM_TILES, self.saved[0], "memory-mapped .npy tiles: shared, the desktop's 512")
+        dem.MEM_TILES = self.saved[0]
+        with mock.patch.object(budget, "total_gb", return_value=64.0), mock.patch.object(dem, "MIRROR_ZSTD", True):
+            budget.apply(False)
+        self.assertEqual(dem.MEM_TILES, dem.PACKED_MEM_TILES, "packed tiles: each process's own")
         with mock.patch.object(budget, "total_gb", return_value=14.5):     # (a Steam Deck: not a lean tier)
             self.assertTrue(budget.apply(True))
         self.assertEqual((dem.MEM_TILES, roadwidth.WALL_CELLS, mapdata.MEM_MB),
@@ -84,6 +94,19 @@ class BudgetTest(unittest.TestCase):
         self.assertEqual(im.mem_finished, budget.SMALL_FIN_MB * 1_000_000, "read when the cache is made")
         im.close()
 
+    def test_desktop_map_data_follows_the_limit(self):
+        """A desktop's decoded map data a process by its RAM limit: 384 MB at the 24 GB cap (a 48 GB PC's Auto), 256
+        where the RAM is not known, as before."""
+        for gb, mb in ((48.0, 384), (None, 256)):
+            mapdata.MEM_MB = self.saved[2]
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                self.assertFalse(budget.apply(False))
+            self.assertEqual(mapdata.MEM_MB, mb, gb)
+        mapdata.MEM_MB = self.saved[2]
+        with mock.patch.object(budget, "total_gb", return_value=24.0):
+            budget.apply(False)
+        self.assertLess(mapdata.MEM_MB, 256, "a 24 GB PC: under the full size, as before")
+
 
 class LeanTierTest(unittest.TestCase):
     """The lean memory tiers (2026-11-12, "also check for machines with 8gb or even 4gb of ram"): an 8 GB PC's
@@ -93,13 +116,12 @@ class LeanTierTest(unittest.TestCase):
         import copy
         import farfield
         import pmtiles
-        import photosurface
         import rangeread
         import roads
         self.mods = [(m, n, getattr(m, n)) for m, n in (
             (dem, "MEM_TILES"), (imagery, "MEM_TILES"), (imagery, "MEM_FINISHED_MB"), (imagery, "MEM_DECODED"),
             (mapdata, "MEM_MB"), (seacarve, "MEM_CELLS"), (roadwidth, "WALL_CELLS"), (pmtiles, "MEM_TILES_MB"),
-            (rangeread, "MEM_BYTES"), (photosurface, "MEM_TILES"), (roads, "FACTS_MEM_KEPT"),
+            (rangeread, "MEM_BYTES"), (roads, "FACTS_MEM_KEPT"),
             (budget, "SHED_MB"), (budget, "ROTATE_MB"), (budget, "TIER"), (budget, "LOW_FREE_GB"),
             (budget, "TREE_MB"))]
         self.far = (copy.deepcopy(farfield.K_TABLE), copy.deepcopy(farfield.TEX_DEFAULT))

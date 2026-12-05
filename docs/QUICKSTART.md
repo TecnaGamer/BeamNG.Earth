@@ -19,6 +19,7 @@ in a few minutes. No programming needed.
    - Windows: double-click `run_server.bat`. The first time, it runs the installer for you. (Or
      open a terminal in the folder and type `py install.py`.)
    - Linux: open a terminal in the folder and run `python3 install.py`.
+   - macOS (CrossOver): see [MACOS_CROSSOVER.md](MACOS_CROSSOVER.md). Experimental, community-tested.
 
    The installer finds your BeamNG.drive user folder, copies the mod into it, and downloads the
    server's Python packages (a few minutes). If it finds more than one BeamNG folder it asks which
@@ -114,7 +115,7 @@ graphics settings (`game: machine:` lines) and the game's own performance lines:
   mod into the game and updates the server's packages by itself (`--keep-mod` leaves the game's copy alone).
 
 ## Credits
-The map comes from free and open data sources (USGS, Sentinel-2 by EOX, Mapterhorn, OpenStreetMap
+The map comes from free and open data sources (USGS, Copernicus Sentinel-2 via ESA WorldCover and EOX, Mapterhorn, OpenStreetMap
 and Overture contributors, and more). The full list and their licences are in
 [CREDITS.md](../CREDITS.md); the game also shows the credits on screen.
 BeamNG.Earth is an unofficial fan project, not made or endorsed by BeamNG GmbH.

@@ -1,0 +1,182 @@
+{
+  "bne_plume_n": {
+    "name": "bne_plume_n",
+    "mapTo": "bne_plume_n",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds",
+        "baseColorFactor": [
+          1.0,
+          1.0,
+          1.0,
+          1
+        ],
+        "opacityFactor": 0.95,
+        "metallicFactor": 0,
+        "roughnessFactor": 1.0,
+        "instanceOpacity": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "translucent": true,
+    "translucentZWrite": false,
+    "translucentBlendOp": "LerpAlpha",
+    "doubleSided": true,
+    "castShadows": false
+  },
+  "bne_plume_c": {
+    "name": "bne_plume_c",
+    "mapTo": "bne_plume_c",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds",
+        "baseColorFactor": [
+          0.95,
+          0.94,
+          0.915,
+          1
+        ],
+        "opacityFactor": 0.9,
+        "metallicFactor": 0,
+        "roughnessFactor": 1.0,
+        "instanceOpacity": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "translucent": true,
+    "translucentZWrite": false,
+    "translucentBlendOp": "LerpAlpha",
+    "doubleSided": true,
+    "castShadows": false
+  },
+  "bne_plume_g": {
+    "name": "bne_plume_g",
+    "mapTo": "bne_plume_g",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds",
+        "baseColorFactor": [
+          1.0,
+          1.0,
+          1.0,
+          1
+        ],
+        "opacityFactor": 0.42,
+        "metallicFactor": 0,
+        "roughnessFactor": 1.0,
+        "instanceOpacity": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "translucent": true,
+    "translucentZWrite": false,
+    "translucentBlendOp": "LerpAlpha",
+    "doubleSided": true,
+    "castShadows": false
+  },
+  "bne_plume_t": {
+    "name": "bne_plume_t",
+    "mapTo": "bne_plume_t",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds",
+        "baseColorFactor": [
+          0.98,
+          0.985,
+          0.99,
+          1
+        ],
+        "opacityFactor": 0.72,
+        "metallicFactor": 0,
+        "roughnessFactor": 1.0,
+        "instanceOpacity": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "translucent": true,
+    "translucentZWrite": false,
+    "translucentBlendOp": "LerpAlpha",
+    "doubleSided": true,
+    "castShadows": false
+  },
+  "bne_plume_f": {
+    "name": "bne_plume_f",
+    "mapTo": "bne_plume_f",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds",
+        "baseColorFactor": [
+          0.8,
+          0.78,
+          0.74,
+          1
+        ],
+        "opacityFactor": 0.42,
+        "metallicFactor": 0,
+        "roughnessFactor": 1.0,
+        "instanceOpacity": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "translucent": true,
+    "translucentZWrite": false,
+    "translucentBlendOp": "LerpAlpha",
+    "doubleSided": true,
+    "castShadows": false
+  },
+  "bne_plume_v": {
+    "name": "bne_plume_v",
+    "mapTo": "bne_plume_v",
+    "class": "Material",
+    "version": 1.5,
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds",
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds",
+        "baseColorFactor": [
+          1.0,
+          1.0,
+          1.0,
+          1
+        ],
+        "opacityFactor": 0.32,
+        "metallicFactor": 0,
+        "roughnessFactor": 1.0,
+        "instanceOpacity": true
+      },
+      {},
+      {},
+      {}
+    ],
+    "translucent": true,
+    "translucentZWrite": false,
+    "translucentBlendOp": "LerpAlpha",
+    "doubleSided": true,
+    "castShadows": false
+  }
+}

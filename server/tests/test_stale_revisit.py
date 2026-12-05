@@ -112,13 +112,124 @@ class GenerationsTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"BNGE_STALE_ANY_SWITCHES": "1"}):
                 self.assertTrue(revisit.older(self.d, now=1010.0))
 
+    def _older_of(self, gen, any_switches):
+        """older() over a file holding gen alone, the override BNGE_STALE_ANY_SWITCHES set or not: [gen's id] or []."""
+        with open(revisit._gens_path(self.d), "w", encoding="utf-8") as f:
+            json.dump([gen], f)
+        with mock.patch.dict(os.environ, {"BNGE_STALE_ANY_SWITCHES": "1"}):
+            if not any_switches:
+                del os.environ["BNGE_STALE_ANY_SWITCHES"]
+            return [g["id"] for g in revisit.older(self.d, now=10.0)]
+
+    def test_the_retired_rule_refuses_only_retired_outputs(self):
+        """(tq259 round 15, own adversarial pass on B1) The rule refuses no legitimate generation: the record register()
+        writes names its switches through the JSON file (the override's admission reads that list, not a hand-built
+        dict); plan tokens next to the retired one (rsh, rsm, rstx, rs7, xrst1) are not it; a production older() (no
+        override) serves a same-switch generation with or without names. And a register() over an older file keeps its
+        unnamed records as they were (no migration rewrites another generation's provenance)."""
+        cur = revisit.register(self.d, now=5.0)
+        with open(revisit._gens_path(self.d), encoding="utf-8") as f:
+            rec = json.load(f)[0]
+        self.assertEqual(rec["names"], sorted(n for n in os.environ if revisit.keyed_env(n)))
+        other = "0123456789abcdef" if cur["switches"] != "0123456789abcdef" else "fedcba9876543210"
+        written = []
+        for i, tail in enumerate(("", ".rsh16", ".rsh16.rsm", ".rstx", ".rs7", ".xrst1", ".rst")):
+            for j, (sw, named) in enumerate(((cur["switches"], True), (cur["switches"], False), (other, True))):
+                g = dict(rec, id=f"a{i}{j}".ljust(16, "0"), code=f"{i}{j}".ljust(40, "0"), plans=rec["plans"] + tail,
+                         switches=sw, t=4.0)
+                if not named:
+                    g.pop("names")
+                written.append(g)
+        with open(revisit._gens_path(self.d), "w", encoding="utf-8") as f:
+            json.dump(written, f)
+        stale_gens = revisit.STALE_GENS
+        self.addCleanup(setattr, revisit, "STALE_GENS", stale_gens)
+        revisit.STALE_GENS = 100
+        for override in (False, True):
+            env = {"BNGE_STALE_ANY_SWITCHES": "1"} if override else {}
+            with mock.patch.dict(os.environ, env):
+                if not override:
+                    os.environ.pop("BNGE_STALE_ANY_SWITCHES", None)
+                got = {g["id"] for g in revisit.older(self.d, now=10.0)}
+            for g in written:
+                with self.subTest(plans=g["plans"][len(rec["plans"]):], switches=g["switches"], named="names" in g,
+                                  override=override):
+                    want = not g["plans"].endswith(".rst") and (
+                        g["switches"] == cur["switches"] or (override and "names" in g))
+                    self.assertEqual(g["id"] in got, want)
+        # another start over that file: the other generations' records unchanged (unnamed ones stay unnamed)
+        revisit.register(self.d, now=6.0)
+        with open(revisit._gens_path(self.d), encoding="utf-8") as f:
+            kept = {g["id"]: g for g in json.load(f)}
+        for g in written[:revisit.GENS_KEPT - 1]:
+            if g["id"] in kept:
+                self.assertEqual(kept[g["id"]], g)
+
+    def test_a_retired_output_is_never_an_older_version(self):
+        """(tq259 round 15, Codex r259o-roadfix B1) An older generation is admitted (older(), the producer) and read
+        (readable(): every kind's alias and the terrain block's stale_hit, the consumers) only when every key part it
+        carries names an output this code still makes. Round 13's tunnel record is retired: a generation made with
+        BNE_ROADSYS_TUNNELS=on (its plans ".rst7", its switches another hash) was admitted under the tests' override
+        and its road tiles and stored hole masks served. Each case alone, with and without the override."""
+        os.makedirs(os.path.dirname(revisit._gens_path(self.d)), exist_ok=True)
+        cur = revisit.generation()
+        other = "0123456789abcdef" if cur["switches"] != "0123456789abcdef" else "fedcba9876543210"
+
+        def gen(i, plans_tail="", switches=None, names=None):
+            g = dict(cur, id=f"g{i:015d}", code=f"{i:040d}", block=f"b{i}", t=5.0,
+                     switches=cur["switches"] if switches is None else switches)
+            g["plans"] = cur["plans"] + plans_tail
+            g.pop("names", None)
+            if names is not None:
+                g["names"] = list(names)
+            return g
+
+        live = sorted(n for n in os.environ if revisit.keyed_env(n))
+        # (why, generation, admitted without the override, admitted with it)
+        cases = [
+            ("same switches, written before generations named theirs", gen(1), True, True),
+            ("same switches, named", gen(2, names=live), True, True),
+            ("other switches, named, all live", gen(3, switches=other, names=live + ["BNE_SOME_SWITCH"]), False, True),
+            ("other switches, not named: their provenance unknown", gen(4, switches=other), False, False),
+            ("retired: round 13's tunnels on, .rst7, other switches, not named", gen(5, ".rsh16.rsm.rst7", other),
+             False, False),
+            ("retired plan part under the same switches", gen(6, ".rst7"), False, False),
+            ("retired plan part, named live", gen(7, ".rst5", other, live), False, False),
+        ]
+        for n in revisit.NOT_SWITCHES:       # (keyed as a build switch once, retired since)
+            cases.append((f"retired name {n}", gen(100 + len(cases), switches=other, names=live + [n]), False, False))
+        for why, g, plain, override in cases:
+            with self.subTest(why):
+                self.assertEqual(self._older_of(g, False), [g["id"]] if plain else [], "older() without the override")
+                self.assertEqual(self._older_of(g, True), [g["id"]] if override else [], "older() with the override")
+                if why.startswith("retired"):
+                    # the consumers refuse it too, whoever made the scope's list
+                    for kind in revisit.READ_FORMAT:
+                        self.assertFalse(revisit.readable(g, kind), kind)
+                    k = revisit.key("roadsg", "x", why)
+                    revisit._alias("roadsg", k, ("x", why), [g])
+                    self.assertEqual(revisit._alts[k], [], "no alias key under a retired generation")
+                    stub = mock.Mock(probe=True, seat=None, cells=[], dir=self.d)
+                    stub.latest.return_value = {"code": g["block"], "plans": g["plans"], "block": "00", "chunks": []}
+                    stub._read.return_value = "served"
+                    with mock.patch.object(os, "utime"):
+                        self.assertIsNone(blockcache.Build.stale_hit(stub, g), "a retired generation's terrain block")
+        # (the same stub serves a live generation's block: the refusals above are the generation's, not the stub's)
+        g = gen(1)
+        stub = mock.Mock(probe=True, seat=None, cells=[], dir=self.d)
+        stub.latest.return_value = {"code": g["block"], "plans": g["plans"], "block": "00", "chunks": []}
+        stub._read.return_value = "served"
+        with mock.patch.object(os, "utime"):
+            self.assertEqual(blockcache.Build.stale_hit(stub, g), "served")
+        self.assertTrue(revisit.readable(g, "roadsg"))
+        # this generation's record names its live build switches (what the override's admission reads)
+        self.assertEqual(revisit.generation().get("names"), live)
+
     def test_off_switch_and_not_a_build_switch(self):
         revisit.register(self.d, now=0.0)
         with _Bump("b"):
             self.assertTrue(revisit.older(self.d, now=1.0))
             with mock.patch.object(revisit, "STALE_ON", False):
-                self.assertEqual(revisit.older(self.d, now=1.0), [])
-            with mock.patch.dict(os.environ, {"BNGE_WORLD_BUNDLE": "/x"}):
                 self.assertEqual(revisit.older(self.d, now=1.0), [])
         self.assertIn("BNE_STALE_REVISIT", revisit.NOT_SWITCHES)
         self.assertIn("BNE_STALE_DAYS", revisit.NOT_SWITCHES)
@@ -573,7 +684,7 @@ class StaleSwapTest(unittest.TestCase):
     of tiles the mod has is held back until 'swap_done'; a block that comes out the same is not sent; any failure is
     swap_abort and the older version whole."""
 
-    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1):
+    def make(self, block_same=False, mod_ok=True, mod_answers=True, build_fails=False, skins=2, contents=1, oversized=False, legacy_update=False):
         import asyncio
         import collections
         import types
@@ -588,28 +699,29 @@ class StaleSwapTest(unittest.TestCase):
         with open(os.path.join(d, "old.ter"), "wb") as f:
             f.write(b"old ter")
         anchor = types.SimpleNamespace(id=7, stale=(gen,), stale_fresh=set(), stale_held=False, swap_gate=None)
-        server = types.SimpleNamespace(out_dir=d, hm=collections.OrderedDict({key: {"ter": "old.ter", "stale": "old"}}),
+        server = types.SimpleNamespace(out_dir=d, hm=collections.OrderedDict({key: {"heightmap": "hm.png", "ter": "old.ter", "stale": "old"}}),
                                        hm_committed=collections.deque([key]), hm_sent=collections.deque([key]),
-                                       ui_pool=None, is_abandoned=lambda aid: False, hm_suffix={},
-                                       _remove=lambda p: events.append(("removed", os.path.basename(p))))
-        server.hm_name = lambda k: f"hm{server.hm_suffix.get(k, '')}.png"
+                                       ui_pool=None, is_abandoned=lambda aid: False,
+                                       remove_off_loop=lambda paths: events.extend(("removed", os.path.basename(p)) for p in paths),
+                                       retire_terrain=lambda names: events.extend(("removed", n) for n in names))
 
         async def terrain(a, cx, cy, lane=None):
             events.append(("build", (a.id, cx, cy) in a.stale_fresh, bool(a.stale)))
             if build_fails:
                 raise RuntimeError("no block")
-            events.append(("built as", server.hm_name((a.id, cx, cy))))
-            with open(os.path.join(d, server.hm_name((a.id, cx, cy))), "wb") as f:
+            events.append(("built as", "new.png"))
+            with open(os.path.join(d, "new.png"), "wb") as f:
                 f.write(b"old heights" if block_same else b"new heights")
             with open(os.path.join(d, "new.ter"), "wb") as f:
                 f.write(b"old ter" if block_same else b"new ter")
-            info = {"ter": "new.ter"}
+            info = {"heightmap": "new.png", "ter": "new.ter"}
             server.hm[(a.id, cx, cy)] = info        # (as _hm_done)
             return info
         server.terrain = terrain
 
         class Tracker:
             geo = True
+            swap_error = None
 
             def __init__(self):
                 self.redo, self.building, self.swap, self.swap_staged, self.held = set(), set(), None, 0, []
@@ -624,6 +736,9 @@ class StaleSwapTest(unittest.TestCase):
                     conn.send({"type": "roads_skin", "key": f"g{i}", "swap": self.swap})
                     self.swap_staged += 1
                 self.held = [{"type": "roads_tile", "key": f"g{i}"} for i in range(contents)]
+
+            def seal_swap(self):
+                events.append(("sealed", self.swap))
 
             def swap_end(self, ok):
                 events.append(("tracker end", ok))
@@ -645,8 +760,7 @@ class StaleSwapTest(unittest.TestCase):
                                      signs=types.SimpleNamespace(refresh=lambda: events.append(("signs",))),
                                      terrain_msg=lambda k, info: {"cx": k[1], "cy": k[2], "ter": info["ter"]},
                                      spawn=lambda c: c.close(), SWAP_BUILD_S=5.0, SWAP_COMMIT_S=0.3)
-        conn._block_digest = lambda k, info: earthd.Connection._block_digest(conn, k, info)
-        conn._remove_later = lambda p: earthd.Connection._remove_later(conn, p)
+        conn._block_digest = earthd.Connection._block_digest.__get__(conn)
 
         class Inline:
             def submit(self, fn, *a):
@@ -655,6 +769,53 @@ class StaleSwapTest(unittest.TestCase):
                 f.set_result(fn(*a))
                 return f
         server.ui_pool = Inline()
+        if legacy_update:
+            import geotiles, roads
+            conn.roads = tr = roads.GeoTracker()
+            self.addCleanup(tr.close)
+            frame = geodesy.EnuFrame(40., 10.)
+            target = geotiles.tile_of(40., 10.)
+            tr.aid, tr.frame = 7, frame
+            tr.sent.add(target)
+            tr.skins.add(target)
+            tr.info[target] = {"h": "A"}
+            def pose():
+                tr.on_pose(conn, 7, 0, 0, _Loop(),
+                           lambda *_: {"content": ("tile", 1, {"h": "B"}, []), "skin": ("skin", {"h": "B"})},
+                           frame=frame)
+            def legacy_send(m):
+                send(m)
+                if m["type"] == "swap_begin":
+                    loop.call_soon(pose)
+                if m["type"] == "swap_end":
+                    tr.again([target])
+                    tr.reskin([target])
+                    pose()
+            conn.send = legacy_send
+        if oversized:
+            import blockworker
+            import geotiles
+            import roads
+            conn.road_patch = True
+            server.vfs_dir = "/s"
+            conn.SWAP_BUILD_S = 0.5
+            conn.roads = tr = roads.GeoTracker()
+            self.addCleanup(tr.close)
+            frame = geodesy.EnuFrame(40., 10.)
+            target = geotiles.tile_of(40., 10.)
+            tr.aid, tr.frame = 7, frame
+            tr.sent.add(target)
+            tr.info[target] = {"h": "owned"}
+            def build(aid, gx, gy, content, skin, exact):
+                name = blockworker.geo_names(geotiles.key(gx, gy))["json"]
+                with open(os.path.join(d, name), "wb") as f:
+                    f.truncate((64 << 20) + 1)
+                return {"content": ("/s/" + name, 1, {"h": "large"}, [])}
+            def swap_send(m):
+                send(m)
+                if m["type"] == "swap_begin":
+                    loop.call_soon(lambda: tr.on_pose(conn, 7, 0, 0, _Loop(), build, frame=frame))
+            conn.send = swap_send
         ok = loop.run_until_complete(earthd.Connection.stale_swap(conn, anchor, gen, 0.0))
         return ok, anchor, server, conn, sent, events, key
 
@@ -672,25 +833,46 @@ class StaleSwapTest(unittest.TestCase):
         # the block was built as this version's while the anchor was still the older one's, and not shown meanwhile
         self.assertEqual(events[0], ("build", True, True))
         self.assertEqual(anchor.stale, ())
-        self.assertEqual(server.hm[key], {"ter": "new.ter"})
+        self.assertEqual(server.hm[key], {"heightmap": "new.png", "ter": "new.ter"})
         # built under names of its own: the shown block's files were never written over (the mod's rollback)
         built = next(e[1] for e in events if e[0] == "built as")
         self.assertNotEqual(built, "hm.png")
         with open(os.path.join(server.out_dir, "hm.png"), "rb") as f:
             self.assertEqual(f.read(), b"old heights")
-        self.assertEqual(server.hm_name(key), built, "and they are the block's names from the commit on")
+        self.assertEqual(server.hm[key]["heightmap"], built, "and they are the block's names from the commit on")
         self.assertIsNone(anchor.swap_gate, "the blocks' gate is open again")
         # the content, the trees and the signs only after the mod's commit
         self.assertLess(events.index(("tracker end", True)), events.index(("veg redo",)))
         self.assertEqual(sent.index(next(m for m in sent if m["type"] == "roads_tile")), len(sent) - 1)
 
+    def test_oversized_manifest_aborts_without_retry(self):
+        import earthd, roads
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            ok, anchor, _, conn, sent, _, _ = self.make(oversized=True)
+        self.assertFalse(ok)
+        self.assertEqual(sent[-1]["type"], "swap_abort")
+        self.assertEqual(getattr(anchor, "stale_terminal", None), "road manifest too large")
+        self.assertFalse(conn.roads.retry)
+        with self.assertRaisesRegex(RuntimeError, "manifest too large"):
+            earthd.Server.stale_wait_swap(None, anchor, 0, 0)
+
+    def test_legacy_sealed_before_final_count(self):
+        import roads
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            ok, _, _, conn, sent, _, _ = self.make(legacy_update=True)
+        self.assertTrue(ok)
+        final = next(m for m in sent if m["type"] == "swap_end")
+        staged = [m for m in sent if m["type"] == "roads_skin" and "swap" in m]
+        self.assertEqual(len(staged), final["skins"])
+        self.assertFalse(conn.roads.sent, "fuel invalidation becomes due after the acknowledgement")
+
     def test_a_block_that_did_not_change_is_not_sent(self):
         ok, anchor, server, conn, sent, events, key = self.make(block_same=True)
         self.assertTrue(ok)
         self.assertNotIn("terrain_refresh", [m["type"] for m in sent])
-        self.assertEqual(server.hm[key], {"ter": "old.ter"}, "the mod's block: its mark gone, its .ter kept")
+        self.assertEqual(server.hm[key], {"heightmap": "hm.png", "ter": "old.ter"}, "the mod's block: its mark gone, its .ter kept")
         self.assertIn(("removed", "new.ter"), events)
-        self.assertEqual(server.hm_name(key), "hm.png", "its own files are the block's")
+        self.assertEqual(server.hm[key]["heightmap"], "hm.png", "its own files are the block's")
 
     def test_the_mod_cannot_commit_the_older_version_stays_whole(self):
         for kw in ({"mod_ok": False}, {"mod_answers": False}):
@@ -704,7 +886,7 @@ class StaleSwapTest(unittest.TestCase):
             self.assertNotIn(("veg redo",), events)
             self.assertIn(("removed", "new.ter"), events)
             self.assertIsNone(anchor.swap_gate)
-            self.assertEqual(server.hm_name(key), "hm.png", "the shown block's names are the key's again")
+            self.assertEqual(server.hm[key]["heightmap"], "hm.png", "the shown block's names are the key's again")
             with open(os.path.join(server.out_dir, "hm.png"), "rb") as f:
                 self.assertEqual(f.read(), b"old heights", "and its file is untouched: the mod can install it again")
 
@@ -716,15 +898,42 @@ class StaleSwapTest(unittest.TestCase):
         self.assertEqual(server.hm[key].get("stale"), "old")
 
     def test_block_requests_wait_behind_the_swap(self):
-        import inspect
+        import asyncio
+        from types import SimpleNamespace
         import earthd
-        src = inspect.getsource(earthd.Connection.prepare_terrain)
-        self.assertIn("swap_gate", src)
-        self.assertLess(src.index("await gate.wait()"), src.index("self.s.terrain(anchor, cx, cy)"))
-        # a block the older version lacks is built only once the swap is committed
-        self.assertIn("stale_wait_swap", inspect.getsource(earthd.Server.make_heightmap))
-        # and no ungraded stand-in under the older version's skins
-        self.assertIn('getattr(anchor, "stale", ())', inspect.getsource(earthd.Connection.provisional_follow))
+
+        async def request():
+            key = (7, 0.0, 0.0)
+            gate = asyncio.Event()
+            anchor = SimpleNamespace(id=7, stale=("old",), swap_gate=gate)
+            build = asyncio.get_running_loop().create_future()
+            graded = {"heightmap": "graded.png"}
+            stand_in = {"heightmap": "provisional.png"}
+            server = SimpleNamespace(anchors={7: anchor}, snap=float, grading=True,
+                                     layout=SimpleNamespace(block_at=lambda x, y: (x, y)),
+                                     hm_sent=[], prov_info={key: stand_in}, terrain=mock.Mock(return_value=build))
+            replies = []
+            conn = SimpleNamespace(s=server, active=7, block=(0.0, 0.0), terrain_wait=0,
+                                   _send_terrain_ready=lambda req, k, info: replies.append((req, k, info)))
+            conn.provisional_follow = earthd.Connection.provisional_follow.__get__(conn)
+            task = asyncio.create_task(earthd.Connection.prepare_terrain(
+                conn, {"requestId": 9, "anchorId": 7, "cx": 0.0, "cy": 0.0}))
+            await asyncio.sleep(0)
+            server.terrain.assert_not_called()
+            self.assertFalse(task.done())
+
+            gate.set()
+            await asyncio.sleep(0)
+            server.terrain.assert_called_once_with(anchor, 0.0, 0.0)
+            # Even a ready stand-in must stay hidden under the older generation's skins.
+            self.assertIsNone(await conn.provisional_follow(anchor, 0.0, 0.0, build))
+            self.assertFalse(replies)
+            build.set_result(graded)
+            await asyncio.wait_for(task, 1.0)
+            self.assertEqual(replies, [(9, key, graded)])
+
+        with mock.patch.object(earthd, "PROVISIONAL_FIRST", True), mock.patch.object(earthd, "PROVISIONAL_FOLLOW_S", 1.0):
+            asyncio.run(request())
 
 
 class _Loop:

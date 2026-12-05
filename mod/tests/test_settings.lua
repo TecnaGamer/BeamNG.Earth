@@ -202,7 +202,39 @@ T.check(r.ok and r.value == 'real' and wMode == 'real' and files[settings.FILE].
 files[settings.FILE].weatherMode = 'auto'
 vals, warn = settings.load()
 T.check(vals.weatherMode == 'real' and #warn == 0, "a saved 'auto' loads as 'real' without a warning (" .. #warn .. ')')
-T.check(#settings.SCHEMA.weatherMode.values == 2 and settings.validate('weatherMode', 'auto') == 'real', 'weather values: real, manual')
+T.check(#settings.SCHEMA.weatherMode.values == 3 and settings.validate('weatherMode', 'auto') == 'real'
+  and settings.validate('weatherMode', 'preset') == 'preset', 'weather values: real, preset, manual (Off)')
+-- the Weather page's other choices reach beamngEarth_weather (the weather plan, phase A)
+do
+  local got = {}
+  local w = beamngEarth_weather
+  w.setPresetChoice = function(v) got.preset = v end
+  w.setIntensity = function(v) got.intensity = v end
+  w.setChangeSpeed = function(v) got.change = v end
+  w.setShowPrecip = function(v) got.show = v end
+  w.setRainVisibility = function(v) got.vis = v end
+  w.setRealPart = function(p, v) got[p] = v end
+  w.setFogLimit = function(v) got.fogLimit = v end
+  T.check(settings.set('weatherPreset', 'storm').ok and got.preset == 'storm', 'preset applied')
+  T.check(not settings.set('weatherPreset', 'tornado').ok, 'an unknown preset is refused')
+  T.check(settings.set('weatherIntensity', 2).value == 1.5 and got.intensity == 1.5, 'intensity clamped to 150 %')
+  T.check(settings.set('weatherChange', '0').ok and got.change == 0, 'change speed: instant (a number)')
+  T.check(settings.set('weatherPrecip', false).ok and got.show == false, 'show rain and snow')
+  T.check(settings.set('rainVisibility', 2).ok and got.vis == 2, 'rain visibility')
+  T.check(settings.set('realFog', false).ok and got.fog == false, 'real fog left out')
+  T.check(settings.set('realWind', false).ok and got.wind == false and settings.set('realClouds', false).ok and got.clouds == false
+    and settings.set('realPrecip', false).ok and got.precip == false, 'real wind, clouds, rain and snow left out')
+  T.check(settings.set('fogLimit', '500').ok and got.fogLimit == 500, 'fog cap as metres')
+  T.check(settings.get('weatherPreset') == 'storm' and settings.SCHEMA.weatherPreset.default == 'rain'
+    and settings.SCHEMA.rainVisibility.default == 1.3 and settings.SCHEMA.weatherChange.default == '60', 'weather defaults')
+  local okW, wmod = pcall(require, 'beamngEarth/weather')
+  T.check(okW and table.concat(wmod.PRESET_ORDER, ',') == table.concat(settings.SCHEMA.weatherPreset.values, ','),
+    'the page\'s presets are weather.lua\'s, in its order')
+  for _, k in ipairs({ 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'realClouds',
+      'realFog', 'realWind', 'realPrecip', 'fogLimit' }) do
+    settings.set(k, settings.SCHEMA[k].default)
+  end
+end
 -- the switch to manual when the weather (time) is changed in the game: weather.lua / sky.lua set
 -- their own mode, then save it here; applying it again is not needed (and not done)
 local nCalls, nSky = #wCalls, #skyCalls
@@ -429,9 +461,9 @@ do
   beamngEarth_core = { requestMapTiles = function(list) sent[#sent + 1] = list; return true end }
   local have = {}
   FS = { fileExists = function(_, p) return have[p] == true end }
-  T.check(settings.mapTilePath('sat', 3, 2, 1) == '/temp/beamngEarth/maptiles/3/2/1.jpg', 'sat tiles where they were')
-  T.check(settings.mapTilePath('map', 3, 2, 1) == '/temp/beamngEarth/maptiles/map/3/2/1.jpg', 'map layer path')
-  T.check(settings.mapTilePath('labels', 3, 2, 1) == '/temp/beamngEarth/maptiles/labels/3/2/1.png', 'labels layer path')
+  T.check(settings.mapTilePath('sat', 3, 2, 1) == '/temp/beamngEarth/maptiles2/3/2/1.jpg', 'sat tiles where they were')
+  T.check(settings.mapTilePath('map', 3, 2, 1) == '/temp/beamngEarth/maptiles2/map/3/2/1.jpg', 'map layer path')
+  T.check(settings.mapTilePath('labels', 3, 2, 1) == '/temp/beamngEarth/maptiles2/labels/3/2/1.png', 'labels layer path')
   have[settings.mapTilePath('sat', 5, 1, 1)] = true
   local list = { { 5, 1, 1 }, { 5, 2, 1, 'map' }, { 5, 2, 1, 'labels' }, { 5, 3, 1, 'osm' }, { 'x', 1, 1 } }
   local ready = settings.mapTiles(list)
@@ -449,7 +481,7 @@ do
   settings.mapTiles(list)
   T.check(#sent == 3, 'and only once')
   -- a sat tile with only its stand-in there (server maptiles.PROV_DIR): shown from its own path, still asked for
-  T.check(settings.mapTilePath('satp', 3, 2, 1) == '/temp/beamngEarth/maptiles/prov/3/2/1.jpg', 'stand-in path')
+  T.check(settings.mapTilePath('satp', 3, 2, 1) == '/temp/beamngEarth/maptiles2/prov/3/2/1.jpg', 'stand-in path')
   have[settings.mapTilePath('satp', 6, 1, 1)] = true
   ready = settings.mapTiles({ { 6, 1, 1 }, { 6, 2, 1 } })
   T.check(#ready == 1 and ready[1] == 'satp/6/1/1', 'a stand-in comes back as satp')
@@ -599,6 +631,40 @@ do
   for k, v in pairs(saved) do rawset(_G, k, v) end
 end
 
+-- mapControls(false) and onExtensionUnloaded release BigMap and beamngEarthMapBlocked even when mapCtl is nil
+do
+  local popArgs, filterArgs = {}, {}
+  local origEnter, origToggle = function() end, function() end
+  local bm = { enterBigMap = origEnter, toggleBigMap = origToggle }
+  local saved = {
+    core_input_actionFilter = rawget(_G, 'core_input_actionFilter'),
+    freeroam_bigMapMode = rawget(_G, 'freeroam_bigMapMode'),
+    popActionMap = rawget(_G, 'popActionMap'),
+  }
+  core_input_actionFilter = {
+    addAction = function(dev, name, on) filterArgs[#filterArgs + 1] = { dev, name, on } end,
+  }
+  freeroam_bigMapMode = bm
+  popActionMap = function(name) popArgs[#popArgs + 1] = name end
+
+  settings.mapControls(false)
+  T.check(#popArgs == 1 and popArgs[1] == 'BigMap', 'mapControls(false) with nil mapCtl pops BigMap')
+  T.check(#filterArgs == 1 and filterArgs[1][1] == 0 and filterArgs[1][2] == 'beamngEarthMapBlocked' and filterArgs[1][3] == false,
+    'mapControls(false) with nil mapCtl clears beamngEarthMapBlocked filter')
+
+  settings.redirectBigMap(true)
+  T.check(bm.enterBigMap ~= origEnter and bm.toggleBigMap ~= origToggle, 'redirectBigMap(true) wraps BigMap handlers')
+  settings.onExtensionUnloaded()
+  T.check(#popArgs == 2 and popArgs[2] == 'BigMap', 'onExtensionUnloaded pops BigMap')
+  T.check(#filterArgs == 2 and filterArgs[2][2] == 'beamngEarthMapBlocked' and filterArgs[2][3] == false,
+    'onExtensionUnloaded clears beamngEarthMapBlocked filter')
+  T.check(not settings.isMapOpen(), 'onExtensionUnloaded clears mapOpen')
+  T.check(bm.enterBigMap == origEnter and bm.toggleBigMap == origToggle,
+    'onExtensionUnloaded restores BigMap handlers')
+
+  for k, v in pairs(saved) do rawset(_G, k, v) end
+end
+
 -- The map's other players in a BeamMP session: none is nil, not an empty table (it reaches EarthMap.vue as {}, not
 -- [], and the map's .map() threw every second: the map stopped drawing in multiplayer; PR #509 by Astel123457).
 do
@@ -694,29 +760,145 @@ T.check(settings.load().townSigns == false, 'a version-2 file: the player turned
 files[settings.FILE] = nil
 
 -- the Experimental page (2026-11-15: the server's BNE_* build switches, server/experimental.py FEATURES): every switch
--- a bool, off by default, on the settings page; road signs off by default since version 3 (a version-2 file's true was
--- the hidden switch's default), a version-3 file's choice kept
+-- a bool, on the settings page, off by default but for M.DEFAULT_ON (road signs, guard rails at drops, rock faces:
+-- on by default since version 5, tq279; a file older than version 5 had their false as the old default, a version-5
+-- file's false is the player's); road signs a real switch since version 3
 do
-  local exp = { 'roadSigns', 'expNlRoadSigns', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
-    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expPhotoSurface', 'expTerrainBumps', 'expCliffWalls',
+  local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
+    'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls',
     'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
-    'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit' }
-  local inOrder = {}
+    'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
+    'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
+  local inOrder, defaultOn = {}, {}
   for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
+  for k, since in pairs(settings.DEFAULT_ON) do defaultOn[k] = true; T.check(since == 5, 'default on since version 5: ' .. k) end
+  T.check(defaultOn.roadSigns and defaultOn.expDropRails and defaultOn.expCliffWalls, 'default on: the three plan-neutral switches')
+  T.check(defaultOn.expWinter and defaultOn.expWetRoads and defaultOn.expLeafCycle and defaultOn.expLocalSnow
+    and defaultOn.expLocalRoadState and not defaultOn.expPuddlesV2,
+    'default on: the weather switches (tq279 commit 2), New puddles (server) not (a keyed build switch)')
+  -- the Weather page's New puddle look: a mod setting, on by default from the same version with the same migration
+  T.check(settings.CLIENT_DEFAULT_ON.weatherPuddleLook == 5 and settings.SCHEMA.weatherPuddleLook.default == true,
+    'New puddle look on by default since version 5')
+  files[settings.FILE] = { version = 4, weatherPuddleLook = false, expWinter = false, expLocalSnow = false }
+  local vw = settings.load()
+  T.check(vw.weatherPuddleLook == true and vw.expWinter == true and vw.expLocalSnow == true,
+    'a version-4 file\'s weather false: the old default, turned on once')
+  files[settings.FILE] = { version = 5, weatherPuddleLook = false, expWinter = false, expWetRoads = true }
+  vw = settings.load()
+  T.check(vw.weatherPuddleLook == false and vw.expWinter == false and vw.expWetRoads == true and vw.expLeafCycle == true,
+    'a version-5 file\'s weather false is kept, the missing ones on')
   for _, k in ipairs(exp) do
     local s = settings.SCHEMA[k]
-    T.check(s and s.kind == 'bool' and s.default == false, 'experimental ' .. k .. ': a bool, off by default')
+    T.check(s and s.kind == 'bool' and s.default == (defaultOn[k] == true),
+      'experimental ' .. k .. ': a bool, ' .. (defaultOn[k] and 'on' or 'off') .. ' by default')
     T.check(inOrder[k] and not settings.HIDDEN[k], 'experimental ' .. k .. ': on the settings page')
   end
-  T.check(settings.VERSION >= 3, 'settings version 3: road signs a real switch')
+  for k in pairs(defaultOn) do T.check(settings.SCHEMA[k] ~= nil, 'default on: ' .. k .. ' is a setting') end
+  T.check(settings.VERSION == 5, 'settings version 5: the default-on switches')
   files[settings.FILE] = nil
-  T.check(settings.load().roadSigns == false and settings.load().expRoadBumps == false, 'no file: all off')
+  local v0 = settings.load()
+  T.check(v0.roadSigns == true and v0.expDropRails == true and v0.expCliffWalls == true and v0.expRoadBumps == false,
+    'no file: the default-on switches on, the others off')
   files[settings.FILE] = { version = 2, roadSigns = true, expRoadBumps = true }
   local v = settings.load()
-  T.check(v.roadSigns == false, 'a version-2 file: road signs off (true was the hidden default)')
+  T.check(v.roadSigns == true, 'a version-2 file: road signs on (the default since version 5)')
   T.check(v.expRoadBumps == true, 'a version-2 file: another experimental switch is the player\'s')
-  files[settings.FILE] = { version = 3, roadSigns = true }
-  T.check(settings.load().roadSigns == true, 'a version-3 file: the player turned road signs on')
+  files[settings.FILE] = { version = 4, roadSigns = false, expDropRails = false, expCliffWalls = false, expRoadBumps = false }
+  v = settings.load()
+  T.check(v.roadSigns and v.expDropRails and v.expCliffWalls and v.expRoadBumps == false,
+    'a version-4 file\'s false: the old default, turned on once (the v5 migration); another switch stays off')
+  files[settings.FILE] = { version = 5, roadSigns = false, expDropRails = false, expCliffWalls = true }
+  v = settings.load()
+  T.check(v.roadSigns == false and v.expDropRails == false and v.expCliffWalls == true, 'a version-5 file\'s false is kept')
+  -- a v4 file turned on by the migration, a switch turned off on the page: saved as version 5, kept at the next load
+  files[settings.FILE] = { version = 4, expDropRails = false }
+  settings.load()
+  T.check(settings.uiSet('expDropRails', false).ok, 'turned off on the page')
+  T.check(files[settings.FILE].version == 5 and files[settings.FILE].expDropRails == false, 'saved as version 5 with false')
+  T.check(settings.load().expDropRails == false and settings.load().roadSigns == true, 'the off sticks; the others stay on')
+  -- a failed save of an Experimental switch: refused, the last saved value kept (Codex r277 #6)
+  local w0 = jsonWriteFile
+  jsonWriteFile = function() return false end
+  local r = settings.uiSet('expCliffWalls', false)
+  jsonWriteFile = w0
+  T.check(r.ok == false and settings.get('expCliffWalls') == true, 'a failed save: refused, still on')
+  -- (Codex r279-flip3 #3) every restart-bound setting: a failed save keeps the file's value and says so; a preset that
+  -- moves the Ground grid, the first run's preset and the reset keep the file's restart-bound values too
+  for _, k in ipairs(settings.RESTART_KEYS) do
+    local s = settings.SCHEMA[k]
+    T.check(s ~= nil, 'restart key in SCHEMA: ' .. k)
+    if s then
+      local was = settings.get(k)
+      local other = was
+      if s.kind == 'bool' then other = not was
+      elseif s.kind == 'enum' then for _, v in ipairs(s.values) do if v ~= was then other = v; break end end end
+      jsonWriteFile = function() return false end
+      local rk = settings.uiSet(k, other)
+      jsonWriteFile = w0
+      T.check(other ~= was and rk.ok == false and type(rk.error) == 'string' and settings.get(k) == was and rk.value == was,
+        'a failed save keeps ' .. k)
+    end
+  end
+  settings.uiSet('quality', 'ultra')
+  local grid0 = settings.get('groundGrid')
+  jsonWriteFile = function() return false end
+  local rq = settings.setQuality('low')
+  local rr = (function() settings.set('groundSource', 'generated'); return settings.uiReset() end)()
+  jsonWriteFile = w0
+  T.check(rq.ok == false and rq.error and settings.get('groundGrid') == grid0 and settings.PRESETS.low.groundGrid ~= grid0,
+    'a failed preset save keeps the Ground grid')
+  T.check(settings.get('expCliffWalls') == true and settings.get('groundGrid') == grid0, 'a failed reset keeps them too')
+  T.check(settings.fileVersion({ version = '5' }) == 1 and settings.fileVersion({ version = 5.5 }) == 5.5
+    and settings.fileVersion({ version = math.huge }) == 1 and settings.fileVersion({ version = true }) == 1,
+    'fileVersion: a finite number only')
+  -- per switch (Codex r277 #8): one made default-on later (version 6) migrates a version-5 false, the version-5 ones not
+  settings.DEFAULT_ON.expRailCurves = 6
+  files[settings.FILE] = { version = 5, roadSigns = false, expRailCurves = false }
+  v = settings.load()
+  T.check(v.roadSigns == false and v.expRailCurves == true, 'a v5 file: only the version-6 group migrates')
+  settings.DEFAULT_ON.expRailCurves = nil
+  -- the fixtures shared with the server (server/tests/test_experimental.py: experimental.value() of the same files)
+  local J = dofile(dir .. '/minijson.lua')
+  local fh = assert(io.open(dir .. '/fixtures/exp_defaults.json', 'r'))
+  local fx = J.decode(fh:read('*a'))
+  fh:close()
+  T.check(#fx.cases >= 10, 'the shared fixtures read')
+  for _, c in ipairs(fx.cases) do
+    if c.unreadable then files[settings.FILE] = 'THROW' else files[settings.FILE] = c.file end
+    local got = settings.load()
+    for k, want in pairs(c.expect) do
+      T.check(got[k] == want, 'fixture "' .. c.name .. '": ' .. k .. ' ' .. tostring(want) .. ' (got ' .. tostring(got[k]) .. ')')
+    end
+  end
+  files[settings.FILE] = nil
+  settings.load()
+end
+
+-- the Ground (2026-11-27: the generated ground the default, the Experimental "Generated ground" retired): a Graphics
+-- page setting, generated by default; a version-3 file's expGenGround = false (the old default) gets the new default
+-- and no warning; a version-4 file's choice of the photos is kept
+do
+  local s = settings.SCHEMA.groundSource
+  T.check(s and s.kind == 'enum' and s.default == 'generated', 'groundSource: generated by default')
+  local inOrder = {}
+  for _, k in ipairs(settings.ORDER) do inOrder[k] = true end
+  T.check(inOrder.groundSource and not settings.HIDDEN.groundSource, 'groundSource on the page')
+  T.check(settings.SCHEMA.expGenGround == nil and not inOrder.expGenGround and settings.RETIRED.expGenGround,
+    'expGenGround retired')
+  T.check(settings.VERSION >= 4, 'settings version 4: the generated ground by default')
+  files[settings.FILE] = nil
+  T.check(settings.load().groundSource == 'generated', 'no file: generated')
+  files[settings.FILE] = { version = 3, expGenGround = false }
+  local v, warnings = settings.load()
+  T.check(v.groundSource == 'generated' and #warnings == 0, 'a version-3 file with the old default: generated, no warning')
+  files[settings.FILE] = { version = 3, expGenGround = true }
+  T.check(settings.load().groundSource == 'generated', 'a version-3 file that chose it: generated')
+  files[settings.FILE] = { version = 3, groundSource = 'photos' }
+  T.check(settings.load().groundSource == 'generated', 'a version-3 file: generated (the server reads it so too)')
+  files[settings.FILE] = { version = 4, groundSource = 'photos' }
+  T.check(settings.load().groundSource == 'photos', 'a version-4 file: the player chose the photos')
+  files[settings.FILE] = { version = 4, groundSource = 'generated' }
+  T.check(settings.load().groundSource == 'generated', 'a version-4 file: generated')
   files[settings.FILE] = nil
   settings.load()
 end
@@ -733,5 +915,192 @@ do
   beamngEarth_core = nil
   T.check(settings.uiMapPreload(1, 2, true).ok == false, 'no core: nothing')
   beamngEarth_core = core0
+end
+-- Presets tune cliff detail without changing the player's category choices.
+for name, detail in pairs({ low = 'low', medium = 'medium', high = 'normal', ultra = 'high', extreme = 'extreme' }) do
+  T.check(settings.PRESETS[name].cliffDetail == detail, 'cliff detail follows ' .. name)
+  T.check(settings.PRESETS[name].naturalCliffs == nil and settings.PRESETS[name].cliffRoadCuts == nil,
+    'presets preserve cliff category choices')
+  T.check(settings.PRESETS[name].cliffTextures == nil, 'presets never opt into a texture download')
+end
+
+-- The 2D map pauses the game while open (mapPause, on by default; report 5 of 2026-11-28): only a pause we made is let
+-- go, never in a BeamMP session, never when the player had paused already.
+do
+  T.check(settings.SCHEMA.mapPause and settings.SCHEMA.mapPause.default == true, 'mapPause is on by default')
+  local function fake(mp, paused)
+    local h = { paused_ = paused, calls = {} }
+    function h.mpSession() return mp end
+    function h.paused() return h.paused_ end
+    function h.carHeld() return false end
+    function h.pause(on) h.paused_ = on; h.calls[#h.calls + 1] = on end
+    return h
+  end
+  local h = fake(false, false)
+  T.check(settings.mapHold(true, h) == true and h.paused_ and settings.mapPausedByUs(), 'open: paused')
+  T.check(settings.mapHold(true, h) == false and #h.calls == 1, 'a second open does not pause again')
+  T.check(settings.mapHold(false, h) == true and not h.paused_ and not settings.mapPausedByUs(), 'close: resumed')
+  T.check(settings.mapHold(false, h) == false and #h.calls == 2, 'a second close does nothing')
+  h = fake(true, false)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0 and not settings.mapPausedByUs(), 'BeamMP: never paused')
+  T.check(settings.mapHold(false, h) == false and #h.calls == 0, 'BeamMP: nothing resumed')
+  h = fake(false, true)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0, 'already paused by the player: left alone')
+  T.check(settings.mapHold(false, h) == false and h.paused_, 'and still paused after the close')
+  local was = settings.get('mapPause')
+  settings.set('mapPause', false)
+  h = fake(false, false)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0, 'switched off: no pause')
+  settings.set('mapPause', was)
+end
+
+-- Report 5 review: the pause is armed when the map opens, whether or not the stock big map mode exists; with the close
+-- never arriving (a UI reload) the watchdog frees it, and so does the next mission start.
+do
+  local function fake(paused)
+    local h = { paused_ = paused, calls = {} }
+    function h.mpSession() return false end
+    function h.paused() return h.paused_ end
+    function h.carHeld() return false end
+    function h.pause(on) h.paused_ = on; h.calls[#h.calls + 1] = on end
+    return h
+  end
+  local savedHold, realClock = package.loaded['beamngEarth/simhold'], os.clock
+  local now = 1000
+  os.clock = function() return now end
+  _G.freeroam_bigMapMode = nil
+  local h = fake(false)
+  package.loaded['beamngEarth/simhold'] = h
+  settings.mapOpened(true)
+  T.check(h.paused_ and settings.mapPausedByUs(), 'no big map mode: the map still pauses')
+  settings.onUpdate()
+  T.check(h.paused_, 'inside MAP_LOST_S: still paused')
+  now = now + settings.MAP_LOST_S + 1
+  settings.onUpdate()
+  T.check(not h.paused_ and not settings.mapPausedByUs(), 'no close, no heartbeat: the watchdog resumes')
+  -- a heartbeat keeps it
+  now = now + 10
+  settings.mapOpened(true)
+  now = now + settings.MAP_LOST_S - 1
+  settings.uiMapState()
+  now = now + settings.MAP_LOST_S - 1
+  settings.onUpdate()
+  T.check(h.paused_, 'the map asking keeps the pause')
+  -- the mission start gives it back too
+  settings.onClientPostStartMission()
+  T.check(not h.paused_ and not settings.mapPausedByUs(), 'a level start resumes')
+  settings.mapOpened(false)
+  os.clock = realClock
+  package.loaded['beamngEarth/simhold'] = savedHold
+end
+
+-- power plants: on by default (the user, 2026-11-28); the light presets (Low, and Medium: the Steam Deck's first-run
+-- pick) use the lightest plume detail, the others the default
+do
+  T.check(settings.SCHEMA.powerPlants.default == true, 'power plants on by default')
+  T.check(settings.SCHEMA.plumeDetail.default == 'high', 'plume detail defaults to the High preset\'s')
+  T.check(settings.PRESETS.low.plumeDetail == 'low', 'Low: the lightest plume detail')
+  T.check(settings.PRESETS.medium.plumeDetail == 'low', 'Medium (the Steam Deck\'s): the lightest plume detail')
+  T.check(settings.PRESETS.high.plumeDetail == 'high' and settings.PRESETS.ultra.plumeDetail == 'high'
+    and settings.PRESETS.extreme.plumeDetail == 'high', 'High and up: the high detail')
+  local q = settings.detectQuality({ name = 'AMD Custom GPU 0405 (RADV VANGOGH)', memoryMB = 1024 }, 16e9)
+  T.check(q == 'medium' and settings.PRESETS[q].plumeDetail == 'low', 'a Steam Deck starts on the lightest plumes')
+end
+-- tq250/tq257/tq266: the maps' ONE GPS write: the stops go to gps.setQueue (its refusal comes back as the error), one point is
+-- a plain destination, none is Clear; every write needs the GPS state's revision
+do
+  local savedGps = package.loaded['beamngEarth/gps']
+  local got, cleared, rev = nil, false, 41
+  package.loaded['beamngEarth/gps'] = {
+    stopsRev = function() return rev end,
+    clear = function() cleared, rev = true, rev + 1 end,
+    setQueue = function(points)
+      got = points
+      if #points > 11 then return false, 'at most 11 points' end
+      rev = rev + 1
+      return true
+    end }
+  local r = settings.uiMapRoute({ { 1, 2, 'Stop' }, { 3, 4, 'Home' } }, 41)
+  T.check(r.ok == true and r.error == nil and got[2][3] == 'Home' and r.rev == 42, 'stops and destination passed through')
+  local many = {}
+  for k = 1, 12 do many[k] = { k, k, '' } end
+  r = settings.uiMapRoute(many, 42)
+  T.check(r.ok == false and r.error == 'at most 11 points' and not r.stale and r.rev == 42, 'a refusal says why')
+  got = nil
+  for _, bad in ipairs({ { nil, 'missing' }, { '42', 'a string' }, { 42.5, 'a fraction' }, { 0 / 0, 'NaN' },
+    { 41, 'an older one' } }) do
+    r = settings.uiMapRoute({ { 1, 2, 'Home' } }, bad[1])
+    T.check(not r.ok and r.stale and r.rev == 42 and got == nil, 'revision ' .. bad[2] .. ': refused, nothing written')
+  end
+  r = settings.uiMapRoute({}, 41)
+  T.check(not r.ok and r.stale and not cleared, 'Clear from an older revision: refused, the GPS stays')
+  r = settings.uiMapRoute({}, 42)
+  T.check(r.ok and cleared and r.rev == 43 and got == nil, 'Clear: the GPS cleared, the new revision back')
+  r = settings.uiMapRoute({ { 5, 6, 'Plain' } }, 43)
+  T.check(r.ok and #got == 1 and got[1][3] == 'Plain' and r.rev == 44, 'one point: a plain destination')
+  T.check(settings.uiMapGps == nil, 'no unconditional GPS write left for the maps')
+  package.loaded['beamngEarth/gps'] = savedGps
+end
+-- tq255/tq257 (Codex r250a P2 #3, r250b P2 #5): with the real GPS, an edit made from a state the GPS has changed since
+-- (a stop passed, another edit taken first) is refused, not written over it; the poll has the revision with no route
+do
+  local gps = require('beamngEarth/gps')
+  gps.clear()
+  local st0 = settings.uiMapState()
+  T.check(st0.gps == nil and type(st0.gpsRev) == 'number' and st0.gpsRev == gps.stopsRev(),
+    'no destination: the poll still has the revision')
+  local r = settings.uiMapRoute({ { 1, 1, 'A' }, { 2, 2, 'B' }, { 3, 3, 'Home' } }, st0.gpsRev)
+  T.check(r.ok and type(r.rev) == 'number' and r.rev ~= st0.gpsRev and gps.status().queue == true,
+    'stops set as a queue: the new revision comes back')
+  local rev = gps.status().stopsRev
+  T.check(rev == r.rev, 'status() has the same revision')
+  r = settings.uiMapRoute({ { 2, 2, 'B' }, { 3, 3, 'Home' } }, rev)       -- (remove A, from the polled list)
+  T.check(r.ok and r.rev ~= rev, 'an edit from the current list is taken')
+  r = settings.uiMapRoute({ { 2, 2, 'B' }, { 1, 1, 'A' }, { 3, 3, 'Home' } }, rev)   -- (a second edit, same list)
+  T.check(not r.ok and r.stale and #gps.status().waypoints == 1, 'an edit from an older list is refused, A stays gone')
+  r = settings.uiMapRoute({}, rev)
+  T.check(not r.ok and r.stale and gps.status() ~= nil, 'Clear from an older list: refused')
+  r = settings.uiMapRoute({}, gps.stopsRev())
+  T.check(r.ok and gps.status() == nil, 'Clear from the current one: cleared')
+  gps.clear()
+end
+-- tq266 (Codex v266c P2): Pre-cache route: the estimate is of the GPS leg it was made for. No planned route (Clear, or
+-- the next leg still planning: the server still holds the last one): no estimate; a confirmation made from another GPS
+-- revision (Clear, a stop reached, an edit) is refused stale before the server is asked
+do
+  local savedGps, savedCore = package.loaded['beamngEarth/gps'], rawget(_G, 'beamngEarth_core')
+  local rev, planned, sent = 7, nil, {}
+  package.loaded['beamngEarth/gps'] = { stopsRev = function() return rev end, route = function() return planned end }
+  beamngEarth_core = {
+    requestRoutePlan = function() sent[#sent + 1] = 'plan' return true end,
+    routeAdd = function(_, _, _, _, _, routeVer) sent[#sent + 1] = routeVer return true end }
+  local r = settings.uiRoutePlan(200, 'data')
+  T.check(r.error and not r.id and #sent == 0, 'no planned route: no estimate asked')
+  planned = { version = 1, points = { { 0, 0 }, { 1, 0 } } }
+  r = settings.uiRoutePlan(200, 'data')
+  T.check(r.id and r.gpsRev == 7 and sent[1] == 'plan', 'an estimate carries the GPS revision it was made for')
+  rev = 8                                       -- (Clear, a stop reached, an edit)
+  r = settings.uiRouteAdd(200, 'x', 'data', false, 5, 7)
+  T.check(r.stale and r.error and not r.id and #sent == 1, 'a confirmation from an older GPS revision: refused, stale')
+  r = settings.uiRouteAdd(200, 'x', 'data', false, 5, nil)
+  T.check(r.stale and #sent == 1, 'none given: refused')
+  r = settings.uiRouteAdd(200, 'x', 'data', false, 5, 8)
+  T.check(r.id and sent[2] == 5, 'from the current revision: sent, with its routeVer')
+  package.loaded['beamngEarth/gps'], beamngEarth_core = savedGps, savedCore
+end
+do  -- the dependent switches as in effect (M.NEEDS, server experimental.NEEDS; Codex r279-weather P2)
+  local v = { expWinter = false, expLeafCycle = true, expLocalSnow = true, expLocalRoadState = false, roadSigns = true,
+    expNlRoadSigns = true, trees = 'high' }
+  local e = settings.effectiveValues(v)
+  T.check(e.expLeafCycle == false and e.expLocalSnow == false and e.expLocalRoadState == false and e.expWinter == false,
+    'Winter off: its rows off in effect')
+  T.check(v.expLeafCycle == true and v.expLocalSnow == true, 'the saved choices themselves kept')
+  T.check(e.expNlRoadSigns == true and e.trees == 'high', 'the others as they are')
+  e = settings.effectiveValues({ roadSigns = false, expNlRoadSigns = true, expWinter = true, expLeafCycle = true })
+  T.check(e.expNlRoadSigns == false and e.expLeafCycle == true, 'Road signs off: the Dutch signs off in effect')
+  T.check(next(settings.effectiveValues(nil)) == nil, 'no values: none')
+  for k, need in pairs(settings.NEEDS) do
+    T.check(settings.SCHEMA[k] ~= nil and settings.SCHEMA[need] ~= nil, 'NEEDS names settings: ' .. k)
+  end
 end
 T.done('test_settings')

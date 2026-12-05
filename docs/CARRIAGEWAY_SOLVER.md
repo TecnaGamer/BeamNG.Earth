@@ -4,7 +4,8 @@ The opt-in carriageway planner now solves its existing quadratic objective in
 Rust, with hard linear constraints for grade, vertical curvature, height bounds,
 junction equality and crossing clearance. Roads and bridge decks continue to
 consume the same region profiles. Network discovery, class limits, OSM layer
-ordering and bottom-up level staging remain in `server/grading.py`.
+ordering and bottom-up level staging remain in `server/grading.py`. Cross-level
+junction pins are bounds rather than high-weight targets.
 
 The previous penalty iteration could stop without satisfying its constraints.
 For example, a feasible synthetic five-level corridor left an 11.14 m height
@@ -27,7 +28,7 @@ dense matrix sized by the number of junctions. Factorization fill still depends
 on the topology; sparse assembly does not imply a linear memory bound for every
 possible network. One solver thread is used per request.
 
-Diagnostics report the solver status, iteration count, elapsed time, sparse
+Diagnostics report the solver status, iteration count, sparse
 matrix/factor sizes and independently measured constraint residuals. Grade and
 curvature residuals use slope and inverse metres; height, junction and clearance
 residuals use metres. `feasible` retains the planner's existing acceptance
@@ -35,14 +36,24 @@ tolerances (2% + 0.001 m per grade step, 5% + 0.0001 m per second difference,
 0.02 m for heights and couplings); normal solved cases are substantially tighter.
 `converged` additionally requires a solved/almost-solved optimizer status.
 
-The region keeps its shared 30 s budget (`BNE_CW_BUDGET_S`), with a 150-iteration
-cap per solve. Setup/factorization and individual optimizer iterations cannot be
-preempted mid-operation, so this is a cooperative time limit. Exhausted or
-infeasible results are explicit. Infeasibility certificates are never interpreted
-as road elevations. The grading consumer falls back to its existing rules on an
-unsolved region, marks the build incomplete, and does not persist its region or
-dependent plans. Later reads of a failed memoized region also mark the build
-incomplete. Cross-level junction pins are bounds rather than high-weight targets.
+Production solves have a 150-iteration cap. The former shared region deadline and
+`BNE_CW_BUDGET_S` no longer affect the solve. A failed solve returns its status
+and diagnostics with no heights. The Python carriageway wrapper raises
+`RuntimeError` after recording the diagnostics. The grading consumer falls back to its
+existing rules on an unsolved region and faults each dependent plan. When all
+inputs were complete, it shares a failed-region marker with other workers for the run.
+
+The region work cap is 3,000,000 units. Before each stage solve, including each
+preliminary solve to order decks, grading reserves 150 units per sample and per
+coupling in that call. A reservation that exceeds the remaining allowance fails
+before native setup. After a solve, grading charges only the native iteration
+count times that call's sample and coupling count. A banded solve reports zero
+iterations. The final solve includes any clearance couplings added after ordering.
+
+The recorded shared-junction benchmark has 12,150 samples and 149 couplings. It
+reserves 1,844,850 units and uses 73,794 in six iterations. A preliminary solve
+of that size taking six iterations would leave 2,926,206 units for the final
+solve and later stages.
 
 ## Reproduction
 
@@ -58,7 +69,7 @@ python tools/benchmark_carriageways.py --repeat 5 --output build/carriageways.js
 `test_carriageway_solver` enables the opt-in planner in its own test process. It
 includes an independent dense unconstrained solution, analytic scalar/junction
 solutions, three seeded comparisons against SciPy SLSQP, six larger synthetic
-workloads, invalid inputs, redundant equations, infeasibility, budget exhaustion,
+workloads, invalid inputs, redundant equations, infeasibility, iteration exhaustion,
 concurrent repeatability and grading/cache integration. SLSQP is a test reference,
 not a runtime fallback. The module is included in `tools/quality_gate.py`.
 

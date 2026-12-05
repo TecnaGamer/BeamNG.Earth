@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -177,7 +178,7 @@ class SwitchTest(unittest.TestCase):
         self.addCleanup(imagery.set_s2_max_zoom, 12, {})
         self.addCleanup(os.environ.pop, "BNGE_AERIAL", None)
 
-    def chain(self, doc, names=("md6in", "naip", "usgs", "eox2023")):
+    def chain(self, doc, names=("md6in", "naip", "usgs", "eox2016")):
         with open(os.path.join(self.d, "cdn", "cdn.json"), "w") as fh:
             json.dump(doc, fh)
         return list(cdn.chain(list(names), None, self.d))
@@ -185,8 +186,8 @@ class SwitchTest(unittest.TestCase):
     def test_aerial_first_by_switch(self):
         os.environ.pop("BNGE_AERIAL", None)
         on = self.chain({"imagery": {"bngaer": {"enabled": True}}})
-        self.assertEqual(on, (["bngaer"] if aerialpacks.avif_ok() else []) + ["md6in", "naip", "usgs", "eox2023"])
-        self.assertEqual(self.chain({"imagery": {"bngaer": {"enabled": False}}}), ["md6in", "naip", "usgs", "eox2023"])
+        self.assertEqual(on, (["bngaer"] if aerialpacks.avif_ok() else []) + ["md6in", "naip", "usgs", "eox2016"])
+        self.assertEqual(self.chain({"imagery": {"bngaer": {"enabled": False}}}), ["md6in", "naip", "usgs", "eox2016"])
         os.environ["BNGE_AERIAL"] = "off"
         self.assertNotIn("bngaer", self.chain({"imagery": {"bngaer": {"enabled": True}}}))
 
@@ -230,9 +231,14 @@ class ConsentTest(unittest.TestCase):
             for name in ("beamngearth.json", "beamngEarth.json"):
                 with open(os.path.join(d, "settings", name), "w") as f:
                     json.dump({"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": True}, f)
-            self.assertTrue(aerialpacks.consent())       # chose: on
+            self.assertFalse(aerialpacks.consent(), "not started by earthd: no UPLOADS_ENV, no request (round 8 #8)")
+            import earthargs
+            self.assertEqual(earthargs.UPLOADS_ENV, "BNGEARTH_UPLOADS", "consent reads it by this literal name")
+            with mock.patch.dict(os.environ, {"BNGEARTH_UPLOADS": "on"}):
+                self.assertTrue(aerialpacks.consent())   # chose: on, earthd's rule on
             telemetry.ON = False
-            self.assertFalse(aerialpacks.consent())      # BNE_TELEMETRY=off
+            with mock.patch.dict(os.environ, {"BNGEARTH_UPLOADS": "on"}):
+                self.assertFalse(aerialpacks.consent())  # BNE_TELEMETRY=off
 
 
 class ZoomCapsTest(unittest.TestCase):

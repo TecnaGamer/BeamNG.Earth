@@ -150,6 +150,8 @@ def add(frame, roads, box, french, mesh, pavement, obstacles, rails, guardrails_
             )
             if not crossing.visible(a, b, .15) or not obstacles.visible(a, b, .14):
                 continue
+        if mesh.excluded(base, WIDTH):
+            continue
         bottom = .15 if mount else max(.92, centre[2] - base[2] + .84)
         frroadmesh.motorway_marker(mesh, base, travel, route, str(pr), bottom, WIDTH)
         records.append({

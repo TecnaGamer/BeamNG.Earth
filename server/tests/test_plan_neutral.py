@@ -1,0 +1,943 @@
+"""Plan-neutral build switches (revisit.PLAN_NEUTRAL; the user, 2026-11-16, after a tester with 21 Experimental switches
+on got no shared plans in New York: "decisions: none built for version ..."): the BNE_* switches that change no road
+plan and no cell fact are left out of the plans' own switches key (revisit.plans_switches_key: the "plans" and
+"cellfacts" format markers, decisions.vkey_doc, bakepack.switches, the BeamMP share code), every other key keeps them.
+
+A switch is on the list only with both proofs:
+
+  static (StaticGuardTest): the planning closure, every function the plan and cell-facts building can reach from its
+  entry points (ROOTS: what tools/portcheck/build.py and tools/build_decisions.py run), never reads the switch: its
+  variable's name, the module values made from it (roadsigns.ON, anything assigned from it, to a fixpoint) or a
+  function that does. Reach over-approximates Python's calls: every function or class a function names (a class:
+  all of its methods), what a module name it reads was assigned (a factory's function, a hook: `mod.X = f`), self /
+  cls attributes onto the class's family (bases and subclasses), and any other object's attribute onto the
+  same-named methods of every class reached (repeated until nothing is added). Two corpus runs traced with a profile
+  hook (986 functions run while build.py planned Fells Point and Laramie, 2026-11-17) all lie inside it but for
+  import-time code (module bodies and what they call) and the harness's own call (earthd.raise_open_files).
+  Also: no switch has an import-time effect; the code each switch gates (its tests, what they guard, the locals made
+  from it) writes only its own function's locals (its values flow out through returns to code the planning never
+  runs) and passes nothing made from the switch to a planning function it calls (a consumer of the plans: catenary's
+  masts on the graded ground); the planning reads the environment by name only (the keys' own functions aside); the
+  native kernels read none of them. The guard is discriminating: every Experimental switch that does change plans or
+  facts is seen (PLANS_READ), and a read planted in road_specs is found.
+
+  Not covered by the static guard: state a gated tile function leaves in an object the planning later reads in the
+  same process. The dynamic proof's sessions (tools/portcheck/session.py: road tiles, AI graph, blocks and plans in
+  one server) found the run's plans identical with every listed switch on (the commit's report).
+
+  dynamic (CorpusTest, opt-in: PLAN_NEUTRAL_CORPUS=1): tools/portcheck/build.py over the frozen corpus with each
+  switch on and with none, compared with plancmp.py / factcmp.py: byte-identical plans and facts.
+  BNE_GEN_GROUND=off (the Graphics page's Aerial photos, PAGE_SWITCHES; its other values unkeyed, the generated ground
+  the default): the portcheck corpus, 2026-11-27: build.py --online over all 8 places (laramie, fells_point,
+  manhattan_penn, vienna_s1_rautenweg, stelvio, phoenix_i10, zermatt, tromso) on a filled copy of the corpus cache
+  with no roadsurf store, unset against BNE_GEN_GROUND=off, and unset again as the control: plancmp 116 plans and
+  factcmp 1243 facts identical both ways. (Online: the frozen corpus lacked the 2026-11-18.0 release's inputs for an
+  offline build; the control shows the online inputs held still.)
+
+A change that makes the planning read a listed switch fails the static guard: take the switch off revisit.PLAN_NEUTRAL
+in the same commit (its keys then hold it again, as before the list)."""
+import ast
+import hashlib
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import defaultdict
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+SERVER = HERE.parent
+ROOT = SERVER.parent
+sys.path.insert(0, str(SERVER))
+
+import experimental  # noqa: E402
+import revisit  # noqa: E402
+
+# The planning's entry points (tools/portcheck/build.py, tools/build_decisions.py): a road process's state
+# (blockworker.init: the map data, elevation, measured widths, surfaces, sea, airports), an anchor's grader and plan
+# store, a grader's cell plans, a cell's roads layer, its level ranges and road specs (the cell facts)
+ROOTS = (("blockworker", "init"), ("blockworker", "_State.anchor"), ("grading", "Grader.prepare"),
+         ("mapdata", "MapData.cell"), ("roads", "level_ranges"), ("roads", "road_specs"))
+# ... and what must be inside the closure (it is the planning, not a subset of it)
+MUST_REACH = (("grading", "_Planner._plan_cell"), ("grading", "PlanStore.planner_of_cell"),
+              ("plancache", "PlanCache.store"), ("plancache", "PlanCache._decided"), ("decisions", "plans"),
+              ("roads", "_facts_store"), ("roads", "_facts_key"), ("roads", "TunnelProfiles.parts_todo"),
+              ("railways", "grade_plans"), ("gradesep", "_underpasses"), ("decisions", "vkey_doc"))
+# Tables of switch NAMES (keys, settings), not of their values: reading one is not reading a switch
+NAME_TABLES = {("revisit", "PLAN_NEUTRAL"), ("revisit", "NOT_SWITCHES"), ("experimental", "FEATURES"),
+               ("experimental", "IDS"), ("bakepack", "CELL_SCOPED"),
+               # (the keys' own rules: which values of a switch add nothing to them, read by keyed_env alone)
+               ("revisit", "UNKEYED_VALUES"), ("revisit", "KEYED_ONLY_OFF"),
+               # (the Ground setting's variable NAME, which the launcher writes for the page's choice before the
+               # server starts, as experimental.apply does from FEATURES: srvrestart.apply_ground_source)
+               ("srvrestart", "GEN_GROUND_ENV")}
+# The settings page's switches outside Experimental (the Graphics page's Ground, srvrestart.ground_source: its
+# "Aerial photos" is BNE_GEN_GROUND=off); proven plan-neutral like the Experimental ones
+PAGE_SWITCHES = {"BNE_GEN_GROUND": {"BNE_GEN_GROUND": "off"}}
+# Operator switches with the same tile-only key semantics.
+TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"}}
+# What a listed switch's gated code may write or hand on beyond its locals, with why the planning never sees it; each
+# entry is checked (test_allowed_gated_state_is_never_planning_input): a written attribute or module name is never
+# loaded by a planning function, a call's callee or item kind never runs or is read in the planning.
+#   writes: (switch, unit, the written target as the guard prints it) -> why
+#   calls:  (switch, unit, the call's start as the guard prints it) -> (why, check: ("callee", (module, function)) not
+#           in the planning, or ("kind", literal) not in any planning function)
+GATED_WRITES_OK = {
+    ("BNE_GEN_GROUND", ("blockworker", "_far_tile_"), "_geo_t.v"):
+        "a far tile's geometry time in its block process (the fartrace log line), thread-local",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_worker"):
+        "the count of base photos made in a block process (the photo pipeline's own bookkeeping)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_stale.add"):
+        "the block's photo marked to be made again with the imagery analyses (base_refresh: the photo pipeline's)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_photo"), "self.base_stale.add"):
+        "the block's photo marked to be made again when its snow changed after the job's snapshot (base_refresh: the "
+        "photo pipeline's, tq279)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "photo.append"):
+        "the base photo handed back to its caller (Server._base_photo's photo list: the block's ground texture)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "canopy_out.append"):
+        "the base photo's canopy version handed back to its caller (Server._base_photo, the revisit cache's)",
+    ("BNE_GEN_GROUND", ("earthd", "run"), "args.imagery"):
+        "the imagery chain cut to Sentinel-2 (genground.chain) before the Server is made: the photos only",
+    ("BNE_GEN_GROUND", ("genground", "write_far_dds"), "_fade_tl.last"):
+        "this thread's last far render, consumed by the far texture's mip fade (genground.clear_fade), thread-local",
+}
+GATED_CALLS_OK = {
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "pool.submit(blockworker.base_photo"):
+        ("the base photo's job in a block process (blockworker.base_photo: the photo, never a plan or fact)",
+         ("callee", ("blockworker", "base_photo"))),
+    ("BNE_GEN_GROUND", ("earthd", "Server.base_revisit_key"), "revisitmod.key('basephoto'"):
+        ("the base photo's own revisit key (kind 'basephoto': no plan, fact or planning item has that kind)",
+         ("kind", "basephoto")),
+}
+# The Experimental switches the planning does read (each changes plans or facts): the guard must see every one
+PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARES", "BNE_EU_ROAD_DETAILS",
+              "BNE_FR_ROADS", "BNE_GRADE_GUARD", "BNE_HRDEM_NEAR", "BNE_LIDARBC",
+              "BNE_RAIL_CURVES", "BNE_RAIL_TUNNELS", "BNE_RAIL_XING", "BNE_SUBSEA_RELAX", "BNE_TERRAIN_BUMPS",
+              "BNE_TUNNEL_LIDS",
+              # (grading.FOLLOW_ON: the plans' profiles)
+              "BNE_ROAD_FOLLOW",
+              # (the Revamped roads setting: tapers, deck K, level spacing, footbridges, rail lifecycle, raceways)
+              "BNE_DECK_K_SPEED", "BNE_RACEWAY_DIG", "BNE_FAST_DECK_ENDS", "BNE_FAST_GAP", "BNE_FAST_DECK_GROUND", "BNE_RAIL_LIFECYCLE",
+              "BNE_RAIL_SEAM_NATURAL",
+              "BNE_SPEED_TAPERS",
+              # (road revamp v2 in the Revamped roads setting, 2026-11-19)
+              "BNE_BATTER", "BNE_ROADSHAPE", "BNE_SIDEWALK_V2", "BNE_ROADSURF_V3",
+              # (the road system rewrite in the Revamped roads setting, 2026-11-24: the plans' format suffix, the
+              # areas fit's and cross-sections' lane widths)
+              "BNE_ROADSYS", "BNE_ROADSYS_AREAS", "BNE_ROADSYS_XSEC")
+# Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
+NOT_LISTED = {
+    "BNE_ROAD_STATE": "local levels are keyed per road skin, outside generation plans",
+    "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
+    "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
+                     "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
+    "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
+    "BNE_WINTER": "no build switch at all (revisit.NOT_SWITCHES): a live snowstate message only (snow.py); the snow "
+                  "on the ground photos is keyed by its specs in the items it changes (snowcover.key_parts: far "
+                  "textures, base photos), never in plans or facts; nothing the planning reaches imports snowcover",
+    "BNE_WET_ROADS": "no build switch at all (revisit.NOT_SWITCHES): a live snowstate message only (snow.py)",
+    "BNE_LEAF_CYCLE": "no build switch at all (revisit.NOT_SWITCHES): a field of the anchor_ready message only "
+                      "(leafcycle.py); only earthd's anchor reply imports leafcycle, nothing the planning reaches",
+    "BNE_PUDDLES": "the puddle plan: R1 only adds the rain history to the live weather message (weather.PUDDLES_V2); "
+                   "R2 on will change the skins' puddle geometry (roadwear), so it stays keyed and is not proven "
+                   "plan-neutral",
+    "BNE_LOCAL_WEATHER": "no build switch at all (revisit.NOT_SWITCHES): local weather (snowfield.py, S1) is live; its "
+                         "snow photos are keyed by their S1 tables (snowcover.key_parts), never in plans or facts; "
+                         "nothing the planning reaches imports snowfield or snowcover",
+    "BNE_TUNNEL_ROAD_OVER": "road tiles' tunnel entrances only (portals.fit: the headwall's top under a road crossing "
+                            "over the mouth); not yet proven plan-neutral both ways, so it stays keyed with the "
+                            "Revamped roads setting",
+    "BNE_FOOT_CLEAR": "railway tiles only (railways.FOOT_CLEAR: a footbridge that cannot clear drops its walls over the "
+                      "road); not yet proven plan-neutral both ways, so it stays keyed with the Revamped roads setting",
+    "BNE_RACEWAY_PROPS": "road tiles' props only (furniture.RACEWAY_PROPS: no street poles, wires or lamps along a "
+                         "racetrack); comes with the Revamped roads setting, whose other switches the plans read, so "
+                         "not proving it plan-neutral costs no shared plans; it stays keyed",
+    "BNE_RAIL_ROAD_FIT": "railway tiles and station meshes only (railways.RAIL_ROAD_FIT: buffer stops, the 3D track's "
+                         "ends at a level crossing; rails.py's crossing deck; railstations.ROAD_FIT: worked-out "
+                         "platforms); not yet proven plan-neutral both ways, so it stays keyed with the Revamped "
+                         "roads setting",
+}
+# Functions of the planning closure that read the environment by a computed name: the keys' own (they hash the
+# switches' names and values), the proxy settings (a fixed list of proxy variables)
+ENV_BY_COMPUTED_NAME = {("revisit", "_switch_keys"), ("revisit", "code_key"), ("bakepack", "switches"),
+                        ("netfetch", "HttpsTransport._resolve_proxy"),
+                        ("revisit", "switch_on")}       # (the keys' own reading of an on / off switch, keyed_env's)
+
+
+class Code:
+    """server/*.py as units (top-level functions, methods, class bodies, module code) and what each names."""
+
+    def __init__(self, server):
+        self.mods = sorted(f[:-3] for f in os.listdir(server) if f.endswith(".py"))
+        mods = set(self.mods)
+        self.trees = {m: ast.parse((Path(server) / f"{m}.py").read_text(encoding="utf-8")) for m in self.mods}
+        self.units, self.top, self.bases = {}, {}, {}
+        self.classmeths = defaultdict(set)
+        for m, t in self.trees.items():
+            mod_body = []
+            for n in t.body:
+                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    self.top[(m, n.name)] = "f"
+                    self.units[(m, n.name)] = [n]
+                elif isinstance(n, ast.ClassDef):
+                    self.top[(m, n.name)] = "c"
+                    rest = []
+                    for b in n.body:
+                        if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            q = (m, f"{n.name}.{b.name}")
+                            self.units[q] = [b]
+                            self.classmeths[(m, n.name)].add(q)
+                        else:
+                            rest.append(b)
+                    self.units[(m, n.name)] = rest + n.bases + n.decorator_list
+                else:
+                    mod_body.append(n)
+                    for x in ast.walk(n):
+                        if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
+                            self.top.setdefault((m, x.id), "v")
+            self.units[(m, "<module>")] = mod_body
+        self.aliases = {}
+        for m, t in self.trees.items():
+            al = {}
+            for n in ast.walk(t):
+                if isinstance(n, ast.Import):
+                    for a in n.names:
+                        if a.name.split(".")[0] in mods:
+                            al[a.asname or a.name.split(".")[0]] = ("mod", a.name.split(".")[0])
+                elif isinstance(n, ast.ImportFrom) and n.module and n.level == 0 and n.module.split(".")[0] in mods:
+                    for a in n.names:
+                        if a.name in mods and (n.module, a.name) not in self.top:
+                            al[a.asname or a.name] = ("mod", a.name)
+                        else:
+                            al[a.asname or a.name] = ("from", n.module, a.name)
+            self.aliases[m] = al
+        for m, t in self.trees.items():
+            for n in t.body:
+                if isinstance(n, ast.ClassDef):
+                    bs = []
+                    for b in n.bases:
+                        if isinstance(b, ast.Name):
+                            a = self.aliases[m].get(b.id)
+                            bs.append((a[1], a[2]) if a and a[0] == "from" else (m, b.id))
+                        elif isinstance(b, ast.Attribute) and isinstance(b.value, ast.Name):
+                            a = self.aliases[m].get(b.value.id)
+                            if a and a[0] == "mod":
+                                bs.append((a[1], b.attr))
+                    self.bases[(m, n.name)] = bs
+        self.info = {q: self.refs(q[0], body) for q, body in self.units.items()}
+        # what is assigned to a module name (anywhere: `X = f(...)`, `mod.X = obj.method`, under `global X`): calling
+        # the name calls what the value names (a factory's function, a hook)
+        self.var_info = defaultdict(lambda: (set(), set()))
+        for m, t in self.trees.items():
+            for x in ast.walk(t):
+                if isinstance(x, (ast.Assign, ast.AnnAssign)) and x.value is not None:
+                    for v in self._assigned_names(m, x):
+                        refs, sa, oa, _s = self.refs(m, [x.value])
+                        self.var_info[v][0].update(refs)
+                        self.var_info[v][1].update(sa | oa)
+        self._fam = None
+        self._assigns = None
+
+    def _assigned_names(self, m, x):
+        """The module names (module, name) assignment x of module m stores into: its own module's names, and
+        another module's attributes (mod.X = ...)."""
+        out = set()
+        for t_ in (x.targets if isinstance(x, ast.Assign) else [x.target]):
+            for y in ast.walk(t_):
+                if isinstance(y, ast.Name) and self.top.get((m, y.id)) == "v":
+                    out.add((m, y.id))
+                elif isinstance(y, ast.Attribute) and isinstance(y.value, ast.Name):
+                    a = self.aliases[m].get(y.value.id)
+                    if a and a[0] == "mod":
+                        out.add((a[1], y.attr))
+        return out
+
+    def refs(self, m, body):
+        """(units and module names {(module, name)}, self / cls attributes, other attributes, string constants)."""
+        al = self.aliases[m]
+        refs, sa, oa, strs = set(), set(), set(), set()
+        for st in body:
+            for n in ast.walk(st):
+                if isinstance(n, ast.Name):
+                    a = al.get(n.id)
+                    if a and a[0] == "from":
+                        refs.add((a[1], a[2]))
+                    elif (m, n.id) in self.top:
+                        refs.add((m, n.id))
+                elif isinstance(n, ast.Attribute):
+                    v = n.value
+                    a = al.get(v.id) if isinstance(v, ast.Name) else None
+                    if a and a[0] == "mod":
+                        refs.add((a[1], n.attr))
+                    elif isinstance(v, ast.Name) and v.id in ("self", "cls"):
+                        sa.add(n.attr)
+                    else:
+                        oa.add(n.attr)
+                elif isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and \
+                        n.func.id in ("getattr", "hasattr", "setattr") and len(n.args) >= 2 and \
+                        isinstance(n.args[1], ast.Constant) and isinstance(n.args[1].value, str):
+                    v = n.args[0]
+                    a = al.get(v.id) if isinstance(v, ast.Name) else None
+                    if a and a[0] == "mod":
+                        refs.add((a[1], n.args[1].value))
+                    elif isinstance(v, ast.Name) and v.id in ("self", "cls"):
+                        sa.add(n.args[1].value)
+                    else:
+                        oa.add(n.args[1].value)
+                elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+                    strs.add(n.value)
+        return refs, sa, oa, strs
+
+    def family(self, c):
+        """Class c with every class it shares a base or a subclass with (the classes self.x may dispatch to)."""
+        if self._fam is None:
+            par = {}
+
+            def find(x):
+                while par.get(x, x) != x:
+                    x = par[x]
+                return x
+            for k, bs in self.bases.items():
+                for b in bs:
+                    ra, rb = find(k), find(b)
+                    if ra != rb:
+                        par[ra] = rb
+            groups = defaultdict(set)
+            for k in self.bases:
+                groups[find(k)].add(k)
+            self._fam = {k: groups[find(k)] for k in self.bases}
+        return self._fam.get(c, {c})
+
+    def closure(self, roots):
+        """The units reachable from roots (the module docstring's rules)."""
+        seen, classes, names_extra = set(), set(), set()
+        stack = [r for r in roots if r in self.units and r[1] != "<module>"]
+        while True:
+            while stack:
+                q = stack.pop()
+                if q in seen:
+                    continue
+                seen.add(q)
+                if q[0] == "=":         # (a module name's assigned values)
+                    refs, attrs = self.var_info[q[1]]
+                    names_extra.update(attrs)
+                    sa = set()
+                else:
+                    refs, sa, _oa, _s = self.info[q]
+                nxt = set()
+                for r in refs:
+                    if r in self.var_info and ("=", r) not in seen:
+                        nxt.add(("=", r))
+                    if self.top.get(r) == "c":
+                        nxt.add(r)
+                        nxt |= self.classmeths[r]
+                        classes.add(r)
+                    elif r in self.units and r[1] != "<module>":
+                        nxt.add(r)
+                if q[0] != "=" and "." in q[1]:
+                    for f in self.family((q[0], q[1].split(".")[0])):
+                        classes.add(f)
+                        nxt |= {(f[0], f"{f[1]}.{a}") for a in sa if (f[0], f"{f[1]}.{a}") in self.units}
+                stack.extend(x for x in nxt if x not in seen)
+            names = set(names_extra)
+            for q in seen:
+                if q[0] != "=":
+                    names |= self.info[q][2]
+            add = {u for c in classes for u in self.classmeths[c] if u not in seen and u[1].split(".")[-1] in names}
+            if not add:
+                return {q for q in seen if q[0] != "="}
+            stack = list(add)
+
+    def flag_vars(self, env):
+        """The module-level names holding env's value or anything made from it (assignments, to a fixpoint)."""
+        if self._assigns is None:
+            self._assigns = []
+            for m, t in self.trees.items():
+                for x in ast.walk(t):
+                    if isinstance(x, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and x.value is not None:
+                        refs, _sa, _oa, s = self.refs(m, [x.value])
+                        tg = self._assigned_names(m, x) if not isinstance(x, ast.AugAssign) else {
+                            (m, y.id) for y in ast.walk(x.target)
+                            if isinstance(y, ast.Name) and self.top.get((m, y.id)) == "v"}
+                        if tg:
+                            self._assigns.append((refs, s, tg))
+        tv = set()
+        while True:
+            n0 = len(tv)
+            for refs, s, tg in self._assigns:
+                if env in s or refs & tv:
+                    tv |= tg - NAME_TABLES
+            if len(tv) == n0:
+                return tv
+
+    def readers(self, env):
+        """(flag names, the units reading env's name or one of them)."""
+        tv = self.flag_vars(env)
+        return tv, {q for q, (refs, _sa, _oa, s) in self.info.items()
+                    if q[1] != "<module>" and (env in s or refs & tv)}
+
+    def mentions(self, m, node, tv, env, local=frozenset()):
+        refs, _sa, _oa, s = self.refs(m, [node])
+        if refs & tv or env in s:
+            return True
+        return bool(local) and any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in local
+                                   for n in ast.walk(node))
+
+    def gated(self, q, tv, env, with_locals=False):
+        """The code of unit q whose running or values depend on the switch: the local names made from it (to a
+        fixpoint); every simple statement reading it or such a name (whole: its calls take the value); every if /
+        while / for testing or iterating one (whole); the whole unit when such a test guards a return, raise,
+        continue or break."""
+        m, body = q[0], self.units[q]
+        local = set()
+        while True:
+            n0 = len(local)
+            for st in body:
+                for n in ast.walk(st):
+                    if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and n.value is not None:
+                        tg, val = (n.targets if isinstance(n, ast.Assign) else [n.target]), n.value
+                    elif isinstance(n, (ast.For, ast.comprehension)):
+                        tg, val = [n.target], n.iter
+                    elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+                        tg, val = [n.optional_vars], n.context_expr
+                    else:
+                        continue
+                    if self.mentions(m, val, tv, env, local):
+                        local |= {x.id for t in tg for x in ast.walk(t) if isinstance(x, ast.Name)}
+            if len(local) == n0:
+                break
+        out, whole = [], []
+
+        def visit(node):
+            if isinstance(node, (ast.If, ast.While)):
+                if self.mentions(m, node.test, tv, env, local):
+                    out.append(node)
+                    if _jumps(node):
+                        whole.append(node)
+                    return
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                if self.mentions(m, node.iter, tv, env, local):
+                    out.append(node)
+                    return
+            elif isinstance(node, ast.stmt) and not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                                       ast.ClassDef, ast.With, ast.AsyncWith, ast.Try)):
+                if self.mentions(m, node, tv, env, local):
+                    out.append(node)
+                    return
+            for ch in ast.iter_child_nodes(node):
+                visit(ch)
+        for st in body:
+            visit(st)
+        nodes = list(body) if whole else out
+        return (nodes, local) if with_locals else nodes
+
+
+def _jumps(node):
+    """Does node hold a return / raise / continue / break of its own function (not of a nested one)?"""
+    stack = list(ast.iter_child_nodes(node))
+    while stack:
+        n = stack.pop()
+        if isinstance(n, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+            return True
+        if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            stack.extend(ast.iter_child_nodes(n))
+    return False
+
+
+MUTATORS = {"append", "extend", "update", "setdefault", "add", "insert", "pop", "popitem", "clear", "remove",
+            "discard", "move_to_end", "appendleft", "sort", "reverse", "fill", "put", "put_nowait", "write"}
+
+
+def outside_writes(code, q, nodes):
+    """What nodes (code of unit q) write besides the locals q makes itself: names under global / nonlocal, items or
+    attributes of parameters, of self or of module names, and mutating calls on them."""
+    params, assigned, glob = set(), set(), set()
+    for st in code.units[q]:
+        for n in ast.walk(st):
+            if isinstance(n, ast.arg):
+                params.add(n.arg)
+            elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                assigned.add(n.id)
+            elif isinstance(n, (ast.Global, ast.Nonlocal)):
+                glob |= set(n.names)
+    fresh = assigned - glob - params
+
+    def base(e):
+        while isinstance(e, (ast.Subscript, ast.Attribute, ast.Starred, ast.Call)):
+            e = e.func if isinstance(e, ast.Call) else e.value
+        return e
+
+    def flat(t):
+        if isinstance(t, (ast.Tuple, ast.List)):
+            return [x for e in t.elts for x in flat(e)]
+        return [t.value] if isinstance(t, ast.Starred) and isinstance(t.value, ast.Name) else [t]
+    out = []
+    for st in nodes:
+        for n in ast.walk(st):
+            if isinstance(n, ast.Assign):
+                tg = n.targets
+            elif isinstance(n, (ast.AugAssign, ast.AnnAssign)):
+                tg = [n.target]
+            elif isinstance(n, ast.Delete):
+                tg = n.targets
+            elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in MUTATORS:
+                b = base(n.func.value)
+                if not (isinstance(b, ast.Name) and b.id in fresh):
+                    out.append(f"{ast.unparse(n.func)} (line {n.lineno})")
+                continue
+            else:
+                continue
+            for e in (x for t in tg for x in flat(t)):
+                if isinstance(e, ast.Name):
+                    if e.id in glob:
+                        out.append(f"global {e.id} (line {n.lineno})")
+                elif not (isinstance(base(e), ast.Name) and base(e).id in fresh):
+                    out.append(f"{ast.unparse(e)} (line {n.lineno})")
+    return out
+
+
+def _fresh_keys():
+    with revisit._lock:
+        revisit._switches.clear()
+        revisit._code.clear()
+    import bakepack
+    bakepack._switches.clear()
+
+
+def _clean_env():
+    """os.environ without any keyed variable (patch.dict restores it)."""
+    p = mock.patch.dict(os.environ, {})
+    p.start()
+    for k in [k for k in os.environ if revisit.keyed_env(k)]:
+        os.environ.pop(k, None)
+    return p
+
+
+EXPERIMENTAL_VARS = sorted({k for _sid, env, _n in experimental.FEATURES for k in env})
+
+
+def _switch_env(var):
+    """The environment the settings page gives for the Experimental switch that sets var (with the switch it needs), or
+    for one of PAGE_SWITCHES its non-default choice."""
+    if var in TILE_SWITCHES:
+        return dict(TILE_SWITCHES[var])
+    if var in PAGE_SWITCHES:
+        return dict(PAGE_SWITCHES[var])
+    for sid, env, needs in experimental.FEATURES:
+        if var in env:
+            return experimental.env_for({"version": 5, **{d: False for d in experimental.DEFAULT_ON}, sid: True,
+                                          **({needs: True} if needs else {})})
+    return {var: "on"}
+
+
+class StaticGuardTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.code = Code(SERVER)
+        cls.planning = cls.code.closure(ROOTS)
+
+    def path_to(self, target):
+        """A chain of units from ROOTS to target (the failure message: how the planning reaches it)."""
+        code = self.code
+        par, frontier = {}, [r for r in ROOTS if r in code.units]
+        seen = set(frontier)
+        while frontier and target not in seen:
+            nxt = []
+            for q in frontier:
+                refs, sa, oa, _s = code.info[q]
+                cand = {r for r in refs if r in code.units}
+                for r in refs:
+                    if code.top.get(r) == "c":
+                        cand |= code.classmeths[r]
+                cand |= {u for u in self.planning if "." in u[1] and u[1].split(".")[-1] in (sa | oa)}
+                for u in cand & self.planning:
+                    if u not in seen:
+                        seen.add(u)
+                        par[u] = q
+                        nxt.append(u)
+            frontier = nxt
+        p = [target]
+        while p[-1] in par:
+            p.append(par[p[-1]])
+        return " <- ".join(":".join(x) for x in p)
+
+    def test_the_closure_is_the_planning(self):
+        for q in ROOTS + MUST_REACH:
+            self.assertIn(q, self.planning, q)
+        self.assertLess(len(self.planning), len(self.code.units) * 0.6, "not everything")
+
+    def test_no_planning_code_reads_a_plan_neutral_switch(self):
+        for env in revisit.PLAN_NEUTRAL:
+            with self.subTest(env=env):
+                tv, readers = self.code.readers(env)
+                self.assertTrue(readers, "a listed switch is read somewhere (else the list names a dead variable)")
+                hit = sorted(readers & self.planning)
+                self.assertEqual(hit, [], f"{env} is read by the planning: {[self.path_to(h) for h in hit][:3]} "
+                                          "(take it off revisit.PLAN_NEUTRAL)")
+
+    def test_the_guard_sees_the_switches_that_change_plans(self):
+        for env in PLANS_READ:
+            with self.subTest(env=env):
+                self.assertIn(env, EXPERIMENTAL_VARS)
+                _tv, readers = self.code.readers(env)
+                self.assertTrue(readers & self.planning, f"{env}: the planning reads it, the guard must see it")
+
+    def test_every_experimental_switch_is_accounted_for(self):
+        listed = set(revisit.PLAN_NEUTRAL)
+        switches = set(EXPERIMENTAL_VARS) | set(PAGE_SWITCHES) | set(TILE_SWITCHES)
+        self.assertTrue(listed <= switches,
+                        "each listed switch needs a tested non-default setting")
+        self.assertFalse(listed & set(revisit.NOT_SWITCHES))
+        self.assertFalse(listed & set(PLANS_READ))
+        self.assertFalse(listed & set(NOT_LISTED))
+        self.assertEqual(switches, listed | set(PLANS_READ) | set(NOT_LISTED),
+                         "a new Experimental switch: prove it plan-neutral (both ways) or add it to PLANS_READ / "
+                         "NOT_LISTED")
+        for env, why in revisit.PLAN_NEUTRAL.items():
+            self.assertTrue(why.strip(), env)
+
+    def test_no_import_time_effect(self):
+        """A listed switch is read at import only to define module values (an assignment from the environment and
+        plain conversions: no registration, no file, no other call)."""
+        for env in revisit.PLAN_NEUTRAL:
+            tv, _readers = self.code.readers(env)
+            for m in self.code.mods:
+                for st in self.code.units[(m, "<module>")]:
+                    if not self.code.mentions(m, st, tv, env):
+                        continue
+                    with self.subTest(env=env, module=m, line=st.lineno):
+                        self.assertIsInstance(st, (ast.Assign, ast.AnnAssign), ast.unparse(st)[:200])
+                        calls = [ast.unparse(n.func) for n in ast.walk(st.value) if isinstance(n, ast.Call)]
+                        self.assertEqual([c for c in calls if not _plain_call(c)], [], ast.unparse(st)[:200])
+
+    def test_gated_code_writes_only_its_locals(self):
+        """What a listed switch changes stays in its function's locals and return value (no store into a parameter,
+        self, a module value or a global), so it reaches nothing but the callers, which the planning never runs."""
+        for env in revisit.PLAN_NEUTRAL:
+            tv, readers = self.code.readers(env)
+            for q in sorted(readers):
+                with self.subTest(env=env, unit=q):
+                    got = outside_writes(self.code, q, self.code.gated(q, tv, env))
+                    self.assertEqual([w for w in got if (env, q, w.split(" (line")[0]) not in GATED_WRITES_OK], [])
+
+    def test_gated_code_hands_the_planning_nothing_of_it(self):
+        """A planning function the gated code calls (a consumer: catenary's masts on the graded ground, the AI graph's
+        tunnel floors) gets no argument made from the switch: it plans what it would plan with the switch off."""
+        planning_methods = {u[1].split(".")[-1] for u in self.planning if "." in u[1]}
+        for env in revisit.PLAN_NEUTRAL:
+            tv, readers = self.code.readers(env)
+            for q in sorted(readers):
+                nodes, local = self.code.gated(q, tv, env, with_locals=True)
+                bad = []
+                for st in nodes:
+                    for n in ast.walk(st):
+                        if not isinstance(n, ast.Call):
+                            continue
+                        f = n.func
+                        if ast.unparse(f) == "os.environ.get":
+                            continue            # (reading the switch itself)
+                        refs = self.code.refs(q[0], [f])[0]
+                        named = bool(refs & self.planning) or (
+                            isinstance(f, ast.Attribute) and f.attr in planning_methods and not refs)
+                        if named and any(self.code.mentions(q[0], a, tv, env, local)
+                                         for a in list(n.args) + [k.value for k in n.keywords]):
+                            bad.append(f"{ast.unparse(n)[:120]} (line {n.lineno})")
+                bad = [b for b in bad if not any((env, q) == (e, u) and b.startswith(c) for e, u, c in GATED_CALLS_OK)]
+                with self.subTest(env=env, unit=q):
+                    self.assertEqual(bad, [])
+
+    def test_allowed_gated_state_is_never_planning_input(self):
+        """Each GATED_WRITES_OK / GATED_CALLS_OK entry: its switch is listed, its unit still writes / calls it (no dead
+        entry), and the planning never reads what it writes or runs what it calls."""
+        loads_attr, loads_name, kinds = set(), set(), set()
+        for q in self.planning:
+            for st in self.code.units[q]:
+                for n in ast.walk(st):
+                    if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load):
+                        loads_attr.add(n.attr)
+                    elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                        loads_name.add((q[0], n.id))
+                    elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+                        kinds.add(n.value)
+        for (env, q, w), why in GATED_WRITES_OK.items():
+            with self.subTest(write=(env, q, w)):
+                self.assertTrue(why and env in revisit.PLAN_NEUTRAL)
+                tv, _r = self.code.readers(env)
+                got = [x.split(" (line")[0] for x in outside_writes(self.code, q, self.code.gated(q, tv, env))]
+                self.assertIn(w, got, "a dead entry: take it off")
+                self.assertNotIn(q, self.planning)
+                head, _, attr = w.rpartition(".")
+                name = (head or w).split(".")[0].split("[")[0]
+                params = {n.arg for st in self.code.units[q] for n in ast.walk(st) if isinstance(n, ast.arg)}
+                if attr in MUTATORS and name in params:
+                    # (a parameter's object filled for the caller: no planning function calls this one)
+                    callers = sorted(u for u in self.planning if q in self.code.info[u][0]
+                                     or q[1].split(".")[-1] in (self.code.info[u][1] | self.code.info[u][2]))
+                    self.assertEqual(callers, [], f"{w}: the planning calls {q}")
+                    continue
+                if attr and head:       # (an attribute: no planning function reads one of that name)
+                    self.assertNotIn(attr, loads_attr, f"{w}: the planning reads .{attr}")
+                if name not in ("self", "args"):   # (a module name: not read by its module's planning functions)
+                    self.assertNotIn((q[0], name), loads_name, f"{w}: the planning reads {name}")
+        for (env, q, c), (why, (kind, what)) in GATED_CALLS_OK.items():
+            with self.subTest(call=(env, q, c)):
+                self.assertTrue(why and env in revisit.PLAN_NEUTRAL)
+                self.assertIn(c.split("(")[0].split(".")[-1] + "(", ast.unparse(ast.Module(
+                    body=list(self.code.units[q]), type_ignores=[])), "a dead entry: take it off")
+                if kind == "callee":
+                    self.assertNotIn(what, self.planning, f"{c}: {what} runs in the planning")
+                else:
+                    self.assertNotIn(what, kinds, f"{c}: the planning names the kind {what!r}")
+
+    def test_the_planning_reads_the_environment_by_name(self):
+        """A computed name could be any switch's: only the keys' own functions (and the proxy list) do that."""
+        found = set()
+        for q in self.planning:
+            for st in self.code.units[q]:
+                for n in ast.walk(st):
+                    if _environ_by_computed_name(n, self.code.aliases[q[0]], q[0], self.code):
+                        found.add(q)
+        self.assertEqual(found - ENV_BY_COMPUTED_NAME, set())
+
+    def test_the_native_module_reads_none(self):
+        """The planning's native kernels (earthfast) read no listed switch (their few environment reads are others)."""
+        src = ROOT / "native" / "earthfast" / "src"
+        sources = sorted(src.rglob("*.rs"))
+        self.assertIn(src / "lib.rs", sources, "earthfast sources required for the environment audit")
+        # (their code: a doc comment naming the switch, genground.rs's "server/genground.py, BNE_GEN_GROUND", reads
+        # nothing)
+        text = "\n".join(line.split("//", 1)[0] for p in sources for line in p.read_text(encoding="utf-8").splitlines())
+        for env in revisit.PLAN_NEUTRAL:
+            self.assertNotIn(env, text)
+
+    def test_the_generated_ground_is_not_read_by_the_planning(self):
+        """BNE_GEN_GROUND (the generated ground, the default since 2026-11-27; no Experimental switch since) is read by
+        no planning function (directly or through genground.ON and what is made from it): the shared decision
+        archives, built before the default changed, and the default's plans agree (revisit.KEYED_ONLY_OFF keeps its
+        other values out of every key); its "off" (the Ground setting's Aerial photos) is listed in PLAN_NEUTRAL, its
+        gated photo-pipeline state allowed and checked (GATED_WRITES_OK, GATED_CALLS_OK)."""
+        tv, readers = self.code.readers("BNE_GEN_GROUND")
+        self.assertTrue(readers, "the switch is read somewhere")
+        self.assertIn(("genground", "ON"), tv)
+        hit = sorted(readers & self.planning)
+        self.assertEqual(hit, [], [self.path_to(h) for h in hit][:3])
+        self.assertIn("BNE_GEN_GROUND", revisit.PLAN_NEUTRAL)
+        import srvrestart
+        self.assertEqual(PAGE_SWITCHES["BNE_GEN_GROUND"],
+                         srvrestart.apply_ground_source({}, {"version": 4, "groundSource": "photos"}))
+
+    def test_the_guard_finds_a_planted_read(self):
+        """A planted read of a listed switch in a planning function, directly and through a module value: seen."""
+        code = Code(SERVER)
+        env = sorted(revisit.PLAN_NEUTRAL)[0]
+        tv, _r = code.readers(env)
+        flag = sorted(tv)[0]
+        q = ("roads", "road_specs")
+        own = list(code.units[q])
+        for planted in (f"os.environ.get({env!r})", f"{flag[0]}.{flag[1]}"):
+            code.aliases["roads"].setdefault(flag[0], ("mod", flag[0]))
+            code.units[q] = own + ast.parse(f"x = {planted}").body
+            code.info[q] = code.refs("roads", code.units[q])
+            _tv, readers = code.readers(env)
+            self.assertIn(q, readers & code.closure(ROOTS), planted)
+
+
+def _plain_call(func):
+    """A call that only reads the environment or converts a value (no effect beyond its result)."""
+    return func in ("os.environ.get", "bool", "int", "float", "str", "frozenset", "set", "tuple") or \
+        func.endswith((".strip", ".lower", ".upper", ".split")) or func.startswith("os.environ.get(")
+
+
+def _environ_by_computed_name(n, aliases, m, code):
+    """A read of os.environ whose name is neither a string constant nor a module name holding one; or a loop over it."""
+    def environ(e):
+        return isinstance(e, ast.Attribute) and e.attr == "environ"
+
+    def constant(e):
+        if isinstance(e, ast.Constant):
+            return True
+        if isinstance(e, ast.Name) and code.top.get((m, e.id)) == "v":
+            return True                 # (a module constant: the guard's string search covers its value)
+        return False
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and environ(n.func.value):
+        if n.func.attr in ("items", "keys", "values", "copy"):
+            return True
+        if n.func.attr in ("get", "pop", "setdefault") and n.args and not constant(n.args[0]):
+            return True
+    if isinstance(n, ast.Subscript) and environ(n.value) and not constant(n.slice):
+        return True
+    if isinstance(n, (ast.For, ast.comprehension)):
+        it = n.iter
+        if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.func.id == "sorted" and it.args:
+            it = it.args[0]
+        if environ(it):
+            return True
+    return False
+
+
+class KeysTest(unittest.TestCase):
+    """The defaults keep today's keys; only plan-neutral switches on: the plans' keys are the defaults'; a switch off
+    the list still keeps them apart; every other key holds every switch."""
+
+    VERSIONS = {"overture": "2026-01-21.0", "source": "overture"}
+
+    def setUp(self):
+        self.addCleanup(_fresh_keys)
+        self.addCleanup(_clean_env().stop)
+        _fresh_keys()
+
+    def keys(self, env):
+        import bakepack
+        import decisions
+        with mock.patch.dict(os.environ, env):
+            _fresh_keys()
+            return {"plans_switches": revisit.plans_switches_key(),
+                    "plans": revisit.format_key("plans", "9.21", "r10", "w1s1", self.VERSIONS, (14, 1, 2)),
+                    "cellfacts": revisit.format_key("cellfacts", 21, "specs", ("14/1/2", 0, "{}"), (False,)),
+                    "vkey": decisions.vkey(dict(self.VERSIONS))[0],
+                    "bake": bakepack.switches(),
+                    "switches": revisit.switches_key(), "code": revisit.code_key(),
+                    "other_kind": revisit.format_marker("otherkind", 1)}
+
+    def test_defaults_are_todays_keys(self):
+        import bakepack
+        import decisions
+        import roads
+        _fresh_keys()
+        empty = hashlib.sha1().hexdigest()[:16]
+        self.assertEqual(revisit.switches_key(), empty)
+        self.assertEqual(revisit.plans_switches_key(), empty, "the same hash of the same (no) variables")
+        for kind in ("plans", "cellfacts", "otherkind"):
+            self.assertEqual(revisit.format_marker(kind, 7), f"fmt:{kind}:7:{empty}", "the marker as before")
+        self.assertEqual(decisions.vkey_doc(dict(self.VERSIONS))["switches"], empty)
+        old = hashlib.sha1(f"BNE_BRIDGE_PROFILE={roads.bridge_profile_mode()}".encode()).hexdigest()[:16]
+        self.assertEqual(bakepack.switches(), old, "the packs' and BeamMP shares' switches as before")
+        # (and with a switch off the list set, every key as before: the list takes nothing else out)
+        with mock.patch.dict(os.environ, {"BNE_BUMPS": "1", "BNE_DEM_ZOOM": "13"}):
+            _fresh_keys()
+            h = hashlib.sha1(b"BNE_BUMPS=1BNE_DEM_ZOOM=13").hexdigest()[:16]
+            self.assertEqual(revisit.switches_key(), h)
+            self.assertEqual(revisit.plans_switches_key(), h)
+            self.assertEqual(revisit.format_marker("plans", 7), f"fmt:plans:7:{h}")
+
+    def test_only_neutral_switches_keep_the_plans_keys(self):
+        base = self.keys({})
+        plans_kinds = ("plans_switches", "plans", "cellfacts", "vkey", "bake")
+        every = {}
+        for env in sorted(revisit.PLAN_NEUTRAL):
+            on = _switch_env(env)
+            every.update(on)
+            with self.subTest(env=env):
+                got = self.keys(on)
+                for k in plans_kinds:
+                    self.assertEqual(got[k], base[k], k)
+                for k in ("switches", "code", "other_kind"):
+                    self.assertNotEqual(got[k], base[k], f"{k}: every other cache keeps it apart")
+        got = self.keys(every)
+        for k in plans_kinds:
+            self.assertEqual(got[k], base[k], f"all of them together: {k}")
+
+    def test_a_switch_off_the_list_still_counts(self):
+        base = self.keys({})
+        neutral = sorted(revisit.PLAN_NEUTRAL)[0]
+        bumps = self.keys({"BNE_BUMPS": "1"})
+        both = self.keys({"BNE_BUMPS": "1", neutral: "on"})
+        for k in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertNotEqual(bumps[k], base[k], k)
+            self.assertEqual(both[k], bumps[k], f"{k}: the neutral one adds nothing to it")
+        self.assertNotEqual(both["switches"], bumps["switches"])
+
+    def test_the_generated_ground(self):
+        """Its default (unset) and its "on" values: the default's keys, every one (the archives, the packs, the shares,
+        the code); its "off" (the settings page's Aerial photos): plan-neutral (the plans' keys, the archives' vkey, the
+        packs' and shares' switches the default's), a build switch in every other key (code_key, switches_key)."""
+        base = self.keys({})
+        for v in ("on", "1", "yes", "true", "", "enabled", " On "):
+            with self.subTest(v=v):
+                self.assertEqual(self.keys({"BNE_GEN_GROUND": v}), base)
+        off = self.keys({"BNE_GEN_GROUND": "off"})
+        for v in ("OFF", " off ", "0", "false", "no"):
+            with self.subTest(v=v):
+                self.assertEqual(self.keys({"BNE_GEN_GROUND": v}), off, "off is keyed as one spelling")
+        for k in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertEqual(off[k], base[k], k)
+        for k in ("switches", "code", "other_kind"):
+            self.assertNotEqual(off[k], base[k], k)
+
+    def test_deck_piece_keys(self):
+        base = self.keys({})
+        off = self.keys({"BNE_DECK_PIECES": "off"})
+        for key in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertEqual(off[key], base[key], key)
+        for key in ("switches", "code", "other_kind"):
+            self.assertNotEqual(off[key], base[key], key)
+        for spelling in ("on", "1", ""):
+            self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), base)
+        for spelling in ("0", " NO ", "false"):
+            self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), off)
+
+    def test_the_settings_page_neutral_ones(self):
+        """The settings page's switches whose variables are all listed keep the archives (the user's tester)."""
+        base = self.keys({})
+        seen = 0
+        for sid, _env, needs in experimental.FEATURES:
+            env = experimental.env_for({"version": 5, **{d: False for d in experimental.DEFAULT_ON}, sid: True,
+                                          **({needs: True} if needs else {})})
+            if not set(env) <= set(revisit.PLAN_NEUTRAL):
+                continue
+            seen += 1
+            with self.subTest(sid=sid):
+                self.assertEqual(self.keys(env)["vkey"], base["vkey"])
+        self.assertEqual(seen, len({sid for sid, env, _n in experimental.FEATURES
+                                    if set(env) <= set(revisit.PLAN_NEUTRAL)}))
+        self.assertGreater(seen, 0)
+
+
+CORPUS = Path(os.environ.get("BNGE_PORTCHECK_CACHE") or os.path.expanduser("~/bnge-tests/portcheck/cache"))
+
+
+@unittest.skipUnless(os.environ.get("PLAN_NEUTRAL_CORPUS") == "1",
+                     "builds the corpus once per listed switch (minutes): set PLAN_NEUTRAL_CORPUS=1")
+class CorpusTest(unittest.TestCase):
+    """tools/portcheck/build.py with each listed switch on and with none, offline from the frozen corpus cache
+    (PLAN_NEUTRAL_PLACES, default laramie: a small place with rails, crossings and gravel; the full corpus run is the
+    commit's report; PLAN_NEUTRAL_SWITCHES=a,b: only those): plancmp.py and factcmp.py find every plan and fact
+    byte-identical."""
+
+    def build(self, out, env):
+        e = {k: v for k, v in os.environ.items() if not revisit.keyed_env(k)}
+        e.update(env)
+        r = subprocess.run(["nice", "-n", "15", sys.executable, str(ROOT / "tools" / "portcheck" / "build.py"),
+                            "--cache", str(CORPUS), "--out", out, "--places", self.places], env=e,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def cmp(self, tool, a, b):
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "portcheck" / tool), a, b, "--places", self.places],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout.strip().splitlines()[-1:] if r.stdout.strip() else r.stderr
+
+    def test_plans_and_facts_identical(self):
+        self.assertTrue(CORPUS.is_dir(), f"requested corpus cache missing at {CORPUS}")
+        self.places = os.environ.get("PLAN_NEUTRAL_PLACES", "laramie")
+        with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/bnge-tests") if
+                                         os.path.isdir(os.path.expanduser("~/bnge-tests")) else None) as tmp:
+            base = os.path.join(tmp, "base")
+            self.build(base, {})
+            only = [x for x in os.environ.get("PLAN_NEUTRAL_SWITCHES", "").split(",") if x]
+            for env in sorted(revisit.PLAN_NEUTRAL):
+                if only and env not in only:
+                    continue
+                on = _switch_env(env)
+                with self.subTest(env=env):
+                    out = os.path.join(tmp, env)
+                    self.build(out, on)
+                    for tool in ("plancmp.py", "factcmp.py"):
+                        code, last = self.cmp(tool, base, out)
+                        self.assertEqual(code, 0, f"{env}: {tool}: {last}")
+
+
+if __name__ == "__main__":
+    unittest.main()

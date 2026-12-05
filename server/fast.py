@@ -16,11 +16,72 @@ except ImportError:         # no binary for this platform / Python: require() sa
     _ef = None
 
 AVAILABLE = _ef is not None
-MIN_VERSION = 305 # the newest kernel signature the server calls (earthd checks it at start)
+
+# --- the exit: no thread on top of the kernels' Rust frames while the interpreter finalizes -------------------------
+# CPython before 3.14 (the packaged app's 3.12) ends every other thread that takes the GIL during finalization with
+# pthread_exit(), on Linux a forced unwind through all the thread's frames. A background thread in a kernel then (the
+# de-shadow worker's horizon march, an imagery fetch thread's decode, a paced analysis sleeping in pacer.pace under
+# sun_scores, a DEM fetch called back from dem.sample) was unwound through Rust frames: undefined behaviour that crashed
+# (SIGSEGV in the final garbage collection) or hung the process at exit (2026-11-24, test_deshadow under 3.12; earthd
+# and its pool processes exit the same way). The vendored PyO3's exit_guard (earthfast 622, begin_exit) parks those
+# threads instead, as 3.14 does itself. Registered at the module's first import: atexit runs its hooks last-in
+# first-out, so every hook registered after this one (protocol's host shutdown, the caches' closes) runs before it,
+# with the threads still free to finish what they wait for.
+EXIT_WAIT_S = 3.0       # at most this long for the threads still running Python on top of a kernel (a fetch callback)
+
+
+def _exit_hook():
+    import pacer
+    pacer.exiting(EXIT_WAIT_S)          # (its sleepers woken: back into their kernels, which then park)
+    if getattr(_ef, "VERSION", 0) >= 622:
+        _ef.begin_exit(EXIT_WAIT_S)
+
+
+if _ef is not None and sys.version_info < (3, 14):
+    import atexit
+    atexit.register(_exit_hook)
+# 674: season_grade_core keeps smooth winter grass in its source colour (PR 1563; WINTER_GRADE_REV 2 in season_key).
+# 675: deck_pieces partitions the finished bridge deck into collision-only parts.
+# 676: meshtrim deck_overlay_clamp (675 is deck_pieces).
+# 677: deterministic carriageway solver (iteration cap, diagnostics; carriageway_profiles returns None when it fails).
+# 678: class12-based Mapterhorn ground filtering (demtiles.rs).
+# 679: snowpack.rs (the planet snow pack format: decode, replay, canonical encoder; the offline snowground_build tools use it, the server does not call it, so MIN_VERSION stays 678).
+# 681 (680 is claimed by radio-s13a-impl): snowpack.rs SnowShard.point / road_levels, saved-state caps, snowpack_sample(h0) for server/snowpack.py (W5 J5, off until cdn.json names a snow pack; snowpack.py requires 681, MIN_VERSION stays 678).
+# 685 (682, 683 claimed elsewhere; 684 by tq230): roadsys prof.rs QP_FORMAT 8, the crossing floor over the crossed face (BNE_ROADSYS heights / surface only: roadsys.HEIGHTS_KERNEL / SURFACE_KERNEL require it, MIN_VERSION stays 678).
+# 686: roadsys prof.rs QP_FORMAT 9, the face floors at matching points of the two roads (BNE_ROADSYS heights / surface only, as 685).
+# 687: roadsys_end_digs (square.rs dig_w / dig_at, tq240 S1: a low's dig is its own, a deck end's abutment ground the dug one; BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 688: roadsys square.rs SqStroke.keep (SQ_FORMAT 3): a deck end at a tunnel's mouth keeps the plans' ground round it where a low digs (tq240; BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 689: roadsys square.rs keep_ends (SQ_FORMAT 4: deck ends at their own tunnel's mouth or a deck-tunnel joint keep their ground; dig_w = max(kept base dig, record mouth dig)), roadsys_pins_legacy takes kw, roadsys_end_digs removed (unused since 688) (tq240 Codex r240c; BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 690 (tq252; roads-worse-fix holds 689: whichever lands second renumbers): roadsys prof.rs QP_FORMAT 10, no dig credited at a deck's landing (landing_dig, R1) (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 694 (tq255, Codex r252r; roads-worse-fix holds 693 / BNE_ROADSYS 14 / SQ_FORMAT 5: the branch landing second renumbers above the other's): roadsys prof.rs QP_FORMAT 11 (the landing's knot bounds whatever the centre's credit) (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# (tq259 r15, Codex r259m: R2's profile_pin_field(qtaper=) and square.rs' face-edge holds cut, deleted from the source: no server code asks for qtaper; 694 still names QP_FORMAT 11 and R1.)
+# 695 (tq259 Codex r238c / d259, THE CUT): roadsys square.rs SQ_FORMAT 7 (each run end's owner tunnel end in the record, rule P's moved portal shelved, the stub rule in tunnel.rs, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, floors in the key); roadsys_tunnel_mouths a 10-tuple (tunnelrec.KERNEL 695). BNE_ROADSYS heights / surface / tunnels only, MIN_VERSION stays 678. roads-general-rule renumbers above this (696).
+# 694 (tq257 Codex r238b #1-#4): roadsys square.rs SQ_FORMAT 6: one pairing rule at a node (resolve_joint: an arm's active mouth chosen by the legacy flags first, then one maximum matching of deck arms to mouth arms, first by rank), the keep problem stored per stroke (kcases) and one legacy question per tunnel end (tq); tunnel_lines and roadsys_pins_legacy take the questions' flags and an opaque case blob (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678). roads-general-rule renumbers above this (695). (r238b #4: a crossing low over a tunnel range goes with its nearer end: PinTun dx, dropped when that end is flagged legacy)
+# 693 (tq255 Codex r238a #3): roadsys square.rs SQ_FORMAT 5: the record's mouths (mlows) apart from the crossing lows; each keep entry tagged with its tunnel (built mouth, mapped mouth, fixed), tunnel_lines' keep groups and roadsys_pins_legacy's kws / kbuilt / klegacy: a tunnel flagged legacy takes its mapped mouth's keep, not the record's (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 692 (tq255 Codex r238a; 690 roads-general-rule, 691 waterfloor): roadsys square.rs keep_ends pairs one deck arm with one tunnel arm per joint (direction, one-way flow), a ground road keeps only handing over to that deck; tunnel_goes_on (record and mapped fallback): a side tunnel no longer hides a portal; loops read per end (BNE_ROADSYS heights / surface only, MIN_VERSION stays 678).
+# 697 (tq265 friday merge): roadsys roads-general-rule's 694 (prof.rs QP_FORMAT 11) + roads-worse-fix's 695 (square.rs SQ_FORMAT 7, POOL) in one native with winter-dev-races' 696; the BNE_ROADSYS guards HEIGHTS_KERNEL / SURFACE_KERNEL / POOL_KERNEL are all 697 (KernelFloorTest: the newest roadsys line here). VERSION and MIN_VERSION are 698 since the native rebuild (next line); this line stays 697.
+# 698 (friday merge): winter's far slot leases renumbered above the roads' 697 (lib.rs VERSION and MIN_VERSION 698; FAR_LEASE_ABI stays 1).
+MIN_VERSION = 698 # (698: winter's far slot leases renumbered above the roads' 697 at the friday merge; 696: the far slot leases, farowner.py: restore_batches publish callable, restore_publish / restore_finished by lease, start_renewal through Server._far_admit, also identified by name: FAR_LEASE_ABI, require_far_lease (682 was first used here, but pr1588-fix numbered its airport kernels 682 too, and 683-695 are taken on other branches); 678: 673: the deck seat r5 kernels on dev's 672 local road state; 672: roadstate.rs, the local road state L1 (was 665); 671: roadsys_end_groups, the deck seat round 5 hand-over end groups; 670: the deck seat kernels (seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector, roadsys_decks skew_query and roadsys_ceil_covered_box); 669: the tunnel kernels (654, 659, 667 on their branch, then 668 there: shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal hoods, t1k round 4's shell cuts at diverging lanes) on dev's 668; 668: Earth Radio database and tuner; 664: the road paint-list decode, roads.regional_unpaved / merged_surface / osm_surface_column / _regional_rows, mapgeom.RuleTable.rows rule_row_index, roads._cell_ranges range_snapshot / range_todo, roadlayercache.decode road_cache_items, gradesep._layer_rows gradesep_styles (Codex port 9); 663: powerplants.rs, the power plants' index, kit and tower shells, the host's plant tracker; 662: rail_profile's TUNNEL_NEED_M (rail tunnels under the ground) and FarState.forget_shown (far tiles the mod never had, sent again); 656: snow.rs road water film and evaporation, black ice from a thin film, grip pass 2 (was 642); 655: snowobs / snowfield, local weather S1 (was 645); 652: paintpar.rs, the ground photos' tone paint on several threads and paint_step_ms; 651: the terrain block's elementwise kernels threaded, the same bits; 650: the GPU service, gpu_info / gpu_last / gpu_stats / gpu_allowed, and RGBA integer mips for bc7.mips; 649: roadsys_kept_ends / approach_run / ramp_dz and embank_lift / along, M5 round 8 (first numbered 643); 647: airtraffic adsb_compact / adsbdb_route, the live air traffic; 648: phenology leaf_calendar, the trees' leaf cycle, and texdds' coverage derive; 644: snow_band_table_relief, the snow bands cut to the cell's relief; 641: roadwear puddle_spots, the aquaplaning's puddles; 640: winter W3, snowroad.rs and SnowLook's 15 road slots; 639: roadwear puddle_plan) the newest kernel signature the server calls (earthd checks it at start) ...
+if os.environ.get("BNE_BATTER", "off") == "vanilla":
+    # ... with the vanilla slopes on (grading.BATTER_ON: batter_apply_vw, 503) too: never below the default (it was
+    # set to 503 outright, which let a 505 binary start in that mode and fail at the first sidewalk, Codex r2a18)
+    MIN_VERSION = max(MIN_VERSION, 531)     # (522: batter.rs cap_loosen; 531: its explicit continuation links)
 
 
 class NativeMissing(RuntimeError):
     """The server's Rust module (native/earthfast) is missing or older than a kernel needs."""
+
+
+# The exact rebuild (tools/build_native.py: the module for this platform from this checkout's native/earthfast; on Linux
+# a release build needs zig on PATH for the glibc 2.35 ceiling, --fast a local-only one that is never shipped).
+REBUILD = ("rebuild it from this source with python3 tools/build_native.py (Linux: zig on PATH, or --fast for a "
+           "local-only build), or reinstall the release (its Python and native module are built together)")
+
+
+def _loaded():
+    """'; loaded: <the module file>' (which earthfast was imported: a stale copy beside the server shows here)."""
+    where = getattr(_ef, "__file__", None) if _ef is not None else None
+    return f"; loaded: {where}" if where else ""
 
 
 def require(version, what):
@@ -29,8 +90,33 @@ def require(version, what):
     have = getattr(_ef, "VERSION", 0) if _ef is not None else None
     if have is None or have < version:
         raise NativeMissing(f"{what} needs the server's native module (earthfast) version {version} or newer, "
-                            f"{'none was loaded' if have is None else f'version {have} was'}: rebuild it with "
-                            "python3 tools/build_native.py, or use a release build")
+                            f"{'none was loaded' if have is None else f'version {have} was'}: {REBUILD}{_loaded()}")
+
+    if version >= 673 and (not callable(getattr(_ef, "road_swap_snapshot", None))
+                           or getattr(_ef, "ROAD_SWAP_SNAPSHOT_VERSION", 0) < 2):
+        raise NativeMissing(f"{what} needs road_swap_snapshot in earthfast {version}. Rebuild the native module.")
+
+
+FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
+
+
+def require_far_lease(what):
+    """Raise NativeMissing unless the module speaks exactly the far slot lease interface this server's Python does
+    (earthfast's FAR_LEASE_ABI: restore_batches' publish callable, restore_publish / restore_finished by lease,
+    start_renewal through Server._far_admit). The VERSION counter cannot say it: two branches numbered different
+    interfaces 682 (Codex r259 #1), and a binary of another interface with a higher number passed require()."""
+    version = getattr(_ef, "VERSION", 0) if _ef is not None else None
+    have = getattr(_ef, "FAR_LEASE_ABI", None) if _ef is not None else None
+    if version is None or version < MIN_VERSION or have != FAR_LEASE_ABI:
+        # (both sides in one line, versions and the command first: the launcher shows this as "Last error" cut at 400
+        # characters, server_start_diagnostic; Codex r259p B1)
+        raise NativeMissing(
+            f"{what}: a mixed install (Python and native module from different sources): this Python needs earthfast "
+            f"version {MIN_VERSION} with far slot lease interface {FAR_LEASE_ABI}, "
+            + ("none was loaded" if version is None else
+               f"the loaded one is version {version} with interface {'none' if have is None else have}")
+            + f": {REBUILD}{_loaded()}")
+    require(MIN_VERSION, what)          # (its other checks: road_swap_snapshot)
 
 
 class _Missing:
@@ -69,12 +155,12 @@ def segments(lines_hw):
     return np.ascontiguousarray(np.vstack(segs)), np.ascontiguousarray(np.concatenate(hws))
 
 
-def island_ring_rays(poly, lines_hw, c, rays, step, rmax):
+def island_ring_rays(poly, lines_hw, c, rays, step, rmax, refine=False):
     """(rays, 2): the island's curb ring by rays from c, stopped by the polygon and the roads."""
-    require(1, "island_ring_rays")
+    require(570, "island_ring_rays")
     segs, hw = segments(lines_hw)
     return _ef.island_ring_rays(np.ascontiguousarray(poly[:, :2], np.float64), segs, hw, float(c[0]), float(c[1]),
-                                int(rays), float(step), float(rmax))
+                                int(rays), float(step), float(rmax), bool(refine))
 
 
 class Others:
@@ -121,7 +207,91 @@ def gpu():
             _GPU = _ef.gpu_name() or "" if getattr(_ef, "VERSION", 0) >= 58 else ""
         except Exception:
             _GPU = ""
+        if _GPU and getattr(_ef, "VERSION", 0) >= 650:
+            try:            # (once a process; in the server only its main process has a device: gpu_owner)
+                _log().info("gpu: %s", _ef.gpu_info()["describe"])
+            except Exception:
+                pass
     return _GPU or None
+
+
+# --- the GPU service's glue (earthfast gpu.rs; research report move 1, 2026-11-27) -----------------------------------
+# One device in the server: its main process's (gpu_owner(), before the pools start: the block, far-tile and road
+# processes inherit BNGE_GPU_OWNER and keep the CPU paths). Before each call gpu_now() asks the Deck's gate (a Steam
+# Deck only while parked or loading); after it gpu_note() logs its time (DEBUG, INFO with BNGE_GPU_LOG=1) and every
+# GPU_SUMMARY_S one INFO line of the calls and the CPU fallbacks since the last one.
+GPU_LOG = os.environ.get("BNGE_GPU_LOG") == "1"
+GPU_SUMMARY_S = 300.0
+_gpu_sum = {"t0": None, "fallbacks": {}}
+_gpu_gate_was = [None]      # the gate's last answer (its changes are logged)
+
+
+def _log():
+    import logging
+    return logging.getLogger("earthd")
+
+
+def gpu_owner():
+    """This process alone makes a GPU device from now on (earthd's main, before it starts its worker processes)."""
+    os.environ["BNGE_GPU_OWNER"] = str(os.getpid())
+
+
+def gpu_now(kind, count=True):
+    """May kind's kernel run on the GPU now (fast.gpu() and the Deck's gate, earthfast gpu_allowed)? A refusal is a
+    CPU fallback (gpu_fallback) unless count is False (a caller choosing where to run it)."""
+    if not gpu():
+        return False
+    if getattr(_ef, "VERSION", 0) < 650:
+        return True
+    ok = bool(_ef.gpu_allowed())
+    if ok != _gpu_gate_was[0]:
+        if _gpu_gate_was[0] is not None:      # (a Steam Deck: driving <-> parked / loading)
+            _log().info("gpu: %s", "on the GPU again (parked or loading)" if ok else
+                        "the CPU paths while driving (Steam Deck)")
+        _gpu_gate_was[0] = ok
+    if not ok and count:
+        gpu_fallback(kind, "driving")
+    return ok
+
+
+def gpu_fallback(kind, reason):
+    """kind's kernel ran on the CPU instead (reason: "driving", "failed", ...): counted for the summary, DEBUG."""
+    f = _gpu_sum["fallbacks"]
+    f[(kind, reason)] = f.get((kind, reason), 0) + 1
+    _log().debug("gpu: %s on the CPU (%s)", kind, reason)
+    _gpu_summary()
+
+
+def gpu_note(kind, wall, cpu):
+    """After a GPU call of kind on this thread (wall, cpu: its seconds as the caller timed them; the GPU side from
+    earthfast gpu_last): one line (DEBUG, INFO with BNGE_GPU_LOG=1), and the summary when due."""
+    st = _ef.gpu_last() if getattr(_ef, "VERSION", 0) >= 650 else None
+    if st:
+        _log().log(20 if GPU_LOG else 10,
+                   "gpu: %s %.0f ms (CPU %.0f ms): %d submissions waited %.0f ms, longest %.1f ms, %.1f MB up, "
+                   "%.1f MB back", kind, wall * 1e3, cpu * 1e3, st["submits"], st["wait_s"] * 1e3,
+                   st["max_submit_s"] * 1e3, st["up_bytes"] / 1e6, st["down_bytes"] / 1e6)
+    _gpu_summary()
+
+
+def _gpu_summary(now=None):
+    import time
+    now = time.monotonic() if now is None else now
+    if _gpu_sum["t0"] is None:
+        _gpu_sum["t0"] = now
+        return
+    if now - _gpu_sum["t0"] < GPU_SUMMARY_S:
+        return
+    span, _gpu_sum["t0"] = now - _gpu_sum["t0"], now
+    tot = _ef.gpu_stats(True) if getattr(_ef, "VERSION", 0) >= 650 else {}
+    fb, _gpu_sum["fallbacks"] = _gpu_sum["fallbacks"], {}
+    if not tot and not fb:
+        return
+    parts = [f"{k} {t['calls']} calls ({t['fails']} failed) {t['wall_s']:.1f} s, waited {t['wait_s']:.1f} s in "
+             f"{t['submits']} submissions (longest {t['max_submit_s'] * 1e3:.1f} ms)" for k, t in sorted(tot.items())]
+    if fb:
+        parts.append("CPU fallbacks " + ", ".join(f"{k} {r} {n}" for (k, r), n in sorted(fb.items())))
+    _log().info("gpu: the last %.0f s: %s", span, "; ".join(parts))
 
 
 def perf_clean(v, strings=False, allowed=None):
@@ -317,3 +487,9 @@ def deck_capped(pts, z, la, box, test_box, flat, max_m, side_m, min_cross):
     return _ef.deck_capped(pts, np.ascontiguousarray(z, np.float64), np.ascontiguousarray(la, np.float64),
                            np.ascontiguousarray(box, np.float64), bool(test_box), off, q, sv,
                            np.ascontiguousarray(lb, np.float64), half, float(max_m), float(side_m), float(min_cross))
+
+
+def photo_jpeg(rgb, quality, full_chroma):
+    """RGB JPEG bytes for stored photos and previews."""
+    require(563, "photo_jpeg")
+    return _ef.photo_jpeg(np.asarray(rgb, np.uint8), quality, full_chroma)

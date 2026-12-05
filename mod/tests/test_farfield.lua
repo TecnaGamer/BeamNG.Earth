@@ -16,6 +16,9 @@ farfield.SPARE_MAX = 0 -- these tests check the delete pipeline; the spare pool 
 local governor = require('beamngEarth/governor')
 local geodesy = require('beamngEarth/geodesy')
 local crossover = require('beamngEarth/crossover')
+-- (this file checks the C2 crossover and the cover sink, off by default since 2026-11-21: test_farfield_instant.lua
+-- checks the default instant swaps)
+crossover.CROSS, crossover.COVER_SINK_S = 1, 0.3
 
 -- fake wall clock: each spawn costs `spawnCost` ms, everything else is free
 local now, spawnCost = 0, 1.5
@@ -93,6 +96,10 @@ spawnCost = 1.5
 T.check(farfield._pending(kids[4]) and not farfield._pending(kids[4]).loaded, 'one add still loading')
 T.check(visible(obj('1_0_8')) and obj(kids[1]) == nil, 'no removal before every replacement is loaded')
 local parent = obj('1_0_8')
+-- a spawn over SLOW_WAIT_MS makes the next import wait a few frames (bounded), not stall
+step(free, camNorth, farfield.SLOW_WAIT_FRAMES - 2)
+T.check(not farfield._pending(kids[4]).loaded, 'a 1 s spawn: the next import waits')
+step(free, camNorth)
 step(free, camNorth) -- last add loads, then the group starts (same frame: loads come after starts, so next)
 step(free, camNorth)
 T.check(obj(kids[1]) ~= nil, 'group started once all adds were loaded')
@@ -254,7 +261,9 @@ farfield.onTile(tile(1, 0, -4, 0, { z = 50 }))              -- edge ring, no sin
 step(free, camNorth)
 farfield.onSwap(swap(1, 300, { edge, inner, outside, col, key(0, -4, 0) }))
 step(free, camNorth)
-T.check(visible(obj(edge)) and obj(edge).pos.z == 50 - 1.5, 'edge ring tile: shown, sunk by its sink')
+-- (2026-11-21: only the N/E ring is an under-floor, for the strip past the collidable width; the S/W ring is all block
+-- ground, and a sunk tile there stood through road cuts the server's sink did not know)
+T.check(obj(edge).hidden, 'S/W edge ring tile: hidden like the interior')
 T.check(obj(inner).hidden, 'interior tile: hidden')
 T.check(visible(obj(outside)) and obj(outside).pos.z == 50, 'tile outside the block: true height')
 T.check(obj(col).hidden, 'second-column tile: interior, hidden')
@@ -306,6 +315,15 @@ local part = obj(key(3, 0, 0))
 T.check(visible(part) and math.abs(part.pos.z - (50 - (farfield.PARTIAL_SINK_K * 2 + farfield.PARTIAL_SINK_M))) < 1e-6,
   'straddling coarse tile: shown, sunk by its error')
 T.check(farfield.stats().partial == 1 and farfield.stats().overBlock == 0, 'counted as partial, none at its own height')
+-- the server's exact sink against the block in use (terrain message `cover`) replaces the bound, in the commit frame
+farfield.onBlockCommit(0, 0, { zBase = 0, cover = { [key(3, 0, 0)] = 7.25 } })
+T.near(part.pos.z, 50 - 7.25, 1e-9, 'straddling coarse tile: sunk by the exact cover sink of this block')
+farfield.onBlockCommit(0, 0, { zBase = 0, cover = { [key(3, 0, 0)] = 0.1 } })
+T.near(part.pos.z, 50 - farfield.PARTIAL_SINK_M, 1e-9, '... at least the margin')
+farfield.onBlockCommit(0, 0, { zBase = 0, cover = {} })
+T.near(part.pos.z, 50 - (farfield.PARTIAL_SINK_K * 2 + farfield.PARTIAL_SINK_M), 1e-9, 'none sent for it: the error bound')
+T.check(farfield.stats().partialExact >= 2 and farfield.stats().partialBound >= 1, 'exact / bound partial sinks counted')
+farfield.onBlockCommit(0, 0)
 farfield.onRemove({ type = 'far_remove', anchorId = 1, key = key(3, 0, 0) })
 step(free, camNorth)
 
@@ -322,7 +340,7 @@ T.check(S.calls.createObject_TSStatic == creates, 'no import in the commit frame
 T.check(changed >= 4, 'cover changes applied in the commit frame (' .. changed .. ')')
 T.check(visible(obj(edge)) and obj(edge).pos.z == 50, 'newly uncovered edge tile: true height at once')
 T.check(visible(obj(key(0, -4, 0))) and obj(key(0, -4, 0)).pos.z == 50, 'newly uncovered hidden tile: shown at once')
-T.check(visible(obj(col)) and obj(col).pos.z == 50 - 0.5, 'interior -> edge ring: shown sunk at once')
+T.check(obj(col).hidden, 'interior -> W edge ring: stays hidden')
 T.check(obj(inner).hidden, 'still interior: stays hidden')
 local out = obj(outside)
 T.check(visible(out) and out.pos.z > 50 - 2.0 and out.pos.z <= 50, 'newly covered tile starts sinking (phase 2 only)')
@@ -333,7 +351,19 @@ for _ = 1, 2 do
 end
 for _ = 1, 30 do g2:beginFrame(farfield.hasWork(), 11.5); step(g2, camNorth) end
 T.near(out.pos.z, 50 - 2.0, 1e-9, 'newly covered edge tile ends sunk by its sink after 0.3 s')
-T.check(visible(out), 'edge ring tile stays shown (covers the 2 m N/E strip)')
+T.check(visible(out), 'E edge ring tile stays shown (covers the 2 m N/E strip)')
+-- with the block's floor (its terrain message's zBase): the under-floor's top under every sample of the block, deeper
+-- than the server's sink, in the commit frame; a block replaced in place (a graded one for its provisional one) with a
+-- lower floor takes it at once too
+S.BOX_TOP = 4                               -- (the stub's box: the mesh 4 m over its position)
+farfield.onBlockCommit(256, 0, { zBase = 40 })
+T.near(out.pos.z, 40 - farfield.FLOOR_MARGIN - 4, 1e-9, 'E edge ring tile: its top under the block floor at once')
+T.check(visible(out), '... and still shown (the strip under-floor)')
+farfield.onBlockCommit(256, 0, { zBase = 24 })
+T.near(out.pos.z, 24 - farfield.FLOOR_MARGIN - 4, 1e-9, 'same block, lower floor: deeper in the same frame')
+farfield.onBlockCommit(256, 0, { zBase = 80 })
+T.near(out.pos.z, 50 - 2.0, 1e-9, 'a floor above the tile: never less than the server sink')
+S.BOX_TOP = nil
 -- move back west: the east tile is uncovered again, instantly
 farfield.onBlockCommit(0, 0)
 T.check(out.pos.z == 50 and visible(out), 'uncovered again: back at true height in the same frame')
@@ -880,6 +910,344 @@ do
   T.check(s4.underLevel == -1, 'terrain mode still reports the level under the player')
   farfield.switchAnchor(64, false, { cx = 0, cy = 0 })
   step(free, nil, 100)
+end
+
+-- A satellite color correction replaces the cliff mesh through the same
+-- hidden-import/crossover path, never changing the file of a live TSStatic.
+do
+  farfield.switchAnchor(70, false, { cx = 0, cy = 0 })
+  local first = tile(70, 1, 0, 8)
+  first.material = 'bngEarthFar_cliff_test'
+  first.texture = '/temp/beamngEarth/t/far_70_1_0_8.dds'
+  farfield.onTile(first); step()
+  farfield.onSwap(swap(70, 1, { first.key })); step(free, nil, 100)
+  local old = farfield._tile(first.key)
+  local revision = tile(70, 1, 0, 8)
+  revision.shape = '/temp/beamngEarth/t/far_70_1_0_8_r1.cdae'
+  revision.material = first.material
+  revision.texture = '/temp/beamngEarth/t/far_70_1_0_8_r1.dds'
+  local update = { anchorId = 70, key = first.key, texture = revision.texture, replacement = revision }
+  farfield.onRetex(update)
+  T.check(farfield._tile(first.key) == old, 'cliff refresh retains old instance before import')
+  T.check(farfield._pending(first.key).shape == revision.shape, 'cliff refresh queues distinct shape path')
+  step(free, nil, 100)
+  T.check(farfield._tile(first.key).shape == revision.shape, 'cliff refresh swaps loaded replacement')
+  T.check(old.doomed, 'cliff refresh retires old instance after replacement loads')
+  farfield.onRetex(update)
+  T.check(farfield._pending(first.key) == nil, 'duplicate cliff refresh cannot enqueue another shape')
+  local shown = farfield._tile(first.key)
+  local broken = tile(70, 1, 0, 8)
+  broken.shape = '/temp/beamngEarth/t/far_70_1_0_8_r2.cdae'
+  broken.material = first.material
+  broken.texture = '/temp/beamngEarth/t/far_70_1_0_8_r2.dds'
+  local exists = FS.fileExists
+  FS.fileExists = function(_, path) return path ~= broken.shape end
+  farfield.onRetex({ anchorId = 70, key = first.key, texture = broken.texture, replacement = broken })
+  step(free, nil, 100)
+  FS.fileExists = exists
+  T.check(farfield._tile(first.key) == shown and not shown.doomed,
+    'failed cliff color replacement keeps previous surface visible')
+  T.check(farfield._pending(first.key) == nil, 'failed cliff replacement does not block later swaps')
+  farfield.onTile(tile(70, 1, 1, 8, { state = 'prefetch' }))
+  local pending = farfield._pending('1_1_8')
+  pending.texture = '/temp/beamngEarth/t/far_70_1_1_8.dds'
+  local pre = tile(70, 1, 1, 8)
+  pre.shape = '/temp/beamngEarth/t/far_70_1_1_8_r1.cdae'
+  pre.texture = '/temp/beamngEarth/t/far_70_1_1_8_r1.dds'
+  farfield.onRetex({ anchorId = 70, key = pre.key, texture = pre.texture, replacement = pre })
+  step(free, nil, 100)
+  T.check(farfield._tile(pre.key) == nil and farfield._pending(pre.key).prefetch,
+    'cliff refresh cannot show a prefetched tile before its server swap')
+end
+
+-- Swap starts and removals can be slow on successive frames. Charge each reveal to
+-- the governor, then allow imports again as soon as the governor has room.
+do
+  farfield.switchAnchor(71, false, false)
+  local first, second, required = tile(71, 0, 0, 16), tile(71, 0, 1, 16), tile(71, 0, 2, 16)
+  farfield.onTile(first); farfield.onTile(second); step()
+  for _, msg in ipairs({ first, second }) do
+    local o = S.objects[farfield._pending(msg.key).id]
+    function o:setHidden(hidden)
+      self.hidden = hidden
+      now = now + farfield.SLOW_WAIT_MS
+    end
+  end
+  farfield.onTile(required)
+  farfield.onSwap(swap(71, 1, { required.key }))
+  -- Only the reveal fits on the first two frames.
+  local revealsOnly = setmetatable({ try = function(_, kind) return kind == 'reveal' end }, { __index = free })
+  for _, msg in ipairs({ first, second }) do
+    farfield.onSwap(swap(71, msg.key, { msg.key }))
+    step(revealsOnly)
+    T.check((farfield.takeSlowUnit() or ''):find('swap group start', 1, true), 'slow swap start recorded')
+  end
+  step()
+  T.check(farfield._pending(required.key).loaded, 'required import runs in the first frame after repeated slow reveals')
+  step()
+  farfield.onRemove({ anchorId = 71, key = first.key })
+  local nextTile = tile(71, 0, 3, 16)
+  farfield.onTile(nextTile); step()
+  T.check((farfield.takeSlowUnit() or ''):find('removal', 1, true) and farfield._pending(nextTile.key).loaded,
+    'slow removal leaves the import eligible')
+end
+
+do
+  local function slowMaterial(a)
+    local msg = tile(a, 0, 0, 18)
+    msg.material, msg.texture = 'bngEarthFar_pace' .. a, '/temp/beamngEarth/t/pace.dds'
+    farfield.onTile(msg)
+    spawnCost = farfield.SLOW_WAIT_MS + 1
+    local start = now
+    step(setmetatable({ try = function() return now == start end }, { __index = free }))
+    spawnCost = 1.5
+    T.check((farfield.takeSlowUnit() or ''):find('material', 1, true) and not farfield._pending(msg.key).loaded,
+      'slow material arms cooldown before its spawn')
+    return msg
+  end
+  farfield.switchAnchor(72, false, false)
+  local msg = slowMaterial(72)
+  local pre = tile(72, 0, 1, 18, { state = 'prefetch' })
+  farfield.onTile(pre)
+  step()
+  T.check(not farfield._pending(msg.key).loaded, 'ordinary spawn waits after a slow material import')
+  farfield.update(free, DT, nil, nil, true)
+  T.check(farfield._pending(msg.key).loaded and not farfield._pending(pre.key).loaded,
+    'teleport cover bypasses cooldown only for the required import')
+  farfield.switchAnchor(73, false, false)
+  local fresh = tile(73, 0, 0, 19)
+  farfield.onTile(fresh); step()
+  T.check(farfield._pending(fresh.key).loaded, 'new anchor starts with no import cooldown')
+  farfield.onSwap(swap(73, 1, { fresh.key })); step()
+  farfield.switchAnchor(74, true, false)
+  msg = slowMaterial(74)
+  farfield.onSwap(swap(74, 1, { msg.key }))
+  farfield.onDone({ anchorId = 74 })
+  step()
+  T.check(farfield._pending(msg.key).loaded, 'rebase replacement bypasses cooldown after far_done')
+  step(free, camSouth) -- off-screen swap finishes the rebase fill in this frame
+  local later = tile(74, 0, 2, 18)
+  farfield.onTile(later); step()
+  T.check(not farfield._pending(later.key).loaded, 'ordinary imports respect the remaining cooldown after the rebase')
+end
+
+-- tq263 r263a: setPreview(false) records the preview off only after its tiles were hidden again: a failure part way
+-- is retried by the next setPreview(false) (it returned early on preview.on already false)
+do
+  local pend
+  for i = 1, 200 do
+    local n, v = debug.getupvalue(farfield.setPreview, i)
+    if not n then break end
+    if n == 'pending' then pend = v end
+  end
+  T.check(pend ~= nil, 'preview retry: pending found (test setup)')
+  local o = S.newObject('TSStatic'); o:registerObject('ffPreviewRetry')
+  local inst = { key = 'zzPreview', id = o.id, x = 0, y = 0, z = 0, preview = true, hidden = false, off = 5 }
+  pend.zzPreview = inst
+  farfield.setPreview(true, 100)
+  local real = o.setHidden
+  o.setHidden = function(self) self.setHidden = real; error('injected setHidden failure') end
+  T.check(not pcall(farfield.setPreview, false), 'preview retry: the shutdown threw (test setup)')
+  farfield.setPreview(false)
+  T.check(inst.preview == nil and inst.hidden == true and o.hidden == true, 'a failed preview shutdown is retried')
+  pend.zzPreview = nil; o:delete()
+end
+
+-- tq263 r263d P2: invariant 'once setPreview(false) is called, no farfield pass shows or lifts a tile for the preview
+-- until setPreview(true); the cleanup still owed is its own state, cleared only after every previewed tile is hidden'.
+-- A failed shutdown used to leave preview.on true, so the normal farfield update between attempts previewed new
+-- tiles and re-showed processed ones. Real loaded tiles, injected setHidden failures (once, then persistent), a
+-- normal update between every attempt as map3d makes them.
+do
+  farfield.switchAnchor(80, false, false)
+  local keys = { key(0, 0, 30), key(0, 1, 30), key(0, 2, 30) }
+  for _, k in ipairs(keys) do
+    local l, i, j = k:match('^(%d+)_(%d+)_(%d+)$')
+    farfield.onTile(tile(80, tonumber(l), tonumber(i), tonumber(j)))
+  end
+  step(); step()
+  local function inst(k) return farfield._pending(k) end
+  local function o(k) return S.objects[inst(k).id] end
+  T.check(inst(keys[1]).loaded and inst(keys[2]).loaded and o(keys[1]).hidden and o(keys[2]).hidden,
+    'preview shutdown: tiles loaded hidden (test setup)')
+  farfield.setPreview(true, 1000)
+  step(free, camNorth)
+  T.check(inst(keys[1]).preview and not o(keys[1]).hidden and inst(keys[2]).preview and not o(keys[2]).hidden,
+    'preview shutdown: previewed tiles shown (test setup)')
+  -- a tile that loads only after the shutdown starts (no preview, it must stay hidden)
+  local late, late2 = key(0, 3, 30), key(0, 4, 30)
+  farfield.onTile(tile(80, 0, 3, 30))
+  local settled -- tiles the last shutdown attempt already hid (or never previewed): none may be shown again
+  local function markSettled()
+    settled = {}
+    for _, k in ipairs({ keys[1], keys[2], keys[3], late, late2 }) do
+      local a = inst(k)
+      if a and not a.preview then settled[k] = true end
+    end
+  end
+  local function noPreviewSince(label)
+    for k in pairs(settled) do
+      local a = inst(k)
+      T.check(not a.preview and (not a.loaded or (o(k).hidden and (a.off or 0) == 0)),
+        label .. ': ' .. k .. ' not shown or lifted again')
+    end
+  end
+  -- 1. one injected failure: the first shutdown throws part way, a normal update, then the retry finishes
+  local victim = o(keys[1])
+  local real = victim.setHidden
+  victim.setHidden = function(self) self.setHidden = real; error('injected setHidden failure') end
+  T.check(not pcall(farfield.setPreview, false), 'preview shutdown: the first attempt threw (test setup)')
+  markSettled()
+  step(free, camNorth); step(free, camNorth)
+  T.check(inst(late).loaded, 'preview shutdown: the late tile loaded between attempts (test setup)')
+  noPreviewSince('between shutdown attempts')
+  farfield.setPreview(false)
+  for _, k in ipairs({ keys[1], keys[2], late }) do
+    T.check(not inst(k).preview and o(k).hidden, 'preview shutdown retried: ' .. k .. ' hidden, not previewed')
+  end
+  markSettled()
+  step(free, camNorth)
+  noPreviewSince('after the retry')
+  -- 2. persistent failure: every attempt throws, frames go on; nothing is previewed or re-shown meanwhile
+  farfield.setPreview(true, 1000)
+  step(free, camNorth)
+  T.check(inst(keys[2]).preview and not o(keys[2]).hidden, 'preview back on after a finished shutdown')
+  victim = o(keys[2])
+  real = victim.setHidden
+  victim.setHidden = function() error('injected persistent setHidden failure') end
+  farfield.onTile(tile(80, 0, 4, 30))   -- (loads during the failing frames: never previewed)
+  for f = 1, 4 do
+    T.check(not pcall(farfield.setPreview, false), 'persistent failure: attempt ' .. f .. ' threw (test setup)')
+    markSettled()
+    step(free, camNorth)
+    noPreviewSince('persistent failure frame ' .. f)
+  end
+  victim.setHidden = real
+  farfield.setPreview(false)
+  T.check(inst(late2).loaded, 'persistent failure: the late tile loaded meanwhile (test setup)')
+  for _, k in ipairs({ keys[1], keys[2], late, late2 }) do
+    T.check(not inst(k).preview and o(k).hidden, 'persistent failure cleared: ' .. k .. ' hidden')
+  end
+  -- 3. setPreview(true) while a cleanup is owed: preview mode wins, the owed cleanup is dropped (the tiles are
+  --    previewed again as they should be), and the next off finishes normally
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  victim = o(keys[3]); real = victim.setHidden
+  victim.setHidden = function(self) self.setHidden = real; error('injected setHidden failure') end
+  pcall(farfield.setPreview, false)
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  T.check(inst(keys[3]).preview and not o(keys[3]).hidden, 'preview on again over an owed cleanup')
+  farfield.setPreview(false)
+  for _, k in ipairs(keys) do T.check(not inst(k).preview and o(k).hidden, 'final shutdown: ' .. k .. ' hidden') end
+  -- 4. nothing owed: setPreview(false) returns at once (the closed map's no-op; a stray preview flag stays as is)
+  inst(keys[1]).preview = true
+  farfield.setPreview(false)
+  T.check(inst(keys[1]).preview == true, 'setPreview(false) with nothing owed does not walk the tiles')
+  inst(keys[1]).preview = nil
+end
+
+-- tq263 r263e P2 (and its siblings in previewGroup / previewPending): invariant 'a tile's recorded hidden / off is what
+-- its object was last given: each is written right after the engine call that made it true, before the next call'.
+-- The shutdown hid a tile, then writePos threw: the tile was hidden but recorded shown, so a reopened preview skipped it
+-- (still flagged) and a group start (refresh: recorded shown) never showed it again. The preview passes recorded the
+-- lift only after setHidden(false): a failing setHidden left the lift unrecorded, so an instant group start showed the
+-- tile up there. Every check below is the whole invariant over every tile, after every call and frame.
+do
+  farfield.switchAnchor(81, false, false)
+  local function inst(k) return farfield._pending(k) or farfield._tile(k) end
+  local function o(k) local a = inst(k); return a and a.id and S.objects[a.id] end
+  local all = {}
+  local function agree(label)
+    for _, k in ipairs(all) do
+      local a, b = inst(k), o(k)
+      if a and b and a.loaded then
+        T.check(b.hidden == a.hidden and math.abs(b.pos.z - (a.z + a.off)) < 1e-6,
+          label .. ': ' .. k .. ' recorded as its object is (hidden ' .. tostring(a.hidden) .. '/' .. tostring(b.hidden)
+          .. ', z ' .. (a.z + a.off) .. '/' .. b.pos.z .. ')')
+      end
+    end
+  end
+  local function failOnce(b, method)
+    local real = b[method]
+    b[method] = function(self) self[method] = real; error('injected ' .. method .. ' failure') end
+  end
+  local function load(i, opts)
+    local k = key(0, i, 40)
+    all[#all + 1] = k
+    farfield.onTile(tile(81, 0, i, 40, opts))
+    return k
+  end
+  local hold = key(0, 99, 40)   -- (an add never sent: its group waits)
+  -- 1. the shutdown: hide succeeds, writePos throws; then a reopened preview takes the tile again
+  local a1, a2 = load(0), load(1)
+  step(); step()
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  T.check(inst(a1).preview and not o(a1).hidden and inst(a2).preview, 'r263e: tiles previewed (test setup)')
+  agree('previewed')
+  failOnce(o(a1), 'setPosition')
+  T.check(not pcall(farfield.setPreview, false), 'r263e: the shutdown threw at writePos (test setup)')
+  agree('after a failed writePos in the shutdown')
+  farfield.setPreview(true, 1000); step(free, camNorth)
+  agree('reopened over the owed cleanup')
+  T.check(inst(a1).preview and not o(a1).hidden, 'r263e: a reopened preview shows the half-shut tile again')
+  -- 2. the same failure, the map stays closed, the tile's group starts before any retry: the group shows it
+  failOnce(o(a1), 'setPosition')
+  T.check(not pcall(farfield.setPreview, false), 'r263e: the shutdown threw again (test setup)')
+  agree('after a second failed writePos')
+  farfield.onSwap(swap(81, 8101, { a1 }))
+  for _ = 1, 120 do step(free, camNorth); agree('group start over the half-shut tile') end
+  T.check(farfield._tile(a1) and not o(a1).hidden and inst(a1).off == 0 and o(a1).pos.z == inst(a1).z,
+    'r263e: the group shows the half-shut tile at its place')
+  -- 3. the retry finishes the cleanup of what is still pending
+  farfield.setPreview(false)
+  T.check(not inst(a2).preview and o(a2).hidden and inst(a2).off == 0, 'r263e: the retry hid the other tile')
+  agree('after the retry')
+  -- 4. previewPending: writePos works, setHidden(false) throws; the map closes; an instant group start puts the
+  --    tile at its own height (the lift was recorded, so refresh moves it back)
+  local b1 = load(2)
+  step(); step()
+  failOnce(o(b1), 'setHidden')
+  farfield.setPreview(true, 1000)
+  T.check(not pcall(step, free, camNorth), 'r263e: previewPending threw at setHidden (test setup)')
+  agree('after a failed setHidden in previewPending')
+  farfield.setPreview(false)
+  agree('previewPending: map closed')
+  farfield.onSwap(swap(81, 8102, { b1 }))
+  for _ = 1, 120 do step(free, camNorth); agree('previewPending: group start') end
+  T.check(farfield._tile(b1) and not o(b1).hidden and o(b1).pos.z == inst(b1).z,
+    'r263e: previewPending failure: the group shows the tile at its own height, not lifted')
+  -- 5. previewGroup (a prefetch tile in a waiting group: previewPending skips prefetch tiles): the same failure
+  local c1 = key(0, 3, 40); all[#all + 1] = c1
+  farfield.onSwap(swap(81, 8103, { c1, hold }))
+  farfield.onTile(tile(81, 0, 3, 40, { state = 'prefetch' }))
+  step(); step(); step()
+  T.check(inst(c1).loaded and inst(c1).prefetch, 'r263e: prefetch tile of a waiting group loaded (test setup)')
+  failOnce(o(c1), 'setHidden')
+  farfield.setPreview(true, 1000)
+  T.check(not pcall(step, free, camNorth), 'r263e: previewGroup threw at setHidden (test setup)')
+  agree('after a failed setHidden in previewGroup')
+  step(free, camNorth)
+  T.check(inst(c1).preview and not o(c1).hidden, 'r263e: previewGroup retried the tile the next frame')
+  agree('previewGroup retried')
+  farfield.setPreview(false)
+  agree('previewGroup: map closed')
+  T.check(o(c1).hidden and o(c1).pos.z == inst(c1).z, 'r263e: previewGroup tile hidden at its own height')
+  -- 6. (adversarial pass) previewGroup's failure, the map closed before any retry, then the group starts: the tile
+  --    shows at its own height (the lift recorded after writePos, so refresh moves it back)
+  local c2, hold2 = key(0, 5, 40), key(0, 6, 40); all[#all + 1] = c2
+  farfield.onSwap(swap(81, 8104, { c2, hold2 }))
+  farfield.onTile(tile(81, 0, 5, 40, { state = 'prefetch' }))
+  step(); step(); step()
+  T.check(inst(c2).loaded and inst(c2).prefetch, 'r263e: second prefetch tile loaded (test setup)')
+  failOnce(o(c2), 'setHidden')
+  farfield.setPreview(true, 1000)
+  T.check(not pcall(step, free, camNorth), 'r263e: previewGroup threw again (test setup)')
+  farfield.setPreview(false)
+  agree('previewGroup failure, map closed')
+  all[#all + 1] = hold2
+  farfield.onTile(tile(81, 0, 6, 40))
+  for _ = 1, 120 do step(free, camNorth); agree('previewGroup failure: group start') end
+  T.check(farfield._tile(c2) and not o(c2).hidden and o(c2).pos.z == inst(c2).z,
+    'r263e: previewGroup failure: the group shows the tile at its own height, not lifted')
 end
 
 T.done('test_farfield')

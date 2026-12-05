@@ -1,6 +1,6 @@
-# gcpatch: engine patches for BeamNG.Earth (Linux preload library; Windows: `enginepatch.py`, `enginepatch_terfast.py`)
+# gcpatch: engine patches for BeamNG.Earth (Linux preload library; Windows: `enginepatch.py`, `enginepatch_terfast.py`, `enginepatch_cloudctl.py`)
 
-One preload library, `libbngearth_gcpatch.so`, with four independent patches. Each acts only on the BeamNG.Earth
+One preload library, `libbngearth_gcpatch.so`, with five independently switchable patches. Each acts only on the BeamNG.Earth
 map, has its own off switch and its own status file in the game's user folder `temp/`:
 
 | patch | source | what it does | off switch | status file |
@@ -9,6 +9,7 @@ map, has its own off switch and its own status file in the game's user folder `t
 | texkeep | `bngearth_texkeep.c` | keeps the terrain's packed textures across material rebuilds | `BNGEARTH_TEXKEEP_OFF=1` | `beamngEarth_texkeep.txt` |
 | terfast | `bngearth_terfast.c` | a terrain block swap's cell scans without their per-sample divisions | `BNGEARTH_TERFAST_OFF=1` | `beamngEarth_terfast.txt` |
 | dtsmooth | `bngearth_dtsmooth.c` | steady game speed: no catch-up burst after a hitch, no drift between | `BNGEARTH_DTSMOOTH_OFF=1` | `beamngEarth_dtsmooth.txt` |
+| cloudctl | `bngearth_cloudctl.c` | controls volumetric cloud settings | `BNGEARTH_CLOUDCTL_OFF=1` or `BNGEARTH_CLOUDCTL_WIN=0` | `beamngEarth_cloudctl.txt` |
 
 ## Grass: keep the grass when the physics block moves
 
@@ -46,11 +47,11 @@ terfast replaces the two functions and jumps over the third loop, computing the 
 resolved once per column, the heights' minimum / maximum as integers, the engine's own float coordinate arithmetic
 for the hole scan): the same box, radius, layer mask and hole flag, bit for bit.
 
-- **Linux** (`bngearth_terfast.c`, BeamNG.drive 0.40.4, the 2026-11-06 executable): both functions and the engine
-  functions the replacements call are compared by hash at startup, the vertex-buffer function whole; any difference
-  and nothing is patched. The functions' entries get a 14-byte jump before the game's code runs (the displaced
-  instructions run from a trampoline when the stock function is wanted); the hole loop's first instruction gets a
-  5-byte jump to a stub near the game's code.
+- **Linux** (`bngearth_terfast.c`): found by code, not by address (below, "Finding the engine's code"): the three
+  functions, the two engine functions the replacements call and `getTransform` by masked whole-function signatures,
+  the constants they load checked (+-FLT_MAX, 0.5, 1 / 64); any difference and nothing is patched. The functions'
+  entries get a 14-byte jump before the game's code runs (the displaced instructions run from a trampoline when the
+  stock function is wanted); the hole loop's first instruction gets a 5-byte jump to a stub near the game's code.
 - **Windows** (`enginepatch_terfast.py`, the launcher, as dtsmooth below): the three functions are found by their
   whole code (call targets and rip-relative displacements masked, one match each, the constants they load checked);
   the block holds `win/terfast_win.c` compiled to Win64 machine code (`win/build_terfast.sh` ->
@@ -59,7 +60,9 @@ for the hole scan): the same box, radius, layer mask and hole flag, bit for bit.
   keeps the height scale at another offset and reaches the TerrainFile through another field of the resource's
   holder; the cell layout is the same.
 - The stock code runs outside the BeamNG.Earth level, and for any input the fast path does not expect.
-- `BNGEARTH_TERFAST_CHECK=1`: both run and the status file counts differences. Checked 2026-11-13: Steam Deck, a
+- `BNGEARTH_TERFAST_CHECK=1`: both run and the status file counts differences, per kind (bounds, layers, holes; the hole
+  flag compared right after the stock loop, through a stub in place of the call that follows it;
+  `BNGEARTH_TERFAST_CHECKLOG=1` logs the first 40 differing leaves to `temp/beamngEarth_terfast_check.log`). Checked 2026-11-13: Steam Deck, a
   Baltimore drive (1,696 leaf cells' bounds and holes, 4,304 layer scans) 0 differences; Windows test PC, 31 swaps of
   1024² blocks (7,936 cells) 0 differences. `win/test_terfast.sh` runs the Windows code on Linux on stand-in cells
   against the loops written out sample by sample; `server/tests/test_enginepatch_terfast.py` covers the search and
@@ -99,6 +102,16 @@ mod's `trees.prewarmSaved`, 211 saved shapes warmed at one spot). The 2026-11-05
 texkeep ran without it: its dump has only the grass patch's watcher thread (texkeep's own watcher was not running),
 and texkeep was opt-in then.
 
+**texkeep also keeps the Steam Deck's GPU from faulting (2026-11-22, BeamNG 0.40.6).** Without it the engine's
+terrain material rebuild after a block swap, with Forest items added and removed meanwhile, ends in an amdgpu page
+fault in the game's Render thread (`[gfxhub] page fault ... BeamNGMa ... Render`, client TCP: the texture units reading
+memory that is gone) and a GPU reset. Deck soaks of the V0 prototype's sequence (Bonneville, 1024² swaps every ~2 s,
+Forest adds / removes, streams at 300 / 500 mph): texkeep and terfast off, 2 of 2 runs faulted (after 177 s / in the
+second loop, then the same point again; the V0 prototype's 3 of 4 faults on 0.40.6 ran without both, since neither applied); texkeep off and
+terfast on, faulted after 90 s; texkeep on (with or without terfast): 4 runs of 13-28 min (97 min in all), no fault.
+`-nogfxgpudriven` does not help there: the Linux executable has no such switch (only the Windows build parses the
+`-nogfx*` options), the GPU-cull registry is the same with it.
+
 Steam Deck, 2026-11-13, the same drive with terfast on: 995 kept-pack hits to 51 loads; the frame after a swap
 50.5 -> 25.9 ms (its Render 35.6 -> 13.0 ms), the rebuild's main-thread CPU 23.6 -> 1.5 ms (perf), the swap's two
 frames over the ordinary frame 49 -> 20 ms, the worst frame per swap 67 -> 53 ms (max 221 -> 55).
@@ -112,9 +125,10 @@ returns the texture it kept from the last rebuild of the same file, else it call
 result. A texture not asked for in the last two rebuilds goes (an old block's photo), and so do the least recently used
 beyond 96 textures / ~160 MB; all go after the level ends (above).
 
-- **Written for BeamNG.drive 0.40 Linux (the 2026-10-29 executable).** It compares the code and data it relies on
-  byte for byte at startup (the vtable slots, `createTexture`, both pack-loader call sites, the texture release path).
-  In any other build it does nothing and says so in its status file.
+- **Found by code, not by address** (below): `createTexture`, the pack loader (both call sites at fixed offsets in it,
+  which must load the same profile), `destroySelf` and `requestDeleteTexture` (destroySelf's callee) by masked
+  whole-function signatures; the vtable slots are the relocated words of the RELRO data that hold `createTexture`'s
+  address (0.40.6: three). In any other shape it does nothing and says why in its status file.
 - Measured (PC, I-10 Phoenix at 120 mph, detail mode, 8 ground materials, two drives each way): the frame after a
   block swap 60.8 -> 51.8 ms median (n 74 / 68), its Render time 21.6 -> 13.0 ms; a base-photo refresh
   (`terrain.setBase`, 8 slots) 83 -> 58 ms, its Render time ~31 -> ~7 ms. The Lua part (the `.ter` parse, ~30 ms; the
@@ -179,6 +193,40 @@ time dropped); this filter dropping instead of repaying 0.74-1.05 (game time 0.9
 lightly loaded 2026-11-03 recordings (120 fps) the same filter simulated gives 0.94-1.11 against stock's 0.79-1.22.
 Engine facts found on the way: physics run 2 frames behind (dtSim of frame k = dtReal of frame k - 2) and never step
 more than 50 ms in a frame (a longer dtReal loses the rest).
+
+## cloudctl: volumetric cloud settings
+
+The Linux preload and Windows launcher follow the existing 250 ms level-flag poll. Cloudctl requires the
+BeamNG.Earth level flag and a valid `temp/beamngearth_clouds_ctl` in the game user folder. The two
+backends identify the singleton from unique masked signatures, check the settings layout, and verify the
+live CloudLayer id and vtable. The launcher uses ReadProcessMemory and WriteProcessMemory. A write targets
+one aligned 4-byte field. Cloudctl saves each original value at its first write and restores it on a live
+matching layer when the field, file or level flag goes away. A replacement layer gets its own baseline.
+
+Version 1 is a 32-byte little-endian record. It starts with ASCII `BNC1`, followed by a uint32 mask and
+six IEEE-754 float32 values in this order. A nonzero mask may combine the five defined bits. All floats
+must be finite, including unused slots.
+
+| bit | field | CloudLayer offset | clamp |
+|---|---|---|---|
+| 1 | layer height (km) | `0x458` | 0.5 to 12 |
+| 2 | max distance (km) | `0x464` | 10 to 120 |
+| 4 | density scale | `0x468` | 0 to 2 |
+| 8 | weather scale (km) | `0x484` | 10 to 400 |
+| 16 | weather offset (u, v) | `0x488`, `0x48c` | -8 to 8 per component |
+
+The mod defaults to stock. It loads `cloudctl.lua` only when the companion's cached `cdn.json` has
+`{"radar":{"clouds":true}}`. That producer sets bits 1 and 2 for Normal and High desktop presets
+with Normal or High cloud quality. Steam Deck and OpenXR stay stock. Real or preset weather
+scales height from 4.2 km up to 6 km on Normal or 8 km on High. The distances are 65 and 85 km.
+The companion checks the existing switch cache at hello and every 15 seconds with incoming poses.
+An invalid, missing or expired cache entry resolves to off.
+
+For the offline checks, run `python3 tools/gcpatch/test_cloudctl.py` after `build.sh`. Set
+`BNGE_CLOUDCTL_TEST` to the harness path if you used a custom build output directory. Run
+`luajit mod/tests/test_cloudctl.lua` for the mod producer checks. For an active in-game probe,
+`tools/compat_check.py --cloudctl-applied` requires the status file to say the settings were applied.
+Both switches, `BNGEARTH_CLOUDCTL_OFF=1` and `BNGEARTH_CLOUDCTL_WIN=0`, turn it off on Linux and Windows. With grass and cloudctl both off or not found, the Linux library starts no watcher thread; with dtsmooth and cloudctl both off, the Windows launcher does not open the game process. The Lua writer renames a temp file over the control record (`FS:renameFile`); when Windows refuses the rename the old record stays and the next update retries.
 
 ## Windows: the launcher patches the running game (`enginepatch.py`)
 Windows has no LD_PRELOAD. The launcher (`enginepatch.py`, imported by `launcher.py` on Windows and under Wine)
@@ -258,6 +306,34 @@ see the windows-test-pc notes):
    join: no crash; then Defender's protection history (antivirus uploads of the .exe only with the user's go).
 6. (Done 2026-11-11: `env_on_windows()` defaults to on; the off switches stay.)
 
+## Finding the engine's code (Linux; 2026-11-22)
+Until 0.40.5 terfast and texkeep checked the engine's code at fixed addresses of one executable. BeamNG 0.40.6
+(2026-11-19, "unspecified security improvements") left the code where it was but moved one texture manager vtable by
+0x20 bytes, and both patches turned themselves off for every Linux player with nothing but a status file saying so.
+Now:
+
+- `mksigs.py BinLinux/BeamNG.drive.x64 > bngearth_sigs.h` writes a **masked whole-function signature** of each engine
+  function the patches use (the function's range from the executable's `.eh_frame`): every byte, except the
+  rip-relative displacements and the rel32 of calls / jumps that leave the function, which a rebuild of unchanged
+  source moves. The instructions, registers, structure offsets, immediates and jumps inside the function must be
+  equal, so a build that changed any structure offset the replacements read does not match (all of them are in the
+  matched functions' own code).
+- At startup each patch searches the game's code for every signature (`bngearth_sigscan.h`: a `memmem` of a 16-byte
+  anchor over the ~50 MB of code, then the full compare; ~10 ms for all of them) and acts only when each matches
+  **exactly once**. Callees and constants are read from the matched code at fixed offsets of the signature and
+  checked there (their own signatures, the float values).
+- Not applied is never silent: the status line says `not applied: another game build (<which function: N matches>;
+  build id <ELF build id>); stock`, and says it again every time the BeamNG.Earth level starts (also `off`); the
+  launcher prints a problem for it (`watch_patch_status`), the mod shows a warning toast once a game run and logs it
+  (`enginepatches.lua`), the performance telemetry's setup carries each patch's state (`enginePatches`: on / off /
+  failed / none), and `tools/compat_check.py` checks all five.
+- `test_sigs.c` lays a `BeamNG.drive.x64` out as the loader does (segments, relative relocations) and runs the patches'
+  own locate functions on it: the targets found, a changed byte refused (`0 matches`), a second copy refused
+  (`2 matches`); `server/tests/test_gcpatch_sigs.py` runs it (and checks `bngearth_sigs.h` is current for the
+  reference build, 0.40.6: build id `1ec1c227...`).
+- After a game update: run the game once (or `test_sigs`); if a patch says `not applied`, look at what changed in that
+  function, update the replacement if needed, and regenerate the header from the new executable.
+
 ## Install
 The Linux download (the AppImage) and `python3 launcher.py` start the game with this library already preloaded:
 nothing to install. By hand, for a game started from Steam:
@@ -274,11 +350,11 @@ Then restart the game.
 ## Check
 After the game starts, look at
 `~/.local/share/BeamNG/BeamNG.drive/current/temp/beamngEarth_gcpatch.txt` (and `beamngEarth_texkeep.txt`,
-`beamngEarth_terfast.txt`, `beamngEarth_dtsmooth.txt`).
+`beamngEarth_terfast.txt`, `beamngEarth_dtsmooth.txt`, `beamngEarth_cloudctl.txt`).
 It contains one line, such as `applied: grass kept across terrain block moves (BeamNG.Earth level)`,
 `stock: another level`, or the reason it did nothing.
 
 ## Turn off
 Remove the launch option (all patches), or add `BNGEARTH_GCPATCH_OFF=1` / `BNGEARTH_TEXKEEP_OFF=1` /
-`BNGEARTH_TERFAST_OFF=1` / `BNGEARTH_DTSMOOTH_OFF=1` in front of it (one patch). `python3 launcher.py --no-gcpatch` starts the game without the
+`BNGEARTH_TERFAST_OFF=1` / `BNGEARTH_DTSMOOTH_OFF=1` / `BNGEARTH_CLOUDCTL_OFF=1` in front of it (one patch). `python3 launcher.py --no-gcpatch` starts the game without the
 library.

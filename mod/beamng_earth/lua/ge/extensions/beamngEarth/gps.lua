@@ -13,6 +13,10 @@
 -- coordinates; at most MAX_VIA). Each is reached within ARRIVE_M of it, in order: a message, the API's
 -- waypointReached event, and the re-routes from then on leave it out. The destination is not arrived at while a
 -- waypoint is still ahead (a round trip ends where it starts).
+-- The maps' stops (M.setQueue, tq266) are a queue of plain destinations instead: the route goes to the first stop
+-- only, which is arrived at by the same rule as the destination (M.arrived); then, once, the next one is planned
+-- (a message, waypointReached, autodrive stops there with the brakes). routeArrived only at the destination.
+-- Messages and API events fire after the check (a listener may set or clear the GPS, and that stays).
 local M = {}
 
 M.MAX_VIA = 10          -- (server routing.MAX_VIA)
@@ -53,6 +57,8 @@ M.TAIL_STEP_M = 25
 -- path, in its lane, minding traffic, at the legal speed. Compatible updates extend the vehicle's current plan;
 -- graph replacement and recovery need a fresh lane-aware start.
 M.AUTO_STALL_S = 6
+M.SIGNAL_WAIT_MAX_S = 180   -- s a red-light stop excuses a standstill at most: a light whose phase never changes (or a
+                            -- stale signals table) is then a stall like any other (Codex review of PRs #1280 / #1282)
 M.AUTO_NOPROGRESS_S = 30  -- the route's remaining distance not down by AUTO_PROGRESS_M in this long: the path given again
 M.AUTO_PROGRESS_M = 20    -- (a car circling at 4 mph to reach a waypoint it could not, never standing still: GitHub #180)
 M.AUTO_RECOVER_M = 150    -- no progress after the path was given again either: the car put on its own carriageway this far
@@ -67,6 +73,41 @@ M.AUTO_DAMAGE = 20000
 
 local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
+local chained = false   -- the waypoints are the maps' queue (M.setQueue): the route goes to vias[1] only
+-- The GPS state's revision (the maps' writes are made from one, settings.uiMapRoute): every change of the destination
+-- or the stops moves it on. It is epoch * 2^32 + count. epoch: a random id drawn once per fresh load, 1 .. 2^14 - 1,
+-- mixed from os.time, os.clock, a new table's address and math.random (the shared PRNG is not reseeded); count: 0, 1,
+-- 2... from there, no clock in it. A codeswap (globals kept) goes on from the global copy, so the new load is past the
+-- old one. A Ctrl+L (drops every global) draws a new epoch, so a revision a page kept from an earlier load is never
+-- taken by the new one, however many changes either made. The residual: two loads drawing the same epoch (1 in 16383
+-- per reload) while the new load's count equals the page's. A count reaching 2^32 draws another epoch (not the same
+-- one). Below 2^46 (7.04e13): under 1e14, so the game's JSON (%.14g) carries it to the page exactly, and under 2^53.
+local REV_G, EPOCHS, COUNTS = 'beamngEarthGpsRev', 2 ^ 14 - 1, 2 ^ 32
+local function drawEpoch(avoid)
+  local addr = tonumber((tostring({}):match('0x(%x+)')) or '0', 16) or 0
+  local h = 0
+  for _, v in ipairs({ os.time() or 0, os.clock() * 1e6, addr, math.random() * COUNTS, avoid or 0 }) do
+    h = (h * 31 + math.floor(v) % COUNTS) % 4294967291
+  end
+  local e = h % EPOCHS + 1
+  if e == avoid then e = e % EPOCHS + 1 end
+  return e
+end
+local function nextRev(r)
+  if r % COUNTS == COUNTS - 1 then return drawEpoch(math.floor(r / COUNTS)) * COUNTS end
+  return r + 1
+end
+local stopsRev
+do
+  local prior = tonumber(rawget(_G, REV_G))
+  stopsRev = (prior and prior >= COUNTS and prior < (EPOCHS + 1) * COUNTS and prior == math.floor(prior))
+    and nextRev(prior) or drawEpoch() * COUNTS
+end
+rawset(_G, REV_G, stopsRev)
+local function changed()
+  stopsRev = nextRev(stopsRev)
+  rawset(_G, REV_G, stopsRev)
+end
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
 local routeVersion = 0
 local routeError = nil
@@ -81,6 +122,7 @@ local info = nil        -- { dist, bearing, remaining, eta } at the last check
 local auto = false      -- autodrive on
 local autoPath = nil    -- the node ids last given to the AI
 local autoRoadPath = nil -- the same path including its rear endpoint, for underfoot edge continuity
+local surfaceGap = false
 local autoFinished = nil -- completed local endpoint: wait for a continuation instead of resubmitting it
 local autoSerial = nil  -- the graph (navgraph applies) they were taken from
 local autoForce = true -- restart after a stall/recovery, destination change or pause, even on the same path
@@ -94,6 +136,8 @@ local recoverAhead       -- (below)
 local paused = false    -- the AI holds the car (world server away)
 local vehGraph = {}     -- vehicle id -> the game's map buildSerial when its mapmgr last took the graph
 local pathWait = nil    -- os.clock() since a path waits for the car to have the graph it was planned on
+local signalWaitAt = nil -- recent vehicle confirmation of a deliberate red-light stop
+local signalWaitSince = nil -- when the current red-light stop began (SIGNAL_WAIT_MAX_S)
 local targetS = nil     -- the route distance of the arrows' target
 local downloadProgress = nil   -- { total, done, active } | nil: the route's corridor prefetch (server routeahead.py)
 
@@ -127,7 +171,8 @@ function M.edgeSegments(nodes)
         -- the way it may be driven: 0 both, 1 from this node to the other, -1 back (a one-way edge runs from its inNode)
         local way = 0
         if type(e) == 'table' and e.oneWay and e.inNode ~= nil then way = (e.inNode == id) and 1 or -1 end
-        segs[#segs + 1] = { a.x, a.y, o.pos.x, o.pos.y, (a.z + o.pos.z) / 2, way, a = id, b = other }
+        segs[#segs + 1] = { a.x, a.y, o.pos.x, o.pos.y, (a.z + o.pos.z) / 2, way, a = id, b = other,
+          za = a.z, zb = o.pos.z }
       end
     end
   end
@@ -156,6 +201,33 @@ function M.nearestEdge(segs, px, py, hx, hy, accept)
       if not accept or accept(point, d) then bd, bz, bp = d, s[5], point end
     end
     ::next::
+  end
+  return math.sqrt(bd), bz, bp
+end
+
+-- Pure: nearestEdge with the height: the segment nearest (px, py, pz) in 3D (its height interpolated along it, za / zb
+-- from edgeSegments), so a road under a viaduct is not taken for the carriageway on it (or the other way round): in 2D
+-- the farm track under the A7's Zillbach viaduct lay 5 m from the southbound carriageway's line, 24 m under it.
+-- Returns the horizontal distance (as nearestEdge's, for ON_GRAPH_M), the height there and the point (z added).
+function M.nearestEdge3(segs, px, py, pz, hx, hy, accept)
+  local bc, bd, bz, bp = math.huge, math.huge, 0, nil
+  for _, s in ipairs(segs) do
+    local ax, ay, bx, by = s[1], s[2], s[3], s[4]
+    local dx, dy = bx - ax, by - ay
+    if not (hx and (s[6] or 0) ~= 0 and (dx * hx + dy * hy) * s[6] <= 0) then
+      local L2 = dx * dx + dy * dy
+      local t = L2 > 0 and math.max(0, math.min(1, ((px - ax) * dx + (py - ay) * dy) / L2)) or 0
+      local qx, qy = ax + t * dx - px, ay + t * dy - py
+      local d = qx * qx + qy * qy
+      local z = s.za and s.zb and (s.za + t * (s.zb - s.za)) or s[5]
+      local c = d + (z - pz) ^ 2
+      if c < bc then
+        local fx, fy = dx, dy
+        if (s[6] or 0) < 0 or ((s[6] or 0) == 0 and hx and dx * hx + dy * hy < 0) then fx, fy = -dx, -dy end
+        local point = { x = qx + px, y = qy + py, z = z, dx = fx, dy = fy, segment = s, t = t }
+        if not accept or accept(point, d) then bc, bd, bz, bp = c, d, z, point end
+      end
+    end
   end
   return math.sqrt(bd), bz, bp
 end
@@ -211,6 +283,7 @@ function M.routePosition(xs, ys, cum, px, py, vx, vy, sPrev, i0, i1)
 end
 
 local lineKey = nil      -- (setLineArrows: the route-line arrows' key; nil while the planner's arrows are up)
+local lineGround = nil   -- (... and the ground it was set on: core.groundSerial)
 local function clearArrows()
   local gm = rawget(_G, 'core_groundMarkers')
   if gm and gm.setPath then pcall(gm.setPath, nil) end
@@ -218,6 +291,12 @@ local function clearArrows()
 end
 
 local function core() return rawget(_G, 'beamngEarth_core') end
+-- the "GPS: avoid highways" setting (GitHub #330); the route is planned again when it changes (update)
+local function avoidHighways()
+  local s = rawget(_G, 'beamngEarth_settings')
+  return s ~= nil and s.get('routeAvoidHighways') == true
+end
+local routedAvoid           -- its value the route was last asked with
 
 -- Pure: the compass bearing (degrees, 0 north, clockwise) of a direction (x east, y north), or nil when it is ~vertical.
 function M.compass(dx, dy)
@@ -240,27 +319,39 @@ local function requestRoute(player)
   local veh = playerVeh()
   local d = veh and veh.getDirectionVector and veh:getDirectionVector()
   local b = d and M.compass(d.x, d.y)
-  local via = nil
-  if #vias > 0 then
+  local to, via = chained and vias[1] or dest, nil    -- (the maps' queue: to its first stop, alone)
+  if not chained and #vias > 0 then
     via = {}
     for k, w in ipairs(vias) do via[k] = { w.lat, w.lon } end
   end
-  if c.requestRoute(nextId, player.lat, player.lon, dest.lat, dest.lon, b, via) then
-    pendingId, lastRequest = nextId, os.clock()
+  if c.requestRoute(nextId, player.lat, player.lon, to.lat, to.lon, b, via) then
+    pendingId, lastRequest, routedAvoid = nextId, os.clock(), avoidHighways()
   end
 end
 
-function M.setDestination(lat, lon, name)
-  lat, lon = tonumber(lat), tonumber(lon)
-  if not lat or not lon then return false end
-  dest = { lat = lat, lon = lon, name = name }
+-- a latitude and longitude: numbers (not NaN), in range (tq255, Codex r250a: NaN passed the < and > checks)
+local function placeOk(lat, lon)
+  return lat ~= nil and lon ~= nil and lat == lat and lon == lon and math.abs(lat) <= 90 and math.abs(lon) <= 180
+end
+
+-- A new leg: the planned route, its request and the car's place on it start again (planned at the next update).
+-- Autodrive stays on and takes the new leg (as on dev); it stops with the brakes only at a stop reached and when a map
+-- edit changes the active stop (setStops).
+local function newLeg()
   autoFinished = nil
-  vias = {}
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails = nil, 0
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
   downloadProgress = nil         -- the previous destination's bar, not this one's (its own push is coming)
   autoForce = true
+end
+
+function M.setDestination(lat, lon, name)
+  lat, lon = tonumber(lat), tonumber(lon)
+  if not placeOk(lat, lon) then return false end
+  dest, vias, chained = { lat = lat, lon = lon, name = name }, {}, false
+  newLeg()
+  changed()
   return true
 end
 
@@ -270,8 +361,9 @@ function M.routeStops(points)
   if type(points) ~= 'table' then return nil, 'no points' end
   local out = {}
   for _, p in ipairs(points) do
+    if #out >= M.MAX_VIA + 1 then return nil, 'at most ' .. (M.MAX_VIA + 1) .. ' points' end   -- (before the rest)
     local lat, lon = tonumber(type(p) == 'table' and (p.lat or p[1])), tonumber(type(p) == 'table' and (p.lon or p[2]))
-    if not lat or not lon or lat < -90 or lat > 90 or lon < -180 or lon > 180 then return nil, 'bad coordinates' end
+    if not placeOk(lat, lon) then return nil, 'bad coordinates' end
     out[#out + 1] = { lat = lat, lon = lon, name = type(p.name) == 'string' and p.name or (type(p[3]) == 'string' and p[3]) or nil }
   end
   if #out == 0 then return nil, 'no points' end
@@ -279,15 +371,31 @@ function M.routeStops(points)
   return out
 end
 
--- The GPS through waypoints: points as M.routeStops takes them, the last the destination. True, or false and why.
-function M.setRoute(points)
+local function setStops(points, queue)
   local stops, why = M.routeStops(points)
   if not stops then return false, why end
+  local was = chained and vias[1]       -- the maps' queue's active stop (this leg's end), if one
   local last = table.remove(stops)
   if not M.setDestination(last.lat, last.lon, last.name) then return false, 'bad coordinates' end
-  vias = stops
+  vias, chained = stops, queue and #stops > 0
+  -- A map edit that moved or removed the active stop: Autodrive stops there with the brakes, as at a stop reached (the
+  -- car's old path would drive on toward it while the new leg plans). Any other new destination (an API one, the
+  -- finder, a map click with no stops, an edit of a later stop) keeps it on and it takes the new leg, as on dev.
+  -- (moved: by over 1e-9 degrees, 0.1 mm; the page's copy came through the game's %.14g JSON and may differ below)
+  local now = chained and vias[1] or dest
+  if auto and queue and was and (math.abs(now.lat - was.lat) > 1e-9 or math.abs(now.lon - was.lon) > 1e-9) then
+    M.setAutodrive(false, true)
+  end
   return true
 end
+-- The GPS through waypoints (the API, one route): points as M.routeStops takes them, the last the destination. True,
+-- or false and why.
+function M.setRoute(points) return setStops(points, false) end
+-- The maps' stops: the same points as a queue of plain destinations, driven to one after another (tq266).
+function M.setQueue(points) return setStops(points, true) end
+
+-- The GPS state's revision: changes whenever the destination or the stops ahead do (set, passed, cleared, arrived).
+function M.stopsRev() return stopsRev end
 
 -- The waypoints still ahead: { { lat, lon, name }... } (a copy).
 function M.waypoints()
@@ -297,8 +405,10 @@ function M.waypoints()
 end
 
 function M.clear()
-  if auto then M.setAutodrive(false) end
-  vias = {}
+  surfaceGap=false
+  if auto then M.setAutodrive(false, chained) end   -- (the maps' queue cleared: its active stop removed, setStops)
+  vias, chained = {}, false
+  changed()
   dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
   downloadProgress = nil
   clearArrows()
@@ -324,8 +434,10 @@ function M.status()
            remaining = info and info.remaining, eta = info and info.eta, routeVersion = route and route.version or 0,
            progress = progress, planning = pendingId ~= nil, routeError = routeError, pendingId = pendingId,
            autodrive = auto, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
+           avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
-           waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil }
+           waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil,
+           queue = chained or nil, stopsRev = stopsRev }  -- (queue: remaining, eta and the route are to the next stop)
 end
 
 -- The planned route for the map: { version, points = {{lat, lon}...}, dist, dur, elev = {{distM, elevM}...} } or nil.
@@ -689,6 +801,13 @@ function M.retryAutodrive()
   routedTo, autoForce = nil, true
 end
 
+-- Keep a terrain stop eligible for normal progress recovery, including a
+-- completed local endpoint. A hold/reset is not evidence that the surface cleared.
+function M.onAiSurfaceGap(id, active)
+  local veh = auto and playerVeh()
+  if veh and veh:getId()==id then surfaceGap=active==true end
+end
+
 function M.onAiRouteDone(id)
   local veh = auto and playerVeh()
   if not veh or veh:getId() ~= id then return end
@@ -699,9 +818,17 @@ function M.onAiRouteDone(id)
   lastCheck = -math.huge
 end
 
+function M.onAiSignalWait(id, waiting)
+  local veh=auto and playerVeh()
+  if veh and veh:getId()==id then
+    signalWaitAt=waiting and os.clock() or nil
+    signalWaitSince=waiting and (signalWaitSince or os.clock()) or nil
+  end
+end
+
 local function holdAutodrive(veh)
   if not autoBlocked then
-    veh:queueLuaCommand('if beamngEarth_autodrive then beamngEarth_autodrive.stop() else ai.setMode("stop") end')
+    veh:queueLuaCommand('if beamngEarth_autodrive then (beamngEarth_autodrive.hold or beamngEarth_autodrive.stop)() else ai.setMode("stop") end')
   end
   autoBlocked, autoForce, routedTo = true, true, nil
 end
@@ -927,7 +1054,7 @@ local function driveArrowsPath(gm, nodes, target)
   for _, id in ipairs(ids) do autoRoadPath[#autoRoadPath + 1] = id end
   autoForce, autoBlocked = false, false
   -- A continuation gets its own progress window; waiting at the old endpoint was not a failed attempt.
-  if autoFinished then progRemaining, progAt, stuckTries = nil, nil, 0 end
+  if autoFinished and not surfaceGap then progRemaining, progAt, stuckTries = nil, nil, 0 end
   autoFinished = nil
 end
 
@@ -998,6 +1125,11 @@ end
 -- path is a dense line along the route (heights from the ground below), set again every LINE_REBUILD_M; the planner
 -- only trims it as the car passes. Also used whenever none of the route ahead is on the local graph. Not with
 -- autodrive (the AI drives the graph's path).
+-- The line's heights come from rays onto the collision loaded when it was set: a bridge deck or road tile that arrives
+-- later (or a new terrain block) left the arrows on the old ground (in the river under a late deck, flat past the
+-- block's edge) until the car had driven another LINE_REBUILD_M (the user at 130 mph, 2026-11-21: "the gps route also
+-- struggles to keep up"). The line is set again when the ground changed (core.groundSerial: a collision rebuild or a
+-- block commit), at most every CHECK_S like every other update.
 M.LINE_MPS = 25         -- (56 mph)
 M.LINE_M = 1500         -- m of route ahead
 M.LINE_STEP_M = 15
@@ -1006,7 +1138,9 @@ local function setLineArrows(e, s0, z0)
   local gm = rawget(_G, 'core_groundMarkers')
   if not gm or not gm.setPath or not gm.routePlanner then return false end
   local key = 'L' .. tostring(route and route.version) .. ':' .. math.floor(s0 / M.LINE_REBUILD_M)
-  if key == lineKey and gm.endWP then return true end
+  local c = core()
+  local ground = c and c.groundSerial and c.groundSerial() or 0
+  if key == lineKey and ground == lineGround and gm.endWP then return true end
   local pts = M.routeSlice(e, s0, s0 + M.LINE_M, M.LINE_STEP_M)
   if #pts < 2 then return false end
   local ray = rawget(_G, 'castRayStatic')
@@ -1032,7 +1166,8 @@ local function setLineArrows(e, s0, z0)
   M.addRest(rp, total - math.min(s0 + M.LINE_M, total))
   gm.endWP = { path[#path] }
   if gm.sendToApp then pcall(gm.sendToApp) end        -- (the minimap's and the navigation app's route line)
-  lineKey, routedTo = key, nil
+  if key == lineKey then M.lineRefreshes = (M.lineRefreshes or 0) + 1 end
+  lineKey, lineGround, routedTo = key, ground, nil
   M.lineSets = (M.lineSets or 0) + 1
   return true
 end
@@ -1072,10 +1207,12 @@ end
 function M.setAutodrive(on, brake)
   on = on and true or false
   if on == auto then return auto end
+  surfaceGap=false
   auto = on
   autoFinished = nil
   autoPath, autoRoadPath, autoSerial, stillSince, paused, pathWait = nil, nil, nil, nil, false, nil
   autoForce, autoBlocked = true, false
+  signalWaitAt, signalWaitSince = nil, nil
   progRemaining, progAt, stuckTries = nil, nil, 0
   if on then
     routedTo = nil                       -- the arrows (and the AI's path) set again at the next check
@@ -1113,10 +1250,12 @@ local function autoKeep(nodes, now)
     return
   end
   local c = core()
-  local healthy = not (c and c.serverHealthy) or c.serverHealthy()
+  local ready = c and (c.autodriveReady or c.serverHealthy)
+  local healthy = not ready or ready()
   if not healthy then
-    if not paused then veh:queueLuaCommand('ai.setMode("stop")') end
+    if not paused then holdAutodrive(veh) end
     paused, stillSince = true, nil
+    progRemaining, progAt, stuckTries = nil, nil, 0 -- waiting for the world is not failed driving
     return
   elseif paused then
     paused, routedTo = false, nil         -- back: the path given again
@@ -1124,13 +1263,64 @@ local function autoKeep(nodes, now)
   end
   local v = veh.getVelocity and veh:getVelocity()
   local speed = v and math.sqrt(v.x * v.x + v.y * v.y) or 0
-  if speed < 1 then stillSince = stillSince or now else stillSince = nil end
+  if speed >= 1 then surfaceGap, signalWaitSince = false, nil end
+  if signalWaitAt and now-signalWaitAt<2 and not (signalWaitSince and now-signalWaitSince>M.SIGNAL_WAIT_MAX_S) then
+    -- A signal stop is progress through traffic controls, not a stall. Require
+    -- a fresh vehicle heartbeat so unloading/cancelling a helper cannot mask a failure.
+    stillSince,progRemaining,progAt,stuckTries=nil,nil,nil,0
+  elseif speed < 1 then stillSince = stillSince or now else stillSince = nil end
   if pathWait and M.vehicleHasGraph(veh) then routedTo = nil end     -- the path that waited: given now
   if (autoPath and autoSerial ~= graphSerial()) or (stillSince and now - stillSince > M.AUTO_STALL_S) then
     routedTo = nil
   end
   if autoBlocked then routedTo = nil end
   if stillSince and now - stillSince > M.AUTO_STALL_S then autoForce = true end
+end
+
+M.RECOVER_RAY_UP_M = 3.5    -- m over the chosen edge's graph height the recovery's ground ray starts (under a bridge's
+                            -- clearance; the graph's height is within ~1.5 m of the drawn road, decks included)
+
+-- Pure: the edge a recovery puts the car on near (x, y), the route's point ahead (heading hx2, hy2), the car's route
+-- position (rx, ry, heading hx, hy) at height pz, ahead m along the route: of the edges within ON_GRAPH_M drivable that
+-- way, one the graph joins to the car's road (its route position's edge in 3D) within ahead + 2 ON_GRAPH_M, the
+-- nearest in 3D; none joined: the nearest in 3D. Returns nearestEdge3's.
+function M.recoverPick(segs, rx, ry, hx, hy, x, y, hx2, hy2, pz, ahead)
+  local within = function(_, dsq) return dsq <= M.ON_GRAPH_M ^ 2 end
+  local _, _, here = M.nearestEdge3(segs, rx, ry, pz, hx, hy, within)
+  if here and math.abs(here.z - pz) <= 4 then
+    local links = M.routeLinks(segs)
+    local limit = (ahead or M.AUTO_RECOVER_M) + 2 * M.ON_GRAPH_M
+    local d, z, bp = M.nearestEdge3(segs, x, y, pz, hx2, hy2, function(point, dsq)
+      return dsq <= M.ON_GRAPH_M ^ 2 and M.routeConnected(links, here, point, limit)
+    end)
+    if bp then return d, z, bp end
+  end
+  return M.nearestEdge3(segs, x, y, pz, hx2, hy2, within)
+end
+
+-- Pure: centre the body in a legal lane, rather than the road's centre line.
+-- Narrow lanes may share the centre line, but the whole body must still fit on the road.
+function M.recoveryOffset(nodes, point, halfWidth, rightHandDrive)
+  local s = point.segment
+  local a, b = nodes[s.a], nodes[s.b]
+  local edge = M.edge(nodes, s.a, s.b)
+  local ra, rb = edge.inRadius, edge.outRadius
+  if edge.inNode == s.b then ra, rb = rb, ra end
+  local radius = (ra or a.radius or 0) * (1-point.t) + (rb or b.radius or 0) * point.t
+  if radius < halfWidth then return nil end
+  local from = (b.pos.x-a.pos.x)*point.dx + (b.pos.y-a.pos.y)*point.dy >= 0 and s.a or s.b
+  local lanes = edge.lanes
+  if lanes and edge.inNode and edge.inNode ~= from then
+    lanes = lanes:reverse():gsub('[+-]', function(c) return c == '+' and '-' or '+' end)
+  end
+  lanes = lanes or (edge.oneWay and '+' or (rightHandDrive and '+-' or '-+'))
+  local best
+  for i = 1, #lanes do if lanes:sub(i,i) == '+' then
+    local offset = -radius + (i-.5)*2*radius/#lanes
+    if not best or math.abs(offset) < math.abs(best) then best = offset end
+  end end
+  local room = radius-halfWidth
+  return best and math.max(-room, math.min(room, best))
 end
 
 -- The car put back on the road AUTO_RECOVER_M ahead along route e (from segment i, fraction t): on the graph edge nearest
@@ -1145,16 +1335,29 @@ recoverAhead = function(e, nodes, i, t)
   local seg = e.cum[k + 1] - e.cum[k]
   local f = seg > 0 and (s - e.cum[k]) / seg or 0
   local x, y = e.x[k] + f * (e.x[k + 1] - e.x[k]), e.y[k] + f * (e.y[k + 1] - e.y[k])
-  local d, z, bp = M.nearestEdge(M.edgeSegments(nodes), x, y, e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k])
+  -- Height-aware (nearestEdge3, from the car's height): in 2D the nearest edge to the route's point can be a road
+  -- under a viaduct or over a cutting. Edges the graph joins to the car's own road within the recovery's reach first
+  -- (the carriageway it is stuck on, M.recoverPick), the nearest in 3D only when none is.
+  local p = veh:getPosition()
+  local hx, hy = e.x[i + 1] - e.x[i], e.y[i + 1] - e.y[i]
+  local rx, ry = e.x[i] + t * hx, e.y[i] + t * hy
+  local d, z, bp = M.recoverPick(M.edgeSegments(nodes), rx, ry, hx, hy, x, y, e.x[k + 1] - e.x[k], e.y[k + 1] - e.y[k],
+    p.z, s - (e.cum[i] + t * (e.cum[i + 1] - e.cum[i])))
   if not bp or d > M.ON_GRAPH_M then return false end
   local hl = math.sqrt(bp.dx * bp.dx + bp.dy * bp.dy)
   if hl < 1e-6 then return false end
-  local pos = vec3(bp.x, bp.y, z + 2)
+  local half = veh:getSpawnWorldOOBB():getHalfExtents()
+  local rules = require('beamngEarth/navgraph').rules or {}
+  local offset = M.recoveryOffset(nodes, bp, math.abs(half.x), rules.rightHandDrive)
+  if not offset then return false end
+  -- in a legal lane (PR #1282), on the ground under it looked for from just over the chosen edge's height (#1395: from
+  -- 40 m up the ray found a bridge over that road first and the car was set down on the bridge instead)
+  local pos = vec3(bp.x + bp.dy / hl * offset, bp.y - bp.dx / hl * offset, z + 2)
   local ray = rawget(_G, 'castRayStatic')
-  local hit = ray and ray(pos + vec3(0, 0, 40), vec3(0, 0, -1), 100)
-  if hit and hit < 100 then pos.z = pos.z + 40 - hit + 0.5 end
+  local hit = ray and ray(vec3(pos.x, pos.y, z + M.RECOVER_RAY_UP_M), vec3(0, 0, -1), M.RECOVER_RAY_UP_M + 8)
+  if hit and hit < M.RECOVER_RAY_UP_M + 8 then pos.z = z + M.RECOVER_RAY_UP_M - hit + math.abs(half.z) + 0.3 end
   local ok = pcall(spawn.safeTeleport, veh, pos, quatFromDir(vec3(bp.dx / hl, bp.dy / hl, 0), vec3(0, 0, 1)), nil, nil,
-    false, nil, true)
+    false, true, true)
   if ok then log('I', 'beamngEarth', string.format('autodrive: no progress, the car put on the route ahead at (%.0f, %.0f)',
     pos.x, pos.y)) end
   return ok
@@ -1184,8 +1387,26 @@ function M.backtracking(least, remaining, speed)
   return remaining - least > M.BACKTRACK_M and speed > M.BACKTRACK_MPS, least
 end
 
--- Every frame (anchor: the current geodesy anchor; player: {x, y, lat, lon}): the route kept to the destination.
-function M.update(anchor, player)
+-- A message or an API event, fired after this check (flushEvents): a listener may set or clear the GPS then without
+-- pulling the state from under the check, and what it set stays (tq257, Codex r250b P2 #4).
+local events = {}
+local function defer(kind, a, b) events[#events + 1] = { kind, a, b } end
+local function flushEvents()
+  if #events == 0 then return end
+  local q = events
+  events = {}
+  for _, ev in ipairs(q) do
+    if ev[1] == 'message' then
+      if ui_message then pcall(ui_message, ev[2], 5, 'beamngEarthGps') end
+    else
+      local api = rawget(_G, 'beamngEarth_api')
+      if api and api._event then pcall(api._event, ev[2], ev[3]) end
+    end
+  end
+end
+
+-- Every check (anchor: the current geodesy anchor; player: {x, y, lat, lon}): the route kept to the destination.
+local function step(anchor, player)
   if not dest or not anchor or not player then return end
   local now = os.clock()
   if now - lastCheck < M.CHECK_S then return end
@@ -1197,6 +1418,11 @@ function M.update(anchor, player)
     stillSince, progRemaining, progAt, stuckTries = nil, nil, nil, 0
   end
   -- the planned route: asked once (and on re-routes), taken when it arrives
+  if pendingId and avoidHighways() ~= routedAvoid then       -- (the setting changed: that answer is the old one's)
+    local c = core()
+    if c and c.takeRoute then c.takeRoute(pendingId) end
+    pendingId = nil
+  end
   if pendingId then
     local c = core()
     local r = c and c.takeRoute and c.takeRoute(pendingId)
@@ -1205,7 +1431,7 @@ function M.update(anchor, player)
       if r.points and #r.points >= 2 and (tonumber(r.dist) or 0) >= 1 then
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
-          steps = r.steps }
+        avoided = r.avoided, steps = r.steps }
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
         autoForce = true
       else
@@ -1216,31 +1442,41 @@ function M.update(anchor, player)
     elseif now - lastRequest > 30 then
       pendingId = nil                      -- no answer: try again below
     end
-  elseif M.retryRoute(route, now - lastRequest, routeFails) then
+  elseif avoidHighways() ~= routedAvoid or M.retryRoute(route, now - lastRequest, routeFails) then
     requestRoute(player)
   end
 
-  -- the next waypoint reached: passed on (the route through it stays; re-routes leave it out from now on)
-  while vias[1] do
+  -- the next waypoint of a through route reached: passed on (the route through it stays; re-routes leave it out)
+  while not chained and vias[1] do
     local wx, wy = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0)
     if math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) >= M.ARRIVE_M then break end
     local w = table.remove(vias, 1)
-    if ui_message then pcall(ui_message, 'Waypoint: ' .. (w.name or 'reached'), 5, 'beamngEarthGps') end
-    local api = rawget(_G, 'beamngEarth_api')
-    if api and api._event then
-      pcall(api._event, 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
-    end
+    changed()
+    defer('message', 'Waypoint: ' .. (w.name or 'reached'))
+    defer('event', 'waypointReached', { lat = w.lat, lon = w.lon, name = w.name, left = #vias })
   end
-  local tx, ty = anchor:geodeticToEnu(dest.lat, dest.lon, 0)
+  local stop = chained and vias[1] or nil     -- the maps' queue: its first stop is this leg's end, arrived as a destination
+  local goal = stop or dest
+  local tx, ty = anchor:geodeticToEnu(goal.lat, goal.lon, 0)
   local dx, dy = tx - player.x, ty - player.y
   local dist = math.sqrt(dx * dx + dy * dy)
   info = { dist = dist, bearing = M.bearing(player.x, player.y, tx, ty), remaining = dist }
-  local ahead = #vias > 0             -- (a waypoint still ahead: not arrived, steered toward it without a route)
+  local ahead = not stop and #vias > 0   -- (a through route's waypoint still ahead: not arrived, steered toward it)
   if ahead then tx, ty = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0) end
   local function arrive()
-    if ui_message then pcall(ui_message, 'Arrived: ' .. (dest.name or 'destination'), 5, 'beamngEarthGps') end
-    local api = rawget(_G, 'beamngEarth_api')      -- (the modding API's event: other mods' jobs end here)
-    if api and api._event then pcall(api._event, 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name }) end
+    if stop then          -- the queue's stop reached: the one move to the next entry (planned at the next check)
+      table.remove(vias, 1)
+      chained = #vias > 0
+      defer('message', 'Stop: ' .. (stop.name or 'reached'))
+      defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
+      if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
+      clearArrows()       -- (its arrows go with it: the next leg may get no plan and no graph node to set new ones)
+      newLeg()
+      changed()
+      return
+    end
+    defer('message', 'Arrived: ' .. (dest.name or 'destination'))
+    defer('event', 'routeArrived', { lat = dest.lat, lon = dest.lon, name = dest.name })   -- (other mods' jobs end here)
     -- Finish with the stock brakes and parking brake rather than releasing the controls and coasting.
     -- Manual cancellation still releases control immediately; a local path ending is not arrival.
     if auto then M.setAutodrive(false, true) end
@@ -1294,7 +1530,7 @@ function M.update(anchor, player)
         if progRemaining then stuckTries = 0 end
         progRemaining, progAt = info.remaining, now
       -- A completed path waits for streaming, but an unreachable loaded continuation still needs recovery.
-      elseif (not autoFinished or not tg) and now - progAt > M.AUTO_NOPROGRESS_S then
+      elseif (surfaceGap or not autoFinished or not tg) and now - progAt > M.AUTO_NOPROGRESS_S then
         stuckTries = stuckTries + 1
         if stuckTries >= 2 then         -- the path given again did not help: onto the route ahead
           stuckTries = 0
@@ -1335,13 +1571,33 @@ function M.update(anchor, player)
   if not ahead and final then approach(dist) end
 end
 
+function M.update(anchor, player)
+  if not dest then return end      -- (no destination: nothing per frame; a check's events are flushed by that check)
+  step(anchor, player)
+  if events[1] ~= nil then flushEvents() end    -- (between checks the queue is empty: one field test, no call)
+end
+
 -- The level ended: the arrows went with it (the destination and its route stay for the next level start).
 function M.reset()
+  signalWaitAt, signalWaitSince = nil, nil
+  surfaceGap=false
   routedTo, info, lastCheck, enu, progress, progressS = nil, nil, -math.huge, nil, 1, nil
   lineKey = nil
   autoPath, autoRoadPath, autoSerial, pathWait, vehGraph = nil, nil, nil, nil, {}
   autoForce, autoBlocked = true, false
   autoFinished = nil
+end
+
+-- A route carried across a codeswap (codeswap.lua M.GPS: another copy's code loaded at a BeamMP join forgot this module
+-- and its destination): the waypoints still ahead and the destination, taken once at load and planned again. Autodrive
+-- stays off.
+M.CARRY = 'beamngEarthGpsCarry'
+do
+  local carry = rawget(_G, M.CARRY)
+  if carry ~= nil then
+    rawset(_G, M.CARRY, nil)
+    if type(carry) == 'table' then pcall(carry.queue and M.setQueue or M.setRoute, carry) end   -- (queue: the maps')
+  end
 end
 
 return M

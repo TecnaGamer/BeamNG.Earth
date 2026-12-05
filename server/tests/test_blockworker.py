@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blockworker  # noqa: E402
 import borderfixtures  # noqa: E402
+import fast  # noqa: E402
 import roadmesh  # noqa: E402
 import roads  # noqa: E402
 from test_roads import FRAME, LAT, LON, features  # noqa: E402
@@ -114,6 +116,7 @@ class GermanRoutesTest(unittest.TestCase):
             near_visual="detail", out_dir=out, vfs_dir="/temp/x", sidewalks=False, _tunnel_ground=lambda a, g: None,
             dej_on=on, regional_poles=poles)
         ns.chain_view = lambda *a, **kw: earthd.Server.chain_view(ns, *a, **kw)
+        ns.seat_for = lambda *a, **kw: earthd.Server.seat_for(ns, *a, **kw)
         return ns
 
     def routes(self, kind, at, on=True, poles="off"):
@@ -165,6 +168,29 @@ class GermanRoutesTest(unittest.TestCase):
             pool, here = self.routes("graph", at, on)
             self.assertEqual(here, pool, (at, on))
             self.assertEqual(bool(pool), want, (at, on))
+
+
+class MappedLampsTest(unittest.TestCase):
+    """The mapped street lamps worldprops.tile_props makes reach roads.build_tile (97d0bcf2 had dropped them from the
+    call: the road builder then guessed lamps along every mapped street and drew the mapped ones beside them)."""
+
+    def test_road_tile_gets_the_mapped_lamps(self):
+        import worldprops
+        from unittest import mock
+        row = ["streetlight", 10.0, 20.0, 0.0, 90.0, 1.0, 9.0, 0.0]
+        got = []
+        blockworker._s = SimpleNamespace(md=FakeMapData(None, None), dem=FakeDem(), widths=None, surface=None,
+                                         airports=None, sea=None, lock=threading.Lock(), cache_dir=tmp_cache(self),
+                                         bridges={}, anchor=lambda aid, lat, lon: (None, None))
+
+        def props(frame, tx, ty, md, elev, lamps=None, **kw):
+            lamps.append(row)
+            return [], set()
+        with mock.patch.object(worldprops, "tile_props", props), \
+                mock.patch.object(roads, "build_tile", side_effect=lambda *p, **k: got.append(k.get("mapped_lamps")) or []), \
+                tempfile.TemporaryDirectory() as out:
+            blockworker.roads_tile(1, LAT, LON, 15, 0, 0, out, "/temp/x", False, 0.0, buildings=True)
+        self.assertEqual(got, [[row]])
 
 
 class NavgraphTest(unittest.TestCase):
@@ -419,7 +445,7 @@ class FarTileTest(unittest.TestCase):
             rgb, used = im.render(FRAME, *sq, px)
             g = np.asarray(built.grid)
             rgb = rockface.rock(rgb, FRAME, *sq, g, x0, y0, tile.size / (g.shape[1] - 1))
-            n = imagery.write_dds(os.path.join(out, "server.dds"), rgb)
+            n = imagery.write_dds(os.path.join(out, "server.dds"), rgb, imagery.FAR_SRGB)
             built2, got = blockworker.far_tile(1, LAT, LON, tile, 12, None, 11, True, layout, tex)
             self.assertIsNotNone(got, "the tiles on disk now")
             self.assertEqual(got[0], n)
@@ -462,6 +488,10 @@ class BasePhotoTest(unittest.TestCase):
                 "/temp/x/worker.png", "/levels/x/ao.png") + ".dds")))
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class BaseRoutingTest(unittest.TestCase):
     """earthd: the base photo goes to the other lane's block process when the server has no imagery analyses, or the
     player waits for its block (URGENT_ELSEWHERE); else (or a tile missing on disk) it is rendered in the server."""
@@ -491,18 +521,18 @@ class BaseRoutingTest(unittest.TestCase):
         self.assertEqual((S._base_process(p, earthd.LANE_REQUEST), S._base_process(p, earthd.LANE_PREFETCH)),
                          ("prefetch", "photo"))
         calls = []
-        s.base_revisit_key = lambda anchor, cx, cy: None     # (revisit off here: no kept base photo)
+        s.base_revisit_key = lambda anchor, cx, cy, snow=None: None     # (revisit off here: no kept base photo)
 
-        def write_base(anchor, cx, cy, photo=None, quick=False):
+        def write_base(anchor, cx, cy, photo=None, quick=False, snow=None):
             calls.append((cx, cy))
             photo.append("here")
             return "here.png"
         s.write_base = write_base
-        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False: None         # a tile not on disk
-        name, photo, _ = S._base_photo(s, None, 1, 2, "pool")
+        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False, snow=None: None         # a tile not on disk
+        name, photo, _, _ = S._base_photo(s, None, 1, 2, "pool")
         self.assertEqual((name, photo, calls), ("here.png", ["here"], [(1, 2)]))
-        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False: photo.append("there") or "there.png"
-        name, photo, _ = S._base_photo(s, None, 3, 4, "pool")
+        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False, snow=None: photo.append("there") or "there.png"
+        name, photo, _, _ = S._base_photo(s, None, 3, 4, "pool")
         self.assertEqual((name, photo, calls), ("there.png", ["there"], [(1, 2)]))
 
     def test_analyses_on_finished_first(self):
@@ -513,7 +543,7 @@ class BaseRoutingTest(unittest.TestCase):
         im = SimpleNamespace(chain=[SimpleNamespace(name="eox")], _fin_sigs={}, _fin_sig=lambda src: "sig1")
         tries = []
 
-        def base_in(anchor, cx, cy, pool, photo, fin, rev=0):
+        def base_in(anchor, cx, cy, pool, photo, fin, rev=0, snow=None):
             tries.append(fin)
             return None if fin and fail[0] else "p.png"
         s = SimpleNamespace(imagery=im, deshadow=object(), colormatch=None, _base_in=base_in)
@@ -722,5 +752,346 @@ class FirstCellsTest(unittest.TestCase):
                 self.assertFalse(earthd.sharing_machine())
 
 
+class SlopeDem:
+    """A tilted DEM (the profile squares' solve sees a grade), any zoom."""
+
+    def sample(self, lat, lon, zoom, progress=None):
+        e, n, _ = FRAME.geodetic_to_enu(np.asarray(lat, np.float64), np.asarray(lon, np.float64), 0.0)
+        return 40.0 + 0.03 * np.asarray(e) - 0.02 * np.asarray(n)
+
+
+class MainProcessPinsTest(unittest.TestCase):
+    """BNE_ROADSYS=heights and up (the player's surface): the server's own process grades a block itself (an anchor's
+    first block while driving: earthd.Server._make_heightmap_here) through the hooks blockworker installs at import in
+    every process (grading.PROFILE_PINS = _profile_pins, roadsys.GROUND = plan_elev, roadsys.DISK_FN), which read the
+    worker state only the pools' initializer sets (blockworker._s, None there). A player's log, 2026-11-26: from
+    Whitehorse on every anchor request failed "during terrain" (_roads_cell: 'NoneType' object has no attribute 'md'),
+    asked again every 6 s, and the world stopped loading. The server's process reads its own state (attach_main), and
+    grades the points exactly as a worker does."""
+
+    def setUp(self):
+        import shutil
+        from unittest import mock
+        import grading
+        import roadshape
+        import roadsys
+        for obj, name, val in ((roadsys, "HEIGHTS", True), (roadshape, "PROFILE_BUILT", False),
+                               (grading, "PROFILE_PINS", blockworker._profile_pins),
+                               (roadsys, "GROUND", blockworker.plan_elev), (roadsys, "DISK_FN", blockworker._square_disk),
+                               (roadsys, "DISK", None), (blockworker, "_s", None), (blockworker, "_main", None)):
+            # (as blockworker's import sets them under BNE_ROADSYS=heights; the server's own state none yet)
+            p = mock.patch.object(obj, name, val, create=name == "_main")
+            p.start()
+            self.addCleanup(p.stop)
+        for clear in (roadsys.clear_memory, blockworker._geo_graders.clear, getattr(grading, "_PIN_FAILED", set()).clear):
+            clear()
+            self.addCleanup(clear)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        # (a street under a motorway bridge, and a second street: every map cell holds them, as test_grading's FakeMD)
+        # (690, tq252 R1: a 400 m deck, its street 200 m from either end: dug; the 160 m one's street was at its landing)
+        from test_grading import FakeMD
+        self.md = FakeMD(features(
+            [[(-500, 0), (500, 0)], [(0, -500), (0, 500)], [(-400, 250), (400, 250)]],
+            ["residential", "motorway", "secondary"], levels=[(1, 1.0, 0.3, 0.7)], flags=[(1, "is_bridge", 0.3, 0.7)]))
+        xs = np.linspace(-180.0, 180.0, 37)
+        X, Y = np.meshgrid(xs, xs)
+        la, lo, _ = FRAME.enu_to_geodetic(X.ravel(), Y.ravel(), 0.0)
+        self.la, self.lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        self.base = SlopeDem().sample(self.la, self.lo, 15)
+
+    def main_heights(self):
+        """The heights the server's own process grades (Server.grader_for's grader, as _make_heightmap_here's elev)."""
+        import earthd
+        import grading
+        s = earthd.Server(self.dir, os.path.join(self.dir, "main"), imagery=None, mapdata=self.md, grading=True)
+        s.dem = SlopeDem()
+        g = s.grader_for(SimpleNamespace(id=1, lat=LAT, lon=LON, frame=FRAME, grader=None))
+        return s, g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
+
+    @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 626,
+                         "earthfast 626 (roadsys squares, M2) required")
+    def test_server_process_grades_as_a_worker(self):
+        import grading
+        import roadsys
+        before = dict(roadsys.STATS)
+        calls = grading.PIN_STATS["calls"]
+        with self.assertNoLogs("earthd.grading", "WARNING"):
+            s, main = self.main_heights()       # (AttributeError: 'NoneType' object has no attribute 'md' before)
+        self.assertGreater(grading.PIN_STATS["calls"], calls, "the plans' second stage asked for its pins")
+        self.assertGreater(roadsys.STATS["squares"], before["squares"], "the profile squares solved from its map data")
+        g = s.grader_for(SimpleNamespace(id=2, lat=LAT, lon=LON, frame=FRAME, grader=None))
+        first = g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT, pinned=False)
+        self.assertGreater(float(np.abs(main - first).max()), 1.0, "the street under the bridge pinned (dug under it)")
+        # (a worker: its own state, plans, squares and stage-1 grader, nothing shared with the server's above)
+        roadsys.clear_memory()
+        blockworker._geo_graders.clear()
+        blockworker._main = None
+        blockworker._s = SimpleNamespace(md=self.md, dem=SlopeDem(), grading=True, widths=None, surface=None,
+                                         airports=None, sea=None, lids=None, cache_dir=os.path.join(self.dir, "worker"),
+                                         lock=threading.Lock())
+        worker = blockworker._frame_grader(FRAME).apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
+        self.assertEqual(main.tobytes(), worker.tobytes(), "the same heights whichever process grades the block")
+        self.assertGreater(float(np.abs(main - self.base).max()), 0.1, "graded under the roads")
+        del s
+
+    def test_server_process_profile_mode(self):
+        """BNE_ROADSHAPE=profile (P3b): the same hook's bridge chain stores and parts (_chain_store, _cell_bridge_parts,
+        _bridge_setup) in the server's own process too."""
+        from unittest import mock
+        import roadshape
+        import roadsys
+        with mock.patch.object(roadsys, "HEIGHTS", False), mock.patch.object(roadshape, "PROFILE_BUILT", True), \
+                self.assertNoLogs("earthd.grading", "WARNING"):
+            _s, got = self.main_heights()       # (AttributeError: 'NoneType' object has no attribute 'lock' before)
+        self.assertTrue(np.isfinite(got).all())
+
+    def test_server_state_never_kept_alive(self):
+        """The server's state is read while the server lives: after it, none (as before attach_main), and this module's
+        memos hold nothing of its grading (the first stage's frame views are kept on its own store)."""
+        import gc
+        s, _ = self.main_heights()
+        self.assertIs(blockworker._st()._server(), s)
+        self.assertFalse([g for g in blockworker._geo_graders.values() if g.store is s.plan_store])
+        self.assertTrue(s.plan_store.__dict__.get("_frame_views"), "the views on the store")
+
+        class Gone:
+            mapdata = object()
+        g = Gone()
+        blockworker.attach_main(g)
+        self.assertIs(blockworker._st().md, Gone.mapdata)
+        del g
+        gc.collect()
+        self.assertIsNone(blockworker._st(), "its server gone: none, as before attach_main")
+        self.assertIsNone(blockworker._md_versions())
+        blockworker.detach_main()
+        self.assertIsNone(blockworker._main)
+
+    def test_pins_failing_grade_on_the_first_stage_not_kept(self):
+        """A PROFILE_PINS that throws (any bug in it) no longer fails the block, nor an anchor's first block for
+        ever: the points graded on the plans' first stage, the build faulted (not kept), logged once."""
+        from unittest import mock
+        import grading
+        import revisit
+
+        def boom(*a):
+            raise AttributeError("'NoneType' object has no attribute 'md'")
+        with mock.patch.object(grading, "PROFILE_PINS", boom):
+            with self.assertLogs("earthd.grading", "WARNING") as logs, revisit.scope() as b:
+                s, got = self.main_heights()
+            self.assertFalse(b.complete, "graded without its pins: never kept")
+            self.assertEqual(len([r for r in logs.records if "profile pins failed" in r.getMessage()]), 1, "once")
+            g = s.grader_for(SimpleNamespace(id=1, lat=LAT, lon=LON, frame=FRAME, grader=None))
+            want = g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT, pinned=False)
+            self.assertEqual(got.tobytes(), want.tobytes(), "the first stage's heights")
+            with mock.patch.object(grading, "PROFILE_PINS", mock.Mock(side_effect=revisit.StaleMiss("block"))):
+                with self.assertRaises(revisit.StaleMiss):      # (a build's own control flow passes through)
+                    g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
+
+
+class SquareDiskKeyTest(unittest.TestCase):
+    """(689, tq240 Codex r240c) The profile squares' disk key (kind "rssq") holds plan_elev's optional inputs: with
+    BNE_TUNNEL_LIDS=on only a grading server makes lids (state.lids) and lays them on the squares' ground, so a server
+    grading and one not shared a key over different ground; the embankments (embankfield.of) likewise. Neither: the
+    key as before."""
+
+    def test_lids_and_embankments_are_in_the_key(self):
+        import revisit
+        keys = []
+
+        def fake_key(kind, *parts):
+            keys.append((kind,) + parts)
+            return "k%d" % len(keys)
+        md = SimpleNamespace(versions=lambda: {"osm": 1})
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(revisit, "key", fake_key), \
+                mock.patch.object(revisit, "load", lambda *a: None), \
+                mock.patch.object(blockworker, "_main", None):
+            for lids, emb in ((None, None), (object(), None), (None, object())):
+                with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir="/nonexistent", md=md, lids=lids, widths=None)), \
+                        mock.patch.object(blockworker.embankfield, "of", lambda st, _e=emb: _e):
+                    load, _save = blockworker._square_disk()
+                    self.assertIsNone(load("sq"))
+        self.assertEqual(keys[0], ("rssq", "sq", {"osm": 1}))
+        self.assertEqual(keys[1], ("rssq", "sq", {"osm": 1}, "lids"))
+        self.assertEqual(keys[2], ("rssq", "sq", {"osm": 1}, "embank", ""))
+
+
+class SquareMemoGroundTest(unittest.TestCase):
+    """(tq255, Codex r238a #4) A worker made again at the same place with the plan ground's optional inputs changed
+    (tunnel lids made only where grading is on) gives the same map stamps and the same plan_elev name: the road
+    system's in-process memos (_squares, _pins) took the last state's squares before the disk key (SquareDiskKeyTest)
+    was ever read. init hands the new state's ground to roadsys, which lets its memos go and keys them by it."""
+
+    def test_a_new_state_with_lids_never_reads_the_last_ones_squares(self):
+        import logging
+        from unittest import mock
+        roadsys = blockworker._roadsys
+        old = getattr(roadsys, "GROUND_STATE", None)
+        try:
+            for lids, want in ((None, ()), (object(), ("lids",))):
+                with roadsys._memo_lock:
+                    roadsys._squares[("f", (0, 0), (), "plan_elev")] = "the last state's square"
+                    roadsys._pins[("f", (0, 0), "plan_elev")] = ((), ["the last state's pins"])
+                with mock.patch.object(blockworker, "_State", lambda *a, _l=lids, **k: SimpleNamespace(grading=_l is not None, lids=_l, widths=None)), \
+                        mock.patch.object(blockworker, "_s", None), \
+                        mock.patch.object(blockworker.embankfield, "of", lambda st: None):
+                    blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertEqual(roadsys.GROUND_STATE, want)
+                self.assertEqual(roadsys._squares, {})
+                self.assertEqual(roadsys._pins, {})
+        finally:
+            if old is not None:
+                roadsys.set_ground_state(old)
+
+    def test_every_entry_point_hands_the_effective_state(self):
+        """(694, tq257, Codex r238b #6) init, attach_main and detach_main each hand roadsys the EFFECTIVE state's ground
+        (_st: a worker's state wins over the server's own) through _ground_changed, every memo let go each time
+        (attach_main never did: the server's process kept its memos keyed () whatever its lids)."""
+        import logging
+        from unittest import mock
+        roadsys = blockworker._roadsys
+        old = roadsys.GROUND_STATE
+
+        def fill():
+            for k in ("_squares", "_pins", "_kept_memo", "_views", "_ceil_memo", "_run_memo"):
+                getattr(roadsys, k)[("sentinel",)] = "the last state's"
+
+        def empty():
+            return not any(getattr(roadsys, k) for k in ("_squares", "_pins", "_kept_memo", "_views", "_ceil_memo", "_run_memo"))
+
+        class Server:
+            lids = object()
+            mapdata = None
+        srv = Server()
+        try:
+            with mock.patch.object(blockworker, "_s", None), mock.patch.object(blockworker, "_main", None), \
+                    mock.patch.object(blockworker.embankfield, "of", lambda st: None):
+                fill()
+                blockworker.attach_main(srv)
+                self.assertEqual(roadsys.GROUND_STATE, ("lids",))
+                self.assertTrue(empty())
+                fill()
+                blockworker.detach_main()
+                self.assertEqual(roadsys.GROUND_STATE, ())
+                self.assertTrue(empty())
+                # (a worker's state in the process: it is the effective one, whoever attaches after it)
+                with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False, lids=None, widths=None)):
+                    blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertEqual(roadsys.GROUND_STATE, ())
+                fill()
+                blockworker.attach_main(srv)
+                self.assertEqual(roadsys.GROUND_STATE, (), "the worker's state, not the server's")
+                self.assertTrue(empty())
+                blockworker.detach_main()
+        finally:
+            roadsys.set_ground_state(old)
+
+
+class TestStateAgain(unittest.TestCase):
+    def test_a_new_state_never_grades_through_the_last_ones_frames(self):
+        """init made again in a process (tools/widecorpus build.py: one per place) starts its geotile frames' graders
+        anew: a frame's grader kept from the last state graded with that state's plan store, so a tile's rails came
+        out by which frames the places before it had touched (the deck seat's road-tile reads, Birmingham 2026-11-29)."""
+        import logging
+        from unittest import mock
+        kept = SimpleNamespace(store="the last state's plan store")
+        blockworker._geo_graders[(52.5, -1.86)] = kept
+        try:
+            with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False)), \
+                    mock.patch.object(blockworker, "_s", None):
+                blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertNotIn((52.5, -1.86), blockworker._geo_graders)
+        finally:
+            blockworker._geo_graders.pop((52.5, -1.86), None)
+
+
+class ParentPidTest(unittest.TestCase):
+    """GitHub #1389: on Windows the worker must not call os.getppid() (Wine has no PssCaptureSnapshot under it)."""
+    def test_windows_reads_multiprocessings_record(self):
+        from unittest import mock
+        with mock.patch.object(blockworker.os, "name", "nt"), \
+                mock.patch.object(blockworker.os, "getppid", side_effect=AssertionError("os.getppid called")), \
+                mock.patch.object(blockworker.multiprocessing, "parent_process", return_value=SimpleNamespace(pid=4242)):
+            self.assertEqual(blockworker._parent_pid(), 4242)
+
+    def test_windows_outside_multiprocessing_asks_getppid(self):
+        # test_process_lifecycle starts init() with subprocess.Popen: its parent guard must still run there.
+        from unittest import mock
+        with mock.patch.object(blockworker.os, "name", "nt"), \
+                mock.patch.object(blockworker.os, "getppid", return_value=777), \
+                mock.patch.object(blockworker.multiprocessing, "parent_process", return_value=None):
+            self.assertEqual(blockworker._parent_pid(), 777)
+
+    def test_elsewhere_the_parent_is_getppids(self):
+        if os.name == "nt":
+            self.skipTest("POSIX path")
+        self.assertEqual(blockworker._parent_pid(), os.getppid())
+
+    def test_a_spawned_worker_knows_its_parent(self):
+        import multiprocessing
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(1) as pool:
+            self.assertEqual(pool.apply(_spawned_parent), os.getpid())
+
+
+def _spawned_parent():
+    import multiprocessing
+    return multiprocessing.parent_process().pid
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class SkinFollowTest(unittest.TestCase):
+    """(t1k) The road drawn over a deck follows the deck's hand-over (blockworker._skin_follow): a vertex riding the
+    old top moves onto the rebuilt one at its own height over it; nothing else moves (where the slab was cleared it
+    stays); cdae.patch_verts changes the vertices alone."""
+
+    @staticmethod
+    def square(x0, x1, z):
+        return np.array([[[x0, -5.0, z], [x1, -5.0, z], [x1, 5.0, z]], [[x0, -5.0, z], [x1, 5.0, z], [x0, 5.0, z]]])
+
+    def test_the_drawn_road_follows_the_rebuilt_slab(self):
+        import cdae
+        xs = np.arange(0.0, 20.1, 1.0)
+        pos = np.c_[np.repeat(xs, 2), np.tile([-2.0, 2.0], len(xs)), np.full(2 * len(xs), 10.01)]
+        tris = np.array([[2 * i, 2 * i + 1, 2 * i + 3] for i in range(len(xs) - 1)] +
+                        [[2 * i, 2 * i + 3, 2 * i + 2] for i in range(len(xs) - 1)], np.int64)
+        blob = cdae.encode(pos, tris, uvs=np.zeros((len(pos), 2)), material="m")
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d, True)
+        path = os.path.join(d, "road.cdae")
+        with open(path, "wb") as f:
+            f.write(blob)
+        old = np.concatenate([self.square(0.0, 20.0, 10.0)])
+        # (rebuilt: 0..10 as it was, 10..15 three cm lower, 15..20 cleared)
+        new = np.concatenate([self.square(0.0, 10.0, 10.0), self.square(10.0, 15.0, 9.97)])
+        ground = (0, -6, 1.0, np.full((13, 22), 9.95))
+        self.assertTrue(blockworker._skin_follow(path, (0.0, 0.0, 0.0), [(old, new, [ground])]))
+        v = cdae.mesh_arrays([m for m in cdae.decode(open(path, "rb").read())["meshes"] if m["type"] == 0][0])["verts"]
+        z = {round(float(x), 3): float(zz) for x, zz in zip(v[:, 0], v[:, 2])}
+        self.assertAlmostEqual(z[5.0], 10.01, places=5)                 # (as it was)
+        self.assertAlmostEqual(z[12.0], 9.98, places=5)                 # (on the rebuilt slab, its 1 cm over it)
+        self.assertAlmostEqual(z[18.0], 10.01, places=5)                # (where the slab was cleared: as it was)
+        again = open(path, "rb").read()
+        blockworker._skin_follow(path, (0.0, 0.0, 0.0), [(old, new, [ground])])
+        self.assertEqual(open(path, "rb").read(), again, "applied to the file it wrote: the same")
+
+
+class MouthGroundTest(unittest.TestCase):
+    def test_no_hole_over_the_ground_a_mouth_hands_over_to(self):
+        """(t1k) roads._spare_mouth_ground: tunnel_hole_mask leaves the squares before an underwater box's mouth's
+        drop (handover.rs D0_SQUARES) to the ground, as the hand-over does."""
+        xy = np.array([[0.0, 0.0], [50.0, 0.0]])
+        part = ("t#0", roads.Spec(7.0, "paved", False, "primary", False), xy, np.zeros(2), None)
+        mask = np.ones((41, 81), bool)
+        x0, y0 = -20.0, -20.0
+        roads._spare_mouth_ground(mask, [part], 1, x0, y0, 1.0, {"t#0": 3.0}, {"t#0": (True, False)}, {"t"})
+        gx = x0 + np.arange(81)
+        gy = y0 + np.arange(41)
+        X, Y = np.meshgrid(gx, gy)
+        hw = 3.5 + roadmesh.TUNNEL_SHOULDER + roads.TUNNEL_HOLE_MARGIN
+        spared = (X < roads.MOUTH_GROUND_SQUARES) & (X > -3.0) & (np.abs(Y) <= hw)
+        self.assertFalse(mask[spared].any())
+        self.assertTrue(mask[(X >= 2.0)].all(), "inside the box and past its own far end (no mouth): as it was")

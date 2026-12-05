@@ -135,21 +135,19 @@ class LinuxBuild(unittest.TestCase):
                 self.assertIsNone(bmplaunch.build_linux(d, "BeamNG.Earth/test", say=said.append))
         self.assertIn("podman or docker", said[0])
 
+    @unittest.skipIf(bmplaunch.IS_WIN, "Linux launcher discovery")
     def test_system_too_old(self):
         class R:
             stdout = ""
             stderr = "./BeamMP-Launcher: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_2.38' not found"
-        if bmplaunch.IS_WIN:
-            return
         self.assertIn("GLIBC_2.38", bmplaunch.system_too_old("x", run=lambda *a, **k: R()))
         R.stderr = "Usage: BeamMP-Launcher [options]"
         self.assertIsNone(bmplaunch.system_too_old("x", run=lambda *a, **k: R()))
 
 
 class RenamedAside(unittest.TestCase):
+    @unittest.skipIf(bmplaunch.IS_WIN, "Linux launcher discovery")
     def test_backup_folders_ignored(self):
-        if bmplaunch.IS_WIN:
-            return
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
             for d in ("BeamMP-Launcher.bak-165632", "BeamMP-Launcher-2.8.1", "BeamMP-Launcher-old"):
                 os.makedirs(os.path.join(home, d, "bin"))
@@ -167,9 +165,8 @@ class ElsewhereInHome(unittest.TestCase):
         os.chmod(p, 0o755)
         return p
 
+    @unittest.skipIf(bmplaunch.IS_WIN, "Linux launcher discovery")
     def test_one_folder_down(self):
-        if bmplaunch.IS_WIN:
-            return
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as data:
             games = self.exe(home, "Games", "BeamMP-Launcher")
             share = self.exe(home, ".local", "share", "beammp-launcher", "build")
@@ -359,16 +356,20 @@ class StopTiedTest(unittest.TestCase):
     def test_windows_stop_kills_the_tree(self):
         proc = mock.Mock(pid=4242)
         proc.poll.return_value = None
-        with mock.patch.object(bmplaunch, "IS_WIN", True), mock.patch.object(bmplaunch.subprocess, "run") as run:
+        with mock.patch.object(bmplaunch, "IS_WIN", True), mock.patch.object(bmplaunch.subprocess, "Popen") as popen:
+            popen.return_value.wait.return_value = 0
             bmplaunch.stop(proc)
-        self.assertEqual(run.call_args[0][0], ["taskkill", "/T", "/F", "/PID", "4242"])
+        self.assertEqual(popen.call_args[0][0], ["taskkill", "/T", "/F", "/PID", "4242"])
+        self.assertEqual({k: popen.call_args[1][k] for k in ("stdin", "stdout", "stderr")},
+                         dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL))   # (round 16: no PIPE)
+        popen.return_value.wait.assert_called_once_with(timeout=10)
         proc.terminate.assert_not_called()
         proc.wait.assert_called()
 
     def test_other_systems_terminate(self):
         proc = mock.Mock(pid=4242)
         proc.poll.return_value = None
-        with mock.patch.object(bmplaunch, "IS_WIN", False), mock.patch.object(bmplaunch.subprocess, "run") as run:
+        with mock.patch.object(bmplaunch, "IS_WIN", False), mock.patch.object(bmplaunch.subprocess, "Popen") as run:
             bmplaunch.stop(proc)
         run.assert_not_called()
         proc.terminate.assert_called_once()

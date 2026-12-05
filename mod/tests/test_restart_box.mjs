@@ -45,4 +45,9 @@ assert.ok(v.button && /Download cache folder/.test(v.text), "the cache folder ch
 v = restartView({ pending: ["somethingNew"], restartable: true }, nameOf)
 assert.match(v.text, /somethingNew/, "a setting the page does not name: its id")
 
+// (Codex r279-flip3 #4) the server reads another user folder: no button, the full relaunch text from core.restartState
+v = restartView({ pending: ["expAiTunnels"], restartable: false, relaunch: "Close the game and start again." }, nameOf)
+assert.equal(v.button, false, "no button while the relaunch is needed")
+assert.equal(v.note, "Close the game and start again.", "the relaunch text")
+
 console.log("test_restart_box: ok")

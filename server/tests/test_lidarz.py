@@ -516,12 +516,12 @@ class ProductTest(unittest.TestCase):
                           "a cell measured here is no CDN cell any more")
 
     def cell_file(self, cache):
-        return os.path.join(cache, "roadz", f"v{roadz.VERSION}", "lidar", str(KEY.z), str(KEY.x), f"{KEY.y}.npz")
+        return roadz.RoadZ(cache, None)._path("lidar", KEY)
 
     def evict_all_but_the_cell(self, cache):
         """What cache eviction may leave of a kept CDN cell: its lines and gaps files, every other file of it gone
         (cache.py evicts the roadz files one by one)."""
-        d = os.path.join(cache, "roadz", f"v{roadz.VERSION}", "lidar", str(KEY.z), str(KEY.x))
+        d = os.path.dirname(self.cell_file(cache))
         keep = {f"{KEY.y}.npz", f"{KEY.y}.npz.gaps.json"}
         gone = [n for n in os.listdir(d) if n.startswith(f"{KEY.y}.") and n not in keep]
         for n in gone:

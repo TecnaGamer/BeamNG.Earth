@@ -21,7 +21,8 @@ It ends when the area is done, waits (a host's day used up, offline) or is pause
 
 Store: <cache>/areas/areas.json (the list; atomic writes) and <cache>/areas/<id>.done (the imagery squares done, one
 line each; appended). The plan of an area is a pure function of its box and the server's settings: a resume walks it
-again and skips what is on disk.
+again and skips what is on disk. A done area keeps the stamp of the cache formats and settings it was done with
+(Areas.validity); a server with another stamp (an update) walks it again (GitHub #1573).
 
 Routes (the user, 2026-10-29: "options on pre downloading/generating along a gps route"): an area can be a corridor
 instead of a box: the GPS route's points and a half width ("route": {"lat", "lon", "half"}; s, w, n, e its bounds).
@@ -72,10 +73,15 @@ DEFER_WAIT_S = 3.0          # a refused request (no spare tokens) is tried again
 DEFER_TRIES = 20            # ... this often, then skipped
 BUDGET_RETRY_S = 900.0      # a host's daily share used up: looked at again after this
 OFFLINE_RETRY_S = 300.0
-PASS_RETRY_S = 1800.0       # a pass with failed items: another pass after this ...
+# A pass with failed (or short) items: another pass after PASS_RETRY_MIN_S, 3x as long after each such pass in a row, at
+# most PASS_RETRY_S; the area's note says how many and why (the commonest error and its host) and when (GitHub #1573: a
+# route whose every cell failed showed "queued" for half an hour, with no word of why) ...
+PASS_RETRY_MIN_S = 120.0
+PASS_RETRY_S = 1800.0
 # ... at most this many passes in a row: then the items still failing count as unavailable and the area is done
 # (GitHub #917: a tile no host has failed every pass, so the area stood at 99 % all night, retried every half hour)
-MAX_FAILED_PASSES = 3
+MAX_FAILED_PASSES = 4
+DEFER_NOTE_TRIES = 3        # a step refused this many times in a row: the area's note says which host it waits for
 STATUS_S = 2.0              # the 'areas' message at most this often while one runs
 PIN_EVERY_S = 600.0         # the pinned bytes counted again after this (and after an area is added or removed)
 # the estimate's rough numbers
@@ -99,9 +105,53 @@ SIZES = {"dem": 110e3, "img": 25e3, "cell": 120e3}      # bytes on disk (a cell:
                                                         # knows no better
 
 
-def unavailable_msg(n):
-    """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES)."""
-    return f"{n} items unavailable (no server had them in {MAX_FAILED_PASSES} tries): Resume tries again"
+def unavailable_msg(n, why=""):
+    """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES); why: the commonest
+    reason (reason())."""
+    return (f"{n} items unavailable ({why + '; ' if why else ''}no server had them in {MAX_FAILED_PASSES} tries): "
+            "delete the area and Pre-cache it again to retry")
+
+
+class Short(Exception):
+    """A step's data stored, but not all of it: its fallback's (a source down: the parquet files for Overture's tiles)
+    or without an optional part (France's measured buildings). Counted done; the area asks for it again later (a
+    pass after the backoff, as a failed item), and after MAX_FAILED_PASSES it is left as it is."""
+
+
+def reason(err):
+    """A short reason for an area's note: the error's host and what went wrong ("tiles.overturemaps.org not
+    answering")."""
+    host = getattr(err, "host", None) or ""
+    if isinstance(err, Short):
+        return str(err)
+    if getattr(err, "area_why", None):      # (an error that says it itself: dem.Unpinned)
+        what = err.area_why
+    elif isinstance(err, netfetch.Offline):
+        what = "offline"
+    elif isinstance(err, netfetch.HostUnavailable):
+        what = "not answering"
+    elif isinstance(err, netfetch.PolicyDenied):
+        what = "not allowed ahead of play"
+    elif isinstance(err, netfetch.NotFound):
+        what = "no data there"
+    elif isinstance(err, (netfetch.Deferred, netfetch.RateLimited)):
+        what = "busy"
+    elif isinstance(err, netfetch.FetchError):
+        what = "failed"
+    else:
+        return str(err)[:80] or type(err).__name__
+    return f"{host} {what}" if host else what
+
+
+def pass_retry_s(n):
+    """The wait before the next pass after n failed (or short) passes in a row (PASS_RETRY_MIN_S, x3 each, at most
+    PASS_RETRY_S)."""
+    k = min(max(0, int(n) - 1), 8)      # (x3 per pass: an integer power, exact; 3 ** 8 is past any cap)
+    return min(PASS_RETRY_S, PASS_RETRY_MIN_S * (3 ** k))
+
+
+def _mins(seconds):
+    return f"{max(1, round(seconds / 60.0))} min"
 
 
 def area_layers():
@@ -312,7 +362,8 @@ class Areas:
                                    "diskBytes": int(a.get("diskBytes", 0)), "done": 0, "state": "queued", "msg": "",
                                    "retry_at": 0.0, "mode": a.get("mode") if a.get("mode") in MODES else DEFAULT_MODE,
                                    "failedPasses": int(a.get("failedPasses", 0)),
-                                   "unavailable": int(a.get("unavailable", 0))})
+                                   "unavailable": int(a.get("unavailable", 0)),
+                                   "valid": str(a.get("valid", "")), "why": str(a.get("why", ""))[:120]})
             except (KeyError, TypeError, ValueError):
                 continue
         self.next_id = max([int(doc.get("next", 1))] + [int(a["id"][1:]) + 1 for a in self.areas
@@ -321,12 +372,13 @@ class Areas:
             a["state"] = "paused" if a["paused"] else "done" if a["complete"] else "queued"
             a["done"] = a["total"] if a["complete"] else 0
             if a["complete"] and a["unavailable"]:
-                a["msg"] = unavailable_msg(a["unavailable"])
+                a["msg"] = unavailable_msg(a["unavailable"], a["why"])
 
     def _save(self):
         doc = {"v": STORE_VERSION, "next": self.next_id,
                "areas": [{k: a[k] for k in ("id", "name", "s", "w", "n", "e", "created", "paused", "complete", "total",
-                                            "diskBytes", "mode", "route", "failedPasses", "unavailable")
+                                            "diskBytes", "mode", "route", "failedPasses", "unavailable", "valid",
+                                            "why")
                           if k in a and (k != "route" or a[k] is not None)}
                          for a in self.areas]}
         try:
@@ -375,16 +427,107 @@ class Areas:
         except OSError:
             pass
 
+    # --- a done area's validity -----------------------------------------------------------------------
+    def validity(self, a):
+        """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
+        fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
+        (each layer's folder: the pipeline and layer versions, the map source and its format, the release), the CIP
+        build's release (its cells answer for the map data), the measured buildings' folder, and the area's own plan
+        inputs: the imagery chain and its zoom there, and the DEM zoom under each of its z6 tiles (Mapterhorn's file
+        list). A done area whose stamp is another is walked again (recheck): what is on disk is counted, the rest
+        fetched (GitHub #1573: a route done before 1.10 stayed done after it, its road cells in a folder 1.10 no
+        longer reads, so driving it downloaded and built everything).
+        Only what is decided when the server starts: not the player's settings (they come with the mod's messages,
+        after the start) nor the weekly data builds a run picks later (OSM tags, rails, lanes): a "world" area's
+        geotiles are checked against their own keys, which hold those, at every pass (geo_prebuilt), and a stamp
+        holding them would walk every done world area at every start. None while an input is not decided yet (the
+        code key, Mapterhorn's file list not had yet): no re-check then. Deterministic (sorted JSON); never raises;
+        takes no lock of this class (it reads the map data's and the DEM's)."""
+        import hashlib
+        import dem as demmod
+        mode = a.get("mode", DEFAULT_MODE)
+        parts = {"store": STORE_VERSION, "mode": mode}
+        try:
+            import revisit
+            parts["code"] = revisit.code_key()
+        except Exception:
+            return None
+        md = self.s.mapdata
+        if md is not None and hasattr(md, "path"):
+            import mapcells
+            root = getattr(md, "cache_dir", "") or ""
+            parts["layout"] = [os.path.relpath(md.path(mapcells.CellKey(CELL_Z, 0, 0), ly), root).replace(os.sep, "/")
+                               for ly in area_layers()]
+            cip = getattr(md, "cip", None)
+            parts["cip"] = getattr(cip, "release", None) if cip is not None else None
+            src = getattr(md, "bdtopo", None)
+            parts["bdtopo"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
+        box = (a["s"], a["w"], a["n"], a["e"])
+        tiles = route_tiles(a["route"]) if a.get("route") else box_tiles(box)
+        try:
+            hm = self._hm_zooms(box, strict=True)
+            if hm is None:
+                return None
+            parts["dem_release"] = demmod.pinned_release()
+            parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
+            im = self.s.imagery
+            parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
+                            and hasattr(im, "chain") else None)
+        except Exception as e:      # (an input that cannot be read now: not decided)
+            log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)
+            return None
+        return hashlib.sha1(json.dumps(parts, sort_keys=True, default=repr).encode()).hexdigest()[:20]
+
+    def recheck(self):
+        """Done areas whose stamp (validity) is not this server's: queued again, to be walked, their imagery squares'
+        list (<id>.done) dropped (a square is looked at again: its tiles on disk are counted, the rest fetched), their
+        failed passes started again; the note says why. An area whose stamp is not decided yet is left for the next
+        call. True when every done area has been looked at (the download thread calls it until then, lazily: before
+        it picks an area, not at the server's start alone)."""
+        with self.lock:
+            todo = [a for a in self.areas if a["complete"] and not a.get("_checked")]
+        stamps = [(a, self.validity(a)) for a in todo]      # (no lock held: validity reads the map data's)
+        changed = False
+        with self.lock:
+            for a, v in stamps:
+                if v is None or a not in self.areas:
+                    continue
+                a["_checked"] = True
+                if not a["complete"] or a.get("valid") == v:
+                    continue
+                log.info("areas: %s was done with other cache formats or plan inputs (an update): checked again",
+                         a["id"])
+                a["complete"], a["retry_at"], a["failedPasses"], a["unavailable"] = False, 0.0, 0, 0
+                a["done"] = 0
+                try:
+                    os.remove(self._done_path(a["id"]))
+                except OSError:
+                    pass
+                if not a["paused"]:
+                    a["state"], a["msg"] = "queued", "checking again: the app or its data changed since it was done"
+                changed = True
+            if changed:
+                self._save()
+            left = any(a["complete"] and not a.get("_checked") for a in self.areas)
+        if changed:
+            self.pin_at = -1e18
+            self._changed(force=True)
+        return not left
+
     # --- the plan and its estimate ----------------------------------------------------------------------
-    def _hm_zooms(self, box):
-        """x6, y6 -> the near terrain's DEM zoom there (earthd.new_anchor's, capped where Mapterhorn has less)."""
+    def _hm_zooms(self, box, strict=False):
+        """x6, y6 -> the near terrain's DEM zoom there (earthd.new_anchor's, capped where Mapterhorn has less).
+        strict: None when the DEM has a file list to read and it cannot be had now (validity: not decided)."""
         import dem as demmod
         lat = (box[0] + box[2]) / 2
         hm = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)
+        own = hasattr(self.s.dem, "_coverage")
         try:        # (Mapterhorn's file list: on disk, read again weekly; None when it cannot be had)
-            cov = self.s.dem._coverage() if hasattr(self.s.dem, "_coverage") else demmod._coverage.get("index")
+            cov = self.s.dem._coverage() if own else demmod.cached_coverage()
         except Exception:
             cov = None
+        if strict and own and cov is None:
+            return None
 
         def zoom(x6, y6):
             cap = cov.get((x6, y6), demmod.GLOBAL_ZOOM) if cov is not None else demmod.GLOBAL_ZOOM
@@ -405,7 +548,7 @@ class Areas:
                    if decisions.enabled() and self.s.mapdata is not None and getattr(self.s, "grading", False)
                    else [])
             return dec + plan_steps(tiles, self._hm_zooms(box), self._img_zoom(box),
-                                    area_layers() if self.s.mapdata is not None else ())
+                                    area_layers() if self.s.mapdata is not None else ()) + self._optional_steps(tiles)
         if phase == "world":
             # the road heights' lidar first: a road build waits only seconds for it (roadz.gap_answers) and a cell it
             # had to give up on keeps no geotile for the rest of the server's run
@@ -419,6 +562,26 @@ class Areas:
                     and hasattr(md, "osm_fuel_cached") else [])
             return lidar + fuel + geo
         raise ValueError(f"unknown area phase {phase!r}")
+
+    def _optional_steps(self, tiles):
+        """The data phase's optional per-cell records (after the cells), each a step of its own so one that cannot be
+        had is asked again later without holding the cell's map data: the OSM road tags joined into the roads at their
+        decode ("osmtags", CELL_Z, x, y: the run's weekly tag shard tile; a tag host down left the roads cell done
+        without them), France's measured buildings for the buildings cells there ("bdtopo"; GitHub #1573: asked inside
+        the buildings cell's step at a kind the WFS's policy refused, and that never told the area)."""
+        md = self.s.mapdata
+        if md is None:
+            return []
+        import mapcells
+        out = []
+        layers = area_layers()
+        if "roads" in layers and hasattr(md, "osm_tags_predownload"):
+            out += [("osmtags", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)]
+        src = getattr(md, "bdtopo", None)
+        if src is not None and "buildings" in layers:
+            out += [("bdtopo", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
+                    if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
+        return out
 
     def steps(self, box, mode=DEFAULT_MODE, route=None):
         """Every step of an area's job: its mode's phases in order."""
@@ -443,6 +606,12 @@ class Areas:
             return self.s.geo_prebuilt(step[2], step[3]) is not None
         if kind == "lidar":
             return roadz.PROVIDER is None or roadz.PROVIDER.lidar_on_disk(step[1:4])
+        if kind == "bdtopo":
+            import mapcells
+            return self.s.mapdata.bdtopo.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
+        if kind == "osmtags":
+            import mapcells
+            return self.s.mapdata.osm_tags_on_disk(mapcells.CellKey(step[1], step[2], step[3]))
         if kind == "fuel":
             cached = getattr(self.s.mapdata, "osm_fuel_cached", None)
             if cached is None:
@@ -484,7 +653,7 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0}
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "osmtags": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -501,6 +670,15 @@ class Areas:
                     missing["fuel"] += 1
                     req["data.openstreetmap.us"] = req.get("data.openstreetmap.us", 0) + 3
                     dl += 25e3
+            elif st[0] == "osmtags":    # (the OSM road tags: one shard tile for many cells, ~0.1 MB; counted per cell)
+                if not self._present(st):
+                    missing["osmtags"] += 1
+                    dl += 2e4
+            elif st[0] == "bdtopo":     # (France's measured buildings: a WFS page or two a cell, ~0.3 MB)
+                if not self._present(st):
+                    missing["bdtopo"] += 1
+                    req["data.geopf.fr#ign_wfs"] = req.get("data.geopf.fr#ign_wfs", 0) + 1
+                    dl += 3e5
         cells = len(missing["cell"])
         if cells:
             req["overturemaps-us-west-2.s3.us-west-2.amazonaws.com"] = cells * 4     # (a few range reads a cell)
@@ -536,7 +714,8 @@ class Areas:
             hosts.append([host, int(r), round(d, 2)])
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
-                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"],
+                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
+                + missing["osmtags"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -694,10 +873,18 @@ class Areas:
         self._changed(force=True)
 
     def message(self):
-        """The 'areas' message's fields."""
+        """The 'areas' message's fields. A queued area with no note of its own, while another one runs, says so (one
+        area downloads at a time)."""
         with self.lock:
-            out = {"areas": [dict({k: a[k] for k in ("id", "name", "s", "w", "n", "e", "state", "done", "total", "msg",
-                                                     "mode")}, **({"route": self._preview(a), "half": a["route"]["half"]} if a["route"] else {}))
+            cur = next((x for x in self.areas if x["id"] == self.current), None)
+
+            def note(a):
+                if a["state"] == "queued" and not a["msg"] and cur is not None and cur is not a:
+                    return f"waiting for {cur['name']} (one at a time)"
+                return a["msg"]
+            out = {"areas": [dict({k: a[k] for k in ("id", "name", "s", "w", "n", "e", "state", "done", "total",
+                                                     "mode")}, msg=note(a),
+                                  **({"route": self._preview(a), "half": a["route"]["half"]} if a["route"] else {}))
                              for a in self.areas]}
         if self.pinned_bytes is not None:
             out["pinnedBytes"] = int(self.pinned_bytes)
@@ -746,7 +933,10 @@ class Areas:
         mask = fast._ef.keys_in_boxes(keys, boxes) if boxes else [False] * len(keys)
         if cover:
             mask = [a or b for a, b in zip(mask, fast._ef.keys_in_cover(keys, cover))]
-        return mask
+        # Saved areas use the active release. Superseded and unversioned raw tiles may age out.
+        import dem as demmod
+        prefix = demmod.mapterhorn_cache_prefix()
+        return [p and (not k.startswith("dem/mapterhorn/") or k.startswith(prefix)) for k, p in zip(keys, mask)]
 
     def count_pinned(self):
         cache = self.s.cache
@@ -784,10 +974,17 @@ class Areas:
         return None
 
     def _run(self):
+        rechecked = False
         while not self.closed:
             try:
                 if time.monotonic() - self.pin_at >= PIN_EVERY_S:
                     self.count_pinned()
+                if not rechecked:       # (lazily, until every done area's stamp was decided: validity)
+                    try:
+                        rechecked = self.recheck()
+                    except Exception:
+                        log.exception("areas: recheck")
+                        rechecked = True
                 a = self._next()
                 if a is None:
                     self.wake.wait(30.0)
@@ -811,11 +1008,24 @@ class Areas:
             pacer.hold()
             busy = getattr(self.s, "live_busy", None)
             if busy is not None and busy():
+                if not a.get("_held"):
+                    a["_held"] = True
+                    self._note(a, "paused while the world round the car loads")
                 self.wake.wait(IDLE_WAIT_S)
                 self.wake.clear()
                 continue
+            if a.pop("_held", None):
+                self._note(a, "")
             return True
         return False
+
+    def _note(self, a, msg):
+        """A running area's note (what it waits for), sent at once when it changed."""
+        with self.lock:
+            if a.get("msg") == msg:
+                return
+            a["msg"] = msg
+        self._changed(force=True)
 
     def _pace(self, t0, a=None):
         """After a step: sleep so that the downloads run at most DUTY_DRIVE of the time while the player drives (not in
@@ -828,14 +1038,18 @@ class Areas:
             time.sleep(min(30.0, spent * (1.0 / DUTY_DRIVE - 1.0)))
 
     def _pass(self, a):
-        """One walk over the area's plan: what is on disk is counted, the rest fetched."""
+        """One walk over the area's plan: what is on disk is counted, the rest fetched. The stamp (validity) is taken
+        before the plan: the one stored when the area is done is that of the inputs the walk was planned with."""
         box = (a["s"], a["w"], a["n"], a["e"])
-        steps = self.steps(box, a.get("mode", DEFAULT_MODE), a["route"])
+        mode = a.get("mode", DEFAULT_MODE)
+        stamp = self.validity(a)        # (no lock held: it reads the map data's and the DEM's)
+        steps = self.steps(box, mode, a["route"])
         done_imgs = self._done_set(a["id"])
         with self.lock:
             a["total"], a["done"], a["state"], a["msg"] = len(steps), 0, "checking", ""
+            a["_why"] = {}
         self._changed(force=True)
-        failed = 0
+        failed = short = 0
         todo = []
         world = []                      # the pre-built geotiles' keys (the .world list)
         for st in steps:
@@ -861,10 +1075,11 @@ class Areas:
         fast = self.is_fast(a)
         try:
             if fast:
-                failed = self._run_fast(a, todo)
-                if failed is None:
+                got = self._run_fast(a, todo)
+                if got is None:
                     self._fast_end(a, "waiting" if self._alive(a) else "stopped")
                     return
+                failed, short = got
             else:
                 for st in todo:
                     if not self._gate(a):
@@ -874,6 +1089,7 @@ class Areas:
                         return
                     if ok:
                         a["done"] += 1
+                        short += ok == "short"
                     else:
                         failed += 1
                     self._changed()
@@ -881,34 +1097,55 @@ class Areas:
             self.current = None
             if a.get("_world") is not None and any(st[0] == "geo" for st in steps):
                 self._write_world(a["id"], a["_world"])
-        log.info("areas: %s pass: %d steps in %.0f s (%d failed)%s", a["id"], len(todo), time.monotonic() - t_pass,
-                 failed, " fast" if fast else "")
-        self._fast_end(a, "done" if not failed else f"{failed} failed")
+        log.info("areas: %s pass: %d steps in %.0f s (%d failed, %d short%s)%s", a["id"], len(todo),
+                 time.monotonic() - t_pass, failed, short, f": {self._why(a)}" if failed or short else "",
+                 " fast" if fast else "")
+        self._fast_end(a, "done" if not (failed or short) else f"{failed} failed, {short} short")
         with self.lock:
-            a["failedPasses"] = a.get("failedPasses", 0) + 1 if failed else 0
-            if failed and a["failedPasses"] < MAX_FAILED_PASSES:
-                a["state"], a["msg"] = "queued", f"{failed} items failed: tried again later"
-                a["retry_at"] = time.monotonic() + PASS_RETRY_S
+            why = self._why(a)
+            a["failedPasses"] = a.get("failedPasses", 0) + 1 if failed or short else 0
+            if (failed or short) and a["failedPasses"] < MAX_FAILED_PASSES:
+                wait = pass_retry_s(a["failedPasses"])
+                what = ", ".join(t for t in (f"{failed} items failed" if failed else "",
+                                             f"{short} short" if short else "") if t)
+                a["state"], a["msg"] = "queued", f"{what} ({why}): trying again in {_mins(wait)}"
+                a["retry_at"] = time.monotonic() + wait
             else:
-                a["unavailable"] = failed
+                a["unavailable"], a["why"] = failed + short, why if failed or short else ""
                 a["complete"], a["state"], a["done"] = True, "done", a["total"]
-                a["msg"] = unavailable_msg(failed) if failed else ""
-                if failed:
-                    log.info("areas: %s done with %d items unavailable after %d passes", a["id"], failed,
-                             a["failedPasses"])
+                a["valid"], a["_checked"] = stamp or "", True
+                a["msg"] = unavailable_msg(failed + short, a["why"]) if failed or short else ""
+                if failed or short:
+                    log.info("areas: %s done with %d items unavailable after %d passes (%s)", a["id"],
+                             failed + short, a["failedPasses"], why)
             self._save()
         self.pin_at = -1e18
         self._changed(force=True)
 
+    @staticmethod
+    def _why(a):
+        """The pass's commonest reason a step failed or was short (reason()), with how many more there were."""
+        why = a.get("_why") or {}
+        if not why:
+            return ""
+        top = sorted(why.items(), key=lambda kv: (-kv[1], kv[0]))
+        return top[0][0] + (f" and {len(top) - 1} more" if len(top) > 1 else "")
+
+    def _count_why(self, a, err):
+        with self.lock:
+            w = a.setdefault("_why", {})
+            r = reason(err)
+            w[r] = w.get(r, 0) + 1
+
     def _run_fast(self, a, todo):
         """Fast mode's walk over the steps not on disk: each phase's steps (downloads, the road heights' lidar, then
         the world's geotiles: each needs the one before on disk) at once on threads (FAST_THREADS; the geotiles twice
-        as many as the road processes building them). The number failed, or None when the pass stops (waiting,
+        as many as the road processes building them). (failed, short), or None when the pass stops (waiting,
         paused, set slow)."""
         from concurrent.futures import ThreadPoolExecutor
         groups = [[st for st in todo if st[0] not in ("lidar", "geo")], [st for st in todo if st[0] == "lidar"],
                   [st for st in todo if st[0] == "geo"]]
-        failed = 0
+        failed = short = 0
         stop = threading.Event()
 
         def one(st):
@@ -936,7 +1173,8 @@ class Areas:
             if stop.is_set() or any(r is None for r in results):
                 return None
             failed += sum(1 for r in results if r is False)
-        return failed
+            short += sum(1 for r in results if r == "short")
+        return failed, short
 
     def _wait(self, a, msg, seconds):
         with self.lock:
@@ -944,13 +1182,23 @@ class Areas:
         self._changed(force=True)
 
     def _step(self, a, st):
-        """One plan step's downloads: True done, False failed (skipped this pass), None the pass waits."""
-        for _ in range(FAST_DEFER_TRIES if self.is_fast(a) else DEFER_TRIES):
+        """One plan step's downloads: True done, "short" done but short (Short: asked again later), False failed
+        (skipped this pass), None the pass waits. Every failure's reason is counted for the area's note."""
+        tries = FAST_DEFER_TRIES if self.is_fast(a) else DEFER_TRIES
+        for n in range(tries):
             t0 = time.monotonic()
             try:
                 self._fetch(a, st)
                 self._pace(t0, a)
+                if n >= DEFER_NOTE_TRIES:
+                    self._note(a, "")
                 return True
+            except Short as e:
+                self._count_why(a, e)
+                self._pace(t0, a)
+                if n >= DEFER_NOTE_TRIES:
+                    self._note(a, "")
+                return "short"
             except Exception as e:
                 # (imagery wraps the request's error in an ImageryError: the netfetch one is its context)
                 err = e.__context__ if type(e).__name__ == "ImageryError" and e.__context__ is not None else e
@@ -961,7 +1209,19 @@ class Areas:
                     self._wait(a, f"waiting for tomorrow: {err.host or 'a host'}'s daily share for downloads ahead "
                                   "is used up", BUDGET_RETRY_S)
                     return None
+                if getattr(err, "retry_soon", True) is False:
+                    # (dem.Unpinned, a Deferred: only the unversioned endpoint has the tile and a download ahead never
+                    # reads it; asking again at once cannot change that: skipped now, the next pass asks again.
+                    # GitHub #1627: FAST_DEFER_TRIES tries a tile on every fast thread, a minute each, near 80 %)
+                    self._count_why(a, err)
+                    self._pace(t0, a)
+                    return False
                 if isinstance(err, (netfetch.Deferred, netfetch.RateLimited)) or getattr(e, "deferred", False):
+                    if n + 1 == DEFER_NOTE_TRIES and not self.is_fast(a):
+                        self._note(a, f"waiting for {reason(err)}: asked again")
+                    if n + 1 == tries:
+                        self._count_why(a, err)
+                        break
                     if self.is_fast(a):
                         time.sleep(FAST_DEFER_S)        # (the host's slots taken by this area's own other steps)
                     else:
@@ -972,6 +1232,7 @@ class Areas:
                     continue
                 # a host down, a bad answer: skipped, the next pass tries again
                 log.debug("areas: %s %s: %s: %s", a["id"], st, type(e).__name__, e)
+                self._count_why(a, err)
                 self._pace(t0, a)
                 return False
         return False
@@ -1004,10 +1265,30 @@ class Areas:
                 import mapcells
                 fetch(mapcells.CellKey(st[1], st[2], st[3]), kind="predownload")
             return
+        if kind in ("bdtopo", "osmtags"):
+            # (optional: a refusal that passes is waited for as any; any other failure leaves the cell short, its map
+            # data kept, asked again later: never a reason for the whole area to wait)
+            import mapcells
+            key = mapcells.CellKey(st[1], st[2], st[3])
+            try:
+                if kind == "bdtopo":
+                    self.s.mapdata.bdtopo.load(key, "predownload", raise_errors=True)
+                else:
+                    self.s.mapdata.osm_tags_predownload(key)
+            except (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline):
+                raise
+            except Exception as e:
+                what = "France's measured buildings" if kind == "bdtopo" else "OpenStreetMap road tags"
+                raise Short(f"{what}: {reason(e)}") from e
+            return
         if kind == "cell":
             import mapcells
             key = mapcells.CellKey(st[1], st[2], st[3])
-            if self.s.mapdata.predownload(key, st[4]) and self.s.cache is not None and hasattr(self.s.cache, "wrote"):
+            got = self.s.mapdata.predownload(key, st[4])
+            if got == "fallback":
+                # (the source failed, its fallback's cell is stored: as live play reads it; the source's own later)
+                raise Short(f"map data from the fallback ({st[4]}): {self._fallback_why()}")
+            if got and self.s.cache is not None and hasattr(self.s.cache, "wrote"):
                 self.s.cache.wrote(self.s.mapdata.path(key, st[4]))     # (counted against the cap from now on)
         elif kind == "dem":
             self.s.dem.predownload(st[1], st[2], st[3])
@@ -1030,6 +1311,16 @@ class Areas:
                     if got:
                         break
             self._mark_done(a["id"], img_key(st))
+
+    def _fallback_why(self):
+        """Which source failed for a cell from its fallback (Overture's tiles' hosts, as netfetch knows them)."""
+        net = self.s.net
+        try:
+            import pmtiles
+            down = [h for h in pmtiles.HOSTS if net is not None and not net.available(h)]
+        except Exception:
+            down = []
+        return f"{down[0]} not answering" if down else "Overture's tiles failed"
 
 
 def img_key(step):

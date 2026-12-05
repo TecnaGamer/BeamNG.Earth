@@ -68,7 +68,7 @@ The main ideas:
 - **Static files only.** The CDN is a bucket of immutable files behind Cloudflare's cache. There is no application
   server in front of the data; the player's own BeamNG.Earth server reads the files.
 - **A fallback for everything.** If a file is missing, the CDN is down or a dataset is switched off, the client uses
-  the original open source (Sentinel-2 from EOX, Mapterhorn's tile endpoint, Overture's files, and so on).
+  the original open source (Sentinel-2 cloudless 2016 from EOX, Mapterhorn's tile endpoint, Overture's files, and so on).
 - **Builds run in public.** Most data is built by GitHub Actions in the public data repository, so anyone can read
   the exact code and inputs. In the aerial and BNWT workflows, the jobs that build run without secrets; only small,
   simple upload jobs hold the bucket token.
@@ -143,7 +143,7 @@ curl -s -o /dev/null -D - https://tiles.tgforever.net/s2wc/v1/9/32/22.bngp | gre
 `cdn.json` lives at the root of the data repository and is read raw from GitHub
 (`https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/main/cdn.json`; `server/cdn.py`). The client
 reads it at start and at most once an hour, and keeps the last copy on disk. If it cannot be read, or a dataset is
-not listed, that dataset is **off** and the client uses the original sources. An example with every key (the data
+not listed, that dataset is **off** and the client uses the original sources. An example switch file (the data
 repo holds the current file):
 
 ```json
@@ -161,6 +161,9 @@ repo holds the current file):
 | `dem.bngmt` | the Mapterhorn z0-12 elevation packs | `release`: which Mapterhorn release's packs to read |
 | `decisions` | the signed decision archives | `request: true` = ask for missing blocks (only when the collector supports it) |
 | `lidarz` | the signed lidar road heights | none |
+| `snowpack` (planned) | the planet snow pack | `{"enabled": true, "version": "v1"}` is added once, last, after 8 good builds. Set `enabled` to false to turn it off. |
+
+The snowpack key is currently absent. The six-hourly build workflow never edits `cdn.json`.
 
 BNWT is not in the switch file yet: it is on only when a player sets `BNGE_BNWT_URL`.
 
@@ -177,6 +180,7 @@ All paths are relative to the bucket root, which is also `https://tiles.tgforeve
 | `s2wc/v1/{z}/{px}/{py}.bngp` | Sentinel-2 photo packs | data repo `tiles` | by hand | `public, max-age=2592000, immutable` (30 days) | yes |
 | `dem/mapterhorn/<release>/{z}/{px}/{py}.bngp` | Mapterhorn elevation, z0-12 | data repo `dem` | by hand, per Mapterhorn release | `public, max-age=2592000, immutable` | yes |
 | `dem/mapterhorn/<release>/index.bin` | which packs exist | data repo `dem` | once per release | `public, max-age=86400` | yes |
+| `dem/mapterhorn/<release>/download_urls.json` | Mapterhorn's file list for that release (staged by `tools/mirror_mt_release.py`; the client reads the pinned copy before the live list) | data repo `dem` | once per release | `public, max-age=31536000, immutable` | yes |
 | `dem/mapterhorn/archives.json` | the binding of Mapterhorn's regional archive copies (each mirror's ETag) to the listed release's MD5 (`tools/build_mt_bindings.py`; the client reads z13+ only from a bound copy) | data repo `mt-bindings` | by hand, per Mapterhorn release (`--merge` keeps what still holds) | `public, max-age=86400` (the client reads it daily) | yes |
 | `aerial/v1/g<gen>/{z}/{px}/{py}.bngp` | 1 m aerial packs | data repo `aerial`; the builder box | by hand; on demand | `public, max-age=31536000, immutable` (1 year) | yes |
 | `aerial/v1/cov/<rx>/<ry>.json` | aerial coverage per region | the same | after every build | `public, max-age=300` | no (`.json`) |
@@ -190,6 +194,9 @@ All paths are relative to the bucket root, which is also `https://tiles.tgforeve
 | `osmtags/<key>/osmtags*.pmtiles` | OpenStreetMap road tags | data repo `data` (job `osmtags`) | weekly | `public, max-age=31536000, immutable` | yes |
 | `osmyears/<key>/osmyears*.pmtiles` | OpenStreetMap building construction years | data repo `data` (a job like `osmtags`) | weekly | `public, max-age=31536000, immutable` | yes |
 | `osmcolours/<key>/osmcolours*.pmtiles` | OpenStreetMap building and part colours | data repo `data` (job `osmcolours`) | weekly | `public, max-age=31536000, immutable` | yes |
+| `snowpack/v1/<build>/<x>/<y>.bsp` | 4° × 4° snow shards | planned data repo `snowpack` workflow | each GFS cycle | immutable | yes |
+| `snowpack/v1/<build>/manifest.json` | input digests and shard inventory | same | once per build | immutable | no (`.json`) |
+| `snowpack/v1/index.json` | last 28 complete builds | same | after each good build | revalidate | no (`.json`) |
 
 A **pack** (`.bngp`, `server/tilepack.py`) holds the 8 x 8 tiles of one zoom under a tile three zooms up, so one
 request fetches 64 tiles. A pack that does not exist (a 404) means "no tiles here" (open sea, or nothing built);
@@ -204,7 +211,9 @@ decision blocks (see below).
 
 - **What:** ESA WorldCover's 2021 Sentinel-2 composite (CC BY 4.0), tone-mapped into Web Mercator tiles: JPEG for
   zooms 3 to 12, WebP for 13 and 14 (zoom 14 only to 50 degrees latitude). The client uses them for the distant land,
-  ahead of USGS and EOX.
+  ahead of USGS and EOX, and (since 2026-11-23, "bngs2fine") enlarged for the nearer ground outside the US and the
+  regional services, the 3D map's globe and the world map; EOX's 2016 mosaic (CC BY 4.0) only at sea and as the
+  fallback. EOX's 2018+ mosaics are CC BY-NC-SA 4.0: nothing the project publishes may hold their pixels.
 - **Built by:** `tools/build_s2_packs.py`, run by the data repo's `tiles` workflow, one job per zoom-5 region. Zoom 13
   and up is resumable: a finished region leaves a marker under `s2wc/v1/_done/<zoom>/`.
 - **How often:** by hand. The source composite does not change.
@@ -232,12 +241,112 @@ decision blocks (see below).
   each other in the archive come in one read.
 - **Binding file:** `dem/mapterhorn/archives.json` on the tile host, built by `tools/build_mt_bindings.py --out
   archives.json [--names ...] [--mirrors data.source.coop ...] [--max-gb N] [--merge old.json]` (exit status 3 when it
-  was asked to hash and bound nothing): each mirror's copy of each archive read whole (4 range reads of 64 MiB in
+  was asked to hash and bound nothing; exit status 2 for a `--names` the list does not hold; it never writes a binding
+  of no entry, nor replaces `--out` with one: an empty binding is a withdrawal, published only by hand, below): each mirror's copy of each archive read whole (4 range reads of 64 MiB in
   flight on kept connections, `If-Match` its ETag) through MD5; a copy whose MD5 is the list's gets its ETag recorded. Without an entry (and
   for multipart copies, whose ETag is not their MD5) the client uses the tile endpoint for that archive. Every archive
   once per mirror per Mapterhorn release (8.9 TiB per mirror for release 0.0.13): start with the regions players
   visit; `--merge` keeps the entries still valid for a new release. `Cache-Control`: a day (`max-age=86400`); the
   client reads it again daily.
+- **Endpoint sessions (tq187, tq205b/tq205c):** the elevation source of a server run is chosen once, at its start, before
+  any worker process and any cache key (`dem.start_endpoint_session`), and never changes in the run. The run is an
+  *endpoint session* (the live tile endpoint is its complete source of zooms 13 and deeper; no archive or mirror
+  is asked; everything it builds is keyed by a random token of that start, so no built item, plan or block is found
+  under the pinned release's keys, shared, baked or mirrored, and every such start is cold for them; its heights
+  can still come from the pinned DEM cache: a decoded tile of the pinned release already in the local decoded-tile
+  cache, `dem/decoded/`, is read as a hit, only none is written) when
+  - the binding file is empty, or definitively absent (404, the CDN's HTML page, not a binding) with no older copy
+    on disk (with one, the older copy is kept, as the workers keep it), or
+  - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
+    newest recent place) needs an archive with no readable copy: one of the file list's archives under the start
+    point or within about 25 km of it (`mtarchive.START_REACH_M`; an approximation: the great-circle distance on
+    the mean sphere to the nearest point of each neighbouring zoom-6 tile, ~0.5 %, `dem.start_tiles`), by the file
+    list and the binding the workers will read (below), that the binding does not tie to the listed MD5 and
+    size, or whose bound copies an earlier run all found changed (`If-Match` answered 412, kept in the archive's
+    `meta.json`). An unbound archive counts as readable only once a run has proven a one-part copy of it (ETag =
+    MD5).
+
+  Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
+  a pinned session, as before. The start's reads (binding, file list; CDN, then Mapterhorn) share one 20 s budget
+  (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server). A read the budget cuts short is one
+  more failed read: an older copy on disk is kept (stale-if-error) as for any other failure and the choice rests on
+  it (either mode, an endpoint session included); with no older copy to keep the start is unknown, a pinned
+  session, and says so in the log. A snapshot already saved (the binding, when the budget runs out on the file
+  list) stays the run's (r205i). **One snapshot per run (r205h):** the start keeps its copy of the binding
+  or the file list while it is younger than the age at which a worker would read it again (a day, seven days),
+  otherwise reads it again and writes it there (a copy's bytes and age come from one open file). The exact bytes the
+  choice read are then this run's snapshot: written under `dem/mtarchive/<ns>/start/` in files of
+  that launch's own (a per-launch token in the name, never another launch's file, even with the same bytes; r205j)
+  and named to
+  every worker by `BNGE_MT_START_BINDINGS` / `BNGE_MT_START_LIST` (set by the start, never inherited; the cache
+  never evicts nor clears that folder, `cache.RUN_KEEP`, and the server's main process touches its snapshots every
+  10 minutes and writes one again if it is gone, so the 30-day prune any start makes there, by the age it reads
+  just before each removal, never removes a running server's; r205i), and every
+  process of the run reads them and never refreshes either for the rest of the run, so no worker sees newer
+  metadata than the choice (another server sharing the cache and rewriting the files changes nothing either). A
+  read that fails at the start keeps the older copy (stale-if-error) and that copy is the run's, logged once; a
+  newer answer waits for the next start. A snapshot that cannot be written is none (the workers read as before) and
+  a place's choice that would rest on it is unknown, a pinned session. A start with no place reads no file list,
+  which is then not frozen. An empty binding (`{"format": 1, "archives": {}}`), like an absent one with no older
+  copy on disk, binds no archive anywhere: an endpoint session on every launch, whatever copy was on disk before.
+  **A 404 does not withdraw a binding (by design):** a player with a valid older binding on disk keeps those bytes
+  when the file answers 404 (or the CDN's HTML page, or something that is no binding), as for any failed refresh,
+  and its place choice rests on them, so a bound start can stay pinned. To withdraw the archives, publish an empty
+  binding (`{"format": 1, "archives": {}}`), never delete the file: the empty one replaces the older copy at each
+  player's next refresh of it (once their copy is a day old).
+  Only an empty `archives` withdraws: a nonempty one none of whose entries is valid (every mirror unsupported or its ETag not exactly one strong tag `"..."`: no weak `W/"x"`, bare token or `*`; a bad
+  MD5, a name no file list the client accepts can hold, such as `6-64-0.pmtiles` (the list's own tile rule,
+  `mtarchive.z6_coord`: digits under 64), a size that is no positive JSON integer such as `1e999`; `mtarchive.NoValidEntry`) is a failed refresh, logged once as a warning, the older copy kept and never
+  replaced (with none, the start is unknown: pinned). The file list's zoom-6 entries likewise: a `max_zoom` that is no JSON integer in 0-30 (`1e999`, `16.0`, `"16"`) or a tile name out of range makes the whole list a failed read (`dem.check_coverage_items`: the live list, then the older copy). **Size caps (r205k):** the binding is read to 1 MiB at most
+  (`mtarchive.BINDINGS_MAX_BYTES`; 3.4 KB holds 18 archives) and the file list to 4 MiB (`LIST_MAX_BYTES`, ~26x the
+  0.0.13 list's 162 KB): a larger answer, `BNGE_MT_BINDINGS` file, copy on disk or run snapshot is a failed read
+  (stale-if-error, never a withdrawal, never saved). A list refused for its size leaves that release with no
+  regional archive at all (every zoom 13+ read is the tile endpoint's stand-in, builds short), logged once as a
+  warning (`dem.warn_list_too_large`). **Condition of activating a release:** the release's `download_urls.json` must
+  be at most `LIST_MAX_BYTES`; the client's switch (`cdn.dem_release`) cannot check it, so it is checked when the
+  list is staged: `tools/mirror_mt_release.py --out` refuses a larger list (exit 2): switch `dem.bngmt.release` on only
+  after it staged the list. A larger list needs a client release with a larger cap first. The staging check is the
+  client's own (`dem.check_release_list`: the cap, then everything `dem.read_file_list` refuses, such as a `max_zoom`
+  of 31 or a tile `6-64-0`), so it refuses (exit 2) any list every client would reject whole; run it with the
+  project's Python (it needs the native module). `tools/build_mt_bindings.py` puts its `--list` through the same
+  check and reads its own output back with the client's parser and cap (`mtarchive.bindings_of`,
+  `BINDINGS_MAX_BYTES`) before writing it (exit 2 otherwise, nothing written).
+  A binding that gains the archive mid-run changes nothing until the
+  next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
+  endpoint for that run (slower first visit there, nothing kept, heights consistent).
+
+  **Known limitation (tq205c, by decision): the mode is never changed in a run and the server is never restarted to
+  change it.** The start place is a prediction made before the game connects (the server starts before the level
+  select; the prediction is the last session's pick or position). A pinned session whose first place, or a later
+  teleport or long drive, lands in an unbound archive still builds short there for the rest of the run: its zoom 13
+  and deeper reads fault, and the roads wait out the short-retry backoff (`roads.short_retry_s`: 3 s doubling to
+  120 s, tq206) instead of looping. The log names the archive once ("which this session cannot read"; read from
+  the start's binding and file list on disk). The next start whose start place is there is an endpoint session.
+  The reverse (a predicted unbound start whose real first place is bound) is a cold endpoint session for that run.
+
+  **Publishing `archives.json`:** with this rule a published binding decides every start's mode, so republish it
+  only together with bound copies of the archives covering the regions players start in. A binding that covers few
+  regions makes every start outside them an endpoint session (cold, nothing shared or baked, all of zoom 13 and
+  deeper from the live endpoint), and players whose prediction is in a bound region but who pick an unbound one get
+  the short builds above. **Binding an archive is what ends its players' endpoint sessions**: bind the regions
+  players start in first.
+  Removing an archive from the binding changes no kept item: what was kept from it is the listed release's bytes
+  (MD5-checked), under that release's keys.
+  **Known gap (pre-existing, not from tq205):** the file list's coverage is in no key. A deeper tile the list does not
+  name is made from its parent and kept in the decoded-tile cache (keyed by release) and in plans (keyed by
+  `PLANS_FORMAT` and `mapdata.dem_identity`, which hold the release, not the list). If Mapterhorn adds coverage to the
+  same release, kept tiles and plans keep the upsampled heights while new ones use the new data. A code-key bump
+  does not reach those keys; only `dem.DECODED_VERSION` (in both) does. The fix would be a coverage revision (for
+  example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder; it is left
+  out of tq205c on purpose (it moves every player's keys: the user's decision).
+  **Known gap (pre-existing, tq187; more runs reach it with tq205c):** an endpoint session still reads the decoded
+  tiles of the pinned release in `dem/decoded/` as hits (tq187 only stops writing them), beside tiles it makes from
+  the live endpoint, which may serve another release or more coverage than the pinned one. Within such a run the
+  heights at a seam between a decoded hit and a live-built tile can disagree, and the build takes both as complete.
+  Nothing of it outlives the run under shared keys (its plans and items are under the start's own token), but
+  tq205c sends more starts into endpoint sessions (any start with an unreadable archive in reach), so more runs see
+  it. Not changed here: skipping those reads would make every endpoint start cold at zoom 13 and deeper, a design
+  change of tq187.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`
@@ -267,6 +376,92 @@ decision blocks (see below).
 - **How often:** monthly (the 26th, after Overture's release), plus by hand.
 - **Size:** roughly 200 GB per world release (estimate). Not edge-cached, so every read is an R2 read.
 - **Status:** players use it only with `BNGE_BNWT_URL=https://tiles.tgforever.net`.
+
+### Compact per-cell inputs (CIP): `cip<FORMAT>/<release>/<build>/`
+
+- **What:** architecture v2's per-cell inputs (`server/cip.py`): one file per zoom-14 cell with everything the
+  client's map data reads for it, as the client itself would make it: every Overture layer's cell file (the roads
+  without OpenStreetMap's road tags since CIP content 2: the client joins them when it decodes the roads, from its run's
+  weekly `osmtags/` build, as for every cell), the weekly rail and lane shards' slice the cell's roads read, the 3DEP
+  lidar road heights' answers
+  (US), OpenStreetMap's fuel and picnic rows; and per build the OurAirports snapshot. Lossless (native codec
+  `cip.rs`), so plans, facts and tiles built from it are the ones the sources give. A dense Manhattan cell is about
+  1 MB; the 290 cells a cold Manhattan visit reads are about 90 MB (today: ~920 MB of map inputs, 700 MB of it lidar
+  point clouds).
+- **Files:** `cells.index.json` (the build's inputs: the code-made part a client must match, the weekly data builds it
+  pinned; coverage; parts), the parts `cells.pNNN.pmtiles` (PMTiles v3, at most 32 MB each so the edge caches a part
+  whole), `airports.csv.gz`, `runways.csv.gz`, `ATTRIBUTION.txt`, `_build/` records, `pins.json` (the build's pin
+  set: every weekly dataset's manifest as it was when the build was planned, written first and never replaced); and
+  `cip<FORMAT>/<release>/latest.json` (`{"build": ...}`, written **last**: what clients read first), and
+  `cip<FORMAT>/<release>/open/<plan key>.json` (`{"build": ...}`: the build a later run of the same code and switches
+  resumes).
+- **Built by:** `tools/build_cip.py --world` from a **pinned** BeamNG.Earth release tag or commit, in the data repo's
+  `cip` workflow (after `bnwt`: the builder reads Overture through the release's BNWT archives). Every weekly dataset
+  is decided once per build (`--write-pins`; its pin set is part of the build id) and every shard reads exactly those
+  builds from their build-addressed folders (`--pins`), so a weekly data build landing during the multi-day planet
+  build changes nothing; a rerun days later resumes the same build with its stored `pins.json`.
+- **How often:** monthly (after the BNWT build), plus by hand.
+- **Size:** roughly 250-330 GB per world release (estimate from samples; vector layers only, the rasters stay on
+  their sources).
+- **Status:** not published yet; players use it only with `BNE_V2_CIP=on`.
+
+### Snow pack: `snowpack/v1/<build>/`
+
+Each GFS cycle covers 36 replayable hours from the UTC analysis hour H0 through H0+35. The forcing
+continues through H0+41 so road pre-treatment can see snow six hours ahead at every replayable hour.
+The header, manifest and index count only replayable hours. The format allows 1 through 42 replayable
+hours and at most 48 forcing records per cell.
+
+The build ID is `YYYYMMDDHH-<sha12>`. Its suffix is the first 12 lowercase hex digits of the SHA-256 of
+the shard index bytes. These bytes are the canonical UTF-8 JSON array used for the manifest's `shards`
+value, including its brackets, with entries sorted by numeric `(x, y)`. Each entry has keys `sha256`,
+`size`, `x`, `y` in that order, a lowercase hex digest, and decimal integers. Use commas and colons
+without whitespace and omit the trailing newline.
+
+The publisher writes shards first, then the manifest, and updates the index last. A retry may reuse an
+immutable path only for identical bytes. A failed build leaves the previous index in place. The index lists
+complete builds oldest first and binds each manifest by size and SHA-256. The planned J5 reader will start
+with the index over HTTPS, construct paths from validated IDs and grid coordinates, and verify each
+manifest and shard against its parent entry.
+
+The build ID's suffix covers only the shard inventory, not the rest of the manifest (`code_ref`, `inputs`,
+`cold_start`, and `hours` for an empty inventory). A publisher that finds an existing `<build>/manifest.json` for
+the same build ID therefore reuses that file as it is and indexes its SHA-256, and never writes a second manifest
+under the same ID. This is safe because the shards of that build are byte-identical.
+
+Each shard spans 16 × 16 quarter-degree cells. The path is `<x>/<y>.bsp`, with `x = ci // 16` east from
+180° W and `y = cj // 16` south from 90° N. A 20-byte little-endian header carries the magic `BSNP`,
+format 1, x, y, hour count, H0 in hours since the Unix epoch, and inflated length. One zstd frame follows.
+Its declared content size must match the header before decompression. The index is capped at 64 KiB,
+the manifest and each shard at 4 MiB apiece, and the inflated body at 16 MiB. The design caps a build at 150 MB.
+
+The body starts with a cell count. Records are unique and sorted by `(cj, ci)`. Each cell header gives its
+coordinates, land-corner mean elevation, relief limits, lowest band, row count (up to 40), and regime.
+The four parts appear in this order.
+
+| Part | Contents |
+|---|---|
+| O | IMS observation dates, clear-day date and satellite layer |
+| T | Settled pole and equator cover and bins, forest bin and age per elevation row. Hour zero is complete. Later hours list changed rows in ascending order. |
+| S | State entering H0 for each row, comprising three ground states, three bin states and ten road states |
+| F | Fourteen hourly forcing fields stored field-major as signed 16-bit integers in kernel units, including the local hour from pinned tzdata. Each field holds `hours + 6` values. The final six serve only road lookahead. |
+
+The decoder checks the header against the requested shard and window, cell membership and order, row order,
+and physical ranges. Include each land cell with non-default initial road or ground state or with
+modeled or observed snow in the window. A cell with bare ground can still carry road ice.
+When both IMS dates are present they must be consecutive. Observation freshness is a builder input policy.
+
+The J5 reader replays road state from S and F and passes decoded tables to
+`snowcover.spec_for_box`, whose signature uses the table bytes. A cell without cover contributes the
+existing empty snow key part. Snow pack data are independent of plans, cell facts, decision archives and
+revisit plan keys.
+
+For tq 108, budget about 25 edge-cached shard GETs and 5 MB for a cold place's near and far rings.
+The reader prioritizes the anchor shard, typically about 200 kB, and waits up to one second before
+continuing the drive anchor. Late shards invalidate the textures that use their tables.
+
+The separate `snowground/v1` dataset supplies the builder with static cell relief and satellite pixel bands
+and aspects. It is built once per DEM release and is used only during pack production.
 
 ### Signed decision archives: `dec/d<FORMAT>/<vkey>/`
 
@@ -563,6 +758,8 @@ launcher or `run_server.sh` / `run_server.bat`. With the launcher you can also p
 | `BNGE_DEM_CDN` | the switch file | a Mapterhorn release to read from the CDN (e.g. `0.0.13`), or `off` |
 | `BNGE_S2_MAX_ZOOM`, `BNGE_S2_MAX_LAT` | the switch file | the Sentinel-2 packs' finest zoom (12 to 14) and per-zoom latitude limits (`14:50`); normally set from the switch |
 | `BNGE_BNWT_URL` | unset (off) | where the BNWT archives are: `https://...`, `file://...` or a folder. Set it to `https://tiles.tgforever.net` to use the project's. |
+| `BNE_V2_CIP` | `off` | `on`: read the [compact per-cell inputs](#compact-per-cell-inputs-cip-cipformatreleasebuild) first; every cell or section a build lacks comes from its source as before |
+| `BNE_V2_CIP_URL`, `BNE_V2_CIP_BUILD` | `<BNGE_CDN_BASE>`; `latest.json`'s | where the CIP builds are (`https://...`, `file://...` or a folder) and which build |
 | `BNGE_DECISIONS` | the switch file | `on` / `off`: use the decision archives whatever the switch says |
 | `BNGE_DECISIONS_URL` | `<BNGE_CDN_BASE>/dec` | where the decision archives are |
 | `BNGE_DECISIONS_PUBKEY` | the compiled `TRUSTED` keys | ed25519 public keys (hex, comma-separated) to accept **instead of** the compiled ones |

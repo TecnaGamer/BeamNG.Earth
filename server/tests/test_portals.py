@@ -34,6 +34,42 @@ def _ridge(peak=40.0, slope=0.8, half=30.0):
 
 @unittest.skipUnless(portals.ON, "BNE_PORTALS=0")
 class Entrance(unittest.TestCase):
+    def test_only_an_overhead_crossing_shortens_a_projecting_hood(self):
+        args = (True, 6.8, 10.0, 0.0)
+        base = portals.fast._ef.portal_style(*args)
+        self.assertEqual(base, 0)
+        for samples, expected in (([0.0, np.nan], base), ([8.0, np.nan], base), ([5.0, np.nan], 1)):
+            crossing = (np.array(samples), roads.TUNNEL_LOW_H, portals.LINTEL_MIN)
+            self.assertEqual(portals.fast._ef.portal_style(*args, crossing), expected)
+
+    def test_an_underwater_tube_s_cover_lies_under_thin_ground(self):
+        # (t1k, Codex round 2) a solved underwater part's tube chunks carry "uw_cover" out of _tunnel_chunks, and
+        # roadmesh.tunnel tops its cover (the tube's outside where the ground covers it under COVER_NEED)
+        # portals.COVER_OVER_BOX over the crown, not COVER_OVER: at Holland's mouths 0.3 m stood over the sidewalk
+        from unittest import mock
+        from test_roads import features, FRAME
+        box = (-128.0, -128.0, 128.0, 128.0)
+        f = features([[(-100, 0), (100, 0)]], ["primary"], flags=[(0, "is_tunnel")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, _ridge())
+        base = [c for c in roads._tunnel_chunks(tp, [f], box) if c.get("tunnel")]
+        ids = {str(p[0]).split("#")[0] for p in tp.parts([f], box)}
+        self.assertTrue(ids)
+        with mock.patch.object(roads, "UNDERWATER_BOX", True), \
+                mock.patch.object(roads.TunnelProfiles, "subsea", property(lambda self: ids)):
+            uw = [c for c in roads._tunnel_chunks(tp, [f], box) if c.get("tunnel")]
+        self.assertTrue(uw and all(c.get("uw_cover") for c in uw))
+        self.assertFalse(any(c.get("uw_cover") for c in base))
+        th = max(float(c.get("tunnel_h") or roadmesh.TUNNEL_H) for c in uw)
+
+        def tops(chunks):
+            P = roadmesh.tunnel(chunks, (0.0, 0.0, 0.0))[0]
+            z0 = min(float(np.asarray(c["n"])[:, 2].min()) for c in chunks)
+            return P[:, 2] - z0
+        b, u = tops(base), tops(uw)
+        self.assertTrue(np.isclose(b, th + portals.COVER_OVER, atol=0.02).any(), "the cover's top as before")
+        self.assertFalse(np.isclose(u, th + portals.COVER_OVER, atol=0.02).any())
+        self.assertTrue(np.isclose(u, th + portals.COVER_OVER_BOX, atol=0.02).any(), "its top 5 cm over the crown")
+
     def test_a_mountain_bore_gets_a_headwall_not_a_slab(self):
         tube = _tube("primary", _ridge())
         self.assertTrue(tube)
@@ -48,6 +84,62 @@ class Entrance(unittest.TestCase):
         # ... and its top over the opening is no higher than the opening needs (th + top_max)
         z0 = min(float(np.asarray(c["n"])[:, 2].min()) for c in tube)
         self.assertLess(P[:, 2].max(), z0 + th + max(lk[6] for lk in portals.LOOKS.values()) + 0.5)
+
+    def test_a_road_over_the_mouth_keeps_its_surface(self):
+        # the user's report 72 (Atlanta's infield tunnel, 2026-11-17): a service road passing over a mouth had the
+        # headwall's parapet standing across its lanes. BNE_TUNNEL_ROAD_OVER: fit gives each column a crossing road
+        # covers its cap (the road's lowest sample over the floor), whatever higher bank stands behind it
+        from test_roads import features, FRAME
+        elev = _ridge()
+        x = -43.0               # (the mapped tube from x = -50; the road over it covered out to there: 7 m in)
+
+        def fits(on):
+            was = portals.ROAD_OVER_ON
+            portals.ROAD_OVER_ON = on
+            try:
+                f = features([[(-100, 0), (100, 0)], [(x, -60), (x, 60)]], ["service", "residential"],
+                             flags=[(0, "is_tunnel", 0.25, 0.75)])
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, elev)
+                ch = [c for c in roads._tunnel_chunks(tp, [f], (-128.0, -128.0, 128.0, 128.0)) if c.get("tunnel")]
+                return [ft for c in ch for ft in (c.get("fit") or []) if ft is not None]
+            finally:
+                portals.ROAD_OVER_ON = was
+        off, on = fits(False), fits(True)
+        self.assertTrue(off)
+        self.assertTrue(all(ft.get("cap") is None for ft in off))
+        capped = [ft for ft in on if ft.get("cap")]
+        self.assertTrue(capped)
+        for ft in capped:
+            for c, g in zip(ft["cap"], ft["fg"]):
+                self.assertTrue(c is None or c <= g + 1e-9)
+
+    def test_the_generated_wall_stays_under_a_narrow_crossing_backed_by_a_bank(self):
+        # Codex review of 80e9b3da: the road read on the 3 m row, a bank 9 m up on the 5 m row: taking the parapet
+        # off the road's samples before the rows' max let the bank win, the parapet on top. The cap is per column
+        # after the max, through to the mesh (portals.capped), the lintel LINTEL_MIN over the crown at least
+        fitd = {"st": 1, "fx": [-8.0, -5.0, -2.5, 0.0, 2.5, 5.0, 8.0], "fg": [9.0] * 7, "ws": [2.0, 4.0], "wl": None,
+                "wr": None, "rz": [0.0, 0.0], "sl": 3.0, "sr": 3.0, "sb": 0.0,
+                "cap": [None, 6.0, 6.0, 6.0, 6.0, 6.0, None]}
+        sec = roadmesh._tunnel_section(4.0, 4.5)
+        args = (np.zeros(3), np.array([0.0, 1.0]), np.array([1.0, 0.0]), sec, 4.5, 4.0, 4.0)
+        P, _T, _UV, _C = portals.structure(fitd, *args)
+        on_road = np.abs(P[:, 1]) <= 4.9
+        self.assertLessEqual(float(P[on_road, 2].max()), 6.0 + 1e-6)
+        self.assertLessEqual(portals.crown_top(fitd, 4.5), 6.0 + 1e-6)
+        P0, _T0, _UV0, _C0 = portals.structure(dict(fitd, cap=None), *args)
+        self.assertGreater(float(P0[np.abs(P0[:, 1]) <= 4.9, 2].max()), 6.5, "(without the cap: the bank, th + top_max)")
+        # a lone capped column beside the opening's core (the kernel puts its breakpoint at the core, between the
+        # samples, and drops the sample near it): the generated top over it still under the road
+        lone = dict(fitd, fx=[-8.0, -5.0, -4.5, -2.5, 0.0, 2.5, 5.0, 8.0], fg=[9.0] * 8,
+                    cap=[None, None, 6.0, None, None, None, None, None])
+        P1, _T1, _UV1, _C1 = portals.structure(lone, *args)
+        near = np.abs(P1[:, 1] + 4.5) <= 0.3
+        self.assertTrue(near.any())
+        self.assertLessEqual(float(P1[near, 2].max()), 6.0 + 1e-6)
+        # a road nearer the crown than LINTEL_MIN: the lintel stands LINTEL_MIN over the crown, said so
+        _fg, tmin, short = portals.capped(dict(fitd, cap=[None, 4.6, 4.6, 4.6, 4.6, 4.6, None]), 4.5)
+        self.assertEqual(tmin, portals.LINTEL_MIN)
+        self.assertTrue(short)
 
     def test_flat_ground_beside_the_mouth_brings_the_headwall_down(self):
         # the headwall's top: the parapet over the ground where it is high, sloping down to end_min where it is low
@@ -82,6 +174,24 @@ class Entrance(unittest.TestCase):
         ends = np.all(np.abs(tri[:, :, 0] - tri[:, :1, 0]) < 1e-6, axis=1)
         inside = ends & (np.abs(cen[:, 1]) < 4.0) & (cen[:, 2] > 0.2) & (cen[:, 2] < 4.0)
         self.assertFalse(inside.any(), "an end cap across the tube's opening")
+
+    def test_a_cover_s_top_stands_over_the_crown_on_thin_ground(self):
+        # (T1) the ground 7.5 m over the floor: under th + COVER_NEED the rows are bare and the cover's top stands
+        # COVER_OVER over the crown. (tq259 round 14: the record's followed top, FOLLOW_DIP under the ground, is gone with
+        # the record-built tunnels; cover() has no rec argument and every tube's cover is this one, dev's legacy cover.)
+        import inspect
+        self.assertNotIn("rec", inspect.signature(portals.cover).parameters)
+        self.assertFalse(hasattr(portals, "FOLLOW_DIP") or hasattr(portals, "inset") or hasattr(portals, "_follow"))
+        mid = np.c_[np.arange(0.0, 50.0, 5.0), np.zeros(10)]
+        left = np.tile([0.0, 1.0], (10, 1))
+        z = np.zeros(10)
+        g = np.full(10, 20.0)
+        g[3:7] = 7.5
+        sec = roadmesh._tunnel_section(5.0, 6.8)
+        P, T, UV, C = portals.cover(mid, left, z, g, 5.0, 6.8, (False, False), 4.0, 1.0, sec)
+        tri = P[np.asarray(T)][np.asarray(C) == 1]
+        tri = tri[(tri[:, :, 0].min(1) >= 15.0 - 1e-6) & (tri[:, :, 0].max(1) <= 30.0 + 1e-6)]     # (the thin rows)
+        self.assertAlmostEqual(float(tri[:, :, 2].max()), 6.8 + portals.COVER_OVER, places=6)
 
     def test_styles_from_the_ground(self):
         import fast

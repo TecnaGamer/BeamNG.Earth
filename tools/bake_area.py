@@ -20,9 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PASSES = 3                  # planning passes: cells short of something in one are planned again in the next
 SERVER = os.path.join(os.path.dirname(HERE), "server")
 sys.path.insert(0, SERVER)
-# (what it plans goes to other players: never with Hong Kong's measured heights or terrain, roadz.hk_cell)
-os.environ["BNE_ROADZ_HK"] = "off"
-os.environ["BNE_HKDTM"] = "off"
+import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
 
 
 def _worker(args):
@@ -36,6 +34,10 @@ def _worker(args):
     import roads
     earthd.raise_open_files()
     bw.init(cache, False, True, True, True, True, None, logging.WARNING, True, True, 0, None, False)
+    import roadz
+    if roadz.ON and roadz.DE_ON:            # (Germany's measured decks' build: in versions(), decided before planning,
+        import dedom                        # the same in every worker through the run's session)
+        dedom.identity()
     rec = open(out_jsonl, "a")
     orig_store = plancache.PlanCache.store
     orig_facts = roads._facts_store
@@ -87,7 +89,24 @@ def _worker(args):
     return json.loads(json.dumps(md.versions(), sort_keys=True))
 
 
+def prepare_env(environ=None):
+    """The run's switches, put into environ (os.environ) at the run's start (Codex r279-flip3 #5: at import they leaked
+    into every test process that imports this module, turning the build switches on for the tests after it): what it
+    plans goes to other players, so never with Hong Kong's measured heights or terrain (roadz.hk_cell) nor
+    Switzerland's cut cells (roadz.tlm_tags); and the Experimental switches on by default as a default player's
+    launcher gives them (experimental.DEFAULT_ON, one set by hand kept). Called before any planning module is imported
+    (they read the switches at import) and before the pool starts (its spawned workers inherit the environment)."""
+    import experimental
+    environ = os.environ if environ is None else environ
+    environ["BNE_ROADZ_HK"] = "off"
+    environ["BNE_HKDTM"] = "off"
+    environ["BNE_ROADZ_TLM"] = "off"
+    experimental.apply_defaults(environ)
+    return environ
+
+
 def main():
+    prepare_env()                   # (first: before any planning import and the pool)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bbox", help="S,W,N,E")
     ap.add_argument("--cache")
@@ -110,6 +129,8 @@ def main():
     print(f"{len(cells)} cells, {a.procs} processes", flush=True)
     os.makedirs(a.cache, exist_ok=True)
     plancache.start_run(a.cache)            # (one run: the workers share plans, lock files)
+    import pagesdata                        # (one build of each weekly dataset in every worker: pagesdata's session)
+    pagesdata.ensure_session(a.cache)
     os.environ.setdefault("BNE_LIDAR_GAPS_WAIT", "120")
     work = os.path.join(a.cache, "bake_work")
     os.makedirs(work, exist_ok=True)

@@ -1,0 +1,1 @@
+{"hits":[{"id":345,"callLetters":"WTEST-FM","name":"Night Shift","band":"FM","freq":"97.5","markets":[{"city":"Mill Bay","stateAbbreviation":"NY"}],"streams":{"secure_hls_stream":"https://relay.example/live.m3u8","shoutcast_stream":"http://relay.example/test"}}]}
