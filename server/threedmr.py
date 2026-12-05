@@ -59,7 +59,7 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 32  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 33  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
@@ -1826,7 +1826,44 @@ def _fit_bridge_approach(X, Y, V, z, ok, end, inside, inward, min_steps, du, app
     return fitted
 
 
-def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), approach_ground=None):
+def _bridge_approach_paint(top, faces, chunks):
+    """Clip the ground road's paint to each ramp triangle and use that triangle's exact grade."""
+    if not chunks:
+        return
+    from frontage_geometry import _intersection
+    from roadmesh import MARK_MIN_M, ribbons
+
+    surface = top[np.asarray(faces)]
+    xy = surface[:, :, :2]
+    lo, hi = xy.min(axis=1), xy.max(axis=1)
+    edges = np.roll(xy, -1, axis=1) - xy
+    normals = np.stack((-edges[:, :, 1], edges[:, :, 0]), axis=2)
+    offsets = np.sum(xy * normals, axis=2)
+    plane = np.cross(surface[:, 1] - surface[:, 0], surface[:, 2] - surface[:, 0])
+    for left, right, v, material, _, _ in ribbons(chunks):
+        mid = .5 * (left + right)
+        for i in range(len(mid) - 1):
+            quad = np.array([left[i], right[i], right[i + 1], left[i + 1]])
+            axis = mid[i + 1] - mid[i]
+            across = right[i] - left[i]
+            length2, width2 = axis @ axis, across @ across
+            if not length2 or not width2:
+                continue
+            hits = np.flatnonzero((plane[:, 2] > 1e-9)
+                                  & np.all(lo <= quad.max(axis=0), axis=1)
+                                  & np.all(hi >= quad.min(axis=0), axis=1))
+            for j in hits:
+                piece = _intersection(quad, normals[j], offsets[j])
+                if piece is None:
+                    continue
+                z = surface[j, 0, 2] - (piece - xy[j, 0]) @ plane[j, :2] / plane[j, 2]
+                rel = piece - mid[i]
+                uv = np.c_[.5 + rel @ across / width2, v[i] + (v[i + 1] - v[i]) * (rel @ axis / length2)]
+                yield np.c_[piece, z + MARK_MIN_M], uv, material
+
+
+def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), approach_ground=None,
+                      approach_paint=()):
     """threedmr_<id>_deck.cdae: the deck surface (bridge_deck_surface, leaned by tilt and cut to its span) as a closed invisible
     collision slab (cdae collision_only: the mod spawns a "_deck" shape with collisionType "Collision Mesh"),
     BRIDGE_SLAB_M thick, going on BRIDGE_APRON_M past each end sinking BRIDGE_APRON_DROP_M (into the ground road
@@ -1927,9 +1964,20 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     if approach_faces:
         used, tri = np.unique(np.asarray(approach_faces, np.int64), return_inverse=True)
         approach_name = f"threedmr_{model_id}_approach.cdae"
-        uv = np.c_[V[ok][used], U[ok][used]] / 11.0
-        cdae.write(os.path.join(out_dir, approach_name), top[used], tri.reshape(-1, 3),
-                   material=materials.tolist(), tri_materials=approach_materials, uvs=uv, close=False)
+        points, tris = [top[used]], [tri.reshape(-1, 3)]
+        uvs = [np.c_[V[ok][used], U[ok][used]] / 11.0]
+        mats = materials.tolist()
+        offset = len(used)
+        for p, uv, material in _bridge_approach_paint(top, approach_faces, approach_paint):
+            if material not in mats:
+                mats.append(material)
+            points.append(p)
+            uvs.append(uv)
+            tris.append(np.array([(0, i, i + 1) for i in range(1, len(p) - 1)]) + offset)
+            approach_materials.extend([mats.index(material)] * (len(p) - 2))
+            offset += len(p)
+        cdae.write(os.path.join(out_dir, approach_name), np.concatenate(points), np.concatenate(tris),
+                   material=mats, tri_materials=approach_materials, uvs=np.concatenate(uvs), close=False)
         result["approach"] = approach_name
     return result
 

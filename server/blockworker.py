@@ -2279,9 +2279,12 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         import oilwells
         _radii = []
         if _custom and out_dir and vfs_dir:
+            approach_paint = buildingsmod.bridge_approach_paint(frame, cells, _bridge_approaches,
+                                                               urban, _s.widths, left_hand, country)
             _entries, _radii, _boxes = buildingsmod.custom_models(frame, _custom, elev, out_dir, vfs_dir,
                                                                   road_ends=_bridge_ends, items=items,
                                                                   origin=(x0, y0), road_approaches=_bridge_approaches,
+                                                                  approach_paint=approach_paint,
                                                                   approach_ground=lambda x, y: roadmeshmod.drawn_ground(
                                                                       frame, drawn, np.c_[x, y], q))
         bld, _entries = buildingsmod.road_tile(frame, tx, ty, _s.md, elev, None, None, items, custom=_custom,
