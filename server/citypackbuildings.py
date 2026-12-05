@@ -36,6 +36,10 @@ KERNEL = 700
 VERSION = "citypack-v1"
 RESERVED = frozenset({"off", "0", "false", "no"})
 ID = re.compile(r"[a-z0-9_]+")
+# one data file and all of a pack's, so a damaged or oversized pack stops with an error instead of filling memory (the
+# first pack: 1.6 MB and 3.3 MB; what a .gz expands to and the rows are the kernel's to bound, tables.rs Limits)
+MAX_FILE_BYTES = 8 << 20
+MAX_PACK_BYTES = 32 << 20
 
 
 def _ids(value):
@@ -72,20 +76,29 @@ def _files(d):
 
 
 def _read(path, rel):
-    """The file's bytes; an error starts with rel."""
+    """The file's bytes, MAX_FILE_BYTES at most; an error starts with rel."""
     try:
         with open(path, "rb") as f:
-            return f.read()
+            data = f.read(MAX_FILE_BYTES + 1)
     except OSError as e:
         raise ValueError(f"{rel}: {e.strerror}") from e
+    if len(data) > MAX_FILE_BYTES:
+        raise ValueError(f"{rel}: over {MAX_FILE_BYTES} bytes")
+    return data
 
 
 @lru_cache(maxsize=None)
 def _snapshot(pack):
     """{relative path: bytes} of an enabled pack's data files (_files), in path order, read once a process: data_key
     hashes these bytes and the loaders parse these, so the key is always of the tables in use."""
+    out, total = {}, 0
     try:
-        return {rel: _read(p, rel) for rel, p in _files(os.path.join(ROOT, pack))}
+        for rel, p in _files(os.path.join(ROOT, pack)):
+            out[rel] = _read(p, rel)
+            total += len(out[rel])
+            if total > MAX_PACK_BYTES:
+                raise ValueError(f"{rel}: the pack's data files are over {MAX_PACK_BYTES} bytes together")
+        return out
     except ValueError as e:
         raise ValueError(_where(pack, e)) from e
 

@@ -450,9 +450,27 @@ pub fn read(p: &Path) -> String {
     s
 }
 
+/// What a pack's tables may be at most, so a damaged or oversized one stops the load instead of exhausting memory (the
+/// server bounds the files' own sizes, citypackbuildings.MAX_FILE_BYTES): the bytes a `.gz` file expands to, and the
+/// rows of the tables indexed by place (open heights, stores).
+pub struct Limits {
+    pub expanded: usize,
+    pub rows: usize,
+}
+
+/// The first pack: 5.1 MB expanded, 458k rows.
+pub const LIMITS: Limits = Limits { expanded: 32 << 20, rows: 2_000_000 };
+
+/// The most floors a table may give a footprint.
+const MAX_FLOORS: i64 = 1000;
+
+fn is_lon_lat(lon: f64, lat: f64) -> bool {
+    lon.abs() <= 180.0 && lat.abs() <= 90.0
+}
+
 /// A pack's data files by name, as the server read them once (citypackbuildings._snapshot: the bytes its cache key
 /// hashes): the tables are parsed from these, never from the disk.
-struct Files<'a>(&'a HashMap<&'a str, &'a [u8]>);
+struct Files<'a>(&'a HashMap<&'a str, &'a [u8]>, &'a Limits);
 
 impl Files<'_> {
     /// A table the pack may leave out: None when it has no such file. A `.gz` one is expanded.
@@ -460,7 +478,12 @@ impl Files<'_> {
         let Some(&data) = self.0.get(name) else { return Ok(None) };
         let mut expanded = vec![];
         let data = if name.ends_with(".gz") {
-            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(data), &mut expanded).map_err(|e| format!("{name}: {e}"))?;
+            let max = self.1.expanded;
+            let mut gz = std::io::Read::take(flate2::read::GzDecoder::new(data), max as u64 + 1);
+            std::io::Read::read_to_end(&mut gz, &mut expanded).map_err(|e| format!("{name}: {e}"))?;
+            if expanded.len() > max {
+                return Err(format!("{name}: expands past {max} bytes"));
+            }
             &expanded
         } else {
             data
@@ -524,15 +547,21 @@ struct HeightColumns {
     floors: Vec<i64>,
 }
 
-/// Every ring of a table has at least 3 points, all finite.
+/// Every point of a table is a longitude and a latitude.
+fn check_points<'a>(file: &str, points: impl IntoIterator<Item = &'a [f64; 2]>) -> Result<(), String> {
+    match points.into_iter().find(|p| !is_lon_lat(p[0], p[1])) {
+        Some(p) => Err(format!("{file}: a point that is not a longitude and latitude ({p:?})")),
+        None => Ok(()),
+    }
+}
+
+/// Every ring of a table has at least 3 points (check_points).
 fn check_rings<'a>(file: &str, rings: impl IntoIterator<Item = &'a Ring>) -> Result<(), String> {
     for r in rings {
         if r.len() < 3 {
             return Err(format!("{file}: a ring of {} points", r.len()));
         }
-        if let Some(p) = r.iter().find(|p| !(p[0].is_finite() && p[1].is_finite())) {
-            return Err(format!("{file}: a point that is not a number ({p:?})"));
-        }
+        check_points(file, r)?;
     }
     Ok(())
 }
@@ -552,7 +581,11 @@ impl Tables {
 
     /// The pack's tables, checked (`check`): an error names the file and what is wrong.
     pub fn from_files(files: &HashMap<&str, &[u8]>) -> Result<Tables, String> {
-        let f = Files(files);
+        Tables::from_files_within(files, &LIMITS)
+    }
+
+    pub fn from_files_within(files: &HashMap<&str, &[u8]>, limits: &Limits) -> Result<Tables, String> {
+        let f = Files(files, limits);
         let pack: Pack = f.json("pack.json")?;
         let rules: Rules = f.json("rules.json")?;
         let archetypes = f.json("archetypes.json")?;
@@ -600,6 +633,7 @@ impl Tables {
 
         // no axis.json: no corridor (no building is on the avenue); no heritage_osm.json: no heritage polygons
         let axis = f.optional::<AxisDoc>("axis.json")?.unwrap_or(AxisDoc { axis: vec![], buffer_m: 0.0 });
+        check_points("axis.json", &axis.axis)?;
         let heritage = f.optional::<HeritageDoc>("heritage_osm.json")?.map_or(vec![], |d| d.zones);
         check_rings("heritage_osm.json", heritage.iter().map(|h| &h.ring))?;
         let corridor = Corridor {
@@ -609,7 +643,14 @@ impl Tables {
         };
 
         let mut stores: Grid<Store> = HashMap::new();
-        for s in f.optional::<StoresDoc>("supermarkets.json")?.map_or(vec![], |d| d.stores) {
+        let rows = f.optional::<StoresDoc>("supermarkets.json")?.map_or(vec![], |d| d.stores);
+        if rows.len() > limits.rows {
+            return Err(format!("supermarkets.json: {} rows, over {}", rows.len(), limits.rows));
+        }
+        for s in rows {
+            if !is_lon_lat(s.lon, s.lat) {
+                return Err(format!("supermarkets.json: a store that is not at a longitude and latitude ({}, {})", s.lon, s.lat));
+            }
             stores.entry(((s.lat / CELL).floor() as i64, (s.lon / CELL).floor() as i64)).or_default().push(s);
         }
 
@@ -620,6 +661,15 @@ impl Tables {
                 if dlat.len() != fl.len() || dlon.len() != fl.len() {
                     return Err("open_heights.json.gz: columns of different lengths".into());
                 }
+                if fl.len() > limits.rows {
+                    return Err(format!("open_heights.json.gz: {} rows, over {}", fl.len(), limits.rows));
+                }
+                if let Some(v) = fl.iter().chain(d.tower.values()).find(|v| !(0..=MAX_FLOORS).contains(*v)) {
+                    return Err(format!("open_heights.json.gz: {v} floors, out of range"));
+                }
+                if !(d.scale > 0.0) {
+                    return Err(format!("open_heights.json.gz: scale {} is not above 0", d.scale));
+                }
                 let mut tower = vec![0i64; fl.len()];
                 for (i, v) in d.tower {
                     let i = i.parse::<usize>().ok().filter(|i| *i < fl.len());
@@ -629,9 +679,16 @@ impl Tables {
                 let (mut lat, mut lon, mut acc) = (vec![], vec![], d.lat0);
                 let mut grid: Grid<usize> = HashMap::new();
                 for n in 0..fl.len() {
-                    acc += dlat[n];
-                    lat.push(acc as f64 / d.scale);
-                    lon.push((d.lon0 + dlon[n]) as f64 / d.scale);
+                    let (Some(y), Some(x)) = (acc.checked_add(dlat[n]), d.lon0.checked_add(dlon[n])) else {
+                        return Err(format!("open_heights.json.gz: row {n} overflows"));
+                    };
+                    acc = y;
+                    let (y, x) = (y as f64 / d.scale, x as f64 / d.scale);
+                    if !is_lon_lat(x, y) {
+                        return Err(format!("open_heights.json.gz: row {n} is not at a longitude and latitude ({x}, {y})"));
+                    }
+                    lat.push(y);
+                    lon.push(x);
                     grid.entry(((lat[n] / CELL).floor() as i64, (lon[n] / CELL).floor() as i64)).or_default().push(n);
                 }
                 Some(OpenHeights { grid, lat, lon, floors: (0..fl.len()).map(|n| fl[n].max(tower[n])).collect() })

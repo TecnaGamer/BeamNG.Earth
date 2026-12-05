@@ -391,6 +391,24 @@ class SnapshotTest(unittest.TestCase):
         _forget()
         self.assertNotEqual(cp.data_key(), key)     # (a new process: the new bytes, a new key)
 
+    def test_an_oversized_file_is_refused(self):
+        for name in ("rules.json", "pack.json"):
+            with self.subTest(name):
+                before = (self.pack / name).read_bytes()
+                (self.pack / name).write_bytes(before + b" " * cp.MAX_FILE_BYTES)
+                self.refused(name)
+                if name == "pack.json":
+                    with patch.object(cp, "PACKS", ()), self.assertRaises(ValueError) as e:  # (not enabled: bounded too)
+                        cp._manifest("scl")
+                    self.assertIn("over", str(e.exception))
+                (self.pack / name).write_bytes(before)
+
+    def test_an_oversized_pack_is_refused(self):
+        with patch.object(cp, "MAX_PACK_BYTES", 1 << 20), self.assertRaises(ValueError) as e:
+            cp.data_key()
+        self.assertIn("server/data/citypacks/scl/", str(e.exception))
+        self.assertIn("together", str(e.exception))
+
     def test_a_linked_table_is_refused(self):
         outside = self.tmp / "rules.json"
         (self.pack / "rules.json").replace(outside)

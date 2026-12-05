@@ -1,9 +1,10 @@
 //! fixtures/classify.json: the lookups, then the whole design of every building (exact: archetypes, bands, triangles and materials; floats within 1e-9 in a design, 1.5e-4 m in a mesh).
 use serde_json::Value;
+use std::collections::HashMap;
 use crate::citypack::classify::{self, area, rules};
 use crate::citypack::hash::{h01, Key};
 use crate::citypack::model::Building;
-use crate::citypack::tables::Tables;
+use crate::citypack::tables::{Limits, Tables, LIMITS};
 
 fn load() -> (Tables, Vec<Value>) {
     let t = Tables::load(&super::data()).unwrap_or_else(|e| panic!("{e}"));
@@ -240,6 +241,66 @@ fn a_broken_pack_fails_at_load_naming_the_file() {
             Err(e) => assert!(e.contains(file), "case {i}: {e:?} does not name {file}"),
         }
     }
+}
+
+/// A table past the limits or with a number out of range stops the load, naming the file, before it is indexed.
+#[test]
+fn an_oversized_or_out_of_range_table_is_refused() {
+    let required: Vec<(&str, Vec<u8>)> = ["pack.json", "rules.json", "archetypes.json", "atlas.json", "area.json"]
+        .map(|f| (f, std::fs::read(super::data().join(f)).unwrap()))
+        .to_vec();
+    let load = |file: &str, data: &[u8], limits: &Limits| {
+        let mut files: HashMap<&str, &[u8]> = required.iter().map(|(n, d)| (*n, d.as_slice())).collect();
+        files.insert(file, data);
+        Tables::from_files_within(&files, limits).map(|_| ())
+    };
+    let gz = |v: Value| {
+        let mut e = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+        std::io::Write::write_all(&mut e, v.to_string().as_bytes()).unwrap();
+        e.finish().unwrap()
+    };
+    // two rows of heights, one value replaced
+    let heights = |key: &str, value: Value| {
+        let mut v = serde_json::json!({"scale": 1e6, "lat0": -33400000, "lon0": -70700000,
+            "columns": {"dlat": [0, 1], "lon": [0, 1], "floors": [3, 4]}, "tower": {"1": 20}});
+        if !key.is_empty() {
+            *v.pointer_mut(key).unwrap() = value;
+        }
+        gz(v)
+    };
+    let stores = |lat: f64, lon: f64| {
+        let s = serde_json::json!({"lat": lat, "lon": lon, "format": "big"});
+        serde_json::json!({"stores": [s, s]}).to_string().into_bytes()
+    };
+    let (h, s) = ("open_heights.json.gz", "supermarkets.json");
+    load(h, &heights("", Value::Null), &LIMITS).unwrap();
+    load(s, &stores(-33.4, -70.6), &LIMITS).unwrap();
+
+    let tight = |expanded, rows| Limits { expanded, rows };
+    let refused = |file: &str, data: &[u8], limits: &Limits, why: &str| match load(file, data, limits) {
+        Ok(()) => panic!("{file} ({why}): loaded"),
+        Err(e) => assert!(e.contains(file) && e.contains(why), "{e:?}: not {file} / {why}"),
+    };
+    refused(h, &heights("", Value::Null), &tight(16, 2), "expands past");
+    refused(h, &heights("", Value::Null), &tight(1 << 20, 1), "rows");
+    refused(s, &stores(-33.4, -70.6), &tight(1 << 20, 1), "rows");
+    refused(h, b"plain text, not a gzip file", &LIMITS, "gzip header");
+    for (key, value, why) in [
+        ("/scale", serde_json::json!(0.0), "scale"),
+        ("/lat0", serde_json::json!(91000000), "latitude"),
+        ("/lon0", serde_json::json!(181000000), "longitude"),
+        ("/columns/dlat/0", serde_json::json!(i64::MIN), "overflows"),
+        ("/columns/lon/1", serde_json::json!(i64::MIN), "overflows"),
+        ("/columns/floors/0", serde_json::json!(-1), "floors"),
+        ("/columns/floors/0", serde_json::json!(1001), "floors"),
+        ("/tower/1", serde_json::json!(1001), "floors"),
+    ] {
+        refused(h, &heights(key, value), &LIMITS, why);
+    }
+    refused(s, &stores(91.0, -70.6), &LIMITS, "latitude");
+    refused(s, &stores(-33.4, 181.0), &LIMITS, "longitude");
+    refused("area.json", br#"{"features":[{"properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1e9]]]}}]}"#, &LIMITS, "latitude");
+    refused("axis.json", br#"{"axis":[[-70.6,-33.4],[1e300,-33.4]],"buffer_m":50}"#, &LIMITS, "latitude");
 }
 
 /// pack.json's `top_tier` is the tier of a building above every tier (else the tier reaching highest): with the tiers
