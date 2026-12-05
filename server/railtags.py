@@ -8,7 +8,9 @@ build (a new weekly build: fetched again as needed). Unreachable or not built ye
 Overture's classes and flags, as before. Data (c) OpenStreetMap contributors, ODbL 1.0.
 """
 import gzip
+import hashlib
 import json
+from functools import lru_cache
 import zipfile
 import logging
 import os
@@ -478,6 +480,25 @@ XSEC_DIR = os.environ.get("BNE_LANES_XSEC_DIR") or None
 XSEC_ATTR = "osm_xsec"
 
 
+@lru_cache(maxsize=8)
+def _local_xsec_build(path):
+    """Pin the manifest from the local --xsec build for this server run."""
+    try:
+        with open(os.path.join(path, "manifest.json"), "rb") as fh:
+            data = fh.read(1_000_001)
+        manifest = json.loads(data) if len(data) <= 1_000_000 else None
+        if isinstance(manifest, dict) and isinstance(manifest.get("built"), str) and manifest["built"]:
+            return hashlib.sha256(data).hexdigest()
+    except (OSError, ValueError):
+        pass
+    log.warning("local lane cross-sections need a readable build manifest in %s", path)
+    return None
+
+
+def xsec_identity():
+    return _local_xsec_build(os.path.abspath(XSEC_DIR)) if XSEC_ON and XSEC_DIR else None
+
+
 class XsecTable:
     """A shard's "xsec" table: {"keys": [k...], "sets": [[value or None per key]...], "ids": way ids sorted and
     delta-coded, "set": the set of each}: get_many(way ids) -> [{key: value} or None]."""
@@ -501,7 +522,7 @@ class XsecTable:
         return out
 
 
-_XSEC_LOCAL = {}            # (x, y) -> XsecTable or None (BNE_LANES_XSEC_DIR's shards)
+_XSEC_LOCAL = {}            # (manifest digest, x, y) -> XsecTable or None
 
 
 def xsec_table(sh, key):
@@ -514,18 +535,20 @@ def xsec_table(sh, key):
         got = XsecTable(doc)
         sh["_xsec_obj"] = got
         return got
-    if XSEC_DIR is None or key is None:
+    built = xsec_identity() if key is not None else None
+    if built is None:
         return None
     shift = key.z - SHARD_ZOOM
     xy = (key.x >> shift, key.y >> shift)
-    if xy not in _XSEC_LOCAL:
+    slot = (built, *xy)
+    if slot not in _XSEC_LOCAL:
         try:
             with gzip.open(os.path.join(XSEC_DIR, str(xy[0]), f"{xy[1]}.json.gz"), "rt", encoding="utf-8") as fh:
                 d = json.load(fh).get("xsec")
-            _XSEC_LOCAL[xy] = XsecTable(d) if isinstance(d, dict) else None
+            _XSEC_LOCAL[slot] = XsecTable(d) if isinstance(d, dict) else None
         except (OSError, ValueError):
-            _XSEC_LOCAL[xy] = None
-    return _XSEC_LOCAL[xy]
+            _XSEC_LOCAL[slot] = None
+    return _XSEC_LOCAL[slot]
 # OpenStreetMap's lane-level road tags (tools/build_lane_tags.py), attrs osm_<key with ':' as '_'>: the road markings'
 # lane-by-lane data (markings.py). bus:lanes:forward, bus:lanes:backward and psv:lanes join only if the shard has them.
 LANE_COLUMNS = ("lanes", "turn:lanes", "turn:lanes:forward", "turn:lanes:backward", "turn:lanes:both_ways", "change:lanes",

@@ -167,7 +167,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
     import roads
     import geodesy
     import revisit
-    faults = revisit.thread_faults()
+    faults, lidar_faults = revisit.thread_faults(), revisit.thread_lidar_faults()
     cells = tuple(f for f in cells if f is not None and len(f))
     if not cells:
         return [None, [], []]
@@ -198,7 +198,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
             pending = _PENDING[key] = Future()
     if not owner:
         entry, short = pending.result()
-        revisit.carry(short)
+        revisit.carry(*short)
         return entry
     try:
         rows, rings = _rows(cells, specs, frame, bounds, anchor)
@@ -207,9 +207,9 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         if drivefeat.ENDS:          # (BNE_ROAD_ENDS: the turning circles' bulbs and passing places as fills: roadends.py)
             import roadends
             entry[2] = entry[2] + roadends.corner_pads(rows, frame)
-        short = revisit.thread_faults() - faults
+        short = (revisit.thread_faults() - faults, revisit.thread_lidar_faults() - lidar_faults)
         with _LOCK:
-            if not short:          # a failed shard read must be retried by the next paint, mask or tile build
+            if not any(short):     # retry failed shard reads and ranges built without their lidar
                 while len(_CACHE) >= CACHE_N:
                     _CACHE.popitem(last=False)
                 _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)

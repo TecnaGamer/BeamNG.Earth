@@ -10,6 +10,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 
@@ -103,6 +104,48 @@ class BuilderTest(unittest.TestCase):
 
 
 class ReaderTest(unittest.TestCase):
+    def test_local_rebuild_changes_joined_data_and_cache_keys_on_restart(self):
+        import mapdata
+        import plancache
+        import revisit
+        import roadlayercache
+        import roads
+        from test_roads import features
+
+        md = object.__new__(mapdata.MapData)
+        md.release = "pinned"
+        md.lane_tags = SimpleNamespace(version=lambda: "hosted", known=lambda: "hosted")
+        md._dec_stamp = lambda *_: "unchanged map cell"
+        md.osm_tags_build = lambda **_: "unchanged OSM"
+        key = mapdata.mapcells.CellKey(14, 68 << 7, 41 << 7)
+        self.addCleanup(railtags._local_xsec_build.cache_clear)
+        with tempfile.TemporaryDirectory() as folder, patch.object(railtags, "XSEC_DIR", folder), \
+                patch.object(railtags, "XSEC_ON", True), patch.object(railtags, "_XSEC_LOCAL", {}), \
+                patch.object(mapdata, "MIRROR_MB", 10), patch.object(roadlayercache, "ON", True), \
+                patch.object(revisit, "ON", True), patch.object(revisit, "CACHE_DIR", folder):
+            root = Path(folder)
+            (root / "68").mkdir()
+
+            def rebuild(build, side):
+                (root / "manifest.json").write_text(json.dumps({"built": build}), encoding="utf-8")
+                with gzip.open(root / "68" / "41.json.gz", "wt", encoding="utf-8") as shard:
+                    json.dump({"xsec": rail._xsec_table([(11, {"sidewalk:right": side})])}, shard)
+                railtags._local_xsec_build.cache_clear()  # simulate startup with the same directory
+                tags = railtags.xsec_table({}, key).get_many([11])[0]
+                f = features([[(10, 60), (110, 60)]], ["residential"])
+                f.attrs.update(osm_sidewalk=np.array(["both"], object), osm_xsec=np.array([tags], object))
+                versions = md.versions()
+                f._bnge_cell = (str(key), "roads", json.dumps(versions, sort_keys=True))
+                decode, _ = md._dec_key(key, "roads", {"ids": f.ids, "attr.subtype": f.attrs["subtype"]})
+                return (decode, roads._facts_key(f, "specs", ()), plancache.versions_tag(versions),
+                        roads._separate_walk_sides(f, 0))
+
+            old = rebuild("first", "yes")
+            new = rebuild("second", "separate")
+            for name, a, b in zip(("decoded layer", "road facts", "plans", "sidewalks"), old, new):
+                self.assertNotEqual(a, b, name)
+            self.assertEqual(new[-1], ((1,), (-1,)))
+
     def test_a_bad_table_reads_as_empty(self):
         t = railtags.XsecTable({"keys": ["a"], "sets": [["x"]], "ids": [5, 1], "set": [0, 3]})
         self.assertEqual(t.get_many([5, 6]), [None, None])
