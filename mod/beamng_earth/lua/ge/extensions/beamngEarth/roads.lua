@@ -250,19 +250,23 @@ local parked = {}          -- walkQ entries of colliders whose tile is not near 
 local sinceCollideCheck = stopwatch.new()
 local held = {}            -- walkQ entries of colliding meshes held while the player is in their boxes
 local noteNewColliders, playerIn, releaseHeld, objectBox, logReload, extGap
-local playerNow, sortWalkQ
+local playerNow
 local tiles = {}            -- key "a:tx_ty" -> { anchor, objs = { DecalRoad ids }, queued = n, walk = TSStatic id,
                             --   road = TSStatic id }
 local walkQ = {}            -- { key, walk = {shape, pos}, what = 'walk' | 'road' } FIFO
--- the walk loop's once-a-frame sort of walkQ (sortWalkQ, M.update): WALK_SLOTS packs an entry's key and its index
--- into one plain number for the default sort (as trees.lua's passOrder does); walkOrd is the packed keys parallel
--- to walkQ while the loop pops it
-local WALK_SLOTS = 2 ^ 20
-local walkOrd, walkTmp = {}, {}
--- (M.update's walk loop reaches the sort's helpers and scratch through M rather than as upvalues: LuaJIT caps a
+-- the walk loop's once-a-frame selection over walkQ (M.update): sel holds the entries in nextWalk's pop order -
+-- sorted by the full-precision key, exact ties by queue order - with selK (the ranking key after the render/drive
+-- adjustments: the lane test) and selR (before them: the DUE test) parallel to it; rev maps an entry to its walkQ
+-- index, so a pop is a swap-remove and the other entries' indices do not move. walkQ itself keeps its FIFO order
+-- (urgentWalk and the no-car fallback scan it as before). The selection is built only once the frame's first mesh
+-- is admitted: a budget-blocked or idle frame pays one linear scan, not a sort. The scratch arrays are trimmed to
+-- the live count on every build, so a queue that shrank (a drop, a teleport, a reset) leaves no stale entries.
+-- (M.update's walk loop reaches the selection's helpers through M rather than as upvalues: LuaJIT caps a
 -- function at 60 upvalues and M.update is already at the cap - one more file-scope local it references and the
 -- file fails to load, "more than 60 upvalues")
-M._WALK_SLOTS, M._walkOrd = WALK_SLOTS, walkOrd
+local sel, selK, selR, rev, posOf, ordS, keyS, rkS = {}, {}, {}, {}, {}, {}, {}, {}
+local selN, selPos, peekPos, dueN, selDueReach = 0, 1, nil, 0, 0
+local selBuild, selPeek, selPop, selDue
 local createQ = {}          -- { key, chunk } FIFO
 local deleteQ = {}          -- object ids
 local loadedMaterials = false
@@ -3141,12 +3145,11 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   step('held')
   updateCollideRange()
   step('collideRange')
-  -- (the queue's order computed once a frame, not scanned per pop: nextWalk is O(n) a call and its keys do not
-  -- change within the frame - the player, the heading and the view were read above, and walkQ only shrinks in the
-  -- loop below. Sorted by the same key nextWalk ranks by; small queues keep the per-pop scan, cheaper than sorting.)
-  local sortQ = #walkQ > M.WALK_SORT_MIN and M._playerNow() ~= nil
-  local wNear = nil
-  if sortQ then wNear = M._sortWalkQ() end
+  -- (the queue's pop order computed once a frame, not scanned per pop: nextWalk is O(n) a call and its keys do
+  -- not change within the frame. The selection is built only once the frame's first mesh is admitted - a
+  -- budget-blocked or idle frame pays one linear scan, not a sort - and the car's position is read inside
+  -- nextWalk / playerIn when there is work, not up front. Small queues keep the per-pop scan.)
+  local sortQ = false
   local forced = nil
   if #walkQ > 0 and sinceUrgent >= M.URGENT_EVERY_FRAMES and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
     local surface
@@ -3162,26 +3165,35 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     local idx, key, nearest = forced, nil, nil
     if not idx then
       if sortQ then
-        local packed = M._walkOrd[1]
-        idx, key, nearest = 1, math.floor(packed / M._WALK_SLOTS) / 4, wNear
+        idx, key = M._selPeek(nil)
       else
         idx, key, nearest = M.nextWalk(walkQ)
       end
     end
+    if not idx then break end
     local lane = (key and key > M.NEAR_FIRST_M) and 'mid' or 'near'     -- (no car: as before, unrestricted)
     local kind = M.walkKind(walkQ[idx].what)
     -- (DUE: the queue's nearest mesh within the due reach raises the governor's target; the next one, waiting for
-    -- tokens while due work waits, keeps them from the far tiles. wNear is the sort-time minimum: the DUE flag
-    -- latches setDue once a frame anyway, and popping the nearest first only makes the rest of the frame's test
-    -- more conservative)
-    local due = M.DUE and nearest ~= nil and nearest <= M.dueReach(lastSpeed)
+    -- tokens while due work waits, keeps them from the far tiles. Under the selection the remaining due entries
+    -- are counted and updated on every removal, forced ones included: a removed mesh no longer reserves budget
+    -- against the far tiles.)
+    local due = M.DUE and (sortQ and M._selDue() or (nearest ~= nil and nearest <= M.dueReach(lastSpeed)))
     if due and not dueSaid and gov.setDue then gov:setDue(true); dueSaid = true end
     if not forced and not gov:try(kind, lane) then
       if due and gov.reserve then gov:reserve(kind) end
       break
     end
-    local q = table.remove(walkQ, idx)
-    if sortQ then table.remove(M._walkOrd, idx) end
+    local q
+    if sortQ then
+      q = M._selPop()
+    else
+      q = table.remove(walkQ, idx)
+    end
+    -- (the selection is built once the frame's first mesh is admitted; until then the linear scan is cheaper)
+    if not sortQ and #walkQ > M.WALK_SORT_MIN and M._playerNow() ~= nil then
+      M._selBuild()
+      sortQ = true
+    end
     if forced then forced, sinceUrgent, M.urgentWalks = nil, 0, (M.urgentWalks or 0) + 1 end
     local t = tiles[q.key]
     if t and q.tile and q.tile ~= t then t = nil end
@@ -3260,6 +3272,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
         if M.DECK_PIECE_SET[q.what] and not staged then
           log('W', 'beamngEarth', 'roads: using whole deck for ' .. q.key .. ': ' .. lastError)
           M._fallbackDeck(t, q.key)
+          sortQ = false   -- (the fallback removes and appends queue entries mid-loop: the selection is stale)
         end
       end
       local ms = now() - t0
@@ -3560,55 +3573,106 @@ function M.nextWalk(q)
   return best, bestKey, nearest
 end
 
--- Pure: the entries of q in nextWalk's pop order (what the walk loop computes once a frame instead of scanning per
--- pop), the queue's nearest (min rk of the non-behind entries), and the packed keys aligned with the order.
--- Packed as trees.lua's passOrder packs theirs: floor(key * 4) * WALK_SLOTS + index - plain numbers for the default
--- sort, quarter-metre resolution, the index keeping nextWalk's first-wins on ties.
-function M._walkOrder(q)
-  local p = playerNow()
+-- Pure: the entries of q in the selection's pop order (what the walk loop computes once a frame instead of
+-- scanning per pop), the queue's nearest (min rk of the non-behind entries), and the full-precision keys aligned
+-- with the order (keys: after the render/drive adjustments, the lane test). Exact key ties keep the queue's
+-- order. The M.update loop's selBuild is this over walkQ, plus the removal bookkeeping (rev / posOf).
+function M._selOrder(q)
+  local p, dir = playerNow(), orderDir
   if not p or #q == 0 then return q, nil, nil end
-  local dir = orderDir
   local n = #q
-  local ord, out, packed = {}, {}, {}
+  local ord, ks, rs = {}, {}, {}
   local nearest = nil
   for i = 1, n do
     local k, rk, behind = walkEntryKey(q[i], p, dir)
+    ord[i], ks[i], rs[i] = i, k, rk
     if not behind and (not nearest or rk < nearest) then nearest = rk end
-    ord[i] = math.floor(math.min(k, 1e7) * 4) * WALK_SLOTS + i
   end
-  table.sort(ord)
+  table.sort(ord, function(a, b)
+    local ka, kb = ks[a], ks[b]
+    return ka < kb or (ka == kb and a < b)      -- (exact ties by original queue order)
+  end)
+  local out, keys = {}, {}
   for oi = 1, n do
-    local e = ord[oi] % WALK_SLOTS
-    out[oi], packed[oi] = q[e], ord[oi] - e + oi
+    local i = ord[oi]
+    out[oi], keys[oi] = q[i], ks[i]
   end
-  return out, nearest, packed
+  return out, nearest, keys
 end
 
--- Rewrites walkQ sorted by nextWalk's key and leaves walkOrd parallel to it (the packed keys, re-indexed to the
--- sorted positions; the loop's lane test reads walkOrd[1]); returns the queue's nearest (the min key of the
--- non-behind entries before the render/drive adjustments). Called once a frame from M.update, only above
--- M.WALK_SORT_MIN entries and with a player: the keys do not change within the frame. The scratch arrays are kept
--- from frame to frame: no per-frame garbage while a big queue drains.
-sortWalkQ = function()
+-- Builds the frame's selection over walkQ (called once a mesh has been admitted). Trims the scratch arrays to the
+-- live count first: a queue that shrank between frames (a drop, a teleport, a level reset) must not leave stale
+-- entries for the sort to pick up.
+selBuild = function()
   local p, dir = playerNow(), orderDir
   local n = #walkQ
-  local ord, tmp = walkOrd, walkTmp
-  local nearest = nil
+  selN, selPos, peekPos = n, 1, nil
+  for i = n + 1, #sel do sel[i], selK[i], selR[i], ordS[i], keyS[i], rkS[i] = nil, nil, nil, nil, nil, nil end
+  for e in pairs(rev) do rev[e] = nil end
+  for e in pairs(posOf) do posOf[e] = nil end
+  selDueReach = M.dueReach(lastSpeed)
+  dueN = 0
   for i = 1, n do
-    local k, rk, behind = walkEntryKey(walkQ[i], p, dir)
-    if not behind and (not nearest or rk < nearest) then nearest = rk end
-    ord[i] = math.floor(math.min(k, 1e7) * 4) * WALK_SLOTS + i
+    local e = walkQ[i]
+    local k, rk, behind = walkEntryKey(e, p, dir)
+    ordS[i], keyS[i], rkS[i] = i, k, rk
+    rev[e] = i
+    if not behind and rk <= selDueReach then dueN = dueN + 1 end
   end
-  table.sort(ord)
+  table.sort(ordS, function(a, b)
+    local ka, kb = keyS[a], keyS[b]
+    return ka < kb or (ka == kb and a < b)      -- (exact ties by original queue order)
+  end)
   for oi = 1, n do
-    local e = ord[oi] % WALK_SLOTS
-    tmp[oi] = walkQ[e]
-    ord[oi] = ord[oi] - e + oi
+    local i = ordS[oi]
+    local e = walkQ[i]
+    sel[oi], selK[oi], selR[oi] = e, keyS[i], rkS[i]
+    posOf[e] = oi
   end
-  for oi = 1, n do walkQ[oi] = tmp[oi] end
-  return nearest
 end
-M._sortWalkQ = sortWalkQ
+
+-- The selection's next entry as a walkQ index, with its full-precision ranking key (the lane test). Skips entries
+-- popped already (rev[e] == nil). Remembers the position for selPop.
+selPeek = function()
+  while selPos <= selN and not rev[sel[selPos]] do selPos = selPos + 1 end
+  local pos = selPos
+  if pos > selN or not rev[sel[pos]] then peekPos = nil; return nil end
+  peekPos = pos
+  return rev[sel[pos]], selK[pos]
+end
+
+-- Swap-removes e from walkQ (the last entry takes its slot; the rest keep their indices) and does the selection
+-- bookkeeping: rev[e] nil, dueN down if it was within the due reach.
+local function swapRemove(e, idx)
+  local lastN = #walkQ
+  if idx == lastN then
+    walkQ[idx] = nil
+  else
+    local last = walkQ[lastN]
+    walkQ[idx], rev[last], walkQ[lastN] = last, idx, nil
+  end
+  rev[e] = nil
+  local pos = posOf[e]
+  if pos and selR[pos] <= selDueReach then dueN = dueN - 1 end
+end
+
+-- Removes the peeked entry (selPeek's). Returns the entry.
+selPop = function()
+  local pos = peekPos
+  peekPos = nil
+  if not pos or pos > selN then return nil end
+  local e = sel[pos]
+  local idx = rev[e]
+  if not idx then return nil end
+  swapRemove(e, idx)
+  return e
+end
+
+-- Are any remaining entries within the due reach? (the DUE test; updated on every removal - a forced urgent
+-- pop happens before the selection is built, so it is simply not counted in)
+selDue = function() return dueN > 0 end
+
+M._selBuild, M._selPeek, M._selPop, M._selDue = selBuild, selPeek, selPop, selDue
 
 -- The road tiles whose drawn surfaces are urgent (URGENT_SURFACES): the one under the car at p and those it reaches
 -- within URGENT_SURFACE_S along dir (a set of tile keys; geotiles and anchor tiles alike).
