@@ -130,7 +130,7 @@ def start_run(cache_dir):
 # The plans' output format: their key in the revisit cache (kept across updates) and in baked packs (bakepack.py), in
 # place of the code hash. Bump it whenever a change makes other plans (grading, its inputs' rules), or players keep the
 # old ones; tests/test_bake_formats.py fails until it is bumped (its fixture's digest is stored with the number).
-PLANS_FORMAT = 155    # 155: a deck the 3D solve answered stands at its solved heights, no tie to the deck beside it after the solve (roads._solved_parts, #546: Bowker 3cd5f587's 7.2 m cliff), 2026-12-05; 154: a road leading into a structure within its clearance's reach is no one pavement with the road it crosses (grade3d.problem.shared, #527)
+PLANS_FORMAT = 156    # 156: a 3D block read back from the cache keeps its pushes in plan, Block.moves (block_store / block_load, #552), 2026-12-05; 155: a deck the 3D solve answered stands at its solved heights, no tie to the deck beside it after the solve (roads._solved_parts, #546: Bowker 3cd5f587's 7.2 m cliff), 2026-12-05; 154: a road leading into a structure within its clearance's reach is no one pavement with the road it crosses (grade3d.problem.shared, #527)
                       # 153: the least-cost face holds its answer (grade3d.solve._face: a price held only where the answer is at it); 152: a tube under a road on the ground, its portals past decks.MOUTH_M, keeps decks.SOIL_M under the road: the tube's line yields, no deck is laid (grade3d.problem._soil, #526: Fuji), 2026-12-05; 151: the 3D solve reads a road's ground under a deck beside the deck, as the plan does (grade3d.ground.under_decks); 150: the carriageway's width (roads FACTS_FORMAT 40: a link of 2+ lanes at its class's lane width, a twinless one-way at its lanes' width, #485, #496) and the wall between two roads at other levels running as the cutting wall does (grading.level_runs, #496), 2026-12-04
                       # 152: a tube under a road on the ground, its portals past decks.MOUTH_M, keeps decks.SOIL_M under the road: the tube's line yields, no deck is laid (grade3d.problem._soil, #526: Fuji), 2026-12-05; 151: the 3D solve reads a road's ground under a deck beside the deck, as the plan does (grade3d.ground.under_decks); 150: the carriageway's width (roads FACTS_FORMAT 40: a link of 2+ lanes at its class's lane width, a twinless one-way at its lanes' width, #485, #496) and the wall between two roads at other levels running as the cutting wall does (grading.level_runs, #496), 2026-12-04
                       # 149: a deck the 3D solve makes of a road on the ground over a tube held from its own ends, as the build draws it, not from its road's points on it (region.deck_lines, grading._deck_unders: Porte Maillot's lid deck 3f87a954 began 3.8 m late, #439), 2026-12-04
@@ -854,6 +854,7 @@ class PlanCache:
             with np.load(p, allow_pickle=False) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
                 cols = [_split(f, g) for g in ("a", "b", "za", "zb")]
+                mcols = [_split(f, "m" + g) for g in ("a", "b", "va", "vb")]
                 core = (np.asarray(f["core"][0], np.float64), np.asarray(f["core"][1], np.float64))
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile) as e:
             log.warning("3D block (%s, %s) of %s: its shared file %s is damaged (%s: %s): solved again", bx, by, tag,
@@ -861,17 +862,24 @@ class PlanCache:
             return None
         prof = {(k[0], k[1]): tuple(c[j] for c in cols) for j, k in enumerate(meta["prof"])}
         dk = [(d[0], np.array(d[1:3], np.float64), np.array(d[3:5], np.float64)) for d in meta["decks"]]
-        return Block(core, prof, float(meta["seconds"]), meta["diagnostics"], dk)
+        # (its pushes in plan, Block.moves: the build reads them, grading.planned_roads; a block read back without
+        # them built its roads where the map has them, unlike the same block solved, #552)
+        moves = {(k[0], k[1]): tuple(c[j] for c in mcols) for j, k in enumerate(meta.get("moves", ()))}
+        return Block(core, prof, float(meta["seconds"]), meta["diagnostics"], dk, moves)
 
     def block_store(self, tag, bx, by, blk):
         keys = sorted(blk.prof, key=str)
+        mkeys = sorted(blk.moves, key=str)
         meta = {"prof": [list(k) for k in keys], "seconds": float(blk.seconds), "diagnostics": dict(blk.diagnostics),
-                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in blk.decks]}
+                "decks": [[f] + [float(v) for v in a] + [float(v) for v in b] for f, a, b in blk.decks],
+                "moves": [list(k) for k in mkeys]}
         arrays = {"meta": np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8),
                   "core": np.stack([np.asarray(blk.core[0], np.float64), np.asarray(blk.core[1], np.float64)])}
         try:
             for j, g in enumerate(("a", "b", "za", "zb")):
                 _pack(arrays, g, [np.asarray(blk.prof[k][j], np.float64) for k in keys])
+            for j, g in enumerate(("a", "b", "va", "vb")):
+                _pack(arrays, "m" + g, [np.asarray(blk.moves[k][j], np.float64) for k in mkeys])
             p = self._block_path(tag, bx, by)
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
