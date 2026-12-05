@@ -161,6 +161,69 @@ class EnvReadTest(unittest.TestCase):
         """BNE_MT_ENDPOINT, the one on-only name left: keyed only when on (one spelling for every on value)."""
         self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT",))
 
+# BNGE_* settings that only choose where, when or how fast something is built (or with which copy of the same
+# answers), never what: in no terrain block's or chunk's key (blockcache._ENV_IGNORED). Each was read at its site: an
+# A/B run or a rollback with one set, or a start that sets one itself (earthd: BNGE_DECISIONS / BNGE_LIDARZ from the
+# CDN switch and the network, BNGE_NATIVE_THREADS from the core split), must find the same warm terrain (Codex
+# r294-livelate P2). value lists: what a run may set, unset / '' / 0 included.
+BLOCK_ROUTE_ONLY = {
+    "BNGE_LIVE_LATE": ("", "0", "1", "on"),             # earthd: which pool runs a live road rebuild
+    "BNGE_LATE": ("on", "off", ""),                     # latework.ON: the late pool there or not
+    "BNGE_LATE_PROCS": ("1", "3", ""),                  # its processes
+    "BNGE_ROAD_SLOTS": ("off", "on", "0"),              # the road pool's executor shape
+    "BNGE_REACH": ("off", "on"),                        # the order things ahead are built in
+    "BNGE_GRADED_SHARE": ("1", "0.25"),                 # the far workers' share for graded tiles
+    "BNGE_NATIVE_THREADS": ("1", "4", ""),              # par.rs threads (same bits on any count: test_native_threads)
+    "BNGE_LOOP_RAISE": ("0", "1"),                      # the event loop thread's priority
+    "BNGE_HOST_MERGE": ("off", "on"),                   # poses merged while the loop is busy
+    "BNGE_ENU_AHEAD": ("on", "off"),                    # when the ENU frames are made
+    "BNGE_DEM_SINGLE_FLIGHT": ("0", "1"),               # one download per tile on the machine
+    "BNGE_LIDAR_PREFETCH": ("off", "on"),               # lidar read ahead
+    "BNGE_LIDAR_PREFETCH_CELLS": ("1", "8"),
+    "BNGE_LIDAR_PREFETCH_WAIT": ("0", "2"),
+    "BNGE_PLANCACHE": ("off", "on"),                    # the within-run plan cache (the same plans)
+    "BNGE_NET_SHARED": ("/x/netgate", ""),              # the network gates' folder
+    "BNGE_DECISIONS": ("on", "off"),                    # the shared archives of this server's own keys' plans
+    "BNGE_DECISIONS_PUBKEY": ("k",),
+    "BNGE_DECISIONS_REQUEST": ("1", "0"),
+    "BNGE_DECISIONS_REQUEST_URL": ("https://x",),
+    "BNGE_DECISIONS_URL": ("https://x",),
+    "BNGE_LIDARZ": ("on", "off"),                       # the signed copy of the same lidar answers
+    "BNGE_LIDARZ_URL": ("https://x",),
+    "BNGE_LIDARZ_WAIT": ("0", "30"),                    # a wait (a miss reads the point clouds: the same answer)
+    "BNGE_BDTOPO_WAIT": ("0", "30"),                    # a wait (a short read is a revisit fault, never kept)
+    "BNGE_REVISIT_SITES": ("1", ""),                    # where faults came from (diagnostics)
+    "BNGE_MEMWATCH_LOG_S": ("5",),                      # log cadence
+    "BNGE_PAINT_STATS": ("1",),
+    "BNGE_GATE_LOG": ("/x/gate.log",),
+}
+
+
+class BlockEnvKeyTest(unittest.TestCase):
+    def test_route_only_settings_enter_no_block_key(self):
+        """blockcache.env_key() (the terrain blocks' and chunks' base key) is the same for every value of every
+        route-only setting, unset included, alone and all set at once; any other BNGE_* setting is still keyed."""
+        import blockcache
+        clean = {k: v for k, v in os.environ.items() if k not in BLOCK_ROUTE_ONLY}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            base = blockcache.env_key()
+            for name, values in sorted(BLOCK_ROUTE_ONLY.items()):
+                for v in values:
+                    with self.subTest(name=name, value=v), mock.patch.dict(os.environ, {name: v}):
+                        self.assertEqual(blockcache.env_key(), base)
+            with mock.patch.dict(os.environ, {n: vs[0] for n, vs in BLOCK_ROUTE_ONLY.items()}):
+                self.assertEqual(blockcache.env_key(), base)
+            with mock.patch.dict(os.environ, {"BNGE_SOMETHING_ELSE": "1"}):
+                self.assertNotEqual(blockcache.env_key(), base)     # (any other setting still keyed)
+
+    def test_route_only_names_are_read(self):
+        """Each listed name is a real read of the server (a typo would make the test above vacuous)."""
+        srcs = "".join(p.read_text(encoding="utf-8") for p in HERE.glob("*.py"))
+        srcs += (HERE.parent / "native" / "earthfast" / "src" / "par.rs").read_text(encoding="utf-8")
+        for name in BLOCK_ROUTE_ONLY:
+            self.assertIn(name, srcs, name)
+
+
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""
     return types.SimpleNamespace(release="2026-test", osm_tags_build=lambda network=True: "layercake")   # (versions() asks it)
