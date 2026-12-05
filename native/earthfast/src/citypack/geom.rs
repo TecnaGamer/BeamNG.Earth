@@ -1,6 +1,7 @@
 //! 2D helpers of the mesher on plain f64. Points are (x, y); rings counter-clockwise, not
-//! closed. Every arithmetic expression keeps Python's operand order, so results are bit-identical to the Python engine's (float64
-//! with the same operations); `hypot` is CPython 3.12's own algorithm, not libm's.
+//! closed. Every arithmetic expression keeps Python's operand order (float64 with the same operations): on the fixtures
+//! Python's own helpers give the same bits, a repaired ring agrees within 1e-9 m up to its start vertex
+//! (tests/geom.rs). `hypot` is CPython 3.12's own algorithm, not libm's.
 
 use crate::dm::Dm;
 

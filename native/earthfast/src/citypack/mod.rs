@@ -5,8 +5,10 @@
 //! archetype's facade sheets, one quad per wall floor. Nothing here names a city: every city-specific value is in the
 //! pack's tables, `pack.json` included.
 //!
-//! Ported from a Python building engine and bit-identical to it on the fixtures in `fixtures/<pack>/` (tests/): the
-//! seed hash and the geometry keep Python's float semantics (hash.rs, geom.rs).
+//! Ported from a Python building engine and checked against its output on the fixtures in `fixtures/<pack>/` (tests/):
+//! the seeds and Python's own geometry helpers bit for bit; repaired rings and the shapely replacements within 1e-9 m;
+//! designs within 1e-9; meshes (the fixtures hold rounded numbers) within 1.5e-4 m, UVs within 1.5e-5. The seed hash
+//! and the geometry keep Python's float semantics (hash.rs, geom.rs).
 //!
 //! Every random choice is a hash of the building's seed (hash.rs: BLAKE2b-64 of a repr of the seed and the keys).
 //!

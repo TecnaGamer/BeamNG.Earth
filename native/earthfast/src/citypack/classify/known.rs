@@ -1,6 +1,6 @@
-//! Grid lookups by footprint centre: the store and the open-heights record of a footprint (cell 1/5000 deg, reach 8 m, nearest wins,
-//! the first of equally near in file order). What a store's format and chain make of its building is the pack's
-//! (pack.json `stores`).
+//! Grid lookups by footprint centre: the store and the open-heights record of a footprint (cell 1/5000 deg, reach 8 m,
+//! nearest wins; of equally near, the first in cell order (south to north, then west to east), and in file order only
+//! within one cell). What a store's format and chain make of its building is the pack's (pack.json `stores`).
 use crate::dm::Dm;
 use crate::citypack::tables::{OpenHeights, Store, Tables, CELL};
 
