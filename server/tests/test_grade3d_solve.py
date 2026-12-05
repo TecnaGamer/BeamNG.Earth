@@ -791,6 +791,22 @@ def _least_cost_width(pr, idx):
     return np.array(out)
 
 
+def test_the_least_cost_face_holds_the_answer_it_was_read_from():
+    # (#423's rule, Compiegne's block (-9, -7) of region (520, 349): HiGHS's prices hold to its tolerances, and a price on
+    # a row its answer leaves slack is its rounding. Held as the row's limit, with another row it had no point in
+    # common: the rule's program had no answer though the first had one. min x, 1 <= x <= 5 as rows: the answer x = 1
+    # with a rounding's price on the slack row x <= 5)
+    from types import SimpleNamespace as NS
+    import scipy.sparse as sp
+    A, b, c = sp.csr_matrix(np.array([[-1.0], [1.0]])), np.array([-1.0, 5.0]), np.array([1.0])
+    res = NS(x=np.array([1.0]), ineqlin=NS(marginals=np.array([-1.0, -1e-6])),
+             lower=NS(marginals=np.array([0.0])), upper=NS(marginals=np.array([0.0])))
+    Au, bu, Ae, be, bn = solve._face(res, c, A, b, None, None, [(None, None)])
+    assert np.all(Au @ res.x <= bu + 1e-9) and np.allclose(Ae @ res.x, be)
+    got = solve.highs(np.zeros(1), A_ub=Au, b_ub=bu, A_eq=Ae, b_eq=be, bounds=bn)
+    assert got.status == 0 and abs(got.x[0] - 1.0) < 1e-9
+
+
 def test_one_answer_among_many_of_least_cost_whatever_the_rows_order():
     # (#373: the deck has many answers of its least cost; the rule takes one, the same one whatever order the rows come
     # in, and it costs no more than the least)
