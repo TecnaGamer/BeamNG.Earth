@@ -28,7 +28,7 @@ import roadsys  # noqa: E402
 from test_roads import FRAME, flat  # noqa: E402
 
 NATIVE = fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= roadsys.SURFACE_KERNEL
-PAINT = {"m": "line_white", "tl": 3.0, "p": 30}
+PAINT = {"m": "line_white", "tl": 3.0, "p": 30, "ramp_merge": "merge"}     # (rampmerges: roads._chunk keeps the key)
 
 
 def _pair(x0, x1, y0, y1, z):
@@ -233,6 +233,106 @@ class DeckHideTest(unittest.TestCase):
         self.assertIsNone(faces)
         self.assertEqual(roadsys.DECK_STATS["short"] - short0, 1)
         self.assertFalse(decks["inside|0"].get("rs_hide") or decks["outside|0"].get("rs_hide"))
+
+    def test_provisional_water_in_skew_solve_keeps_todays_decks(self):
+        """Codex r335fix-r2 P2: skews on, road layers complete, but the skew solve's water layer is mapdata's
+        provisional stand-in (BNGE_PMT_BASE: a failed tile read, faulted, _bnge_fallback): no road-system decks."""
+        import mapgeom
+        calls = []
+
+        def water_fn(k):
+            calls.append(k)
+            revisit.fault()
+            w = mapgeom.empty("water")
+            w._bnge_fallback = 1.0
+            return w
+        p = patch.object(roadsys, "WATER_FN", water_fn)
+        p.start()
+        self.addCleanup(p.stop)
+        (decks, _f, faces), reads = self._skew_build(False)
+        self.assertTrue(calls, "precondition: the skew solve read the water")
+        self.assertFalse(reads.inputs_complete)
+        self.assertIsNone(faces)
+        self.assertFalse(decks["inside|0"].get("rs_hide") or decks["outside|0"].get("rs_hide"))
+
+    def test_faulted_bridge_inventory_in_skew_solve_keeps_todays_decks(self):
+        """Codex r335fix-r2 P2: skews on, road layers complete, a bridge end in the solve, the bridge inventory's
+        file not had (nbiskew.table faults, returns None: map-derived skew): no road-system decks."""
+        import nbiskew
+        x0, y0, x1, y1 = self.box
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([x0 + 60., x1 - 60.]), np.array([self.mid + 40.] * 2), np.zeros(2))
+        ll = np.c_[np.asarray(lo, np.float64), np.asarray(la, np.float64)]
+        calls = []
+
+        def table():
+            calls.append(1)
+            revisit.fault()
+            return None
+
+        class Layer:
+            def __len__(self):
+                return 1
+        for p in (patch.object(roadsys, "_end_rows", lambda feats: [("b", "inside|0", 0, ll, 4.0)]),
+                  patch.object(roadsys, "_rails", lambda feats: []), patch.object(roadsys, "XSEC", False),
+                  patch.object(nbiskew, "table", table)):
+            p.start()
+            self.addCleanup(p.stop)
+        with revisit.scope() as reads:
+            decks, _f, faces = self._build(skew=True, cell_fn=lambda k: Layer())
+        self.assertTrue(calls, "precondition: the skew solve read the inventory")
+        self.assertFalse(reads.inputs_complete)
+        self.assertIsNone(faces)
+        self.assertFalse(decks["inside|0"].get("rs_hide") or decks["outside|0"].get("rs_hide"))
+
+
+@unittest.skipUnless(NATIVE, "earthfast with roadsys_decks (SURFACE_KERNEL) required")
+class V3DeckHideTest(unittest.TestCase):
+    """Codex r335fix-r2 P2: Preview runs V3 (roadsurf3_decks) and the road system's decks together. V3's deck faces
+    carry no fid; once the road system draws the tile's decks they are hidden (else two collidable decks). Real V3
+    producer through build_tile (roads._bridge_chunks wrapped, not stubbed); stubbed: the road system's map read and
+    native deck solve (one top face over "main"), V3's lane events (none)."""
+
+    def setUp(self):
+        for p in (patch.dict(roadsys.DECK_STATS), patch.dict(roadsys.STATS)):
+            p.start()
+            self.addCleanup(p.stop)
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.clear_memory)
+
+    def test_v3_deck_faces_hidden_under_road_system_decks(self):
+        import roadsurf3
+        from test_seamprobe import Bridges
+        x0, y0, x1, y1 = roads.tile_bbox(0, 0)
+        mid = (y0 + y1) / 2
+        spec = roads.Spec(5.5, "paved", False, "motorway", True, dir=1, lanes=1)
+        x = np.arange(x0 - 40., x1 + 41., 5.)
+        line = np.c_[x, np.full_like(x, mid), np.full_like(x, 8.)]
+        bridges = Bridges([("main", spec, line, float(FRAME.lon0) if hasattr(FRAME, "lon0") else -76.)],
+                          lambda xy: np.zeros(len(xy)))
+        bridges.cell_fn = lambda k: None
+
+        def roadsys_decks(segs, quad, ground, lines, cut, boxes, **kw):
+            v, t = _pair(x0 - 10., x1 + 10., mid - 4., mid + 4., 8.)
+            e3, e = np.zeros((0, 3), np.float64), np.zeros((0, 3), np.int64)
+            return (v, t, np.zeros(2, np.int64), np.zeros(2, np.int64), np.zeros(2), ["main"], [], e3, e,
+                    np.zeros(0, np.int64), [], "{}")
+        out = []
+        real_chunks = roads._bridge_chunks
+
+        def bridge_chunks(*a, **k):
+            got = list(real_chunks(*a, **k))
+            out.extend(got)
+            return got
+        with patch.object(roadsurf3, "ON", True), patch("roadsurf3._tile_events", return_value=[]), \
+                patch.object(roadsys, "SURFACE", True), patch.object(roadsys, "SKEW", False), \
+                patch.object(roadsys, "_deck_read", lambda *a, **k: (None, [], [], set())), \
+                patch.object(fast._ef, "roadsys_decks", roadsys_decks, create=True), \
+                patch.object(roads, "_bridge_chunks", bridge_chunks):
+            roads.build_tile(FRAME, 0, 0, [], flat, bridges=bridges, v3={"cell_fn": lambda k: None})
+        v3 = [ch for ch in out if ch.get("fid") is None and ch.get("tri") and not ch.get("tunnel")]
+        self.assertTrue(v3, "precondition: V3 drew fid-less deck faces in the tile")
+        self.assertTrue(all(ch.get("rs_hide") for ch in v3), "V3's deck faces hidden under the road system's decks")
+        self.assertTrue(all(ch.get("rs_hide") for ch in out if ch.get("fid") is not None and not ch.get("ctx")))
 
 
 @unittest.skipUnless(NATIVE, "earthfast with clip_tris_convex required")

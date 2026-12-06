@@ -2573,10 +2573,17 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     if SKEW:
         fast.require(670, "roadsys_decks(skew_query=)")
     try:
+        skew_short = [False]
         kw = {"dump": os.path.join(DECK_INPUTS, f"decks_{float(frame.lat0):.6f}_{float(frame.lon0):.6f}.rsdk")} if DECK_INPUTS else {}
         if SKEW:
             def skew_query(boxes):
-                got = tile_skews(frame, cell_fn, region, boxes, skew_inputs, layers)
+                import revisit
+                # (tq335 r3: any fault in the skew solve, in the thread that runs it: a provisional water layer
+                # (mapdata's parquet stand-in), the bridge inventory's file not had (nbiskew), a road layer short)
+                with revisit.scope() as solve:
+                    got = tile_skews(frame, cell_fn, region, boxes, skew_inputs, layers)
+                if solve.n:
+                    skew_short[0] = True
                 skews[:] = got or []
                 return got
             kw["skew_query"] = skew_query
@@ -2596,9 +2603,10 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             DECK_STATS["errors"] += 1
         log.warning("roadsys decks: %s: %s", type(ex).__name__, ex)
         return None
-    if any(_provisional(f) for f in layers.values()):
+    if skew_short[0] or any(_provisional(f) for f in layers.values()):
         # (tq335: every layer the decks read, the topology's, the skews' (skew_query) and the cross-sections', complete,
-        # or no decks: the tile keeps today's until a complete read. _road_layer faulted the build.)
+        # and the skew solve's other inputs (water, bridge inventory) unfaulted, or no decks: the tile keeps today's
+        # until a complete read. The faults themselves already reached the build's scope.)
         import revisit
         revisit.fault()
         with _memo_lock:
