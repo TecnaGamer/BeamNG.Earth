@@ -425,6 +425,14 @@ elsewhere); the add-on's own synthesised distant-jet sound is used instead.
 
 If you can, support these networks by feeding them with an ADS-B receiver.
 
+## Traffic driver styles (bundled, off by default)
+
+Built in from the add-on Traffic Driver Styles (yungdmize), branch `feature/traffic-styles` (docs/TRAFFIC_STYLES.md).
+
+| What | Source | Used for | Licence | Attribution | Status |
+|---|---|---|---|---|---|
+| OpenStreetMap speed cameras in Russia (`highway=speed_camera`), one Overpass API export (2026-11-29) kept as `mod/beamng_earth/lua/ge/extensions/beamngEarth/trafficstyles/data/cameras_ru.csv` (lat, lon, maxspeed, direction) with the query of the maintainer tool `tools/update_cameras.py`; [notice](mod/beamng_earth/lua/ge/extensions/beamngEarth/trafficstyles/data/NOTICE.md) | OpenStreetMap contributors | traffic slowing for speed cameras, the player's camera warning (`trafficstyles/cameras.lua`; read offline, no requests while playing) | ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/, https://www.openstreetmap.org/copyright): `cameras_ru.csv` is a derived database of OpenStreetMap and is itself available under the ODbL | "© OpenStreetMap contributors" (the styles window, next to the cameras) | branch |
+
 ## JPEG encoding in the companion server
 
 The native encoder uses libjpeg-turbo 3.1.0 through turbojpeg-sys 1.2.0.
