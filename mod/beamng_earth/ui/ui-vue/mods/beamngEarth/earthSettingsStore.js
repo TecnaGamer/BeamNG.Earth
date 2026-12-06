@@ -407,7 +407,12 @@ export const pathMsg = ref({})    // path -> the server's last answer { ok, text
 let pathAnswers = 0               // status.paths.answers when it was sent
 let pathSentAt = 0
 // Settings added upstream can carry their English text directly until they have catalog entries.
-export const settingText = text => typeof text === "string" && text.startsWith("settings.") ? t(text) : text
+const flightRouteHelp = "Where each airline flight is going (for example ATL > JFK) in the labels and the map. Sends the flight numbers of the aircraft around you (not your position) to adsbdb.com, at most one every 2 seconds. Routes are kept in memory only, never saved."
+export function settingText(text) {
+  if (text === "settings.item.airTrafficRoutes.desc") return criticalText(text, flightRouteHelp)
+  if (text === "settings.item.airTrafficRoutes.name") return criticalText(text, "Flight routes")
+  return typeof text === "string" && text.startsWith("settings.") ? t(text) : text
+}
 export const pageLabel = page => settingText(page.label ?? page.name)
 export const optionConfig = { value: o => o.value, label: o => o.label === "settings.option.4kOptionalDownload"
   ? criticalText("settings.option.4kOptionalDownload", "4K (optional download)") : settingText(o.label) }    // (BngSelect: our options' fields)

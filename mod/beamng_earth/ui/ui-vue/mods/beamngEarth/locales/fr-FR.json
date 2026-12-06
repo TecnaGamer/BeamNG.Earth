@@ -726,6 +726,7 @@
   "settings.item.airTrafficNow.desc": "Indique si le trafic aérien est désactivé, attend des données, ou combien d’aéronefs sont affichés et de quelle source ils proviennent.",
   "settings.item.airTrafficNow.name": "État du trafic aérien",
   "settings.item.airTrafficRangeNm.name": "Rayon de recherche (NM)",
+  "settings.item.airTrafficRoutes.desc": "Affiche la destination de chaque vol commercial dans les étiquettes et sur la carte, par exemple ATL > JFK. Envoie à adsbdb.com les numéros de vol des avions à proximité, à raison d’un numéro toutes les deux secondes au maximum. Votre position n’est pas envoyée. Les itinéraires sont conservés en mémoire et ne sont jamais enregistrés.",
   "settings.item.airTrafficRoutes.name": "Itinéraires de vol",
   "settings.item.airTrafficSizeBoost.name": "Agrandir les aéronefs lointains",
   "settings.item.airTrafficSounds.name": "Sons des aéronefs",

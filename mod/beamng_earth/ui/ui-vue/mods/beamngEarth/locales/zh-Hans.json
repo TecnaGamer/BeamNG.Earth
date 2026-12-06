@@ -720,6 +720,7 @@
   "settings.item.airTrafficNow.desc": "显示空中交通是否关闭、是否正在等待数据，或飞机数量和数据来源。",
   "settings.item.airTrafficNow.name": "空中交通状态",
   "settings.item.airTrafficRangeNm.name": "搜索半径（海里）",
+  "settings.item.airTrafficRoutes.desc": "在标签和地图上显示各民航班机的目的地，例如 ATL > JFK。向 adsbdb.com 发送附近飞机的航班号，最多每两秒发送一个。此功能不会发送你的位置。航线只保留在内存中，不会保存到磁盘。",
   "settings.item.airTrafficRoutes.name": "飞行航线",
   "settings.item.airTrafficSizeBoost.name": "放大远处飞机",
   "settings.item.airTrafficSounds.name": "飞机声效",

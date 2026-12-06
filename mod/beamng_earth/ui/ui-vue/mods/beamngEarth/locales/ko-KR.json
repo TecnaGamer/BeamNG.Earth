@@ -720,6 +720,7 @@
   "settings.item.airTrafficNow.desc": "항공 교통이 꺼져 있는지, 데이터를 기다리는지, 또는 항공기 수와 출처를 표시합니다.",
   "settings.item.airTrafficNow.name": "항공 교통 상태",
   "settings.item.airTrafficRangeNm.name": "검색 반경(해리)",
+  "settings.item.airTrafficRoutes.desc": "각 항공편의 목적지(예: ATL > JFK)를 라벨과 지도에 표시합니다. 주변 항공기의 편명을 2초에 최대 하나씩 adsbdb.com에 보냅니다. 사용자의 위치는 보내지 않습니다. 항로는 메모리에만 유지되며 저장되지 않습니다.",
   "settings.item.airTrafficRoutes.name": "항공편 경로",
   "settings.item.airTrafficSizeBoost.name": "멀리 있는 항공기 확대",
   "settings.item.airTrafficSounds.name": "항공기 소리",

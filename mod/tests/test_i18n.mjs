@@ -239,6 +239,7 @@ test("new catalog labels follow language switches and detailed help falls back",
   ui.load("pl-PL", pl)
   ui.select("de-DE")
   assert.equal(ui.t("settings.airTraffic.starting"), "Wird gestartet…")
+  assert.equal(ui.t("settings.item.airTrafficRoutes.desc"), german["settings.item.airTrafficRoutes.desc"])
   assert.equal(ui.t("map.stops.added", { stop: 3 }), "Stopp 3 hinzugefügt")
   assert.equal(ui.t("settings.item.serverCoreClass.desc"), en["settings.item.serverCoreClass.desc"])
   ui.select("pl-PL")

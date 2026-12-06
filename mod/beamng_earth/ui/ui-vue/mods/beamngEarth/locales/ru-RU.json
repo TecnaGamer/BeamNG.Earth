@@ -729,6 +729,7 @@
   "settings.item.airTrafficNow.desc": "Показывает, отключён ли воздушный трафик, ожидаются ли данные или сколько самолётов видно и из какого источника.",
   "settings.item.airTrafficNow.name": "Состояние воздушного движения",
   "settings.item.airTrafficRangeNm.name": "Радиус поиска (морские мили)",
+  "settings.item.airTrafficRoutes.desc": "Показывает пункт назначения каждого коммерческого рейса в подписях и на карте, например ATL > JFK. Номера ближайших рейсов отправляются на adsbdb.com не чаще одного раза в две секунды. Ваше местоположение не передаётся. Маршруты хранятся только в оперативной памяти и не сохраняются.",
   "settings.item.airTrafficRoutes.name": "Маршруты рейсов",
   "settings.item.airTrafficSizeBoost.name": "Увеличивать дальние самолёты",
   "settings.item.airTrafficSounds.name": "Звуки самолётов",

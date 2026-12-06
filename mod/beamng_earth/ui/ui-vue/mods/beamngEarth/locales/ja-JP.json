@@ -720,6 +720,7 @@
   "settings.item.airTrafficNow.desc": "航空交通がオフか、データ待ちか、何機をどの情報源から表示しているかを示します。",
   "settings.item.airTrafficNow.name": "航空交通の状態",
   "settings.item.airTrafficRangeNm.name": "検索半径（海里）",
+  "settings.item.airTrafficRoutes.desc": "各定期便の行き先（例: ATL > JFK）をラベルと地図に表示します。周辺の航空機の便名を最大で2秒に1件 adsbdb.com に送信します。現在地は送信しません。航路はメモリ内にのみ保持され、保存されません。",
   "settings.item.airTrafficRoutes.name": "飛行経路",
   "settings.item.airTrafficSizeBoost.name": "遠くの航空機を拡大",
   "settings.item.airTrafficSounds.name": "航空機の音",

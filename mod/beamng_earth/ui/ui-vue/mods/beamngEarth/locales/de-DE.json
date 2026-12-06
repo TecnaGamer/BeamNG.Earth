@@ -723,6 +723,7 @@
   "settings.item.airTrafficNow.desc": "Zeigt, ob der Live-Luftverkehr aus ist, auf Daten wartet oder wie viele Flugzeuge aus welcher Quelle angezeigt werden.",
   "settings.item.airTrafficNow.name": "Aktueller Luftverkehr",
   "settings.item.airTrafficRangeNm.name": "Suchradius (sm)",
+  "settings.item.airTrafficRoutes.desc": "Zeigt das Ziel jedes Linienflugs in den Beschriftungen und auf der Karte an, zum Beispiel ATL > JFK. Sendet die Flugnummern der Flugzeuge in Ihrer Nähe an adsbdb.com, höchstens eine Nummer alle zwei Sekunden. Ihr Standort wird dabei nicht gesendet. Die Routen bleiben im Arbeitsspeicher und werden nicht gespeichert.",
   "settings.item.airTrafficRoutes.name": "Flugrouten",
   "settings.item.airTrafficSizeBoost.name": "Entfernte Flugzeuge vergrößern",
   "settings.item.airTrafficSounds.name": "Flugzeuggeräusche",
