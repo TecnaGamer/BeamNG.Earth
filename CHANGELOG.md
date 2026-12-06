@@ -2,6 +2,8 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
+## Unreleased
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
