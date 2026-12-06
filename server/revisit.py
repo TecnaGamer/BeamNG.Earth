@@ -496,7 +496,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_MT_ENDPOINT",)
+ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_3DMR_LOD")
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete

@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- **Experimental detail levels for imported 3D buildings.** With `BNE_3DMR_LOD=on`, inexpensive models can stay visible at a smaller screen size, and costly models can switch to the mapped building's simpler shape at a distance. This setting is off by default and awaits in-game testing.
+
 ### Improved
 - **Wet roads should no longer turn green, yellow or red on pale roads.** The wet-weather darkening of the ground used a strength that the game adds to the road colour in a way that shifted pale roads' hue; it is now much weaker, so wet roads should darken without changing colour. Pale concrete now looks only slightly darker when wet (the rest of the wet look comes from its shine). Not confirmed in the game yet; the dry roads are unchanged (some dry roads may still look greenish: a separate issue).
 - **The Live air traffic switch should be easier to turn on.** The first click used to replace the switch with the consent box, so it looked like the switch did nothing. The switch now stays visible with the consent text below it, and a "Starting..." note shows after you turn it on until the first aircraft data arrives (up to 10 seconds). The consent text and what is sent are unchanged. Not confirmed in the game yet: please report any layout or controller problem on the Add-ons/Settings page.
