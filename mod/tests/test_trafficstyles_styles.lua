@@ -200,5 +200,28 @@ check('soft launch: a 20 degree bend none, 55 degrees halfway, 90 and over 30 km
   S.softLaunch(20) == nil and math.abs(S.softLaunch(55) - 11.65) < 1e-9 and S.softLaunch(90) == 8.3
   and S.softLaunch(170) == 8.3 and S.softLaunch(0) == nil and S.softLaunch(nil) == nil and S.LAUNCH_SOFT_JUNCTION_MS == nil)
 
+-- a driver in a car-following model's terms (S.model, the API for hwTraffic)
+do
+  local calm = S.model({ style = 'calm', under = 0.05 })
+  check('model: calm 5 % under, longer gap, courteous, keeps right',
+    math.abs(calm.v0f - 0.95) < 1e-9 and calm.T > 1 and calm.politeness == 0.5 and calm.keepRight > 0.2)
+  local normal = S.model({ style = 'normal', overRoad = 10 / 3.6 })
+  check('model: normal 10 km/h over -> 1.10 of the limit', math.abs(normal.v0f - 1.1) < 1e-9 and normal.T == 1)
+  local r0 = S.model({ style = 'reckless', aggression = 0.55 })
+  local r1 = S.model({ style = 'reckless', aggression = 0.72 })
+  local rl = S.model({ style = 'reckless', aggression = 0.9, keepLeft = true })
+  check('model: reckless 1.15-1.30 by aggression (clamped), short gap, selfish',
+    math.abs(r0.v0f - 1.15) < 1e-9 and math.abs(r1.v0f - 1.30) < 1e-9 and math.abs(rl.v0f - 1.30) < 1e-9
+    and r0.T < 1 and r0.politeness < 0.1)
+  check('model: reckless keep-left pulls inward, others not', rl.keepRight < 0 and r0.keepRight == 0)
+  check('model: no driver, unknown style -> nil', S.model(nil) == nil and S.model({ style = 'x' }) == nil)
+  local seq, i = { 0.1, 0.5, 0.2, 0.9, 0.3 }, 0
+  local function rnd() i = i + 1 return seq[(i - 1) % #seq + 1] end
+  local all = {}
+  for _ = 1, 30 do local d = S.driver(S.merge({}), rnd, nil) all[#all + 1] = S.model(d) ~= nil end
+  local okAll = true for _, v in ipairs(all) do okAll = okAll and v end
+  check('model: every driver S.driver makes has one', okAll)
+end
+
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

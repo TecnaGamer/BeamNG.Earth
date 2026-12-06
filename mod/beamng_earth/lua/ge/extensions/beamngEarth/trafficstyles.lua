@@ -2132,6 +2132,79 @@ local function fleeScan()
 end
 M._fleeScan = fleeScan
 
+-- The API for another traffic mod (the add-on's API.md, version 1): the same drivers in traffic it draws and drives itself
+-- (hwTraffic: its model cars at every distance, its physics cars near the player). It never takes such a car over: no
+-- speed, no route, no respawn; only the driver, and in the car the stop line and the yellow light (sighook.lua).
+-- (In a block: the main chunk is near Lua's 200 locals.)
+do
+local guests = {}            -- vid -> driver: cars of another mod with our helpers in them (equip)
+local API = { version = 1 }
+
+-- Are the styles on (BeamNG.Earth's trafficStyles setting)?
+function API.enabled() return st.on == true end
+
+-- A new driver: rnd() -> [0, 1) the caller's (a seeded one keeps its runs repeatable), info the car's configuration
+-- data (Power, Weight ...) or nil. -> S.driver's table
+function API.driver(rnd, info)
+  if type(rnd) ~= 'function' and not (type(rnd) == 'table' and getmetatable(rnd) and getmetatable(rnd).__call) then
+    rnd = math.random
+  end
+  return S.driver(st, rnd, type(info) == 'table' and info or nil)
+end
+
+-- The driver in a car-following model's terms (styles.lua S.model): { v0f, T, politeness, keepRight }
+function API.model(d) return S.model(d) end
+
+-- Our helpers into a car another mod drives (d: its driver from API.driver; nil: a normal one). -> true when sent
+function API.equip(vid, d)
+  vid = tonumber(vid)
+  if not vid or not st.on then return false end
+  if cars[vid] then return false end                               -- (one of ours already)
+  d = type(d) == 'table' and d or { style = 'normal' }
+  local runYellow = st.runYellow and d.style == 'reckless'
+  local ok = send(vid, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = '
+    .. tostring(tonumber(S.STOP_BACK_M) or 0))
+  if ok then
+    guests[vid] = d
+    if st.log then pcall(LOG.note, vid, 'guestOn', { sty = d.style }) end
+  end
+  return ok
+end
+
+-- ... and out again (the car parked, deleted or given back to its mod's own driving)
+function API.unequip(vid)
+  vid = tonumber(vid)
+  if not vid or not guests[vid] then return false end
+  guests[vid] = nil
+  send(vid, '_tdsRunYellow = false _tdsStopBack = 0')
+  if st.log then pcall(LOG.note, vid, 'guestOff', {}) end
+  return true
+end
+
+function API.guests() return guests end
+
+-- How much traffic the adaptive amount wants here: { enabled, share } (share of the player's own amount, 0..1; 1 with
+-- it off)
+function API.amount()
+  local ng = package.loaded['beamngEarth/navgraph']
+  local okS, status = false, nil
+  if type(ng) == 'table' and type(ng.trafficStatus) == 'function' then okS, status = pcall(ng.trafficStatus) end
+  if not okS or type(status) ~= 'table' or not status.enabled or status.paused then return { enabled = false, share = 1 } end
+  local base, amount = tonumber(status.base), tonumber(status.applied) or tonumber(status.target)
+  if base == math.huge then base = tonumber(status.numGame) or amount end
+  if not base or base <= 0 or base ~= base or not amount or amount ~= amount then return { enabled = true, share = 1 } end
+  return { enabled = true, share = math.max(0, math.min(1, amount / base)) }
+end
+
+-- Every guest's helpers out (the styles switched off or unloaded)
+function M._unequipAll()
+  for vid in pairs(guests) do pcall(API.unequip, vid) end
+  guests = {}
+end
+
+M.api = API
+end
+
 local function tick()
   local gt = rawget(_G, 'gameplay_traffic')
   if not (gt and gt.getTrafficData) then return end
@@ -2505,6 +2578,7 @@ function M.setEnabled(on, fromWindow)
     if st.log and not LOG.file() then pcall(LOG.start, st) end
   else
     restoreAll('off')
+    pcall(M._unequipAll)
     if win then win[0] = false end
   end
   refreshHooks()
@@ -3018,6 +3092,7 @@ end
 
 function M.onExtensionUnloaded()
   restoreAll('unloaded')
+  pcall(M._unequipAll)
 end
 
 return M

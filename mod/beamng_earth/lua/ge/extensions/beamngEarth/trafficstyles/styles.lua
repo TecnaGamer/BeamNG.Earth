@@ -406,6 +406,38 @@ function S.driver(st, rnd, car)
   return d
 end
 
+-- A driver in a car-following model's terms (IDM and MOBIL lane changes), for traffic another mod draws and drives
+-- (hwTraffic, API.md): the same calm, normal and reckless drivers at every distance.
+--   v0f         desired speed as a share of the posted limit: calm the share it keeps under, normal its km/h over at
+--               MODEL_REF_KMH, reckless from its aggression (MODEL.reckless.over)
+--   T           time gap factor, on the model's own gap
+--   politeness  MOBIL politeness (0 selfish .. 0.5 courteous)
+--   keepRight   pull toward the outer lane (m/s^2 of the model's lane-change gain; negative: the inner lane)
+S.MODEL = {
+  calm = { T = 1.25, politeness = 0.5, keepRight = 0.3 },
+  normal = { T = 1.0, politeness = 0.3, keepRight = 0.1 },
+  reckless = { T = 0.7, politeness = 0.05, keepRight = 0, keepLeft = -0.2, over = { 1.15, 1.30 } },
+}
+S.MODEL_REF_KMH = 100
+
+-- d: S.driver's table -> { v0f, T, politeness, keepRight } (nil for no driver)
+function S.model(d)
+  if type(d) ~= 'table' then return nil end
+  local m = S.MODEL[d.style]
+  if not m then return nil end
+  local v0f
+  if d.style == 'calm' then
+    v0f = 1 - (tonumber(d.under) or 0)
+  elseif d.style == 'normal' then
+    v0f = 1 + (tonumber(d.overRoad) or 0) * S.KMH / S.MODEL_REF_KMH
+  else
+    local a = S.DEFAULTS.reckless.aggression
+    local u = clamp(((tonumber(d.aggression) or a[1]) - a[1]) / math.max(1e-6, a[2] - a[1]), 0, 1)
+    v0f = lerp(m.over, u)
+  end
+  return { v0f = v0f, T = m.T, politeness = m.politeness, keepRight = d.keepLeft and m.keepLeft or m.keepRight }
+end
+
 -- The weather's factor on the calm and normal drivers' cap: rain and snow 0..1. -> 0.6..1
 function S.weatherFactor(rain, snow)
   return clamp(1 - 0.15 * (tonumber(rain) or 0) - 0.30 * (tonumber(snow) or 0), 0.6, 1)
