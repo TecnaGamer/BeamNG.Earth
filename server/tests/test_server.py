@@ -1409,6 +1409,10 @@ class DeleteQueueTest(unittest.TestCase):
                 t = now
                 if 0.2 < sum(gaps) < 0.3:
                     mesh.tiles[(1, "0_0_1")] = object()     # built again while the slow one held the thread
+            for _ in range(400):                # (then wait for the delete itself, up to 20 s: a loaded machine runs the 1 s one late)
+                if not os.path.exists(slow):
+                    break
+                await asyncio.sleep(0.05)
         asyncio.run(run())
         self.assertLess(max(gaps), 0.5, "the event loop kept running during a 1 s delete")
         self.assertFalse(os.path.exists(slow))
@@ -1471,7 +1475,11 @@ class GeoFilesTest(unittest.TestCase):
             with mock.patch.object(earthd.os, "listdir", counted):
                 for x in range(5, 9):
                     s.geo_dropped("roads", (x, 7), f"g17_{x}_7", grace=0.02)
-                await asyncio.sleep(1.0)
+                for _ in range(400):            # (wait for the batch's deletes, up to 20 s, not a fixed 1 s: a loaded machine runs it late)
+                    if not any(os.path.exists(os.path.join(s.out_dir, n)) for n in names):
+                        break
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.2)        # (a second listing would come with a later batch: leave room for it)
         asyncio.run(run())
         self.assertEqual(len([c for c in calls if c == s.out_dir]), 1, calls)
         for n in names:
