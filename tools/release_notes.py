@@ -35,7 +35,7 @@ def changelog_section(version, text=None):
             text = f.read()
     number, _, kind = version.partition("-")
     # exact release kind: "1.11.1" must not take the "## 1.11.1 beta" section (its downloads are v1.11.1-beta, not v1.11.1)
-    tail = r" " + re.escape(kind) + r"(?:\s+\(.*)?" if kind else r"(?:\s+\(.*)?"  # then only the optional "(date)"
+    tail = r" " + re.escape(kind) + r"(?:[ \t]+\(.*)?[ \t]*" if kind else r"(?:[ \t]+\(.*)?[ \t]*"  # then only the optional "(date)"
     head = re.compile(r"^## " + re.escape(number) + tail + r"$", re.M)
     m = head.search(text)
     if not m:
