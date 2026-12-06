@@ -399,6 +399,481 @@
    "format": "BC7",
    "role": "color"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_a.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_a.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_a.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_a.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_a.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_a.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_b.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_b.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_b.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_b.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_c.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_c.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_c.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_c.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_c.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_c.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_d.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_d.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_d.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_d.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_d.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_apt_d.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_bloque.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_bloque.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_bloque.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_bloque.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_bloque.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_bloque.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_casa50.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_casa50.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_casa50.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_casa50.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_casa50.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_casa50.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_church.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_church.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_church.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_church.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_church.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_church.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_concrete.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_concrete.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_concrete.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_concrete.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_condo.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_condo.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_condo.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_condo.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_condo.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_condo.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_apt.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_apt.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_apt.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_apt.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_apt.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_apt.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_brick70.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_brick70.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_brick70.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_brick70.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_brick70.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_brick70.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_low.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_low.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_low.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_low.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_low.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_low.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_mod.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_mod.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_mod.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_mod.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_mod.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_mod.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_old.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_old.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_old.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_old.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_old.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_facade_old.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_a.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_a.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_a.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_a.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_a.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_a.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_b.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_b.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_b.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_b.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_c.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_c.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_c.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_c.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_c.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_c.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_d.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_d.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_d.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_d.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_d.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_low_d.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_metal.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_metal.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_metal.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_metal.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_a.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_a.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_a.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_a.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_a.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_a.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_b.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_b.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_b.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_b.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_c.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_c.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_c.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_c.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_c.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_c.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_d.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_d.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_d.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_d.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_d.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_old_d.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_plaster.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_plaster.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_plaster.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_plaster.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_poblacion.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_poblacion.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_poblacion.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_poblacion.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_poblacion.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_poblacion.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_flat.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_flat.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_flat.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_flat.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_tile.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_tile.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_tile.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_tile.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_zinc.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_zinc.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_zinc.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_roof_zinc.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_strip.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_strip.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_strip.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_strip.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_strip.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_strip.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_super.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_super.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_super.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_super.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_super.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_super.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_torre.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_torre.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_torre.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_torre.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_torre.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_torre.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_trim.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_trim.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_trim.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_trim.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_a.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_a.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_a.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_a.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_a.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_a.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_b.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_b.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_b.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_b.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_b.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/citypacks/scl/bne_citypack_scl_upkeep_b.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/cliff/arid_far.normal.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/cliff/arid_far.normal.webp",
    "format": "BC5",

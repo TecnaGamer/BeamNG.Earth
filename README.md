@@ -805,6 +805,9 @@ The repository contains only code; all map data is downloaded at runtime and cac
   information licensed under the Open Government Licence - British Columbia).
 - Roads, buildings, water and places: Overture Maps / OpenStreetMap contributors (lane counts, widths and speed limits from OpenStreetMap via OSM US Layercake); trees from a
   canopy height model; airports from OurAirports.
+- City packs' buildings (opt-in, `BNE_CITY_PACKS`): Santiago de Chile's floors per footprint from Google Open
+  Buildings 2.5D Temporal (CC BY 4.0); its zone cells, outline, heritage polygons, axis, supermarkets and parks from
+  OpenStreetMap contributors and Overture Maps (ODbL; `server/data/citypacks/scl/NOTICE.md`).
 - Oil wells and refineries: OpenStreetMap contributors (ODbL; the bundled `oil_wells.npz` and `refineries.npz`).
 - Highway signs: OpenStreetMap contributors (ODbL; exit and overhead destinations and mile references, rebuilt
   weekly from the planet by the BeamNG.Earth-data repo); lettering: the Roadgeek 2014 font (MIT, Sammi De Guzman);

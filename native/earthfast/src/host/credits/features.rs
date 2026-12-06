@@ -160,6 +160,7 @@ impl<'py> Sources<'py> {
                 ("threedbag", "credited_near", "roof:3dbag"),
                 ("nycmassing", "credited_near", "bld:nyc-3d"),
                 ("bdtopo", "credited_near", "bld:bdtopo-fr"),
+                ("citypackbuildings", "credited_near", "bld:citypack-openbuildings"),
                 ("roadz", "hk_credited_near", "roadz:hk"),
             ] {
                 if module == "bdtopo" && attr(&md, "bdtopo").is_none() {
