@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -44,11 +45,13 @@ log.write("EOF\n")
 class Conn:
     def __init__(self):
         self.sent = []
+        self.sent_at = []                   # (monotonic time of each send, taken in the sending thread)
         self.closing = False
         self.cv = threading.Condition()
 
     def send(self, m):
         with self.cv:
+            self.sent_at.append(time.monotonic())
             self.sent.append(m)
             self.cv.notify_all()
 
@@ -231,16 +234,40 @@ class LiveAudioTest(unittest.TestCase):
         self.clock.t += liveaudio.LIVE_RESET_S + 1
         self.assertIn("5 s", die_once()["reason"])
 
-    def test_reason_waits_for_late_stderr(self):
-        # the child has exited but its last stderr line arrives 0.5 s later (a loaded box): the reason is still
-        # the stderr text, not "weathersynth exited (3)"
+    def exited_with_late_stderr(self, stderr_gate):
+        """(Proc, joined): a child that has exited (3, stdout at EOF) whose one stderr line comes once
+        stderr_gate(joined) returns. joined is set, joined.at its monotonic time, when the stdout reader starts its
+        wait for the stderr reader (liveaudio's threading watched here: a thread is known by its target, so a join
+        of any other thread, or by any other thread, does not count)."""
+        joined = threading.Event()
+        joined.at = None
+
+        class Watched(threading.Thread):
+            def __init__(s, *a, target=None, **k):
+                s.role = getattr(target, "__name__", None)
+                super().__init__(*a, target=target, **k)
+
+            def join(s, timeout=None):
+                if s.role == "_stderr" and getattr(threading.current_thread(), "role", None) == "_stdout":
+                    if joined.at is None:
+                        joined.at = time.monotonic()
+                    joined.set()
+                return super().join(timeout)
+        watched = types.ModuleType("threading")
+        watched.__dict__.update(threading.__dict__)
+        watched.Thread = Watched
+        p = mock.patch.object(liveaudio, "threading", watched)
+        p.start()
+        self.addCleanup(p.stop)
+
         class Pipe:
-            def __init__(s, lines, delay=0.0):
-                s.lines, s.delay = list(lines), delay
+            def __init__(s, lines, gate=None):
+                s.lines, s.gate = list(lines), gate
 
             def readline(s):
                 if s.lines:
-                    time.sleep(s.delay)
+                    if s.gate:
+                        s.gate()
                     return s.lines.pop(0)
                 return b""
 
@@ -248,20 +275,55 @@ class LiveAudioTest(unittest.TestCase):
                 pass
 
         class Proc:
-            stdin = mock.Mock()
+            stdin = mock.Mock(write=lambda data: len(data))     # (a write returns the byte count: _writer slices by it)
             stdout = Pipe([])
-            stderr = Pipe([b"no audio device: ALSA said no\n"], 0.5)
+            stderr = Pipe([b"no audio device: ALSA said no\n"], lambda: stderr_gate(joined))
 
             def wait(s, timeout=None):
                 return 3
+        return Proc, joined
 
+    def start_failing(self, Proc):
         la = liveaudio.LiveAudio(call=lambda fn, *a: fn(*a), binary="weathersynth", clock=self.clock,
                                  popen=lambda *a, **k: Proc())
+        self.addCleanup(la.stop)
         c = Conn()
         la.on_message(c, {"mode": "live"})
-        self.assertTrue(c.wait(1))
+        return c
+
+    def test_reason_waits_for_late_stderr(self):
+        # The child has exited but its last stderr line arrives later (a loaded box): the reason is still the stderr
+        # text, not "weathersynth exited (3)". The line comes only once the stdout reader waits for the stderr reader
+        # (an event, not a sleep from the start that the scheduling can stretch past the wait: gate 2 of train-1112,
+        # 2026-12-05, got "weathersynth exited (3)" from a 0.5 s sleep against the 2 s wait). A reader that does not
+        # wait never gets it in time, however its threads are scheduled. The wait is raised here so that no
+        # scheduling delay can end it first; its real length (and that it ends) is test_reason_does_not_wait_forever's.
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def gate(joined):
+            while not (joined.wait(0.05) or done.is_set()):
+                pass
+        Proc, joined = self.exited_with_late_stderr(gate)
+        with mock.patch.object(liveaudio, "STDERR_JOIN_S", 60.0):
+            c = self.start_failing(Proc)
+            self.assertTrue(c.wait(1, timeout=60))
         self.assertIn("no audio device", c.states("failed")[-1]["reason"])
-        la.stop()
+
+    def test_reason_does_not_wait_forever(self):
+        # stderr never ends (a grandchild holding the pipe): the reason is the exit code after the stderr wait, not
+        # never. The wait's length is a literal here (not STDERR_JOIN_S, which the other test raises), measured from
+        # the moment the stdout reader starts it to the moment the reason is sent (both in the product's threads).
+        self.assertGreaterEqual(liveaudio.STDERR_JOIN_S, 1.5, "time for a loaded box's last stderr line")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        Proc, joined = self.exited_with_late_stderr(lambda joined: release.wait(120))
+        c = self.start_failing(Proc)
+        self.assertTrue(c.wait(1, timeout=liveaudio.STDERR_JOIN_S + 30), "the reason never came")
+        sent = c.sent_at[0]                 # (when the stdout reader sent it, not when this thread woke)
+        self.assertTrue(joined.is_set(), "no wait for the stderr reader")
+        self.assertGreaterEqual(sent - joined.at, 1.5, "the stderr wait was cut short")
+        self.assertIn("weathersynth exited (3)", c.states("failed")[-1]["reason"])
 
     def test_oserror_retries(self):
         calls = []

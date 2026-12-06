@@ -2,7 +2,7 @@
  "about": "The CIP build players read (cdn.json \"cip\": latest.json of the release) and the code inputs it was built with (its cells.index.json inputs), for server/tests/test_cip_pin.py: the server's cip.code_inputs() under dem_cdn must equal code, or code with bump.code laid over it (a key null: removed). A change of the code inputs without a rebuild makes every player refuse the build (cip.Archive._check) and read the sources: record it as bump (sha, why, code) on purpose, or rebuild (cip.yml with code_ref at the change) and set build / code / data from the new index with bump null.",
  "release": "2026-11-18.0",
  "dem_cdn": "0.0.13",
- "build": "77daf2a0b48781b2",
+ "build": "4bfd5eeae3886d66",
  "code": {
   "canopy": "v2-ml3",
   "cip": [
@@ -10,7 +10,9 @@
    2
   ],
   "dem": [
-   1
+   2,
+   "mt:0.0.13",
+   "f858b3afb604ec39"
   ],
   "layer_versions": {
    "roads": 10
@@ -18,8 +20,10 @@
   "lidar": {
    "cell": 2,
    "dem": [
-    4,
-    15
+    5,
+    15,
+    "mt:0.0.13",
+    "f858b3afb604ec39"
    ],
    "gaps": true,
    "lz": 2,
@@ -102,6 +106,12 @@
   "lidar": "skip",
   "osmtags": "2026-11-27T13:16:57Z",
   "pins": {
+   "dedecks": {
+    "built": "2026-11-23",
+    "data": "https://tiles.tgforever.net/data/dedecks/2026_11_23-3a413272bdb5",
+    "key": null,
+    "sha256": "74c4e48aba54aaed893904b1bd824b2fc6518fd48ae4d97046e922e9961180c4"
+   },
    "fra": {
     "built": "2026-11-27T12:35:15Z",
     "data": "https://tiles.tgforever.net/data/fra/2026_11_27T12_35_15Z-b757848e211b",
@@ -168,53 +178,5 @@
   "scope": "content",
   "zstd": 17
  },
- "bump": {
-  "sha": "f0154bc19",
-  "why": "D2 (8ac2a965d, f0154bc19, in dev.665): dem.ELEVATION_ID 2 with SOURCE_ID and source_cache_id() in \"dem\", DECODED_VERSION 5 in \"lidar\".dem; build 77daf2a0b48781b2 (code_ref 1c44ddf8c) is refused by dev.665+ until a rebuild at code with tools/build_cip.py's dem_switch (tq228)",
-  "code": {
-   "dem": [
-    2,
-    "mt:0.0.13",
-    "f858b3afb604ec39"
-   ],
-   "lidar": {
-    "lz": 2,
-    "roadz": 3,
-    "native": [
-     102,
-     107
-    ],
-    "params": {
-     "LIDAR_DENSITY": 0.5,
-     "LIDAR_MAX_DEPTH": 14,
-     "LIDAR_NODES_MAX": 160,
-     "LIDAR_STEP_M": 4.0,
-     "LIDAR_PAD_M": 2.0,
-     "LIDAR_MAX_GRADE": 0.1,
-     "LIDAR_DATASETS": 2,
-     "BOX_STEP_M": 40.0,
-     "MASK_M": 8.0,
-     "DATUM_MIN_PTS": 50,
-     "DATUM_MAX_MAD_M": 2.0,
-     "CLIP_PAD_M": 60.0,
-     "DEM_ZOOM": 15,
-     "LIDAR_GAP_RISE_M": 3.0,
-     "LIDAR_GAP_END_TOL_M": 1.5,
-     "LIDAR_GAP_MISS": 1,
-     "LIDAR_GAP_MIN_M": 8.0,
-     "APPROACH_END_TOL_M": 1.0,
-     "APPROACH_REJOIN_M": 0.3,
-     "APPROACH_MIN_DEV_M": 0.5
-    },
-    "gaps": true,
-    "dem": [
-     5,
-     15,
-     "mt:0.0.13",
-     "f858b3afb604ec39"
-    ],
-    "cell": 2
-   }
-  }
- }
+ "bump": null
 }

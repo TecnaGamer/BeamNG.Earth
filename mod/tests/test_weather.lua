@@ -209,6 +209,50 @@ check(W.sunDimFor(-1) == 1 and W.sunDimFor(2) == W.sunDimFor(1), 'sun: the facto
 check(W.sunDimFor(0.2) > 0.9, 'sun: a few clouds barely dim it')
 near(b.sunDim, W.sunDimFor(1), 1e-12, 'Baltimore overcast: dimmed sun')
 near(wt.sunDim, W.sunDimFor(0.43), 1e-12, 'Whitney: 43 % deck')
+
+-- the combined light floor (tq349: Overcast read as dusk and Thunderstorm as night by day; the deck's sun dimming, the
+-- storm gloom's sun cut and the absorbing Mie haze stacked on the engine's own volumetric-deck dimming): by day the sun
+-- factor written stays above a floor, and the haze's extinction multiplier stays below a cap. Thresholds sit between
+-- the old constants (overcast 0.26 / x30.75, storm 0.13 / x120) and the defaults (0.61 / x1, 0.35 / x40) with margin.
+do
+  local function extK(g)
+    for _, lv in ipairs(W.FOG_TINT) do
+      if lv.field == 'atmoMieExtinction' then return tonumber(W.tintValue(lv, '1', g)) end
+    end
+  end
+  local realOvercast = { code = 3, cover = { low = 100, mid = 100, high = 40 }, visM = 20000, rainMmH = 0,
+    wind = { ms = 4, fromDeg = 200, gustMs = 7 }, slTempC = 2 }
+  local cases = {
+    { 'preset overcast', W.targets(W.presetMsg('overcast')), 0.5, 2 },
+    { 'real overcast (cover 100)', W.targets(realOvercast), 0.5, 2 },
+    { 'Baltimore overcast', b, 0.5, 2 },
+    { 'preset storm', W.targets(W.presetMsg('storm')), 0.3, 60 },
+  }
+  for _, cs in ipairs(cases) do
+    local name, t, floorX, capY = cs[1], cs[2], cs[3], cs[4]
+    local f = W.sunFactorFor(t.sunDim, t.gloom, 1)
+    check(f >= floorX, 'light floor: ' .. name .. ' sun factor by day ' .. string.format('%.3f', f) .. ' >= ' .. floorX)
+    local k = extK(t.fogGrey)
+    check(k and k <= capY, 'light floor: ' .. name .. ' Mie extinction x' .. tostring(k) .. ' <= x' .. capY)
+  end
+  -- (the haze still scatters no more than it extinguishes: absorption = extinction - scattering >= 0)
+  check(W.FOG_MIE_EXT_K >= W.FOG_MIE_SCAT_K, 'light floor: Mie extinction multiplier >= scattering multiplier')
+  -- the floor is a daytime one: none at night, and it never lowers a brighter factor
+  local st = W.targets(W.presetMsg('storm'))
+  near(W.sunFactorFor(st.sunDim, st.gloom, 0), st.sunDim * (1 - W.GLOOM_SUN * st.gloom), 1e-12, 'light floor: none at night')
+  near(W.sunFactorFor(1, 0, 1), 1, 1e-12, 'light floor: a clear sky keeps the full sun')
+  -- each lever is read at call time (the console A/B: set the field, setPresetChoice again)
+  local keep = { W.SUN_FACTOR_FLOOR, W.FOG_MIE_EXT_K, W.SUN_DIM_MAX, W.FOG_GREY_DECK }
+  W.SUN_FACTOR_FLOOR = 0.9
+  near(W.sunFactorFor(st.sunDim, st.gloom, 1), 0.9, 1e-12, 'lever: SUN_FACTOR_FLOOR read at call time')
+  W.FOG_MIE_EXT_K = 7
+  near(extK(1), 7, 1e-9, 'lever: FOG_MIE_EXT_K read at call time')
+  W.SUN_DIM_MAX = 0.5
+  near(W.targets(W.presetMsg('overcast')).sunDim, 0.5, 1e-12, 'lever: SUN_DIM_MAX read at call time')
+  W.FOG_GREY_DECK = 0.4
+  near(W.targets(W.presetMsg('overcast')).fogGrey, 0.4, 1e-12, 'lever: FOG_GREY_DECK read at call time')
+  W.SUN_FACTOR_FLOOR, W.FOG_MIE_EXT_K, W.SUN_DIM_MAX, W.FOG_GREY_DECK = keep[1], keep[2], keep[3], keep[4]
+end
 near(wt.coverage, W.coverageFor(0.43), 1e-12, 'Whitney: 43 % mid deck')
 check(wt.coverage > 0.9 and wt.coverage < 1.1, 'Whitney: partly cloudy on the curve')
 near(wt.cirrusCoverage, 0.3, 1e-12, 'Whitney cirrus')
@@ -395,8 +439,9 @@ check(W.getMode() == 'real' and #toasts == 0 and env.hooks > 100, 'our own write
 run(40)
 check(env.cirrusCov == 0 and env.cirrusDen == 0, 'clearing high cloud disables the cirrus pass exactly')
 -- (times the storm light's gloom: phase B)
-local gl = 1 - W.GLOOM_SUN * W.gloomFor(1, W._cur().rainMmH, 0)
-check(sunB() >= 1.2 * W.sunDimFor(1) * gl - 0.02 and sunB() < 1.2 * (W.sunDimFor(1) + 0.1) * gl,
+-- (and the daytime floor, sunFactorFor: the stub has no time of day, so full day)
+local glm = W.gloomFor(1, W._cur().rainMmH, 0)
+check(sunB() >= 1.2 * W.sunFactorFor(W.sunDimFor(1), glm, 1) - 0.02 and sunB() < 1.2 * W.sunFactorFor(W.sunDimFor(1) + 0.1, glm, 1),
   'sun dimmed under the overcast deck: ' .. tostring(sunB()))
 local sunWrites = sun.applied
 run(10)
@@ -508,7 +553,10 @@ check(#saved == 1 and saved[1] == 'weatherMode=manual', 'manual saved as the set
 check(#toasts == nToasts + 1 and toasts[#toasts][2].title == 'BeamNG.Earth weather'
   and toasts[#toasts][2].msg:find('Off', 1, true) and not toasts[#toasts][2].msg:find('BWM', 1, true), 'one toast')
 check(rain.hidden == true and snow.hidden == true, 'manual: precipitation hidden')
-near(sunB(), 1.2, 1e-6, 'manual: the level\'s sun brightness restored')
+-- (the brightness the other mod set above, 0.9, was the sky's value when the weather came on again: the base since, not
+-- the 1.2 from before; Codex r349 P2-2. Then the level's 1.2 again, set while the weather is off, for what follows)
+near(sunB(), 0.9, 1e-6, 'manual: the sun brightness from before the weather came on again restored')
+sun:setField('brightness', 0, '1.2')
 check(W.statusLine():find('off, changed in the game', 1, true) ~= nil, 'status line says why')
 local nCover = env.calls.cover
 W.onEnvironmentChanged({ cloudCover = 0.1 })
@@ -989,7 +1037,7 @@ sun:setField('atmoMiePhaseG', 0, '0.8')
 W.setPresetChoice('storm')
 run(1)
 local ms = { tostring(sun:getField('atmoMieScattering')):match('^(%S+) (%S+) (%S+)$') }
-check(#ms == 3 and math.abs(ms[1] - 0.004 * W.FOG_TINT[1].k) < 1e-6 and math.abs(tonumber(sun:getField('atmoMiePhaseG')) - 0.2) < 1e-6,
+check(#ms == 3 and math.abs(ms[1] - 0.004 * W.FOG_MIE_SCAT_K) < 1e-6 and math.abs(tonumber(sun:getField('atmoMiePhaseG')) - 0.2) < 1e-6,
   'storm: the atmosphere\'s Mie haze up by FOG_TINT (three components kept), a flatter phase: ' .. tostring(sun:getField('atmoMieScattering')))
 beamngEarth_map3d = { isActive = function() return true end }
 run(1)
@@ -1046,8 +1094,10 @@ W.setMode('preset')
 W.setChangeSpeed(0)
 W.setPresetChoice('storm')
 run(1)
-local wantEV = 0.5 - W.stormEV(W._cur().gloom, 1)      -- (the engine's EV: higher = darker)
-check(math.abs(hdr.exposureBiasEV - wantEV) < 0.05 and hdr.exposureBiasEV > 1.5, 'storm: the bias raised (darker) over the player\'s 0.5: '
+-- (the engine's EV: higher = darker; the gloom's stormEV with the exposure compensation, tq349 round 2)
+local cg = W._cur()
+local wantEV = 0.5 - W.exposureEVFor(cg.gloom, W.sunFactorFor(cg.sunDim, cg.gloom, 1), cg.deck, 1)
+check(math.abs(hdr.exposureBiasEV - wantEV) < 0.05 and hdr.exposureBiasEV > 1.0, 'storm: the bias raised (darker) over the player\'s 0.5: '
   .. tostring(hdr.exposureBiasEV))
 W.setStormLight(false)
 run(1)
@@ -1228,6 +1278,460 @@ do
   W.setWetGrip(false)
   check(W.serverWetGrip() == false, 'grip source: Wet road grip off')
   W.setWetGrip(true)
+end
+
+-- tq349: a Lua reload (Ctrl+L: extensions.lua unloads every extension, then loads a fresh module) while the storm's
+-- haze and sun dimming are on. The sky object keeps what was written; the fresh module takes the sky's values as its
+-- base, so the old module must put the level's own values back as it unloads, or the haze is multiplied again
+-- (x120 on x120) and the sun dimmed twice.
+do
+  sun:setField('atmoMieExtinction', 0, '0.0044 0.0044 0.0044')
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(2)
+  local function ext1() return tonumber(tostring(sun:getField('atmoMieExtinction')):match('^(%S+)')) end
+  local st = W.targets(W.presetMsg('storm'))
+  local k1, b1 = ext1(), sunB()
+  near(k1, 0.0044 * W.FOG_MIE_EXT_K, 1e-6, 'reload: tinted before')
+  W.onExtensionUnloaded()
+  package.loaded['beamngEarth/weather'] = nil
+  W = require('beamngEarth/weather')
+  weatherExt = W
+  W.onClientStartMission()
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(W.GRACE_S + 2)
+  near(ext1(), k1, 1e-6, 'reload: the haze from the sky\'s own value, not compounded: ' .. tostring(ext1()))
+  near(sunB(), b1, 1e-3, 'reload: the sun dimmed from the level\'s own brightness, not twice: ' .. tostring(sunB()))
+  near(b1, 1.2 * W.sunFactorFor(st.sunDim, st.gloom, 1), 0.03, 'reload: the storm\'s sun factor')
+end
+
+-- tq349 round 2: the exposure compensation (the broker A/B: with the veil gone the auto exposure did not make up for the
+-- light the deck takes; exposureBiasEV held only the gloom's). Runtime first (the player's GraphicEVCompensation 0.5 under
+-- it, the engine's EV higher = darker), then the pure function.
+do
+  settings = { getValue = function(k) if k == 'GraphicEVCompensation' then return 0.5 end end }
+  local function bias() return hdr.exposureBiasEV end
+  local keep = { W.EV_COMP_K, W.EV_COMP_MAX, W.CLOUD_DIM_EST, W.SUN_DIM_MAX, W.SUN_FACTOR_FLOOR }
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('overcast')
+  run(2)
+  local c = W._cur()
+  local gloomOnly = 0.5 - W.stormEV(c.gloom, 1)
+  -- (EV_COMP_K 0.13, A/B round 2: comp +0.22 over the gloom's -0.30, net -0.08: about the player's own value)
+  check(bias() < gloomOnly - 0.15, 'ev comp: overcast by day brighter than the gloom alone: ' .. tostring(bias()) .. ' < '
+    .. gloomOnly .. ' - 0.15')
+  check(math.abs(bias() - 0.5) < 0.15, 'ev comp: overcast by day ends near the player\'s own value: ' .. tostring(bias()))
+  local b1 = bias()
+  -- the levers at the next apply (no retarget)
+  W.EV_COMP_K = 0
+  run(1)
+  near(bias(), gloomOnly, 1e-3, 'ev comp: EV_COMP_K = 0 gives the look before (the gloom alone) at the next apply')
+  W.EV_COMP_K = keep[1]; W.EV_COMP_MAX = 0
+  run(1)
+  near(bias(), gloomOnly, 1e-3, 'ev comp: EV_COMP_MAX = 0 too')
+  W.EV_COMP_MAX = keep[2]; W.CLOUD_DIM_EST = 0.8
+  run(1)
+  check(bias() < b1 - 0.05, 'ev comp: CLOUD_DIM_EST read at the next apply: ' .. tostring(bias()) .. ' < ' .. b1)
+  W.CLOUD_DIM_EST = keep[3]
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: back with the default')
+  -- the sun constants go through targets(): after setPresetChoice the old look loses more light, so more compensation
+  W.SUN_DIM_MAX, W.SUN_FACTOR_FLOOR = 0.7, 0
+  W.setPresetChoice('overcast')
+  run(1)
+  c = W._cur()
+  near(bias(), 0.5 - W.exposureEVFor(c.gloom, W.sunFactorFor(c.sunDim, c.gloom, 1), c.deck, 1), 1e-3,
+    'ev comp: the old sun constants after setPresetChoice')
+  check(bias() < b1, 'ev comp: the old sun constants lose more light: more compensation')
+  W.SUN_DIM_MAX, W.SUN_FACTOR_FLOOR = keep[4], keep[5]
+  W.setPresetChoice('overcast')
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: the defaults back')
+  -- night: none of it (the gloom's night share only). (With EV_COMP_K 0.13 overcast's day and night biases differ by
+  -- ~0.027 EV, under the production EV_EPS: the bias is rewritten only once it is EV_EPS off, so overcast's night bias
+  -- is checked to within EV_EPS; the storm, whose day and night differ by ~0.6 EV, is checked exactly.)
+  core_environment.getTimeOfDay = function() return { time = 0.5 } end
+  run(1)
+  c = W._cur()
+  near(bias(), 0.5 - W.stormEV(c.gloom, 0), W.EV_EPS, 'ev comp: none at night (overcast, within EV_EPS)')
+  W.setPresetChoice('storm')
+  run(1)
+  c = W._cur()
+  near(bias(), 0.5 - W.stormEV(c.gloom, 0), 1e-3, 'ev comp: none at night (storm: the gloom\'s night share only)')
+  core_environment.getTimeOfDay = nil
+  W.setPresetChoice('overcast')
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: by day again')
+  -- the storm light off: the player's own value (no exposure change at all, as before)
+  W.setStormLight(false)
+  run(1)
+  check(bias() == 0.5, 'ev comp: storm light off, the player\'s own value: ' .. tostring(bias()))
+  W.setStormLight(true)
+  run(1)
+  -- a reload (Ctrl+L) does not compound it: the bias is written absolute over the player's value, given back on unload
+  W.onExtensionUnloaded()
+  check(bias() == 0.5, 'ev comp: unload gives the player\'s own value back: ' .. tostring(bias()))
+  package.loaded['beamngEarth/weather'] = nil
+  W = require('beamngEarth/weather')
+  weatherExt = W
+  W.onClientStartMission()
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('overcast')
+  run(W.GRACE_S + 2)
+  near(bias(), b1, 1e-3, 'ev comp: after a reload the same bias, not compounded: ' .. tostring(bias()))
+  hdr.exposureBiasEV = 3      -- (a stale bias left by a crashed unload: still written absolute, not added to)
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: a stale bias is overwritten, not added to')
+  -- clear: nothing to compensate, the player's own value; after the default fade too (Codex r349 P3: the exponential
+  -- approach never reaches a gloom of exactly 0, and a bias under EV_EPS off the player's value used to stay)
+  W.setPresetChoice('clear')
+  run(2)
+  check(bias() == 0.5, 'ev comp: clear, the player\'s own value: ' .. tostring(bias()))
+  W.setPresetChoice('storm')
+  run(2)
+  check(bias() > 1, 'ev comp: a storm again before the faded clear: ' .. tostring(bias()))
+  W.setChangeSpeed(W.LERP_S)
+  W.setPresetChoice('clear')
+  run(3 * W.LERP_S)
+  check(bias() == 0.5, 'ev comp: clear after the default fade, exactly the player\'s own value: ' .. tostring(bias()))
+  W.setChangeSpeed(0)
+  settings = nil
+end
+
+-- pure: 0 for a clear sky and at night, monotonic in the light lost, clamped, the old look reachable by constants
+do
+  near(W.evCompFor(1, 0, 1), 0, 1e-12, 'evCompFor: a clear sky 0')
+  near(W.evCompFor(0.3, 1, 0), 0, 1e-12, 'evCompFor: night 0')
+  near(W.evCompFor(0.3, 1, 0.5), 0.5 * W.evCompFor(0.3, 1, 1), 1e-12, 'evCompFor: times the daylight share')
+  local prev = -1
+  for i = 20, 0, -1 do
+    local v = W.evCompFor(0.05 + 0.95 * i / 20, 1, 1)
+    check(v >= prev - 1e-12 and v <= W.EV_COMP_MAX + 1e-12, 'evCompFor: monotonic and clamped (sun ' .. i .. ')')
+    prev = v
+  end
+  prev = -1
+  for i = 0, 20 do
+    local v = W.evCompFor(1, i / 20, 1)
+    check(v >= prev - 1e-12, 'evCompFor: monotonic in the deck (' .. i .. ')')
+    prev = v
+  end
+  -- (the light is floored at 1e-3: at EV_COMP_K 0.13 that is ~1.43 EV, under EV_COMP_MAX; a K of 1 reaches the cap)
+  near(W.evCompFor(1e-9, 1, 1), math.min(W.EV_COMP_MAX, -W.EV_COMP_K * math.log(1e-3 * W.cloudLightFor(1)) / math.log(2)),
+    1e-12, 'evCompFor: the light floored at 1e-3')
+  do
+    local k1 = W.EV_COMP_K
+    W.EV_COMP_K = 1
+    near(W.evCompFor(1e-9, 1, 1), W.EV_COMP_MAX, 1e-12, 'evCompFor: at most EV_COMP_MAX')
+    W.EV_COMP_K = k1
+  end
+  near(W.evCompFor(0.5, 0, 1), W.EV_COMP_K, 1e-12, 'evCompFor: EV_COMP_K per stop lost')
+  near(W.cloudLightFor(0), 1, 1e-12, 'cloudLightFor: no deck, all the light')
+  near(W.cloudLightFor(1), 1 - W.CLOUD_DIM_EST, 1e-12, 'cloudLightFor: a full deck')
+  near(W.exposureEVFor(0.4, 0.5, 1, 1), W.stormEV(0.4, 1) + W.evCompFor(0.5, 1, 1), 1e-12, 'exposureEVFor: the sum')
+  -- the presets by day (defaults, EV_COMP_K 0.13): overcast about neutral net (-0.08), a storm still darkens net (-1.04)
+  -- but less than the gloom alone (-1.37)
+  local function net(name)
+    local t = W.targets(W.presetMsg(name))
+    return W.exposureEVFor(t.gloom, W.sunFactorFor(t.sunDim, t.gloom, 1), t.deck, 1), W.stormEV(t.gloom, 1)
+  end
+  local ov, ovG = net('overcast')
+  local stm, stmG = net('storm')
+  check(math.abs(ov) < 0.15 and ov > ovG + 0.15, 'presets: overcast about neutral net, brighter than the gloom alone ('
+    .. ov .. ' vs ' .. ovG .. ')')
+  near(ov, -0.078, 0.01, 'presets: overcast net EV by day (comp +0.22 over -0.30)')
+  near(stm, -1.040, 0.01, 'presets: storm net EV by day (comp +0.33 over -1.37)')
+  check(stm < 0 and stm > stmG, 'presets: the storm still darker than neutral, less than the gloom alone (' .. stm .. ')')
+  check(stm < ov, 'presets: the storm darker than overcast')
+  near((net('clear')), 0, 1e-12, 'presets: clear 0')
+  -- each lever overridable (read at call time); 0 gives the look before
+  local k0, m0, d0 = W.EV_COMP_K, W.EV_COMP_MAX, W.CLOUD_DIM_EST
+  W.EV_COMP_K = 0
+  near(W.evCompFor(0.3, 1, 1), 0, 1e-12, 'lever: EV_COMP_K = 0, none')
+  W.EV_COMP_K = 0.5
+  near(W.evCompFor(0.5, 0, 1), 0.5, 1e-12, 'lever: EV_COMP_K read at call time')
+  W.EV_COMP_K, W.EV_COMP_MAX = k0, 0.1
+  near(W.evCompFor(0.01, 1, 1), 0.1, 1e-12, 'lever: EV_COMP_MAX read at call time')
+  W.EV_COMP_MAX, W.CLOUD_DIM_EST = m0, 0
+  near(W.evCompFor(1, 1, 1), 0, 1e-12, 'lever: CLOUD_DIM_EST = 0, a deck alone loses nothing')
+  W.CLOUD_DIM_EST = d0
+end
+
+-- Codex r349 P3: a console CLOUD_DIM_EXP <= 0 keeps cloudLightFor in (0, 1] (a negative exponent took it to 0 and below,
+-- and evCompFor's logarithm to NaN)
+do
+  local e0 = W.CLOUD_DIM_EXP
+  W.CLOUD_DIM_EXP = -1
+  for _, deck in ipairs({ 0, 0.25, 0.5, 1 }) do
+    local l = W.cloudLightFor(deck)
+    check(l > 0 and l <= 1, 'cloudLightFor: a negative exponent stays in (0, 1] (deck ' .. deck .. '): ' .. tostring(l))
+    local v = W.evCompFor(0.5, deck, 1)
+    check(v == v and v >= 0 and v <= W.EV_COMP_MAX, 'evCompFor: finite with a negative exponent (deck ' .. deck .. '): '
+      .. tostring(v))
+  end
+  W.CLOUD_DIM_EXP = 0
+  near(W.cloudLightFor(0), 1, 1e-12, 'cloudLightFor: exponent 0, still all the light with no deck')
+  W.CLOUD_DIM_EXP = e0
+end
+
+-- Codex r349 P2-3: the daylight share by the sun's elevation (beamngEarth_sky.sunElevationDeg over the time of day's
+-- date and place), not the civil clock: no floor and no compensation once the sun is down (17:00 EST in Stowe, Vermont
+-- on 5 December: the sun ~8.4 degrees under the horizon), the full share by ~8 degrees (15:00 there: ~9.3).
+do
+  local SKY = require('beamngEarth/sky')
+  local VT = { lat = 44.481853, lon = -72.727227 }
+  local function vtTod(h)
+    return { time = (h / 24 - 0.5) % 1, year = 2026, month = 12, day = 5, utcOffset = -5, latitude = VT.lat,
+      longitude = VT.lon }
+  end
+  near(SKY.sunElevationDeg(2026, 12, 5, 17, -5, VT.lat, VT.lon), -8.42, 0.05, 'VT 17:00: the sun under the horizon')
+  near(SKY.sunElevationDeg(2026, 12, 5, 15, -5, VT.lat, VT.lon), 9.31, 0.05, 'VT 15:00: the sun ~9 degrees up')
+  -- the ramp: 0 at and under DAY_ELEV_LO, 1 at and over DAY_ELEV_HI, smooth and monotonic between
+  check(W.dayShareElev(-10) == 0 and W.dayShareElev(-6) == 0, 'day share: none under civil twilight')
+  check(W.dayShareElev(9) == 1 and W.dayShareElev(15) == 1 and W.dayShareElev(90) == 1, 'day share: full from ~8 degrees')
+  near(W.dayShareElev(0), 0.3936, 1e-3, 'day share: the sun on the horizon')
+  near(W.dayShareElev(5), 0.8819, 1e-3, 'day share: the sun at 5 degrees')
+  local prev = -1
+  for el = -12, 20, 0.5 do
+    local v = W.dayShareElev(el)
+    check(v >= prev and v >= 0 and v <= 1, 'day share: monotonic in the elevation (' .. el .. ')')
+    prev = v
+  end
+  check(W.dayShareElev(nil) == 1, 'day share: no elevation, day')
+  -- the time of day's table: the elevation when it has a date and place, else the civil curve
+  local d17, el17 = W.dayShareOfTod(vtTod(17), SKY.sunElevationDeg)
+  check(d17 == 0 and el17 < -8, 'VT 17:00: no daylight share (' .. tostring(d17) .. ', ' .. tostring(el17) .. ')')
+  check(W.dayShareOfTod(vtTod(15), SKY.sunElevationDeg) == 1, 'VT 15:00: the full share')
+  check(W.dayShareOfTod(vtTod(12), SKY.sunElevationDeg) == 1, 'VT noon: the full share')
+  near(W.dayShareOfTod(vtTod(17), nil), W.dayShare(vtTod(17).time), 1e-12, 'no elevation function: the civil curve')
+  near(W.dayShareOfTod({ time = 0.2 }, SKY.sunElevationDeg), W.dayShare(0.2), 1e-12, 'no date or place: the civil curve')
+  check(W.dayShareOfTod(nil, SKY.sunElevationDeg) == 1, 'no time of day: day')
+  -- the pure functions at that share: no floor lift, no compensation
+  local t = W.targets(W.presetMsg('overcast'))
+  near(W.evCompFor(W.sunFactorFor(t.sunDim, t.gloom, d17), t.deck, d17), 0, 1e-12, 'VT 17:00 overcast: no compensation')
+  local ts = W.targets(W.presetMsg('storm'))
+  near(W.sunFactorFor(ts.sunDim, ts.gloom, d17), ts.sunDim * (1 - W.GLOOM_SUN * ts.gloom), 1e-12,
+    'VT 17:00 storm: no floor lift')
+  check(W.sunFactorFor(ts.sunDim, ts.gloom, 1) > W.sunFactorFor(ts.sunDim, ts.gloom, d17), 'storm: the floor lifts by day')
+  -- the runtime: the storm at VT 15:00 as at noon, at 17:00 the night's bias and an unfloored sun
+  settings = { getValue = function(k) if k == 'GraphicEVCompensation' then return 0.5 end end }
+  beamngEarth_sky.sunElevationDeg = SKY.sunElevationDeg
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  local function at(h) core_environment.getTimeOfDay = function() return vtTod(h) end; run(1) end
+  at(12)
+  local c = W._cur()
+  local noonBias, noonSun = hdr.exposureBiasEV, sunB()
+  near(noonBias, 0.5 - W.exposureEVFor(c.gloom, W.sunFactorFor(c.sunDim, c.gloom, 1), c.deck, 1), 1e-3, 'VT noon storm bias')
+  at(15)
+  near(hdr.exposureBiasEV, noonBias, 1e-3, 'VT 15:00 storm: the noon bias (the full compensation)')
+  near(sunB(), noonSun, 1e-3, 'VT 15:00 storm: the noon sun (the floor)')
+  at(17)
+  near(hdr.exposureBiasEV, 0.5 - W.stormEV(c.gloom, 0), 1e-3, 'VT 17:00 storm: the night bias, no compensation: '
+    .. tostring(hdr.exposureBiasEV))
+  near(sunB(), 1.2 * c.sunDim * (1 - W.GLOOM_SUN * c.gloom), 2e-3, 'VT 17:00 storm: no floor lift: ' .. tostring(sunB()))
+  at(12)
+  near(hdr.exposureBiasEV, noonBias, 1e-3, 'VT noon again')
+  core_environment.getTimeOfDay = nil
+  beamngEarth_sky.sunElevationDeg = nil
+  W.setMode('manual')
+  settings = nil
+end
+
+-- Codex r349b P2 (player-reported): a Manual sky leaves the time of day's utcOffset unset, and the clock was taken as
+-- UTC (Stowe, Vermont, 17:00 on 5 December: +23.0 degrees, the sun really ~8.4 down, so the daytime floor and the
+-- compensation stayed on after sunset). The sun the sky draws (core_celestial's) comes first; without it, the zone
+-- core_celestial derives (the longitude's meridian and the DST rule).
+do
+  local SKY = require('beamngEarth/sky')
+  local VT = { lat = 44.481853, lon = -72.727227 }
+  local function noOff(h, mo, day, rule)   -- the time of day's table as a Manual sky leaves it: no utcOffset
+    return { time = (h / 24 - 0.5) % 1, year = 2026, month = mo or 12, day = day or 5, latitude = VT.lat,
+      longitude = VT.lon, dstRule = rule }
+  end
+  near(SKY.sunElevationDeg(2026, 12, 5, 17, 0, VT.lat, VT.lon), 23.0, 0.5, 'the old reading: VT 17:00 as UTC, +23')
+  -- the zone core_celestial derives (celestial.lua civilOffset): EST in December, EDT in July, a dstRule overrides
+  check(SKY.civilOffsetOf(noOff(17)) == -5, 'civil offset: VT in December, -5')
+  check(SKY.civilOffsetOf(noOff(17, 7, 5)) == -4, 'civil offset: VT in July, -4 (US DST)')
+  check(SKY.civilOffsetOf(noOff(17, 7, 5, 'none')) == -5, 'civil offset: dstRule none, -5')
+  check(SKY.civilOffsetOf(noOff(17, 7, 5, 'auto')) == -4, 'civil offset: dstRule auto, the belt rule')
+  local pinned = noOff(17); pinned.utcOffset = -3
+  check(SKY.civilOffsetOf(pinned) == -3, 'civil offset: a set utcOffset wins')
+  check(SKY.civilOffsetOf({ time = 0 }) == nil and SKY.civilOffsetOf(nil) == nil, 'civil offset: no place or date, nil')
+  check(SKY.civilOffsetOf({ latitude = -33.87, longitude = 151.21, year = 2026, month = 12, day = 5 }) == 11,
+    'civil offset: Sydney in December, +11 (AU DST)')
+  -- the share with utcOffset unset: the derived zone, else the meridian (also -5 here)
+  local d17, el17 = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, SKY.civilOffsetOf)
+  check(d17 == 0 and el17 < -8 and el17 > -9, 'unset offset, VT 17:00: no share, the sun down (' .. tostring(d17)
+    .. ', ' .. tostring(el17) .. ')')
+  check(W.dayShareOfTod(noOff(15), SKY.sunElevationDeg, SKY.civilOffsetOf) == 1,
+    'unset offset, VT 15:00: the full share')
+  local dm, elm = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg)
+  check(dm == 0 and elm < -8, 'unset offset, no offset function: the meridian, no share (' .. tostring(elm) .. ')')
+  check(W.dayShareOfTod(noOff(15), SKY.sunElevationDeg) == 1, 'unset offset, no offset function, 15:00: the full share')
+  local dx, elx = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, function() error('boom') end)
+  check(dx == 0 and elx < -8, 'an offset function that throws: the meridian')
+  dx = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, function() return 0 / 0 end)
+  check(dx == 0, 'an offset function giving NaN: the meridian')
+  -- the drawn sun first, whatever the table says (here a wrong utcOffset 0, the old +23)
+  local wrong = noOff(17); wrong.utcOffset = 0
+  check(W.dayShareOfTod(wrong, SKY.sunElevationDeg) == 1, 'the wrong zone alone: the day share (the bug)')
+  local dd, eld = W.dayShareOfTod(wrong, SKY.sunElevationDeg, SKY.civilOffsetOf, -8.4)
+  check(dd == 0 and eld == -8.4, 'the drawn sun at -8.4: no share')
+  check(W.dayShareOfTod(nil, nil, nil, 20) == 1, 'the drawn sun with no time of day table')
+  check(W.dayShareOfTod(wrong, SKY.sunElevationDeg, nil, 0 / 0) == 1, 'a NaN drawn sun: ignored')
+  check(W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, nil, math.huge) == 0, 'an infinite drawn sun: ignored')
+  -- a ScatterSky 'elevation' read back: celestial's -90..90 as it is, Torque's 0..360 folded
+  near(W.skyElevationDeg(-8.4), -8.4, 1e-12, 'sky elevation: -8.4')
+  near(W.skyElevationDeg('-8.4'), -8.4, 1e-12, 'sky elevation: a field string')
+  near(W.skyElevationDeg(351.6), -8.4, 1e-9, 'sky elevation: 351.6 is 8.4 down')
+  near(W.skyElevationDeg(188), -8, 1e-9, 'sky elevation: 188 is 8 down (past the west horizon)')
+  near(W.skyElevationDeg(100), 80, 1e-9, 'sky elevation: 100 is 80 up (past the zenith)')
+  check(W.skyElevationDeg(nil) == nil and W.skyElevationDeg('x') == nil and W.skyElevationDeg(0 / 0) == nil
+    and W.skyElevationDeg(math.huge) == nil, 'sky elevation: nothing, text, NaN, infinity: nil')
+
+  -- the runtime: the storm with utcOffset unset
+  settings = { getValue = function(k) if k == 'GraphicEVCompensation' then return 0.5 end end }
+  beamngEarth_sky.sunElevationDeg = SKY.sunElevationDeg
+  beamngEarth_sky.civilOffsetOf = SKY.civilOffsetOf
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  local function at(tod) core_environment.getTimeOfDay = function() return tod end; run(1) end
+  at(noOff(12))
+  local c = W._cur()
+  local noonBias, noonSun = hdr.exposureBiasEV, sunB()
+  local nightBias, nightSun = 0.5 - W.stormEV(c.gloom, 0), 1.2 * c.sunDim * (1 - W.GLOOM_SUN * c.gloom)
+  check(math.abs(noonBias - nightBias) > 0.1, 'the day and night biases differ: ' .. noonBias .. ' ' .. nightBias)
+  at(noOff(15))
+  near(hdr.exposureBiasEV, noonBias, 1e-3, 'unset offset, VT 15:00 storm: the noon bias')
+  near(sunB(), noonSun, 1e-3, 'unset offset, VT 15:00 storm: the noon sun')
+  at(noOff(17))
+  near(hdr.exposureBiasEV, nightBias, 1e-3, 'unset offset, VT 17:00 storm: the night bias')
+  near(sunB(), nightSun, 2e-3, 'unset offset, VT 17:00 storm: no floor lift: ' .. tostring(sunB()))
+  local se, sd = W._sunElev()
+  check(sd == 0 and se and se < -8, 'unset offset, VT 17:00: the status elevation ' .. tostring(se))
+  -- the engine's own rule first (core_solarTimeOfDay.getCivilOffsetHours)
+  local asked = 0
+  core_solarTimeOfDay = { getCivilOffsetHours = function(t) asked = asked + 1; return SKY.civilOffsetOf(t) end }
+  at(noOff(15)); near(hdr.exposureBiasEV, noonBias, 1e-3, 'engine rule, 15:00: the noon bias')
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'engine rule, 17:00: the night bias')
+  check(asked > 0, 'engine rule: asked')
+  core_solarTimeOfDay = { getCivilOffsetHours = function() error('boom') end }
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'engine rule throws: the sky copy, the night bias')
+  core_solarTimeOfDay = nil
+  beamngEarth_sky.civilOffsetOf = nil
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'no offset function: the meridian, the night bias')
+  -- the drawn sun (core_celestial on): it decides, even over a table in the wrong zone
+  local celOn = true
+  core_celestial = { isEnabled = function() return celOn end }
+  sun:setField('elevation', 0, '-8.4')
+  near(W._engineSunElev(), -8.4, 1e-9, 'the drawn sun read back')
+  at(wrong); near(hdr.exposureBiasEV, nightBias, 1e-3, 'drawn sun -8.4, table in the wrong zone: the night bias')
+  se = W._sunElev()
+  near(se, -8.4, 1e-9, 'drawn sun: the status elevation')
+  sun:setField('elevation', 0, '30')
+  at(noOff(17)); near(hdr.exposureBiasEV, noonBias, 1e-3, 'drawn sun 30 up: the day bias, whatever the clock')
+  sun:setField('elevation', 0, 'nan')
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'drawn sun unreadable: the clock, the night bias')
+  sun:setField('elevation', 0, '30')
+  celOn = false
+  check(W._engineSunElev() == nil, 'core_celestial off: no drawn sun')
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'core_celestial off: the clock, the night bias')
+  core_celestial = { isEnabled = function() error('boom') end }
+  check(W._engineSunElev() == nil, 'core_celestial throws: no drawn sun')
+  core_celestial = nil
+  sun.fields.elevation = nil
+  -- P3: the elevation clears with the share (a clear sky reads neither)
+  W.setPresetChoice('clear')
+  run(W.LERP_S * 4)
+  local ce, cd = W._sunElev()
+  check(cd == nil and ce == nil,
+    'clear sky: no share and no stale elevation (' .. tostring(cd) .. ', ' .. tostring(ce) .. ')')
+  core_environment.getTimeOfDay = nil
+  beamngEarth_sky.sunElevationDeg = nil
+  W.setMode('manual')
+  settings = nil
+end
+
+-- Codex r349 P2-1: a restore (unload, Off, the 3D map) takes a field back only while it holds exactly what weather
+-- wrote, not anything within the write thresholds (a World Editor edit of the storm's haze from 0.176 to 0.180 was
+-- taken for ours and the level's 0.0044 put over it)
+do
+  settings = { getValue = function(k) if k == 'GraphicEVCompensation' then return 0.5 end end }
+  sun:setField('atmoMieExtinction', 0, '0.0044 0.0044 0.0044')
+  sun:setField('brightness', 0, '1.2')
+  hdr.exposureBiasEV = 0.5
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(2)
+  local k = tonumber(tostring(sun:getField('atmoMieExtinction')):match('^(%S+)'))
+  near(k, 0.0044 * W.FOG_MIE_EXT_K, 1e-6, 'ownership: tinted')
+  local edit = string.format('%.6g %.6g %.6g', k * 1.02, k * 1.02, k * 1.02)    -- (within TINT_EPS of ours)
+  sun:setField('atmoMieExtinction', 0, edit)
+  local b = string.format('%.4f', sunB() + 5e-4)                                  -- (within the old 1e-3)
+  sun:setField('brightness', 0, b)
+  local ev = hdr.exposureBiasEV + 5e-4
+  hdr.exposureBiasEV = ev
+  W.onExtensionUnloaded()
+  check(sun:getField('atmoMieExtinction') == edit, 'ownership: unload keeps a nearby foreign haze edit: '
+    .. tostring(sun:getField('atmoMieExtinction')))
+  check(sun:getField('brightness') == b, 'ownership: unload keeps a nearby foreign brightness: ' .. tostring(sun:getField('brightness')))
+  check(hdr.exposureBiasEV == ev, 'ownership: unload keeps a nearby foreign exposure bias: ' .. tostring(hdr.exposureBiasEV))
+  package.loaded['beamngEarth/weather'] = nil
+  W = require('beamngEarth/weather')
+  weatherExt = W
+  W.onClientStartMission()
+  -- the write path too: a nearby foreign edit while tinted is theirs (the new base), so the clear sky leaves it
+  sun:setField('atmoMieExtinction', 0, '0.0044 0.0044 0.0044')
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(W.GRACE_S + 2)
+  k = tonumber(tostring(sun:getField('atmoMieExtinction')):match('^(%S+)'))
+  edit = string.format('%.6g %.6g %.6g', k * 1.02, k * 1.02, k * 1.02)
+  sun:setField('atmoMieExtinction', 0, edit)
+  run(1)
+  W.setPresetChoice('clear')
+  run(2)
+  check(sun:getField('atmoMieExtinction') == edit, 'ownership: a nearby edit while tinted is the new base, kept at clear: '
+    .. tostring(sun:getField('atmoMieExtinction')))
+  -- our own values still go back exactly (Off)
+  sun:setField('atmoMieExtinction', 0, '0.0044 0.0044 0.0044')
+  W.setPresetChoice('storm')
+  run(2)
+  check(sunB() < 1.2 and hdr.exposureBiasEV ~= 0.5, 'ownership: the storm on again')
+  W.setMode('manual')
+  check(sun:getField('atmoMieExtinction') == '0.0044 0.0044 0.0044' and sunB() == 1.2 and hdr.exposureBiasEV == 0.5,
+    'ownership: Off puts our own values back exactly')
+  settings = nil
+end
+
+-- Codex r349 P2-2: Off (and every restore) drops the captured sun base, so a brightness set while weather was off is
+-- the base the next time (it dimmed from the stale 1.2 and Ctrl+L wrote 1.2 back over the player's 1.6)
+do
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(2)
+  local b1 = sunB()
+  check(b1 < 1.2, 'stale base: dimmed from 1.2')
+  W.setMode('manual')
+  check(sunB() == 1.2, 'stale base: Off puts 1.2 back')
+  sun:setField('brightness', 0, '1.6')
+  W.setMode('preset'); W.setPresetChoice('storm')
+  run(2)
+  near(sunB(), 1.6 * b1 / 1.2, 2e-3, 'stale base: re-enabled, dimmed from the new 1.6: ' .. tostring(sunB()))
+  W.onExtensionUnloaded()
+  check(sunB() == 1.6, 'stale base: unload puts the player\'s 1.6 back: ' .. tostring(sunB()))
+  package.loaded['beamngEarth/weather'] = nil
+  W = require('beamngEarth/weather')
+  weatherExt = W
+  W.onClientStartMission()
+end
+
+-- Codex r349b: a non-finite read back never holds ours (NaN - x compares false, so it passed the threshold test)
+do
+  check(W.holdsOurs(1.2, 1.2) and W.holdsOurs('1.2 1.3', '1.2 1.3'), 'holdsOurs: equal values hold')
+  check(not W.holdsOurs(0 / 0, 1.2), 'holdsOurs: a NaN read back is not ours')
+  check(not W.holdsOurs(math.huge, 1.2) and not W.holdsOurs(-math.huge, 1.2), 'holdsOurs: an infinity is not ours')
+  check(not W.holdsOurs(math.huge, math.huge), 'holdsOurs: infinity against infinity is not ours')
+  check(not W.holdsOurs(1.2, 0 / 0), 'holdsOurs: NaN as ours never matches')
+  check(not W.holdsOurs('1e999 0.5', '1.2 0.5'), 'holdsOurs: an overflowing component is not ours')
+  check(not W.holdsOurs('0.5 1e999', '0.5 1e999'), 'holdsOurs: an infinite component, even the same text, is not ours')
 end
 
 T.done('test_weather')

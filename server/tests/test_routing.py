@@ -1,12 +1,131 @@
 """routing: the GPS's whole-route planning (OSRM response handling, simplification)."""
 import sys
 import copy
+import gzip
+import json
+import threading
 import unittest
 import numpy as np
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import netfetch  # noqa: E402
 import routing  # noqa: E402
+
+OSRM_CAP = 16 * 1024 * 1024     # (C1a: the OSRM answer's cap, wire and decoded)
+SMALL = {"code": "Ok", "routes": [{"distance": 1200.0, "duration": 90.0,
+                                   "geometry": {"coordinates": [[-71.0589, 42.3601], [-71.0500, 42.3650]]}}]}
+
+
+def osrm_body(size=None):
+    """SMALL as OSRM's JSON, padded with an unknown field to exactly size bytes (a valid answer of that size)."""
+    raw = json.dumps(SMALL).encode()
+    if size is None:
+        return raw
+    head = raw[:-1] + b', "pad": "'
+    return head + b"x" * (size - len(head) - 2) + b'"}'
+
+
+class ScriptedNet:
+    """A real netfetch.Fetcher (the real routing.openstreetmap.de policy: gzip, one attempt) on a scripted transport:
+    (status, headers, body) per request, in order. Fake clock and sleep (the policy's 2 s between requests)."""
+
+    def __init__(self, *answers):
+        self.answers, self.urls, self.now = list(answers), [], 1791700000.0
+        self.lock = threading.Lock()
+        self.fetcher = netfetch.Fetcher(clock=self.clock, sleep=self.sleep, wall=self.clock, transport=self)
+
+    def clock(self):
+        with self.lock:
+            return self.now
+
+    def sleep(self, s):
+        with self.lock:
+            self.now += max(0.0, s)
+
+    def request(self, url, headers, timeout):
+        self.urls.append(url)
+        return self.answers.pop(0)
+
+
+def gz(body):
+    return 200, {"content-encoding": "gzip"}, gzip.compress(body)
+
+
+class OsrmCapTest(unittest.TestCase):
+    """Codex r323 P1-1 / C1a: an OSRM answer is refused past OSRM_CAP bytes, on the wire or decoded, before any JSON
+    decode (it had no limit plain and 256 MiB gzip); the route fails as for any fetch failure, with one GET."""
+    A = (42.3601, -71.0589, 42.3650, -71.0500)
+
+    def test_the_cap_is_16_mib(self):
+        self.assertEqual(routing.OSRM_MAX_BYTES, OSRM_CAP)
+        self.assertGreater(netfetch.GZIP_MAX_BYTES, OSRM_CAP, "smaller than the decode ceiling it replaces")
+
+    def test_a_normal_answer_passes_and_the_url_is_unchanged(self):
+        for bearing in (None, 90):
+            net = ScriptedNet(gz(osrm_body()))
+            r = routing.plan(*self.A, net=net.fetcher, bearing=bearing)
+            self.assertEqual(r["dist"], 1200.0)
+            self.assertEqual(net.urls, [routing.url(*self.A, bearing=bearing)])
+
+    def test_an_answer_of_exactly_the_cap_passes(self):
+        for answer in ((200, {}, osrm_body(OSRM_CAP)), gz(osrm_body(OSRM_CAP))):
+            net = ScriptedNet(answer)
+            self.assertEqual(routing.plan(*self.A, net=net.fetcher)["dist"], 1200.0)
+
+    def test_an_oversized_answer_is_refused_and_not_asked_again(self):
+        big = osrm_body(OSRM_CAP + 1)           # (valid JSON: only its size refuses it)
+        for answer in ((200, {}, big), gz(big)):    # (past the cap on the wire; under it on the wire, past decoded)
+            for bearing in (None, 90):
+                net = ScriptedNet(answer, gz(osrm_body()))
+                with self.assertRaises(netfetch.TooLarge) as cm:
+                    routing.plan(*self.A, net=net.fetcher, bearing=bearing)
+                self.assertIsInstance(cm.exception, netfetch.FetchError, "earthd.route's failure path")
+                self.assertEqual(len(net.urls), 1, "one GET: the same answer would come without the heading")
+
+    def test_a_real_sized_long_route_answer_passes_the_cap_and_parses(self):
+        """NY->LA is ~35,000 vertices, ~2 MB as geojson (docs/research/2026-10-10-long-distance-gps.md: 71 steps and 1,747
+        intersections); this answer uses 1,750 steps, more than the real route has, to be on the safe side."""
+        n = 35000
+        coords = [[-74.0 + i * 0.0007, 40.7 - i * 0.00009 + (i % 7) * 1e-5] for i in range(n)]
+        steps = [{"distance": 2500.0, "duration": 120.0, "name": "Interstate 80 East", "ref": "I 80",
+                  "maneuver": {"type": "turn", "modifier": "left", "location": coords[i * 20], "bearing_before": 90,
+                               "bearing_after": 180},
+                  "geometry": {"type": "LineString", "coordinates": coords[i * 20:i * 20 + 20]},
+                  "intersections": [{"location": coords[i * 20], "bearings": [90, 270], "entry": [True, False],
+                                     "out": 0}]} for i in range(1750)]
+        body = json.dumps({"code": "Ok", "routes": [{"distance": 4497000.0, "duration": 160000.0,
+                                                      "geometry": {"type": "LineString", "coordinates": coords},
+                                                      "legs": [{"distance": 4497000.0, "duration": 160000.0,
+                                                                "steps": steps}]}]}).encode()
+        self.assertGreater(len(body), 1_900_000)
+        self.assertLess(len(body), 3_500_000, "a few MB, far under the cap")
+        for answer in ((200, {}, body), gz(body)):
+            net = ScriptedNet(answer)
+            r = routing.plan(*self.A, net=net.fetcher)
+            self.assertEqual(r["dist"], 4497000.0)
+            self.assertGreaterEqual(len(r["points"]), 2)
+            self.assertEqual(len(r["steps"]), 1750)
+            self.assertEqual(len(net.urls), 1)
+
+    def test_an_oversized_http_400_answer_is_one_get_not_a_heading_retry(self):
+        """TooLarge on a 400 (OSRM's NoSegment) is a normal route failure: the heading fallback is for a 400 answer
+        that was read, not for one too large to read."""
+        big = osrm_body(OSRM_CAP + 1)
+        for answer in ((400, {}, big), (400, {"content-encoding": "gzip"}, gzip.compress(big))):
+            net = ScriptedNet(answer, gz(osrm_body()))
+            with self.assertRaises(netfetch.TooLarge):
+                routing.plan(*self.A, net=net.fetcher, bearing=90)
+            self.assertEqual(net.urls, [routing.url(*self.A, bearing=90)], "exactly one GET")
+
+    def test_the_heading_fallback_is_capped_too(self):
+        net = ScriptedNet((400, {}, b'{"code": "NoSegment"}'), (200, {}, osrm_body(OSRM_CAP + 1)))
+        with self.assertRaises(netfetch.TooLarge):
+            routing.plan(*self.A, net=net.fetcher, bearing=90)
+        self.assertEqual(net.urls, [routing.url(*self.A, bearing=90), routing.url(*self.A)])
+        net = ScriptedNet((400, {}, b'{"code": "NoSegment"}'), gz(osrm_body()))
+        self.assertEqual(routing.plan(*self.A, net=net.fetcher, bearing=90)["dist"], 1200.0)
+        self.assertEqual(net.urls, [routing.url(*self.A, bearing=90), routing.url(*self.A)])
 
 
 class RoutingTest(unittest.TestCase):

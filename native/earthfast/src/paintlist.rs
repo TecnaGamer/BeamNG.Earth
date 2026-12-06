@@ -467,7 +467,7 @@ impl PaintFields {
     }
 }
 
-/// surface's paint constants (paintlist.style): the road kinds' colours (k, 4) and tone rows (k, 9) in
+/// surface's paint constants (paintlist.style): the road kinds' colours (k, 4) and tone rows (k, 9 or 10) in
 /// PHOTO_ROAD_RGBA's order, and the scalars (paintlist.STYLE_KEYS' order).
 #[pyclass(module = "earthfast", frozen)]
 #[derive(Clone)]
@@ -500,9 +500,10 @@ impl PaintStyle {
     #[new]
     fn new(colors: PyReadonlyArray2<'_, f32>, tone: PyReadonlyArray2<'_, f32>, c: Vec<f64>) -> PyResult<Self> {
         let (colors, tone) = (colors.as_array().to_owned(), tone.as_array().to_owned());
-        if colors.ncols() != 4 || tone.nrows() != colors.nrows() || tone.ncols() != 9 || colors.nrows() <= PAVED_KIND as usize
+        if colors.ncols() != 4 || tone.nrows() != colors.nrows()
+            || (tone.ncols() != 9 && tone.ncols() != crate::roadtone::TONE_COLS_CAST) || colors.nrows() <= PAVED_KIND as usize
             || c.len() != S_LEN {
-            return Err(pyo3::exceptions::PyValueError::new_err("PaintStyle: colors (5, 4), tone (5, 9), 36 scalars"));
+            return Err(pyo3::exceptions::PyValueError::new_err("PaintStyle: colors (5, 4), tone (5, 9 or 10), 36 scalars"));
         }
         Ok(PaintStyle { colors, tone, c })
     }
