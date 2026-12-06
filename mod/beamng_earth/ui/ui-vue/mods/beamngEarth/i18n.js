@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue"
 import { useSettings } from "@/services/settings"
-import { createTranslator, localeChain, localeRegistry } from "./i18nCore.js"
+import { createTranslator, localeChain, localeRegistry, renderCritical } from "./i18nCore.js"
 import catalogManifest from "./locales/catalogs.json"
 
 const manifest = localeRegistry(catalogManifest)
@@ -25,7 +25,12 @@ export const direction = computed(() => {
 const ROOT = "/ui/ui-vue/mods/beamngEarth/locales/"
 const LOAD_TIMEOUT_MS = 1800
 const RETRY_DELAY_MS = 2500
-const ENGLISH_STARTUP_RETRIES = 2
+const CATALOG_RETRIES = 2
+
+function clearRetry() {
+  clearTimeout(shared.retryTimer)
+  shared.retryTimer = undefined
+}
 
 function load(locale) {
   const previous = catalogs.get(locale)
@@ -64,15 +69,26 @@ function load(locale) {
   return entry.promise
 }
 
-async function applyLocale() {
+async function applyLocale(retriesLeft = CATALOG_RETRIES) {
+  clearRetry()
   const request = ++shared.sequence
   const tag = preference.value === "auto" ? gameLocale.value : preference.value
-  if (!await readyLocalization() || request !== shared.sequence) return
-  const chain = localeChain(tag, registry.value)
-  await Promise.all(chain.map(load))
+  const ready = await readyLocalization()
   if (request !== shared.sequence) return
-  shared.translator.select(tag)
-  revision.value++
+  let loaded = false
+  if (ready) {
+    const chain = localeChain(tag, registry.value)
+    const results = await Promise.all(chain.map(load))
+    if (request !== shared.sequence) return
+    shared.translator.select(tag)
+    revision.value++
+    loaded = results.every(Boolean)
+  }
+  if (!loaded && retriesLeft) {
+    shared.retryTimer = setTimeout(() => {
+      if (request === shared.sequence) void applyLocale(retriesLeft - 1)
+    }, RETRY_DELAY_MS)
+  }
 }
 
 export function setGameLocale(tag) {
@@ -127,6 +143,20 @@ export function t(key, params) {
   return shared.baseReady ? shared.translator.t(key, params) : "—"
 }
 
+export function criticalText(key, fallback, params) {
+  revision.value
+  return shared.baseReady ? shared.translator.critical(key, fallback, params) : renderCritical(fallback, params)
+}
+
+// Match the current copy, including the action labels, to the rendered dialog.
+export function confirmationShown(root, copy) {
+  return root?.isConnected === true && root.getClientRects().length > 0 && copy &&
+    Object.entries(copy).every(([field, text]) => {
+      const shown = root.querySelector(`[data-confirmation="${field}"]`)
+      return text.trim() && shown?.getClientRects().length > 0 && shown.textContent.trim() === text.trim()
+    })
+}
+
 // Defer translation of notices kept in reactive state across a language change.
 export function notice(key, params) {
   return () => t(key, params)
@@ -171,15 +201,7 @@ export function startLocalization() {
   }
   shared.mountedBefore = true
   let active = true
-  let retryTimer
-  async function applyOnStartup(retriesLeft) {
-    await applyLocale()
-    if (!active || shared.baseReady || !retriesLeft) return
-    retryTimer = setTimeout(() => {
-      if (active && !shared.baseReady) void applyOnStartup(retriesLeft - 1)
-    }, RETRY_DELAY_MS)
-  }
-  void applyOnStartup(ENGLISH_STARTUP_RETRIES)
+  void applyLocale()
   const settings = useSettings()
   const stopWatch = watch(() => settings.values.uiLanguage, setGameLocale, { immediate: true })
   const writesAtRequest = shared.writes
@@ -192,7 +214,7 @@ export function startLocalization() {
   return () => {
     if (!active) return
     active = false
-    clearTimeout(retryTimer)
+    clearRetry()
     shared.sequence++
     stopWatch()
     if (window.beamngEarthLocalization === localizationReport) delete window.beamngEarthLocalization

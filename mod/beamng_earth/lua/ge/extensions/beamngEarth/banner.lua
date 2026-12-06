@@ -24,6 +24,7 @@
 -- An error in the imgui calls turns the banner off (logged once) instead of failing every frame.
 
 local i18n = require('beamngEarth/i18n')
+local loadprogress = require('beamngEarth/loadprogress')
 local M = {}
 
 M.STARTING_S = 6          -- s after the mod loaded before "starting" becomes "not running"
@@ -129,7 +130,8 @@ end
 --   info.session     the server's hello arrived (a session id)
 --   info.everConnected, info.attempts (net.lua)
 --   info.note, info.noteDetail  (noteOf of the server's last status)
---   info.download    nil | the downloads in flight ('downloading 14 files · 1.1 MB/s', loadprogress.downloadText)
+--   info.downloadNet nil | the raw download counters from load_progress
+--   info.download    nil | an already formatted download line, if supplied
 --   info.edge        nil | 'warn' | 'hold' (edgeguard) while the server does not answer (core: not serverHealthy(true)),
 --                    info.stuck: connected, it does not answer terrain requests (rather than: no server)
 --   info.building    nil | 'warn' | 'hold' (edgeguard) while the server answers and the next block is late
@@ -192,22 +194,26 @@ function M.compute(info, t)
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
     if id == 'ok' then id = 'deck' end
   end
-  if info.download and (info.edge or info.building or info.dropHold or info.deck) then   -- (what the held car waits on: loadprogress.downloadText)
-    local line = i18n.t('hud.banner.download', { download = info.download }, 'The world is ' .. info.download)
-    text = (text ~= '') and (text .. '\n' .. line) or line
+  if info.edge or info.building or info.dropHold or info.deck then
+    local download = info.download or loadprogress.downloadText(info.downloadNet)
+    if download then
+      local line = i18n.t('hud.banner.download', { download = download }, 'The world is ' .. download)
+      text = (text ~= '') and (text .. '\n' .. line) or line
+    end
   end
   return id, level, text
 end
 
 local KEYS = { 'net', 'session', 'everConnected', 'attempts', 'note', 'noteDetail', 'edge', 'stuck', 'building', 'dropHold',
-  'deck', 'restart', 'restartLevel' }
+  'deck', 'restart', 'restartLevel', 'port', 'download' }
 
 -- Did any input change since the text was built? (Compared field by field: nothing allocated.)
-local function changed(info)
+local function changed(info, active, rate, source, limited)
   if not key or key.language ~= i18n.revision then return true end
   for _, k in ipairs(KEYS) do
     if key[k] ~= info[k] then return true end
   end
+  if key.active ~= active or key.rate ~= rate or key.source ~= source or key.limited ~= limited then return true end
   return key.starting ~= (clock < M.STARTING_S) or (recoveredUntil ~= nil and clock >= recoveredUntil)
 end
 
@@ -215,7 +221,13 @@ end
 -- The text is rebuilt only when an input changed.
 function M.update(dt, info)
   clock = clock + math.max(0, dt or 0)
-  if not changed(info) then return cur end
+  i18n.language() -- refresh an unavailable catalog before testing the revision
+  local active, rate, source, limited
+  local net = info.downloadNet
+  if (info.edge or info.building or info.dropHold or info.deck) and type(net) == 'table' then
+    active, rate, source, limited = net[1], net[3], net[4], net[5]
+  end
+  if not changed(info, active, rate, source, limited) then return cur end
   local id, level, text = M.compute(info, clock)
   if id == 'ok' then
     if lastProblem == 'lost' or lastProblem == 'noserver' then
@@ -231,7 +243,8 @@ function M.update(dt, info)
     lastProblem = id
     recoveredUntil = nil
   end
-  key = { starting = clock < M.STARTING_S, language = i18n.revision }
+  key = { starting = clock < M.STARTING_S, language = i18n.revision,
+    active = active, rate = rate, source = source, limited = limited }
   for _, k in ipairs(KEYS) do key[k] = info[k] end
   cur = { id = id, level = level, text = text, visible = text ~= '' }
   return cur

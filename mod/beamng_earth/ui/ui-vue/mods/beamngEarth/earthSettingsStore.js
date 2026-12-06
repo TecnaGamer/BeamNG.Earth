@@ -3,7 +3,7 @@
 // EarthSettings.vue, a route of its own for the main menu). One state for all of them (this module is loaded once):
 // the setting pointed at in a page shows its help in the side card. Lua side: lua/ge/extensions/beamngEarth/settings.lua.
 import { ref, computed } from "vue"
-import { t, startLocalization, watchLocale, readyLocalization, number } from "./i18n.js"
+import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number } from "./i18n.js"
 export { startLocalization, watchLocale, readyLocalization, t as translateUI }
 import { restartView } from "./earthRestart.js"
 
@@ -388,6 +388,11 @@ function parentOn(c, k) {
 }
 export const dev = ref({ on: {}, lastPreset: "lod", active: false })
 export const help = ref(null)          // the setting pointed at (the side card's help)
+export const cacheCopy = computed(() => ({
+  warning: criticalText("settings.deleteTheDownloadedElevationAnd", "Delete the downloaded elevation and imagery?"),
+  accept: criticalText("settings.clear", "Clear"),
+  cancel: criticalText("settings.cancel", "Cancel"),
+}))
 export const cacheConfirm = ref(false) // Clear cache: the confirmation is showing
 export const cacheBusy = ref(false)    // Clear cache: sent, waiting for the server's answer
 export const cacheResult = ref("")     // "Freed 1.2 GB" / an error
@@ -658,16 +663,24 @@ export function applyDevPreset(name) {
 
 // Clear cache: the button asks first (cacheConfirm), Clear sends it; the poll sees the answer
 export function askClearCache() {
+  if (cacheBusy.value) return
   cacheResult.value = ""
   cacheConfirm.value = true
 }
 
-export function confirmClearCache() {
+export function cancelClearCache() { cacheConfirm.value = false }
+
+export function confirmClearCache(root) {
+  if (!cacheConfirm.value || cacheBusy.value || !window.bngApi?.engineLua || !confirmationShown(root, cacheCopy.value)) return
   cacheConfirm.value = false
+  cacheBusy.value = true
+  cacheSentAt = Date.now()
   cacheClearsAt = (status.value.cache && status.value.cache.clears) || 0
   engineLua("beamngEarth_settings and beamngEarth_settings.uiCacheClear() or nil", res => {
-    if (res && res.ok) { cacheBusy.value = true; cacheSentAt = Date.now() }
-    else cacheResult.value = (res && res.error) || t('settings.modUnavailableLower')
+    if (!res?.ok) {
+      cacheBusy.value = false
+      cacheResult.value = (res && res.error) || t('settings.modUnavailableLower')
+    }
   })
 }
 

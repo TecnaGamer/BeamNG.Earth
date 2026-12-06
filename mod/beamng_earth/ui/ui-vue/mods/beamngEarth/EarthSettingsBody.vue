@@ -13,7 +13,7 @@
         <div>{{ restart.text }}</div>
         <div v-if="restart.note" class="earth-note">{{ restart.note }}</div>
       </div>
-      <BngButton v-if="restart.button" :accent="ACCENTS.main" @click="restartServer">{{ t('settings.restartWorldServer') }}</BngButton>
+      <BngButton v-if="restart.button" :accent="ACCENTS.main" @click="restartServer">{{ criticalText("settings.restartWorldServer", "Restart world server") }}</BngButton>
     </div>
 
     <!-- A change the settings file did not keep (settings.lua M.commit: a setting read at the server's start keeps its
@@ -118,12 +118,16 @@
       <BngButton v-else-if="item.type === 'feedback'" :accent="ACCENTS.outlined" @click="openFeedback(item.what)">{{ t(item.label) }}</BngButton>
 
       <!-- Clear cache: asks in the row first -->
-      <div v-else-if="item.type === 'action'" class="earth-inline">
-        <span v-if="cacheConfirm" class="earth-value">{{ t('settings.deleteTheDownloadedElevationAnd') }}</span>
-        <span v-else-if="cacheResult" class="earth-value">{{ cacheResult }}</span>
-        <BngButton v-if="cacheConfirm" :accent="ACCENTS.main" @click="confirmClearCache">{{ t('settings.clear') }}</BngButton>
-        <BngButton v-if="cacheConfirm" :accent="ACCENTS.outlined" @click="cancelClearCache">{{ t('settings.cancel') }}</BngButton>
-        <BngButton v-else :accent="ACCENTS.outlined" :disabled="cacheBusy" @click="askClearCache">{{ cacheBusy ? t('settings.cacheClearing') : t('settings.item.cacheClear.name') }}</BngButton>
+      <div v-else-if="item.type === 'action'" ref="cacheDialog" class="earth-inline" @keydown.esc.stop.prevent="cancelClearCache">
+        <template v-if="cacheConfirm">
+          <span class="earth-value" data-confirmation="warning">{{ cacheCopy.warning }}</span>
+          <BngButton :accent="ACCENTS.main" @click="confirmClearCache()"><span data-confirmation="accept">{{ cacheCopy.accept }}</span></BngButton>
+          <BngButton :accent="ACCENTS.outlined" @click="cancelClearCache"><span data-confirmation="cancel">{{ cacheCopy.cancel }}</span></BngButton>
+        </template>
+        <template v-else>
+          <span v-if="cacheResult" class="earth-value">{{ cacheResult }}</span>
+          <BngButton :accent="ACCENTS.outlined" :disabled="cacheBusy" @click="askClearCache">{{ cacheBusy ? criticalText("settings.cacheClearing", "Clearing...") : criticalText("settings.item.cacheClear.name", "Clear cache") }}</BngButton>
+        </template>
       </div>
 
       <!-- A path: the system's window, or typed -->
@@ -167,16 +171,16 @@
 </template>
 
 <script setup>
-import { t, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
-import { computed, reactive } from "vue"
+import { t, criticalText, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
+import { computed, reactive, ref, watch, onUnmounted } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
   pageLabel, settingText,
-  cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
+  cacheCopy, cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
-  confirmClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
+  confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
   consentAsk, acceptConsent, cancelConsent,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
@@ -192,7 +196,10 @@ const localeChoices = computed(() => [{ value: "auto", label: t("settings.langua
 const languageOptionConfig = { value: option => option.value, label: option => option.label }
 
 function setHelp(item) { help.value = item }
-function cancelClearCache() { cacheConfirm.value = false }
+const cacheDialog = ref([])
+function confirmClearCache() { clearCacheWithNotice(cacheDialog.value?.[0]) }
+watch(() => category.value?.name, cancelClearCache)
+onUnmounted(cancelClearCache)
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
 const numberText = reactive({})
 function applyNumber(item) {

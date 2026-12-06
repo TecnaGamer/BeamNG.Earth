@@ -75,22 +75,17 @@
       <div v-if="openCard.note && !(openCard.kind === 'companion' && openCard.canInstall)" class="addons-note">{{ openCard.note }}</div>
       <div v-if="openCard.tooNew" class="addons-note is-warn">{{ t('addons.thisAddOnNeedsA') }}</div>
 
-      <!-- the notice before the first install -->
-      <div v-if="consentFor === openCard.id" class="addon-consent">
-        <div class="addon-consent-title">{{ t('addons.install', { name: openCard.name }) }}</div>
-        <div>
-          {{ t('addons.thisAddOnIsMade') }} <b>{{ openCard.author }}</b>{{ t('addons.notByBeamNGEarth') }}
-          <template v-if="openCard.added"><b>{{ t('addons.youAddedItYourselfIt') }}</b> {{ t('addons.installItOnlyIfYou') }}</template>
-          <template v-if="openCard.reviewed">{{ t('addons.beamNGEarthHasLookedThrough') }}</template>
-          <template v-else>{{ t('addons.beamNGEarthHasNotReviewed') }}</template>
-          <template v-if="openCard.kind === 'companion'">{{ t('addons.itIsAProgramThat') }}</template>
-          <template v-else>{{ t('addons.itRunsInsideYourGame') }}</template>
-          <template v-if="openCard.local">{{ t('addons.itIsAFileOn') }}</template>
-          <template v-else>{{ t('addons.itIsDownloadedFromGithub', { repo: openCard.repo }) }}</template><template v-if="lines(openCard.oldFiles).length">{{ t('addons.theOlderCopiesInYour', { lines: lines(openCard.oldFiles).join(", ") }) }}</template>.
-        </div>
+      <!-- A new agreement is sent only after the current notice and buttons are rendered. -->
+      <div v-if="consentFor === openCard.id" ref="installDialog" class="addon-consent" @keydown.esc.stop.prevent="cancelConsent">
+        <div class="addon-consent-title" data-confirmation="title">{{ installNotice.title }}</div>
+        <div data-confirmation="warning">{{ installNotice.warning }}</div>
         <div class="addons-actions">
-          <BngButton :accent="ACCENTS.main" @click="install(openCard)">{{ t('addons.iAgreeInstall') }}</BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">{{ t('addons.cancel') }}</BngButton>
+          <BngButton :accent="ACCENTS.main" :disabled="!installNotice.warning" @click="confirmInstall(openCard, installDialog)">
+            <span data-confirmation="accept">{{ installNotice.accept }}</span>
+          </BngButton>
+          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">
+            <span data-confirmation="cancel">{{ installNotice.cancel }}</span>
+          </BngButton>
         </div>
       </div>
 
@@ -100,25 +95,25 @@
           :accent="ACCENTS.main"
           :disabled="!openCard.canInstall || inMp || busy(openCard)"
           @click="install(openCard)"
-        >{{ openCard.installed ? t('addons.updateTo', { version: openCard.latest }) : t('addons.installAction') }}</BngButton>
+        >{{ openCard.installed ? (criticalText("addons.updateTo", "Update to {version}", { version: openCard.latest }) || criticalText("addons.installAction", "Install")) : criticalText("addons.installAction", "Install") }}</BngButton>
         <BngButton
           v-if="openCard.installed && openCard.active !== false"
           :accent="ACCENTS.outlined"
           :disabled="inMp || busy(openCard)"
           @click="manage(openCard, 'disable')"
-        >{{ t('addons.turnOff') }}</BngButton>
+        >{{ criticalText("addons.turnOff", "Turn off") }}</BngButton>
         <BngButton
           v-if="openCard.installed && openCard.active === false"
           :accent="ACCENTS.outlined"
           :disabled="inMp || busy(openCard)"
           @click="manage(openCard, 'enable')"
-        >{{ t('addons.turnOn') }}</BngButton>
+        >{{ criticalText("addons.turnOn", "Turn on") }}</BngButton>
         <BngButton
           v-if="openCard.installed"
           :accent="ACCENTS.outlined"
           :disabled="inMp || busy(openCard)"
           @click="removeAsk = openCard.id"
-        >{{ t('addons.remove') }}</BngButton>
+        >{{ criticalText("addons.remove", "Remove") }}</BngButton>
       </div>
       <!-- a program beside the game: installed and run by BeamNG.Earth (addonrun.py) -->
       <div v-else-if="openCard.kind === 'companion' && openCard.canInstall" class="addons-actions">
@@ -127,17 +122,17 @@
           :accent="ACCENTS.main"
           :disabled="busy(openCard)"
           @click="install(openCard)"
-        >{{ openCard.installed ? t('addons.updateTo', { version: openCard.latest }) : t('addons.installAction') }}</BngButton>
-        <BngButton v-if="openCard.installed && !openCard.running" :accent="ACCENTS.main" :disabled="busy(openCard)" @click="manage(openCard, 'start')">{{ t('addons.start') }}</BngButton>
-        <BngButton v-if="openCard.running" :accent="ACCENTS.outlined" :disabled="busy(openCard)" @click="manage(openCard, 'stop')">{{ t('addons.stop') }}</BngButton>
+        >{{ openCard.installed ? (criticalText("addons.updateTo", "Update to {version}", { version: openCard.latest }) || criticalText("addons.installAction", "Install")) : criticalText("addons.installAction", "Install") }}</BngButton>
+        <BngButton v-if="openCard.installed && !openCard.running" :accent="ACCENTS.main" :disabled="busy(openCard)" @click="manage(openCard, 'start')">{{ criticalText("addons.start", "Start") }}</BngButton>
+        <BngButton v-if="openCard.running" :accent="ACCENTS.outlined" :disabled="busy(openCard)" @click="manage(openCard, 'stop')">{{ criticalText("addons.stop", "Stop") }}</BngButton>
         <BngButton v-if="openCard.running && openCard.page" :accent="ACCENTS.outlined" @click="openDownload(openCard.page)">{{ t('addons.openItsPage') }}</BngButton>
         <BngButton
           v-if="openCard.installed"
           :accent="ACCENTS.outlined"
           :disabled="busy(openCard)"
           @click="manage(openCard, openCard.autostart ? 'autostart_off' : 'autostart_on')"
-        >{{ openCard.autostart ? t('addons.autoStartOn') : t('addons.autoStartOff') }}</BngButton>
-        <BngButton v-if="openCard.installed" :accent="ACCENTS.outlined" :disabled="busy(openCard)" @click="removeAsk = openCard.id">{{ t('addons.remove') }}</BngButton>
+        >{{ openCard.autostart ? criticalText("addons.autoStartOn", "Starts with BeamNG.Earth: on") : criticalText("addons.autoStartOff", "Starts with BeamNG.Earth: off") }}</BngButton>
+        <BngButton v-if="openCard.installed" :accent="ACCENTS.outlined" :disabled="busy(openCard)" @click="removeAsk = openCard.id">{{ criticalText("addons.remove", "Remove") }}</BngButton>
       </div>
       <div v-if="openCard.kind === 'companion' && openCard.running && openCard.lanPage" class="addons-note">
         {{ t('addons.onAPhoneOrTablet', { lanPage: openCard.lanPage }) }}
@@ -146,13 +141,17 @@
         {{ t('addons.itStoppedWithAnError', { exitCode: openCard.exitCode, lines: lines(openCard.logTail).join(" · ") }) }}
       </div>
       <div v-if="openCard.added && !openCard.installed" class="addons-actions">
-        <BngButton :accent="ACCENTS.outlined" @click="forget(openCard)">{{ t('addons.removeFromMyList') }}</BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="forget(openCard)">{{ criticalText("addons.removeFromMyList", "Remove from my list") }}</BngButton>
       </div>
-      <div v-if="removeAsk === openCard.id" class="addons-actions">
-        <span v-if="openCard.kind === 'companion'" class="addons-note">{{ t('addons.removeAndItsOwnData', { name: openCard.name }) }}</span>
-        <span v-else class="addons-note">{{ t('addons.removeFromYourModsFolder', { name: openCard.name }) }}</span>
-        <BngButton :accent="ACCENTS.main" @click="removeAsk = ''; manage(openCard, 'uninstall')">{{ t('addons.remove') }}</BngButton>
-        <BngButton :accent="ACCENTS.outlined" @click="removeAsk = ''">{{ t('addons.cancel') }}</BngButton>
+      <div v-if="removeAsk === openCard.id" ref="removeDialog" class="addons-actions" @keydown.esc.stop.prevent="removeAsk = ''">
+        <span class="addons-note" data-confirmation="warning">{{ removeNotice.warning }}</span>
+        <BngButton :accent="ACCENTS.main" :disabled="!removeNotice.warning"
+          @click="confirmRemove(openCard, removeDialog); removeAsk = ''">
+          <span data-confirmation="accept">{{ removeNotice.accept }}</span>
+        </BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="removeAsk = ''">
+          <span data-confirmation="cancel">{{ removeNotice.cancel }}</span>
+        </BngButton>
       </div>
       <div v-if="openCard.status && openCard.status.text" class="addons-note" :class="{ 'is-error': openCard.status.state === 'error' }">{{ progressText(openCard.status) }}</div>
       <div v-if="actionMsg[openCard.id]" class="addons-note is-error">{{ actionMsg[openCard.id] }}</div>
@@ -183,9 +182,9 @@
           <div v-if="o.help" class="addons-note">{{ o.help }}</div>
         </div>
         <div class="addons-actions">
-          <BngButton :accent="ACCENTS.main" :disabled="!connected || busy(openCard)" @click="saveOptions(openCard, edits)">{{ t('addons.save') }}</BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="resetEdits(true)">{{ t('addons.defaults') }}</BngButton>
-          <span v-if="openCard.running" class="addons-note">{{ t('addons.savingRestartsItWithThe') }}</span>
+          <BngButton :accent="ACCENTS.main" :disabled="!connected || busy(openCard)" @click="saveOptions(openCard, edits)">{{ criticalText("addons.save", "Save") }}</BngButton>
+          <BngButton :accent="ACCENTS.outlined" @click="resetEdits(true)">{{ criticalText("addons.defaults", "Defaults") }}</BngButton>
+          <span v-if="openCard.running" class="addons-note">{{ criticalText("addons.savingRestartsItWithThe", "Saving restarts it with the new options.") }}</span>
         </div>
       </div>
       <div v-if="!detail" class="addons-note">{{ t('addons.loading') }}</div>
@@ -210,18 +209,23 @@
 </template>
 
 <script setup>
-import { t, direction, messageText } from "./i18n.js"
-import { ref, computed, onMounted, onUnmounted } from "vue"
+import { t, criticalText, direction, messageText } from "./i18n.js"
+import { ref, computed, watch, onMounted, onUnmounted } from "vue"
 import { BngButton, ACCENTS } from "@/common/components/base"
 import {
   cards, loaded, listError, connected, inMp, openCard, detail, consentFor, actionMsg,
-  open, back, refresh, install, cancelConsent, manage, onTextClick, openRepo, openDownload,
+  open, back, refresh, install, confirmInstall, cancelConsent, installCopy, removeCopy, confirmRemove, manage, onTextClick, openRepo, openDownload,
   stateLine, size, day, progressText, start, stop, lines, adding, addRepo, forget, saveOptions,
 } from "./earthAddonsStore.js"
 import { typing } from "./earthSettingsStore.js"
 
 const tab = ref("readme")
 const removeAsk = ref("")
+const installDialog = ref(null)
+const removeDialog = ref(null)
+const installNotice = computed(() => installCopy(openCard.value))
+const removeNotice = computed(() => removeCopy(openCard.value))
+watch(() => openCard.value?.id, () => { removeAsk.value = "" })
 const repoText = ref("")
 const edits = ref({})       // the Options tab's values being edited
 
@@ -246,7 +250,7 @@ const latestDownloads = computed(() => {
 })
 
 onMounted(start)
-onUnmounted(stop)
+onUnmounted(() => { cancelConsent(); stop() })
 // (the game keeps the keyboard unless an input says it is being typed in: as EarthMap's and EarthMap3d's inputs)
 onUnmounted(() => typing(false))
 </script>

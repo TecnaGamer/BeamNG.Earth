@@ -121,6 +121,15 @@ jsonDecode = function() return { kind = 'map', title = 'Trees in the water', lat
 files[folder .. 'screenshot.jpg'] = '\255\216\255'
 local clicks = {}
 local im2 = ui_imgui
+local i18n = require('beamngEarth/i18n')
+local translate = i18n.t
+local shown = {}
+i18n.t = function(key, params, fallback)
+  if key == 'report.upload.position' then return 'Location without coordinates' end
+  if key:find('report.upload.', 1, true) == 1 then return '—' end
+  return translate(key, params, fallback)
+end
+im2.TextUnformatted = function(text) shown[#shown + 1] = text end
 
 im2.Begin = function() return true end
 im2.Button = function(name) return clicks[name] == true end
@@ -132,10 +141,16 @@ im2.CollapsingHeader1 = function() return false end
 report.openSend(folder)
 report.onUpdate()
 T.check(report.status().sendOpen and #netSent == 0 and not files[folder .. 'send.json'], 'nothing is sent before Send')
+clicks['—###bngeSendGo'] = true
+report.onUpdate()
+T.check(#netSent == 0 and not files[folder .. 'send.json'], 'an unreadable button cannot queue the report')
+T.check(table.concat(shown, ' '):find('Sent privately to the BeamNG.Earth developers', 1, true) ~= nil,
+  'the English privacy disclosure remains visible')
 clicks['Exact location: 39.28000, -76.59000###bngeSendLoc'] = false
 clicks['Send###bngeSendGo'] = true
 report.onUpdate()
 clicks = {}
+i18n.t = translate
 local name = folder:match('([^/]+)/$')
 T.check(#netSent == 1 and netSent[1].type == 'report_send' and netSent[1].folder == name, 'Send: report_send')
 local sj = files[folder .. 'send.json'] or ''

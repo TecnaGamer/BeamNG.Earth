@@ -340,6 +340,135 @@ for (const [label, failure] of [
   })
 }
 
+const uiSource = filename => readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/" + filename, import.meta.url), "utf8")
+const ref = value => ({ value })
+const computed = getter => ({ get value() { return getter() } })
+const withoutImports = filename => uiSource(filename).replace(/^import .*$/gm, "").replace(/^export \{.*$/gm, "").replace(/^export /gm, "")
+
+function dialog(copy, visible = true) {
+  return {
+    isConnected: true,
+    getClientRects: () => visible ? [{}] : [],
+    querySelector(selector) {
+      const field = /data-confirmation="(\w+)"/.exec(selector)?.[1]
+      return copy[field] == null ? null : { textContent: copy[field], getClientRects: () => [{}] }
+    },
+  }
+}
+
+function confirmationStores(ui, engineLua) {
+  const values = ["ref", "computed", "t", "criticalText", "confirmationShown"]
+  const runtime = [ref, computed, ui.t, ui.criticalText, ui.confirmationShown]
+  const addons = new Function(...values, "engineLua", "setTimeout", withoutImports("earthAddonsStore.js") +
+    "\nreturn { cards, connected, open, install, confirmInstall, cancelConsent, installCopy, confirmRemove, removeCopy }")
+    (...runtime, engineLua, () => {})
+  const cache = new Function(...values, "window", withoutImports("earthSettingsStore.js") +
+    "\nreturn { cacheCopy, cacheConfirm, askClearCache, confirmClearCache, cancelClearCache }")
+    (...runtime, { bngApi: { engineLua } })
+  return { addons, cache }
+}
+
+for (const [label, failure] of [
+  ["404", () => ({ ok: false, status: 404 })],
+  ["503", () => ({ ok: false, status: 503 })],
+  ["invalid JSON", () => ({ ok: true, json: async () => { throw new SyntaxError("invalid JSON") } })],
+  ["empty", () => response({})],
+  ["timeout", () => new Promise(() => {})],
+  ["missing keys", () => response({ "common.cancel": "Cancel" })],
+  ["wrong placeholder", () => response({ "addons.install": "Install {unknown}?", "addons.iAgreeInstall": "—" })],
+]) {
+  test("install and cache confirmation require rendered copy when English returns " + label, async t => {
+    let recover = false
+    const host = runtime(t, { fetchCatalog: locale => locale === "en" ? (recover ? response(en) : failure()) : response(pl) })
+    const ui = await host.copy()
+    await ui.setGameLocale("pl-PL")
+    const calls = []
+    const { addons, cache } = confirmationStores(ui, (script, cb) => {
+      calls.push(script)
+      if (script.includes("uiAddonPrepareInstall")) cb({ ok: true, ticket: 3 })
+      if (script.includes("uiCacheClear")) cb({ ok: true })
+    })
+    const card = { id: "car", name: "Car", author: "Someone", repo: "someone/car", canInstall: true,
+      added: true, kind: "companion", noticeKey: "car-notice" }
+    addons.cards.value = [card]
+    addons.connected.value = true
+    addons.open(card.id)
+    addons.install(card)
+    addons.install(card)
+    addons.confirmInstall(card, dialog({ warning: "—", accept: "—", cancel: "—" }))
+    addons.confirmInstall(card, dialog(addons.installCopy(card), false))
+    cache.confirmClearCache(dialog(cache.cacheCopy.value))
+    cache.askClearCache()
+    cache.confirmClearCache(dialog({ warning: "—", accept: "Clear", cancel: "Cancel" }))
+    cache.confirmClearCache(dialog(cache.cacheCopy.value, false))
+    assert.ok(!calls.some(script => /uiAddon(?:Install|PrepareInstall)|uiCacheClear/.test(script)))
+    const copy = addons.installCopy(card)
+    assert.equal(copy.title, "Install Car?")
+    assert.match(copy.warning, /Someone.*has not reviewed.*program.*someone\/car.*you trust its author/i)
+    assert.equal(copy.accept, label === "wrong placeholder" ? pl["addons.iAgreeInstall"] : "I agree, install")
+    assert.equal(addons.installCopy({ ...card, repo: undefined }).warning, "")
+    addons.cancelConsent()
+    cache.cancelClearCache()
+    addons.confirmInstall(card, dialog(copy))
+    cache.confirmClearCache(dialog(cache.cacheCopy.value))
+    assert.ok(!calls.some(script => /uiAddon(?:Install|PrepareInstall)|uiCacheClear/.test(script)))
+    addons.install(card)
+    addons.confirmInstall(card, dialog(copy))
+    addons.confirmInstall(card, dialog(copy))
+    cache.askClearCache()
+    cache.confirmClearCache(dialog(cache.cacheCopy.value))
+    cache.confirmClearCache(dialog(cache.cacheCopy.value))
+    assert.equal(calls.filter(script => script.includes('uiAddonInstall("car", 3)')).length, 1)
+    assert.equal(calls.filter(script => script.includes("uiCacheClear")).length, 1)
+    if (!["missing keys", "wrong placeholder"].includes(label)) {
+      recover = true
+      host.advance()
+      await settle()
+      assert.equal(cache.cacheCopy.value.accept, pl["settings.clear"])
+    }
+  })
+}
+
+test("a stale add-on ticket or an unreadable removal cannot call the operation", async t => {
+  const host = runtime(t)
+  const ui = await host.copy()
+  const calls = []
+  let callback
+  const { addons } = confirmationStores(ui, (script, cb) => {
+    calls.push(script)
+    if (script.includes("uiAddonPrepareInstall")) callback = cb
+  })
+  const card = { id: "a", name: "A", author: "Author", local: true, kind: "beamng-mod",
+    canInstall: true, noticeKey: "v1", installed: true }
+  const other = { ...card, id: "b" }
+  addons.cards.value = [card, other]
+  addons.connected.value = true
+  addons.open(card.id)
+  addons.install(card)
+  addons.confirmInstall(card, dialog(addons.installCopy(card)))
+  addons.open(other.id)
+  callback({ ok: true, ticket: 1 })
+  assert.ok(!calls.some(script => script.includes("uiAddonInstall")))
+  addons.confirmRemove(other, dialog({ warning: "—", accept: "Remove", cancel: "Cancel" }))
+  assert.ok(!calls.some(script => script.includes("uiAddonManage")))
+  addons.confirmRemove(other, dialog(addons.removeCopy(other)))
+  assert.ok(calls.some(script => script.includes('uiAddonManage("b", "uninstall")')))
+})
+
+test("a temporarily unavailable selected language recovers without changing the preference again", async t => {
+  let recover = false
+  const host = runtime(t, { fetchCatalog: locale => locale === "en" ? response(en) :
+    (recover ? response(pl) : { ok: false, status: 503 }) })
+  const ui = await host.copy()
+  await ui.chooseLanguage("pl-PL")
+  assert.equal(ui.t("settings.language.label"), "Interface language")
+  recover = true
+  host.advance()
+  await settle()
+  assert.equal(ui.t("settings.language.label"), "Język interfejsu")
+  assert.equal(host.writes.filter(command => command.includes("uiSetLanguage")).length, 1)
+})
+
 test("English startup retries are bounded and unmount cancels the next retry", async t => {
   const host = runtime(t, { fetchCatalog: () => ({ ok: false, status: 503 }) })
   const ui = await host.copy()

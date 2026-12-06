@@ -41,7 +41,7 @@ import time
 
 import apppaths
 import gameinstall
-from localization import configure as configure_locale, t
+from localization import configure as configure_locale, prompt as localized_prompt, t
 
 FROZEN = getattr(sys, "frozen", False)
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
@@ -2868,17 +2868,20 @@ def update_popup(text, run=None, which=None, windows=None):
     """A pop-up the player sees before the game starts (yes / no): True, False, or None when none could be shown
     (then the question goes to the console window). Windows: the system's message box, in front of everything;
     Linux: zenity or kdialog when installed."""
+    if not isinstance(text, str) or not any(c.isalnum() for c in text):
+        return None
+    title = localized_prompt("launcher.title.update") or "BeamNG.Earth update"
     windows = IS_WIN if windows is None else windows
     if windows:
         try:
             import ctypes
             # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST; IDYES = 6
-            return ctypes.windll.user32.MessageBoxW(None, text, t("launcher.title.update"), 0x4 | 0x20 | 0x10000 | 0x40000) == 6
+            return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x10000 | 0x40000) == 6
         except Exception:
             return None
     which, run = which or shutil.which, run or subprocess.run
-    for cmd in (["zenity", "--question", "--title", t("launcher.title.update"), "--text", text, "--no-wrap"],
-                ["kdialog", "--title", t("launcher.title.update"), "--yesno", text]):
+    for cmd in (["zenity", "--question", "--title", title, "--text", text, "--no-wrap"],
+                ["kdialog", "--title", title, "--yesno", text]):
         if not which(cmd[0]):
             continue
         try:
@@ -2934,16 +2937,24 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
         return False
     if not got:
         return False
-    row(t("launcher.label.update"), t("launcher.update.available", latest=got["latest"], current=got["current"]))
-    yes = popup(t("launcher.update.question", latest=got["latest"], current=got["current"]))
+    versions = {"latest": got.get("latest"), "current": got.get("current")}
+    question = localized_prompt("launcher.update.question", ("latest", "current"), **versions)
+    if question is None:
+        return False
+    row(t("launcher.label.update"), t("launcher.update.available", **versions))
+    yes = popup(question)
     if yes is None:
         if not (sys.stdin and sys.stdin.isatty()):
             return False
+        prompt = localized_prompt("launcher.update.prompt")
+        if prompt is None:
+            return False
         try:
-            yes = ask(t("launcher.update.prompt")).strip().lower() in ("", "y", "yes", "t", "tak")
+            answer = ask(question + "\n\n" + prompt)
+            yes = isinstance(answer, str) and answer.strip().casefold() in ("", "y", "yes", "t", "tak")
         except (EOFError, OSError, KeyboardInterrupt):
             return False
-    if not yes:
+    if yes is not True:
         say(t("launcher.update.keep"))
         return False
 

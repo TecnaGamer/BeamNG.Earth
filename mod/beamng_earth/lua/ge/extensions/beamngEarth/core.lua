@@ -2627,7 +2627,7 @@ local function updateBanner(dt)
   -- connected and said hello, yet the server does not answer terrain requests (not merely late: answering above)
   i.stuck = (i.session and net.isConnected() and not answering) and true or false
   local lp = st.loadProgress
-  i.download = (lp and lp.anchorId == st.anchorId) and loadprogress.downloadText(lp.net) or nil
+  i.downloadNet = (lp and lp.anchorId == st.anchorId) and lp.net or nil
   banner.update(dt, i)
 end
 
@@ -2759,8 +2759,9 @@ local function drawUpdateNotice()
   if im.Begin('BeamNG.Earth update##beamngEarthUpdate', nil, flags) then
     local i18n = require('beamngEarth/i18n')
     local versions = { latest = tostring(updateInfo.latest), current = tostring(updateInfo.current) }
-    local release = updateInfo.dev and i18n.t('update.devAvailable', versions, string.format('BeamNG.Earth development build %s is available (you have %s).', versions.latest, versions.current)) or
-      i18n.t('update.available', versions, string.format('BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current))
+    local fallback = string.format(updateInfo.dev and 'BeamNG.Earth development build %s is available (you have %s).'
+      or 'BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current)
+    local release = i18n.critical(updateInfo.dev and 'update.devAvailable' or 'update.available', versions, fallback)
     im.TextUnformatted(release)
     local us = updateInfo.status
     if us and us.text ~= '' then
@@ -2772,7 +2773,7 @@ local function drawUpdateNotice()
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
     if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
-      if im.Button(i18n.t('update.now', nil, 'Update now') .. '###bngeUpdateNow') then
+      if im.Button(i18n.critical('update.now', nil, 'Update now') .. '###bngeUpdateNow') then
         updateInfo.status = { state = 'progress', text = i18n.t('update.checking', nil, 'Asking GitHub...'), done = 0, total = 0 }
         net.send({ type = 'update_now' })
       end

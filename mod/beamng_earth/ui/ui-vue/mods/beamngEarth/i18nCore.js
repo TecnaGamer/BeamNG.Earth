@@ -65,6 +65,20 @@ export function validMessage(value, source = value) {
     categories.includes(form) && validText(text) && parameters(text) === expected)
 }
 
+const readable = (text, key) => typeof text === "string" && text.trim() !== key && /[\p{L}\p{N}]/u.test(text)
+
+export function renderCritical(template, params) {
+  if (!validText(template) || !readable(template)) return ""
+  let complete = true
+  const text = template.replace(placeholder, (_, name) => {
+    const value = params && owns(params, name) ? params[name] : undefined
+    if (readable(value, name) || Number.isFinite(value)) return String(value)
+    complete = false
+    return ""
+  })
+  return complete ? text : ""
+}
+
 export function createTranslator(manifest, english) {
   const messages = new Map()
   let base = {}
@@ -172,6 +186,17 @@ export function createTranslator(manifest, english) {
     return "—"
   }
 
+  // A critical message is checked against the built-in template, even if the
+  // English catalog is itself incomplete or declares the wrong placeholders.
+  function critical(key, fallback, params) {
+    for (const tag of chain) {
+      const template = messages.get(tag)?.[key]
+      if (typeof template !== "string" || !validMessage(template, fallback) || !readable(template.replace(placeholder, ""), key)) continue
+      return renderCritical(template, params)
+    }
+    return renderCritical(fallback, params)
+  }
+
   function report() {
     const keys = Object.keys(messages.get("en") || {})
     const active = messages.get(chain[0]) || {}
@@ -181,5 +206,5 @@ export function createTranslator(manifest, english) {
   }
 
   if (english !== undefined) load("en", english)
-  return { t, load, select, number, date, report, issue, active: () => chain[0], enableDiagnostics() { debug = true } }
+  return { t, critical, load, select, number, date, report, issue, active: () => chain[0], enableDiagnostics() { debug = true } }
 }

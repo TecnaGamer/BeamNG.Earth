@@ -1,3 +1,4 @@
+import ctypes
 import importlib.util
 import json
 from pathlib import Path
@@ -45,8 +46,9 @@ class LocalizationTests(unittest.TestCase):
         kernel = Mock()
         kernel.GetUserDefaultUILanguage.return_value = 0x0415
         with patch.dict("os.environ", clear=True), patch("localization.os.name", "nt"), \
-                patch("ctypes.windll", Mock(kernel32=kernel), create=True):
-            self.assertEqual(Translator(_system_locale()).language, "pl-PL")
+                patch.object(ctypes, "windll", Mock(kernel32=kernel), create=True):
+            language = _system_locale()
+        self.assertEqual(Translator(language).language, "pl-PL")
         kernel.GetUserDefaultLocaleName.assert_not_called()
 
     def test_shipped_game_ids_and_native_catalogs_cover_all_official_languages(self):

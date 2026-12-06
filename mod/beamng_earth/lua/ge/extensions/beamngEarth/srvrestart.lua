@@ -120,15 +120,17 @@ function M.step(r, c)
   return false
 end
 
+local PHASE_KEYS = {
+  asked = 'restart.phase.asked', stopping = 'restart.phase.stopping', starting = 'restart.phase.starting',
+  loading = 'restart.phase.loading', done = 'restart.phase.done',
+}
+
 -- The line for the banner and the settings page (nil when nothing is under way); held: the car is held now.
 function M.text(r, held)
   local ph = r.phase
   if not ph then return nil end
   if ph == 'failed' then return i18n.t('restart.failedDetail', { error = tostring(r.error) }, 'World server restart: ' .. tostring(r.error)) end
-  local key = ({
-    asked = 'restart.phase.asked', stopping = 'restart.phase.stopping', starting = 'restart.phase.starting',
-    loading = 'restart.phase.loading', done = 'restart.phase.done',
-  })[ph]
+  local key = PHASE_KEYS[ph]
   if not key then return nil end
   local t = i18n.t(key, nil, M.TEXT[ph])
   if held and M.BUSY[ph] then t = t .. i18n.t('restart.held', nil, M.HELD) end

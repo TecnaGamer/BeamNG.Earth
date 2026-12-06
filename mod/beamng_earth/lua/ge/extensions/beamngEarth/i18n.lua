@@ -5,7 +5,8 @@ local settingsPath = '/settings/beamngEarth-language.json'
 local catalogs, chain, manifest, choice, game = {}, {'en'}, nil, 'auto', ''
 local retryAt, validated = {}, {}
 local diagnostics, issues = false, {}
-local initialized = false
+local initialized, nextManifestRead, nextCatalogRead = false, 0, nil
+local RETRY_S = 3
 
 local function issue(message)
   if issues[message] then return end
@@ -33,23 +34,25 @@ local function normalize(tag)
 end
 
 local function registry()
-  local manifest = {en = {}}
-  local seen = {en = true}
-  for tag, meta in pairs(read(root .. 'catalogs.json') or {}) do
+  local data = read(root .. 'catalogs.json')
+  if not data or not data.en then return nil end
+  local seen = {}
+  for tag, meta in pairs(data) do
     local key = normalize(tag)
-    if key ~= '' and key == tag:lower() and (not seen[key] or tag == 'en')
-      and type(meta) == 'table' and type(meta.name) == 'string' and meta.name:find('%S') then
-      manifest[tag], seen[key] = meta, true
-    end
+    if key == '' or key ~= tag:lower() or seen[key]
+      or type(meta) ~= 'table' or type(meta.name) ~= 'string' or not meta.name:find('%S') then return nil end
+    seen[key] = true
   end
-  return manifest
+  return data
 end
 
-local function refresh()
-  local now = os.time()
+local function refresh(now, changed)
+  local registry = manifest or {}
   local tags, seen = {}, {}
-  for tag in pairs(manifest) do tags[normalize(tag)] = tag end
-  for tag, meta in pairs(manifest) do
+  local previous = chain
+  nextCatalogRead = nil
+  for tag in pairs(registry) do tags[normalize(tag)] = tag end
+  for tag, meta in pairs(registry) do
     if type(meta) == 'table' and type(meta.aliases) == 'table' then
       for _, alias in ipairs(meta.aliases) do
         local key = normalize(alias)
@@ -63,14 +66,16 @@ local function refresh()
     chain[#chain + 1] = tag
     if not catalogs[tag] and now >= (retryAt[tag] or 0) then
       local catalog = read(root .. tag .. '.json')
-      if catalog and (tag ~= 'en' or next(catalog)) then
-        catalogs[tag], retryAt[tag] = catalog, nil
+      if catalog and next(catalog) then
+        catalogs[tag], retryAt[tag], changed = catalog, nil, true
         if tag == 'en' then validated = {} end
       else
-        retryAt[tag] = now + 3
+        retryAt[tag] = now + RETRY_S
         issue('Could not read catalog: ' .. tag)
       end
     end
+    local retry = retryAt[tag]
+    if retry and (not nextCatalogRead or retry < nextCatalogRead) then nextCatalogRead = retry end
   end
   local tag = normalize(choice == 'auto' and game or choice)
   chain = {}
@@ -80,24 +85,49 @@ local function refresh()
     tag = tag:match('^(.*)%-[^%-]+$') or ''
   end
   add('en')
-  M.revision = M.revision + 1
+  if #chain ~= #previous then changed = true end
+  for i, current in ipairs(chain) do
+    if current ~= previous[i] then changed = true; break end
+  end
+  if changed then M.revision = M.revision + 1 end
 end
 
 local function gameLanguage()
-  if Lua and Lua.getSelectedLanguage then return Lua:getSelectedLanguage() or '' end
+  if Lua and Lua.getSelectedLanguage then
+    local ok, language = pcall(Lua.getSelectedLanguage, Lua)
+    if ok and type(language) == 'string' and language ~= '' then return language end
+  end
   local values = settings and settings.getValue and settings.getValue('uiLanguage')
   if type(values) == 'string' and values ~= '' then return values end
   return ''
 end
 
+local function retry(now)
+  if not manifest and now >= nextManifestRead then
+    manifest = registry()
+    if manifest then
+      if not manifest[choice] then choice = 'auto' end
+      refresh(now, true)
+      return
+    end
+    nextManifestRead = now + RETRY_S
+    issue('Could not read locale manifest')
+  end
+  if nextCatalogRead and now >= nextCatalogRead then refresh(now) end
+end
+
 local function init()
-  if initialized then return end
+  if initialized then
+    if not manifest or nextCatalogRead then retry(os.time()) end
+    return
+  end
   initialized = true
-  manifest = registry()
   local data = read(settingsPath)
-  choice = data and manifest[data.language] and data.language or 'auto'
+  choice = data and normalize(data.language) ~= '' and data.language or 'auto'
   game = gameLanguage()
-  refresh()
+  local now = os.time()
+  retry(now)
+  if not manifest then refresh(now, true) end
 end
 
 function M.language()
@@ -112,15 +142,12 @@ end
 
 function M.setPreference(tag)
   init()
-  if type(tag) ~= 'string' or (tag ~= 'auto' and not manifest[tag]) or not jsonWriteFile then return false end
-  if tag == choice then
-    refresh()
-    return true
-  end
+  if type(tag) ~= 'string' or (tag ~= 'auto' and (not manifest or not manifest[tag])) or not jsonWriteFile then return false end
+  if tag == choice then return true end
   local ok, saved = pcall(jsonWriteFile, settingsPath, {language = tag}, true, nil, true)
   if not ok or not saved then return false end
   choice = tag
-  refresh()
+  refresh(os.time(), true)
   return true
 end
 
@@ -129,7 +156,9 @@ function M.gameLanguageChanged()
   local nextGame = gameLanguage()
   local changed = nextGame ~= game
   game = nextGame
-  if (changed and choice == 'auto') or next(retryAt) then refresh() end
+  local now = os.time()
+  if changed and choice == 'auto' then refresh(now) end
+  retry(now)
 end
 
 local function signature(value)
@@ -218,6 +247,19 @@ function M.t(key, params, emergency)
   end
   issue('Missing English message: ' .. key)
   return emergency or '—'
+end
+
+-- Native confirmation dialogs carry their own English disclosure and action labels.
+function M.critical(key, params, fallback)
+  local text = M.t(key, params, fallback)
+  local line = text:match('^%s*(.-)%s*$')
+  if line == key or line == '—' or line == '–' or not line:find('[%w\128-\255]') then return fallback end
+  if params then
+    for _, value in pairs(params) do
+      if not text:find(tostring(value), 1, true) then return fallback end
+    end
+  end
+  return text
 end
 
 function M.report()

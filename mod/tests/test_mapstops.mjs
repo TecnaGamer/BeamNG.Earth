@@ -139,7 +139,7 @@ assert.ok(st.checkDest([a], { lat: null, lon: 1 }).error, 'not a place')
   const from = script.indexOf('// ---- saved areas '), to = script.indexOf('const metricUnits')
   assert.ok(from > 0 && to > from, 'the saved-areas section found')
   const section = script.slice(from, to)
-  const harness = () => {
+  const harness = ({ readable = true } = {}) => {
     let timerId = 0
     const timers = new Map(), calls = []
     const ref = value => ({ value })
@@ -150,14 +150,17 @@ assert.ok(st.checkDest([a], { lat: null, lon: 1 }).error, 'not a place')
     const translatedNotice = (key, params) => () => translator.t(key, params)
     const factory = new Function('ref', 'computed', 'watch', 'onUnmounted', 'setTimeout', 'clearTimeout', 'setInterval',
       'clearInterval', 'engineLua', 'padMode', 'playersPanel', 'closePlayers', 'followingPlayer', 'follow', 'localXY',
-      'view', 'mm', 'w', 'h', 'screen', 'panelOpen', 'cacheOn', 'toArray', 'stored', 'store', 'state', 'luaStr', 't', 'translatedNotice',
-      section + '\nreturn { askArea, askRoute, confirmArea, cancelSelect, areaAsk, areaMsg }')
+      'view', 'mm', 'w', 'h', 'screen', 'panelOpen', 'cacheOn', 'toArray', 'stored', 'store', 'state', 'luaStr', 't', 'translatedNotice', 'criticalText', 'fmtArea', 'fmtBytes', 'fmtEta',
+      section + '\nreturn { askArea, askRoute, confirmArea, cancelSelect, areaAsk, areaMsg, areaDialog, areaEstimate }')
     const api = factory(ref, fn => ({ get value() { return fn() } }), () => {}, () => {},
       (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId }, id => timers.delete(id), () => 0, () => {},
       (script, cb) => calls.push({ script, cb }), ref(false), ref(false), () => {}, () => false, ref(false),
       () => ({ x: 0, y: 0 }), ref({ lat: 40, lon: -75, z: 10 }), mm, ref(800), ref(600),
       (lat, lon) => ({ x: lon * 1000, y: -lat * 1000 }), panelOpen, ref(false), x => Array.isArray(x) ? x : [],
-      (k, d) => d, () => {}, state, JSON.stringify, translator.t, translatedNotice)
+      (k, d) => d, () => {}, state, JSON.stringify,
+      translator.t, translatedNotice, translator.critical,
+      () => '1 km²', () => '2 MB', () => readable ? '5 min' : '—')
+    api.areaDialog.value = { isConnected: true, querySelector: () => ({ textContent: api.areaEstimate.value, getClientRects: () => [{}] }) }
     const call = re => { const c = calls.filter(c => re.test(c.script)).pop(); assert.ok(c, `a call ${re}`); return c }
     const run = delay => { const j = [...timers].find(([, t]) => t.delay === delay); assert.ok(j, `timer ${delay}`); timers.delete(j[0]); j[1].fn() }
     const box = { s: 40, w: -75.1, n: 40.1, e: -75 }
@@ -218,6 +221,17 @@ assert.ok(st.checkDest([a], { lat: null, lon: 1 }).error, 'not a place')
       assert.equal(h.calls.length, n, 'no old estimate asked again')
       assert.equal(h.panelOpen.value, false)
     }
+  }
+  {
+    const h = harness({ readable: false })
+    h.estimate(true)
+    h.confirmArea()
+    assert.ok(!h.calls.some(c => /uiRouteAdd\(/.test(c.script)), 'an unreadable estimate cannot start a download')
+    const visible = harness()
+    visible.estimate(true)
+    visible.areaDialog.value = null
+    visible.confirmArea()
+    assert.ok(!visible.calls.some(c => /uiRouteAdd\(/.test(c.script)), 'a hidden confirmation cannot start a download')
   }
   // the normal answers still work: an error shown, a stale leg estimated again, a save closes the dialog
   for (const route of [false, true]) {

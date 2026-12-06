@@ -40,6 +40,7 @@ local details = {}            -- id -> the server's addon_detail (with serial)
 local status = {}             -- id -> { state, text, done, total }
 local queue = {}              -- hand-overs waiting for the mod manager: { op, id, file, tmp, old, active, tag, since }
 local checks = {}             -- after a rename: { name, file, at, active, id }
+local installTicket, nextTicket = nil, 0
 local consent = nil           -- id -> the author the player agreed to
 local clock, serial = 0, 0
 local reloadAt = nil          -- clock at which the UI is reloaded (a mod with UI files changed)
@@ -89,7 +90,7 @@ end
 -- Has the player agreed to this add-on's notice (for its author as the list names them now)?
 function M.consented(id)
   local a = entry(id)
-  return a ~= nil and loadConsent()[id] == a.author
+  return a ~= nil and type(a.author) == 'string' and a.author:find('%S') ~= nil and loadConsent()[id] == a.author
 end
 
 local function applied(id, op, ok, err)
@@ -112,17 +113,53 @@ function M.requestDetail(id, refresh)
   return true
 end
 
--- Install or update add-on id (agreed: the player has just agreed to its notice). True, or false and why.
-function M.install(id, agreed)
+-- Tie the notice to the release and the facts the player was shown.
+local function noticeKey(a)
+  local fields = {a.id, a.name or '', a.author or '', a.repo or '', a.kind, a.latest or '', a.file or '',
+    a.reviewed == true, a.added == true, a['local'] == true}
+  for _, file in ipairs(type(a.oldFiles) == 'table' and a.oldFiles or {}) do fields[#fields + 1] = file end
+  for i, value in ipairs(fields) do fields[i] = string.format('%q', tostring(value)) end
+  return table.concat(fields, '|')
+end
+
+local function canInstall(a)
+  if not a then return 'not in the list' end
+  if a.kind ~= 'beamng-mod' and a.kind ~= 'companion' then return 'this add-on is not installed from here' end
+  if M.inMp() then return 'not while a BeamMP server is joined: leave it first' end
+  if not net.isConnected() then return 'the BeamNG.Earth app is not connected' end
+  if a.canInstall == false or a.busy then return 'this add-on cannot be installed now' end
+end
+
+-- The Vue dialog requests this only after checking that its complete notice was displayed.
+function M.prepareInstall(id, shown)
+  installTicket = nil
   local a = entry(id)
-  if not a then return false, 'not in the list' end
-  if a.kind ~= 'beamng-mod' and a.kind ~= 'companion' then return false, 'this add-on is not installed from here' end
-  if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
-  if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
-  if not M.consented(id) then
-    if agreed ~= true then return false, 'needs your agreement first' end
-    loadConsent()[id] = a.author
-    saveConsent()
+  local why = canInstall(a)
+  if why then return false, why end
+  if type(a.author) ~= 'string' or not a.author:find('%S') or shown ~= noticeKey(a) then
+    return false, 'the add-on notice changed: open it again'
+  end
+  nextTicket = nextTicket + 1
+  installTicket = { id = id, key = shown, value = nextTicket, expires = os.time() + 15 }
+  return { ok = true, ticket = nextTicket }
+end
+
+-- A saved, author-matched agreement allows normal updates. New agreements consume a matching ticket.
+function M.install(id, ticket)
+  local a = entry(id)
+  local pending = installTicket
+  if pending and ticket == pending.value then installTicket = nil end
+  local why = canInstall(a)
+  if why then return false, why end
+  if ticket ~= nil and ticket ~= false then
+    if not pending or pending.value ~= ticket or pending.id ~= id or pending.key ~= noticeKey(a)
+      or os.time() > pending.expires then return false, 'needs your agreement first' end
+    if not M.consented(id) then
+      loadConsent()[id] = a.author
+      saveConsent()
+    end
+  elseif not M.consented(id) then
+    return false, 'needs your agreement first'
   end
   setStatus(id, 'progress', 'Asking GitHub...')
   net.send({ type = 'addon_install', id = id, consent = true, mp = M.inMp() })
@@ -432,6 +469,7 @@ function M.uiState()
       if e then c.active = e.active ~= false end
     end
     c.consented = M.consented(a.id)
+    if c.canInstall and not c.consented then c.noticeKey = noticeKey(a) end
     c.status = status[a.id]
     c.detailSerial = details[a.id] and details[a.id].serial or 0
     out[#out + 1] = c
@@ -443,6 +481,7 @@ end
 function M.uiDetail(id) return details[id] end
 
 function M.reset()
+  installTicket = nil
   list, listError, listAsked, details, status, queue, checks, consent, serial = nil, nil, false, {}, {}, {}, {}, nil, 0
   reloadAt, adding, optKnown = nil, nil, {}
 end

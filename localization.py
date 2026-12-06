@@ -84,6 +84,19 @@ class Translator:
             self.messages[key] = next((catalog[key] for catalog in catalogs if
                                        _parameters(catalog.get(key)) == signature), text)
 
+    def prompt(self, key, required=(), **params):
+        """Return readable confirmation text, or None when its catalog data are unsafe to use."""
+        template = self.messages.get(key)
+        if _parameters(template) != set(required) or not any(
+            c.isalpha() for c in _PLACEHOLDER.sub("", template)
+        ) or any(
+            not isinstance(params.get(name), str) or not any(c.isalnum() for c in params[name])
+            for name in required
+        ):
+            return None
+        text = self.t(key, **params)
+        return text if text.strip() != key and any(c.isalnum() for c in text) else None
+
     def t(self, key, **params):
         value = self.messages.get(key, "—") if isinstance(key, str) else "—"
 
@@ -104,8 +117,16 @@ def configure(language=None):
     _translator = Translator(language or os.environ.get("BNE_LANGUAGE") or _system_locale())
 
 
-def t(key, **params):
+def _current():
     global _translator
     if _translator is None:
         _translator = Translator()
-    return _translator.t(key, **params)
+    return _translator
+
+
+def t(key, **params):
+    return _current().t(key, **params)
+
+
+def prompt(key, required=(), **params):
+    return _current().prompt(key, required, **params)

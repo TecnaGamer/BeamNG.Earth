@@ -2,7 +2,7 @@
 // addons.py lists the curated add-ons, sends an add-on's README and changelog as safe HTML (our own tags only, links
 // as indexes into a list of https URLs) and downloads a release; addons.lua hands the file to the game's mod manager.
 // The game's UI browser cannot fetch anything itself: everything comes through Lua.
-import { t, date, number, notice } from "./i18n.js"
+import { criticalText, confirmationShown, t, date, number, notice } from "./i18n.js"
 import { ref, computed } from "vue"
 import { engineLua, openLink } from "./earthSettingsStore.js"
 
@@ -17,6 +17,9 @@ export const consentFor = ref("")      // the add-on whose notice is showing (In
 export const actionMsg = ref({})       // id -> the last refusal from Lua ("needs your agreement first", ...)
 export const adding = ref(null)        // Add from GitHub: { state, text, id } (addons.lua)
 let detailSerial = -1
+let consentAttempt = 0
+let consentKey = ""
+let confirming = false
 let timer = null
 let users = 0
 
@@ -65,6 +68,7 @@ export function refresh() {
 }
 
 export function open(id) {
+  cancelConsent()
   openId.value = id
   detail.value = null
   detailSerial = -1
@@ -74,21 +78,82 @@ export function open(id) {
 export function back() {
   openId.value = ""
   detail.value = null
-  consentFor.value = ""
+  cancelConsent()
 }
 
-// Install / Update: the first time for an add-on, its notice first (the author, not made by BeamNG.Earth)
-export function install(card) {
-  if (!card.consented && consentFor.value !== card.id) {
-    consentFor.value = card.id
-    return
+export function installCopy(card) {
+  if (!card) return null
+  const title = criticalText("addons.install", "Install {name}?", { name: card.name })
+  const attribution = criticalText("addons.thisAddOnIsMade", "This add-on is made by") + " " + card.author + criticalText("addons.notByBeamNGEarth", ", not by BeamNG.Earth.")
+  const review = card.reviewed ? criticalText("addons.beamNGEarthHasLookedThrough", "BeamNG.Earth has looked through this version's files.") : criticalText("addons.beamNGEarthHasNotReviewed", "BeamNG.Earth has not reviewed this version.")
+  const source = card.local ? criticalText("addons.itIsAFileOn", "It is a file on this computer (the local list).") : criticalText("addons.itIsDownloadedFromGithub", "It is downloaded from github.com/{repo}", { repo: card.repo })
+  const access = card.kind === "companion" ? criticalText("addons.itIsAProgramThat", "It is a program that runs on this computer beside the game (with BeamNG.Earth's own Python), with the same access as any program you run.") : criticalText("addons.itRunsInsideYourGame", "It runs inside your game like any other mod you install, with the same access.")
+  const details = [attribution, review, access, source]
+  if (card.added) details.push(criticalText("addons.youAddedItYourselfIt", "You added it yourself: it is not on BeamNG.Earth's list and nobody has checked it."), criticalText("addons.installItOnlyIfYou", "Install it only if you trust its author."))
+  const older = lines(card.oldFiles)
+  if (older.length) details.push(criticalText("addons.theOlderCopiesInYour", "; the older copies {lines} in your mods folder are removed", { lines: older.join(", ") }))
+  return {
+    title,
+    warning: typeof card.author === "string" && /[\p{L}\p{N}]/u.test(card.author) &&
+      title && review && access && source && details.every(Boolean) ? details.join(" ") : "",
+    accept: criticalText("addons.iAgreeInstall", "I agree, install"),
+    cancel: criticalText("addons.cancel", "Cancel"),
   }
-  const agreed = consentFor.value === card.id
-  consentFor.value = ""
-  call(`uiAddonInstall(${luaStr(card.id)}, ${agreed ? "true" : "false"})`, res => answer(card.id, res))
 }
 
-export function cancelConsent() { consentFor.value = "" }
+export function removeCopy(card) {
+  if (!card) return null
+  return {
+    warning: card.kind === "companion" ? criticalText("addons.removeAndItsOwnData", "Remove {name} and its own data (its recorded drives) from this computer?", { name: card.name }) : criticalText("addons.removeFromYourModsFolder", "Remove {name} from your mods folder? Its own saves stay.", { name: card.name }),
+    accept: criticalText("addons.remove", "Remove"),
+    cancel: criticalText("addons.cancel", "Cancel"),
+  }
+}
+
+export function confirmRemove(card, root) {
+  if (card === openCard.value && card?.installed && confirmationShown(root, removeCopy(card))) manage(card, "uninstall")
+}
+
+function canInstall(card) {
+  return card === openCard.value && card?.canInstall === true && connected.value && !inMp.value &&
+    !card.busy && card.status?.state !== "progress"
+}
+
+export function install(card) {
+  if (!canInstall(card)) return
+  if (card.consented) {
+    call(`uiAddonInstall(${luaStr(card.id)}, false)`, res => answer(card.id, res))
+  } else if (typeof card.noticeKey === "string" && card.noticeKey) {
+    cancelConsent()
+    consentFor.value = card.id
+    consentKey = card.noticeKey
+  }
+}
+
+export function confirmInstall(card, root) {
+  if (confirming || !canInstall(card) || consentFor.value !== card.id || card.noticeKey !== consentKey ||
+      !confirmationShown(root, installCopy(card))) return
+  const attempt = consentAttempt
+  confirming = true
+  call(`uiAddonPrepareInstall(${luaStr(card.id)}, ${luaStr(consentKey)})`, res => {
+    if (attempt !== consentAttempt) return
+    const current = openCard.value
+    if (!canInstall(current) || current.id !== card.id || current.noticeKey !== consentKey ||
+        !confirmationShown(root, installCopy(current))) { cancelConsent(); return }
+    cancelConsent()
+    if (res?.ok !== true || !Number.isSafeInteger(res.ticket) || res.ticket <= 0) {
+      answer(card.id, res)
+      return
+    }
+    call(`uiAddonInstall(${luaStr(card.id)}, ${res.ticket})`, result => answer(card.id, result))
+  })
+}
+
+export function cancelConsent() {
+  consentAttempt++
+  consentFor.value = consentKey = ""
+  confirming = false
+}
 
 // Add from GitHub: the pasted repository put on the player's own list (the server reads it on GitHub)
 export function addRepo(text) {
@@ -183,6 +248,7 @@ export function start() {
 
 export function stop() {
   if (--users <= 0) {
+    cancelConsent()
     users = 0
     if (timer) clearInterval(timer)
     timer = null

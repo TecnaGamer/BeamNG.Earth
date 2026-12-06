@@ -75,10 +75,11 @@ connected = true
 s = A.uiState()
 T.check(last('addons_list') ~= nil and s.asked == true, 'connected: the list asked by the page')
 A.onMessage({ type = 'addons', addons = {
-  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = false },
-  { id = 'gps', kind = 'companion', author = 'Leo', file = '' } } })
+  { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = false, canInstall = true },
+  { id = 'gps', kind = 'companion', author = 'Leo', file = '', canInstall = true },
+  { id = 'unknown', kind = 'companion', canInstall = true } } })
 s = A.uiState()
-T.check(#s.addons == 2 and s.addons[1].consented == false and s.loaded, 'the cards, not agreed to yet')
+T.check(#s.addons == 3 and s.addons[1].consented == false and s.loaded, 'the cards, not agreed to yet')
 
 ------------------------------------------------------------------------------------------
 -- consent and install
@@ -89,19 +90,36 @@ mp = true
 ok, why = A.install('truck', true)
 T.check(not ok and why:match('BeamMP'), 'no install in a BeamMP session')
 mp = false
-ok = A.install('gps', true)
+T.check(not A.install('unknown'), 'a missing author never matches a missing agreement')
+T.check(not A.install('gps', true) and not last('addon_install') and not jsonFiles[A.CONSENT_FILE],
+  'a bare true cannot record an agreement or start installation')
+T.check(not A.prepareInstall('truck', 'unreadable'), 'unrecognized notice cannot get a ticket')
+local ticket = A.prepareInstall('gps', s.addons[2].noticeKey)
+T.check(ticket.ok and not A.install('truck', ticket.ticket) and not last('addon_install'),
+  'a ticket for a companion cannot be used for a different add-on')
+ticket = A.prepareInstall('gps', s.addons[2].noticeKey)
+ok = A.install('gps', ticket.ticket)
 local g = last('addon_install')
 T.check(ok and g and g.id == 'gps', 'a companion: the server installs it (no hand-over)')
-ok = A.install('truck', true)
+T.check(not A.install('gps', ticket.ticket), 'an install ticket cannot be replayed')
+ticket = A.prepareInstall('truck', s.addons[1].noticeKey)
+ok = A.install('truck', ticket.ticket)
 local m = last('addon_install')
 T.check(ok and m and m.id == 'truck' and m.consent == true and m.mp == false, 'agreed: asked with consent')
 T.check(jsonFiles[A.CONSENT_FILE].consent.truck == 'Merick', 'the agreement kept, with the author named')
 T.check(A.consented('truck') and A.uiState().addons[1].status.state == 'progress', 'agreed; the card shows progress')
 A.onMessage({ type = 'addons', addons = {
-  { id = 'truck', kind = 'beamng-mod', author = 'Someone else', file = 'truck-mod.zip', installed = false } } })
+  { id = 'truck', kind = 'beamng-mod', author = 'Someone else', file = 'truck-mod.zip', installed = false, canInstall = true } } })
 T.check(not A.consented('truck'), 'another author in the list: asked again')
+T.check(not A.prepareInstall('truck', s.addons[1].noticeKey), 'a stale author notice is rejected')
+local changed = A.uiState().addons[1]
+A.onMessage({ type = 'addons', addons = {
+  { id = 'truck', kind = 'beamng-mod', author = changed.author, file = changed.file, latest = 'new' } } })
+T.check(not A.prepareInstall('truck', changed.noticeKey), 'a changed release invalidates the displayed notice')
 A.onMessage({ type = 'addons', addons = {
   { id = 'truck', kind = 'beamng-mod', author = 'Merick', file = 'truck-mod.zip', installed = false } } })
+
+T.check(A.install('truck', false), 'a matching saved author still allows an update')
 
 -- the server's hand-over: only for the list's file
 sent = {}

@@ -62,6 +62,36 @@ clock = clock + 3
 missingBase.gameLanguageChanged()
 assert(missingBase.t('greeting', { name = 'Łódź' }) == 'Cześć Łódź')
 
+local manifest = messages['catalogs.json']
+messages['catalogs.json'] = nil
+local boot = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(boot.language() == 'en' and not boot.setPreference('pl-PL'))
+local missingReads, revision = reads['catalogs.json'], boot.revision
+for _ = 1, 25 do assert(boot.t('base') == 'English') end
+assert(reads['catalogs.json'] == missingReads and boot.revision == revision)
+clock = clock + 3
+messages['catalogs.json'] = {en = false, ['pl-PL'] = {name = 'Polish'}}
+boot.gameLanguageChanged()
+assert(boot.language() == 'en' and reads['catalogs.json'] == missingReads + 1 and boot.revision == revision)
+messages['catalogs.json'] = manifest
+assert(boot.language() == 'en')
+clock = clock + 3
+assert(boot.language() == 'pl-PL' and boot.revision > revision)
+assert(boot.setPreference('pl-PL') and boot.t('greeting', {name = 'city'}) == 'Cześć city')
+local readsOnRecovery = reads['pl-PL.json']
+clock = clock + 3
+boot.gameLanguageChanged()
+assert(boot.language() == 'pl-PL' and reads['pl-PL.json'] == readsOnRecovery)
+
+messages['catalogs.json'] = {}
+local recovery = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(recovery.preference() == 'pl-PL' and recovery.language() == 'en')
+local beforeWrites = writes
+messages['catalogs.json'] = manifest
+clock = clock + 3
+assert(recovery.language() == 'pl-PL' and recovery.preference() == 'pl-PL' and writes == beforeWrites)
+assert(recovery.setPreference('auto'))
+
 local regional = {
   {'de-DE', 'de_DE', {}, {[0] = 'other', [1] = 'one', [2] = 'other'}},
   {'es-ES', 'es_ES', {'es'}, {[0] = 'other', [1] = 'one', [1000000] = 'many'}},

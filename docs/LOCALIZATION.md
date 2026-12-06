@@ -62,6 +62,8 @@ Add an English sentence or label with a stable key that describes its purpose. I
 
 Write named placeholders as `{latest}` and `{current}`. Every translation of that key must use the same names. Pass strings and finite numbers. Templates are interpolated once and placed as text. An absent or invalid parameter renders as an em dash. A missing English key also renders an em dash and appears in diagnostics. For a notice kept in Vue state, `notice(key, params)` defers translation until the view renders it.
 
+Confirmation copy needs a readable English backup when the catalog is unavailable. Use `criticalText` in Vue or `i18n.critical` in Lua for sensitive warnings and action labels. Check that the warning and controls are rendered before authorizing an operation that needs confirmation. The launcher skips an update if its question or the required console prompt is unreadable.
+
 Plural messages are JSON objects keyed by cardinal category. Include `other` and the same placeholders in every form, including `{count}`. The Polish download indicator uses the four forms below.
 
 ```json

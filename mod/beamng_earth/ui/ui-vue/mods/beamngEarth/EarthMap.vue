@@ -363,7 +363,7 @@
         <button class="map-btn small" @click="showOnMap(state.gps)">{{ t('map.show') }}</button>
         <button v-if="routePts.length >= 2" class="map-btn small" @click="askRoute(routeHalf)"
                 :title="t('map.preCacheThisRouteIts')">{{ t('map.preCacheRoute') }}</button>
-        <button class="map-btn small" :disabled="!!state.cannotGo" @click="teleportNow(state.gps.lat, state.gps.lon, state.gps.name)">{{ t('map.teleport') }}</button>
+        <button class="map-btn small" :disabled="!!state.cannotGo" @click="teleportNow(state.gps.lat, state.gps.lon, state.gps.name)">{{ criticalText("map.teleport", "Teleport") }}</button>
         <button class="map-btn small" :class="{ primary: state.gps.autodrive }" @click="setAutodrive(!state.gps.autodrive)"
                 :title="state.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
           {{ state.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}
@@ -413,20 +413,20 @@
 
     <!-- the confirmation -->
     <div v-if="target && (!target.quick || teleportMsg)" class="confirm" @mousedown.stop>
-      <div class="confirm-title">{{ t('map.teleportHere2') }}</div>
+      <div class="confirm-title">{{ criticalText("map.teleportHere2", "Teleport here?") }}</div>
       <div class="confirm-where">{{ target.name ? target.name + " - " : "" }}{{ fmtLatLon(target.lat, target.lon) }}</div>
       <div v-if="state.cannotGo" class="confirm-warn">{{ mapMessage(state.cannotGo) }}</div>
       <div v-if="teleportMsg" class="confirm-warn">{{ mapMessage(teleportMsg) }}</div>
       <div class="confirm-btns">
-        <button class="map-btn primary" :disabled="!!state.cannotGo || busy" @click="teleport">{{ t('map.teleport') }}</button>
+        <button class="map-btn primary" :disabled="!!state.cannotGo || busy" @click="teleport">{{ criticalText("map.teleport", "Teleport") }}</button>
         <button class="map-btn" @click="setGps(target.lat, target.lon, target.name); target = null">{{ t('map.setGPS') }}</button>
-        <button class="map-btn" @click="target = null; teleportMsg = ''">{{ t('map.cancel') }}</button>
+        <button class="map-btn" @click="target = null; teleportMsg = ''">{{ criticalText("map.cancel", "Cancel") }}</button>
       </div>
     </div>
 
     <!-- a picked area: its estimate and Download (server areas.py plan) -->
-    <div v-if="areaAsk" class="confirm area-confirm" @mousedown.stop @wheel.stop>
-      <div class="confirm-title">{{ areaAsk.route ? t('map.confirmPrecacheRoute') : t('map.confirmPrecacheArea') }}</div>
+    <div v-if="areaAsk" ref="areaDialog" class="confirm area-confirm" @mousedown.stop @wheel.stop>
+      <div class="confirm-title">{{ areaAsk.route ? criticalText("map.confirmPrecacheRoute", "Pre-cache along this route?") : criticalText("map.confirmPrecacheArea", "Pre-cache this area?") }}</div>
       <div v-if="areaAsk.route" class="panel-row route-width">
         <span class="layer-hint">{{ t('map.widthEachSide') }}</span>
         <button v-for="o in ROUTE_WIDTHS" :key="o.m" class="map-btn small" :class="{ primary: areaAsk.half === o.m }"
@@ -435,12 +435,12 @@
       <div v-if="!areaAsk.plan" class="confirm-where">{{ t('map.workingOutWhatItNeeds') }}</div>
       <template v-else-if="areaAsk.plan.ok">
         <div class="confirm-where"><template v-if="areaAsk.plan.km != null">{{ t('map.ofRoute', { fmtMiles: fmtMiles(areaAsk.plan.km * 1000) }) }}
-          </template>{{ t('map.precacheEstimate', { fmtArea: fmtArea(areaAsk.plan.km2), fmtBytes: fmtBytes(areaAsk.plan.downloadBytes), fmtBytes3: fmtBytes(areaAsk.plan.diskBytes), fmtEta: fmtEta(areaAsk.plan) }) }}</div>
+          </template><span data-area-estimate>{{ areaEstimate || "Download details are unavailable. Try again when the translations load." }}</span></div>
         <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1].toLocaleString() }) }}<template
           v-if="hst[2] > 1"> {{ t('map.aboutDaysItsDailyLimit', { Math: Math.ceil(hst[2]) }) }}</template></div>
         <div v-if="areaAsk.plan.excluded && areaAsk.plan.excluded.length" class="confirm-warn">{{ t('map.notIncludedTheseSourcesAre', { areaAsk: areaAsk.plan.excluded.join(", ") }) }}</div>
         <div v-if="areaAsk.plan.worldTiles" class="confirm-where">{{ t('map.buildsRoadTilesAheadNot', { areaAsk: areaAsk.plan.worldTiles.toLocaleString(), areaAsk2: areaAsk.plan.worldMissing.toLocaleString() }) }}</div>
-        <div class="area-note">{{ t('map.itDownloadsInTheBackground') }}<template v-if="!areaWorld"> {{ t('map.theWorldItselfIsStill') }}</template></div>
+        <div class="area-note">{{ criticalText("map.itDownloadsInTheBackground", "It downloads in the background, slower while you drive, and the data is kept when the cache is cleared or full.") }}<template v-if="!areaWorld"> {{ t('map.theWorldItselfIsStill') }}</template></div>
         <div class="panel-row area-name-row">
           <input v-model="areaName" class="panel-input" @focus="typing(true)" @blur="typing(false)" :placeholder="t('map.nameOptional')"
                  maxlength="60" @keydown.enter.stop.prevent="confirmArea" @keydown.esc.stop.prevent="cancelSelect" @mousedown.stop />
@@ -451,11 +451,11 @@
         {{ t('map.buildTheWorldToo') }} <span class="layer-hint">{{ t('map.roadsAndBuildingsReadyWhen') }}</span></label>
       <label class="layer-opt area-world" :title="t('map.pausesTheGameAndGives')">
         <input type="checkbox" v-model="areaFast" :disabled="areaAsk.busy" />
-        {{ t('map.fast') }} <span class="layer-hint">{{ t('map.pauseTheGameUseEvery') }}</span></label>
+        {{ criticalText("map.fast", "Fast") }} <span class="layer-hint">{{ criticalText("map.pauseTheGameUseEvery", "(pause the game, use every CPU core)") }}</span></label>
       <div v-if="areaAsk.error" class="confirm-warn">{{ mapMessage(areaAsk.error) }}</div>
       <div class="confirm-btns">
-        <button class="map-btn primary" :disabled="!areaAsk.plan || !areaAsk.plan.ok || areaAsk.busy" @click="confirmArea">{{ t('map.preCache', { padMode: padMode ? " (X)" : "" }) }}</button>
-        <button class="map-btn" @click="cancelSelect">{{ t('map.cancelPrecache', { padMode: padMode ? " (B)" : "" }) }}</button>
+        <button class="map-btn primary" :disabled="!areaEstimate || areaAsk.busy" @click="confirmArea">{{ areaButton('map.preCache', 'Pre-cache', 'X') }}</button>
+        <button class="map-btn" @click="cancelSelect">{{ areaButton('map.cancelPrecache', 'Cancel', 'B') }}</button>
       </div>
     </div>
 
@@ -490,7 +490,7 @@
             <input v-model="renameText" class="panel-input" @focus="typing(true)" @blur="typing(false)" maxlength="60"
                    @keydown.enter.stop.prevent="commitRename(p)" @keydown.esc.stop.prevent="renamingId = null" />
             <button class="map-btn primary" @click="commitRename(p)">{{ t('map.confirmRename') }}</button>
-            <button class="map-btn" @click="renamingId = null">{{ t('map.cancel') }}</button>
+            <button class="map-btn" @click="renamingId = null">{{ criticalText("map.cancel", "Cancel") }}</button>
           </div>
           <template v-else>
             <div class="item-text" @click="showOnMap(p)" :title="t('map.showOnTheMap')" @mouseenter="hoverPreload(p)"
@@ -502,7 +502,7 @@
               <button class="map-btn primary small" :disabled="!!state.cannotGo" @click="goPlace(p)">{{ t('map.go') }}</button>
               <button class="map-btn small" @click="startRename(p)">{{ t('map.rename') }}</button>
               <button class="map-btn small" :class="{ danger: confirmDeleteId === p.id }" @click="deletePlace(p)">
-                {{ confirmDeleteId === p.id ? t('common.confirm') : t('common.delete') }}
+                {{ confirmDeleteId === p.id ? criticalText("common.confirm", "Confirm") : criticalText("common.delete", "Delete") }}
               </button>
             </div>
           </template>
@@ -519,12 +519,12 @@
           </div>
           <div class="item-btns">
             <button v-if="a.state !== 'done' && areas.fast !== a.id" class="map-btn small" @click="areaCmd(a, 'fast')"
-                    :title="t('map.pauseTheGameAndFinish')">{{ t('map.fast') }}</button>
+                    :title="t('map.pauseTheGameAndFinish')">{{ criticalText("map.fast", "Fast") }}</button>
             <button v-if="a.state !== 'done'" class="map-btn small" @click="areaCmd(a, a.state === 'paused' ? 'resume' : 'pause')">
               {{ a.state === "paused" ? t('common.resume') : t('common.pause') }}</button>
             <button class="map-btn small" :class="{ danger: confirmAreaId === a.id }" @click="deleteArea(a)"
                     :title="t('map.stopAndForgetThisArea')">
-              {{ confirmAreaId === a.id ? t('common.confirm') : t('common.delete') }}</button>
+              {{ confirmAreaId === a.id ? criticalText("common.confirm", "Confirm") : criticalText("common.delete", "Delete") }}</button>
           </div>
         </div>
         <div v-if="!areaList.length" class="panel-empty">{{ t('map.nothingPreCachedYet') }}</div>
@@ -557,7 +557,7 @@
 </template>
 
 <script setup>
-import { t, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice as translatedNotice, messageText, number } from "./i18n.js"
 import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { vBngOnUiNav } from "@/common/directives"
@@ -1644,6 +1644,20 @@ const areas = ref({ areas: [] })
 const areaMsg = ref(""), areaMsgError = ref(false)
 const confirmAreaId = ref(null)
 let areaSeq = 0, areaTimer = null, confirmAreaTimer = null
+const areaDialog = ref(null)
+const areaEstimate = computed(() => {
+  const plan = areaAsk.value?.plan
+  if (!plan?.ok) return ""
+  return criticalText('map.precacheEstimate', '{fmtArea} · about {fmtBytes} to download, {fmtBytes3} on disk · {fmtEta}', {
+    fmtArea: fmtArea(plan.km2), fmtBytes: fmtBytes(plan.downloadBytes),
+    fmtBytes3: fmtBytes(plan.diskBytes), fmtEta: fmtEta(plan),
+  })
+})
+function areaButton(key, fallback, button) {
+  const suffix = padMode.value ? " (" + button + ")" : ""
+  const label = t(key, { padMode: suffix })
+  return label && /[\p{L}\p{N}]/u.test(label) && label !== key ? label : fallback + suffix
+}
 const areaList = computed(() => toArray(areas.value && areas.value.areas))
 // an answer for the dialog of this areaSeq (an estimate, its polls, the Pre-cache confirmation and its polls): Cancel and
 // a newer estimate bump areaSeq, so a late answer leaves the dialog shown since alone
@@ -1799,7 +1813,9 @@ const areaHosts = computed(() => {
 })
 function confirmArea() {
   const a = areaAsk.value
-  if (!a || !a.plan || !a.plan.ok || a.busy) return
+  if (!a || a.busy || !areaEstimate.value || areaDialog.value?.isConnected !== true) return
+  const estimate = areaDialog.value.querySelector('[data-area-estimate]')
+  if (!estimate?.getClientRects().length || estimate.textContent.trim() !== areaEstimate.value.trim()) return
   const seq = areaSeq      // (Cancel stays enabled while busy: its answers then come too late, as do a newer estimate's)
   areaAsk.value = { ...a, busy: true }
   const b = a.box

@@ -68,7 +68,7 @@
     <!-- right-click menu (the 2D map's) -->
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmt(ctx.lat, ctx.lon) }}</div>
-      <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">{{ t('map3d.teleportHere') }}</div>
+      <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">{{ criticalText("map3d.teleportHere", "Teleport here") }}</div>
       <div class="ctx-item" @click="ctxGps">{{ t('map3d.setGPSDestination') }}</div>
       <div v-if="ms.gps" class="ctx-item" @click="ctxStop">Add stop here</div>
       <div class="ctx-item" @click="ctxSave">{{ t('map3d.saveThisPlace') }}</div>
@@ -87,7 +87,7 @@
             v-if="ms.gps.queue"> to the next stop</template></span>
           <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
-          <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ t('map3d.teleport') }}</button>
+          <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
           <button class="map-btn small" :class="{ primary: ms.gps.autodrive }" @click="setAutodrive(!ms.gps.autodrive)"
                   :title="ms.gps.autodrive ? t('map.autodriveStop') : t('map.autodriveHelp')">
             {{ ms.gps.autodrive ? t('map.autodriveOn') : t('welcome.autodrive') }}</button>
@@ -118,10 +118,10 @@
       <div v-if="ms.cannotGo" class="confirm-warn">{{ ms.cannotGo }}</div>
       <div v-if="msg" class="confirm-warn">{{ mapMessage(msg) }}</div>
       <div class="confirm-btns">
-        <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ t('map3d.teleport') }}</button>
+        <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
         <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
         <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">Add stop</button>
-        <button class="map-btn" @click="setTarget(null)">{{ t('map3d.cancel') }}</button>
+        <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
       </div>
     </div>
     <div class="m3-msg" v-else-if="msg" @mousedown.stop>{{ mapMessage(msg) }}</div>
@@ -141,7 +141,7 @@
 
 <script setup>
 import { mapMessage } from "./mapMessages.js"
-import { t, direction, notice, messageText, number } from "./i18n.js"
+import { t, criticalText, direction, notice, messageText, number } from "./i18n.js"
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { LabelLayer } from "./map3dLabels.js"
