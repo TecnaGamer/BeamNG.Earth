@@ -166,6 +166,9 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 - **Bridge types** (the US National Bridge Inventory and Wikidata): trusses, arches, suspension and cable-stayed
   bridges, and their real spans and heights.
 - **The Overture Maps file index**: a copy for when its server does not answer.
+- **Speed cameras in Russia** (OpenStreetMap `highway=speed_camera`, exported once on 2026-11-29 with
+  the query of the maintainer tool `tools/update_cameras.py`; ODbL): traffic driver styles, when switched on, slow traffic down for them. Read offline:
+  nothing is requested while playing.
 - **Interstate mile references** (`server/mile_markers_us.json`): the restored Michigan DOT and Kentucky
   Transportation Cabinet inventory from the 1.7.0 custom build, dated 2026-10-23. Source URLs and calibration
   metadata are included in the file. These supplement the weekly OSM sign shards.

@@ -19,7 +19,9 @@ MC.UP_M = 150
 -- with 190-330 damage and stopped dead within 3 s, standing in the lane until respawned again (an Audi A7, three times
 -- in 50 s; the player and two more cars ran into it: in game 2026-11-29 17:20). In a mod car's vehicle Lua the module
 -- is stood in for by one doing nothing: Earth's command finds it and loads no other (the push along stays).
-MC.NO_SPIN = 'beamngEarth_spawnMotion = { applyRollingSpeed = function() return "skipped: mod car" end }'
+-- (the module there before kept in _tdsSpawnMotion0, false: none, for MC.UNPATCH)
+MC.NO_SPIN = 'if _tdsSpawnMotion0 == nil then _tdsSpawnMotion0 = beamngEarth_spawnMotion or false end '
+  .. 'beamngEarth_spawnMotion = { applyRollingSpeed = function() return "skipped: mod car" end }'
 -- ... and that was not all of it: with the spin gone a Soarer still came out of every respawn launch with 90-250 damage
 -- and stood braking for up to 45 s (17:31), while its first spawn, not launched, drove off whole. Earth's launch calls
 -- thrusters.applyVelocity(v) with no time: the body's cluster without the wheels (thrusters.lua) is brought to speed
@@ -44,6 +46,11 @@ local function softPush(cap)
 end
 MC.NO_LAUNCH = softPush(MC.PUSH_MAX_MS)       -- a mod car
 MC.SOFT_LAUNCH = softPush(nil)                -- a stock traffic car
+-- Both taken out again (the car given back to the game, the styles switched off or unloaded): thrusters.applyVelocity
+-- and beamngEarth_spawnMotion as they were before, no push cap left.
+MC.UNPATCH = 'if _tdsSoftPush2 and thrusters then thrusters.applyVelocity = _tdsSoftPush2 end _tdsSoftPush2 = nil '
+  .. 'if _tdsSpawnMotion0 ~= nil then beamngEarth_spawnMotion = _tdsSpawnMotion0 or nil _tdsSpawnMotion0 = nil end '
+  .. '_tdsPushCap = nil'
 -- (should one break all the same:) a mod car standing still STUCK_S (active, its own driving, no car within STUCK_AHEAD_M ahead, no junction near) is
 -- broken all the same: taken away like a respawn, seen or not (standing in the lane, it was run into, the player too).
 MC.STUCK_S = 12

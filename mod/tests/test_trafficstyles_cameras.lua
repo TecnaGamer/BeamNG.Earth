@@ -1,20 +1,17 @@
--- luajit mod/tests/test_trafficstyles_cameras.lua  (traffic driver styles, trafficstyles.lua: ported from the add-on's tests)
--- lua tests/test_cameras.lua (from the project folder): real speed cameras.
+-- luajit mod/tests/test_trafficstyles_cameras.lua  (traffic driver styles: real speed cameras, read offline from CSV files)
 package.path = (((arg and arg[0]) or ''):match('^(.*)[/\\]') or '.') .. '/../beamng_earth/lua/ge/extensions/?.lua;' .. package.path
 
 local passed, failed = 0, 0
 local function check(name, ok, info)
   if ok then passed = passed + 1 else failed = failed + 1 print('FAIL ' .. name .. (info and (': ' .. tostring(info)) or '')) end
 end
-local files = {}
-function jsonReadFile(p) return files[p] end
-function jsonWriteFile(p, t) files[p] = t return true end
 
 local C = require('beamngEarth/trafficstyles/cameras')
-local H = require('beamngEarth/trafficstyles/http')
-C._setSocket(false)                 -- (no plain HTTP here: the browser way first; the HTTP way tested below)
-C.ONLINE = true                     -- (the online ways tested first; the shipped data below)
-C._setFiles(function() return nil end, function() return {} end)
+
+-- offline only: no network code left in the module, no HTTP client shipped
+check('offline: no request functions', C.query == nil and C.js == nil and C.onAnswer == nil and C.downloadUrl == nil
+  and C.downloadPage == nil and C._setExec == nil and C._setSocket == nil and C.ONLINE == nil and C.OVERPASS == nil)
+check('offline: no HTTP module', not pcall(require, 'beamngEarth/trafficstyles/http'))
 
 -- tiles
 local t = C.tilesNear(56.25, 48.23, 3000)
@@ -23,20 +20,19 @@ local hasOwn = false
 for _, x in ipairs(t) do if x[1] == 562 and x[2] == 482 then hasOwn = true end end
 check('tiles near: includes its own tile', hasOwn)
 check('tiles near: one tile in the middle of one', #C.tilesNear(56.25, 48.25, 1000) == 1)
-check('query', C.query(562, 482) == '[out:json][timeout:25];node[highway=speed_camera](56.2000,48.2000,56.3000,48.3000);out body;',
-  C.query(562, 482))
-local js = C.js(7, 562, 482)
-check('js: id, query, every source, back to Lua', js:find('var id=7;', 1, true) and js:find('node[highway=speed_camera]', 1, true)
-  and js:find('maps.mail.ru', 1, true) and js:find('overpass-api.de', 1, true) and js:find('beamngEarth_trafficstyles.', 1, true)
-  and js:find('serializeToLua', 1, true))
 
--- parsing the answer
-local src, list = C.parse('https://x|56.1,48.2,60,90;56.2,48.3,,;bad;91,0,60,;56.3,48.4,500,')
-check('parse: source', src == 'https://x')
-check('parse: cameras, bad ones dropped', #list == 3, #list)
-check('parse: maxspeed in m/s, none when missing or silly', math.abs(list[1].ms - 60 / 3.6) < 1e-9 and list[1].dir == 90
-  and list[2].ms == nil and list[3].ms == nil)
-check('parse: an empty answer', select(2, C.parse('https://x|'))[1] == nil)
+-- parsing
+local a = C.parseLine('56.1\t48.2\t60\t90')
+check('line: a camera, maxspeed in m/s, direction', a and a.lat == 56.1 and a.lon == 48.2 and math.abs(a.ms - 60 / 3.6) < 1e-9 and a.dir == 90)
+check('line: no maxspeed', C.parseLine('56.1\t48.2\t\t').ms == nil)
+check('line: RU:rural read as 90 km/h', math.abs(C.parseLine('56.1\t48.2\tRU:rural\t').ms * 3.6 - 90) < 1e-6)
+check('line: silly maxspeed dropped', C.parseLine('56.1\t48.2\t500\t').ms == nil)
+check('line: not a camera (header, blank, out of range, commas)', C.parseLine('@lat\t@lon\tmaxspeed') == nil
+  and C.parseLine('') == nil and C.parseLine('91\t0\t60') == nil and C.parseLine('56.1,48.2,60') == nil and C.parseLine(nil) == nil)
+local list, cut = C.parseCsv('@lat\t@lon\n56.1\t48.2\t60\t\r\nbad\n56.2\t48.3\t\t\n')
+check('csv: the cameras, the rest left out', #list == 2 and not cut, #list)
+list, cut = C.parseCsv('1\t1\n2\t2\n3\t3\n', 2)
+check('csv: at most maxRows, cut short told', #list == 2 and cut)
 
 -- the camera ahead of a car
 local cams = { { x = 200, y = 0, ms = 60 / 3.6, key = 'a' }, { x = 100, y = 80, key = 'b' }, { x = -50, y = 0, key = 'c' } }
@@ -54,194 +50,267 @@ check('cap: reckless +15, road limit when the camera has none', math.abs(C.capAt
 check('cap: calm at the limit', math.abs(C.capAt('calm', 60 / 3.6, 90 / 3.6) * 3.6 - 60) < 1e-6)
 check('cap: nothing known', C.capAt('normal', nil, nil) == nil)
 
--- fetching, caching and the cameras near the player (a stand-in for BeamNG.Earth's api: 1 degree = 111320 m)
+-- the files (a stand-in for the game's file system) and BeamNG.Earth's api (1 degree = 111320 m)
 local lat0, lon0 = 56.25, 48.25
+local camLon = lon0 + 300 / (111320 * math.cos(math.rad(lat0)))
 local api = { pose = function() return { lat = lat0, lon = lon0 } end,
   toGame = function(lat, lon) return (lon - lon0) * 111320 * math.cos(math.rad(lat0)), (lat - lat0) * 111320, 0 end,
   rebasing = function() return false end }
-local asked = {}
-C._setExec(function(s) asked[#asked + 1] = s return true end)
-C._reset()
+local DATA = C.DATA_DIR .. 'cameras_ru.csv'
+local files, sizes, reads = {}, {}, {}
+local got, opened, closed = {}, 0, 0          -- bytes handed out per path; handles opened, closed
+local function lister(dir)
+  local out = {}
+  for p in pairs(files) do if p:sub(1, #dir) == dir and not p:sub(#dir + 1):find('/') then out[#out + 1] = p end end
+  return out
+end
+-- a file handle over files[p] that counts the bytes it hands out (read(self, n), close(self))
+local function opener(p)
+  reads[#reads + 1] = p
+  local text = files[p]
+  if not text then return nil end
+  opened = opened + 1
+  got[p] = 0
+  local h = C._textFile(text)
+  return { read = function(_, n)
+    local s = h:read(n)
+    if s then got[p] = got[p] + #s end
+    return s
+  end, close = function() closed = closed + 1 end }
+end
+local function setFiles()
+  C._setFiles(opener, lister, function(p) return sizes[p] end)
+end
+local function reset()
+  C._reset()
+  files, sizes, reads, got, opened, closed = {}, {}, {}, {}, 0, 0
+  C.BATCH_LINES, C.MAX_USER_FILES, C.MAX_FILE_BYTES, C.MAX_ROWS = 2000, 8, 8 * 1024 * 1024, 200000
+  C.CHUNK_BYTES, C.BATCH_BYTES, C.MAX_LINE_BYTES = 64 * 1024, 256 * 1024, 512
+  lat0, lon0 = 56.25, 48.25
+  setFiles()
+end
+local function loadAll(api_)
+  for _ = 1, 1000 do
+    C.update(3, api_)
+    if not C.stats.loading then return end
+  end
+end
+
+-- the shipped data: read on the first frames, the cameras near the player in game coordinates
+reset()
+files[DATA] = string.format('%.7f\t%.7f\tRU:rural\t\n%.7f\t%.7f\t\t\n10.0\t10.0\t60\t\n', lat0, camLon, lat0 + 0.001, lon0)
 C.update(0.1, api)
-check('the player\'s tile asked for', #asked == 1 and asked[1]:find('56.2000,48.2000', 1, true), #asked)
+check('shipped: read', C.stats.bundled == 3 and C.stats.files == 1 and not C.stats.loading, C.stats.bundled)
+check('shipped: the cameras near the player', #C.near() == 2, #C.near())
+local near300
+for _, k in ipairs(C.near()) do if k.ms then near300 = k end end
+check('shipped: in game coordinates, its limit', near300 and math.abs(near300.x - 300) < 1 and math.abs(near300.y) < 1
+  and math.abs(near300.ms * 3.6 - 90) < 1e-6)
+check('shipped: read once', #reads == 1)
 C.update(3, api)
-check('one request at a time', #asked == 1)
-local id = tonumber(asked[1]:match('var id=(%d+);'))
-local camLon = lon0 + 300 / (111320 * math.cos(math.rad(lat0)))
-C.onAnswer(id, 'https://maps.mail.ru/x|' .. string.format('%.6f,%.6f,60,', lat0, camLon))
-check('answer kept and cached', C.tiles()['562_482'].state == 'loaded' and files['trafficDriverStyles/cameras/562_482.json'] ~= nil)
+check('shipped: not read again each frame', #reads == 1)
+
+-- only the tiles round the player are held
+local before = 0
+for _ in pairs(C.tiles()) do before = before + 1 end
+check('tiles: the player\'s neighbourhood only', before >= 1 and before <= 9 and C.tiles()['562_482'] ~= nil, before)
+lat0, lon0 = 50.05, 30.05
 C.update(3, api)
-local near = C.near()
-check('the camera near the player in game coordinates', #near == 1 and math.abs(near[1].x - 300) < 1 and math.abs(near[1].y) < 1,
-  near[1] and (near[1].x .. ' ' .. near[1].y))
--- a failed request: asked again after RETRY_S
-C._reset()
-asked = {}
-files = {}
-lat0, lon0 = 56.35, 48.35
-C.update(0.1, api)
-local id2 = tonumber(asked[1]:match('var id=(%d+);'))
-C.onFailed(id2, 'HTTP 502')
+check('tiles: the ones left behind dropped', C.tiles()['562_482'] == nil and C.tiles()['500_300'] ~= nil)
+check('tiles: no cameras there', #C.near() == 0)
+lat0, lon0 = 56.25, 48.25
 C.update(3, api)
-check('a failed tile not asked again at once', #asked == 1 and C.stats.lastError:find('HTTP 502', 1, true)
-  and C.stats.lastError:find('no LuaSocket', 1, true), C.stats.lastError)
-C.update(C.RETRY_S, api)
-check('... but after RETRY_S', #asked == 2)
--- an answer that never comes: given up after TIMEOUT_S
-C.update(C.TIMEOUT_S + 1, api)
-check('timed out', C.tiles()['563_483'].state == 'failed' or #asked == 3)
--- from the cache: not asked again
-C._reset()
-asked = {}
-files['trafficDriverStyles/cameras/563_483.json'] = { time = os.time(), list = { { lat = 56.35, lon = 48.351 } } }
-C.update(0.1, api)
-check('from the cache, no request', #asked == 0 and #C.near() == 1)
-files['trafficDriverStyles/cameras/563_483.json'] = { time = os.time() - 40 * 86400, list = {} }
-C._reset()
-C.update(0.1, api)
-check('an old cache is asked anew', #asked == 1)
+check('tiles: back again, from the data in memory (no reading)', #C.near() == 2 and #reads == 1)
 
 -- the player told once
-C._reset()
-asked = {}
-files = {}
-lat0, lon0 = 56.25, 48.25
-C.update(0.1, api)
-C.onAnswer(tonumber(asked[1]:match('var id=(%d+);')), 'x|' .. string.format('%.6f,%.6f,60,', lat0, camLon))
-C.update(3, api)
 local told = {}
 C.warnPlayer(0, 0, 1, 0, function(s) told[#told + 1] = s end)
 C.warnPlayer(10, 0, 1, 0, function(s) told[#told + 1] = s end)
-check('player warned once of the camera ahead', #told == 1 and told[1]:find('300') and told[1]:find('60'), told[1])
+check('player warned once of the camera ahead', #told == 1 and told[1]:find('300') and told[1]:find('90'), told[1])
 C.warnPlayer(0, 0, -1, 0, function(s) told[#told + 1] = s end)
 check('not for one behind', #told == 1)
 
--- the plain-HTTP way: a stand-in socket answering in pieces
-check('csv query', C.queryCsv(562, 482):find('[out:csv(::lat,::lon,maxspeed,direction;false)]', 1, true))
-local csv = C.parseCsv('56.2500000\t48.2527000\t60\t\n56.26\t48.26\t\t\n56.27\t48.27\t30 mph\t180\nbad\n')
-check('csv parse', #csv == 3 and math.abs(csv[1].ms * 3.6 - 60) < 1e-9 and csv[2].ms == nil
-  and math.abs(csv[3].ms * 3.6 - 48.27) < 0.01 and csv[3].dir == 180, #csv)
-check('http: request bytes', H.requestBytes('POST', 'h.org', '/api', 'data=x'):find('^POST /api HTTP/1.0\r\nHost: h.org\r\n')
-  and H.requestBytes('POST', 'h.org', '/api', 'data=x'):find('Content%-Length: 6\r\n'))
-check('http: parse, chunked', select(2, H.parse('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n')) == 'abcde')
-check('http: parse status', H.parse('HTTP/1.1 504 Gateway Timeout\r\n\r\n') == 504)
-check('http: urlencode', H.urlencode('a b[c]') == 'a%20b%5Bc%5D')
-
-local function fakeSocket(answer, opts)
-  opts = opts or {}
-  local lib = { sent = {} }
-  function lib.tcp()
-    local s = { pieces = {}, n = 0 }
-    for i = 1, #answer, 50 do s.pieces[#s.pieces + 1] = answer:sub(i, i + 49) end
-    function s:settimeout() end
-    function s:connect(host) lib.host = host if opts.refuse then return nil, 'connection refused' end return nil, 'timeout' end
-    function s:send(data, i) lib.sent[#lib.sent + 1] = data:sub(i or 1) return #data end
-    function s:receive()
-      s.n = s.n + 1
-      if s.n % 2 == 1 then return nil, 'timeout', '' end
-      local p = table.remove(s.pieces, 1)
-      if p then return nil, 'timeout', p end
-      return nil, 'closed', ''
-    end
-    function s:close() end
-    return s
-  end
-  function lib.select(_, w) return {}, w end
-  return lib
-end
-C._reset()
-asked = {}
-files = {}
-local okAnswer = 'HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\n\r\n' .. string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
-local fs = fakeSocket(okAnswer)
-C._setSocket(fs)
-C.update(0.1, api)
-for _ = 1, 40 do C.update(0.05, api) end
-check('http: asked the first plain-HTTP source, not the browser', fs.host == 'overpass.openstreetmap.fr' and #asked == 0, fs.host)
-check('http: the request carries the CSV query', fs.sent[1] and fs.sent[1]:find('out%%3Acsv'), fs.sent[1] and fs.sent[1]:sub(1, 60))
-check('http: tile loaded from it', C.tiles()['562_482'] and C.tiles()['562_482'].state == 'loaded'
-  and C.stats.lastSource == 'http://overpass.openstreetmap.fr', C.stats.lastSource)
+-- bounded batches: BATCH_LINES lines a frame; nothing in use until the reading is complete
+reset()
+C.BATCH_LINES = 2
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(5)
 C.update(3, api)
-check('http: the camera near', #C.near() == 1)
--- the first source answers 504: the second asked, then (both failing) the browser
-C._reset()
-asked = {}
-files = {}
-local bad = fakeSocket('HTTP/1.1 504 Gateway Timeout\r\n\r\n')
-C._setSocket(bad)
-C.update(0.1, api)
-for _ = 1, 80 do C.update(0.05, api) end
-check('http: both plain sources failed, the browser asked', bad.host == 'overpass-api.de' and #asked == 1, tostring(bad.host) .. ' ' .. #asked)
--- connection refused at once: on to the next
-C._reset()
-asked = {}
-local refused = fakeSocket('', { refuse = true })
-C._setSocket(refused)
-C.update(0.1, api)
-check('http: refused, straight to the browser', #asked == 1)
-
--- the shipped data (offline): CSV files into the tiles, no requests at all
-C.ONLINE = false
-local shipped = {
-  ['/lua/ge/extensions/beamngEarth/trafficstyles/data/cameras_ru.csv'] =
-    string.format('%.7f\t%.7f\tRU:rural\t\n%.7f\t%.7f\t\t\n10.0\t10.0\t60\t\n', lat0, camLon, lat0 + 0.001, lon0),
-}
-C._setFiles(function(p) return shipped[p] end, function(dir)
-  local out = {}
-  for p in pairs(shipped) do if p:sub(1, #dir) == dir then out[#out + 1] = p end end
-  return out
-end)
-C._reset()
-C._setSocket(fakeSocket(okAnswer))
-asked = {}
-lat0, lon0 = 56.25, 48.25
-C.update(0.1, api)
-check('shipped: loaded once', C.stats.bundled == 3, C.stats.bundled)
-check('shipped: no request', #asked == 0)
-check('shipped: the cameras near the player', #C.near() == 2, #C.near())
-local rural
-for _, k in ipairs(C.near()) do if k.ms then rural = k.ms end end
-check('shipped: RU:rural read as 90 km/h', rural and math.abs(rural * 3.6 - 90) < 1e-6)
--- a tile with no shipped cameras: empty, still no request
-lat0, lon0 = 50.05, 30.05
+check('batches: not complete after one frame', C.stats.loading and #C.near() == 0 and C.stats.bundled == 0)
 C.update(3, api)
-check('offline: a tile without data is empty, not asked', #C.near() == 0 and #asked == 0)
+check('batches: still reading', C.stats.loading)
+C.update(3, api)
+check('batches: complete on the third frame (5 lines, 2 a frame)', not C.stats.loading and C.stats.bundled == 5 and #C.near() == 5,
+  C.stats.bundled)
 
--- the user's folder: any file (a browser may save without .csv), read again by C.reload
-local seenPattern
-C._setFiles(function(p) return shipped[p] end, function(dir, pattern)
-  if dir == C.USER_DIR then seenPattern = 'user' end
-  local out = {}
-  for p in pairs(shipped) do if p:sub(1, #dir) == dir then out[#out + 1] = p end end
-  return out
-end)
-shipped[C.USER_DIR .. 'interpreter'] = string.format('%.7f\t%.7f\t50\t\n', 50.051, 30.051)
-C.update(0.1, api)
-check('reload: nothing new before a reload', #C.near() == 0, #C.near())
+-- the user's folder, read again by C.reload: the data in use stays until the new reading is complete
+reset()
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+loadAll(api)
+files[C.USER_DIR .. 'interpreter'] = string.format('%.7f\t%.7f\t50\t\n', lat0 + 0.001, lon0)   -- (any name)
+C.update(3, api)
+check('reload: nothing new before a reload', #C.near() == 1 and C.stats.bundled == 1)
+C.BATCH_LINES = 1
 C.reload()
-C.update(0.1, api)
-check('reload: the downloaded file is read', C.stats.bundled == 4 and #C.near() == 1, C.stats.bundled, #C.near())
-check('reload: the user folder is listed', seenPattern == 'user')
+C.update(3, api)
+check('reload: the old data in use while reading', C.stats.loading and #C.near() == 1)
+loadAll(api)
+check('reload: the user\'s file read, swapped in when complete', C.stats.bundled == 2 and C.stats.files == 2 and #C.near() == 2)
 
--- the download link: only the country code goes out, encoded; bad codes give nothing
-local url = C.downloadUrl('de')
-check('download: overpass url', url and url:sub(1, #C.OVERPASS[1] + 6) == C.OVERPASS[1] .. '?data=')
-check('download: not the white-listed-only server', url and not url:find('openstreetmap.fr', 1, true))
-check('download: another server', (C.downloadUrl('de', C.OVERPASS[2]) or ''):sub(1, #C.OVERPASS[2]) == C.OVERPASS[2])
-local page = C.downloadPage('de', 'C:/Users/x/cameras')
-check('page: html', page and page:sub(1, 15) == '<!doctype html>')
-local nLinks = 0
-for _ in (page or ''):gmatch('<li><a href=') do nLinks = nLinks + 1 end
-check('page: a link per server', nLinks == #C.OVERPASS, nLinks)
-check('page: every server tried', page and select(2, page:gsub('"https://[^"]+%?data=', '')) == #C.OVERPASS * 2)
-check('page: saves cameras_DE.csv', page and page:find('cameras_"+CC+".csv', 1, true) and page:find('CC="DE"', 1, true))
-check('page: the folder named', page and page:find('C:/Users/x/cameras', 1, true) ~= nil)
-check('page: bad code refused', C.downloadPage('xyz') == nil and C.downloadPage(nil) == nil)
-check('download: the country in the query', url and url:find('%%22DE%%22', 1) ~= nil, url)
-check('download: speed cameras asked', url and url:find('speed_camera', 1, true) ~= nil)
-check('download: no raw spaces or quotes', url and not url:find('[ "%[%]]'))
-check('download: bad codes refused', C.downloadUrl('D') == nil and C.downloadUrl('DE1') == nil
-  and C.downloadUrl(nil) == nil and C.downloadUrl('1A') == nil)
+-- an invalid user file is left out; the rest still read
+reset()
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+files[C.USER_DIR .. 'a_page.html'] = '<!doctype html><p>busy</p>'
+loadAll(api)
+check('invalid: a file with no cameras left out', C.stats.bundled == 1 and C.stats.files == 1 and C.stats.skipped == 1
+  and C.stats.lastSkip:find('a_page.html: no cameras', 1, true), C.stats.lastSkip)
+-- an unreadable one
+reset()
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+C._setFiles(function(p) if p:find('broken') then error('open error') end return opener(p) end, function(dir)
+  if dir == C.USER_DIR then return { C.USER_DIR .. 'broken.csv' } end
+  return { DATA }
+end)
+loadAll(api)
+check('invalid: an unreadable file left out', C.stats.bundled == 1 and C.stats.skipped == 1 and C.stats.lastSkip:find('unreadable'))
+-- one whose read fails halfway: left out whole, closed
+reset()
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+files[C.USER_DIR .. 'flaky.csv'] = string.format('%.7f\t%.7f\t60\t\n', lat0, lon0):rep(50)
+C.CHUNK_BYTES = 64
+C._setFiles(function(p)
+  local h = opener(p)
+  if not p:find('flaky') then return h end
+  local n = 0
+  return { read = function(self, k) n = n + 1 if n > 2 then error('disk error') end return h:read(k) end, close = h.close }
+end, lister)
+loadAll(api)
+check('invalid: a read failing halfway leaves the file out whole', C.stats.bundled == 1 and C.stats.skipped == 1
+  and C.stats.lastSkip:find('flaky.csv: unreadable', 1, true) and opened == 2 and closed == 2, tostring(C.stats.lastSkip))
+
+-- caps: files, bytes, rows
+reset()
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+for i = 1, 10 do files[string.format('%sf%02d.csv', C.USER_DIR, i)] = string.format('%.7f\t%.7f\t60\t\n', lat0, lon0 + i * 1e-4) end
+loadAll(api)
+check('cap: at most MAX_USER_FILES of the user\'s', C.stats.files == 1 + 8 and C.stats.skipped == 2 and C.stats.bundled == 9,
+  C.stats.files .. ' ' .. C.stats.skipped)
+check('cap: the ones over it not even read', #reads == 9, #reads)
+
+reset()
+C.MAX_FILE_BYTES = 100
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+files[C.USER_DIR .. 'big_by_size.csv'] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+sizes[C.USER_DIR .. 'big_by_size.csv'] = 101
+files[C.USER_DIR .. 'big_by_text.csv'] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(10)
+loadAll(api)
+check('cap: a file over MAX_FILE_BYTES (its size) left out, not read', C.stats.bundled == 1 and C.stats.skipped == 2)
+local readBig = false
+for _, p in ipairs(reads) do if p:find('big_by_size') then readBig = true end end
+check('cap: ... the one known too big by its size not even opened', not readBig)
+check('cap: ... one of unknown size read no further than MAX_FILE_BYTES + 1 bytes', got[C.USER_DIR .. 'big_by_text.csv'] == 101,
+  got[C.USER_DIR .. 'big_by_text.csv'])
+check('cap: ... and closed', opened == closed and opened == 2, opened .. ' ' .. closed)
+
+-- the 8 MB cap itself: a huge file of unknown size is never read past it, in pieces over several frames
+reset()
+C.MAX_FILE_BYTES, C.CHUNK_BYTES, C.BATCH_BYTES, C.MAX_ROWS = 8 * 1024 * 1024, 64 * 1024, 256 * 1024, 1e7
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+files[C.USER_DIR .. 'huge.csv'] = string.format('%.7f\t%.7f\t60\t\n', lat0, lon0):rep(math.ceil(9 * 1024 * 1024 / 24))
+local frames = 0
+for _ = 1, 1000 do
+  frames = frames + 1
+  C.update(3, api)
+  if not C.stats.loading then break end
+end
+check('cap: a 9 MB file of unknown size left out, read no further than 8 MB + 1 byte',
+  got[C.USER_DIR .. 'huge.csv'] == 8 * 1024 * 1024 + 1 and C.stats.bundled == 1 and C.stats.lastSkip:find('huge.csv: over', 1, true),
+  tostring(got[C.USER_DIR .. 'huge.csv']) .. ' ' .. tostring(C.stats.lastSkip))
+check('cap: ... over many frames (at most BATCH_BYTES a frame)', frames >= 32, frames)
+
+-- streamed: CHUNK_BYTES a read, BATCH_BYTES a frame; lines split across pieces are whole again
+reset()
+C.CHUNK_BYTES, C.BATCH_BYTES = 7, 7
+local line = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+files[DATA] = line:rep(3)
+C.update(3, api)
+check('streamed: one piece a frame, nothing in use yet', C.stats.loading and got[DATA] == 7 and C.stats.bundled == 0, got[DATA])
+loadAll(api)
+check('streamed: lines split across pieces read whole', C.stats.bundled == 3 and opened == 1 and closed == 1, C.stats.bundled)
+
+-- a last line with no line end; CRLF line ends; an overlong line dropped, the next one still read
+reset()
+C.CHUNK_BYTES, C.MAX_LINE_BYTES = 16, 40
+files[DATA] = string.format('%.7f\t%.7f\t60\t\r\n', lat0, camLon) .. ('x'):rep(500) .. string.format('%.7f\t%.7f\t60\t\n', lat0, lon0)
+  .. string.format('%.7f\t%.7f\t70\t', lat0, lon0 + 1e-4)
+loadAll(api)
+check('lines: CRLF, the last with no line end, an overlong one (and the camera glued to its end) left out',
+  C.stats.bundled == 2, C.stats.bundled)
+
+-- a reload while reading closes the file being read
+reset()
+C.CHUNK_BYTES, C.BATCH_BYTES = 8, 8
+files[DATA] = line:rep(4)
+C.update(3, api)
+check('reload mid-file: reading', C.stats.loading and opened == 1 and closed == 0)
+C.reload()
+check('reload mid-file: the old handle closed', closed == 1)
+loadAll(api)
+check('reload mid-file: read again whole', C.stats.bundled == 4 and opened == 2 and closed == 2, C.stats.bundled)
+
+-- the game's own opener: io.open (a real file), and with no io.open readFile only for a file of known size within the cap
+reset()
+local tmp = os.tmpname()
+local fh = assert(io.open(tmp, 'wb'))
+fh:write(line:rep(3))
+fh:close()
+local realSize = #line * 3
+C._setFiles(nil, function(dir) return dir == C.DATA_DIR and { tmp } or {} end)
+loadAll(api)
+check('game opener: a real file read through io.open', C.stats.bundled == 3, C.stats.bundled)
+C.MAX_FILE_BYTES = realSize - 1
+C.reload()
+loadAll(api)
+check('game opener: a real file over the cap left out', C.stats.bundled == 0 and C.stats.lastSkip:find('over', 1, true),
+  tostring(C.stats.lastSkip))
+C.MAX_FILE_BYTES = 8 * 1024 * 1024
+local savedOpen, savedRead = io.open, readFile
+local wholeReads = 0
+readFile = function(p) wholeReads = wholeReads + 1 local f = savedOpen(p, 'rb') local d = f:read('*a') f:close() return d end
+io.open = nil
+local okNoIo, errNoIo = pcall(function()
+  C._setFiles(nil, function(dir) return dir == C.DATA_DIR and { tmp } or {} end)          -- (size not known)
+  loadAll(api)
+  check('no io.open, size unknown: not read whole, left out', C.stats.bundled == 0 and wholeReads == 0
+    and C.stats.lastSkip:find('unreadable', 1, true), tostring(C.stats.lastSkip))
+  C._setFiles(nil, function(dir) return dir == C.DATA_DIR and { tmp } or {} end, function() return realSize end)
+  loadAll(api)
+  check('no io.open, size known within the cap: read', C.stats.bundled == 3 and wholeReads == 1, C.stats.bundled)
+end)
+io.open, readFile = savedOpen, savedRead
+os.remove(tmp)
+check('no io.open: ran', okNoIo, errNoIo)
+setFiles()
+
+reset()
+C.MAX_ROWS = 5
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(3)
+files[C.USER_DIR .. 'more.csv'] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(3)
+files[C.USER_DIR .. 'two.csv'] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(2)
+loadAll(api)
+check('cap: a file taking the total over MAX_ROWS left out whole, the others kept', C.stats.bundled == 5
+  and C.stats.skipped == 1 and C.stats.lastSkip:find('more.csv', 1, true), C.stats.bundled .. ' ' .. tostring(C.stats.lastSkip))
+
+-- a reading with everything left out: no cameras, nothing breaks
+reset()
+files[C.USER_DIR .. 'junk'] = 'nothing here'
+loadAll(api)
+check('nothing valid: no cameras, no error', C.stats.bundled == 0 and #C.near() == 0 and C.stats.skipped == 1)
+
+-- no api (BeamNG.Earth not ready): the files still read, nothing worked out
+reset()
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
+C.update(0.1, nil)
+check('no api: read, no near cameras', C.stats.bundled == 1 and #C.near() == 0)
 
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

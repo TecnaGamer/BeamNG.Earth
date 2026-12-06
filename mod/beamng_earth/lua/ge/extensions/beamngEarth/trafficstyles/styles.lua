@@ -221,12 +221,11 @@ S.LAUNCH_JUNCTION_M = 20       -- ... and not this close to a junction
 S.LAUNCH_BEND_M = 150          -- ... nor with a bend over LAUNCH_BEND_DEG this far ahead
 S.LAUNCH_BEND_DEG = 20
 S.LAUNCH_AHEAD_M = 120         -- ... and no faster than a car ahead in its lane this close
--- ... and near a junction or before a bend not left at a standstill (BeamNG.Earth launches none within 20 m of a
--- junction, and this mod none there nor before a bend over LAUNCH_BEND_DEG: in town 11 % of the respawned cars crawled
--- off from 0 to 25-30 km/h, a tester's "cars don't spawn at road speed", 2026-12-03): pushed softly instead, to
--- LAUNCH_SOFT_JUNCTION_MS near a junction, before a bend to LAUNCH_SOFT_BEND_MS (a bend of LAUNCH_BEND_DEG) down to
--- LAUNCH_SOFT_SHARP_MS (LAUNCH_SOFT_SHARP_DEG and over): speeds the AI takes such a bend or crossing at, braking itself.
-S.LAUNCH_SOFT_JUNCTION_MS = 8.3   -- 30 km/h
+-- ... and before a bend not left at a standstill (in town 11 % of the respawned cars crawled off from 0 to 25-30 km/h, a
+-- tester's "cars don't spawn at road speed", 2026-12-03): pushed softly instead, before a bend to LAUNCH_SOFT_BEND_MS (a
+-- bend of LAUNCH_BEND_DEG) down to LAUNCH_SOFT_SHARP_MS (LAUNCH_SOFT_SHARP_DEG and over), speeds the AI takes such a
+-- bend at. Never near a junction (as BeamNG.Earth's own launch, none within LAUNCH_JUNCTION_M): a push there takes no
+-- account of a red light, a stop line or a crossing blocked by other cars, so a car put back there starts from standing.
 S.LAUNCH_SOFT_BEND_MS = 15        -- 54 km/h
 S.LAUNCH_SOFT_SHARP_MS = 8.3
 S.LAUNCH_SOFT_SHARP_DEG = 90
@@ -240,6 +239,10 @@ S.PUSHCAP_SIDE_M = 2.2         -- (the same lane: the next one is 3-3.7 m off)
 S.PUSHCAP_GAP_M = 12
 S.PUSHCAP_CLOSE_S = 4
 S.PUSHCAP_MIN_MS = 3
+S.PUSHCAP_SANE_MS = 100       -- (a speed above it is no car's: a respawn jump read as speed, 06.12: 866774 km/h)
+-- The stop line: a car stops at the plan node nearest the signal's position, which can be past it (the first car of a
+-- queue 2.1-2.3 m past, in game 2026-12-06); the position its AI reads is moved back this far (sighook.lua).
+S.STOP_BACK_M = 3
 -- Pure: the push cap (m/s) for a car with one along m ahead in its lane going vAhead m/s (0 when to stay standing).
 function S.pushCap(along, vAhead)
   local c = math.max(0, tonumber(vAhead) or 0) + math.max(0, (tonumber(along) or 0) - S.PUSHCAP_GAP_M) / S.PUSHCAP_CLOSE_S
@@ -254,16 +257,13 @@ S.LAUNCH_OVER = 1.10           -- at most this share of the limit (the user, 202
 -- reckless driver speeds up by itself, it has no cap)
 S.LAUNCH_OVER_RECKLESS = 1.15
 S.LAUNCH_RECKLESS_MAX = 45     -- (162 km/h)
--- Pure: the soft launch's cap (m/s) near a junction (nearJunction) or before a bend of bendDeg degrees; nil: none.
-function S.softLaunch(nearJunction, bendDeg)
-  local cap = nil
+-- Pure: the soft launch's cap (m/s) before a bend of bendDeg degrees; nil: none (a straight road: the full launch).
+-- (near a junction there is no launch at all: tryLaunch)
+function S.softLaunch(bendDeg)
   local b = tonumber(bendDeg)
-  if b and b > S.LAUNCH_BEND_DEG then
-    local r = math.min(1, (b - S.LAUNCH_BEND_DEG) / (S.LAUNCH_SOFT_SHARP_DEG - S.LAUNCH_BEND_DEG))
-    cap = S.LAUNCH_SOFT_BEND_MS + (S.LAUNCH_SOFT_SHARP_MS - S.LAUNCH_SOFT_BEND_MS) * r
-  end
-  if nearJunction then cap = math.min(cap or math.huge, S.LAUNCH_SOFT_JUNCTION_MS) end
-  return cap
+  if not (b and b > S.LAUNCH_BEND_DEG) then return nil end
+  local r = math.min(1, (b - S.LAUNCH_BEND_DEG) / (S.LAUNCH_SOFT_SHARP_DEG - S.LAUNCH_BEND_DEG))
+  return S.LAUNCH_SOFT_BEND_MS + (S.LAUNCH_SOFT_SHARP_MS - S.LAUNCH_SOFT_BEND_MS) * r
 end
 function S.launchSpeed(d, limit, cap)
   limit = tonumber(limit)

@@ -97,5 +97,26 @@ check('push cap: unset, the stock push as it was', capped(MC.SOFT_LAUNCH, nil) =
 local _, n0 = capped(MC.SOFT_LAUNCH, 0)
 check('push cap: 0 -> no push', n0 == 0)
 
+-- taken out again (MC.UNPATCH): applyVelocity and beamngEarth_spawnMotion as they were, no push cap left
+do
+  local orig = function() end
+  local realSM = { applyRollingSpeed = function() return 'real' end }
+  local env = setmetatable({ thrusters = { applyVelocity = orig }, beamngEarth_spawnMotion = realSM }, { __index = _G })
+  assert(load(MC.SOFT_LAUNCH, 'w', 't', env))()
+  assert(load('_tdsPushCap = 9', 'w', 't', env))()
+  check('patched: the wrapper and the stub in', env.thrusters.applyVelocity ~= orig and env.beamngEarth_spawnMotion ~= realSM)
+  assert(load(MC.SOFT_LAUNCH, 'w', 't', env))()          -- (sent twice: still the first original kept)
+  assert(load(MC.UNPATCH, 'w', 't', env))()
+  check('unpatched: applyVelocity, spawnMotion back, no cap left', env.thrusters.applyVelocity == orig
+    and env.beamngEarth_spawnMotion == realSM and env._tdsPushCap == nil and env._tdsSoftPush2 == nil and env._tdsSpawnMotion0 == nil)
+  local env2 = setmetatable({ thrusters = { applyVelocity = orig } }, { __index = _G })
+  assert(load(MC.NO_LAUNCH, 'w', 't', env2))()
+  assert(load(MC.UNPATCH, 'w', 't', env2))()
+  check('unpatched: no spawnMotion before, none after (Earth loads its own again)', env2.beamngEarth_spawnMotion == nil
+    and env2.thrusters.applyVelocity == orig)
+  assert(load(MC.UNPATCH, 'w', 't', env2))()
+  check('unpatched twice: harmless', env2.thrusters.applyVelocity == orig)
+end
+
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

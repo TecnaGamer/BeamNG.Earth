@@ -119,6 +119,9 @@ check('reckless: speed mode off', last(1) and last(1):find('setSpeedMode%("off"%
 local yel = false
 for _, cmd in ipairs(cmds[1] or {}) do if cmd:find('_tdsRunYellow = true', 1, true) then yel = true end end
 check('reckless: the yellow-light wrapper sent, flag on', yel)
+local back = false
+for _, cmd in ipairs(cmds[1] or {}) do if cmd:find('_tdsStopBack = 3', 1, true) then back = true end end
+check('the stop position moved back 3 m in the car', back)
 
 -- normal: over the limit
 st.shares = { calm = 0, normal = 1, reckless = 0 }
@@ -262,7 +265,7 @@ for _, cmd in ipairs(cmds[7] or {}) do if cmd:find('pcall%(thrusters%.applyVeloc
 local lv = launched and tonumber(launched:match('_d%*([%d%.]+)'))
 check('respawned reckless launched to the limit +15 %', lv and math.abs(lv * 3.6 - 103.5) < 0.2, launched)
 check('the launch spread over 0.5 s, not the one-frame push', launched and launched:find('applyVelocity,_d%*[%d%.]+,0%.50%)') ~= nil, launched)
--- near a junction (b has 3 links): launched softly, to 30 km/h, not left standing
+-- near a junction (b has 3 links): not pushed at all (a red light, a stop line, a blocked crossing are not looked at)
 car(8, 'a', 'b', 195, 0)
 traffic[8].tracking.alignment = 1
 M.onUpdate(0.6)
@@ -271,8 +274,20 @@ cmds[8] = {}
 for _ = 1, 4 do M.onUpdate(0.6) end
 local l8 = false
 for _, cmd in ipairs(cmds[8] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then l8 = cmd end end
-local l8v = l8 and tonumber(l8:match('_d%*([%d%.]+)'))
-check('near a junction: launched softly to 30 km/h', l8v and math.abs(l8v - 8.3) < 0.01, l8)
+check('near a junction: no push (it starts from standing)', not l8, l8)
+check('near a junction: the car not given up on, its launch done with', M.getCars()[8] and M.getCars()[8].launch == nil)
+-- the same just past the junction on the side street (a red light / a queue at the crossing behind it): no push
+car(10, 's', 'b', 0, 0)
+traffic[10].pos = P(200, 15) traffic[10].tracking.pos = traffic[10].pos
+traffic[10].tracking.alignment = 1
+M.onUpdate(0.6)
+traffic[10].respawnCount = 1
+cmds[10] = {}
+for _ = 1, 4 do M.onUpdate(0.6) end
+local l10 = false
+for _, cmd in ipairs(cmds[10] or {}) do if cmd:find('pcall%(thrusters%.applyVelocity,_d') then l10 = true end end
+check('15 m from a crossing ahead (its light red or the crossing blocked): no push', not l10)
+traffic[10] = nil
 -- a car already at speed: not pushed
 car(9, 'b', 'c', 300, 40)
 traffic[9].tracking.alignment = 1
@@ -288,13 +303,12 @@ traffic[7], traffic[8], traffic[9] = nil, nil, nil
 -- a speed camera on the 90 road at x = 380: a calm car slows to its limit before it, a reckless one too
 local CAMS = require('beamngEarth/trafficstyles/cameras')
 CAMS._reset()
-CAMS._setSocket(false)
 local lat0, lon0 = 0.05, 0.05
 beamngEarth_api = { version = function() return 1 end, pose = function() return { lat = lat0, lon = lon0 } end,
   toGame = function(lat, lon) return (lon - lon0) * 111320, (lat - lat0) * 111320, 0 end, rebasing = function() return false end,
   notify = function() return true end }
 local shippedCsv = string.format('%.7f\t%.7f\t60\t\n', lat0, lon0 + 380 / 111320)
-CAMS._setFiles(function(p) return p:find('cameras_test') and shippedCsv or nil end,
+CAMS._setFiles(function(p) return p:find('cameras_test') and CAMS._textFile(shippedCsv) or nil end,
   function(dir) return dir:find('/data/') and { dir .. 'cameras_test.csv' } or {} end)
 for _ = 1, 3 do M.onUpdate(1) end
 check('camera loaded near', #CAMS.near() == 1, #CAMS.near())
@@ -867,6 +881,25 @@ check('no headway: pass given up', c67.pass == nil and sentCmd(67, 'ai%.driveInL
 check('given up as stuck: no new try for a long while', c67.laneCd and c67.laneCd - M.getClock() > 15,
   c67.laneCd and (c67.laneCd - M.getClock()))
 traffic[67], map.objects[67], map.objects[68], map.objects[69] = nil, nil, nil, nil
+-- an oncoming car coming into reach while it signals (stage setup): checked again on the tick it pulls out, no move
+M.reassign()
+lanesCar(158, 'w1', 'w2', 600, 5000 - 1.75, 22)
+map.objects[62] = { pos = { x = 625, y = 5000 - 1.75, z = 0 }, vel = { x = 15, y = 0, z = 0 } }
+cmds[158] = {}
+local inSetup = false
+for _ = 1, 16 do
+  M.onUpdate(0.5)
+  local p158 = M.getCars()[158] and M.getCars()[158].pass
+  if p158 and p158.stage == 'setup' then inSetup = true break end
+end
+check('signalling: the pass set up, not out yet', inSetup and not sentCmd(158, 'ai%.laneChange'))
+map.objects[63] = { pos = { x = 760, y = 5000 + 1.75, z = 0 }, vel = { x = -25, y = 0, z = 0 } }
+cmds[158] = {}
+for _ = 1, 3 do M.onUpdate(0.5) end
+check('oncoming during the signal: no lane change sent', not sentCmd(158, 'ai%.laneChange'), cmds[158] and table.concat(cmds[158], ' | '))
+check('oncoming during the signal: the pass dropped, its own lane on again', M.getCars()[158].pass == nil
+  and sentCmd(158, 'ai%.driveInLane%("on"%) ai%.reset%(%)'))
+traffic[158], map.objects[158], map.objects[62], map.objects[63] = nil, nil, nil, nil
 -- an oncoming car in the way: no pass
 traffic[53], map.objects[53] = nil, nil
 M.reassign()
@@ -1448,14 +1481,34 @@ do
   cmds[711] = {}
   M._pushCapUpdate() M._pushCapUpdate()       -- (seen as respawned in this frame or the next)
   check('push cap: a mod car respawned 30 m ahead -> 14 + 4.5', capOf(711) == 18.5, capOf(711))
-  -- two stock cars put back together: launched alike, nothing capped
+  -- two stock cars put back together: the one ahead's launch not known yet, so its measured speed (standing): the one
+  -- behind, 20 m back, gets no push (S.pushCap 2 m/s, under PUSHCAP_MIN_MS) until then
   M._setModCar(710, nil)
   pc(712, 6300, 0) pc(713, 6280, 0)
   M._pushCapUpdate()
   traffic[712].respawnCount, traffic[713].respawnCount = 1, 1
-  cmds[713] = {}
+  cmds[712], cmds[713] = {}, {}
   M._pushCapUpdate()
-  check('push cap: two stock cars respawned together -> none', capOf(713) == nil, capOf(713))
+  check('push cap: two stock cars respawned together -> the one behind not pushed', capOf(713) == 0, capOf(713))
+  check('push cap: ... the one ahead not capped by the one behind it', capOf(712) == nil, capOf(712))
+  -- the same pair the other way round (ids swapped: another pairs() order): the same answer
+  pc(813, 6900, 0) pc(812, 6880, 0)
+  M._pushCapUpdate()
+  traffic[812].respawnCount, traffic[813].respawnCount = 1, 1
+  cmds[812], cmds[813] = {}, {}
+  M._pushCapUpdate()
+  check('push cap: the same whichever comes first', capOf(812) == 0 and capOf(813) == nil, tostring(capOf(812)) .. ' ' .. tostring(capOf(813)))
+  traffic[812], traffic[813] = nil, nil
+  -- a chain of three put back together: each capped by the one ahead, the same whatever the order
+  pc(901, 7300, 0) pc(902, 7270, 0) pc(903, 7240, 0)
+  M._setModCar(901, true)
+  M._pushCapUpdate()
+  for i = 901, 903 do traffic[i].respawnCount = 1 cmds[i] = {} end
+  M._pushCapUpdate() M._pushCapUpdate() M._pushCapUpdate()
+  check('push cap: a chain: behind the mod car 18.5, behind that one 23', capOf(902) == 18.5 and capOf(903) == 23,
+    tostring(capOf(902)) .. ' ' .. tostring(capOf(903)))
+  M._setModCar(901, nil)
+  for i = 901, 903 do traffic[i] = nil end
   -- the next lane (3.5 m off) and a car going the other way: not looked at
   pc(714, 6620, 0) traffic[714].pos = P(6620, 5003.5)
   pc(715, 6640, 0) traffic[715].dirVec = { x = -1, y = 0, z = 0 }
@@ -1465,6 +1518,21 @@ do
   cmds[716] = {}
   M._pushCapUpdate()
   check('push cap: the next lane and the other way not looked at', capOf(716) == nil, capOf(716))
+  -- a respawn jump read as speed (06.12, a car 12 km away put back ahead in the same frame: 866774 km/h): no such cap
+  pc(720, 8030, 240770) pc(721, 8000, 0)
+  M._pushCapUpdate()
+  traffic[720].respawnCount, traffic[721].respawnCount = 1, 1
+  cmds[720], cmds[721] = {}, {}
+  M._pushCapUpdate()
+  check('push cap: a jump read as speed, just respawned -> taken as standing (4.5)', capOf(721) == 4.5, capOf(721))
+  -- ... and one not respawned with such a speed: left out
+  pc(722, 8530, 1e9) pc(723, 8500, 0)
+  M._pushCapUpdate()
+  traffic[723].respawnCount = 1
+  cmds[723] = {}
+  M._pushCapUpdate()
+  check('push cap: a car ahead with no road speed, not respawned -> not looked at', capOf(723) == nil, capOf(723))
+  for i = 720, 723 do traffic[i] = nil end
   -- taken off 3 s after the placing
   for _ = 1, 8 do M.onUpdate(0.5) end
   check('push cap: taken off after 3 s', capOf(711) == 'nil', capOf(711))
