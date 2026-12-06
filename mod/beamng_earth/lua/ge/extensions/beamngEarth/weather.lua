@@ -52,7 +52,8 @@
 -- Console: beamngEarth_weather.setMode('real'|'preset'|'manual')   .setPresetChoice(name)   .status()
 --          .setGravityEnabled(bool)
 --          the light levers (tq349): set beamngEarth_weather.SUN_DIM_MAX / SUN_FACTOR_FLOOR / FOG_GREY_DECK /
---          FOG_MIE_EXT_K / FOG_MIE_SCAT_K, then .setPresetChoice(name) again (retarget; with the change speed instant)
+--          FOG_MIE_EXT_K / FOG_MIE_SCAT_K, then .setPresetChoice(name) again (retarget; with the change speed instant);
+--          EV_COMP_K / EV_COMP_MAX / CLOUD_DIM_EST / CLOUD_DIM_EXP (the exposure compensation) take effect at the next apply
 
 local M = {}
 
@@ -193,6 +194,19 @@ M.GLOOM_DECK, M.GLOOM_RAIN, M.GLOOM_THUNDER, M.GLOOM_RAIN_MMH = 0.15, 0.3, 0.35,
 M.STORM_EV_MAX = 2.0       -- EV at gloom 1 by day (overcast ~-0.6, rain ~-1, a thunderstorm ~-1.6)
 M.NIGHT_EV_SHARE = 0.35
 M.GLOOM_SUN = 0.85         -- the direct sun's brightness factor times (1 - GLOOM_SUN * gloom)
+-- Exposure compensation (tq349 round 2; unmeasured in game). The broker A/B (round 1) showed the auto exposure does not
+-- make up for the light the deck takes: with the sky's grey veil gone, an overcast noon road was 0.61 of clear (Vermont)
+-- and 0.31 (Arizona), a storm 0.40 / 0.17, while exposureBiasEV held only the gloom's +0.3 / +1.37. So, while the storm
+-- light is on and by day only (times the daylight share, none at night), the bias also gets evCompFor: EV_COMP_K stops
+-- per stop of light lost, light = our sun factor (sunFactorFor: SUN_DIM_MAX, the gloom's sun cut, the floor) times
+-- cloudLightFor (CLOUD_DIM_EST: the engine's own deck dimming, estimated from docs/CLOUDS.md P8, coverage 3 took luma
+-- 126 -> 91), at most EV_COMP_MAX. It brightens (a negative bias: writeExposure turns the sign) and stacks on the
+-- gloom's stormEV, which still darkens a storm on purpose: the comp offsets EV_COMP_K of the lost light, the gloom stays.
+-- Defaults: overcast +0.43 EV over the gloom's -0.30 (net +0.13), a storm +0.63 over -1.37 (net -0.74). EV_COMP_K = 0
+-- (or EV_COMP_MAX = 0) is the look before it. Read at every apply, so a console change takes effect at once.
+M.CLOUD_DIM_EST, M.CLOUD_DIM_EXP = 0.5, 2
+M.EV_COMP_K = 0.25
+M.EV_COMP_MAX = 1.5
 M.EV_EPS = 0.03            -- EV: written when it moved this much
 M.EV_POSTAPPLY = false
 M.STORM_LIGHT = true       -- the settings' "Storm light" (off: none of the above)
@@ -397,6 +411,26 @@ end
 function M.stormEV(gloom, day)
   local d = clamp(tonumber(day) or 1, 0, 1)
   return -M.STORM_EV_MAX * clamp(tonumber(gloom) or 0, 0, 1) * (M.NIGHT_EV_SHARE + (1 - M.NIGHT_EV_SHARE) * d)
+end
+
+-- Pure: the share of the ground light the engine's own deck leaves (an estimate: 1 - CLOUD_DIM_EST * deck^CLOUD_DIM_EXP).
+function M.cloudLightFor(deck)
+  return 1 - clamp(tonumber(M.CLOUD_DIM_EST) or 0, 0, 0.99) * clamp(tonumber(deck) or 0, 0, 1) ^ (tonumber(M.CLOUD_DIM_EXP) or 1)
+end
+
+-- Pure: the exposure compensation (EV >= 0, brighter) for a sun factor (sunFactorFor), the deck and the daylight share:
+-- EV_COMP_K per stop of the light lost (sun factor x cloudLightFor), at most EV_COMP_MAX, times the daylight share.
+function M.evCompFor(sunFactor, deck, day)
+  local k, mx = tonumber(M.EV_COMP_K) or 0, tonumber(M.EV_COMP_MAX) or 0
+  local d = clamp(tonumber(day) or 1, 0, 1)
+  if k <= 0 or mx <= 0 or d <= 0 then return 0 end
+  local light = clamp(tonumber(sunFactor) or 1, 1e-3, 1) * M.cloudLightFor(deck)
+  return clamp(-k * math.log(light) / math.log(2), 0, mx) * d
+end
+
+-- Pure: the exposure offset written while the storm light is on (EV; < 0 darker): the gloom's stormEV plus evCompFor.
+function M.exposureEVFor(gloom, sunFactor, deck, day)
+  return M.stormEV(gloom, day) + M.evCompFor(sunFactor, deck, day)
 end
 
 -- The snow object's flake kind for the temperature (C) and hail.
@@ -1457,10 +1491,12 @@ local function apply(e)
     local tod = e.getTimeOfDay and e.getTimeOfDay()
     day = M.dayShare(type(tod) == 'table' and tod.time or nil)
   end
-  writeSun(M.sunFactorFor(c.sunDim, gloom, day))
-  -- (the storm's exposure: not over the 3D map; gloom 0 puts the player's own value back)
+  local sf = M.sunFactorFor(c.sunDim, gloom, day)
+  writeSun(sf)
+  -- (the storm's exposure and the compensation: not over the 3D map; gloom 0 (clear, or the storm light off) puts the
+  -- player's own value back. Written absolute over the player's value, so nothing compounds across reloads)
   if gloom > 0 and not map3dOn() then
-    writeExposure(M.stormEV(gloom, day))
+    writeExposure(M.exposureEVFor(gloom, sf, c.deck, day))
   else
     restoreExposure()
   end

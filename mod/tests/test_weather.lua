@@ -1091,8 +1091,10 @@ W.setMode('preset')
 W.setChangeSpeed(0)
 W.setPresetChoice('storm')
 run(1)
-local wantEV = 0.5 - W.stormEV(W._cur().gloom, 1)      -- (the engine's EV: higher = darker)
-check(math.abs(hdr.exposureBiasEV - wantEV) < 0.05 and hdr.exposureBiasEV > 1.5, 'storm: the bias raised (darker) over the player\'s 0.5: '
+-- (the engine's EV: higher = darker; the gloom's stormEV with the exposure compensation, tq349 round 2)
+local cg = W._cur()
+local wantEV = 0.5 - W.exposureEVFor(cg.gloom, W.sunFactorFor(cg.sunDim, cg.gloom, 1), cg.deck, 1)
+check(math.abs(hdr.exposureBiasEV - wantEV) < 0.05 and hdr.exposureBiasEV > 1.0, 'storm: the bias raised (darker) over the player\'s 0.5: '
   .. tostring(hdr.exposureBiasEV))
 W.setStormLight(false)
 run(1)
@@ -1298,6 +1300,126 @@ do
   near(ext1(), k1, 1e-6, 'reload: the haze from the sky\'s own value, not compounded: ' .. tostring(ext1()))
   near(sunB(), b1, 1e-3, 'reload: the sun dimmed from the level\'s own brightness, not twice: ' .. tostring(sunB()))
   near(b1, 1.2 * W.sunFactorFor(st.sunDim, st.gloom, 1), 0.03, 'reload: the storm\'s sun factor')
+end
+
+-- tq349 round 2: the exposure compensation (the broker A/B: with the veil gone the auto exposure did not make up for the
+-- light the deck takes; exposureBiasEV held only the gloom's). Runtime first (the player's GraphicEVCompensation 0.5 under
+-- it, the engine's EV higher = darker), then the pure function.
+do
+  settings = { getValue = function(k) if k == 'GraphicEVCompensation' then return 0.5 end end }
+  local function bias() return hdr.exposureBiasEV end
+  local keep = { W.EV_COMP_K, W.EV_COMP_MAX, W.CLOUD_DIM_EST, W.SUN_DIM_MAX, W.SUN_FACTOR_FLOOR }
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('overcast')
+  run(2)
+  local c = W._cur()
+  local gloomOnly = 0.5 - W.stormEV(c.gloom, 1)
+  check(bias() < gloomOnly - 0.2, 'ev comp: overcast by day brighter than the gloom alone: ' .. tostring(bias()) .. ' < '
+    .. gloomOnly .. ' - 0.2')
+  check(bias() < 0.5, 'ev comp: overcast by day ends brighter than the player\'s own value: ' .. tostring(bias()))
+  local b1 = bias()
+  -- the levers at the next apply (no retarget)
+  W.EV_COMP_K = 0
+  run(1)
+  near(bias(), gloomOnly, 1e-3, 'ev comp: EV_COMP_K = 0 gives the look before (the gloom alone) at the next apply')
+  W.EV_COMP_K = keep[1]; W.EV_COMP_MAX = 0
+  run(1)
+  near(bias(), gloomOnly, 1e-3, 'ev comp: EV_COMP_MAX = 0 too')
+  W.EV_COMP_MAX = keep[2]; W.CLOUD_DIM_EST = 0.8
+  run(1)
+  check(bias() < b1 - 0.05, 'ev comp: CLOUD_DIM_EST read at the next apply: ' .. tostring(bias()) .. ' < ' .. b1)
+  W.CLOUD_DIM_EST = keep[3]
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: back with the default')
+  -- the sun constants go through targets(): after setPresetChoice the old look loses more light, so more compensation
+  W.SUN_DIM_MAX, W.SUN_FACTOR_FLOOR = 0.7, 0
+  W.setPresetChoice('overcast')
+  run(1)
+  c = W._cur()
+  near(bias(), 0.5 - W.exposureEVFor(c.gloom, W.sunFactorFor(c.sunDim, c.gloom, 1), c.deck, 1), 1e-3,
+    'ev comp: the old sun constants after setPresetChoice')
+  check(bias() < b1, 'ev comp: the old sun constants lose more light: more compensation')
+  W.SUN_DIM_MAX, W.SUN_FACTOR_FLOOR = keep[4], keep[5]
+  W.setPresetChoice('overcast')
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: the defaults back')
+  -- night: none of it (the gloom's night share only)
+  core_environment.getTimeOfDay = function() return { time = 0.5 } end
+  run(1)
+  c = W._cur()
+  near(bias(), 0.5 - W.stormEV(c.gloom, 0), 1e-3, 'ev comp: none at night')
+  core_environment.getTimeOfDay = nil
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: by day again')
+  -- the storm light off: the player's own value (no exposure change at all, as before)
+  W.setStormLight(false)
+  run(1)
+  check(bias() == 0.5, 'ev comp: storm light off, the player\'s own value: ' .. tostring(bias()))
+  W.setStormLight(true)
+  run(1)
+  -- a reload (Ctrl+L) does not compound it: the bias is written absolute over the player's value, given back on unload
+  W.onExtensionUnloaded()
+  check(bias() == 0.5, 'ev comp: unload gives the player\'s own value back: ' .. tostring(bias()))
+  package.loaded['beamngEarth/weather'] = nil
+  W = require('beamngEarth/weather')
+  weatherExt = W
+  W.onClientStartMission()
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('overcast')
+  run(W.GRACE_S + 2)
+  near(bias(), b1, 1e-3, 'ev comp: after a reload the same bias, not compounded: ' .. tostring(bias()))
+  hdr.exposureBiasEV = 3      -- (a stale bias left by a crashed unload: still written absolute, not added to)
+  run(1)
+  near(bias(), b1, 1e-3, 'ev comp: a stale bias is overwritten, not added to')
+  -- clear: nothing to compensate, the player's own value
+  W.setPresetChoice('clear')
+  run(2)
+  check(bias() == 0.5, 'ev comp: clear, the player\'s own value: ' .. tostring(bias()))
+  settings = nil
+end
+
+-- pure: 0 for a clear sky and at night, monotonic in the light lost, clamped, the old look reachable by constants
+do
+  near(W.evCompFor(1, 0, 1), 0, 1e-12, 'evCompFor: a clear sky 0')
+  near(W.evCompFor(0.3, 1, 0), 0, 1e-12, 'evCompFor: night 0')
+  near(W.evCompFor(0.3, 1, 0.5), 0.5 * W.evCompFor(0.3, 1, 1), 1e-12, 'evCompFor: times the daylight share')
+  local prev = -1
+  for i = 20, 0, -1 do
+    local v = W.evCompFor(0.05 + 0.95 * i / 20, 1, 1)
+    check(v >= prev - 1e-12 and v <= W.EV_COMP_MAX + 1e-12, 'evCompFor: monotonic and clamped (sun ' .. i .. ')')
+    prev = v
+  end
+  prev = -1
+  for i = 0, 20 do
+    local v = W.evCompFor(1, i / 20, 1)
+    check(v >= prev - 1e-12, 'evCompFor: monotonic in the deck (' .. i .. ')')
+    prev = v
+  end
+  near(W.evCompFor(1e-9, 1, 1), W.EV_COMP_MAX, 1e-12, 'evCompFor: at most EV_COMP_MAX')
+  near(W.evCompFor(0.5, 0, 1), W.EV_COMP_K, 1e-12, 'evCompFor: EV_COMP_K per stop lost')
+  near(W.cloudLightFor(0), 1, 1e-12, 'cloudLightFor: no deck, all the light')
+  near(W.cloudLightFor(1), 1 - W.CLOUD_DIM_EST, 1e-12, 'cloudLightFor: a full deck')
+  near(W.exposureEVFor(0.4, 0.5, 1, 1), W.stormEV(0.4, 1) + W.evCompFor(0.5, 1, 1), 1e-12, 'exposureEVFor: the sum')
+  -- the presets by day (defaults): overcast brightens net, a storm still darkens net but less than the gloom alone
+  local function net(name)
+    local t = W.targets(W.presetMsg(name))
+    return W.exposureEVFor(t.gloom, W.sunFactorFor(t.sunDim, t.gloom, 1), t.deck, 1), W.stormEV(t.gloom, 1)
+  end
+  local ov, ovG = net('overcast')
+  local stm, stmG = net('storm')
+  check(ov > 0 and ov > ovG, 'presets: overcast brighter than neutral net (' .. ov .. ')')
+  check(stm < 0 and stm > stmG, 'presets: the storm still darker than neutral, less than the gloom alone (' .. stm .. ')')
+  check(stm < ov, 'presets: the storm darker than overcast')
+  near((net('clear')), 0, 1e-12, 'presets: clear 0')
+  -- each lever overridable (read at call time); 0 gives the look before
+  local k0, m0, d0 = W.EV_COMP_K, W.EV_COMP_MAX, W.CLOUD_DIM_EST
+  W.EV_COMP_K = 0
+  near(W.evCompFor(0.3, 1, 1), 0, 1e-12, 'lever: EV_COMP_K = 0, none')
+  W.EV_COMP_K = 0.5
+  near(W.evCompFor(0.5, 0, 1), 0.5, 1e-12, 'lever: EV_COMP_K read at call time')
+  W.EV_COMP_K, W.EV_COMP_MAX = k0, 0.1
+  near(W.evCompFor(0.01, 1, 1), 0.1, 1e-12, 'lever: EV_COMP_MAX read at call time')
+  W.EV_COMP_MAX, W.CLOUD_DIM_EST = m0, 0
+  near(W.evCompFor(1, 1, 1), 0, 1e-12, 'lever: CLOUD_DIM_EST = 0, a deck alone loses nothing')
+  W.CLOUD_DIM_EST = d0
 end
 
 T.done('test_weather')
