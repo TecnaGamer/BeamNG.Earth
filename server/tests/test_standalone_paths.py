@@ -60,7 +60,7 @@ class StandalonePathsTest(unittest.TestCase):
         runs = pathlayout._outside_verges(np.array([[0., 0.], [2500., 0.]]), 2.,
                                      starts, ends - starts, np.full(40, 10.), radii, bounds)
         expected = np.c_[np.r_[0., x + 12.], np.r_[x - 2., 2500.]]
-        np.testing.assert_allclose([[run[0, 0], run[-1, 0]] for run in runs], expected, rtol=0., atol=1e-9)
+        np.testing.assert_allclose([[run[0, 0], run[-1, 0]] for _, _, run in runs], expected, rtol=0., atol=1e-9)
 
     def test_verge_cutoffs_preserve_exact_path_bytes(self):
         starts = np.zeros((1, 2))
@@ -71,7 +71,7 @@ class StandalonePathsTest(unittest.TestCase):
 
         def run_bytes(xy):
             runs = pathlayout._outside_verges(xy, 1.2, starts, delta, lengths, radii, bounds)
-            return [run.astype("<f8", copy=False).tobytes() for run in runs]
+            return [run.astype("<f8", copy=False).tobytes() for _, _, run in runs]
 
         # A fused dot product rounds the first step onto the 35-degree cutoff.
         above_cutoff = float.fromhex("0x1.44ad16b2af054p-2")

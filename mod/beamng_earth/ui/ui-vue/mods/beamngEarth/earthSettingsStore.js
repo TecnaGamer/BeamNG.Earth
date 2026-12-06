@@ -182,7 +182,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expEuScenery", type: "bool", default: false, name: "French and European road scenery", desc: "Experimental. Across Europe: each country's own steel guardrails (also along motorway edges where none is mapped), sign faces, bus stops and street edges (kerbs and pavements). In France also: French road markings and edge paint on country roads, bend and traffic signs, speed cameras, utility poles and regional house styles (untyped small buildings in housing areas become houses). Partly estimated where the map has no data.",
         note: RESTART_NOTE },
-      { id: "standalonePaths", type: "bool", default: false, name: "Standalone paths and residential driveways", desc: "Draw mapped promenades, footpaths and cycle paths away from roadside sidewalks. Fill in short driveways at houses where access can be inferred.",
+      { id: "standalonePaths", type: "bool", default: false, name: "Standalone paths and residential driveways", desc: "Draw mapped promenades, footpaths and cycle paths away from roadside sidewalks. Add lamps along sections explicitly tagged as lit in OpenStreetMap. Fill in short driveways at houses where access can be inferred.",
         note: RESTART_NOTE },
       { id: "expDropRails", type: "bool", default: true, name: "Guard rails at drops", desc: "On by default and still being tested: turn it off here if it looks wrong. Should add steel guard rails where the ground falls away beside paved country roads (high embankments, cliffs, the valley side of mountain roads) and none is mapped. Some drops may be missed.",
         note: RESTART_NOTE },

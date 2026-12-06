@@ -4021,6 +4021,14 @@ class Server:
         radar_props, speed_traps = radars.tile_rows(anchor.frame, box, self.mapdata, elev, self.road_widths, urban)
         if radar_props:
             props = (props or []) + radar_props
+        if items is not None and standalonepaths.enabled():
+            import pathlayout
+            import pedestrianlighting
+            layout = pathlayout.parts(anchor.frame, box, cells, urban, self.road_widths)
+            path_parts = standalonepaths.surface_parts(layout)
+            props.extend(pedestrianlighting.tile_rows(layout, cells, anchor.frame, box, self.mapdata, drawn,
+                props, mapped_lamps, rings, clearance[0] if clearance else None, near_roads,
+                poleprofiles.lamp_country_selector(Server.pole_profile(self, anchor), anchor.frame)))
         import racedig              # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
         racedig.tile_clear(anchor.frame, cells, props, wires, elev, self.mapdata)
         return roadsmod.write_tile(self.out_dir, self.vfs_dir, aid, tx, ty, chunks, walks if self.sidewalks else None,
