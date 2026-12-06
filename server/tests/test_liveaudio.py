@@ -231,36 +231,69 @@ class LiveAudioTest(unittest.TestCase):
         self.clock.t += liveaudio.LIVE_RESET_S + 1
         self.assertIn("5 s", die_once()["reason"])
 
-    def test_reason_waits_for_late_stderr(self):
-        # the child has exited but its last stderr line arrives 0.5 s later (a loaded box): the reason is still
-        # the stderr text, not "weathersynth exited (3)"
+    def exited_with_late_stderr(self, after_exit):
+        """A child that has exited (3, stdout at EOF) whose one stderr line comes from after_exit(exited): exited is
+        set once the stdout reader has seen the exit (its close of stdout, right before it decides the reason)."""
+        exited = threading.Event()
+
         class Pipe:
-            def __init__(s, lines, delay=0.0):
-                s.lines, s.delay = list(lines), delay
+            def __init__(s, lines, gate=None):
+                s.lines, s.gate = list(lines), gate
 
             def readline(s):
                 if s.lines:
-                    time.sleep(s.delay)
+                    if s.gate:
+                        s.gate()
                     return s.lines.pop(0)
                 return b""
 
+        class Out(Pipe):
+            def close(s):
+                exited.set()
+
+        class Err(Pipe):
             def close(s):
                 pass
 
         class Proc:
             stdin = mock.Mock(write=lambda data: len(data))     # (a write returns the byte count: _writer slices by it)
-            stdout = Pipe([])
-            stderr = Pipe([b"no audio device: ALSA said no\n"], 0.5)
+            stdout = Out([])
+            stderr = Err([b"no audio device: ALSA said no\n"], lambda: after_exit(exited))
 
             def wait(s, timeout=None):
                 return 3
+        return Proc
 
+    def test_reason_waits_for_late_stderr(self):
+        # The child has exited but its last stderr line arrives later (a loaded box): the reason is still the stderr
+        # text, not "weathersynth exited (3)". The line comes 0.3 s after the stdout reader has seen the exit (an
+        # event, not a sleep from the start that the thread scheduling can stretch past the wait: gate 2 of train-1112,
+        # 2026-12-05, got "weathersynth exited (3)" from a 0.5 s sleep against the 2 s wait), so a reader that did not
+        # wait has long decided. The wait is raised here so that no scheduling delay can end it first; that it ends
+        # (STDERR_JOIN_S, not forever) is test_reason_does_not_wait_forever's.
+        Proc = self.exited_with_late_stderr(lambda exited: (exited.wait(30), time.sleep(0.3)))
         la = liveaudio.LiveAudio(call=lambda fn, *a: fn(*a), binary="weathersynth", clock=self.clock,
                                  popen=lambda *a, **k: Proc())
         c = Conn()
-        la.on_message(c, {"mode": "live"})
-        self.assertTrue(c.wait(1))
+        with mock.patch.object(liveaudio, "STDERR_JOIN_S", 60.0):
+            la.on_message(c, {"mode": "live"})
+            self.assertTrue(c.wait(1, timeout=60))
         self.assertIn("no audio device", c.states("failed")[-1]["reason"])
+        la.stop()
+
+    def test_reason_does_not_wait_forever(self):
+        # stderr never ends (a grandchild holding the pipe): the reason is the exit code after STDERR_JOIN_S, not never
+        release = threading.Event()
+        self.addCleanup(release.set)
+        Proc = self.exited_with_late_stderr(lambda exited: release.wait(120))
+        la = liveaudio.LiveAudio(call=lambda fn, *a: fn(*a), binary="weathersynth", clock=self.clock,
+                                 popen=lambda *a, **k: Proc())
+        c = Conn()
+        t0 = time.monotonic()
+        la.on_message(c, {"mode": "live"})
+        self.assertTrue(c.wait(1, timeout=liveaudio.STDERR_JOIN_S + 30), "the reason never came")
+        self.assertGreaterEqual(time.monotonic() - t0, 0.95 * liveaudio.STDERR_JOIN_S, "it waited for stderr")
+        self.assertIn("weathersynth exited (3)", c.states("failed")[-1]["reason"])
         la.stop()
 
     def test_oserror_retries(self):
