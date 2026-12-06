@@ -1946,8 +1946,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_29(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 29)
+    def test_version_is_30(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 30)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
@@ -1971,6 +1971,66 @@ class FeatureVersionTest(unittest.TestCase):
     def test_blockworker_roads_key_includes_feature_version(self):
         src = inspect.getsource(blockworker._roads_tile_cached)
         self.assertIn("threedmr.FEATURE_VERSION", src)
+
+    def test_enabling_model_lod_does_not_reuse_cached_shapes(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(revisit, "ON", True):
+            def key(value):
+                with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: value}),
+                      mock.patch.object(revisit, "_code", [])):
+                    return revisit.key("roadsg", "model-test", threedmr.FEATURE_VERSION)
+
+            off, on = key("off"), key("on")
+            self.assertTrue(revisit.store(tmp, "roadsg", off, {"model.cdae": b"original"}))
+            self.assertIsNone(revisit.load(tmp, "roadsg", on))
+            self.assertTrue(revisit.store(tmp, "roadsg", on, {"model.cdae": b"adaptive"}))
+            self.assertEqual(revisit.load(tmp, "roadsg", key("yes"))[0]["model.cdae"], b"adaptive")
+            self.assertEqual(revisit.load(tmp, "roadsg", off)[0]["model.cdae"], b"original")
+
+
+@unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
+class ModelLodTest(unittest.TestCase):
+    def setUp(self):
+        self.pos = np.array([[0., 0., 0.], [2., 0., 1.], [0., 2., 1.]])
+        self.tris = np.array([[0, 1, 2]])
+        self.uv = np.array([[0., 0.], [1., 0.], [0., 1.]])
+        self.proxy = (self.pos, self.uv, np.repeat(self.tris, 32, axis=0), np.zeros(32, np.int64), ["bld"], None)
+
+    def detail(self, tmp, texture=None, proxy=None):
+        data = threedmr.write_model(tmp, 90001, self.pos, self.tris, self.uv, None, texture, 0., procedural_lod=proxy)
+        return data, cdae.read(Path(tmp, data["shape"]))
+
+    def test_cheap_import_keeps_detail_to_a_smaller_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original, raw = self.detail(tmp)
+            result, shape = self.detail(tmp, texture=_image("PNG", (10, 20, 30)), proxy=self.proxy)
+        self.assertEqual(raw["smallestVisibleSize"], 2.)
+        self.assertEqual(shape["smallestVisibleSize"], 1.)
+        self.assertIn("detail1", shape["names"])
+        self.assertNotEqual(original["shape"], result["shape"])
+        self.assertEqual(raw["meshes"][0]["verts"], shape["meshes"][0]["verts"])
+
+    def test_expensive_texture_selects_procedural_detail_and_keeps_the_original_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tex = _image("PNG", (10, 20, 30), size=1024)
+            _, raw = self.detail(tmp, texture=tex)
+            entry, shape = self.detail(tmp, texture=tex, proxy=self.proxy)
+            self.assertEqual(entry, self.detail(tmp, texture=tex, proxy=self.proxy)[0])
+            changed = (self.pos + [0., 0., 1.], *self.proxy[1:])
+            self.assertNotEqual(entry["shape"], self.detail(tmp, texture=tex, proxy=changed)[0]["shape"])
+        self.assertEqual(shape["smallestVisibleSize"], 2.)
+        self.assertEqual(shape["smallestVisibleDL"], 1)
+        self.assertIn("detail192", shape["names"])
+        self.assertEqual(raw["meshes"][0]["verts"], shape["meshes"][0]["verts"])
+        self.assertEqual(raw["meshes"][0]["indices"], shape["meshes"][0]["indices"])
+        self.assertEqual({m["name"] for m in shape["materials"]}, {"threedmr_90001", "bld"})
+
+    def test_texture_slots_sharing_an_image_count_one_image(self):
+        png = _image("PNG", (10, 20, 30), size=64)
+        different = _image("PNG", (11, 20, 30), size=64)
+        fit = threedmr._model_lod
+        tris, ids = np.repeat(self.tris, 12, axis=0), np.array([0, 1] * 6)
+        self.assertEqual(fit(tris, ids, [png, png], self.proxy), (1, None))
+        self.assertEqual(fit(tris, ids, [png, different], self.proxy), (2, None))
 
 
 def _binary_stl(triangles):
