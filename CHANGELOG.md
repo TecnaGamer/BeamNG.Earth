@@ -2,7 +2,21 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
-## Unreleased
+## 1.11.2 beta (2026-12-06)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.2-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-1.11.2-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.2-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-1.11.2-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.2-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-BeamMP-Server-1.11.2-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.2-beta).
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
 
 ### Improved
 - **Wet roads should no longer turn green, yellow or red on pale roads.** The wet-weather darkening of the ground used a strength that the game adds to the road colour in a way that shifted pale roads' hue; it is now much weaker, so wet roads should darken without changing colour. Pale concrete now looks only slightly darker when wet (the rest of the wet look comes from its shine). Not confirmed in the game yet; the dry roads are unchanged (some dry roads may still look greenish: a separate issue).
@@ -17,7 +31,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - **Reloading the mod (Ctrl+L), turning weather off, or opening the 3D map in a storm should no longer dim the sky a second time or overwrite a lighting value you changed yourself.** The weather lighting is only put back when it is still the value the mod wrote. Covered by mod unit tests; not confirmed in the game yet.
 
 ### Known issues
-- The first visit to an area after updating can take longer than usual: the road and guardrail changes above change the saved terrain tiles' keys, so those tiles are rebuilt once (the server log may say "built by other code" until the data is rebuilt). Places you visit again afterwards should load as before.
+- The first visit to a place after updating may take longer than usual: as with every release, saved places are re-checked once after updating, so some terrain tiles may be rebuilt (the server log may say "built by other code" until they are). Places you visit again afterwards should load as before.
 
 ## 1.11.1 beta (2026-12-05)
 
