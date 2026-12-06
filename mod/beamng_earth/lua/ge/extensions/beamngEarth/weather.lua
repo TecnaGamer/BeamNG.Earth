@@ -15,10 +15,13 @@
 -- the engine's sea-level temperature every frame; the engine lowers it with height itself). The
 -- real UTC offset goes to beamngEarth_sky (its clock), and the cloud base above the ground too (sky
 -- owns the layer's ground-following altitude and the rebase weather-offset shift).
--- The sun dims under a thick cloud deck (ScatterSky.brightness, the direct light only: the game's
--- clouds cast no shadows, so under overcast the car kept a sharp sun shadow; in-game 2026-10-10 the
--- auto exposure keeps the scene's brightness while the shadows fade). The level's own value is put
--- back when the weather stops driving it (manual mode, a mission).
+-- The sun dims under a thick cloud deck (ScatterSky.brightness times sunFactorFor: SUN_DIM_MAX, the storm gloom, a
+-- daytime floor). Measured 2026-10-10, before the volumetric deck: then the clouds cast no shadows, so under overcast
+-- the car kept a sharp sun shadow, and the dimming took it away while the auto exposure kept the scene's brightness.
+-- The volumetric deck now dims the ground light and removes hard shadows itself (docs/CLOUDS.md P8: coverage 3 took
+-- luma 126 -> 91), so ours stacks on the engine's; whether brightness also lowers the sky's ambient (the clouds and the
+-- sky SH are lit by the sun irradiance) is unmeasured, hence the smaller SUN_DIM_MAX (tq349). The level's own value is
+-- put back when the weather stops driving it (manual mode, a mission, the extension unloading).
 -- Gravity follows the player (GRAVITY_ENABLED, independent of the mode): the server's 'gravity'
 -- message (server/gravity.py: WGS84 normal + EGM2008 anomaly at the player, every 2 km / 200 m of
 -- height) with the free-air gradient for the height since; normal gravity by latitude and height
@@ -48,6 +51,10 @@
 -- term in the lit fog dimmed, applyFogTint). Traffic reads trafficDark / trafficSpeedFactor (headlights, slower).
 -- Console: beamngEarth_weather.setMode('real'|'preset'|'manual')   .setPresetChoice(name)   .status()
 --          .setGravityEnabled(bool)
+--          the light levers (tq349): set beamngEarth_weather.SUN_DIM_MAX / SUN_FACTOR_FLOOR / FOG_GREY_DECK /
+--          FOG_MIE_EXT_K / FOG_MIE_SCAT_K, then .setPresetChoice(name) again (retarget; with the change speed instant);
+--          EV_COMP_K / EV_COMP_MAX / CLOUD_DIM_EST / CLOUD_DIM_EXP (the exposure compensation) and DAY_ELEV_LO /
+--          DAY_ELEV_HI (the daylight share's elevation ramp, degrees) take effect at the next apply
 
 local M = {}
 
@@ -131,7 +138,9 @@ M.SNOW_SIGMA_K, M.SNOW_SIGMA_P = 3.9, 0.8
 -- the fog is, 0..1, from the rain (FOG_GREY_RAIN_MMH gives 1), the snow, the fog codes and an overcast deck.
 -- (rain: full grey at FOG_GREY_RAIN_MMH; 2 gave light rain the storm's thick milky haze, unlike the camera-matched street
 -- photos of 1-2 mm/h rain, where only buildings 300-500 m off fade: phase B, wb11)
-M.FOG_GREY_RAIN_MMH, M.FOG_GREY_SNOW_CMH, M.FOG_GREY_DECK, M.FOG_GREY_FOG = 6, 0.5, 0.25, 0.8
+-- (the deck: 0.25 gave a rainless overcast the absorbing haze, a quarter of the storm's; the engine's deck already greys
+-- and dims, and overcast photos are bright: 0 since tq349, unmeasured in game)
+M.FOG_GREY_RAIN_MMH, M.FOG_GREY_SNOW_CMH, M.FOG_GREY_DECK, M.FOG_GREY_FOG = 6, 0.5, 0, 0.8
 -- The fog cap (the settings' "Thickest fog"; players found real fog too thick, the plan's B11): the least visibility
 -- in m, 0 = none (the real fog down to FOG_VIS_MIN)
 M.FOG_LIMIT_M = 0
@@ -166,9 +175,15 @@ M.DIR_TAU_S = 8
 M.DIR_STD_MIN_DEG, M.DIR_STD_MAX_DEG, M.DIR_GUSTINESS_DEG = 4, 25, 15
 M.DIR_CALM_MS = 0.5
 M.WIND_EPS_MS = 0.15
--- Sun under the deck: brightness factor 1 - SUN_DIM_MAX * deck^SUN_DIM_EXP (a few clouds barely
--- matter, overcast leaves 0.3; probe at noon: 0.35 made the car's shadow faint).
-M.SUN_DIM_MAX, M.SUN_DIM_EXP = 0.7, 1.5
+-- Sun under the deck: brightness factor 1 - SUN_DIM_MAX * deck^SUN_DIM_EXP (a few clouds barely matter). It was 0.7
+-- (overcast left 0.3; probe at noon 2026-10-10: 0.35 made the car's shadow faint), set before the volumetric deck, which
+-- dims the ground light itself (docs/CLOUDS.md P8); with weather phases A-C stacked on top, Overcast read as dusk and
+-- Thunderstorm as night by day (tq349). 0.3 leaves overcast 0.7: unmeasured in game, the coordinator's A/B sets it.
+M.SUN_DIM_MAX, M.SUN_DIM_EXP = 0.3, 1.5
+-- The least daytime sun factor (the ScatterSky.brightness factor after the deck's dimming and the storm gloom:
+-- sunFactorFor), times the daylight share (dayShareElev: by the sun's elevation, none once it is 6 degrees down). 0 = no
+-- floor. (tq349; the broker A/B round 2: the floor alone moved the road luma ~0)
+M.SUN_FACTOR_FLOOR = 0.35
 M.SUN_EPS = 0.02           -- write only when the factor moved this much (each write is a postApply)
 -- Storm light (the weather plan's item 6, phase B; phase A's broker shots: a noon thunderstorm looked like a sunny day
 -- in grey haze, the auto exposure undoing every dimming of the sun and the sky): the gloom (0..1) of a thick deck, rain
@@ -181,6 +196,29 @@ M.GLOOM_DECK, M.GLOOM_RAIN, M.GLOOM_THUNDER, M.GLOOM_RAIN_MMH = 0.15, 0.3, 0.35,
 M.STORM_EV_MAX = 2.0       -- EV at gloom 1 by day (overcast ~-0.6, rain ~-1, a thunderstorm ~-1.6)
 M.NIGHT_EV_SHARE = 0.35
 M.GLOOM_SUN = 0.85         -- the direct sun's brightness factor times (1 - GLOOM_SUN * gloom)
+M.GLOOM_OFF = 0.005        -- a gloom under this (a fade's tail) is none: the player's exposure back exactly
+-- Does a field still hold what weather wrote (then a restore may put the base back, and a write keeps its base)?
+-- Relative OWN_EPS: only the float and string round trips, never the write thresholds (SUN_EPS, EV_EPS, TINT_EPS): a
+-- foreign edit near ours (a World Editor 0.176 -> 0.180 on the storm's haze) is theirs (Codex r349).
+M.OWN_EPS = 1e-6
+-- Exposure compensation (tq349 rounds 2-3). The broker A/B (round 1) showed the auto exposure does not
+-- make up for the light the deck takes: with the sky's grey veil gone, an overcast noon road was 0.61 of clear (Vermont)
+-- and 0.31 (Arizona), a storm 0.40 / 0.17, while exposureBiasEV held only the gloom's +0.3 / +1.37. So, while the storm
+-- light is on and by day only (times the daylight share by the sun's elevation, dayShareElev: none once the sun is 6
+-- degrees down; Codex r349: the clock's curve gave a Vermont 17:00 in December, the sun 8.4 degrees down, 0.89 of it),
+-- the bias also gets evCompFor: EV_COMP_K stops per stop of light lost, light = our sun factor (sunFactorFor:
+-- SUN_DIM_MAX, the gloom's sun cut, the floor) times cloudLightFor (CLOUD_DIM_EST: the engine's own deck dimming,
+-- estimated from docs/CLOUDS.md P8, coverage 3 took luma 126 -> 91), at most EV_COMP_MAX. It brightens (a negative
+-- bias: writeExposure turns the sign) and stacks on the gloom's stormEV, which still darkens a storm on purpose: the
+-- comp offsets EV_COMP_K of the lost light, the gloom stays.
+-- K: the broker A/B round 2 at 0.25 brought overcast to or above clear (road luma 1.04 / 1.12 of clear, Vermont noon /
+-- 15:00) and a storm to 0.76-0.89 (aimed at ~0.45-0.5): an overshoot, hence 0.13 (round 3's confirmation pending;
+-- run-to-run noise ~0.3 in those ratios). Defaults by day: cloudy +0.06 EV over the gloom's -0.09 (net -0.03),
+-- overcast +0.22 over -0.30 (net -0.08), rain +0.27 over -0.72 (net -0.46), a storm +0.33 over -1.37 (net -1.04).
+-- EV_COMP_K = 0 (or EV_COMP_MAX = 0) is the look before it. Read at every apply, so a console change takes effect at once.
+M.CLOUD_DIM_EST, M.CLOUD_DIM_EXP = 0.5, 2
+M.EV_COMP_K = 0.13
+M.EV_COMP_MAX = 1.5
 M.EV_EPS = 0.03            -- EV: written when it moved this much
 M.EV_POSTAPPLY = false
 M.STORM_LIGHT = true       -- the settings' "Storm light" (off: none of the above)
@@ -366,17 +404,107 @@ function M.gloomFor(deck, rain, thunder)
     0, 1)
 end
 
--- Pure: the daylight share (0 night .. 1 day) of core_environment's time of day (0 = noon, 0.5 = midnight).
+-- Pure: the daylight share (0 night .. 1 day) of core_environment's time of day (0 = noon, 0.5 = midnight): the civil
+-- clock's curve, the fallback of dayShareOfTod without the date and place.
 function M.dayShare(tod)
   tod = tonumber(tod)
   if not tod then return 1 end
   return clamp(0.5 + 1.5 * math.cos(2 * math.pi * tod), 0, 1)
 end
 
+-- The daylight share by the sun's elevation (Codex r349: the civil curve gave a Vermont 17:00 in December, the sun 8.4
+-- degrees down, 0.89 of the day's sun floor and exposure compensation): a smoothstep from DAY_ELEV_LO (the end of civil
+-- twilight) to DAY_ELEV_HI degrees, 0 under, 1 over: -10 -> 0, -6 -> 0, 0 -> 0.39, 5 -> 0.88, 8 and up -> 1 (the A/B's
+-- Vermont 15:00, the sun at 9.3 degrees, keeps the full share). The storm's night share, the sun floor and the
+-- compensation all go by it.
+M.DAY_ELEV_LO, M.DAY_ELEV_HI = -6, 8
+function M.dayShareElev(elev)
+  elev = tonumber(elev)
+  if not elev then return 1 end
+  local lo, hi = tonumber(M.DAY_ELEV_LO) or -6, tonumber(M.DAY_ELEV_HI) or 8
+  if hi <= lo then return elev >= hi and 1 or 0 end
+  local t = clamp((elev - lo) / (hi - lo), 0, 1)
+  return t * t * (3 - 2 * t)
+end
+
+local function finite(x) return type(x) == 'number' and x == x and x ~= math.huge and x ~= -math.huge end
+
+-- Pure: the sun's elevation (degrees, -90..90) of a ScatterSky 'elevation' read back: core_celestial writes -90..90,
+-- Torque's own clock keeps the angle going round (over 90 past the zenith, 180..360 under the horizon; as
+-- beamngEarth_airtraffic.normalizeElevation). Nil when not a finite number.
+function M.skyElevationDeg(v)
+  v = tonumber(v)
+  if not finite(v) then return nil end
+  v = v % 360
+  if v > 180 then v = v - 360 end
+  if v > 90 then v = 180 - v elseif v < -90 then v = -180 - v end
+  return v
+end
+
+-- Pure: the daylight share of core_environment's time of day table (and the sun's elevation, nil without it), best
+-- source first: drawnElev (the sun the sky draws: core_celestial's own elevation for the game's clock, place and zone,
+-- engineSunElev below); else elevFn (beamngEarth_sky.sunElevationDeg) over the table's date and place, in the table's
+-- utcOffset or, unset (a Manual sky), offFn(tod)'s (the zone core_celestial derives: the longitude's meridian and the
+-- DST rule; Codex r349b: the clock taken as UTC put Vermont's 17:00 in December, the sun 8.4 degrees down, at +23)
+-- or at last the longitude's meridian; else the civil curve (dayShare). No table: day.
+function M.dayShareOfTod(tod, elevFn, offFn, drawnElev)
+  drawnElev = tonumber(drawnElev)
+  if finite(drawnElev) then return M.dayShareElev(drawnElev), drawnElev end
+  if type(tod) ~= 'table' then return 1 end
+  local time = tonumber(tod.time)
+  local lat, lon = tonumber(tod.latitude), tonumber(tod.longitude)
+  if type(elevFn) == 'function' and finite(time) and tod.year and tod.month and tod.day and finite(lat)
+    and finite(lon) then
+    local off = tonumber(tod.utcOffset)
+    if not finite(off) and type(offFn) == 'function' then
+      local ok, o = pcall(offFn, tod)
+      off = ok and tonumber(o) or nil
+    end
+    if not finite(off) then off = math.floor(lon / 15 + 0.5) end
+    local ok, el = pcall(elevFn, tod.year, tod.month, tod.day, (time + 0.5) % 1.0 * 24, off, lat, lon)
+    el = ok and tonumber(el) or nil
+    if finite(el) then return M.dayShareElev(el), el end
+  end
+  return M.dayShare(time)
+end
+
+-- Pure: the sun's brightness factor (ScatterSky.brightness = the level's own value times it) for the deck's sunDim, the
+-- storm gloom (0 with the storm light off) and the daylight share: sunDim * (1 - GLOOM_SUN * gloom), at least
+-- SUN_FACTOR_FLOOR * day.
+function M.sunFactorFor(sunDim, gloom, day)
+  local f = (tonumber(sunDim) or 1) * (1 - M.GLOOM_SUN * clamp(tonumber(gloom) or 0, 0, 1))
+  return math.max(f, (tonumber(M.SUN_FACTOR_FLOOR) or 0) * clamp(tonumber(day) or 1, 0, 1))
+end
+
 -- Pure: the exposure offset (EV, <= 0) for a gloom and a daylight share.
 function M.stormEV(gloom, day)
   local d = clamp(tonumber(day) or 1, 0, 1)
   return -M.STORM_EV_MAX * clamp(tonumber(gloom) or 0, 0, 1) * (M.NIGHT_EV_SHARE + (1 - M.NIGHT_EV_SHARE) * d)
+end
+
+-- Pure: the share of the ground light the engine's own deck leaves (an estimate: 1 - CLOUD_DIM_EST * deck^CLOUD_DIM_EXP).
+-- No deck, all the light; the exponent at least 0 and the share at least 0.01 (a console CLOUD_DIM_EXP < 0 took it to 0
+-- and below, evCompFor's logarithm to NaN; Codex r349).
+function M.cloudLightFor(deck)
+  local d = clamp(tonumber(deck) or 0, 0, 1)
+  if d <= 0 then return 1 end
+  local x = math.max(0, tonumber(M.CLOUD_DIM_EXP) or 1)
+  return clamp(1 - clamp(tonumber(M.CLOUD_DIM_EST) or 0, 0, 0.99) * d ^ x, 0.01, 1)
+end
+
+-- Pure: the exposure compensation (EV >= 0, brighter) for a sun factor (sunFactorFor), the deck and the daylight share:
+-- EV_COMP_K per stop of the light lost (sun factor x cloudLightFor), at most EV_COMP_MAX, times the daylight share.
+function M.evCompFor(sunFactor, deck, day)
+  local k, mx = tonumber(M.EV_COMP_K) or 0, tonumber(M.EV_COMP_MAX) or 0
+  local d = clamp(tonumber(day) or 1, 0, 1)
+  if k <= 0 or mx <= 0 or d <= 0 then return 0 end
+  local light = clamp(tonumber(sunFactor) or 1, 1e-3, 1) * M.cloudLightFor(deck)
+  return clamp(-k * math.log(light) / math.log(2), 0, mx) * d
+end
+
+-- Pure: the exposure offset written while the storm light is on (EV; < 0 darker): the gloom's stormEV plus evCompFor.
+function M.exposureEVFor(gloom, sunFactor, deck, day)
+  return M.stormEV(gloom, day) + M.evCompFor(sunFactor, deck, day)
 end
 
 -- The snow object's flake kind for the temperature (C) and hail.
@@ -1165,13 +1293,69 @@ local function sunObject()
   local names = scenetree.findClassObjects and scenetree.findClassObjects('ScatterSky')
   return names and names[1] and scenetree.findObject(names[1]) or nil
 end
+-- Pure: does a value read back (a number, or a field's string of numbers) still hold ours (OWN_EPS relative, every
+-- component; non-numeric strings exactly)?
+local function numsOf(v)
+  if type(v) == 'number' then return { v } end
+  local t = {}
+  for s in tostring(v or ''):gmatch('[-+%d%.eE]+') do
+    local n = tonumber(s)
+    if not n then return nil end
+    t[#t + 1] = n
+  end
+  return #t > 0 and t or nil
+end
+-- (a NaN or infinite component never holds ours: every comparison with a NaN is false, so it passed the test; r349b)
+function M.holdsOurs(have, ours)
+  if have == nil or ours == nil then return false end
+  local a, b = numsOf(have), numsOf(ours)
+  if not (a and b) then return tostring(have) == tostring(ours) end
+  if #a ~= #b then return false end
+  local eps = tonumber(M.OWN_EPS) or 0
+  for i = 1, #a do
+    if not (finite(a[i]) and finite(b[i])) then return false end
+    if math.abs(a[i] - b[i]) > eps * math.max(math.abs(a[i]), math.abs(b[i]), 1e-3) then return false end
+  end
+  return true
+end
+local holdsOurs = M.holdsOurs
+-- The sun's elevation as the sky draws it (core_celestial's, -90..90, refraction in: written each frame from the
+-- game's clock, place and the zone it derives itself), nil unless core_celestial drives the sky.
+local function engineSunElev()
+  local cel = rawget(_G, 'core_celestial')
+  if not (cel and type(cel.isEnabled) == 'function') then return nil end
+  local okc, on = pcall(cel.isEnabled)
+  if not (okc and on) then return nil end
+  local o = sunObject()
+  if not o then return nil end
+  local ok, v = pcall(function() return o:getField('elevation', 0) end)
+  return ok and M.skyElevationDeg(v) or nil
+end
+-- The zone core_celestial puts a time of day's clock in when its utcOffset is unset: the engine's own rule
+-- (core_solarTimeOfDay.getCivilOffsetHours), else beamngEarth_sky's copy of it.
+local function civilOffsetOf(tod)
+  local st = rawget(_G, 'core_solarTimeOfDay')
+  if st and type(st.getCivilOffsetHours) == 'function' then
+    local ok, v = pcall(st.getCivilOffsetHours, tod)
+    v = ok and tonumber(v) or nil
+    if finite(v) then return v end
+  end
+  local sk = sky()
+  if sk and type(sk.civilOffsetOf) == 'function' then
+    local ok, v = pcall(sk.civilOffsetOf, tod)
+    return ok and tonumber(v) or nil
+  end
+  return nil
+end
+M._engineSunElev = function() return engineSunElev() end -- tests
+M._sunElev = function() return S.sunElev, S.day end   -- tests
 local function writeSun(factor)
   local o = sunObject()
   if not o then return end
   local sun = S.sun
   local have = tonumber(o:getField('brightness', 0))
   if not have then return end
-  if not sun.base or (sun.applied and math.abs(have - sun.applied) > 1e-3) then
+  if not sun.base or (sun.applied and not holdsOurs(have, sun.applied)) then
     sun.base = have -- first write, or someone else changed it: their value is the new base
   end
   local want = sun.base * factor
@@ -1180,16 +1364,18 @@ local function writeSun(factor)
   o:postApply()
   sun.applied = tonumber(o:getField('brightness', 0)) or want
 end
+-- (the base goes too: the next write takes the value then as the base, so a brightness set while weather was off is
+-- not dimmed from the old one nor put back over by a later restore; Codex r349)
 local function restoreSun()
   local sun = S.sun
-  if not sun.applied then return end
+  if not sun.applied then sun.base = nil; return end
   local o = sunObject()
   local have = o and tonumber(o:getField('brightness', 0))
-  if have and math.abs(have - sun.applied) <= 1e-3 then
+  if have and sun.base and holdsOurs(have, sun.applied) then
     o:setField('brightness', 0, string.format('%.4f', sun.base))
     o:postApply()
   end
-  sun.applied = nil
+  sun.applied, sun.base = nil, nil
 end
 M._restoreSun = function() restoreSun() end -- tests
 
@@ -1211,7 +1397,7 @@ local function writeExposure(ev)
   -- 12.0 to 9.5 and the picture got brighter; so a storm's darkening, stormEV < 0, goes in with its sign turned)
   local want = userEV() - ev
   local e = S.ev
-  if e.applied and have and math.abs(have - want) <= M.EV_EPS and math.abs(have - e.applied) <= 1e-3 then return end
+  if e.applied and have and math.abs(have - want) <= M.EV_EPS and holdsOurs(have, e.applied) then return end
   if not e.applied and math.abs(ev) < M.EV_EPS then return end
   o.exposureBiasEV = want                -- (the stock hdr.lua's way; the field too, in case the property is Lua-side only)
   pcall(function() o:setField('exposureBiasEV', 0, string.format('%.3f', want)) end)
@@ -1224,7 +1410,7 @@ local function restoreExposure()
   if not e.applied then return end
   local o = exposureObject()
   local okh, have = pcall(function() return o and tonumber(o.exposureBiasEV) end)
-  if okh and have and math.abs(have - e.applied) <= 1e-3 then
+  if okh and have and holdsOurs(have, e.applied) then
     local u = userEV()
     o.exposureBiasEV = u
     pcall(function() o:setField('exposureBiasEV', 0, string.format('%.3f', u)) end)
@@ -1243,11 +1429,17 @@ M._restoreExposure = function() restoreExposure() end -- tests
 -- fallback changed nothing visible; the atmosphere's Mie scattering and extinction x150 with a flatter phase (0.8 ->
 -- 0.2) turned the orange sky and fog a pale grey (water droplets scatter all colours alike), x15 hardly, x50 partly.
 -- Not over the 3D map nor high above the ground (applyFogTint's share: the same fade as the fog's).
+-- (phase C: the haze absorbs more than it scatters, extinction x120 over scattering x20: a darker, slate-grey veil and
+-- sky, as the storm photos show, where scattering x150 made a bright milky one; broker wc4. Those shots were a low sun;
+-- under a winter mid/high-latitude sun the ~85 % absorbing haze took the direct light and the sky's ambient nearly to
+-- black (tq349): extinction x40 over x20, about half absorbing. Unmeasured in game; the coordinator's A/B sets it.)
+-- The Mie multipliers at g = 1 (the engine's absorption = extinction - scattering): read from these fields at every
+-- write (a 'mul' lever's kKey), so a console change takes effect at the next apply; 1 = the sky's own value.
+M.FOG_MIE_SCAT_K = 20
+M.FOG_MIE_EXT_K = 40
 M.FOG_TINT = {
-  -- (phase C: the haze absorbs more than it scatters, extinction x120 over scattering x20: a darker, slate-grey veil and
-  -- sky, as the storm photos show, where scattering x150 made a bright milky one; broker wc4)
-  { field = 'atmoMieScattering', kind = 'mul', k = 20 },
-  { field = 'atmoMieExtinction', kind = 'mul', k = 120 },
+  { field = 'atmoMieScattering', kind = 'mul', kKey = 'FOG_MIE_SCAT_K' },
+  { field = 'atmoMieExtinction', kind = 'mul', kKey = 'FOG_MIE_EXT_K' },
   { field = 'atmoMiePhaseG', kind = 'number', value = 0.2 },
 }
 M.TINT_EPS, M.TINT_ON = 0.05, 0.02
@@ -1278,7 +1470,7 @@ function M.tintValue(lever, base, g)
     local c = {}
     for v in tostring(base or ''):gmatch('[-%d%.eE]+') do c[#c + 1] = tonumber(v) end
     if #c == 0 then return nil end
-    local f = 1 + ((lever.k or 1) - 1) * g
+    local f = 1 + ((tonumber(lever.kKey and M[lever.kKey]) or lever.k or 1) - 1) * g
     local out = {}
     for i, v in ipairs(c) do out[i] = string.format('%.6g', v * f) end
     return table.concat(out, ' ')
@@ -1309,7 +1501,7 @@ local function untint(getObj, levers, key)
     local changed = false
     for _, lv in ipairs(levers) do
       local base, ours = t.base[lv.field], t.applied[lv.field]
-      if base ~= nil and ours ~= nil and not valuesDiffer(o:getField(lv.field, 0), ours) then
+      if base ~= nil and ours ~= nil and holdsOurs(o:getField(lv.field, 0), ours) then
         o:setField(lv.field, 0, base)
         changed = true
       end
@@ -1335,7 +1527,7 @@ local function tint(getObj, levers, key, g)
   local changed = false
   for _, lv in ipairs(levers) do
     local have = o:getField(lv.field, 0)
-    if t.base[lv.field] == nil or (t.applied[lv.field] ~= nil and valuesDiffer(have, t.applied[lv.field])) then
+    if t.base[lv.field] == nil or (t.applied[lv.field] ~= nil and not holdsOurs(have, t.applied[lv.field])) then
       t.base[lv.field] = have          -- (someone else set it since, or unread before: their value is the base)
     end
     local want = M.tintValue(lv, t.base[lv.field], g)
@@ -1426,11 +1618,22 @@ local function apply(e)
   local c = S.cur
   setIf(e.getCloudCover, e.setCloudCover, c.coverage, 0.005)
   local gloom = M.STORM_LIGHT and (c.gloom or 0) or 0
-  writeSun(c.sunDim * (1 - M.GLOOM_SUN * gloom))
-  -- (the storm's exposure: not over the 3D map; gloom 0 puts the player's own value back)
-  if gloom > 0 and not map3dOn() then
+  -- (the fade's exponential approach never reaches 0: under GLOOM_OFF it is 0, so a cleared sky gives the player's
+  -- exposure back exactly, not a bias left within EV_EPS of it; Codex r349)
+  if gloom < M.GLOOM_OFF then gloom = 0 end
+  local day, elev -- (the daylight share by the sun's elevation: read only when the gloom or the sun floor needs it)
+  if gloom > 0 or c.sunDim * (1 - M.GLOOM_SUN * gloom) < (tonumber(M.SUN_FACTOR_FLOOR) or 0) then
     local tod = e.getTimeOfDay and e.getTimeOfDay()
-    writeExposure(M.stormEV(gloom, M.dayShare(type(tod) == 'table' and tod.time or nil)))
+    local sk = sky()
+    day, elev = M.dayShareOfTod(tod, sk and sk.sunElevationDeg, civilOffsetOf, engineSunElev())
+  end
+  S.day, S.sunElev = day, elev -- (both clear together: no stale elevation in the debug status)
+  local sf = M.sunFactorFor(c.sunDim, gloom, day)
+  writeSun(sf)
+  -- (the storm's exposure and the compensation: not over the 3D map; gloom 0 (clear, or the storm light off) puts the
+  -- player's own value back. Written absolute over the player's value, so nothing compounds across reloads)
+  if gloom > 0 and not map3dOn() then
+    writeExposure(M.exposureEVFor(gloom, sf, c.deck, day))
   else
     restoreExposure()
   end
@@ -1974,7 +2177,14 @@ function M.onClientEndMission()
   pcall(storm.reset); pcall(streaks.reset); pcall(wetlook.reset); pcall(aquaplane.reset)
   resetState()
 end
-function M.onExtensionUnloaded() M.setCloudCtl(false) end
+-- (the level's own sun, exposure and atmosphere put back: a Lua reload keeps the scene objects, and the fresh module
+-- takes their values as its base, so a tinted sky would be tinted again and the sun dimmed twice; tq349)
+function M.onExtensionUnloaded()
+  M.setCloudCtl(false)
+  pcall(restoreSun)
+  pcall(restoreExposure)
+  pcall(restoreFogTint)
+end
 
 -- A Lua reload mid-level: settings.lua loads (and applies) before this extension, and no level
 -- start follows to apply again, so the saved mode is read here.
@@ -2237,6 +2447,7 @@ function M.status()
     groundZ = S.groundZ, gravity = S.gravity, gravityMsg = lastGravity, temperatureCurve = S.temp.method, tempC = S.temp.value,
     precip = M.precipState(),
     phaseB = { stormLight = M.STORM_LIGHT, exposure = S.ev, gloom = S.cur and S.cur.gloom, thunder = S.tgt and S.tgt.thunder,
+      day = S.day, sunElev = S.sunElev,
       storm = storm.status(), streaks = streaks.shown(), wet = { level = wetlook.level(), wetness = wetlook.wetness(),
       source = wetlook.source, writes = wetlook.writes, grip = wetlook.grip(), film = aquaplane.film(),
       aquaSends = aquaplane.sends, puddleLook = wetlook.v2,
