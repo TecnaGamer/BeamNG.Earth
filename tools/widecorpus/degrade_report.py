@@ -113,7 +113,7 @@ def defect_summary(pairs):
 
 
 dm_COVERAGE = {"lane_samples", "pavement_samples", "clearance_samples", "deck_ends_sampled", "outline_vertices",
-               "triangles", "draw_calls", "kerb_faces", "source_faults", "lidar_waits"}
+               "triangles", "draw_calls", "kerb_faces", "source_faults", "lidar_waits", "profile_sag_samples"}
 
 
 def _clean(v):

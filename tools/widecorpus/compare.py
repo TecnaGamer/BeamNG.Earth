@@ -9,7 +9,8 @@ import sys
 
 from common import HERE, PRIVATE, REVAMPED, ROOT, digest, places, read, save
 
-COVERAGE = {"lane_samples", "pavement_samples", "clearance_samples", "deck_ends_sampled", "outline_vertices"}
+COVERAGE = {"lane_samples", "pavement_samples", "clearance_samples", "deck_ends_sampled", "outline_vertices",
+            "profile_sag_samples"}
 # One point per unit below. These weights order human review, not release acceptance.
 UNITS = {"inLane": .25, "kerb_in_lane_lips": .25, "step4": 1, "deck_end_steps_5cm": .25,
          "clearance_under_4m": 1, "drive_hole_samples": 2, "missing_pavement_samples": 3,
@@ -17,6 +18,8 @@ UNITS = {"inLane": .25, "kerb_in_lane_lips": .25, "step4": 1, "deck_end_steps_5c
          "kerb_high_faces": 20, "kerb_overhang_faces": 5, "surface_gap_over_10cm": 30,
          "surface_buried_2cm": 30, "in_lane_overlap_m2": 2, "visual_base_overlap_m2": 5, "grade_over_15pct": 5,
          "bank_jump_5pct": 5, "ride_50mph_over_0.5g": 5, "step3": 5, "gapCandidate": 5,
+         # (tq358) 2 m lane samples sagging > 10 cm below their 60 m running median within 50 m of a structure
+         "profile_sag_over_10cm": 5,
          # the M0 audit (native/roadsys audit.rs; bridgerewrite/DESIGN.md section 10): m^2 of 0.5 m lane cells, metres,
          # 0.25 m edge samples, counts
          "double_owner_m2": 1, "envelope_intrusion_m2": 1, "opening_blocked_m2": 1, "pier_in_face_m2": 1,
@@ -32,6 +35,8 @@ REVIEW_LIMIT = {"inLane": 1, "kerb_in_lane_lips": 1, "deck_end_steps_5cm": 1, "s
                 "kerb_overhang_faces": 3, "kerb_high_faces": 5, "marking_fragments": 10,
                 "acute_corners": 25, "tiny_edges": 25, "surface_gap_over_10cm": 100,
                 "surface_buried_2cm": 100,
+                # (tq358) the profile sag class: floor 5 samples, as the ride classes (its weight in UNITS: 5)
+                "profile_sag_over_10cm": 5,
                 # drivability classes (D1, D2, D4, D8, D16): one new instance holds the change
                 "double_owner_m2": 1, "envelope_intrusion_m2": 1, "opening_blocked_m2": 1, "pier_in_face_m2": 1,
                 "parapet_in_cw_m": 1, "handover_lip_over_5mm": 1, "tcracks_collider": 1}
@@ -40,7 +45,8 @@ REVIEW_LIMIT = {"inLane": 1, "kerb_in_lane_lips": 1, "deck_end_steps_5cm": 1, "s
 TILE_FIELDS = {"marking_fragments", "source_faults", "lidar_waits"}
 LANE_FIELDS = {"drive_hole_samples", "pavement_samples", "missing_pavement_samples",
                "clearance_samples", "clearance_under_4m", "grade_over_15pct", "bank_jump_5pct",
-               *(f"ride_{mph}mph_{measure}" for mph in (30,50,70) for measure in ("max_g","over_0.5g"))}
+               *(f"ride_{mph}mph_{measure}" for mph in (30,50,70) for measure in ("max_g","over_0.5g")),
+               "profile_sag_over_10cm", "profile_sag_max_m", "profile_sag_samples"}
 
 
 def pair(p, default, candidate, across_builds=False):
