@@ -2339,7 +2339,10 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=
     seen = set()
     for _r in range(MAX_ROUNDS):
         for k in sorted(cells - seen, key=str):
-            if _road_layer(cell_fn, k, layers) is None:
+            got = _road_layer(cell_fn, k, layers)
+            # (tq335: a provisional layer, _road_layer's _bnge_fallback copy, is a short read too: the hide step must
+            # never take it, the tile keeps today's decks until a complete read)
+            if got is None or "_bnge_fallback" in getattr(got, "__dict__", {}):
                 revisit.fault()
                 with _memo_lock:
                     DECK_STATS["short_cell"] += 1
@@ -2363,6 +2366,78 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=
             raise mapcells.CellBudgetExceeded("deck topology exceeds its cell limit")
         cells |= need
     raise mapcells.CellBudgetExceeded("deck topology exceeds its read-round limit")
+
+
+def _surviving_feats(xyz, clipped, f):
+    """The feature indices (f per clipped triangle, F's rows; -1 none) of the clipped triangles with an area: a sliver
+    left on the tile's edge (a triangle only touching it) owns nothing. Sorted ints (tq335)."""
+    p = np.asarray(xyz, np.float64)[np.asarray(clipped, np.int64)]
+    if not len(p):
+        return []
+    a = (p[:, 1, 0] - p[:, 0, 0]) * (p[:, 2, 1] - p[:, 0, 1]) - (p[:, 2, 0] - p[:, 0, 0]) * (p[:, 1, 1] - p[:, 0, 1])
+    f = np.asarray(f, np.int64)
+    return sorted(set(f[(a != 0.0) & (f >= 0)].tolist()))
+
+
+PAINT_STEP_M = 2.0          # m between a fid-less bridge chunk's stations (paint_drawn)
+PAINT_NEAR_M = 0.6          # m (plan) from a road-system marking triangle of its colour a station counts as drawn
+PAINT_DZ_M = 3.0            # m of height round that triangle (not paint on a deck above or below it)
+
+
+def _stations(n, step):
+    """(k, 3) points every step m (plan length) along the polyline n, its last point included. dnp maths only."""
+    import dnp
+    n = np.asarray(n, np.float64)
+    if n.ndim != 2 or not len(n) or n.shape[1] < 3:
+        return np.zeros((0, 3), np.float64)
+    if len(n) < 2:
+        return n[:, :3].copy()
+    s = np.concatenate(([0.0], np.cumsum(dnp.hypot(np.diff(n[:, 0]), np.diff(n[:, 1])))))
+    t = np.arange(int(s[-1] // step) + 1, dtype=np.float64) * step
+    if t[-1] < s[-1]:
+        t = np.append(t, s[-1])
+    return np.column_stack([dnp.interp(t, s, n[:, j]) for j in range(3)])
+
+
+def paint_drawn(n, mat, faces):
+    """tq335: does the road system draw this fid-less bridge paint (rampmerges' ramp-merge lines, polyline n (k, 3),
+    material mat)? True when at least half its stations (every PAINT_STEP_M) lie within PAINT_NEAR_M (plan) of a
+    clipped road-system marking triangle (faces' rs_mark chunks) of the same material, within PAINT_DZ_M of its
+    height. Fixed order throughout: the chunks in their list order, elementwise maths, an integer count."""
+    import dnp
+    P = _stations(n, PAINT_STEP_M)
+    tri_xy, tri_z = [], []
+    for ch in faces:
+        if not ch.get("rs_mark") or ch.get("m") != mat:
+            continue
+        T = np.asarray(ch["T"], np.int64)
+        tri_xy.append(np.asarray(ch["xy"], np.float64)[:, :2][T])
+        tri_z.append(np.asarray(ch["deck_z"], np.float64)[T])
+    if not len(P) or not tri_xy:
+        return False
+    A, Z = np.concatenate(tri_xy), np.concatenate(tri_z)              # (m, 3, 2), (m, 3)
+    r, dz = PAINT_NEAR_M, PAINT_DZ_M
+    lo, hi = P.min(axis=0), P.max(axis=0)
+    zlo, zhi = Z.min(axis=1), Z.max(axis=1)
+    keep = ((A[:, :, 0].max(axis=1) >= lo[0] - r) & (A[:, :, 0].min(axis=1) <= hi[0] + r) &
+            (A[:, :, 1].max(axis=1) >= lo[1] - r) & (A[:, :, 1].min(axis=1) <= hi[1] + r) &
+            (zhi >= lo[2] - dz) & (zlo <= hi[2] + dz))
+    if not keep.any():
+        return False
+    A, zlo, zhi = A[keep], zlo[keep][None, :], zhi[keep][None, :]
+    px, py, pz = P[:, 0][:, None], P[:, 1][:, None], P[:, 2][:, None]   # (stations, 1) against (1, triangles)
+    sides, dist = [], None
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        ax, ay = A[:, a, 0][None, :], A[:, a, 1][None, :]
+        ex, ey = A[:, b, 0][None, :] - ax, A[:, b, 1][None, :] - ay
+        sides.append(ex * (py - ay) - ey * (px - ax))
+        u = np.clip(((px - ax) * ex + (py - ay) * ey) / np.maximum(ex * ex + ey * ey, 1e-24), 0.0, 1.0)
+        d = dnp.hypot(px - (ax + u * ex), py - (ay + u * ey))
+        dist = d if dist is None else np.minimum(dist, d)
+    inside = (((sides[0] >= 0) & (sides[1] >= 0) & (sides[2] >= 0)) |
+              ((sides[0] <= 0) & (sides[1] <= 0) & (sides[2] <= 0)))
+    near = ((inside | (dist <= r)) & (pz >= zlo - dz) & (pz <= zhi + dz)).any(axis=1)
+    return 2 * int(np.count_nonzero(near)) >= len(P)
 
 
 def deck_faces(frame, exact, bridges, cells, country=None):
@@ -2541,6 +2616,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     default_depth = max(depth_of.values()) if depth_of else roads.DECK_FULL_DEPTH
     out = []
     groups = {}
+    drawn = set()       # (tq335: the feature indices owning a surviving clipped top triangle: covered from these)
     for i in range(len(T)):
         f = feats[F[i]] if F[i] >= 0 else None
         sp = spec_of.get(f) if f is not None else None
@@ -2557,11 +2633,13 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     for key in sorted(groups):
         kind, mat, tl, prio, depth = key
         sel = np.asarray(groups[key], np.int64)
-        xyz, uv, clipped, _src = fast._ef.clip_tris_convex(np.ascontiguousarray(V), np.ascontiguousarray(uv_all),
-                                                           np.ascontiguousarray(T[sel]), box_poly, True)
+        xyz, uv, clipped, src = fast._ef.clip_tris_convex(np.ascontiguousarray(V), np.ascontiguousarray(uv_all),
+                                                          np.ascontiguousarray(T[sel]), box_poly, True)
         xyz, clipped = np.asarray(xyz, np.float64), np.asarray(clipped, np.int64)
         if not len(clipped):
             continue
+        if kind == "top":
+            drawn.update(_surviving_feats(xyz, clipped, F[sel[np.asarray(src, np.int64)]]))
         if kind == "strip":
             ch = roadsurf3._tri_chunk(xyz[:, :2], np.asarray(uv, np.float64), clipped, roadmesh.DECK_SIDE, 10.0, prio,
                                       "base")
@@ -2570,7 +2648,10 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             ch = roadsurf3._tri_chunk(xyz[:, :2], np.asarray(uv, np.float64), clipped, mat, tl, prio, "base")
         ch.update(fixed=True, deck_z=xyz[np.unique(clipped), 2], deck_depth=float(depth), rs_face=True)
         out.append(ch)
-    if not out:
+    # tq335 (Codex r331b P1-2): covered from the drawn tops, not the kernel's whole output (it reaches DECK_KEEP_M past
+    # the tile): a feature whose top faces all clip away keeps its legacy deck. No feature drawn: today's decks.
+    covered = sorted({feats[i] for i in sorted(drawn)} - set(fallback))
+    if not out or not covered:
         return None
     # the parapets: on the free edges' base strips (their outer lines), clipped to the box after the whole run
     runs_out = []

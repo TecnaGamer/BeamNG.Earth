@@ -15514,7 +15514,10 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             face_chunks, covered = got
             for ch in bridge_out:
                 f = ch.get("fid")
-                if (f is not None and roadsys.feature(f) in covered) or (f is None and not ch.get("tunnel")):
+                # (tq335: a fid-less chunk, rampmerges' paint, hidden only where the road system draws that paint)
+                if (f is not None and roadsys.feature(f) in covered) or (
+                        f is None and not ch.get("tunnel") and roadsys.paint_drawn(ch.get("n", ()), ch.get("m"),
+                                                                                   face_chunks)):
                     ch["rs_hide"] = True
             skews = face_chunks[0].get("rs_skews") if face_chunks else None
             if skews:
