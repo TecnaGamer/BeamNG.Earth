@@ -1313,9 +1313,10 @@ do
   run(2)
   local c = W._cur()
   local gloomOnly = 0.5 - W.stormEV(c.gloom, 1)
-  check(bias() < gloomOnly - 0.2, 'ev comp: overcast by day brighter than the gloom alone: ' .. tostring(bias()) .. ' < '
-    .. gloomOnly .. ' - 0.2')
-  check(bias() < 0.5, 'ev comp: overcast by day ends brighter than the player\'s own value: ' .. tostring(bias()))
+  -- (EV_COMP_K 0.13, A/B round 2: comp +0.22 over the gloom's -0.30, net -0.08: about the player's own value)
+  check(bias() < gloomOnly - 0.15, 'ev comp: overcast by day brighter than the gloom alone: ' .. tostring(bias()) .. ' < '
+    .. gloomOnly .. ' - 0.15')
+  check(math.abs(bias() - 0.5) < 0.15, 'ev comp: overcast by day ends near the player\'s own value: ' .. tostring(bias()))
   local b1 = bias()
   -- the levers at the next apply (no retarget)
   W.EV_COMP_K = 0
@@ -1342,7 +1343,10 @@ do
   W.setPresetChoice('overcast')
   run(1)
   near(bias(), b1, 1e-3, 'ev comp: the defaults back')
-  -- night: none of it (the gloom's night share only)
+  -- night: none of it (the gloom's night share only). (With EV_COMP_K 0.13 overcast's day and night biases differ by
+  -- ~0.027 EV, under EV_EPS, so the write threshold is lowered for this step.)
+  local eps0 = W.EV_EPS
+  W.EV_EPS = 1e-3
   core_environment.getTimeOfDay = function() return { time = 0.5 } end
   run(1)
   c = W._cur()
@@ -1350,6 +1354,7 @@ do
   core_environment.getTimeOfDay = nil
   run(1)
   near(bias(), b1, 1e-3, 'ev comp: by day again')
+  W.EV_EPS = eps0
   -- the storm light off: the player's own value (no exposure change at all, as before)
   W.setStormLight(false)
   run(1)
@@ -1393,19 +1398,31 @@ do
     check(v >= prev - 1e-12, 'evCompFor: monotonic in the deck (' .. i .. ')')
     prev = v
   end
-  near(W.evCompFor(1e-9, 1, 1), W.EV_COMP_MAX, 1e-12, 'evCompFor: at most EV_COMP_MAX')
+  -- (the light is floored at 1e-3: at EV_COMP_K 0.13 that is ~1.43 EV, under EV_COMP_MAX; a K of 1 reaches the cap)
+  near(W.evCompFor(1e-9, 1, 1), math.min(W.EV_COMP_MAX, -W.EV_COMP_K * math.log(1e-3 * W.cloudLightFor(1)) / math.log(2)),
+    1e-12, 'evCompFor: the light floored at 1e-3')
+  do
+    local k1 = W.EV_COMP_K
+    W.EV_COMP_K = 1
+    near(W.evCompFor(1e-9, 1, 1), W.EV_COMP_MAX, 1e-12, 'evCompFor: at most EV_COMP_MAX')
+    W.EV_COMP_K = k1
+  end
   near(W.evCompFor(0.5, 0, 1), W.EV_COMP_K, 1e-12, 'evCompFor: EV_COMP_K per stop lost')
   near(W.cloudLightFor(0), 1, 1e-12, 'cloudLightFor: no deck, all the light')
   near(W.cloudLightFor(1), 1 - W.CLOUD_DIM_EST, 1e-12, 'cloudLightFor: a full deck')
   near(W.exposureEVFor(0.4, 0.5, 1, 1), W.stormEV(0.4, 1) + W.evCompFor(0.5, 1, 1), 1e-12, 'exposureEVFor: the sum')
-  -- the presets by day (defaults): overcast brightens net, a storm still darkens net but less than the gloom alone
+  -- the presets by day (defaults, EV_COMP_K 0.13): overcast about neutral net (-0.08), a storm still darkens net (-1.04)
+  -- but less than the gloom alone (-1.37)
   local function net(name)
     local t = W.targets(W.presetMsg(name))
     return W.exposureEVFor(t.gloom, W.sunFactorFor(t.sunDim, t.gloom, 1), t.deck, 1), W.stormEV(t.gloom, 1)
   end
   local ov, ovG = net('overcast')
   local stm, stmG = net('storm')
-  check(ov > 0 and ov > ovG, 'presets: overcast brighter than neutral net (' .. ov .. ')')
+  check(math.abs(ov) < 0.15 and ov > ovG + 0.15, 'presets: overcast about neutral net, brighter than the gloom alone ('
+    .. ov .. ' vs ' .. ovG .. ')')
+  near(ov, -0.078, 0.01, 'presets: overcast net EV by day (comp +0.22 over -0.30)')
+  near(stm, -1.040, 0.01, 'presets: storm net EV by day (comp +0.33 over -1.37)')
   check(stm < 0 and stm > stmG, 'presets: the storm still darker than neutral, less than the gloom alone (' .. stm .. ')')
   check(stm < ov, 'presets: the storm darker than overcast')
   near((net('clear')), 0, 1e-12, 'presets: clear 0')

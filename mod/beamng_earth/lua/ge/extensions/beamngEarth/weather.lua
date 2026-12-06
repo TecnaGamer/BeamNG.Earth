@@ -194,7 +194,7 @@ M.GLOOM_DECK, M.GLOOM_RAIN, M.GLOOM_THUNDER, M.GLOOM_RAIN_MMH = 0.15, 0.3, 0.35,
 M.STORM_EV_MAX = 2.0       -- EV at gloom 1 by day (overcast ~-0.6, rain ~-1, a thunderstorm ~-1.6)
 M.NIGHT_EV_SHARE = 0.35
 M.GLOOM_SUN = 0.85         -- the direct sun's brightness factor times (1 - GLOOM_SUN * gloom)
--- Exposure compensation (tq349 round 2; unmeasured in game). The broker A/B (round 1) showed the auto exposure does not
+-- Exposure compensation (tq349 rounds 2-3). The broker A/B (round 1) showed the auto exposure does not
 -- make up for the light the deck takes: with the sky's grey veil gone, an overcast noon road was 0.61 of clear (Vermont)
 -- and 0.31 (Arizona), a storm 0.40 / 0.17, while exposureBiasEV held only the gloom's +0.3 / +1.37. So, while the storm
 -- light is on and by day only (times the daylight share, none at night), the bias also gets evCompFor: EV_COMP_K stops
@@ -202,10 +202,13 @@ M.GLOOM_SUN = 0.85         -- the direct sun's brightness factor times (1 - GLOO
 -- cloudLightFor (CLOUD_DIM_EST: the engine's own deck dimming, estimated from docs/CLOUDS.md P8, coverage 3 took luma
 -- 126 -> 91), at most EV_COMP_MAX. It brightens (a negative bias: writeExposure turns the sign) and stacks on the
 -- gloom's stormEV, which still darkens a storm on purpose: the comp offsets EV_COMP_K of the lost light, the gloom stays.
--- Defaults: overcast +0.43 EV over the gloom's -0.30 (net +0.13), a storm +0.63 over -1.37 (net -0.74). EV_COMP_K = 0
--- (or EV_COMP_MAX = 0) is the look before it. Read at every apply, so a console change takes effect at once.
+-- K: the broker A/B round 2 at 0.25 brought overcast to or above clear (road luma 1.04 / 1.12 of clear, Vermont noon /
+-- 15:00) and a storm to 0.76-0.89 (aimed at ~0.45-0.5): an overshoot, hence 0.13 (round 3 confirms; run-to-run noise
+-- ~0.3 in those ratios). Defaults by day: cloudy +0.06 EV over the gloom's -0.09 (net -0.03), overcast +0.22 over -0.30
+-- (net -0.08), rain +0.27 over -0.72 (net -0.46), a storm +0.33 over -1.37 (net -1.04). EV_COMP_K = 0 (or
+-- EV_COMP_MAX = 0) is the look before it. Read at every apply, so a console change takes effect at once.
 M.CLOUD_DIM_EST, M.CLOUD_DIM_EXP = 0.5, 2
-M.EV_COMP_K = 0.25
+M.EV_COMP_K = 0.13
 M.EV_COMP_MAX = 1.5
 M.EV_EPS = 0.03            -- EV: written when it moved this much
 M.EV_POSTAPPLY = false
