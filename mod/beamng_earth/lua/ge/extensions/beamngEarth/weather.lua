@@ -427,18 +427,43 @@ function M.dayShareElev(elev)
   return t * t * (3 - 2 * t)
 end
 
--- Pure: the daylight share of core_environment's time of day table (and the sun's elevation, nil without it): by
--- dayShareElev when the table has the date and place (beamngEarth_sky's sync writes them) and elevFn
--- (beamngEarth_sky.sunElevationDeg) is given, else the civil curve (dayShare). No table: day.
-function M.dayShareOfTod(tod, elevFn)
+local function finite(x) return type(x) == 'number' and x == x and x ~= math.huge and x ~= -math.huge end
+
+-- Pure: the sun's elevation (degrees, -90..90) of a ScatterSky 'elevation' read back: core_celestial writes -90..90,
+-- Torque's own clock keeps the angle going round (over 90 past the zenith, 180..360 under the horizon; as
+-- beamngEarth_airtraffic.normalizeElevation). Nil when not a finite number.
+function M.skyElevationDeg(v)
+  v = tonumber(v)
+  if not finite(v) then return nil end
+  v = v % 360
+  if v > 180 then v = v - 360 end
+  if v > 90 then v = 180 - v elseif v < -90 then v = -180 - v end
+  return v
+end
+
+-- Pure: the daylight share of core_environment's time of day table (and the sun's elevation, nil without it), best
+-- source first: drawnElev (the sun the sky draws: core_celestial's own elevation for the game's clock, place and zone,
+-- engineSunElev below); else elevFn (beamngEarth_sky.sunElevationDeg) over the table's date and place, in the table's
+-- utcOffset or, unset (a Manual sky), offFn(tod)'s (the zone core_celestial derives: the longitude's meridian and the
+-- DST rule; Codex r349b: the clock taken as UTC put Vermont's 17:00 in December, the sun 8.4 degrees down, at +23)
+-- or at last the longitude's meridian; else the civil curve (dayShare). No table: day.
+function M.dayShareOfTod(tod, elevFn, offFn, drawnElev)
+  drawnElev = tonumber(drawnElev)
+  if finite(drawnElev) then return M.dayShareElev(drawnElev), drawnElev end
   if type(tod) ~= 'table' then return 1 end
   local time = tonumber(tod.time)
-  if type(elevFn) == 'function' and time and tod.year and tod.month and tod.day and tonumber(tod.latitude)
-    and tonumber(tod.longitude) then
-    local ok, el = pcall(elevFn, tod.year, tod.month, tod.day, (time + 0.5) % 1.0 * 24, tod.utcOffset, tod.latitude,
-      tod.longitude)
+  local lat, lon = tonumber(tod.latitude), tonumber(tod.longitude)
+  if type(elevFn) == 'function' and finite(time) and tod.year and tod.month and tod.day and finite(lat)
+    and finite(lon) then
+    local off = tonumber(tod.utcOffset)
+    if not finite(off) and type(offFn) == 'function' then
+      local ok, o = pcall(offFn, tod)
+      off = ok and tonumber(o) or nil
+    end
+    if not finite(off) then off = math.floor(lon / 15 + 0.5) end
+    local ok, el = pcall(elevFn, tod.year, tod.month, tod.day, (time + 0.5) % 1.0 * 24, off, lat, lon)
     el = ok and tonumber(el) or nil
-    if el and el == el then return M.dayShareElev(el), el end
+    if finite(el) then return M.dayShareElev(el), el end
   end
   return M.dayShare(time)
 end
@@ -1280,6 +1305,7 @@ local function numsOf(v)
   end
   return #t > 0 and t or nil
 end
+-- (a NaN or infinite component never holds ours: every comparison with a NaN is false, so it passed the test; r349b)
 function M.holdsOurs(have, ours)
   if have == nil or ours == nil then return false end
   local a, b = numsOf(have), numsOf(ours)
@@ -1287,11 +1313,42 @@ function M.holdsOurs(have, ours)
   if #a ~= #b then return false end
   local eps = tonumber(M.OWN_EPS) or 0
   for i = 1, #a do
+    if not (finite(a[i]) and finite(b[i])) then return false end
     if math.abs(a[i] - b[i]) > eps * math.max(math.abs(a[i]), math.abs(b[i]), 1e-3) then return false end
   end
   return true
 end
 local holdsOurs = M.holdsOurs
+-- The sun's elevation as the sky draws it (core_celestial's, -90..90, refraction in: written each frame from the
+-- game's clock, place and the zone it derives itself), nil unless core_celestial drives the sky.
+local function engineSunElev()
+  local cel = rawget(_G, 'core_celestial')
+  if not (cel and type(cel.isEnabled) == 'function') then return nil end
+  local okc, on = pcall(cel.isEnabled)
+  if not (okc and on) then return nil end
+  local o = sunObject()
+  if not o then return nil end
+  local ok, v = pcall(function() return o:getField('elevation', 0) end)
+  return ok and M.skyElevationDeg(v) or nil
+end
+-- The zone core_celestial puts a time of day's clock in when its utcOffset is unset: the engine's own rule
+-- (core_solarTimeOfDay.getCivilOffsetHours), else beamngEarth_sky's copy of it.
+local function civilOffsetOf(tod)
+  local st = rawget(_G, 'core_solarTimeOfDay')
+  if st and type(st.getCivilOffsetHours) == 'function' then
+    local ok, v = pcall(st.getCivilOffsetHours, tod)
+    v = ok and tonumber(v) or nil
+    if finite(v) then return v end
+  end
+  local sk = sky()
+  if sk and type(sk.civilOffsetOf) == 'function' then
+    local ok, v = pcall(sk.civilOffsetOf, tod)
+    return ok and tonumber(v) or nil
+  end
+  return nil
+end
+M._engineSunElev = function() return engineSunElev() end -- tests
+M._sunElev = function() return S.sunElev, S.day end   -- tests
 local function writeSun(factor)
   local o = sunObject()
   if not o then return end
@@ -1564,13 +1621,13 @@ local function apply(e)
   -- (the fade's exponential approach never reaches 0: under GLOOM_OFF it is 0, so a cleared sky gives the player's
   -- exposure back exactly, not a bias left within EV_EPS of it; Codex r349)
   if gloom < M.GLOOM_OFF then gloom = 0 end
-  local day     -- (the daylight share by the sun's elevation: read only when the gloom or the sun floor needs it)
+  local day, elev -- (the daylight share by the sun's elevation: read only when the gloom or the sun floor needs it)
   if gloom > 0 or c.sunDim * (1 - M.GLOOM_SUN * gloom) < (tonumber(M.SUN_FACTOR_FLOOR) or 0) then
     local tod = e.getTimeOfDay and e.getTimeOfDay()
     local sk = sky()
-    day, S.sunElev = M.dayShareOfTod(tod, sk and sk.sunElevationDeg)
+    day, elev = M.dayShareOfTod(tod, sk and sk.sunElevationDeg, civilOffsetOf, engineSunElev())
   end
-  S.day = day
+  S.day, S.sunElev = day, elev -- (both clear together: no stale elevation in the debug status)
   local sf = M.sunFactorFor(c.sunDim, gloom, day)
   writeSun(sf)
   -- (the storm's exposure and the compensation: not over the 3D map; gloom 0 (clear, or the storm light off) puts the

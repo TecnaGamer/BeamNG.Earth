@@ -1535,6 +1535,121 @@ do
   settings = nil
 end
 
+-- Codex r349b P2 (player-reported): a Manual sky leaves the time of day's utcOffset unset, and the clock was taken as
+-- UTC (Stowe, Vermont, 17:00 on 5 December: +23.0 degrees, the sun really ~8.4 down, so the daytime floor and the
+-- compensation stayed on after sunset). The sun the sky draws (core_celestial's) comes first; without it, the zone
+-- core_celestial derives (the longitude's meridian and the DST rule).
+do
+  local SKY = require('beamngEarth/sky')
+  local VT = { lat = 44.481853, lon = -72.727227 }
+  local function noOff(h, mo, day, rule)   -- the time of day's table as a Manual sky leaves it: no utcOffset
+    return { time = (h / 24 - 0.5) % 1, year = 2026, month = mo or 12, day = day or 5, latitude = VT.lat,
+      longitude = VT.lon, dstRule = rule }
+  end
+  near(SKY.sunElevationDeg(2026, 12, 5, 17, 0, VT.lat, VT.lon), 23.0, 0.5, 'the old reading: VT 17:00 as UTC, +23')
+  -- the zone core_celestial derives (celestial.lua civilOffset): EST in December, EDT in July, a dstRule overrides
+  check(SKY.civilOffsetOf(noOff(17)) == -5, 'civil offset: VT in December, -5')
+  check(SKY.civilOffsetOf(noOff(17, 7, 5)) == -4, 'civil offset: VT in July, -4 (US DST)')
+  check(SKY.civilOffsetOf(noOff(17, 7, 5, 'none')) == -5, 'civil offset: dstRule none, -5')
+  check(SKY.civilOffsetOf(noOff(17, 7, 5, 'auto')) == -4, 'civil offset: dstRule auto, the belt rule')
+  local pinned = noOff(17); pinned.utcOffset = -3
+  check(SKY.civilOffsetOf(pinned) == -3, 'civil offset: a set utcOffset wins')
+  check(SKY.civilOffsetOf({ time = 0 }) == nil and SKY.civilOffsetOf(nil) == nil, 'civil offset: no place or date, nil')
+  check(SKY.civilOffsetOf({ latitude = -33.87, longitude = 151.21, year = 2026, month = 12, day = 5 }) == 11,
+    'civil offset: Sydney in December, +11 (AU DST)')
+  -- the share with utcOffset unset: the derived zone, else the meridian (also -5 here)
+  local d17, el17 = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, SKY.civilOffsetOf)
+  check(d17 == 0 and el17 < -8 and el17 > -9, 'unset offset, VT 17:00: no share, the sun down (' .. tostring(d17)
+    .. ', ' .. tostring(el17) .. ')')
+  check(W.dayShareOfTod(noOff(15), SKY.sunElevationDeg, SKY.civilOffsetOf) == 1,
+    'unset offset, VT 15:00: the full share')
+  local dm, elm = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg)
+  check(dm == 0 and elm < -8, 'unset offset, no offset function: the meridian, no share (' .. tostring(elm) .. ')')
+  check(W.dayShareOfTod(noOff(15), SKY.sunElevationDeg) == 1, 'unset offset, no offset function, 15:00: the full share')
+  local dx, elx = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, function() error('boom') end)
+  check(dx == 0 and elx < -8, 'an offset function that throws: the meridian')
+  dx = W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, function() return 0 / 0 end)
+  check(dx == 0, 'an offset function giving NaN: the meridian')
+  -- the drawn sun first, whatever the table says (here a wrong utcOffset 0, the old +23)
+  local wrong = noOff(17); wrong.utcOffset = 0
+  check(W.dayShareOfTod(wrong, SKY.sunElevationDeg) == 1, 'the wrong zone alone: the day share (the bug)')
+  local dd, eld = W.dayShareOfTod(wrong, SKY.sunElevationDeg, SKY.civilOffsetOf, -8.4)
+  check(dd == 0 and eld == -8.4, 'the drawn sun at -8.4: no share')
+  check(W.dayShareOfTod(nil, nil, nil, 20) == 1, 'the drawn sun with no time of day table')
+  check(W.dayShareOfTod(wrong, SKY.sunElevationDeg, nil, 0 / 0) == 1, 'a NaN drawn sun: ignored')
+  check(W.dayShareOfTod(noOff(17), SKY.sunElevationDeg, nil, math.huge) == 0, 'an infinite drawn sun: ignored')
+  -- a ScatterSky 'elevation' read back: celestial's -90..90 as it is, Torque's 0..360 folded
+  near(W.skyElevationDeg(-8.4), -8.4, 1e-12, 'sky elevation: -8.4')
+  near(W.skyElevationDeg('-8.4'), -8.4, 1e-12, 'sky elevation: a field string')
+  near(W.skyElevationDeg(351.6), -8.4, 1e-9, 'sky elevation: 351.6 is 8.4 down')
+  near(W.skyElevationDeg(188), -8, 1e-9, 'sky elevation: 188 is 8 down (past the west horizon)')
+  near(W.skyElevationDeg(100), 80, 1e-9, 'sky elevation: 100 is 80 up (past the zenith)')
+  check(W.skyElevationDeg(nil) == nil and W.skyElevationDeg('x') == nil and W.skyElevationDeg(0 / 0) == nil
+    and W.skyElevationDeg(math.huge) == nil, 'sky elevation: nothing, text, NaN, infinity: nil')
+
+  -- the runtime: the storm with utcOffset unset
+  settings = { getValue = function(k) if k == 'GraphicEVCompensation' then return 0.5 end end }
+  beamngEarth_sky.sunElevationDeg = SKY.sunElevationDeg
+  beamngEarth_sky.civilOffsetOf = SKY.civilOffsetOf
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  local function at(tod) core_environment.getTimeOfDay = function() return tod end; run(1) end
+  at(noOff(12))
+  local c = W._cur()
+  local noonBias, noonSun = hdr.exposureBiasEV, sunB()
+  local nightBias, nightSun = 0.5 - W.stormEV(c.gloom, 0), 1.2 * c.sunDim * (1 - W.GLOOM_SUN * c.gloom)
+  check(math.abs(noonBias - nightBias) > 0.1, 'the day and night biases differ: ' .. noonBias .. ' ' .. nightBias)
+  at(noOff(15))
+  near(hdr.exposureBiasEV, noonBias, 1e-3, 'unset offset, VT 15:00 storm: the noon bias')
+  near(sunB(), noonSun, 1e-3, 'unset offset, VT 15:00 storm: the noon sun')
+  at(noOff(17))
+  near(hdr.exposureBiasEV, nightBias, 1e-3, 'unset offset, VT 17:00 storm: the night bias')
+  near(sunB(), nightSun, 2e-3, 'unset offset, VT 17:00 storm: no floor lift: ' .. tostring(sunB()))
+  local se, sd = W._sunElev()
+  check(sd == 0 and se and se < -8, 'unset offset, VT 17:00: the status elevation ' .. tostring(se))
+  -- the engine's own rule first (core_solarTimeOfDay.getCivilOffsetHours)
+  local asked = 0
+  core_solarTimeOfDay = { getCivilOffsetHours = function(t) asked = asked + 1; return SKY.civilOffsetOf(t) end }
+  at(noOff(15)); near(hdr.exposureBiasEV, noonBias, 1e-3, 'engine rule, 15:00: the noon bias')
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'engine rule, 17:00: the night bias')
+  check(asked > 0, 'engine rule: asked')
+  core_solarTimeOfDay = { getCivilOffsetHours = function() error('boom') end }
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'engine rule throws: the sky copy, the night bias')
+  core_solarTimeOfDay = nil
+  beamngEarth_sky.civilOffsetOf = nil
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'no offset function: the meridian, the night bias')
+  -- the drawn sun (core_celestial on): it decides, even over a table in the wrong zone
+  local celOn = true
+  core_celestial = { isEnabled = function() return celOn end }
+  sun:setField('elevation', 0, '-8.4')
+  near(W._engineSunElev(), -8.4, 1e-9, 'the drawn sun read back')
+  at(wrong); near(hdr.exposureBiasEV, nightBias, 1e-3, 'drawn sun -8.4, table in the wrong zone: the night bias')
+  se = W._sunElev()
+  near(se, -8.4, 1e-9, 'drawn sun: the status elevation')
+  sun:setField('elevation', 0, '30')
+  at(noOff(17)); near(hdr.exposureBiasEV, noonBias, 1e-3, 'drawn sun 30 up: the day bias, whatever the clock')
+  sun:setField('elevation', 0, 'nan')
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'drawn sun unreadable: the clock, the night bias')
+  sun:setField('elevation', 0, '30')
+  celOn = false
+  check(W._engineSunElev() == nil, 'core_celestial off: no drawn sun')
+  at(noOff(17)); near(hdr.exposureBiasEV, nightBias, 1e-3, 'core_celestial off: the clock, the night bias')
+  core_celestial = { isEnabled = function() error('boom') end }
+  check(W._engineSunElev() == nil, 'core_celestial throws: no drawn sun')
+  core_celestial = nil
+  sun.fields.elevation = nil
+  -- P3: the elevation clears with the share (a clear sky reads neither)
+  W.setPresetChoice('clear')
+  run(W.LERP_S * 4)
+  local ce, cd = W._sunElev()
+  check(cd == nil and ce == nil,
+    'clear sky: no share and no stale elevation (' .. tostring(cd) .. ', ' .. tostring(ce) .. ')')
+  core_environment.getTimeOfDay = nil
+  beamngEarth_sky.sunElevationDeg = nil
+  W.setMode('manual')
+  settings = nil
+end
+
 -- Codex r349 P2-1: a restore (unload, Off, the 3D map) takes a field back only while it holds exactly what weather
 -- wrote, not anything within the write thresholds (a World Editor edit of the storm's haze from 0.176 to 0.180 was
 -- taken for ours and the level's 0.0044 put over it)
@@ -1606,6 +1721,17 @@ do
   W = require('beamngEarth/weather')
   weatherExt = W
   W.onClientStartMission()
+end
+
+-- Codex r349b: a non-finite read back never holds ours (NaN - x compares false, so it passed the threshold test)
+do
+  check(W.holdsOurs(1.2, 1.2) and W.holdsOurs('1.2 1.3', '1.2 1.3'), 'holdsOurs: equal values hold')
+  check(not W.holdsOurs(0 / 0, 1.2), 'holdsOurs: a NaN read back is not ours')
+  check(not W.holdsOurs(math.huge, 1.2) and not W.holdsOurs(-math.huge, 1.2), 'holdsOurs: an infinity is not ours')
+  check(not W.holdsOurs(math.huge, math.huge), 'holdsOurs: infinity against infinity is not ours')
+  check(not W.holdsOurs(1.2, 0 / 0), 'holdsOurs: NaN as ours never matches')
+  check(not W.holdsOurs('1e999 0.5', '1.2 0.5'), 'holdsOurs: an overflowing component is not ours')
+  check(not W.holdsOurs('0.5 1e999', '0.5 1e999'), 'holdsOurs: an infinite component, even the same text, is not ours')
 end
 
 T.done('test_weather')
