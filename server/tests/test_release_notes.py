@@ -51,6 +51,8 @@ class ReleaseNotes(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 rn.changelog_section(wrong, SAMPLE)
         self.assertIn("Two.", rn.changelog_section("2.0.1-beta", SAMPLE))
+        with self.assertRaises(SystemExit):  # a numbered / longer kind is another release
+            rn.changelog_section("2.0.1-rc", SAMPLE + "\n## 2.0.1 rc.1 (2026-12-02)\n\n- RC.\n")
         self.assertIn("Plain.", rn.changelog_section("3.0.0", SAMPLE + "\n## 3.0.0 (2026-12-02)\n\n- Plain.\n"))
 
     def test_real_changelog_has_current_release(self):
