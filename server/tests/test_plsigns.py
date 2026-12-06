@@ -110,8 +110,8 @@ class PolishSigns(unittest.TestCase):
         self.assertIsNone(importer.bearing("backward"))
 
     def test_switch_and_tile_ownership(self):
-        self.assertEqual(experimental.env_for({}), {})
-        self.assertEqual(experimental.env_for({"version": 3, "roadSigns": True}), {"BNE_ROADSIGNS": "on"})
+        self.assertEqual(experimental.env_for({}).get("BNE_ROADSIGNS"), "on")
+        self.assertNotIn("BNE_ROADSIGNS", experimental.env_for({"version": 5, "roadSigns": False}))
         self.assertEqual(guardrails.groups_for([[0]]), guardrails.STOCK_GROUPS)
         self.assertEqual(guardrails.groups_for([[len(guardrails.STOCK_GROUPS)]]), guardrails.ALL_GROUPS)
         frame = geodesy.EnuFrame(52., 20.)
