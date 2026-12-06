@@ -624,5 +624,21 @@ def join(feats, tags, geometry=None):
     ids = fast._ef.osm_join(feats.attrs, tags, len(feats), feats.part_off, feats.ring_off, feats.coord_off,
                             feats.lonlat, list(FLOATS), list(TEXTS), sorted(roadlanes.HIGHWAYS), list(ONEWAY_YES),
                             way_id, mg.text_column)
+    # Road cells store source IDs; direct lighting is resolved at decode with the current OSM tags.
+    import standalonepaths
+    if standalonepaths.enabled() and "class" in feats.attrs:
+        import pathlayout
+        path_mask = np.isin(feats.attrs["class"], list(pathlayout.WIDTH))
+    else:
+        path_mask = None
+    if path_mask is not None and path_mask.any():
+        feats.attrs["osm_way_lit"] = mg.text_column([tags.get(w, {}).get("lit", "") if is_path else ""
+                                                    for w, is_path in zip(ids, path_mask)])
+        sources = feats.rules.get("src_ways")
+        if sources is not None:
+            spans = [(i, str(tags.get(way_id(str(record)), {}).get("lit", "")), (start, end))
+                     for i, record, start, end in zip(sources.feature, sources.value, sources.start, sources.end)
+                     if path_mask[i]]
+            feats.rules["osm_lighting"] = mg.rule_table(spans)
     roadlanes.join(feats, tags, ids, geometry)
     return feats
