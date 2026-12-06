@@ -174,6 +174,11 @@ def _road_layer(cell_fn, key, snapshot):
     return feats
 
 
+def _provisional(feats):
+    """A layer read short: None, or _road_layer's provisional (_bnge_fallback) copy (tq335)."""
+    return feats is None or "_bnge_fallback" in getattr(feats, "__dict__", {})
+
+
 class _Cells:
     """Each map cell's lane rows as the v3 lane graph reads them (lanegraph._cell_lane_segments: lane counts, widths,
     turn lanes, placement, regions exactly as the server's), with their bridge / tunnel / level ranges and spec
@@ -1788,8 +1793,8 @@ def tile_skews(frame, cell_fn, box, match_boxes=None, inputs=None, layers=None):
                 continue
             region = (*regions[:, :2].min(axis=0), *regions[:, 2:].max(axis=0))
             ends = _ends_from(frame, cell_fn, keys, region, snapshot=layers)
-            if ends is None:
-                return None
+            if ends is None or any(_provisional(layers.get(k)) for k in keys):
+                return None         # (tq335: no skews from a provisional layer; _road_layer faulted the build)
             if inputs is not None:
                 inputs.append((tuple(map(str, keys)), ends.input_digest()))
             snapshots[keys] = ends.skews()
@@ -2339,10 +2344,9 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None, layers=
     seen = set()
     for _r in range(MAX_ROUNDS):
         for k in sorted(cells - seen, key=str):
-            got = _road_layer(cell_fn, k, layers)
             # (tq335: a provisional layer, _road_layer's _bnge_fallback copy, is a short read too: the hide step must
             # never take it, the tile keeps today's decks until a complete read)
-            if got is None or "_bnge_fallback" in getattr(got, "__dict__", {}):
+            if _provisional(_road_layer(cell_fn, k, layers)):
                 revisit.fault()
                 with _memo_lock:
                     DECK_STATS["short_cell"] += 1
@@ -2402,8 +2406,11 @@ def _stations(n, step):
 def paint_drawn(n, mat, faces):
     """tq335: does the road system draw this fid-less bridge paint (rampmerges' ramp-merge lines, polyline n (k, 3),
     material mat)? True when at least half its stations (every PAINT_STEP_M) lie within PAINT_NEAR_M (plan) of a
-    clipped road-system marking triangle (faces' rs_mark chunks) of the same material, within PAINT_DZ_M of its
-    height. Fixed order throughout: the chunks in their list order, elementwise maths, an integer count."""
+    clipped road-system marking triangle (faces' rs_mark chunks) of the same material, and within PAINT_DZ_M of that
+    triangle's height at the same nearest point (the station itself inside it: its plane; else the nearest point of
+    its nearest edge, the first edge on a tie: that edge's height there). Zero-area triangles (a clip's sliver or
+    coincident corners) match nothing. Fixed order throughout: the chunks in their list order, elementwise maths, an
+    integer count."""
     import dnp
     P = _stations(n, PAINT_STEP_M)
     tri_xy, tri_z = [], []
@@ -2416,6 +2423,9 @@ def paint_drawn(n, mat, faces):
     if not len(P) or not tri_xy:
         return False
     A, Z = np.concatenate(tri_xy), np.concatenate(tri_z)              # (m, 3, 2), (m, 3)
+    area2 = ((A[:, 1, 0] - A[:, 0, 0]) * (A[:, 2, 1] - A[:, 0, 1]) -
+             (A[:, 2, 0] - A[:, 0, 0]) * (A[:, 1, 1] - A[:, 0, 1]))
+    A, Z, area2 = A[area2 != 0.0], Z[area2 != 0.0], area2[area2 != 0.0]
     r, dz = PAINT_NEAR_M, PAINT_DZ_M
     lo, hi = P.min(axis=0), P.max(axis=0)
     zlo, zhi = Z.min(axis=1), Z.max(axis=1)
@@ -2424,19 +2434,26 @@ def paint_drawn(n, mat, faces):
             (zhi >= lo[2] - dz) & (zlo <= hi[2] + dz))
     if not keep.any():
         return False
-    A, zlo, zhi = A[keep], zlo[keep][None, :], zhi[keep][None, :]
+    A, Z, area2 = A[keep], Z[keep], area2[keep][None, :]
     px, py, pz = P[:, 0][:, None], P[:, 1][:, None], P[:, 2][:, None]   # (stations, 1) against (1, triangles)
-    sides, dist = [], None
+    sides, dist, zat = [], None, None
     for a, b in ((0, 1), (1, 2), (2, 0)):
-        ax, ay = A[:, a, 0][None, :], A[:, a, 1][None, :]
-        ex, ey = A[:, b, 0][None, :] - ax, A[:, b, 1][None, :] - ay
+        ax, ay, az = A[:, a, 0][None, :], A[:, a, 1][None, :], Z[:, a][None, :]
+        ex, ey, ez = A[:, b, 0][None, :] - ax, A[:, b, 1][None, :] - ay, Z[:, b][None, :] - az
         sides.append(ex * (py - ay) - ey * (px - ax))
         u = np.clip(((px - ax) * ex + (py - ay) * ey) / np.maximum(ex * ex + ey * ey, 1e-24), 0.0, 1.0)
         d = dnp.hypot(px - (ax + u * ex), py - (ay + u * ey))
-        dist = d if dist is None else np.minimum(dist, d)
+        if dist is None:
+            dist, zat = d, az + u * ez
+        else:
+            closer = d < dist
+            dist, zat = np.where(closer, d, dist), np.where(closer, az + u * ez, zat)
+    # sides[k]: twice the signed area of (edge k, station): the barycentric weight of the corner opposite edge k
     inside = (((sides[0] >= 0) & (sides[1] >= 0) & (sides[2] >= 0)) |
               ((sides[0] <= 0) & (sides[1] <= 0) & (sides[2] <= 0)))
-    near = ((inside | (dist <= r)) & (pz >= zlo - dz) & (pz <= zhi + dz)).any(axis=1)
+    zin = (sides[1] * Z[:, 0][None, :] + sides[2] * Z[:, 1][None, :] + sides[0] * Z[:, 2][None, :]) / area2
+    zat = np.where(inside, zin, zat)
+    near = ((inside | (dist <= r)) & (np.abs(pz - zat) <= dz)).any(axis=1)
     return 2 * int(np.count_nonzero(near)) >= len(P)
 
 
@@ -2578,6 +2595,14 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         with _memo_lock:
             DECK_STATS["errors"] += 1
         log.warning("roadsys decks: %s: %s", type(ex).__name__, ex)
+        return None
+    if any(_provisional(f) for f in layers.values()):
+        # (tq335: every layer the decks read, the topology's, the skews' (skew_query) and the cross-sections', complete,
+        # or no decks: the tile keeps today's until a complete read. _road_layer faulted the build.)
+        import revisit
+        revisit.fault()
+        with _memo_lock:
+            DECK_STATS["short"] += 1
         return None
     t2 = time.perf_counter()
     if raw_out is not None:

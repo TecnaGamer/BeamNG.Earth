@@ -58,7 +58,7 @@ class DeckHideTest(unittest.TestCase):
         self.mid = (y0 + y1) / 2
         self.z = 20.
 
-    def _build(self, outside_kind=0, outside_in_tile=False, paint=(), marks=(), read=None):
+    def _build(self, outside_kind=0, outside_in_tile=False, paint=(), marks=(), read=None, skew=False, cell_fn=None):
         """build_tile over two bridge features ("outside": legacy chunk ending 3 m inside the tile's west edge, its
         native faces 5 m short of that edge unless outside_in_tile; "inside": across the tile, faces in it) plus the
         fid-less paint polylines; marks: (x0, x1, y0, y1, colour) road-system marking quads. Returns (legacy chunks by
@@ -77,6 +77,8 @@ class DeckHideTest(unittest.TestCase):
         self.assertEqual(set(decks), {"outside|0", "inside|0"}, "precondition: a legacy deck chunk per feature")
 
         def roadsys_decks(segs, quad, ground, lines, cut, boxes, **kw):
+            if skew:                    # (the kernel asks for the tile's skews as Preview's does: skew_query)
+                seen["skews"] = kw["skew_query"]([list(map(float, self.box))])
             q = np.asarray(quad, np.float64)
             qx0, qx1 = q[:, 0].min(), q[:, 0].max()
             if outside_in_tile:
@@ -99,12 +101,12 @@ class DeckHideTest(unittest.TestCase):
             MT = np.asarray(mt, np.int64).reshape(-1, 3)
             return V, T, K, F, D, ["outside", "inside"], [], MV, MT, np.asarray(mc, np.int64), [], "{}"
 
+        seen = {}
         line = np.array([[x0, mid], [x1, mid]], np.float64)
         bridges = SimpleNamespace(
-            cell_fn=lambda k: None, _ground=lambda xy: np.full(len(xy), 10.),
+            cell_fn=cell_fn or (lambda k: None), _ground=lambda xy: np.full(len(xy), 10.),
             parts=lambda cells, pbox, **kw: [("outside|0", spec, line, np.full(2, z), 0.),
                                              ("inside|0", spec, line, np.full(2, z), 0.)])
-        seen = {}
         real_faces = roadsys.deck_faces
 
         def deck_faces(*a, **k):
@@ -113,12 +115,13 @@ class DeckHideTest(unittest.TestCase):
             return got
 
         read = read or (lambda *a, **k: (None, [], [], set()))
-        with patch.object(roadsys, "SURFACE", True), patch.object(roadsys, "SKEW", False), \
+        with patch.object(roadsys, "SURFACE", True), patch.object(roadsys, "SKEW", skew), \
                 patch.object(roadsys, "_deck_read", read), \
                 patch.object(fast._ef, "roadsys_decks", roadsys_decks, create=True), \
                 patch.object(roadsys, "deck_faces", deck_faces), \
                 patch.object(roads, "_bridge_chunks", return_value=legacy):
             roads.build_tile(FRAME, 0, 0, [], flat, bridges=bridges)
+        self.seen = seen
         return decks, fidless, seen.get("got")
 
     def test_clipped_out_feature_keeps_its_legacy_chunk(self):
@@ -182,17 +185,53 @@ class DeckHideTest(unittest.TestCase):
             self.addCleanup(p.stop)
         real_read = roadsys._deck_read
         layers = {}
+        short0 = roadsys.DECK_STATS["short_cell"]
         with revisit.scope() as reads:
             got = real_read(FRAME, cell_fn, self.box, None, self.box, None, layers)
         self.assertIsNone(got)
         self.assertFalse(reads.inputs_complete, "the build is faulted")
-        self.assertEqual(roadsys.DECK_STATS["short_cell"], 1)
+        self.assertEqual(roadsys.DECK_STATS["short_cell"] - short0, 1)
         self.assertTrue(layers and all("_bnge_fallback" in vars(v) for v in layers.values()),
                         "precondition: the layer read is provisional")
 
-        decks, _f, faces = self._build(read=lambda *a, **k: real_read(FRAME, cell_fn, self.box, None, self.box,
-                                                                       None, {}))
+        with revisit.scope() as reads:
+            decks, _f, faces = self._build(read=lambda *a, **k: real_read(FRAME, cell_fn, self.box, None, self.box,
+                                                                           None, {}))
+        self.assertFalse(reads.inputs_complete, "the tile's build is faulted")
         self.assertIsNone(faces, "no road-system decks from a provisional read")
+        self.assertFalse(decks["inside|0"].get("rs_hide") or decks["outside|0"].get("rs_hide"))
+
+    def _skew_build(self, short):
+        """build_tile with skews ENABLED (Preview's): the kernel's skew_query reads the cells round the tile through
+        the real tile_skews / _ends_from; short: those layers' reads fault (_road_layer: _bnge_fallback copies)."""
+        import mapgeom
+
+        def cell_fn(k):
+            if short:
+                revisit.fault()
+            return mapgeom.empty("roads")
+        with revisit.scope() as reads:
+            got = self._build(skew=True, cell_fn=cell_fn)
+        return got, reads
+
+    def test_skew_read_complete_still_hides(self):
+        """(control) skews on, complete layers: the skews resolve (none here) and the decks hide as before."""
+        (decks, _f, faces), reads = self._skew_build(False)
+        self.assertEqual(self.seen.get("skews"), [], "precondition: the skew callback ran on complete layers")
+        self.assertTrue(reads.inputs_complete)
+        self.assertIsNotNone(faces)
+        self.assertTrue(decks["inside|0"].get("rs_hide"))
+
+    def test_provisional_skew_layer_keeps_todays_decks(self):
+        """Codex r335fix-r1 P2: skews on, the skew callback's cells provisional: no skews from them, no road-system
+        decks for the tile, nothing hidden (the old code took the provisional skews and hid "inside"'s deck)."""
+        short0 = roadsys.DECK_STATS["short"]
+        (decks, _f, faces), reads = self._skew_build(True)
+        self.assertIn("skews", self.seen, "precondition: the skew callback ran")
+        self.assertIsNone(self.seen["skews"], "no skews from a provisional layer")
+        self.assertFalse(reads.inputs_complete)
+        self.assertIsNone(faces)
+        self.assertEqual(roadsys.DECK_STATS["short"] - short0, 1)
         self.assertFalse(decks["inside|0"].get("rs_hide") or decks["outside|0"].get("rs_hide"))
 
 
@@ -233,6 +272,27 @@ class PaintDrawnTest(unittest.TestCase):
         """6 of 11 stations (x 0..10) near a marking: drawn; 5 of 11 (x 0..8): not."""
         self.assertTrue(roadsys.paint_drawn(self.LINE, "line_white", [_mark_chunk(-1., 10., -0.1, 0.1, 5.)]))
         self.assertFalse(roadsys.paint_drawn(self.LINE, "line_white", [_mark_chunk(-1., 8.5, -0.1, 0.1, 5.)]))
+
+    def test_zero_area_marking_matches_nothing(self):
+        """Codex r335fix-r1 P2: a clipped marking triangle with three coincident corners (on the line) matches no
+        station (the old side tests all read zero: every station "inside")."""
+        dot = {"m": "line_white", "rs_mark": True, "xy": np.array([[1., 0.], [1., 0.], [1., 0.]]),
+               "T": np.array([[0, 1, 2]]), "deck_z": np.array([5., 5., 5.])}
+        self.assertFalse(roadsys.paint_drawn(self.LINE, "line_white", [dot]))
+        flat_ = dict(dot, xy=np.array([[-1., 0.], [10., 0.], [21., 0.]]))        # (collinear: zero area too)
+        self.assertFalse(roadsys.paint_drawn(self.LINE, "line_white", [flat_]))
+
+    def test_height_at_the_nearest_point(self):
+        """Codex r335fix-r1 P2: a marking rising 10.0 -> 10.6 m over x 0..10; a 1 m dash at its low end: at 13.4 m
+        (3.4 m above the marking there, though within 3 m of its top) no match; at 12.9 m a match. The same on the
+        marking's side (plan distance 0.5 m: the nearest edge point's height)."""
+        def slope(y0, y1):
+            ch = _mark_chunk(0., 10., y0, y1, 0.)
+            ch["deck_z"] = 10.0 + 0.06 * np.asarray(ch["xy"], np.float64)[:, 0]
+            return ch
+        for y0, y1 in ((-0.1, 0.1), (0.5, 0.7)):
+            self.assertFalse(roadsys.paint_drawn([[0., 0., 13.4], [1., 0., 13.4]], "line_white", [slope(y0, y1)]))
+            self.assertTrue(roadsys.paint_drawn([[0., 0., 12.9], [1., 0., 12.9]], "line_white", [slope(y0, y1)]))
 
     def test_faces_and_markings_only(self):
         """A deck top face (not rs_mark) under the paint does not count; no faces at all: not drawn."""
