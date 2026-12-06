@@ -104,6 +104,29 @@ class RouteRetryTest(unittest.TestCase):
         self.assertEqual(c.route_dest, None)
         self.assertEqual(c.downloads[1], [])
 
+    def test_an_oversized_osrm_answer_fails_the_route_without_a_retry(self):
+        """C1a (Codex r323 P1-1): routing's real plan on a real Fetcher: an answer past routing.OSRM_MAX_BYTES is a
+        route_result with an error (TooLarge is not a 429: not asked again), the saved route of a re-plan kept."""
+        self.answers(self.PLANNED)
+        c, sent = connection()
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
+        earthd.routingmod.plan = self.plan              # (the real one from here)
+        big = (b'{"code": "Ok", "routes": [{"distance": 9000.0, "duration": 600.0, "geometry": {"coordinates": '
+               b'[[-17.95, 63.81], [-16.18, 64.05]]}}], "pad": "' + b"x" * earthd.routingmod.OSRM_MAX_BYTES + b'"}')  # (valid)
+        calls = []
+
+        class Transport:
+            def request(self, url, headers, timeout):
+                calls.append(url)
+                return 200, {}, big
+        c.s.net = netfetch.Fetcher(transport=Transport())
+        again = dict(self.MSG, id=3, lat0=63.81, lon0=-17.95, bearing=90)       # (off route, re-planned)
+        asyncio.run(earthd.Connection.route(c, again))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(sent[1]["points"], [])
+        self.assertIn("TooLarge", sent[1]["error"])
+        self.assertEqual(c.route_points, self.PLANNED["points"], "the route the map still draws")
+
     def test_a_newer_destination_answers_instead(self):
         c, sent = connection()
 

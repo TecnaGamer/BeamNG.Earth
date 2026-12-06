@@ -741,7 +741,7 @@
   "settings.item.highwaySigns.name": "Sinalização de rodovias",
   "settings.item.hudVisible.desc": "Janela de status compacta do BeamNG.Earth com conexão, local, carregamento e atalhos. Também define se aparece ao iniciar o nível.",
   "settings.item.hudVisible.name": "Janela de status",
-  "settings.item.links.desc": "Projeto no GitHub (código, versões e issues), Discord do TGForever (ajuda e novidades) e Ko-fi (apoio ao desenvolvimento). Abre no navegador.",
+  "settings.item.links.desc": "Projeto no GitHub (código, versões e issues), Discord do TGForever (ajuda e novidades) e Ko-fi e Patreon (apoio ao desenvolvimento). Abre no navegador.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

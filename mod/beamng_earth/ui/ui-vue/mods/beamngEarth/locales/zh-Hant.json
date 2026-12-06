@@ -735,7 +735,7 @@
   "settings.item.highwaySigns.name": "高速公路標誌",
   "settings.item.hudVisible.desc": "BeamNG.Earth 的精簡狀態視窗，顯示連線、位置、載入進度和快捷按鈕。也控制關卡開始時是否開啟。",
   "settings.item.hudVisible.name": "狀態視窗",
-  "settings.item.links.desc": "在瀏覽器中開啟專案 GitHub（程式碼、版本、議題）、TGForever Discord（說明與消息）和 Ko-fi（支持開發）。",
+  "settings.item.links.desc": "在瀏覽器中開啟專案 GitHub（程式碼、版本、議題）、TGForever Discord（說明與消息）和 Ko-fi和 Patreon（支持開發）。",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

@@ -6,6 +6,7 @@ import { ref, computed } from "vue"
 import { t, criticalText, confirmationShown, startLocalization, watchLocale, readyLocalization, number } from "./i18n.js"
 export { startLocalization, watchLocale, readyLocalization, t as translateUI }
 import { restartView } from "./earthRestart.js"
+import { consentNeeded, pendingActive } from "./airConsentView.js"
 
 // The settings the world server reads only when it starts (server/srvrestart.py): the page offers "Restart world server"
 // once one of them differs from the value the server started with (earthRestart.js)
@@ -319,7 +320,7 @@ export const settingsSchema = [
     name: "About", label: "settings.page.about",
     items: [
       { id: "links", type: "links", name: "settings.item.links.name", desc: "settings.item.links.desc",
-        links: [ { label: "settings.item.links.link.github", url: "https://github.com/TecnaGamer/BeamNG.Earth" }, { label: "settings.item.links.link.discord", url: "https://discord.gg/tgf" }, { label: "settings.item.links.link.kofi", url: "https://ko-fi.com/tecnagamer" } ] },
+        links: [ { label: "settings.item.links.link.github", url: "https://github.com/TecnaGamer/BeamNG.Earth" }, { label: "settings.item.links.link.discord", url: "https://discord.gg/tgf" }, { label: "settings.item.links.link.kofi", url: "https://ko-fi.com/tecnagamer" }, { label: "Patreon", url: "https://www.patreon.com/tecnagamer" } ] },
       { id: "connection", type: "info", name: "settings.item.connection.name", desc: "settings.item.connection.desc" },
       { id: "anchor", type: "info", name: "settings.item.anchor.name", desc: "settings.item.anchor.desc" },
       { id: "player", type: "info", name: "settings.item.player.name", desc: "settings.item.player.desc" },
@@ -547,6 +548,7 @@ export function applyState(state) {
     pathMsg.value = { ...pathMsg.value, [pathBusy.value]: { ok: false, text: t('settings.serverTimeout') } }
     pathBusy.value = ""
   }
+  if (airPending.value && !pendingActive(true, airPendingAt, Date.now(), status.value.airTraffic)) airPending.value = false
   if (state.dev) dev.value = state.dev
 }
 
@@ -624,11 +626,12 @@ export function onSliderChange(item, val) {
 
 export function onSwitchChange(item, val) {
   // a switch with a consent text (the live air traffic): turning it on asks first, in its row
-  if (item.consent && val === true && (config.value.airTrafficConsent || 0) < (status.value.airTrafficConsent || 1)) {
+  if (consentNeeded(item, val, config.value, status.value)) {
     consentAsk.value = item.id
     return
   }
-  if (item.consent && val !== true) consentAsk.value = ""
+  if (item.consent && val !== true) { consentAsk.value = ""; airPending.value = false }
+  if (item.consent && val === true) startAirPending()
   config.value[item.id] = val
   updateSetting(item.id)
 }
@@ -636,9 +639,13 @@ export function onSwitchChange(item, val) {
 // The consent box (consentAsk: the setting asking): Turn on records the consent version and turns it on (Lua side:
 // settings.uiAirTrafficConsent), Cancel leaves it off.
 export const consentAsk = ref("")
+export const airPending = ref(false)   // the air traffic was turned on and has not shown data yet ("Starting...")
+let airPendingAt = 0
+function startAirPending() { airPending.value = true; airPendingAt = Date.now() }
 export function acceptConsent() {
   const v = status.value.airTrafficConsent || 1
   consentAsk.value = ""
+  startAirPending()
   lastWriteAt = Date.now()
   config.value.airTrafficConsent = v
   config.value.airTraffic = true

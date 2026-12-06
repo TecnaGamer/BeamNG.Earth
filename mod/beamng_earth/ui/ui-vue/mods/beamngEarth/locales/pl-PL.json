@@ -744,7 +744,7 @@
   "settings.item.highwaySigns.name": "Oznakowanie autostrad",
   "settings.item.hudVisible.desc": "Małe okno stanu BeamNG.Earth pokazuje połączenie, położenie, wczytywanie i przyciski skrótów. Opcja określa też, czy okno otwiera się przy starcie mapy.",
   "settings.item.hudVisible.name": "Okno stanu",
-  "settings.item.links.desc": "Projekt na GitHubie (kod, wydania i zgłoszenia), Discord TGForever (pomoc i aktualności) i Ko-fi (wsparcie rozwoju). Odnośniki otwierają się w przeglądarce.",
+  "settings.item.links.desc": "Projekt na GitHubie (kod, wydania i zgłoszenia), Discord TGForever (pomoc i aktualności) i Ko-fi i Patreon (wsparcie rozwoju). Odnośniki otwierają się w przeglądarce.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

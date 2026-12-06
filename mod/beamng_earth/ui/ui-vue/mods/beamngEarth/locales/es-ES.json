@@ -741,7 +741,7 @@
   "settings.item.highwaySigns.name": "Señales de autopista",
   "settings.item.hudVisible.desc": "Ventana compacta de estado de BeamNG.Earth con conexión, ubicación, carga y accesos rápidos. También controla si aparece al iniciar el nivel.",
   "settings.item.hudVisible.name": "Ventana de estado",
-  "settings.item.links.desc": "Proyecto en GitHub (código, versiones e incidencias), Discord de TGForever (ayuda y noticias) y Ko-fi (apoyo al desarrollo). Se abre en el navegador.",
+  "settings.item.links.desc": "Proyecto en GitHub (código, versiones e incidencias), Discord de TGForever (ayuda y noticias) y Ko-fi y Patreon (apoyo al desarrollo). Se abre en el navegador.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

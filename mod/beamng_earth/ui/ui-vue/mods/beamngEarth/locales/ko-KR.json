@@ -735,7 +735,7 @@
   "settings.item.highwaySigns.name": "고속도로 표지판",
   "settings.item.hudVisible.desc": "BeamNG.Earth의 작은 상태 창으로 연결, 위치, 로딩 및 빠른 버튼을 표시합니다. 레벨을 시작할 때 열지도 설정합니다.",
   "settings.item.hudVisible.name": "상태 창",
-  "settings.item.links.desc": "GitHub의 프로젝트(코드, 릴리스, 이슈), TGForever Discord(도움말 및 소식), Ko-fi(개발 후원)를 브라우저에서 엽니다.",
+  "settings.item.links.desc": "GitHub의 프로젝트(코드, 릴리스, 이슈), TGForever Discord(도움말 및 소식), Ko-fi와 Patreon(개발 후원)를 브라우저에서 엽니다.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

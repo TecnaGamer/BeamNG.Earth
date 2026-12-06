@@ -735,7 +735,7 @@
   "settings.item.highwaySigns.name": "高速公路标志",
   "settings.item.hudVisible.desc": "BeamNG.Earth 的紧凑状态窗口，显示连接、位置、加载进度和快捷按钮。也控制关卡开始时是否打开。",
   "settings.item.hudVisible.name": "状态窗口",
-  "settings.item.links.desc": "在浏览器中打开项目 GitHub（代码、版本、议题）、TGForever Discord（帮助与新闻）和 Ko-fi（支持开发）。",
+  "settings.item.links.desc": "在浏览器中打开项目 GitHub（代码、版本、议题）、TGForever Discord（帮助与新闻）和 Ko-fi和 Patreon（支持开发）。",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

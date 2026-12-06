@@ -744,7 +744,7 @@
   "settings.item.highwaySigns.name": "Знаки автомагистралей",
   "settings.item.hudVisible.desc": "Компактное окно состояния BeamNG.Earth: соединение, место, загрузка и быстрые кнопки. Также определяет, открывается ли оно при запуске уровня.",
   "settings.item.hudVisible.name": "Окно состояния",
-  "settings.item.links.desc": "Проект на GitHub (код, выпуски, задачи), Discord TGForever (помощь и новости) и Ko-fi (поддержка разработки). Открывается в браузере.",
+  "settings.item.links.desc": "Проект на GitHub (код, выпуски, задачи), Discord TGForever (помощь и новости) и Ko-fi и Patreon (поддержка разработки). Открывается в браузере.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

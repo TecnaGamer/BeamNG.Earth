@@ -738,7 +738,7 @@
   "settings.item.highwaySigns.name": "Highway signs",
   "settings.item.hudVisible.desc": "The compact BeamNG.Earth status window (connection, location, loading, quick buttons). Also whether it opens at level start.",
   "settings.item.hudVisible.name": "Status window",
-  "settings.item.links.desc": "The project on GitHub (code, releases, issues), the TGForever Discord (help and news) and Ko-fi (support the development). Opens in your browser.",
+  "settings.item.links.desc": "The project on GitHub (code, releases, issues), the TGForever Discord (help and news) and Ko-fi and Patreon (support the development). Opens in your browser.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

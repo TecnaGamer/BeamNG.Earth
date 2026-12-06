@@ -4,7 +4,24 @@ A 1:1 scale, streamed Earth for [BeamNG.drive](https://www.beamng.com/): drive a
 planet on real elevation data and satellite imagery, with distance-based level of detail and the
 real curvature of the Earth.
 
-Status: beta (see VERSION). Tested on BeamNG.drive 0.40.4 on Linux (Vulkan) and 0.40.3 on the Steam Deck. See
+**TLDR:** a streamed, 1:1 scale Earth for BeamNG.drive (beta).
+
+**Download (BeamNG.Earth 1.11.1 beta; all releases: [latest release](https://github.com/TecnaGamer/BeamNG.Earth/releases/latest)):**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.1-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.1-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.1-beta).
+
+**Install:** run the download; it installs the mod and starts the server and the game ([Install and play](#install-and-play)).
+**Chat and help:** [discord.gg/tgf](https://discord.gg/tgf), #beamng-earth. **Support:** [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer).
+
+Status: beta (see VERSION). Tested on BeamNG.drive 0.40.6 on Linux (Vulkan); the Steam Deck was last tested on 0.40.3. See
 [docs/ROADMAP.md](docs/ROADMAP.md) for what is coming.
 
 **Community:** join the TGForever Discord, **[discord.gg/tgf](https://discord.gg/tgf)**, and head to the
@@ -15,7 +32,7 @@ BeamMP.Earth server (see [Multiplayer](#multiplayer-beammp)).
 > runs its own app next to the game), so if something isn't working with BeamMP, it's almost certainly a BeamNG.Earth
 > problem, not a BeamMP one. Please **don't contact the BeamMP team or open BeamMP support tickets** about it.
 
-You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or [donating](https://ko-fi.com/tecnagamer). Thank You!
+You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or donating on [Ko-fi](https://ko-fi.com/tecnagamer) or [Patreon](https://www.patreon.com/tecnagamer). Thank You!
 Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG.Earth/blob/main/CONTRIBUTING.md) (AI coding agents: [docs/AI_AGENT_GUIDE.md](https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/AI_AGENT_GUIDE.md)).
 
 ## Features (working today)
@@ -470,7 +487,7 @@ Before sending code, read [CONTRIBUTING.md](https://github.com/TecnaGamer/BeamNG
   edges; in France also its markings, bend and traffic signs, speed cameras, utility poles and regional houses);
   **Guard rails at drops**; **Widened entrances**; **Right of way by road class** (stop signs and stopping AI at
   unsignalised junctions); **Bumpy road surfaces**; **Rough dirt roads**; **Tyre polish, crack networks and
-  manholes**; **Road steepness limit**; **Road surface from aerial photos**; **Rougher land off the roads**; **Rock
+  manholes**; **Road steepness limit**; **Rougher land off the roads**; **Rock
   faces in deep road cuts**; **Ground over shallow tunnels**; **More undersea tunnels**; **Traffic through tunnels**;
   **Solid railway rails**; **Overhead railway wires**; **Grouped level crossings**; **Railway tunnels**; **Rounded
   railway curves**; **Closed 3D models**; **Detailed Canadian lidar** (Generated ground left this page: it is the

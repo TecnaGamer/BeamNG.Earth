@@ -738,7 +738,7 @@
   "settings.item.highwaySigns.name": "Autobahnschilder",
   "settings.item.hudVisible.desc": "Kompaktes Statusfenster von BeamNG.Earth mit Verbindung, Standort, Ladefortschritt und Schnellaktionen. Bestimmt auch, ob es beim Levelstart geöffnet wird.",
   "settings.item.hudVisible.name": "Statusfenster",
-  "settings.item.links.desc": "GitHub für Code, Releases und Issues, TGForever-Discord für Hilfe und Neuigkeiten und Ko-fi zur Unterstützung der Entwicklung. Öffnet im Browser.",
+  "settings.item.links.desc": "GitHub für Code, Releases und Issues, TGForever-Discord für Hilfe und Neuigkeiten und Ko-fi und Patreon zur Unterstützung der Entwicklung. Öffnet im Browser.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

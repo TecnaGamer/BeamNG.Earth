@@ -44,11 +44,10 @@
     <!-- Add-ons: the page is the add-ons' own view (EarthAddons.vue) -->
     <EarthAddons v-if="category.addons" />
 
+    <template v-for="item in rows" :key="item.id">
     <BngRow
-      v-for="item in rows"
-      :key="item.id"
       class="earth-row"
-      :vertical="item.type === 'text' || item.type === 'path' || item.type === 'contributors' || consentAsk === item.id"
+      :vertical="item.type === 'text' || item.type === 'path' || item.type === 'contributors'"
       @mouseenter="setHelp(item)"
       @focusin="setHelp(item)"
     >
@@ -61,19 +60,14 @@
         :config="optionConfig"
         @valueChanged="val => selectOption(item, val)"
       />
-      <!-- a switch with a consent text (the live air traffic): what is sent and to whom, before it turns on -->
-      <div v-else-if="item.type === 'bool' && consentAsk === item.id" class="earth-consent">
-        <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
-        <div class="earth-inline">
-          <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
-        </div>
+      <!-- a switch; with a consent text (the live air traffic) what is sent and to whom shows below the row, the switch stays (off) -->
+      <div v-else-if="item.type === 'bool'" class="earth-inline">
+        <BngSwitch
+          :modelValue="config[item.id] === true"
+          @update:modelValue="val => onSwitchChange(item, val)"
+        />
+        <span v-if="item.consent && airPending" class="earth-value">Starting...</span>
       </div>
-      <BngSwitch
-        v-else-if="item.type === 'bool'"
-        :modelValue="config[item.id] === true"
-        @update:modelValue="val => onSwitchChange(item, val)"
-      />
       <BngSlider
         v-else-if="item.type === 'float'"
         :min="item.min"
@@ -102,7 +96,7 @@
       <span v-else-if="item.type === 'info'" class="earth-value">{{ infoValue(item) }}</span>
       <div v-else-if="item.type === 'text'" class="earth-text">{{ infoValue(item) }}</div>
       <div v-else-if="item.type === 'links'" class="earth-links">
-        <BngButton v-for="l in item.links" :key="l.url" :accent="ACCENTS.outlined" @click="openLink(l.url)">{{ t(l.label) }}</BngButton>
+        <BngButton v-for="l in item.links" :key="l.url" :accent="ACCENTS.outlined" @click="openLink(l.url)">{{ settingText(l.label) }}</BngButton>
       </div>
       <div v-else-if="item.type === 'contributors'" class="earth-people">
         <span
@@ -117,17 +111,10 @@
       </div>
       <BngButton v-else-if="item.type === 'feedback'" :accent="ACCENTS.outlined" @click="openFeedback(item.what)">{{ t(item.label) }}</BngButton>
 
-      <!-- Clear cache: asks in the row first -->
-      <div v-else-if="item.type === 'action'" ref="cacheDialog" class="earth-inline" @keydown.esc.stop.prevent="cancelClearCache">
-        <template v-if="cacheConfirm">
-          <span class="earth-value" data-confirmation="warning">{{ cacheCopy.warning }}</span>
-          <BngButton :accent="ACCENTS.main" @click="confirmClearCache()"><span data-confirmation="accept">{{ cacheCopy.accept }}</span></BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="cancelClearCache"><span data-confirmation="cancel">{{ cacheCopy.cancel }}</span></BngButton>
-        </template>
-        <template v-else>
-          <span v-if="cacheResult" class="earth-value">{{ cacheResult }}</span>
-          <BngButton :accent="ACCENTS.outlined" :disabled="cacheBusy" @click="askClearCache">{{ cacheBusy ? criticalText("settings.cacheClearing", "Clearing...") : criticalText("settings.item.cacheClear.name", "Clear cache") }}</BngButton>
-        </template>
+      <!-- Keep the row's single registered controller action on the opener. -->
+      <div v-else-if="item.type === 'action'" class="earth-inline">
+        <span v-if="cacheResult" class="earth-value">{{ cacheResult }}</span>
+        <BngButton :accent="ACCENTS.outlined" :disabled="cacheBusy || cacheConfirm" @click="askClearCache">{{ cacheBusy ? criticalText("settings.cacheClearing", "Clearing...") : criticalText("settings.item.cacheClear.name", "Clear cache") }}</BngButton>
       </div>
 
       <!-- A path: the system's window, or typed -->
@@ -147,6 +134,26 @@
         <div class="earth-note" :class="{ 'is-error': pathMsg[item.what] && !pathMsg[item.what].ok }">{{ pathNote(item) }}</div>
       </div>
     </BngRow>
+    <div v-if="item.id === 'cacheClear' && cacheConfirm" ref="cacheDialog" class="earth-consent" tabindex="-1"
+         @keydown.esc.stop.prevent="cancelClearCache">
+      <span class="earth-value" data-confirmation="warning">{{ cacheCopy.warning }}</span>
+      <div class="earth-inline">
+        <BngButton :accent="ACCENTS.main" @click="confirmClearCache()"><span data-confirmation="accept">{{ cacheCopy.accept }}</span></BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="cancelClearCache"><span data-confirmation="cancel">{{ cacheCopy.cancel }}</span></BngButton>
+      </div>
+    </div>
+    <!-- The consent box: a sibling below its row, not in the row's slot. The game's BngRow (bngRow.vue) keeps ONE
+         registered control, the latest; a BngButton in its slot registers itself and takes it from the switch (a click
+         on the switch then ran Cancel, and closing the box left the row with none, so the label and controller OK did
+         nothing). Out here the buttons find no row and are ordinary buttons (Codex r342air). -->
+    <div v-if="item.type === 'bool' && consentAsk === item.id" :ref="el => { consentBox = el }" class="earth-consent">
+      <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+      <div class="earth-inline">
+        <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+      </div>
+    </div>
+    </template>
 
     <BngRow v-if="category.name === 'Interface'" class="earth-row">
       <template #label>{{ t('settings.language.label') }}</template>
@@ -172,7 +179,7 @@
 
 <script setup>
 import { t, criticalText, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
-import { computed, reactive, ref, watch, onUnmounted } from "vue"
+import { computed, reactive, ref, watch, nextTick, onUnmounted } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
@@ -181,7 +188,7 @@ import {
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
   confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
-  consentAsk, acceptConsent, cancelConsent,
+  consentAsk, acceptConsent, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
@@ -198,10 +205,19 @@ const languageOptionConfig = { value: option => option.value, label: option => o
 function setHelp(item) { help.value = item }
 const cacheDialog = ref([])
 function confirmClearCache() { clearCacheWithNotice(cacheDialog.value?.[0]) }
+watch(cacheConfirm, opened => {
+  if (opened) nextTick(() => cacheDialog.value?.[0]?.focus())
+})
 watch(() => category.value?.name, cancelClearCache)
 onUnmounted(cancelClearCache)
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
 const numberText = reactive({})
+// the consent box below the air traffic row: scrolled into view when it opens (null again once it closes)
+let consentBox = null
+watch(consentAsk, id => {
+  if (!id) return
+  nextTick(() => { if (consentBox && consentBox.scrollIntoView) consentBox.scrollIntoView({ block: "nearest", behavior: "smooth" }) })
+})
 function applyNumber(item) {
   const t = numberText[item.id]
   if (t === undefined) return

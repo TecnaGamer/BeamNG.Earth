@@ -1434,6 +1434,7 @@ local function step(anchor, player)
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
         avoided = r.avoided, steps = r.steps }
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
+        progress, progressS = 1, nil       -- (the car's place on the old route is not one on this one)
         autoForce = true
       else
         routeError = r.error or 'no route'

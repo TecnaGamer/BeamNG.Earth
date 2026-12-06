@@ -741,7 +741,7 @@
   "settings.item.highwaySigns.name": "Panneaux autoroutiers",
   "settings.item.hudVisible.desc": "Petite fenêtre d’état BeamNG.Earth : connexion, position, chargement et raccourcis. Règle aussi son ouverture au lancement du niveau.",
   "settings.item.hudVisible.name": "Fenêtre d’état",
-  "settings.item.links.desc": "Le projet sur GitHub (code, versions, tickets), le Discord de TGForever (aide et actualités) et Ko-fi (soutenir le développement). S’ouvre dans le navigateur.",
+  "settings.item.links.desc": "Le projet sur GitHub (code, versions, tickets), le Discord de TGForever (aide et actualités) et Ko-fi et Patreon (soutenir le développement). S’ouvre dans le navigateur.",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

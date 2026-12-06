@@ -735,7 +735,7 @@
   "settings.item.highwaySigns.name": "高速道路標識",
   "settings.item.hudVisible.desc": "BeamNG.Earth のコンパクトな状態ウィンドウ（接続、現在地、読込、クイック操作）。レベル開始時に開くかどうかも設定します。",
   "settings.item.hudVisible.name": "ステータスウィンドウ",
-  "settings.item.links.desc": "GitHub（コード、リリース、課題）、TGForever の Discord（ヘルプとニュース）、Ko-fi（開発支援）をブラウザーで開きます。",
+  "settings.item.links.desc": "GitHub（コード、リリース、課題）、TGForever の Discord（ヘルプとニュース）、Ko-fiとPatreon（開発支援）をブラウザーで開きます。",
   "settings.item.links.link.discord": "Discord",
   "settings.item.links.link.github": "GitHub",
   "settings.item.links.link.kofi": "Ko-fi",

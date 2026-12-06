@@ -501,11 +501,17 @@ PHOTO_TONE_GREEN = 10.0
 # whatever it is (Phoenix's Papago Freeway, tagged concrete, wears a dark rubberised asphalt overlay: luma 86-134),
 # its light flat colour where the photo has none. The markings stay out at the higher sample cap: the second pass
 # keeps samples within 22 luma of the first pass's tone.
-PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0),
-                   "gravel": (110.0, 190.0, 0.30, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0),
-                   "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0),
-                   "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0),
-                   "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11)}
+# The tenth column (earthfast 699, roadtone.rs green_cast; tq340): a kind's green-cast margin (0: none). Paved and
+# concrete tones in a green-cast aerial (NAIP: G over R by 4-5 even on gravel) kept that cast through the saturation
+# cap (pulled toward the tone's own hue): roads read olive, e.g. (110, 112, 101), and the wet look's darkening
+# multiplied the cast up. A paved or concrete tone's green-yellow excess, G - min(R, B) less twice what R is over G, is
+# held to this many 8-bit units (pulled toward its own grey, luma kept): greys, warm and reddish asphalt, bluish
+# concrete keep their tone. Dirt, gravel and cobble keep their own hues.
+PHOTO_ROAD_TONE = {"dirt": (70.0, 150.0, 0.45, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                   "gravel": (110.0, 190.0, 0.30, 0.6, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                   "cobble": (80.0, 150.0, 0.22, 0.75, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+                   "concrete": (70.0, 205.0, 0.12, 0.8, 12.0, 215.0, 0.0, 0.0, 0.0, 4.0),
+                   "paved": (55.0, 135.0, 0.14, 0.75, 12.0, 215.0, 150.0, 205.0, 0.11, 4.0)}
 PHOTO_ROADS_MAX_TEXEL = 2.0     # m per texel: coarser far tiles keep the photo's own roads (far, under a pixel wide)
 PHOTO_ROAD_EDGE_M = 0.2         # m the photo's asphalt reaches past the drawn edge, under the edge decal's inner sliver (its
                                 # antialiased rim left a pale hair between the edge line and the decal)

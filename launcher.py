@@ -1599,11 +1599,34 @@ def sandboxed_game(exe):
                for p in ((".var", "app"), ("snap",)))
 
 
+def gcpatch_stale_source(lib):
+    """In a source checkout: the newest tools/gcpatch/bngearth_*.c / .h modified after `lib` (a library built before
+    its sources changed), else None. A bundle's library (ROOT/gcpatch, built by the release workflow) is never
+    stale. (2026-12-05: a 2026-11-14 build left in tools/gcpatch/build reported texkeep and terfast "not applied" on
+    the very game build the current signatures match; the 1.11.1 plan's P1 chased a signature drift that was not there.)"""
+    src_dir = os.path.join(ROOT, "tools", "gcpatch")
+    if os.path.dirname(os.path.dirname(lib)) != src_dir:
+        return None
+    try:
+        built = os.path.getmtime(lib)
+        srcs = [os.path.join(src_dir, n) for n in os.listdir(src_dir)
+                if n.startswith("bngearth_") and n.endswith((".c", ".h"))]
+        newest = max(((os.path.getmtime(p), p) for p in srcs), default=None)
+    except OSError:
+        return None
+    return newest[1] if newest and newest[0] > built else None
+
+
 def gcpatch_lib():
     """A copy of the gcpatch library outside the bundle (an AppImage's files go when it closes), or None."""
     for src in (os.path.join(ROOT, "gcpatch", GCPATCH_NAME),
                 os.path.join(ROOT, "tools", "gcpatch", "build", GCPATCH_NAME)):
         if os.path.isfile(src):
+            stale = gcpatch_stale_source(src)
+            if stale:          # (said, not refused: the old build may still be what a test wants)
+                problem(f"The engine patch library {src} is older than its source {os.path.basename(stale)}: its "
+                        "status lines may not describe the current code.",
+                        "Rebuild it: sh tools/gcpatch/build.sh")
             dst = os.path.join(data_dir(), "gcpatch", GCPATCH_NAME)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if not os.path.isfile(dst) or open(dst, "rb").read() != open(src, "rb").read():
