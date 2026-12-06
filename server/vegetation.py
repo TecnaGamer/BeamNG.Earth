@@ -633,7 +633,7 @@ class Vegetation:
                 "urban": self.surface is not None, "dem": dem_id,
                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
         if self._standalone_paths:
-            ident["standalone-paths-v5"] = getattr(self.surface, "urban", None) is not None
+            ident["standalone-paths-v6"] = getattr(self.surface, "urban", None) is not None
         return ident
 
     def _folder(self):
@@ -819,10 +819,13 @@ class Vegetation:
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
         if self._standalone_paths:
             import pathlayout
-            path_frame, _, path_parts = pathlayout.cell_parts(
+            path_frame, path_box, path_parts = pathlayout.cell_parts(
                 cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
             paths.frame = path_frame
-            paths.blockers = tuple((xy, width / 2) for _, xy, width, _ in path_parts)
+            import pedestrianlighting
+            sites = pedestrianlighting.path_sites(path_parts, road_cells, path_box, path_frame, self.md)
+            paths.blockers = tuple(pathlayout.blockers(path_parts)) + tuple(
+                (np.array([[x - .15, y], [x + .15, y]]), .35) for _, x, y, _, _ in sites)
         tops = np.zeros(h.shape, bool)
         k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
         for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
