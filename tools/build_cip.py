@@ -44,9 +44,12 @@ overwritten), whatever Pages serves meanwhile; a shard checks first that the pin
 "pinned build unavailable", not a retry of the same thing). A build days later, a rerun, reads the same file (cip.yml:
 the bucket's cip<FORMAT>/<release>/<build>/pins.json) and resumes the same build id. Without --pins the run decides the
 pin set itself at its start (one session for its worker processes too). Exit 3 (--expect-build) now only means other
-code or other switches than the build's.
+code or other switches than the build's. The DEM switch (cdn.json "dem" -> "bngmt", BNGE_DEM_CDN overriding it) is
+resolved as a player's server resolves it (dem_switch): the heights' source id is in the code inputs. Online, a switch
+that cannot be read or parsed stops the run (exit 1), never a guessed "off".
 """
 import argparse
+import contextlib
 import gzip
 import hashlib
 import json
@@ -91,6 +94,107 @@ SCOPES = {"all": None, "content": ("transportation", "buildings", "places"), "ro
 # the planet build's: the rasters stay on their sources (WorldCover / the canopy model: ~2 / ~100-200 kB a land cell, a
 # planet of ~109 M land cells would be ~0.2 / several TB for ~1-4 MB of a cold visit's downloads)
 WORLD_LAYERS = VECTOR
+
+
+# --- the DEM switch: the heights' source as a player's server resolves it --------------------------------------------
+class SwitchUnknown(SystemExit):
+    """No authoritative DEM switch: the build stops (exit 1) rather than guess "off" (tq228 r228c: a failed read
+    resolved to the endpoint planned a build every packs player refuses, and the publish went ahead)."""
+
+
+def switch_doc(cache, online):
+    """cdn.json as this run reads it. Online: the copy on disk while fresh (cdn.switch's SWITCH_TTL_S; written only from
+    a parsed answer), else the network, kept as cdn.switch keeps it; a failed or malformed answer is SwitchUnknown
+    (never the stale copy: the live switch may have moved since). Offline: the copy on disk at any age, else {} (as a
+    player's offline server: off; an offline build is never published)."""
+    import overturepick
+    path = os.path.join(cache, "cdn", "cdn.json")
+    if not online:
+        return overturepick.read_switch_file(path) or {}
+    try:
+        fresh = time.time() - os.path.getmtime(path) < overturepick.SWITCH_TTL_S
+    except OSError:
+        fresh = False
+    doc = overturepick.read_switch_file(path) if fresh else None
+    if doc is not None:
+        return doc
+    import netfetch
+    f = netfetch.Fetcher(offline=False)
+    try:
+        doc = overturepick.get_switch(
+            lambda url: f.get(url, kind="demand", max_bytes=overturepick.SWITCH_MAX_BYTES).body)
+    except Exception as e:
+        raise SwitchUnknown(f"build_cip: cdn.json ({overturepick.SWITCH_URL}) unreadable ({type(e).__name__}: {e}): "
+                            f"the DEM switch is unknown, nothing built (BNGE_DEM_CDN=<release>|off decides it)")
+    if doc is None:
+        raise SwitchUnknown(f"build_cip: cdn.json ({overturepick.SWITCH_URL}) is not an object of at most "
+                            f"{overturepick.SWITCH_MAX_BYTES} bytes: the DEM switch is unknown, nothing built")
+    overturepick.keep_switch(path, doc)
+    return doc
+
+
+def dem_of_switch(doc):
+    """The switch's Mapterhorn pack release ("dem" -> "bngmt"), None: off. Strict: every form a player's cdn.dem_release
+    reads the same way is read here; any other (a "dem" or "bngmt" not an object, "enabled" not a boolean, packs on
+    with no valid release) is SwitchUnknown, not a guess of what the players do."""
+    from mtrelease import release_ok
+    d = doc.get("dem")
+    if d is None:
+        return None
+    if not isinstance(d, dict):
+        raise SwitchUnknown(f"build_cip: cdn.json \"dem\" is not an object: {d!r:.80}")
+    on = d.get("bngmt")
+    if on is None:
+        return None
+    if not isinstance(on, dict):
+        raise SwitchUnknown(f"build_cip: cdn.json \"dem\".\"bngmt\" is not an object: {on!r:.80}")
+    enabled = on.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise SwitchUnknown(f"build_cip: cdn.json \"dem\".\"bngmt\".\"enabled\" is not a boolean: {enabled!r:.80}")
+    if not enabled:
+        return None
+    rel = on.get("release")
+    if isinstance(rel, str):
+        rel = rel.strip()
+    if not release_ok(rel):
+        raise SwitchUnknown(f"build_cip: cdn.json turns the Mapterhorn packs on with an invalid release {rel!r:.80}")
+    return rel
+
+
+def dem_switch(cache, online):
+    """The Mapterhorn pack release this run's heights read (None: the endpoint), resolved as a player's server does at
+    its start (earthd.main; build_lidarz / build_decisions do the same): BNGE_DEM_CDN if set, else cdn.json's "dem" ->
+    "bngmt" release (or "off"; switch_doc / dem_of_switch: unknown stops the run), written to the environment the
+    spawned unit workers inherit and to mtrelease in this process (its module may be imported already). Use it through
+    dem_scope. cip.code_inputs' "dem" and "lidar" hold dem.source_cache_id(): a build made without this (the endpoint's
+    id) is refused by every player whose switch turns the packs on (tq228). The CI's assembly (--expect-build, after
+    every shard and before the publish) reads the live switch again: a build of another switch is refused there."""
+    import mtrelease
+    if "BNGE_DEM_CDN" not in os.environ:
+        os.environ["BNGE_DEM_CDN"] = dem_of_switch(switch_doc(cache, online)) or "off"
+    env = os.environ["BNGE_DEM_CDN"].strip()
+    rel = None if env.lower() in ("", "off", "0", "none") else env
+    if rel is not None and not mtrelease.release_ok(rel):
+        rel = None                  # (mtrelease's own rule at its import)
+    mtrelease.MT_CDN_RELEASE = rel
+    return rel
+
+
+@contextlib.contextmanager
+def dem_scope(cache, online):
+    """dem_switch for one invocation: BNGE_DEM_CDN and mtrelease.MT_CDN_RELEASE as they were once it ends (a success,
+    --inputs-only, a failure), so a later main() in this interpreter reads its own switch and other cip.code_inputs()
+    callers keep their DEM input. Its unit workers have been spawned (and joined) inside it."""
+    import mtrelease
+    had, old = os.environ.get("BNGE_DEM_CDN"), mtrelease.MT_CDN_RELEASE
+    try:
+        yield dem_switch(cache, online)
+    finally:
+        if had is None:
+            os.environ.pop("BNGE_DEM_CDN", None)
+        else:
+            os.environ["BNGE_DEM_CDN"] = had
+        mtrelease.MT_CDN_RELEASE = old
 
 
 # --- the pin set: every weekly dataset's build, decided once for a build (see the docstring) --------------------------
@@ -764,6 +868,14 @@ def main(argv=None):
     layers = tuple(x for x in (a.layers or ",".join(WORLD_LAYERS if a.world else DEFAULT_LAYERS)).split(",") if x)
     if a.pins and a.write_pins:
         ap.error("--pins and --write-pins: one or the other")
+    # (before anything reads the heights' source id: the Builder's workers, cip.code_inputs; this invocation's alone)
+    with dem_scope(a.cache, a.online) as rel:
+        print(f"build_cip: DEM {'Mapterhorn packs ' + rel if rel else 'endpoint (no packs)'}", file=sys.stderr)
+        return run(a, layers)
+
+
+def run(a, layers):
+    """main's build, inside its DEM switch (dem_scope)."""
     import pagesdata
     pins = load_pins(a.pins) if a.pins else None
     # (the run's one decision of every weekly dataset, in every worker process too: the pin set's, else this run's own)
@@ -927,6 +1039,8 @@ def world(a, b, inputs, build, outdir, meta, layers, build_bnwt):
             except (OSError, ValueError, KeyError) as e:
                 raise SystemExit(f"build {build}: no readable record of shard 0 ({type(e).__name__}: {e})")
             inputs = plan["inputs"]
+            # (a DEM switch other than the records' is refused here: exit 1, SystemExit with a message; a shard
+            # of another switch exits 3 through --expect-build)
             if plan.get("build") != build or cip.build_id(inputs) != build \
                     or inputs.get("code") != cip.code_inputs(b.release):
                 raise SystemExit(f"build {build}: its records are of other code or another build")

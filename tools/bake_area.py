@@ -21,11 +21,6 @@ PASSES = 3                  # planning passes: cells short of something in one a
 SERVER = os.path.join(os.path.dirname(HERE), "server")
 sys.path.insert(0, SERVER)
 import npyguard  # noqa: E402,F401  (first: numpy's AVX-512 kernels held back before anything imports numpy)
-# (what it plans goes to other players: never with Hong Kong's measured heights or terrain, roadz.hk_cell, nor
-# Switzerland's cut cells, roadz.tlm_tags)
-os.environ["BNE_ROADZ_HK"] = "off"
-os.environ["BNE_HKDTM"] = "off"
-os.environ["BNE_ROADZ_TLM"] = "off"
 
 
 def _worker(args):
@@ -94,7 +89,24 @@ def _worker(args):
     return json.loads(json.dumps(md.versions(), sort_keys=True))
 
 
+def prepare_env(environ=None):
+    """The run's switches, put into environ (os.environ) at the run's start (Codex r279-flip3 #5: at import they leaked
+    into every test process that imports this module, turning the build switches on for the tests after it): what it
+    plans goes to other players, so never with Hong Kong's measured heights or terrain (roadz.hk_cell) nor
+    Switzerland's cut cells (roadz.tlm_tags); and the Experimental switches on by default as a default player's
+    launcher gives them (experimental.DEFAULT_ON, one set by hand kept). Called before any planning module is imported
+    (they read the switches at import) and before the pool starts (its spawned workers inherit the environment)."""
+    import experimental
+    environ = os.environ if environ is None else environ
+    environ["BNE_ROADZ_HK"] = "off"
+    environ["BNE_HKDTM"] = "off"
+    environ["BNE_ROADZ_TLM"] = "off"
+    experimental.apply_defaults(environ)
+    return environ
+
+
 def main():
+    prepare_env()                   # (first: before any planning import and the pool)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--bbox", help="S,W,N,E")
     ap.add_argument("--cache")

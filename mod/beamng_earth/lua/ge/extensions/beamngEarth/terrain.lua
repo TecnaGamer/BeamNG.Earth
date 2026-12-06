@@ -718,9 +718,13 @@ M.WET_LAYERS = { '^bngEarthGroundAsphalt', '^bngEarthGroundCobble', '^bngEarthGr
 -- (the strengths are plain numbers in the material's constants). The shader adds (2 t - 1) x strength of the detail and
 -- macro maps to the base value, then clamps:
 --   - the colour: real wet asphalt is darker (water fills the pores; only the far road, seen at a grazing angle, shines
---     with the sky). The macro colour map becomes the black PNG at strength 0.3 near / 0.2 at 100 m: the photo less
---     0.3 (broker wc15 against the rain photos b_2-b_4: roughness and AO alone left the road pale, the sky's reflection
---     outweighing them);
+--     with the sky). The macro colour map becomes the black PNG (UNORM, 0): the photo (sRGB, decoded to linear) less
+--     the strength in every channel, so only a small one (tq340, 2026-12-05): 0.3 (broker wc15: roughness and AO alone
+--     left the road pale) took a pale concrete tone (168,178,160) to green (85,106,64) and every asphalt tone under
+--     sRGB ~150 to black, as the channels clip one by one (players: green, yellow and red wet roads, black unlit ones).
+--     0.024 near / 0.02 at 100 m wet, half damp: darker by ~5 (pale) to ~17 (darkest paved tone) sRGB luma, the
+--     colour's max-min grows by under 3 (tests/test_terrain_wettone.lua). The shader has no multiply on the colour;
+--     the AO is one, but it also dims the sky's reflection the wet look rests on and needs a new macro pack;
 --   - the stock asphalt AO detail (mean 0.84) at its 0.8 near strength adds +0.54 and clamps the AO to 1 within the
 --     detail distance: it goes while wet (the tile layers' AO details are offsets about 0.45 and stay);
 --   - the roughness: 0.5 wet, 0.69 damp; the asphalt's roughness grain at 0.3 (it added +0.11).
@@ -734,14 +738,14 @@ M.WET_FIELDS = {
   [1] = {                                                         -- damp
     { 'roughnessBaseTex', 'bngEarth_base_h.png' },
     { 'baseColorMacroTex', M.WET_BLACK },
-    { 'baseColorMacroStrength', '0.15 0.1' },
+    { 'baseColorMacroStrength', '0.012 0.008' },
   },
   [2] = {                                                         -- wet
     { 'roughnessBaseTex', 'bngEarth_base_nm.png' },
     { 'roughnessDetailStrength', '0.3 0.1', layers = WET_A },
     { 'aoDetailStrength', '0 0', layers = WET_A },
     { 'baseColorMacroTex', M.WET_BLACK },
-    { 'baseColorMacroStrength', '0.3 0.2' },
+    { 'baseColorMacroStrength', '0.024 0.02' },
   },
 }
 local wetWant = 0

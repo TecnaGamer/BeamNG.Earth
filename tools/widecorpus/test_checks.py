@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from checks import Terrain, boundary_rings, fragments, lane_metrics, outline_metrics
+from checks import Terrain, audit_input, boundary_rings, fragments, lane_metrics, outline_metrics
 from common import HERE, REVAMPED, digest, places, read, save
 from compare import historical, isolate, pair, ranking, store_definition, worst_places, TILE_FIELDS, LANE_FIELDS, UNITS
 
@@ -64,6 +64,67 @@ class MeshChecks(unittest.TestCase):
         self.assertTrue(100 < got["double_owner_terrain_m2"] < 200, got)
         self.assertTrue(3 <= got["parapet_in_cw_m"] <= 8, got)
         self.assertNotIn("handover_lip_over_5mm", {k for k, v in got.items() if v})
+
+    def test_audit_input_carries_the_road_class_of_each_line(self):
+        """The CLS1 section (the clearance floor by the class of the lane under a structure): after NEAR (an auditor
+        from before audit version 10 reads NEAR right after the lines and stops), count, then length + class."""
+        import struct
+        terrain = Terrain.__new__(Terrain)
+        terrain.origin = np.array([0, 0])
+        terrain.z = np.zeros((2, 2))
+        terrain.mat = np.zeros((2, 2), int)
+        lines = [dict(level="ground", width=8., xy=[[0., 0.], [1., 0.]], cls="service"),
+                 dict(level="bridge", width=8., xy=[[0., 0.], [1., 0.]])]
+        near = [(4, 3, np.zeros((1, 3, 3)))]
+        with tempfile.TemporaryDirectory() as temp:
+            for given in (None, near):
+                audit_input(Path(temp) / "a.bin", [[0, 0], [1, 0], [1, 1], [0, 1]], terrain, [], lines, given)
+                blob = (Path(temp) / "a.bin").read_bytes()
+                self.assertEqual(blob[blob.index(b"CLS1"):], b"CLS1" + struct.pack("<I", 2) + b"\x07service" + b"\x00")
+                self.assertEqual(blob.count(b"CLS1"), 1)
+                if given:
+                    self.assertLess(blob.index(b"NEAR"), blob.index(b"CLS1"))
+
+    def test_m0_audit_judges_clearance_by_the_class_under_the_deck(self):
+        """Through checks.audit_input and the roadsys binary (parse): a motorway and a service road crossing on the
+        ground under a deck 4.1 m up, with the neighbours' tops (NEAR) written too: the motorway's cells short, the
+        service road's relieved (CLS1 read past NEAR); with no classes (as an input from before CLS1) every cell short."""
+        import os
+        import shutil
+        from checks import audit
+        from common import ROOT, TREE
+        if not shutil.which("cargo"):
+            self.skipTest("cargo needed for the audit binary")
+        target = ROOT / "bin/roadsys-target"
+        subprocess.run(["cargo", "build", "--release", "--quiet", "-j", "2", "--bin", "roadsys"],
+                       cwd=TREE / "native/roadsys", check=True, env={**os.environ, "CARGO_TARGET_DIR": str(target)})
+        terrain = Terrain.__new__(Terrain)
+        terrain.origin = np.array([-40, -40])
+        terrain.z = np.full((81, 81), 0.)
+        terrain.mat = np.zeros((81, 81), int)
+        quad = [[-30, -30], [30, -30], [30, 30], [-30, 30]]
+
+        def slab(z, up=True):
+            a, b, c, d = [-6, -6, z], [6, -6, z], [6, 6, z], [-6, 6, z]
+            return np.array([[a, b, c], [a, c, d]] if up else [[a, c, b], [a, d, c]], float)
+        entries = [(3, True, [(1, slab(4.6)), (0, slab(4.1, up=False))])]
+        near = [(0, 3, np.array([[[31, -6, 0.05], [35, -6, 0.05], [35, 6, 0.05]]], float))]
+
+        def run(classes):
+            lines = [dict(level="ground", width=8., xy=[[-40., 0.], [40., 0.]], cls=classes[0]),
+                     dict(level="ground", width=8., xy=[[0., -40.], [0., 40.]], cls=classes[1])]
+            with tempfile.TemporaryDirectory() as temp:
+                return audit(Path(temp), quad, terrain, entries, lines, target / "release/roadsys", near)
+        got = run(("motorway", "service"))
+        self.assertEqual(got["audit_version"], 10)
+        self.assertGreater(got["clearance_short_cells"], 10)
+        self.assertGreater(got["clearance_relieved_cells"], 10)
+        self.assertEqual(got["clearance_short_cells"] + got["clearance_relieved_cells"], got["under_structure_cells"])
+        self.assertNotIn("clearance_short_cells_lowfloor", got)
+        legacy = run(("", ""))
+        self.assertEqual(legacy["clearance_short_cells"], legacy["under_structure_cells"])
+        self.assertNotIn("clearance_relieved_cells", legacy)
+        self.assertEqual(run(("motorway", "primary")), legacy)
 
     def test_terrain_parity_and_holes(self):
         terrain = Terrain.__new__(Terrain)
@@ -148,6 +209,8 @@ class CorpusChecks(unittest.TestCase):
             pair(p, scene(None), scene(2.0))   # (results from before the version: 1)
         with self.assertRaises(ValueError):
             pair(p, scene(2.0), scene(3.0))
+        with self.assertRaises(ValueError):
+            pair(p, scene(9.0), scene(10.0))   # (10: the clearance floor by class, at every level)
 
     def test_missing_pair_is_reported(self):
         with tempfile.TemporaryDirectory() as d:

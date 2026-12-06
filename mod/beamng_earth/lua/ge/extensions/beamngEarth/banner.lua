@@ -14,7 +14,9 @@
 --   recovered  for RECOVERED_S after a lost / missing server came back ("BeamNG.Earth server connected")
 --   ok         hidden
 -- The edge guard (edgeguard.lua) adds a second line while it warns or holds the car at the edge of
--- the loaded ground, and raises the level.
+-- the loaded ground, and raises the level, only while the server does not answer (lost, or connected
+-- and not answering terrain requests). A server that answers while the next block is late gets the
+-- calm info line BUILDING_TEXT instead (tq187: a slow first visit read as a server failure).
 --
 -- Cost: nothing is built per frame unless an input changed (the text is cached by its inputs); one
 -- background draw-list rectangle and one AddText1 while visible, measured only when the text or the
@@ -42,6 +44,10 @@ M.enabled = true
 local clock = 0             -- s since the mod loaded (update's dt)
 local cur = { id = 'starting', level = 'info', text = '', visible = true }
 M.DROP_HOLD_TEXT = 'Waiting for collision to load here: the car is held in place'
+M.BUILDING_TEXT = {           -- the edge guard's modes while the server answers and the next block is late
+  warn = 'Next ground is still building',
+  hold = 'Next ground is still building: paused until it is ready',
+}
 M.DECK_TEXT = {               -- deckguard.lua's modes
   slow = 'Slowing down: the bridge ahead is still loading',
   wait = 'Waiting for the bridge ahead to load',
@@ -102,8 +108,9 @@ local EDGE_TEXT = {
 --   info.everConnected, info.attempts (net.lua)
 --   info.note, info.noteDetail  (noteOf of the server's last status)
 --   info.download    nil | the downloads in flight ('downloading 14 files · 1.1 MB/s', loadprogress.downloadText)
---   info.edge        nil | 'warn' | 'hold' (edgeguard), info.stuck: the server does not answer
---                    terrain requests (rather than: no server)
+--   info.edge        nil | 'warn' | 'hold' (edgeguard) while the server does not answer (core: not serverHealthy(true)),
+--                    info.stuck: connected, it does not answer terrain requests (rather than: no server)
+--   info.building    nil | 'warn' | 'hold' (edgeguard) while the server answers and the next block is late
 --   info.deck        nil | 'slow' | 'wait' | 'hold' (deckguard: a bridge ahead whose road tile has not come)
 --   info.restart     nil | the line of a world server restart under way (srvrestart.text), info.restartLevel its level
 --   t               s since the mod loaded
@@ -146,6 +153,12 @@ function M.compute(info, t)
     if M.LEVEL_RANK[want] > M.LEVEL_RANK[level] then level = want end
     if id == 'ok' then id = 'edge' end
   end
+  local bt = info.building and M.BUILDING_TEXT[info.building]
+  if bt and not e then          -- (the server answers: no red, no instruction; the game's pause says the rest)
+    text = (text ~= '') and (text .. '\n' .. bt) or bt
+    if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
+    if id == 'ok' then id = 'building' end
+  end
   if info.dropHold then         -- drophold.lua: a car dropped far away waits for its ground (the user, 2026-10-18)
     text = (text ~= '') and (text .. '\n' .. M.DROP_HOLD_TEXT) or M.DROP_HOLD_TEXT
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
@@ -157,15 +170,15 @@ function M.compute(info, t)
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
     if id == 'ok' then id = 'deck' end
   end
-  if info.download and (info.edge or info.dropHold or info.deck) then   -- (what the held car waits on: loadprogress.downloadText)
+  if info.download and (info.edge or info.building or info.dropHold or info.deck) then   -- (what the held car waits on: loadprogress.downloadText)
     local line = 'The world is ' .. info.download
     text = (text ~= '') and (text .. '\n' .. line) or line
   end
   return id, level, text
 end
 
-local KEYS = { 'net', 'session', 'everConnected', 'attempts', 'note', 'noteDetail', 'edge', 'stuck', 'dropHold', 'deck',
-  'restart', 'restartLevel' }
+local KEYS = { 'net', 'session', 'everConnected', 'attempts', 'note', 'noteDetail', 'edge', 'stuck', 'building', 'dropHold',
+  'deck', 'restart', 'restartLevel' }
 
 -- Did any input change since the text was built? (Compared field by field: nothing allocated.)
 local function changed(info)
@@ -192,7 +205,7 @@ function M.update(dt, info)
     else
       recoveredUntil = nil
     end
-  elseif id ~= 'edge' and id ~= 'starting' and id ~= 'drophold' and id ~= 'restart' then
+  elseif id ~= 'edge' and id ~= 'building' and id ~= 'starting' and id ~= 'drophold' and id ~= 'restart' then
     lastProblem = id
     recoveredUntil = nil
   end

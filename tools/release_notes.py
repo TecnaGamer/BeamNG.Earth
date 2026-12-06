@@ -6,6 +6,9 @@ section first written for 1.8.1-beta).
 
     python3 tools/release_notes.py 1.8.2-beta > .claude/work/release_notes_1.8.2-beta.md
     python3 tools/release_notes.py --launch-only 1.8.2-beta     # just the launch steps (the release workflow)
+
+Every release: update the README's direct download links (its TLDR table) to the new version, and check each link
+returns 200 after the assets are published (the last release step). The table is not generated here.
 """
 import argparse
 import os
@@ -31,7 +34,9 @@ def changelog_section(version, text=None):
         with open(CHANGELOG, encoding="utf-8") as f:
             text = f.read()
     number, _, kind = version.partition("-")
-    head = re.compile(r"^## " + re.escape(number) + (r" " + re.escape(kind) if kind else "") + r"\b.*$", re.M)
+    # exact release kind: "1.11.1" must not take the "## 1.11.1 beta" section (its downloads are v1.11.1-beta, not v1.11.1)
+    tail = r" " + re.escape(kind) + r"(?:[ \t]+\(.*)?[ \t]*" if kind else r"(?:[ \t]+\(.*)?[ \t]*"  # then only the optional "(date)"
+    head = re.compile(r"^## " + re.escape(number) + tail + r"$", re.M)
     m = head.search(text)
     if not m:
         raise SystemExit(f"CHANGELOG.md has no section for {version}")

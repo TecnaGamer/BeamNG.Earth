@@ -436,6 +436,20 @@ do
   local far = { share = 1, spread = { 6, 9 }, cal = { BALT.cal[1], { 130, 150, 250, 262, 273, 293 }, BALT.cal[3], BALT.cal[4] } }
   seasonlook.update(true, 39.29, 14, far)
   T.check(B.status().leaf == far and B.status().leafDay == nil, 'a teleport: the new place\'s calendar')
+  -- the server restarted with Leaf cycle off (Winter still on): no calendar in the new session; the cached calendar
+  -- and its day are dropped, the trees placed from then on by the season's amount (Codex r279-weather P2)
+  B.map(shape, 0.5)
+  T.check(B.status().leafDay == d, 'the new calendar\'s day taken at the next tree')
+  seasonlook.update(true, 39.29, 14, nil)
+  T.check(B.status().leaf == nil and B.status().leafDay == nil, 'Leaf cycle off: the calendar and its day cleared')
+  B.map(shape, 0.5)
+  T.check(B.status().leaf == nil and B.status().leafDay == nil and B.status().amount ~= nil,
+    'Leaf cycle off: the next tree by the season\'s amount')
+  B.setLeaf(far)
+  B.setLeaf({ share = 1 })
+  T.check(B.status().leaf == nil, 'a calendar without its rows: none')
+  seasonlook.update(true, 39.29, 14, far)
+  T.check(B.status().leaf == far, 'a calendar again: taken')
   seasonlook.restore()
   T.check(B.status().leaf == nil, 'the level ended: no calendar')
   seasonlook.setSnow(nil)

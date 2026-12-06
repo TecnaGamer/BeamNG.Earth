@@ -197,11 +197,23 @@ def cache_dir_arg(given, dd=None):
     return path if isinstance(path, str) and path else None
 
 
+def options_cache(extra, default):
+    """(the download cache a server started with options extra uses, whether they say --offline), from earthd's own
+    parse of them (server_profile; tq259 round 7 own pass: a scan of their text missed "--cache-d X" and "--off"):
+    their --cache-dir in any form earthd takes, home expanded, relative to its folder ROOT, else default. Options earthd
+    refuses: (default, True): offline, nothing is fetched for a command that never serves (both supervisors exit on the
+    refusal; tq259 round 8, Codex r259j #3)."""
+    import overturepick
+    parsed = server_profile("", [str(x) for x in extra])
+    if parsed.refused is not None or parsed.args.cache_dir is None:
+        return overturepick.cache_dir_of([], default, ROOT), parsed.refused is not None or bool(parsed.args.offline)
+    return os.path.abspath(os.path.join(ROOT, os.path.expanduser(parsed.args.cache_dir))), bool(parsed.args.offline)
+
+
 def pick_cache_dir(given, extra, dd=None):
     """The download cache the server will use, without saving anything (cache_dir_arg saves), by the server's own
-    rules (overturepick.cache_dir_of: the last --cache-dir in its options, relative to its folder ROOT), else
+    rules (options_cache: the --cache-dir earthd's parse of its options takes, relative to its folder ROOT), else
     --cache-dir (given), else the saved folder, else the server's default."""
-    import overturepick
     default = apppaths.default_cache_dir()
     if given is not None and given.strip().lower() not in ("", "default"):
         default = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
@@ -209,34 +221,36 @@ def pick_cache_dir(given, extra, dd=None):
         saved = app_settings(dd).get("cacheDir")
         if isinstance(saved, str) and saved:
             default = saved
-    return overturepick.cache_dir_of(extra, default, ROOT)
+    return options_cache(extra, default)[0]
 
 
 def overture_pick(args):
     """The map data's Overture release for this app session (server/overturepick.py), decided once: started now, in a
     thread of its own, while the start goes on; the first server start takes it (waiting overturepick.PICK_S from now
-    at most) and every restart gets the same. None when it cannot be made (the server's own default then)."""
+    at most) and every restart gets the same. None when it cannot be made (the server's own default then) or for a
+    command earthd refuses (tq259 round 8, Codex r259j #3: "-- --help" started a Pick that fetched the switch file)."""
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
         import overturepick
         extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+        if server_profile("", RECOMMENDED + list(extra)).refused is not None:
+            return None     # (a command earthd refuses or answers with --help never serves: no Pick, nothing fetched)
         return overturepick.Pick(pick_cache_dir(getattr(args, "cache_dir", None), extra),
-                                 offline="--offline" in extra)
+                                 offline=options_cache(extra, None)[1])     # (earthd's parse: "--off" too)
     except Exception as e:              # (never in the way of a start)
         say(f"(map data release: the build's own: {type(e).__name__}: {e})")
         return None
 
 
-def clear_cache(extra):
+def clear_cache(given):
     """--clear-cache (GitHub #1081: deleting the cache's many small files took a player very long): the download cache
-    the server is about to use (its --cache-dir in extra, else the default) moved aside at once (cache.clear_all); the
-    server deletes it in the background after it starts. Only while no server runs (the caller checked the port)."""
-    path = apppaths.default_cache_dir()
-    for i, a in enumerate(extra):
-        if a == "--cache-dir" and i + 1 < len(extra):
-            path = extra[i + 1]
-        elif a.startswith("--cache-dir="):
-            path = a.split("=", 1)[1]
+    the server is about to use (given: its --cache-dir as earthd's own parse of the final argv took it, else the
+    default) moved aside at once (cache.clear_all); the server deletes it in the background after it starts. Only while
+    no server runs (the caller checked the port). given is resolved by earthd's rules (home expanded, relative to its
+    folder ROOT), no longer by a scan of the options' text (tq259 round 7 own pass: "--cache-d X", "--cache-dir=~/c" or a
+    relative folder from another cwd cleared another folder than the server's)."""
+    path = apppaths.default_cache_dir() if given is None else \
+        os.path.abspath(os.path.join(ROOT, os.path.expanduser(given)))
     sys.path.insert(0, os.path.join(ROOT, "server"))
     try:
         import cache as cachemod
@@ -250,6 +264,64 @@ def clear_cache(extra):
 
 # --- the server -----------------------------------------------------------------------------------
 
+def taskkill_tree(pid, timeout=10):
+    """Windows: stop pid with its process tree (taskkill /T /F), threadless and bounded (tq259 round 16, Codex r259t
+    P2-1): one Popen with stdin/stdout/stderr DEVNULL and a wait with a deadline. Not subprocess.run(capture_output=
+    True): CPython 3.12 starts a reader thread per PIPE on Windows before it checks the timeout, and run()'s
+    communicate() after a timeout has no deadline; on the parent watcher's path either kept the stop from its _exit.
+    After the timeout: the taskkill itself is killed and waited for once more (1 s), never without a deadline.
+    Returns taskkill's exit code only when it finished on its own within the deadline; None when it was not started
+    or timed out, whatever the cleanup then did (round 17, Codex r259w P3-1: the killed taskkill's own code read as
+    completion and the caller waited 15 s / 10 s more for a target taskkill never stopped)."""
+    try:
+        p = subprocess.Popen(["taskkill", "/T", "/F", "/PID", str(pid)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError):
+        return None
+    try:
+        return p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            p.kill()
+            p.wait(timeout=1)               # (reap it; its code is not taskkill's verdict on the target)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return None
+
+
+def _aside_channel():
+    """A way to say the parent watcher's lines that never blocks or starts anything on the watcher's own path (tq259
+    round 9, Codex r259n P2 #3; round 6, r259e #1 before it): a queue drained by a thread of its own, started here,
+    BEFORE the watcher, so the watcher's stop (killpg / taskkill, the retry's notice) only puts a line on a queue
+    (SimpleQueue.put: no lock to wait on, no thread start: a Thread.start waits for the new thread, which a stalled
+    process may never schedule, and held the stop from its _exit). A console that blocks holds only the drain; a line
+    that cannot be written, or a drain that could not be started, is lost; the stop is not. Returns aside(text);
+    aside(None) ends the drain (the watcher's last word)."""
+    import queue
+    lines = queue.SimpleQueue()
+
+    def drain():
+        while True:
+            text = lines.get()
+            if text is None:
+                return
+            try:
+                print(text, flush=True)
+            except Exception:
+                pass
+    try:
+        threading.Thread(target=drain, name="watch-parent-log", daemon=True).start()
+    except Exception:               # (no thread to be had: the lines are lost, the stop goes on)
+        pass
+
+    def aside(text):
+        try:
+            lines.put(text)
+        except Exception:           # (MemoryError: the line is lost)
+            pass
+    return aside
+
+
 def watch_parent(world_server=False):
     """The server's guard: it ends (with its worker processes) when the launcher that started it is gone, e.g. its
     terminal closed (SIGHUP) or it was killed. A server left behind kept the port, so the next start's server could
@@ -261,6 +333,7 @@ def watch_parent(world_server=False):
     if parent <= 0:
         return
     import threading
+    aside = _aside_channel()        # (made here, before the watcher: it starts no thread of its own, round 9)
 
     def gone():
         if IS_WIN:
@@ -296,8 +369,7 @@ def watch_parent(world_server=False):
                 # Access denied or a failed wait does not establish that the
                 # launcher exited. Retry without killing a possibly live session.
                 if not warned:
-                    print(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying",
-                          flush=True)
+                    aside(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying")
                     warned = True
                 time.sleep(2)
         while os.getppid() == parent:
@@ -305,28 +377,183 @@ def watch_parent(world_server=False):
         return True
 
     def run():
-        if gone():
-            print("[BeamNG.Earth] the launcher is gone: the world server stops", flush=True)
-        if IS_WIN:
-            if world_server:
-                cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
-                                           name="server-stop", daemon=True)
-                cleanup.start()
-                cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True)
-        else:
-            os.killpg(os.getpgid(0), signal.SIGTERM)
-        time.sleep(10)
-        os._exit(1)
+        # (the stop first, its line after it: no thread is started and nothing is printed before the group's signal
+        # (Linux) or the bounded taskkill (Windows), tq259 round 7, Codex r259f #4 / design review r259g: a
+        # Thread.start waits for the new thread, a console can block; the line is put on the aside channel once the
+        # kill is sent, and no thread is started on this path at all, round 9, Codex r259n P2 #3)
+        parent_gone = gone()
+        line = "[BeamNG.Earth] the launcher is gone: the world server stops" if parent_gone else None
+        try:            # (whatever the tree's stop raises, _exit below is reached: tq259 round 6 own pass)
+            if IS_WIN:
+                try:            # (dev's drain only when the launcher ASKED for the stop (gone() False): on its death
+                    # the taskkill is first, no thread before it, tq259 round 8, Codex r259j #2: a Thread.start that
+                    # stalls skipped the join and the kill)
+                    if world_server and not parent_gone:
+                        cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
+                                                   name="server-stop", daemon=True)
+                        cleanup.start()
+                        cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
+                except Exception:
+                    pass
+                try:            # (bounded and threadless: a taskkill that never returns cannot keep _exit away,
+                    # its output is not read, round 16)
+                    taskkill_tree(os.getpid(), timeout=10)
+                except Exception:
+                    pass
+            else:
+                try:
+                    os.killpg(os.getpgid(0), signal.SIGTERM)
+                except Exception:
+                    pass
+            if line:
+                aside(line)
+            aside(None)         # (the drain's end: after the line, nothing more to say)
+            time.sleep(10)
+        finally:
+            os._exit(1)
 
     threading.Thread(target=run, name="watch-parent", daemon=True).start()
 
 
+PDEATH_SIG = getattr(signal, "SIGUSR2", None)    # the kernel's word that the launcher died (arm_parent_death)
+PR_SET_PDEATHSIG = 1
+_PDEATH = {}                # "prev": the signal's handler before arm_parent_death, "mask": the signal mask it inherited
+                            # (disarm puts both back)
+
+
+def _launcher_pid():
+    try:
+        return int(os.environ.get("BNGEARTH_PARENT") or 0)
+    except ValueError:
+        return 0
+
+
+def _set_pdeathsig(sig):
+    """prctl(PR_SET_PDEATHSIG, sig) (Linux; 0 disarms); True when the kernel took it."""
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        return libc.prctl(PR_SET_PDEATHSIG, int(sig), 0, 0, 0) == 0
+    except (OSError, AttributeError, ValueError, TypeError):
+        return False
+
+
+def arm_parent_death():
+    """Linux, the packaged server's guard from its first line (run_server, before `import earthd`; tq259 round 4,
+    Codex r259c #2): the kernel sends PDEATH_SIG when the launcher dies (prctl PR_SET_PDEATHSIG), with no thread, so
+    earthd's one-thread cores' split keeps its precondition and nothing from here to START_GUARD (the import, the
+    argument and settings reads, a settings file that blocks on open, the split) can outlive the launcher (dev
+    started its watch thread here). The kernel sends it when the launcher's *thread* that started this server ends
+    (a restart started from a short-lived thread) as well as when the launcher dies: the handler stops the server only
+    when its parent is no longer the launcher (BNGEARTH_PARENT). A launcher already gone when this is armed stops it
+    at once. disarm_parent_death at START_GUARD hands over to the watch thread (dev's, which lets the log drain).
+    Returns True when armed (False: run_server starts dev's watch thread instead, never no guard).
+    The stop is killpg and _exit only (round 5, Codex r259d #2: no print or flush in the death path, a full or
+    blocked stdout pipe never holds it). Its limits (residual, tq259 round 6, Codex r259e #1, kept with this guard):
+    (1) Python runs the handler between bytecodes of the main thread, so one long native call there before
+    START_GUARD (a numpy or earthfast call, a blocking open) delays the stop until it returns; (2) the window before
+    this runs (the bootloader and the launcher's own imports) has no guard at all. The player's cost in either: a
+    server left behind for that long, holding the port (the next start's port check says so and asks to close it).
+    A strict guarantee would need a helper process blocked on a launcher-owned pipe (EOF when the launcher dies), in
+    the server's process group, passed through every start and restart, with its own TERM-then-KILL (earthd's TERM
+    handler is deferred by the same native call): more than this round could build and prove, so not done. Round 7
+    (tq259 round 13) designed it and Codex's design review r259g cut it: the group would be disarmed at the leader's
+    reap while workers may live, a reserved group id does not prove the helper can act, the restart has more than one
+    owner of self.proc, and a host /bin/sh under the AppImage/Steam runtime is a new dependency. Kept: this guard and
+    the watcher, whose stop sends the group's signal before any thread start or print (Windows: taskkill bounded at
+    10 s, _exit in finally). Residuals (player cost: a server or worker left behind holding the port, the next start's
+    port check asks to close it): the bootloader window before this runs; a native call holding the GIL delays the
+    Python watcher indefinitely, also after START_GUARD with the port open; workers that outlive the server; Windows
+    taskkill's process creation is outside its timeout, and _exit after a timeout can leave descendants; Windows names
+    the launcher by its pid (BNGEARTH_PARENT): a launcher gone before the watcher's first OpenProcess, or during its
+    retry after a denied one, whose pid another process took by then, is watched as that process (never stopped)."""
+    parent = _launcher_pid()
+    if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
+        return False
+
+    def stop():
+        try:
+            os.killpg(os.getpgid(0), signal.SIGTERM)    # (its own session: start_server's start_new_session)
+        finally:
+            os._exit(1)
+
+    def on(signum, frame):
+        if os.getppid() != parent:
+            stop()
+    try:
+        _PDEATH["prev"] = signal.signal(PDEATH_SIG, on)
+        # (a mask is inherited across fork and exec: a launcher thread with SIGUSR2 blocked would leave it pending;
+        # the inherited mask is kept for disarm to put back, so the worker processes inherit what the server did)
+        _PDEATH["mask"] = signal.pthread_sigmask(signal.SIG_UNBLOCK, {PDEATH_SIG})
+    except (OSError, ValueError, AttributeError):
+        _put_back()
+        return False
+    if not _set_pdeathsig(PDEATH_SIG):     # (the kernel never took it: nothing to turn off)
+        _put_back()
+        return False
+    if os.getppid() != parent:          # (gone before it was armed: the kernel sends nothing for that)
+        stop()
+    return True
+
+
+def disarm_parent_death():
+    """START_GUARD's hand-over: the watch thread runs now (watch_parent), the kernel's signal is off again, then the
+    signal mask the server inherited and the handler before are put back (the worker processes, started after this,
+    never inherit the handler). True when all of that held (or nothing was armed). False is an error: when the
+    kernel's signal could not be turned off the handler (the launcher check) and the unblocked signal STAY, since the
+    default SIGUSR2 action would end the server when a launcher thread ends (round 5, Codex r259d #2)."""
+    if "prev" not in _PDEATH:
+        return True
+    if not _set_pdeathsig(0):
+        return False
+    return _put_back()
+
+
+def _put_back():
+    """The inherited mask of PDEATH_SIG and its handler before arm_parent_death back; True when both held."""
+    if "prev" not in _PDEATH:
+        return True
+    prev, mask, ok = _PDEATH.pop("prev"), _PDEATH.pop("mask", None), True
+    try:
+        if mask is not None and PDEATH_SIG in mask:
+            signal.pthread_sigmask(signal.SIG_BLOCK, {PDEATH_SIG})
+    except (OSError, ValueError, AttributeError):
+        ok = False
+    try:
+        signal.signal(PDEATH_SIG, signal.SIG_DFL if prev is None else prev)
+    except (OSError, ValueError, TypeError):
+        ok = False
+    return ok
+
+
 def run_server(argv):
-    """In this process: server/earthd.py with argv (the --server mode of the packaged app)."""
-    watch_parent(world_server=True)
+    """In this process: server/earthd.py with argv (the --server mode of the packaged app). The guard that ends it
+    when its launcher is gone, from its first line: Windows, the parent watch thread before `import earthd`, as dev
+    (the split there is the process's mask, whatever its threads); Linux, the kernel's parent-death signal (no thread:
+    arm_parent_death), then by earthd.main right after its cores' split (START_GUARD) the watch thread, which the
+    split wants after it (tq259: cpupin.start_split puts the split on the whole process while it has one thread).
+    The guard is first, before the CA discovery too (round 5, Codex r259d #2); a Linux signal that cannot be armed is
+    dev's watch thread at once (the split is then dev's one class: two threads), never no guard."""
+    armed = False
+    if IS_WIN:
+        watch_parent(world_server=True)
+    else:
+        try:
+            armed = arm_parent_death()
+        except Exception:               # (a surprise arming is not armed: the watch thread, never a server unguarded)
+            armed = False
+        if not armed:
+            watch_parent(world_server=True)
+    ensure_ca_certs()
     sys.path.insert(0, os.path.join(ROOT, "server"))
     import earthd
+    if armed:
+        def guard():
+            watch_parent(world_server=True)
+            if not disarm_parent_death():
+                print("[BeamNG.Earth] the parent-death signal could not be turned off: its launcher check stays",
+                      flush=True)
+        earthd.START_GUARD = guard
     sys.argv = ["earthd"] + argv
     earthd.main()
 
@@ -350,7 +577,145 @@ def telemetry_on():
     return os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
 
 
-def ground_square_setting(user_dir):
+SNAPSHOT_ENV = "BNGEARTH_SETTINGS_SNAPSHOT"     # (cpupin.SNAPSHOT_ENV, for when cpupin cannot load: a test keeps them one)
+class _Refused(Exception):
+    """earthd's parser refusing a command, or answering its --help: (text, exit status) as earthd would print them."""
+
+
+def _probe_class():
+    """earthargs.build_parser's parser class for a supervisor: what earthd would print and exit with is raised."""
+    class Probe(argparse.ArgumentParser):
+        def error(self, message):
+            raise _Refused(f"{self.format_usage()}{self.prog}: error: {message}\n", 2)
+
+        def exit(self, status=0, message=None):
+            raise _Refused(message or "", status)
+
+        def print_help(self, file=None):
+            raise _Refused(self.format_help(), 0)
+    return Probe
+
+
+class ServerArgs(tuple):
+    """server_profile's result: user_dir (the supervisor's own --user-dir token: its folder joined to its cwd, the
+    components kept), profile (the folder the server serves, absolute, components kept; None when refused), args
+    (earthd's parsed options, cache_dir and telemetry None when not given; None when refused), refused (the text earthd
+    would print instead of serving: its error, its --help, or a Windows folder no start can name; else None) and
+    status (the exit status that goes with it)."""
+    __slots__ = ()
+    user_dir = property(lambda s: s[0])
+    profile = property(lambda s: s[1])
+    args = property(lambda s: s[2])
+    refused = property(lambda s: s[3])
+    status = property(lambda s: s[4])
+
+
+def server_profile(user_dir, options, root=None):
+    """ServerArgs of the command ["--user-dir", <user_dir>] + options (RECOMMENDED, the player's forwarded options and
+    the appended ones: the final argv after the supervisor's folder), parsed with earthd's own option table
+    (earthargs.build_parser; tq259 round 7, design review r259g F5): the player's options are never rewritten, the
+    folder served is the one earthd's argparse takes (the last --user-dir in any form it accepts, none after a "--"),
+    and a command earthd refuses or answers with --help is refused here, so no supervisor reads or prepares a folder
+    for a server that never serves it. A relative folder among the player's options is the child's (it runs in ROOT;
+    before round 7 it was the supervisor's cwd's, rewritten); the supervisor's own folder is joined to its cwd. No
+    abspath/normpath: "/bin/.." is the folder the kernel opens through the link (/usr), not "/". On Windows a folder
+    relative to a drive's own current folder ("D:profile") is refused (the supervisor and the server could resolve it
+    differently); UNC and "\\\\?\\" paths are kept as given."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import earthargs
+    import functools
+    own = os.path.join(os.getcwd(), user_dir) if user_dir else user_dir
+    ap = earthargs.build_parser(earthargs.LIGHT, parser_class=functools.partial(_probe_class(), prog="earthd"))
+    ap.set_defaults(cache_dir=None, telemetry=None)     # (given or not: the supervisors' decisions on them)
+    try:
+        args = ap.parse_args(["--user-dir", own] + [str(x) for x in options])
+        try:                    # (earthd.run's own refusals, before it fetches anything: the same text and status)
+            bad = apppaths.drive_relative_problem(args.cache_dir) if args.cache_dir is not None else None
+        except Exception:
+            bad = None
+        if bad:
+            ap.error(f"--cache-dir: {bad}")
+        lay = earthargs.layout_problem(args, earthargs.LIGHT)
+        if lay:
+            ap.error(lay)
+    except _Refused as e:
+        return ServerArgs((own, None, None, e.args[0], e.args[1]))
+    except Exception as e:      # (a converter failing otherwise: earthd's start would end in the same exception)
+        return ServerArgs((own, None, None, f"earthd: error: {type(e).__name__}: {e}\n", 1))
+    served = args.user_dir
+    if IS_WIN:      # (the raw tokens, before any join, on any drive: tq259 round 8, Codex r259j #5: the old check of
+        import ntpath   # the joined folder passed "C:profile" when ROOT was on C:, the join having made it absolute)
+        for raw in (user_dir, served):
+            if raw and ntpath.splitdrive(raw)[0] and not ntpath.isabs(raw):
+                return ServerArgs((own, None, None, f"earthd: error: --user-dir {raw}: a folder relative to "
+                                   "a drive's current folder; give the full path\n", 2))
+    if served:
+        served = os.path.join(ROOT if root is None else root, served)
+    return ServerArgs((own, served, args, None, None))
+
+
+def reports_on(parsed, env=None):
+    """Whether a server started with these parsed options (ServerArgs.args) in env (default server_base_env(): the
+    child's base) sends usage reports at all: earthd's own rule, earthargs.reports_allowed (--telemetry on, not
+    --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8: CI and BNE_TELEMETRY were left out); the
+    welcome page's choice still gates every report (telemetry.choices). The startup lines say this (tq259 round 7 own
+    pass: a player's "--telemetry off" was shown as on)."""
+    if parsed is None:
+        return False
+    import earthargs        # (server/ is on the path: parsed came from server_profile)
+    return earthargs.reports_allowed(getattr(parsed, "telemetry", None), getattr(parsed, "offline", False),
+                                     server_base_env() if env is None else env)
+
+
+def server_options(user_dir, extra, telemetry=None):
+    """(ServerArgs, options): the server's options after its --user-dir for this start (RECOMMENDED, then the
+    player's extra, then "--telemetry on" when telemetry (default telemetry_on()) and the parsed options neither
+    say --offline nor give --telemetry), and the ServerArgs of that final argv."""
+    options = RECOMMENDED + list(extra)
+    first = server_profile(user_dir, options)
+    if first.refused is not None:
+        return first, options
+    if (telemetry_on() if telemetry is None else telemetry) and not first.args.offline and first.args.telemetry is None:
+        options = options + ["--telemetry", "on"]
+        return server_profile(user_dir, options), options
+    return first, options
+
+
+def served_folder(user_dir, extra):
+    """The folder a server started with these options serves (server_options' profile; None when earthd refuses)."""
+    return server_options(user_dir, extra)[0].profile
+
+
+def start_settings(user_dir):
+    """(settings, ok, text): the settings file read once for a server start (experimental.read_settings: {} when absent or
+    unreadable), the one dict the ground grid, the Experimental switches, the Ground's source and the restart page's
+    start view are all applied from (tq259: a file saved between two reads gave a server env and a START_ENV of
+    different files). The dict is {} also when the reader cannot be loaded or raises (round 4, Codex r259c #3: None
+    let each helper read for itself, a newer file); ok is False then, only for the log line (start_server): the
+    restart page's START_ENV is of the same {} (what the server got; the cliff workers read it, not the file).
+    The server gets this same dict (cpupin.SNAPSHOT_ENV, start_server) and reads no file of its own (round 5, Codex
+    r259d #3); a dict too large for that variable is {} here too, so the start keeps one view. text is that
+    variable's value, the one serialization the dict was checked with: start_server publishes it as it is, never a
+    second serialization that could fail where this one did not (round 17, Codex r259w P3-4: the 2 m grid applied and
+    "{}" published, so Performance cores became Auto)."""
+    try:
+        here = os.path.join(ROOT, "server")
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import experimental
+        import cpupin
+        d = experimental.read_settings(user_dir)
+        if not isinstance(d, dict):
+            return {}, False, "{}"
+        text, fits = cpupin.snapshot_text(d)
+        return (d, True, text) if fits else ({}, False, "{}")
+    except Exception:
+        return {}, False, "{}"
+
+
+def ground_square_setting(user_dir, settings=None):
     """The terrain block's square the player's settings page chose (cpupin.player_settings' ground_square: "2" for
     the lighter ground of the Low and Medium presets), or None (1 m, the server's default). Read at every server start:
     a change on the page holds from the next one (the block size is fixed for a server's run)."""
@@ -359,37 +724,43 @@ def ground_square_setting(user_dir):
         if here not in sys.path:
             sys.path.insert(0, here)
         import cpupin
-        return cpupin.player_settings(user_dir).get("ground_square")
+        return cpupin.player_settings(user_dir, d=settings).get("ground_square")
     except Exception:           # (an unreadable file: the default)
         return None
 
 
-def experimental_env(user_dir, env):
+def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py: the BNE_* build switches the player turned
     on) into env, the server's environment, before it starts: its modules read them at import, in every process alike.
-    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); one set by hand
-    stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
+    A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); a default-on switch
+    (experimental.DEFAULT_ON) adds its on-values unless the file says off; one set by hand stays. Read at every server start: a change on the page holds from the next one. Returns the ids turned on."""
     try:
         here = os.path.join(ROOT, "server")
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
-        ids = experimental.apply(env, user_dir)
-    except Exception as e:      # (an unreadable file: the defaults)
-        say(f"The experimental settings were not read ({type(e).__name__}: {e}); they stay off.")
-        return []
+        ids = experimental.apply(env, user_dir, d=settings)
+    except Exception as e:      # (an unreadable file: the defaults, the default-on switches too)
+        say(f"The experimental settings were not read ({type(e).__name__}: {e}); the defaults apply.")
+        try:
+            import experimental
+            experimental.apply_defaults(env)
+            return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
+        except Exception as e2:     # (experimental itself not importable: nothing can apply them)
+            say(f"The experimental switches could not be set up ({type(e2).__name__}: {e2}); they are all off.")
+            return []
     if ids:
         say("Experimental features on (the settings page): " + ", ".join(ids))
     return ids
 
 
-def ground_source_env(user_dir, env):
+def ground_source_env(user_dir, env, settings=None):
     """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
     the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
     hand stays. Read at every server start."""
     try:
         import experimental         # (experimental_env put the server folder on the path)
-        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
+        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir) if settings is None else settings)
     except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
         off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
         say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
@@ -407,16 +778,29 @@ def _srvrestart():
     return srvrestart
 
 
-def restart_env(user_dir, env, times=()):
+def restart_env(user_dir, env, times=(), settings=None):
     """The server's environment (its settings applied) marked as one this launcher starts again when it asks
     (srvrestart.ENV: the settings page's "Restart world server"), with what was applied here (srvrestart.START_ENV:
     the page shows the button when one differs from the player's settings; the ones set by hand in this launcher's own
     environment are left out) and the restarts so far (times: the server refuses one this launcher would not honour)."""
     try:
         import experimental         # (experimental_env put the server folder on the path)
-        _srvrestart().supervisor_env(env, experimental.read_settings(user_dir), base_env=os.environ, times=times)
+        _srvrestart().supervisor_env(env, experimental.read_settings(user_dir) if settings is None else settings,
+                                     base_env=server_base_env(), times=times)   # (BNGE_SERVER_ENV's hand-set
+        # names too: one base for every decision, tq259 round 8, Codex r259j #6/#7)
     except Exception as e:          # (no button then; the server runs as before)
+        clear_restart_marks(env)
         say(f"(the restart button is off: {type(e).__name__}: {e})")
+
+
+RESTART_MARKS = ("BNGEARTH_RESTARTABLE", "BNGEARTH_START_SETTINGS", "BNGEARTH_RESTART_TIMES")   # (srvrestart's)
+
+
+def clear_restart_marks(env):
+    """No restart marks in env (srvrestart.ENV, START_ENV, TIMES_ENV): a failed publication leaves none, inherited or
+    partial, so the server is plainly not restartable (tq259 round 7, design review r259g F1)."""
+    for k in RESTART_MARKS:
+        env.pop(k, None)
 
 
 class RestartingServer:
@@ -430,6 +814,8 @@ class RestartingServer:
         self.limiter = limiter or _srvrestart().Limiter()   # (start() hands its times to the server: TIMES_ENV)
         self.stopping = False           # (stop_server: an exit now is the end, never restarted)
         self.restarts = 0
+        self._claim = threading.RLock()     # (one decision per generation's exit, whoever observes it: _again)
+        self._ended = None                  # (the generation whose exit was decided as the end)
         self.proc = start()
 
     @property
@@ -444,19 +830,43 @@ class RestartingServer:
         return self.proc.kill()
 
     def poll(self):
-        code = self.proc.poll()
-        if code is None or self._again(code):
+        proc = self.proc
+        code = proc.poll()
+        if code is None or self._again(code, proc, block=False):
             return None
         return code
 
     def wait(self, timeout=None):
         while True:
-            code = self.proc.wait(timeout)
-            if not self._again(code):
+            proc = self.proc
+            code = proc.wait(timeout)
+            if not self._again(code, proc):
                 return code
 
-    def _again(self, code):
-        """The server exited with code: started again when it asked (True), else False."""
+    def _again(self, code, proc=None, block=True):
+        """The server generation proc (default the published one) exited with code: started again when it asked
+        (True), else False. Decided once per generation, under the claim lock, by the first observer (poll or wait on
+        any thread, tq259 round 9, Codex r259n P3 #4: two observers of one exit both started a server, the second
+        published over the first, which then ran unowned): a later observer of the same generation gets the decision
+        (True: its successor is published; False: the end), never a second start or notice. block=False (poll): while
+        another thread decides it (the port wait PORT_FREE_S, the whole start_server) True at once, a server not
+        ended yet: the game loop's or wait_server_ready's poll never waits for another observer's restart (own pass)."""
+        proc = self.proc if proc is None else proc
+        if not self._claim.acquire(blocking=block):
+            return True
+        try:
+            if self.proc is not proc:       # (another observer restarted this generation: its successor runs)
+                return True
+            if self._ended is proc:         # (another observer decided it is the end)
+                return False
+            again = self._restart(code)
+            if not again:
+                self._ended = self.proc     # (the end of this generation, or of a successor stopped as published)
+            return again
+        finally:
+            self._claim.release()
+
+    def _restart(self, code):
         sr = _srvrestart()
         if self.stopping or not sr.wants_restart(code):
             return False
@@ -471,6 +881,9 @@ class RestartingServer:
         while server_port_busy(self.port) and time.monotonic() < deadline:
             time.sleep(0.25)
         self.proc = self.start()
+        if self.stopping:           # (stop_server ran during the start, on the old proc: this one is stopped too,
+            stop_server(self.proc)  # never left running unowned, tq259 round 8, Codex r259j #1)
+            return False
         if self.log_path:
             threading.Thread(target=self._follow, args=(self.proc,), name="server-restart", daemon=True).start()
         return True
@@ -479,12 +892,12 @@ class RestartingServer:
         """Linux: anything left of the old server's process group (its workers end with it, srvrestart.finish; this is
         only for one that did not) killed before the new server takes the port. Windows: the old server stopped its
         workers itself (a process id there may already be another program's)."""
-        if IS_WIN:
-            return
-        try:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-        except (OSError, AttributeError, TypeError):
-            pass
+        # Linux: no sweep (tq259 round 7, design review r259g F4): this runs after the old server was reaped, when its
+        # pid no longer names its group for sure (a group whose members all ended frees the number, and a new session
+        # leader can take it), so a killpg could reach another program's group. The old server's workers end with it
+        # (srvrestart.finish, their PDEATHSIG/parent watch); a worker that did not is the documented residual: the
+        # restart waits PORT_FREE_S for the port, as before.
+        return
 
     def _follow(self, proc):
         if wait_server_ready(proc, self.log_path, self.port):
@@ -500,8 +913,10 @@ PORT_FREE_S = 20.0      # s a restart waits for the old server's port to be free
 def restart_extra(own, first):
     """A restarted server's options: the player's own (own) with the download cache folder as saved now (the settings
     page's "Change...": "next start"), as a new start would take it; first (the first start's) when the player gave
-    --cache-dir themselves or the saved folder cannot be read."""
-    if "--cache-dir" in own or any(a.startswith("--cache-dir=") for a in own):
+    --cache-dir themselves (in any form earthd's parse takes: "--cache-d X", "--cache=X"; a scan of the text missed
+    them, tq259 round 8 own pass), the options are refused, or the saved folder cannot be read."""
+    parsed = server_profile("", [str(x) for x in own])
+    if parsed.refused is not None or parsed.args.cache_dir is not None:
         return first
     try:
         cache = cache_dir_arg(None)
@@ -510,13 +925,57 @@ def restart_extra(own, first):
     return (["--cache-dir", cache] if cache else []) + list(own)
 
 
-def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None):
+PREP_OFFLINE_ENV = "BNGEARTH_PREP_OFFLINE"   # (clifftextures.OFFLINE_ENV: the cliff preparation of an --offline server)
+
+
+def server_base_env():
+    """The world server's base environment: this process's, canonical (childenv), with the developer's BNGE_SERVER_ENV
+    items over it. start_server builds the child's env in this order (its own writes between); the installer's cliff
+    choice (install.freeze_cliff_choice) and the Telemetry line take this same base, so a BNE_CLIFFS or BNE_TELEMETRY
+    set in BNGE_SERVER_ENV is seen by every decision as by the child (tq259 round 8, Codex r259j #6)."""
+    server = os.path.join(ROOT, "server")
+    if server not in sys.path:
+        sys.path.insert(0, server)
+    import childenv
+    return childenv.overlay(childenv.canonical(os.environ), os.environ.get("BNGE_SERVER_ENV", ""))
+
+
+def install_env(user_dir, settings, served):
+    """The mod's texture plan's environment (install.install_mod): the server's base (server_base_env) with this
+    start's cliff choice frozen from settings, and PREP_OFFLINE_ENV when the server is started --offline (served:
+    earthd's parse of the final argv), so the 4K texture resolver fetches nothing then (tq259 round 8, Codex r259j #4c
+    #6)."""
+    import install
+    env = install.freeze_cliff_choice(user_dir, settings, env=server_base_env())
+    if served.args is not None and served.args.offline:
+        env = dict(env, **{PREP_OFFLINE_ENV: "1"})
+    return env
+
+
+def first_start(user_dir, served):
+    """The first server generation's one settings read and its one cliff freeze (tq259 round 16, Codex r259t P3-3):
+    ((settings, ok, text, the frozen CHOICES_ENV value or None), the mod's texture plan environment (install_env);
+    text: start_settings' one serialization of settings). The
+    first start_server takes this read and this choice for its preparation and its child, so the plan, the preparation
+    and the server cannot disagree when one of two freezes failed (read before install_mod: round 7, r259g F2)."""
+    import cliffsettings
+    settings, ok, text = start_settings(served.profile)
+    env = install_env(user_dir, settings, served)
+    return (settings, ok, text, env.get(cliffsettings.CHOICES_ENV)), env
+
+
+def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None, read=None):
+    # (the folder the server serves, its forwarded --user-dir included, once for all below: tq259 round 6; the game's
+    # files, the cliff preparation's, stay in the launcher's folder, where install_mod put the mod: own pass)
+    mod_dir = user_dir
+    parsed, options = server_options(user_dir, extra)
+    if parsed.refused is not None:      # (main refused it before anything started: a restart's options are the same)
+        raise RuntimeError("the world server's options are refused: " + parsed.refused.strip())
+    user_dir = parsed.profile
     cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
-    cmd += ["--server", "--user-dir", user_dir] + RECOMMENDED + extra
-    if telemetry_on() and "--offline" not in extra:
-        cmd += ["--telemetry", "on"]
-    env = dict(os.environ)
-    env["BNGEARTH_PARENT"] = str(os.getpid())      # the server ends when this launcher does (watch_parent)
+    cmd += ["--server", "--user-dir", parsed.user_dir] + options
+    import childenv     # (canonical from the first lookup: one key per case-folded name on Windows, tq259 round 7)
+    env = childenv.canonical(os.environ)
     if sys.platform.startswith("linux"):    # (gamescope's WSI layer aborted the server's GPU kernels: earthd.main)
         env.setdefault("DISABLE_GAMESCOPE_WSI", "1")
     try:            # (the game's own files: an add-on mod replacing one needs a restart, addonrun.mod_code)
@@ -527,28 +986,65 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         pass
     if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
+    # (one read of the settings file for all below, tq259; read: the first start's, made before install_mod so the
+    # mod's texture plan had the same cliff choice, round 7 design review r259g F2)
+    settings, settings_ok, *more = start_settings(user_dir) if read is None else read
+    snapshot = more[0] if more else None        # (start_settings' one serialization of settings: published as it is)
+    frozen = more[1] if len(more) > 1 else None     # (first_start's cliff choice: the first generation's one freeze)
+    if snapshot is None:        # (a read given without its text: serialized here, once, before anything is applied;
+        try:                    # a failure or a dict too large is the {} applied and published, round 17, r259w P3-4)
+            import cpupin
+            snapshot, fits = cpupin.snapshot_text(settings)
+        except Exception:
+            snapshot, fits = "{}", False
+        if not fits:
+            settings, settings_ok, snapshot = {}, False, "{}"
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
-        sq = ground_square_setting(user_dir)
+        sq = ground_square_setting(user_dir, settings)
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
-    experimental_env(user_dir, env)     # the settings page's Experimental switches (server/experimental.py)
-    ground_source_env(user_dir, env)    # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
+    experimental_env(user_dir, env, settings)   # the settings page's Experimental switches (server/experimental.py)
+    ground_source_env(user_dir, env, settings)  # ... its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
-    for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
-        k, sep, v = kv.partition("=")
-        if sep and k:
-            env[k] = v
+    # (through childenv: on Windows a case variant, "bngearth_parent=", is the same name and becomes the upper-case
+    # key, so the writes below and the cliff preparation's reads see what the child will: tq259 round 7, r259f #1)
+    childenv.overlay(env, os.environ.get("BNGE_SERVER_ENV", ""))
+    # the launcher's own variables after that overlay, which cannot replace them (tq259 round 6, Codex r259e #4: an
+    # empty BNGEARTH_PARENT turned both parent guards off, a snapshot of its own made the server's a second view)
+    childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))     # the server ends when this launcher does (watch_parent)
+    # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well; the text the
+    # dict was checked with, not a second serialization: round 17, Codex r259w P3-4)
+    childenv.put(env, SNAPSHOT_ENV, snapshot)
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
-    restart_env(user_dir, env, restart_times)
+    if not settings_ok:
+        say("The settings file could not be read; the world server starts with the default settings.")
+    restart_env(user_dir, env, restart_times, settings)
+    try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6;
+        # the first generation's from first_start, frozen once with the mod's texture plan: round 16, r259t P3-3)
+        import cliffsettings
+        if frozen is not None:
+            childenv.put(env, cliffsettings.CHOICES_ENV, frozen)
+        else:
+            env = cliffsettings.frozen_env(env, settings)
+    except Exception:           # (the defaults published, as install.freeze_cliff_choice: no consumer falls through
+        # to an inherited choice, CHOICES_ENV or START_ENV's values; put: the canonical key, ASCII fold only, tq259
+        # round 9, Codex r259n P3 #6)
+        childenv.put(env, "BNGEARTH_CLIFF_CHOICES", "{}")
+    env = childenv.canonical(env)       # (the spawn boundary: the preparation reads what the child will see)
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock
     if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-        env["BNGE_CACHE_DIR"] = pick_cache_dir(None, extra)
-    cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
+        given = parsed.args.cache_dir       # (earthd's parse of the final argv: "--cache-d X" too, round 7 F5; one
+        # token: a value that starts with "-" ("--cache-dir=--maps") stays the value, round 9, Codex r259n P2 #1)
+        childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, [] if given is None else [f"--cache-dir={given}"]))
+        if parsed.args.offline:     # (the preparation fetches nothing for an --offline server: tq259 round 8, #4c)
+            childenv.put(env, PREP_OFFLINE_ENV, "1")
+    cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
+    env.pop(PREP_OFFLINE_ENV, None)     # (the preparation's alone, never the child's; canonical: upper-case)
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
-        env["BNGE_OVERTURE_RELEASE"] = overture_release
+        childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
     kw = {"cwd": ROOT, "env": env}
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -558,10 +1054,25 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # buried the launcher's own (the user, 2026-10-17: 'easier to read')
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     keep_previous_log(log_path)
-    with open(log_path, "w", encoding="utf-8") as out:
+    # (once Popen returns, this returns the child's handle: nothing after the spawn raises out of here, so the first
+    # launch's cleanup and a restart's publication own the child; the console echo is best-effort, tq259 round 17,
+    # Codex r259w P3-2: a follower's failed Thread.start left a new server unowned, the restart on the old pid)
+    out = open(log_path, "w", encoding="utf-8")
+    try:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
-        proc = subprocess.Popen(cmd, **kw)
-    threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
+        proc = ServerProc(subprocess.Popen(cmd, **kw))     # (its reaps and group signals under one lock)
+    finally:
+        try:
+            out.close()         # (the child has its own handle of the log)
+        except OSError:
+            pass
+    try:
+        threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
+    except Exception as e:      # (RuntimeError "can't start new thread", MemoryError: the log file still has it all)
+        try:
+            row("World server", f"its warnings are not shown here ({type(e).__name__}); its log: {log_path}")
+        except Exception:
+            pass
     return proc
 
 
@@ -722,10 +1233,84 @@ def server_up(server, log_path, port, game_started):
     raise SystemExit(1)
 
 
+class ServerProc:
+    """The world server's Popen behind a reap lock the launcher owns (tq259 round 8 own pass, Codex r259j #1): every
+    reap of the server (poll, wait: echo_server_log, wait_server_ready, RestartingServer._follow, stop_server, the run
+    loop) goes through this handle and takes the lock, and signal_group decides "unreaped" and sends under it, so no
+    thread can reap in between; an unreaped server, even a zombie, keeps its pid and group number. Nothing holds the
+    lock across a blocking waitpid: wait() polls. The raw Popen is never handed out (start_server returns this), so
+    CPython's private Popen._waitpid_lock is not relied on and any Python gives the same guarantee."""
+
+    WAIT_STEP_S = 0.05
+
+    def __init__(self, popen):
+        self._p = popen
+        self._reap_lock = threading.Lock()
+
+    @property
+    def pid(self):
+        return self._p.pid
+
+    @property
+    def returncode(self):
+        return self._p.returncode
+
+    @property
+    def args(self):
+        return self._p.args
+
+    def poll(self):
+        with self._reap_lock:
+            return self._p.poll()
+
+    def wait(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            code = self.poll()
+            if code is not None:
+                return code
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(self._p.args, timeout)
+            time.sleep(self.WAIT_STEP_S)
+
+    def kill(self):
+        with self._reap_lock:
+            if self._p.poll() is None:
+                self._p.kill()
+
+    def signal_group(self, sig):
+        """Linux: sig to the server's process group only while it is unreaped (decided and sent under the reap
+        lock). True when sent."""
+        with self._reap_lock:
+            if self._p.poll() is not None:
+                return False
+            os.killpg(self._p.pid, sig)
+            return True
+
+
+def signal_group(proc, sig):
+    """Linux: sig to the server's process group (proc.pid, its session leader) only while proc is unreaped. A
+    ServerProc (every server start_server makes) decides and sends under its own reap lock; anything else (a test
+    double) is poll-then-signal. True when sent."""
+    if isinstance(proc, ServerProc):
+        return proc.signal_group(sig)
+    if proc.poll() is not None:
+        return False
+    os.killpg(proc.pid, sig)
+    return True
+
+
+def wait_server(server):
+    """Until the server (a RestartingServer: its restarts included) has ended, by polling (ServerProc.wait polls too:
+    nothing holds its reap lock across a blocking waitpid, which would hold off stop_server's signal)."""
+    while server.poll() is None:
+        time.sleep(0.5)
+
+
 def stop_server(proc):
     if isinstance(proc, RestartingServer):
-        proc.stopping = True                    # (its exit now is the end: never started again)
-        proc = proc.proc
+        proc.stopping = True                    # (its exit now is the end: never started again; a restart starting
+        proc = proc.proc                        # now stops its new server itself: RestartingServer._again)
     if proc is None or proc.poll() is not None:
         return
     row("World server", "stopping")
@@ -737,16 +1322,17 @@ def stop_server(proc):
                     return
                 except (OSError, subprocess.TimeoutExpired):
                     pass
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
+            if taskkill_tree(proc.pid, timeout=10) is None:  # (not started or timed out: the kill below, as before)
+                raise subprocess.TimeoutExpired("taskkill", 10)
         else:
-            os.killpg(proc.pid, signal.SIGTERM)
+            signal_group(proc, signal.SIGTERM)  # (only while unreaped: a follower may reap it meanwhile, round 8)
         proc.wait(15)
     except (OSError, subprocess.TimeoutExpired):
         try:
             if IS_WIN:
                 proc.kill()
             else:
-                os.killpg(proc.pid, signal.SIGKILL)
+                signal_group(proc, signal.SIGKILL)
             proc.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             pass
@@ -1012,11 +1598,34 @@ def sandboxed_game(exe):
                for p in ((".var", "app"), ("snap",)))
 
 
+def gcpatch_stale_source(lib):
+    """In a source checkout: the newest tools/gcpatch/bngearth_*.c / .h modified after `lib` (a library built before
+    its sources changed), else None. A bundle's library (ROOT/gcpatch, built by the release workflow) is never
+    stale. (2026-12-05: a 2026-11-14 build left in tools/gcpatch/build reported texkeep and terfast "not applied" on
+    the very game build the current signatures match; the 1.11.1 plan's P1 chased a signature drift that was not there.)"""
+    src_dir = os.path.join(ROOT, "tools", "gcpatch")
+    if os.path.dirname(os.path.dirname(lib)) != src_dir:
+        return None
+    try:
+        built = os.path.getmtime(lib)
+        srcs = [os.path.join(src_dir, n) for n in os.listdir(src_dir)
+                if n.startswith("bngearth_") and n.endswith((".c", ".h"))]
+        newest = max(((os.path.getmtime(p), p) for p in srcs), default=None)
+    except OSError:
+        return None
+    return newest[1] if newest and newest[0] > built else None
+
+
 def gcpatch_lib():
     """A copy of the gcpatch library outside the bundle (an AppImage's files go when it closes), or None."""
     for src in (os.path.join(ROOT, "gcpatch", GCPATCH_NAME),
                 os.path.join(ROOT, "tools", "gcpatch", "build", GCPATCH_NAME)):
         if os.path.isfile(src):
+            stale = gcpatch_stale_source(src)
+            if stale:          # (said, not refused: the old build may still be what a test wants)
+                problem(f"The engine patch library {src} is older than its source {os.path.basename(stale)}: its "
+                        "status lines may not describe the current code.",
+                        "Rebuild it: sh tools/gcpatch/build.sh")
             dst = os.path.join(data_dir(), "gcpatch", GCPATCH_NAME)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if not os.path.isfile(dst) or open(dst, "rb").read() != open(src, "rb").read():
@@ -1532,6 +2141,36 @@ def split_launch_options(line):
     return env, wrapper, post.split()
 
 
+# The game's compiled-shader cache (tq262). In one game test (tq260: native Vulkan, 0.40.6, one PC) BeamNG seemed to key
+# temp/shaders/shaders.vk.db by shader path, stage and macros, not by the text, so after the sky patch it could keep
+# serving the old build; -noLoadShaderCache made the game skip loading that cache for one start (it compiled the shaders
+# it used and wrote its cache again; about 3 s longer). Every native Linux game argv the launcher spawns itself
+# (start_game's and direct_start's, both through native_game_argv) has it right after the game's program. Steam,
+# Proton, Flatpak/snap, Windows and a game already running get nothing from the launcher (tq262 r13: the flag only).
+SHADER_CACHE_FLAG = "-noLoadShaderCache"
+
+
+def native_game_argv(prefix, exe, options):
+    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
+    program, -noLoadShaderCache, then options (ours, BNGE_GAME_ARGS, Steam's launch options) exactly as given. A
+    player's own copy of the flag stays where it was (the game then sees it twice; not tested in game). First after the
+    program, so no option before it can take it as a value."""
+    return [*prefix, exe, SHADER_CACHE_FLAG, *options]
+
+
+def _spawn_native_game(argv, **kw):
+    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag (the run's row)."""
+    proc = subprocess.Popen(argv, **kw)
+    proc.bnge_shader_flag = True
+    return proc
+
+
+def started_with_shader_flag(proc):
+    """The game process start_game returned was spawned here with -noLoadShaderCache (False: through Steam, a Windows
+    start, no process)."""
+    return proc is not None and getattr(proc, "bnge_shader_flag", False) is True
+
+
 def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({}, [], []), meanwhile=None,
                launch=None):
     """Start the game; returns a Popen when this process started it directly, else None (through Steam).
@@ -1613,12 +2252,11 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
             # folder without the version naming goes as it is.
             game_user = gameinstall.user_base(user_dir)      # (one rule for the game and BeamMP: bmplaunch.start)
-            proc = subprocess.Popen(([*wrapper] if wrapper else []) +
-                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []) +
-                                    [exe] + (["-userpath", game_user] if game_user else []) + extra +
-                                    list(steam_opts),
-                                    cwd=os.path.dirname(os.path.dirname(exe)), env=env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            argv = native_game_argv(([*wrapper] if wrapper else []) +
+                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
+            proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             if meanwhile:
                 meanwhile()
             t0 = time.time()
@@ -1677,14 +2315,15 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         # (the Steam Linux Runtime of a Steam library's copy, when there: the game's UI needs its libraries on SteamOS;
         # it is files, not the Steam client)
         runtime = steam_runtime(exe)
-        cmd = list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []) + [exe] + \
-            gameinstall.direct_args(launch.user_base, list(game_args or []) + list(steam_opts or []))
+        cmd = native_game_argv(list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+                               exe, gameinstall.direct_args(launch.user_base,
+                                                            list(game_args or []) + list(steam_opts or [])))
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:
             row("Game", "with the grass patch")
     try:
-        proc = subprocess.Popen(cmd, **kw)
+        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, **kw)
     except OSError as e:
         problem(f"BeamNG.drive could not be started without Steam: {exe} ({e})",
                 "Check that the folder is the game's, or start through Steam with --launch steam.")
@@ -2419,8 +3058,7 @@ def main():
         # (not tee_log: its output goes to server.log already. Teed, every line of the server's log was written a second
         # time into launcher.log, flushed line by line, and the launcher's own lines were trimmed out of it within a
         # session: a Windows test PC's launcher.log was 290 KB of server lines, 2026-11-12)
-        ensure_ca_certs()
-        run_server(sys.argv[2:])
+        run_server(sys.argv[2:])        # (ensure_ca_certs there, after the parent guard)
         return
     tee_log()
     ensure_ca_certs()
@@ -2800,6 +3438,13 @@ def run(args):
             row("GPU", gpu_note)
     row("Game folder", user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
         + (f"  (Steam compatibility tool: {tool})" if tool else ""))       # (which was read: GitHub #56)
+    # the world server's options through earthd's own parser, before anything starts (tq259 round 7, design review
+    # r259g F5): a command earthd refuses, or its --help, is printed here as earthd would, and nothing is read,
+    # installed or prepared for a server that would never serve
+    served = server_options(user_dir, args.extra[1:] if args.extra[:1] == ["--"] else args.extra)[0]
+    if served.refused is not None:
+        print(served.refused, end="" if served.refused.endswith("\n") else "\n")
+        sys.exit(served.status)
     running = game_still_running()
     if getattr(args, "game_dir", None):
         if args.game_dir.strip().strip('"').lower() == "default":
@@ -2814,8 +3459,12 @@ def run(args):
     if not running:
         install.clear_reload_files(user_dir)
     reload_game = False
+    first_read = None
     if not args.keep_mod:
-        status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running)
+        # (the first start's settings read, now: the mod's texture plan and that start share one cliff choice, the
+        # served folder's, tq259 round 7, design review r259g F2)
+        first_read, plan_env = first_start(user_dir, served)     # (one cliff freeze with it: round 16, r259t P3-3)
+        status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running, env=plan_env)
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
         row("Mod", {"current": "up to date", "enabled": "turned back on", "updated": "updated",
@@ -2831,11 +3480,10 @@ def run(args):
         except Exception as e:      # (never in the way of a start)
             row("Sky", f"not patched ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-    port_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    port_parser.add_argument("--port", type=int, default=SERVER_PORT)
-    port = port_parser.parse_known_args(extra)[0].port
+    port = served.args.port     # (earthd's parse: "--po 1" is its --port too, round 7 F5)
     own_extra = list(extra)             # (the player's own server options; the cache folder below, again at a restart)
-    if "--cache-dir" not in extra:
+    cache_given = served.args.cache_dir     # (the folder --clear-cache clears: earthd's parse, round 7 own pass)
+    if served.args.cache_dir is None:      # (the player gave none, in any form earthd takes)
         try:
             cache = cache_dir_arg(args.cache_dir)
         except OSError as e:
@@ -2844,6 +3492,7 @@ def run(args):
             sys.exit(1)
         if cache:
             extra = ["--cache-dir", cache] + extra
+            cache_given = cache
             row("Download cache", cache)
     if server_port_busy(port):
         problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
@@ -2851,7 +3500,7 @@ def run(args):
                 "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
         sys.exit(1)
     if getattr(args, "clear_cache", False):
-        clear_cache(extra)
+        clear_cache(cache_given)
     log_path = os.path.join(data_dir(), "logs", "server.log")
     starts = []
     limiter = _srvrestart().Limiter()   # (its restarts so far go to each server: it refuses one past the limit)
@@ -2863,7 +3512,7 @@ def run(args):
             if rel:
                 row("Map data", f"Overture {rel} ({pick.why})")
             return start_server(user_dir, extra, log_path, game_running=bool(running), restart_times=limiter.times,
-                                overture_release=rel)
+                                overture_release=rel, read=first_read)
         return start_server(user_dir, restart_extra(own_extra, extra), log_path, game_running=True,
                             restart_times=limiter.times, overture_release=rel)
     server = RestartingServer(start, port, log_path, limiter=limiter)
@@ -2874,7 +3523,7 @@ def run(args):
         row("World server", "starting")
         row("Server log", log_path)
         row("Telemetry", "anonymous, no location: as chosen on the game's welcome page, nothing before that "
-            "(BNE_TELEMETRY=off turns it off)" if telemetry_on() else "off")
+            "(BNE_TELEMETRY=off turns it off)" if reports_on(served.args) else "off")
         # The game starts as early as it can (GAME_FIRST): the world server starts beside it, while BeamMP and the game
         # start (the mod connects to it when it listens, and retries until then; the game takes far longer to reach its
         # menu). Waited for in turn, the server's start, BeamMP's and the game's added up to ten seconds of a start on a
@@ -2901,7 +3550,7 @@ def run(args):
         if args.no_game:
             say()
             say("Start BeamNG.drive and pick 'BeamNG.Earth' in Freeroam. Ctrl+C stops the server.")
-            server.wait()
+            wait_server(server)
             return
         watch_game_log(user_dir, time.time() - 5)
         if running:
@@ -2924,6 +3573,8 @@ def run(args):
             started_at = time.time()
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
+            if started_with_shader_flag(proc):      # (what the launcher did; whether the game honoured it: unchecked)
+                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))
@@ -2968,6 +3619,95 @@ def run(args):
         stop_server(server)
 
 
+ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:
+#                             the worker did no work; not 1: Python's own for a traceback)
+ERROR_ACCESS_DENIED = 5
+PARENT_GONE_WAIT_MS = 2000  # a server process being ended is waited for this long before it is taken for alive
+
+
+def _fork_parent_pid(argv):
+    """The parent's process id in a spawned worker's command line ("--multiprocessing-fork parent_pid=N
+    pipe_handle=H", multiprocessing.spawn), None when it is not one or names no parent."""
+    from multiprocessing import spawn
+    if not spawn.is_forking(argv):
+        return None
+    for arg in argv[2:]:
+        name, _, value = arg.partition("=")
+        if name == "parent_pid":
+            try:
+                return int(value) or None
+            except ValueError:
+                return None
+    return None
+
+
+def _process_gone(pid, wait_ms=PARENT_GONE_WAIT_MS):
+    """True only when process pid is known to have ended (or ends within wait_ms); False when it runs or nothing can
+    be told. Windows: its handle opened and waited on, never os.kill (signal 0 there is CTRL_C_EVENT, sent to the
+    process's console group); elsewhere os.kill's signal 0 (a probe: nothing is sent)."""
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import _winapi
+        synchronize = 0x00100000
+        try:
+            h = _winapi.OpenProcess(synchronize, False, pid)
+        except OSError as e:
+            return getattr(e, "winerror", None) == 87       # (ERROR_INVALID_PARAMETER: no process of that id)
+        try:
+            return _winapi.WaitForSingleObject(h, int(wait_ms)) == _winapi.WAIT_OBJECT_0
+        except OSError:
+            return False
+        finally:
+            _winapi.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _from_handle_copy(exc):
+    """Was exc raised by the spawned worker's copy of its parent's pipe handle: the innermost frame of its traceback
+    multiprocessing's reduction.duplicate or spawn.spawn_main itself (the handle calls are C), not anything later in
+    the worker's start (its preparation, its unpickling, its job)?"""
+    tb = exc.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    code = tb.tb_frame.f_code
+    where = (os.path.basename(code.co_filename), code.co_name)
+    return where in (("reduction.py", "duplicate"), ("spawn.py", "spawn_main")) and \
+        os.path.basename(os.path.dirname(code.co_filename)) == "multiprocessing"
+
+
+def spawned_child():
+    """multiprocessing.freeze_support(): in the packaged app, a worker process the server spawned runs its job here and
+    exits. One failure is handled, every other is raised as before: a worker started just as its server process was
+    ended cannot copy the server's pipe handle. That is an OSError with winerror 5 ("Access is denied") raised by the
+    handle copy in spawn_main (_from_handle_copy) while the parent process named in the command line is gone
+    (_process_gone). It leaves one line, not a traceback that reads like an error of its own, and exits ORPHAN_EXIT:
+    nonzero, the worker did nothing (nobody is left to read the code; a live parent's pool would see a dead worker
+    either way)."""
+    try:
+        multiprocessing.freeze_support()
+    except OSError as e:
+        if getattr(e, "winerror", None) != ERROR_ACCESS_DENIED or not _from_handle_copy(e):
+            raise
+        parent = _fork_parent_pid(sys.argv)
+        if parent is None or not _process_gone(parent):
+            raise
+        try:
+            sys.stderr.write("worker process: its server process ended before it started; exiting\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+        sys.exit(ORPHAN_EXIT)
+
+
 if __name__ == "__main__":
-    multiprocessing.freeze_support()        # the server's worker processes in the packaged app
+    spawned_child()                         # the server's worker processes in the packaged app
     main()
