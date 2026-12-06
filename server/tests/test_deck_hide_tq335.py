@@ -48,7 +48,9 @@ def _mark_chunk(x0, x1, y0, y1, z, mat="line_white"):
 @unittest.skipUnless(NATIVE, "earthfast with roadsys_decks (SURFACE_KERNEL) required")
 class DeckHideTest(unittest.TestCase):
     def setUp(self):
-        for p in (patch.dict(roadsys.DECK_STATS), patch.dict(roadsys.STATS)):     # (counters put back after)
+        # (counters put back after; no water reader unless a test sets one: an earlier test's closed MapData may
+        # still be roadsys.WATER_FN, Codex r335fix-r3)
+        for p in (patch.dict(roadsys.DECK_STATS), patch.dict(roadsys.STATS), patch.object(roadsys, "WATER_FN", None)):
             p.start()
             self.addCleanup(p.stop)
         roadsys.clear_memory()
@@ -293,7 +295,9 @@ class V3DeckHideTest(unittest.TestCase):
     native deck solve (one top face over "main"), V3's lane events (none)."""
 
     def setUp(self):
-        for p in (patch.dict(roadsys.DECK_STATS), patch.dict(roadsys.STATS)):
+        # (counters put back after; no water reader unless a test sets one: an earlier test's closed MapData may
+        # still be roadsys.WATER_FN, Codex r335fix-r3)
+        for p in (patch.dict(roadsys.DECK_STATS), patch.dict(roadsys.STATS), patch.object(roadsys, "WATER_FN", None)):
             p.start()
             self.addCleanup(p.stop)
         roadsys.clear_memory()
