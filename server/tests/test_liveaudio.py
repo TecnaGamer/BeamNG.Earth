@@ -45,11 +45,13 @@ log.write("EOF\n")
 class Conn:
     def __init__(self):
         self.sent = []
+        self.sent_at = []                   # (monotonic time of each send, taken in the sending thread)
         self.closing = False
         self.cv = threading.Condition()
 
     def send(self, m):
         with self.cv:
+            self.sent_at.append(time.monotonic())
             self.sent.append(m)
             self.cv.notify_all()
 
@@ -234,16 +236,22 @@ class LiveAudioTest(unittest.TestCase):
 
     def exited_with_late_stderr(self, stderr_gate):
         """(Proc, joined): a child that has exited (3, stdout at EOF) whose one stderr line comes once
-        stderr_gate(joined) returns. joined is set, joined.at its monotonic time, when liveaudio first joins one of its
-        threads: the stdout reader starting its wait for the stderr reader (liveaudio's threading, watched here)."""
+        stderr_gate(joined) returns. joined is set, joined.at its monotonic time, when the stdout reader starts its
+        wait for the stderr reader (liveaudio's threading watched here: a thread is known by its target, so a join
+        of any other thread, or by any other thread, does not count)."""
         joined = threading.Event()
         joined.at = None
 
         class Watched(threading.Thread):
+            def __init__(s, *a, target=None, **k):
+                s.role = getattr(target, "__name__", None)
+                super().__init__(*a, target=target, **k)
+
             def join(s, timeout=None):
-                if joined.at is None:
-                    joined.at = time.monotonic()
-                joined.set()
+                if s.role == "_stderr" and getattr(threading.current_thread(), "role", None) == "_stdout":
+                    if joined.at is None:
+                        joined.at = time.monotonic()
+                    joined.set()
                 return super().join(timeout)
         watched = types.ModuleType("threading")
         watched.__dict__.update(threading.__dict__)
@@ -305,16 +313,16 @@ class LiveAudioTest(unittest.TestCase):
     def test_reason_does_not_wait_forever(self):
         # stderr never ends (a grandchild holding the pipe): the reason is the exit code after the stderr wait, not
         # never. The wait's length is a literal here (not STDERR_JOIN_S, which the other test raises), measured from
-        # the moment the stdout reader starts it.
+        # the moment the stdout reader starts it to the moment the reason is sent (both in the product's threads).
         self.assertGreaterEqual(liveaudio.STDERR_JOIN_S, 1.5, "time for a loaded box's last stderr line")
         release = threading.Event()
         self.addCleanup(release.set)
         Proc, joined = self.exited_with_late_stderr(lambda joined: release.wait(120))
         c = self.start_failing(Proc)
         self.assertTrue(c.wait(1, timeout=liveaudio.STDERR_JOIN_S + 30), "the reason never came")
-        seen = time.monotonic()
+        sent = c.sent_at[0]                 # (when the stdout reader sent it, not when this thread woke)
         self.assertTrue(joined.is_set(), "no wait for the stderr reader")
-        self.assertGreaterEqual(seen - joined.at, 1.5, "the stderr wait was cut short")
+        self.assertGreaterEqual(sent - joined.at, 1.5, "the stderr wait was cut short")
         self.assertIn("weathersynth exited (3)", c.states("failed")[-1]["reason"])
 
     def test_oserror_retries(self):

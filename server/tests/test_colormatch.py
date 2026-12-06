@@ -1032,14 +1032,17 @@ class FieldScaleTest(unittest.TestCase):
         every tile (ref_work: owned by the test, so no change to colormatch moves it), but only up to SCALE_CAP: a 3x
         slower apply (band median 11.8-13.1 ms alone, 13.3-18.8 beside 4 busy loops) fails at every allowed scale
         even when the reference and the apply move differently. A reference beyond TOO_SLOW fails, saying so: no
-        verdict from a machine that busy, rather than limits loose enough to pass a regression."""
+        verdict from a machine that busy, rather than limits loose enough to pass a regression.
+        This is an ABSOLUTE budget with a bounded load allowance (at most x1.1), as it always was: not a relative
+        regression detector. A 2x slower apply passes on this PC (band ~8 ms), and a 3x one would on a host 25% faster
+        (Codex r348b); catching those across hosts would need a relative bound, out of scope for this flake fix."""
         t = {}
         self.apply16(t)
         self.check_per_tile(t)
 
     REF_MS = 3.6        # ref_work per tile on the dev PC (Ryzen 7 5800XT): 3.0-3.3 ms idle, ~3.9 the game running
     SCALE_CAP = 1.1     # the limits grow at most this much: 10 ms x 1.1 = 11, under a 3x apply's 11.8 at its fastest
-    TOO_SLOW = 1.6      # a reference this much slower than REF_MS: the machine is too loaded to judge the cost
+    TOO_SLOW = 2.0      # a reference over 7.2 ms (3.6 the most seen; ~4.2 expected with the game): too loaded to judge
 
     def check_per_tile(self, t):
         ref = 1000 * float(np.median(t.pop("ref")))
