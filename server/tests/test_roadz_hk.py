@@ -436,10 +436,17 @@ class NotSharedTest(unittest.TestCase):
         self.assertNotEqual(self.pc._revisit_key(tuple(KEY)), median)
 
     def test_share_tools_turn_it_off(self):
+        # (r279-flip3 #5: at the run's start, prepare_env(), not at import; its order is test_hkdtm's and
+        # test_experimental's; a hand-set "on" overridden: what they plan goes to other players)
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
-        for p in ("server/sharehelper.py", "tools/bake_area.py"):
-            with open(os.path.join(root, p), encoding="utf-8") as fh:
-                self.assertIn('os.environ["BNE_ROADZ_HK"] = "off"', fh.read(), p)
+        for d, m in (("server", "sharehelper"), ("tools", "bake_area")):
+            with self.subTest(tool=m):
+                sys.path.insert(0, os.path.join(root, d))
+                try:
+                    mod = __import__(m)
+                finally:
+                    sys.path.remove(os.path.join(root, d))
+                self.assertEqual(mod.prepare_env({"BNE_ROADZ_HK": "on"})["BNE_ROADZ_HK"], "off")
 
 
 if __name__ == "__main__":

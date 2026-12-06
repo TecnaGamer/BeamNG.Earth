@@ -2,4 +2,10 @@ blank_issues_enabled: true
 contact_links:
   - name: How to report from inside the game
     url: https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/QUICKSTART.md
-    about: "Press Ctrl+Shift+E in the game: it saves a screenshot, the place, the frame rate and your hardware, and writes a ready-to-post issue (issue.md). Then run: python3 tools/reports.py issue"
+    about: "In the game, press Ctrl+Shift+E: it takes a screenshot and opens the report form. Press Save report there: that saves the report with the place, the frame rate, your hardware and a ready-to-post issue (issue.md). Then click Open folder there: it shows the report you just saved, and its issue.md is the text to post. From a source copy you can run python3 tools/reports.py --root <the reports folder> issue N (N is the report's number in python3 tools/reports.py --root <the reports folder> list; Windows: python instead of python3); without --root it searches the first reports folder it finds, which may not be the one you just saved to. Either way, first: remove the exact location and anything personal you do not want public, and look at the screenshot before attaching it."
+  - name: Contributing code, data or docs
+    url: https://github.com/TecnaGamer/BeamNG.Earth/blob/main/CONTRIBUTING.md
+    about: "Read this before opening a pull request, or an issue to discuss a change first (new data sources, the road or terrain pipeline, the protocol, caches)."
+  - name: Report a security vulnerability privately
+    url: https://github.com/TecnaGamer/BeamNG.Earth/security/advisories/new
+    about: "Please do not open a public issue for security problems. See SECURITY.md."

@@ -109,7 +109,7 @@ def unavailable_msg(n, why=""):
     """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES); why: the commonest
     reason (reason())."""
     return (f"{n} items unavailable ({why + '; ' if why else ''}no server had them in {MAX_FAILED_PASSES} tries): "
-            "Resume tries again")
+            "delete the area and Pre-cache it again to retry")
 
 
 class Short(Exception):
@@ -124,7 +124,9 @@ def reason(err):
     host = getattr(err, "host", None) or ""
     if isinstance(err, Short):
         return str(err)
-    if isinstance(err, netfetch.Offline):
+    if getattr(err, "area_why", None):      # (an error that says it itself: dem.Unpinned)
+        what = err.area_why
+    elif isinstance(err, netfetch.Offline):
         what = "offline"
     elif isinstance(err, netfetch.HostUnavailable):
         what = "not answering"
@@ -1207,6 +1209,13 @@ class Areas:
                     self._wait(a, f"waiting for tomorrow: {err.host or 'a host'}'s daily share for downloads ahead "
                                   "is used up", BUDGET_RETRY_S)
                     return None
+                if getattr(err, "retry_soon", True) is False:
+                    # (dem.Unpinned, a Deferred: only the unversioned endpoint has the tile and a download ahead never
+                    # reads it; asking again at once cannot change that: skipped now, the next pass asks again.
+                    # GitHub #1627: FAST_DEFER_TRIES tries a tile on every fast thread, a minute each, near 80 %)
+                    self._count_why(a, err)
+                    self._pace(t0, a)
+                    return False
                 if isinstance(err, (netfetch.Deferred, netfetch.RateLimited)) or getattr(e, "deferred", False):
                     if n + 1 == DEFER_NOTE_TRIES and not self.is_fast(a):
                         self._note(a, f"waiting for {reason(err)}: asked again")

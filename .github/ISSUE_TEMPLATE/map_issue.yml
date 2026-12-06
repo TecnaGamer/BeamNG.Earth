@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Tip: press **Ctrl+Shift+E** in the game at the spot and pick "Map issue". It fills all of this in for you
-        (issue.md in the report folder; `python3 tools/reports.py issue` opens this page with it).
+        (issue.md in the report folder; `python3 tools/reports.py --root <reports folder> issue N` opens this page with it).
   - type: input
     id: location
     attributes:

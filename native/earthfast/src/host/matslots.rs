@@ -263,11 +263,15 @@ impl MatSlots {
         self.reclaim_from(py, idle, |_| Ok(true))
     }
 
-    /// Lost build owners first, then cached records in the server's LRU order.
+    /// Lost build owners first, then cached records in the server's LRU order. A slot with a
+    /// writer (any far slot lease: build, re-render, renewal or restore, server/farowner.py)
+    /// keeps its name: a restore takes its names in the worker before it publishes, and was
+    /// not in tile_inflight, so its name looked lost (tq259).
     fn reclaim_server(&self, py: Python<'_>, s: &Bound<'_, PyAny>) -> PyResult<usize> {
+        super::restore::lease_abi(s)?;
         let used = s.call_method0("names_in_use")?;
         let tiles = s.getattr("tiles")?;
-        let building = s.getattr("tile_inflight")?;
+        let building = s.getattr("far_owner")?;
         let idle = |k: &Bound<'_, PyAny>| -> PyResult<bool> {
             Ok(!used.contains(k)? && !building.contains(k)?)
         };

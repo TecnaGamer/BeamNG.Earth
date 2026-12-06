@@ -1,10 +1,14 @@
 -- Runs the mod's edgeguard.lua step() (docs/ROADMAP.md "Robustness" 2) on a deterministic pseudo-random
 -- schedule and prints every result, for server/tests/test_modsim.py, which runs the Python port
 -- (modsim.EdgeGuard) on the same schedule.
---   luajit edgeguard_trace.lua <mod lua/ge/extensions dir> <steps> <seed>
+--   luajit edgeguard_trace.lua <mod lua/ge/extensions dir> <steps> <seed> [grace]
 -- One guard state runs through drives that approach, hold at and leave random 512 / 1024 blocks, on
 -- the ground, airborne and falling, so the soft wall, the warning, the rescue and its rate limit run.
-local dir, steps, seed = arg[1], tonumber(arg[2]), tonumber(arg[3])
+-- grace: the player's resumes by hand too (startGrace with update's manualAt, its distance driven, newFrame), and each
+-- line ('G') adds step's pause and edge results and update's inGrace question (asked when a pause is not the edge
+-- rule's): the reaction time, the 3-sample braking exemption, the creep and EDGE_STOP_M pauses in a grace.
+local dir, steps, seed, graceMode = arg[1], tonumber(arg[2]), tonumber(arg[3]), arg[4] == 'grace'
+
 package.path = dir .. '/?.lua;' .. package.path
 local edgeguard = require('beamngEarth/edgeguard')
 
@@ -17,6 +21,7 @@ end
 local g = edgeguard.new()
 local clock = 0
 local function f(v) return string.format('%.9f', v) end
+local function b(v) if v == nil then return '-' end return v and '1' or '0' end
 for i = 1, steps do
   clock = clock + 0.05 + rnd() * 0.2
   local size = rnd() < 0.5 and 512 or 1024
@@ -35,9 +40,21 @@ for i = 1, steps do
   local ground = nil
   if gr < 0.6 then ground = rnd() * 3 elseif gr < 0.8 then ground = 3 + rnd() * 6 end
   local z = 1000 + (rnd() - 0.5) * 40
-  local mode, setV, rescue = edgeguard.step(g, { clock = clock, x = px, y = py, z = z, vx = vx, vy = vy, box = box,
-    ground = ground })
-  print(table.concat({ 'E', i, mode, setV and f(setV[1]) or '-', setV and f(setV[2]) or '-',
+  if graceMode then
+    local r = rnd()
+    if r < 0.08 then
+      edgeguard.startGrace(g, px, py, rnd() < 0.5 and box or nil)
+      if rnd() < 0.8 then g.grace.manualAt = clock end
+    elseif r < 0.1 then edgeguard.newFrame(g)
+    elseif g.grace then g.grace.m = g.grace.m + rnd() * 40 end
+  end
+  local mode, setV, rescue, pause, edge = edgeguard.step(g, { clock = clock, x = px, y = py, z = z, vx = vx, vy = vy,
+    box = box, ground = ground })
+  local ig = '-'
+  if graceMode and pause and not edge then ig = edgeguard.inGrace(g, box) and '1' or '0' end
+  local row = { graceMode and 'G' or 'E', i, mode, setV and f(setV[1]) or '-', setV and f(setV[2]) or '-',
     rescue and f(rescue[1]) or '-', rescue and f(rescue[2]) or '-', rescue and f(rescue[3]) or '-',
-    g.lastGroundZ and f(g.lastGroundZ) or '-', g.holds, g.rescues }, ' '))
+    g.lastGroundZ and f(g.lastGroundZ) or '-', g.holds, g.rescues }
+  if graceMode then row[#row + 1] = b(pause) .. ' ' .. b(edge) .. ' ' .. ig .. ' ' .. (g.grace and '1' or '0') end
+  print(table.concat(row, ' '))
 end

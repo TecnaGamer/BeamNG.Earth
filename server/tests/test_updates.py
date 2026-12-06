@@ -117,10 +117,10 @@ class OpenPageTest(unittest.TestCase):
     def test_the_about_page_links(self):
         """The settings page's About buttons and contributors (the game's openWebBrowser refuses other sites): the
         Discord, Ko-fi, the project and a user's profile; nothing after a profile, nothing else on those sites."""
-        for ok in ("https://discord.gg/tgf", "https://ko-fi.com/tecnagamer", "https://github.com/TecnaGamer/BeamNG.Earth",
+        for ok in ("https://discord.gg/tgf", "https://ko-fi.com/tecnagamer", "https://www.patreon.com/tecnagamer", "https://github.com/TecnaGamer/BeamNG.Earth",
                    "https://github.com/brechtknecht", "https://github.com/wyo-backroads"):
             self.assertTrue(updates.openable(ok), ok)
-        for bad in ("https://discord.gg/other", "https://ko-fi.com/someoneelse", "https://github.com/someone/repo",
+        for bad in ("https://discord.gg/other", "https://ko-fi.com/someoneelse", "https://www.patreon.com/someoneelse", "https://www.patreon.com/tecnagamer/x", "https://patreon.com/tecnagamer", "https://github.com/someone/repo",
                     "https://github.com/a-", "https://github.com/x?y=1", "http://github.com/brechtknecht",
                     "https://github.com.evil.example/x", "https://discord.gg/tgf/../x", "https://github.com/" + "a" * 40):
             self.assertFalse(updates.openable(bad), bad)

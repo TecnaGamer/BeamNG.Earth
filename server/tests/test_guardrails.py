@@ -590,6 +590,119 @@ class GuardrailForestTest(unittest.TestCase):
             self.assertAlmostEqual(abs(lat), edge, delta=0.15)
 
 
+class GuardrailDeckLaneTest(unittest.TestCase):
+    """A rail is not left standing across the lanes of a deck at the height it stands at (stacked decks), and
+    the cases that must keep their rails keep them. Paired: each obstructing case has a safe twin."""
+
+    BOX = (-150.0, -150.0, 350.0, 150.0)
+
+    def setUp(self):
+        self.base = GuardrailForestTest()
+        self.base.setUp()
+
+    @staticmethod
+    def deck(y, w, z, x0=0.0, x1=200.0, along="x"):
+        return {"n": [[x0, y, z], [x1, y, z]], "w": w} if along == "x" else {"n": [[y, x0, z], [y, x1, z]], "w": w}
+
+    @staticmethod
+    def line(c, theta, length, cy=0.0):
+        d = np.array([np.cos(np.radians(theta)), np.sin(np.radians(theta))])
+        p = np.array([c, cy])
+        return [list(p - d * length), list(p + d * length)]
+
+    def rows(self, xy, decks, ground=12.0, roads_=()):
+        f = self.base.features("guard_rail", xy=xy)
+        return guardrails.forest_rows(self.base.frame, lambda _k: f, self.BOX,
+                                      lambda la, lo: np.full(np.shape(la), ground, np.float64),
+                                      decks=decks, roads=roads_)
+
+    @staticmethod
+    def in_lanes(rows, decks):
+        """Rows with a point more than 0.3 m inside a deck's drawn width, at that deck's height (within 2.5 m) and
+        14 deg or more off its line. Independent of the code under test (two-point decks, constant height)."""
+        out = []
+        for r in rows:
+            al = np.array([r[11], r[12]]) if int(r[0]) in (6, 7) else np.array([r[8], r[9]])
+            al = al / max(np.hypot(*al), 1e-9)
+            for dk in decks:
+                n = np.asarray(dk["n"], np.float64)
+                u = (n[1, :2] - n[0, :2]) / np.hypot(*(n[1, :2] - n[0, :2]))
+                ang = np.degrees(np.arccos(min(1.0, abs(float(u @ al)))))
+                for s in (-1.5, 0.0, 1.5):
+                    p = np.array([r[1], r[2]]) + al * s
+                    t = float(np.clip((p - n[0, :2]) @ u, 0.0, np.hypot(*(n[1, :2] - n[0, :2]))))
+                    dist = float(np.hypot(*(p - (n[0, :2] + u * t))))
+                    if dist < dk["w"] / 2 - 0.3 and ang >= 14 and abs(r[3] - n[0, 2]) < 2.5:
+                        out.append(r)
+                        break
+                else:
+                    continue
+                break
+        return out
+
+    def test_a_rail_across_stacked_decks_is_dropped_and_a_parallel_one_keeps_its_deck(self):
+        decks = [self.deck(0.0, 8.0, 20.0), self.deck(-2.0, 24.0, 27.0)]
+        safe = self.rows([[20.0, 3.0], [180.0, 3.0]], decks)
+        self.assertGreater(len(safe), 40)
+        self.assertEqual({round(float(r[3]), 1) for r in safe}, {20.0})      # the old placement, not re-seated
+        across = self.rows(self.line(100.0, 30.0, 30.0), decks)
+        self.assertEqual(self.in_lanes(across, decks), [])
+
+    def test_a_third_stacked_deck_keeps_the_median_rail_of_the_twin_decks(self):
+        twins = [self.deck(-4.0, 8.0, 20.0), self.deck(6.0, 8.0, 20.0)]
+        decks = twins + [self.deck(5.0, 8.0, 27.0)]
+        median = self.rows([[20.0, 0.0], [180.0, 0.0]], decks)
+        self.assertGreater(len(median), 40)
+        self.assertEqual(len(median), len(self.rows([[20.0, 0.0], [180.0, 0.0]], twins)))
+        self.assertEqual({round(float(r[3]), 1) for r in median}, {20.0})
+        across = self.rows(self.line(100.0, 30.0, 30.0, 2.0), decks)
+        self.assertEqual(self.in_lanes(across, decks), [])
+
+    def test_a_rail_across_its_own_deck_is_dropped_and_an_aligned_edge_rail_stays(self):
+        decks = [self.deck(0.0, 18.0, 93.0)]
+        self.assertEqual(self.in_lanes(self.rows(self.line(100.0, 35.0, 25.0), decks, ground=78.0), decks), [])
+        edge = self.rows([[20.0, 6.5], [180.0, 6.5]], decks, ground=78.0)
+        self.assertGreater(len(edge), 40)
+        slight = self.rows([[20.0, 2.0], [180.0, 9.0]], decks, ground=78.0)     # 2.5 deg off its line, inside
+        self.assertGreater(len(slight), 40)
+
+    def test_a_rail_under_a_crossing_deck_is_dropped_there_only_when_the_decks_share_a_level(self):
+        for z_cross, kept in ((100.0, False), (85.0, True)):
+            decks = [self.deck(0.0, 13.0, 85.0), self.deck(100.0, 13.0, z_cross, -100.0, 100.0, along="y")]
+            rows = self.rows([[20.0, 4.0], [180.0, 4.0]], decks, ground=70.0)
+            near = [r for r in rows if abs(r[1] - 100.0) < 8.0]
+            if kept:      # one level: the rail runs along the slip and keeps its rows (as before)
+                self.assertEqual({round(float(r[3]), 1) for r in near}, {85.0})
+                self.assertTrue(near)
+            else:
+                self.assertEqual(self.in_lanes(rows, decks), [])
+
+    def test_a_shoulder_flare_beside_a_ground_road_is_kept(self):
+        spec = [self.base.road([[-100.0, 0.0], [300.0, 0.0]], width=12.0)]
+        d = np.array([np.cos(np.radians(20.0)), np.sin(np.radians(20.0))])
+        p = np.array([100.0, 6.10])                                     # its midpoint just outside the 12 m outline
+        rows = self.rows([list(p - d * 1.5), list(p + d * 1.5)], [], roads_=spec)
+        self.assertEqual(len(rows), 3)
+
+    def test_caps_follow_their_module(self):
+        decks = [self.deck(0.0, 18.0, 93.0)]
+        d = np.array([np.cos(np.radians(35.0)), np.sin(np.radians(35.0))])
+        end = self.rows([list(np.array([100.0, 0.0]) - d * 25.0), [100.0, 0.0]], decks, ground=78.0)
+        self.assertEqual(self.in_lanes(end, decks), [])
+        aligned = self.rows([[60.0, 6.5], [140.0, 6.5]], decks, ground=78.0)
+        self.assertEqual(sum(1 for r in aligned if int(r[0]) in (1, 2, 4, 5)), 2)      # both caps kept
+
+    def test_the_order_of_the_decks_does_not_change_the_rows(self):
+        twins = [self.deck(-4.0, 8.0, 20.0), self.deck(6.0, 8.0, 20.0), self.deck(5.0, 8.0, 27.0)]
+        slip = [self.deck(0.0, 13.0, 85.0), self.deck(100.0, 13.0, 100.0, -100.0, 100.0, along="y")]
+        stack = [self.deck(0.0, 8.0, 20.0), self.deck(-2.0, 24.0, 27.0)]
+        for xy, decks in (([[20.0, 0.0], [180.0, 0.0]], twins), ([[20.0, 4.0], [180.0, 4.0]], slip),
+                          (self.line(100.0, 30.0, 30.0), stack)):
+            a = np.asarray(self.rows(xy, decks), np.float64).tobytes()
+            b = np.asarray(self.rows(xy, decks[::-1]), np.float64).tobytes()
+            self.assertEqual(a, b)
+
+
 class BridgeRailTest(unittest.TestCase):
     def runs(self, z1=20.0):
         deck = {"m": "road_asphalt_2lane", "w": 8.0, "tl": 11.0, "p": 20,

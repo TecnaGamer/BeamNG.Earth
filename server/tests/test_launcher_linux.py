@@ -400,23 +400,23 @@ class DirectStartAdoptsOptionsTest(unittest.TestCase):
 
     def test_env_and_options_reach_the_game(self):
         argv, env = self.run_start(({"DRI_PRIME": "1"}, [], ["-forcecloud"]))
-        self.assertEqual(argv, ["/g/BeamNG/BinLinux/BeamNG.drive.x64", "-forcecloud"])
+        self.assertEqual(argv, ["/g/BeamNG/BinLinux/BeamNG.drive.x64", "-noLoadShaderCache", "-forcecloud"])
         self.assertEqual(env["DRI_PRIME"], "1")
         self.assertEqual(env["SteamAppId"], launcher.APP_ID)
 
     def test_wrapper_wraps_the_game(self):
         argv, env = self.run_start(({}, ["gamemoderun"], []))
-        self.assertEqual(argv, ["gamemoderun", "/g/BeamNG/BinLinux/BeamNG.drive.x64"])
+        self.assertEqual(argv, ["gamemoderun", "/g/BeamNG/BinLinux/BeamNG.drive.x64", "-noLoadShaderCache"])
 
     @unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths (Windows CI turns /u into \\u)")
     def test_userpath_reaches_the_game(self):
         # the mod and the settings live in the user folder the launcher chose: the game is told the folder its
         # version folder sits in (a Flatpak Steam's folder, the user's report 2026-10-26)
         argv, env = self.run_start(({}, [], []), user_dir="/u/flatpak/BeamNG.drive/current")
-        self.assertEqual(argv[:3], ["/g/BeamNG/BinLinux/BeamNG.drive.x64", "-userpath",
+        self.assertEqual(argv[:4], ["/g/BeamNG/BinLinux/BeamNG.drive.x64", "-noLoadShaderCache", "-userpath",
                                     "/u/flatpak/BeamNG.drive"])
         argv, env = self.run_start(({}, [], []), user_dir="/u/own/folder")
-        self.assertEqual(argv[1:3], ["-userpath", "/u/own/folder"])
+        self.assertEqual(argv[2:4], ["-userpath", "/u/own/folder"])
 
 
 if __name__ == "__main__":
@@ -660,3 +660,271 @@ class WaitForGameTest(unittest.TestCase):
                 self.assertLessEqual(clock[0] - runs, want + 1)
                 self.assertGreaterEqual(clock[0] - runs, want)
 
+
+
+F = "-noLoadShaderCache"
+EXE = "/g/BeamNG/BinLinux/BeamNG.drive.x64"
+WIN_ROOT = "C:/BeamNG"
+STEAM = "/usr/bin/steam"
+
+
+def flags(argv, start=0):
+    """Indexes of the exact word -noLoadShaderCache in argv[start:]."""
+    return [i for i in range(start, len(argv)) if argv[i] == F]
+
+
+class NativeGameArgvTest(unittest.TestCase):
+    """tq262 r262 cut: the one rule for the flag in a native Linux game argv: prefix, the game's program,
+    -noLoadShaderCache, then the merged options exactly as given (no dedupe, nothing looked at: a player's own copy
+    and every option's value stay). Oracle: plain list concatenation, independent of the code."""
+
+    def test_cases(self):
+        g = launcher.native_game_argv
+        self.assertEqual(g([], EXE, []), [EXE, F])
+        # values are never touched, whatever option takes them (r262: -vehicleConfig, -luafile, -levelOffset x y z
+        # lost or shifted a value under the old dedupe)
+        for opts in (["-vehicleConfig", F], ["-luafile", F, "-userpath", "/u"], ["-levelOffset", "1", F, "3"],
+                     ["-userpath", F], ["-USERPATH", F, F], [F, "-console", F], ["-noShaderCache", F]):
+            self.assertEqual(g([], EXE, opts), [EXE, F] + opts, opts)
+        self.assertEqual(g(["gamemoderun", F, "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--"], EXE, [F]),
+                         ["gamemoderun", F, "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--", EXE, F, F])
+
+    def test_property_concatenation(self):
+        import random
+        rnd = random.Random(262)
+        words = [F, "-userpath", "-gfx", "-x", "/p", "-noShaderCache", "-NOLOADSHADERCACHE", "-vehicleConfig",
+                 "-levelOffset", "1", "-luafile", ""]
+        for _ in range(2000):
+            pre = [rnd.choice(words) for _ in range(rnd.randrange(0, 3))]
+            opts = [rnd.choice(words) for _ in range(rnd.randrange(0, 8))]
+            got = launcher.native_game_argv(list(pre), EXE, list(opts))
+            self.assertEqual(got, pre + [EXE, F] + opts)
+
+
+class StartSpy:
+    """Every process the launcher asks for during one start: Popen argv (the game's or anything else), Steam
+    hand-offs (steam_launch's arguments), os.startfile links. alive: the first Popen's process keeps running
+    (else it 'ends at once', the launcher's fallback); fail: the first Popen raises OSError."""
+
+    def __init__(self, alive=True, fail=False):
+        self.popens, self.links, self.alive, self.fail = [], [], alive, fail
+
+    @property
+    def steam(self):
+        """The game arguments of each Steam hand-off, seen at the real Popen boundary (steam_launch not mocked)."""
+        return [a[3:] for a in self.popens if a[:3] == [STEAM, "-applaunch", launcher.APP_ID]]
+
+    def popen(self, argv, **kw):
+        self.popens.append(list(argv))
+        if self.fail and len(self.popens) == 1:
+            raise OSError(2, "No such file")
+        alive = self.alive and len(self.popens) == 1
+        return mock.Mock(spec=["poll", "returncode", "pid"], poll=lambda: None if alive else 1, returncode=1, pid=7)
+
+    def game_argvs(self, exe=EXE):
+        return [a for a in self.popens if exe in a]
+
+
+@unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")
+class ShaderFlagRoutesTest(unittest.TestCase):
+    """tq262 whole invariant on every start route: each native Linux game argv the launcher spawns carries exactly
+    one -noLoadShaderCache right after the program (with wrappers, the Steam runtime, Steam's launch options and
+    BNGE_GAME_ARGS carrying their own copies); Steam, Proton, Flatpak/snap and every Windows route get none from the
+    launcher (only what the player put there); the start's result says which happened."""
+
+    def start(self, spy, steam_running=True, own=None, sandboxed=False, build="native", runtime=None, wrapper=(),
+              steam_opts=(), game_args="", gamescope=False, launch=None, exe=EXE, user_dir="/u/BeamNG.drive/current"):
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=own), \
+                mock.patch.object(launcher.apppaths, "in_steam_library", return_value=False), \
+                mock.patch.object(launcher.shutil, "which", side_effect=lambda n, *a, **k: STEAM if n == "steam"
+                                  else None), \
+                mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
+                mock.patch.object(launcher, "sandboxed_game", return_value=sandboxed), \
+                mock.patch.object(launcher, "steam_running", return_value=steam_running), \
+                mock.patch.object(launcher, "gcpatch_lib", return_value=None), \
+                mock.patch.object(launcher, "steam_runtime", return_value=runtime), \
+                mock.patch.object(launcher, "under_gamescope", return_value=gamescope), \
+                mock.patch.object(launcher, "steam_overlay_lib", return_value="/s/overlay.so"), \
+                mock.patch.object(launcher, "DIRECT_FAIL_S", 0.01), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(launcher, "row"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "problem"), \
+                mock.patch.object(launcher.os.path, "isfile", return_value=True), \
+                mock.patch.object(launcher.subprocess, "Popen", spy.popen), \
+                mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": game_args, "BNGE_GAME_WRAPPER": ""}):
+            proc = launcher.start_game(False, build=build, user_dir=user_dir,
+                                       steam_args=({}, list(wrapper), list(steam_opts)), launch=launch)
+        # every process the start asked for is the game or a Steam hand-off (the real Popen boundary)
+        self.assertEqual(len(spy.game_argvs(exe)) + len(spy.steam), len(spy.popens), spy.popens)
+        return proc
+
+    def assert_flagged(self, argv, exe=EXE):
+        i = argv.index(exe)         # (the wrapper's and runtime's words before it are not the game's)
+        self.assertEqual(argv[i + 1], F, argv)
+
+    def test_native_routes_flag_once(self):
+        cases = {
+            "steam running": {},
+            "own folder, Steam down": {"steam_running": False, "own": "/g/BeamNG"},
+            "game mode": {"gamescope": True},
+            "runtime and wrapper": {"runtime": "/rt/_v2-entry-point", "wrapper": ["gamemoderun", F]},
+            "copies everywhere": {"steam_opts": [F, "-console", F], "game_args": f"{F} -bngetest car {F}"},
+            "folder named like the flag": {"steam_opts": ["-userpath", F]},
+            "a value that is the flag": {"steam_opts": ["-vehicleConfig", F]},
+        }
+        for name, kw in cases.items():
+            with self.subTest(name):
+                spy = StartSpy()
+                proc = self.start(spy, **kw)
+                self.assertEqual(len(spy.popens), 1)
+                self.assert_flagged(spy.popens[0])
+                # the player's words after ours exactly as given (BNGE_GAME_ARGS, then Steam's options)
+                i = spy.popens[0].index(EXE)
+                self.assertEqual(spy.popens[0][i + 2:], ["-userpath", "/u/BeamNG.drive"] +
+                                 kw.get("game_args", "").split() + list(kw.get("steam_opts", ())))
+                self.assertEqual(spy.steam, [])
+                self.assertTrue(launcher.started_with_shader_flag(proc))
+        spy = StartSpy()
+        self.start(spy, runtime="/rt/_v2-entry-point", wrapper=["gamemoderun"], steam_opts=["-console"],
+                   game_args="-bngetest car")
+        self.assertEqual(spy.popens[0], ["gamemoderun", "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--", EXE,
+                                         F, "-userpath", "/u/BeamNG.drive", "-bngetest", "car", "-console"])
+
+    def test_steam_routes_never_get_it(self):
+        cases = {
+            "Steam down": ({"steam_running": False}, []),
+            "Flatpak or snap Steam": ({"sandboxed": True}, []),
+            "Proton": ({"build": "proton", "game_args": "-bngetest car"}, ["-bngetest", "car"]),
+            "Proton, the player's own copy": ({"build": "proton", "game_args": F}, [F]),
+            "no native program": ({"exe": None}, []),
+        }
+        for name, (kw, want) in cases.items():
+            with self.subTest(name):
+                spy = StartSpy()
+                proc = self.start(spy, **kw)
+                self.assertEqual(spy.popens, [[STEAM, "-applaunch", launcher.APP_ID] + want])
+                self.assertIsNone(proc)
+                self.assertFalse(launcher.started_with_shader_flag(proc))
+
+    def test_fallback_after_a_flagged_attempt_is_unflagged(self):
+        spy = StartSpy(alive=False)
+        proc = self.start(spy)
+        self.assertEqual(len(spy.popens), 2)
+        self.assert_flagged(spy.popens[0])
+        self.assertEqual(spy.popens[1], [STEAM, "-applaunch", launcher.APP_ID], "Steam gets no flag from the launcher")
+        self.assertIsNone(proc)
+        self.assertFalse(launcher.started_with_shader_flag(proc))
+
+    def test_spawn_error_stops_the_start(self):
+        # (Codex r262b P2 #5: OSError from the native spawn (a missing wrapper, a runtime gone) went to Steam's app id
+        # after the selected copy was patched. Dev's behaviour again: the original error, no Steam hand-off; for the
+        # player's own folder too)
+        for name, kw in (("Steam library copy", {}), ("own folder", {"steam_running": False, "own": "/g/BeamNG"}),
+                         ("folder mode", {"launch": self.launch(mode="folder", store="other")})):
+            with self.subTest(name):
+                spy = StartSpy(fail=True)
+                with self.assertRaises(OSError):
+                    self.start(spy, **kw)
+                self.assertEqual(len(spy.popens), 1)
+                self.assert_flagged(spy.popens[0])
+
+    def launch(self, mode="direct", root="/g/BeamNG", exe=EXE, store="steam"):
+        inst = launcher.gameinstall.Install(root, store, "steam")
+        return launcher.gameinstall.Launch(inst, "native", "/u/BeamNG.drive", mode, mode, exe)
+
+    def test_direct_mode(self):
+        spy = StartSpy()
+        proc = self.start(spy, launch=self.launch(), runtime="/rt/_v2-entry-point", wrapper=["mangohud"],
+                          steam_opts=[F, "-console"], game_args=F)
+        self.assertEqual(spy.popens, [["mangohud", "/rt/_v2-entry-point", "--verb=waitforexitandrun", "--", EXE, F,
+                                       "-nosteam", "-userpath", "/u/BeamNG.drive", F, F, "-console"]])
+        self.assertTrue(launcher.started_with_shader_flag(proc))
+        spy = StartSpy(alive=False)
+        with self.assertRaises(SystemExit):
+            self.start(spy, launch=self.launch())
+        self.assertEqual(len(spy.popens), 1)
+        self.assert_flagged(spy.popens[0])
+        self.assertEqual(spy.steam, [], "a failed direct start never goes through Steam")
+
+    def test_folder_mode(self):
+        spy = StartSpy()
+        proc = self.start(spy, launch=self.launch(mode="folder", store="other"), steam_running=False)
+        self.assert_flagged(spy.popens[0])
+        self.assertTrue(launcher.started_with_shader_flag(proc))
+
+
+class WindowsRoutesUnflaggedTest(unittest.TestCase):
+    """tq262 phase 1: no Windows route gets the flag from the launcher (Steam first, GitHub #218; the bootstrapper's
+    forwarding untested); a Windows direct start (the user's decision 2026-12-02) waits for a Windows test-PC run."""
+
+    def run_win(self, gfx="", wine=False, launch=None, game_args=""):
+        spy = StartSpy()
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "under_wine", return_value=wine), \
+                mock.patch.object(launcher, "windows_game_dir", return_value=WIN_ROOT), \
+                mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                mock.patch.object(launcher.os, "startfile", create=True, side_effect=spy.links.append), \
+                mock.patch.object(launcher, "windows_steam_running", return_value=True), \
+                mock.patch.object(launcher, "game_pids", return_value=[42]), \
+                mock.patch.object(launcher, "row"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher.os.path, "isfile", return_value=True), \
+                mock.patch.object(launcher, "DIRECT_FAIL_S", 0.01), mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(launcher.subprocess, "Popen", spy.popen), \
+                mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": game_args}):
+            proc = launcher.start_game(False, gfx=gfx, launch=launch)
+        return spy, proc
+
+    def test_no_route_flagged(self):
+        inst = launcher.gameinstall.Install(WIN_ROOT, "steam", "steam")
+        direct = launcher.gameinstall.Launch(inst, "windows", "C:/u", "direct", "direct",
+                                             WIN_ROOT + "/Bin64/BeamNG.drive.x64.exe")
+        for name, kw in (("Steam", {}), ("renderer", {"gfx": "dx12"}), ("Wine", {"wine": True}),
+                         ("direct", {"launch": direct}), ("test options", {"game_args": "-bngetest car"})):
+            with self.subTest(name):
+                spy, proc = self.run_win(**kw)
+                for argv in spy.popens:
+                    self.assertEqual(flags(argv), [], argv)
+                for link in spy.links:
+                    self.assertNotIn(F, link)
+                self.assertFalse(launcher.started_with_shader_flag(proc))
+
+
+
+
+class SteamReadsAreDevsTest(unittest.TestCase):
+    """tq262 r13, Codex r262c P2 (read limits, carried from the tq259 base): the base's bounded Steam reads (config.vdf
+    and registry.vdf over 16 MiB, libraryfolders.vdf over 1 MiB, skipped like an unreadable file) changed which
+    profile, options line and library won compared with dev. The cut reads them whole, as dev: a big file in the FIRST
+    root still decides (dev's first non-empty line; its libraries listed). Fails at 145b592fc (the big file skipped,
+    the second root's line or no library)."""
+
+    BIG = 16 << 20
+
+    def write(self, path, text, pad):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("\n" * pad + text)      # (whitespace before the content: a valid file over the old bound)
+
+    def test_big_config_files_read_whole(self):
+        reg = SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", "%command% @OPT@")
+        cfg = SteamLaunchOptionsTest.CONFIG.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", "%command% @OPT@")
+        for name, text in ((os.path.join("config", "config.vdf"), cfg), ("registry.vdf", reg)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                first, second = os.path.join(d, "s1"), os.path.join(d, "s2")
+                self.write(os.path.join(first, name), text.replace("@OPT@", "-first"), self.BIG + 1)
+                self.write(os.path.join(second, "registry.vdf"), reg.replace("@OPT@", "-second"), 0)
+                self.assertEqual(launcher.steam_launch_options([first, second]), "%command% -first")
+
+    @unittest.skipIf(os.name == "nt", "game_install_dir: Windows asks windows_game_dir")
+    def test_big_library_list_read_whole(self):
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(install, "homes", return_value=[os.path.join(d, "home")]):
+            root = os.path.join(d, "home", ".steam", "steam")
+            lib = os.path.join(d, "lib2")
+            os.makedirs(os.path.join(lib, "steamapps", "common", "BeamNG.drive", "shaders"))
+            self.write(os.path.join(root, "steamapps", "libraryfolders.vdf"),
+                       '"libraryfolders"\n{\n\t"1"\n\t{\n\t\t"path"\t\t"%s"\n\t}\n}\n' % lib, (1 << 20) + 1)
+            self.assertIn(lib, install._steam_roots())
+            with mock.patch.object(launcher, "IS_WIN", False), \
+                    mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None):
+                self.assertEqual(launcher.game_install_dir(), os.path.join(lib, "steamapps", "common", "BeamNG.drive"))

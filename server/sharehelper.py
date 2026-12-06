@@ -27,11 +27,6 @@ import dmath  # noqa: E402
 import multiprocessing  # noqa: E402
 import time  # noqa: E402
 import zlib  # noqa: E402
-# (what it plans goes to other players: never with Hong Kong's measured heights or terrain, roadz.hk_cell, nor
-# Switzerland's cut cells, roadz.tlm_tags)
-os.environ["BNE_ROADZ_HK"] = "off"
-os.environ["BNE_HKDTM"] = "off"
-os.environ["BNE_ROADZ_TLM"] = "off"
 
 log = logging.getLogger("earthd.sharehelper")
 
@@ -189,7 +184,24 @@ def main():
         serverlog.shutdown()
 
 
+def prepare_env(environ=None):
+    """The run's switches, put into environ (os.environ) at the run's start (Codex r279-flip3 #5: at import they leaked
+    into every test process that imports this module, turning the build switches on for the tests after it): what it
+    plans goes to other players, so never with Hong Kong's measured heights or terrain (roadz.hk_cell) nor
+    Switzerland's cut cells (roadz.tlm_tags); and the Experimental switches on by default as a default player's
+    launcher gives them (experimental.DEFAULT_ON, one set by hand kept). Called before any planning module is imported
+    (they read the switches at import) and before the pool starts (its spawned workers inherit the environment)."""
+    import experimental
+    environ = os.environ if environ is None else environ
+    environ["BNE_ROADZ_HK"] = "off"
+    environ["BNE_HKDTM"] = "off"
+    environ["BNE_ROADZ_TLM"] = "off"
+    experimental.apply_defaults(environ)
+    return environ
+
+
 def run(a):
+    prepare_env()                   # (first: before the planning imports below and the pool)
     import mpshare
     import plancache
     os.makedirs(a.cache, exist_ok=True)
