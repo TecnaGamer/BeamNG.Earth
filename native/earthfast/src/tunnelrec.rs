@@ -40,15 +40,17 @@ pub fn roadsys_tunnel_kinds<'py>(py: Python<'py>, squares: Vec<PyRef<'py, Roadsy
     Ok((PyArray1::from_vec(py, kinds), PyArray1::from_vec(py, cover)))
 }
 
-/// The record's portals in the squares given: [(x, y, outward dx, dy, hole reach in m, map feature)], each from the
-/// square holding it, in the squares' (i, j) order.
+/// The record's portals in the squares given: [(x, y, outward dx, dy, hole reach in m, map feature at the built
+/// point, owner feature, owner x, owner y, inner)], each from the square holding it, in the squares' (i, j) order.
+/// (695, tq259) owner: the tunnel end the record made the portal for (its range's map feature just inside that end
+/// and the mapped end's point: square.rs TunEnd); inner: a daylight gap's mouth inside the range.
 #[pyfunction]
-pub fn roadsys_tunnel_mouths(squares: Vec<PyRef<'_, RoadsysSquare>>) -> Vec<(f64, f64, f64, f64, f64, String)> {
+pub fn roadsys_tunnel_mouths(squares: Vec<PyRef<'_, RoadsysSquare>>) -> Vec<(f64, f64, f64, f64, f64, String, String, f64, f64, bool)> {
     let mut m: BTreeMap<(i64, i64), &roadsys::square::Square> = BTreeMap::new();
     for s in &squares { m.insert(s.sq.sq, &s.sq); }
     let mut out = Vec::new();
     for s in m.values() {
-        for (p, d, hole, f, _uid) in s.tunnel_mouths() { out.push((p[0], p[1], d[0], d[1], hole, f)); }
+        for (p, d, hole, f, _uid, own, inner) in s.tunnel_mouths() { out.push((p[0], p[1], d[0], d[1], hole, f, own.feat, own.p[0], own.p[1], inner)); }
     }
     out
 }

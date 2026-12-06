@@ -162,7 +162,7 @@ end
 | `position()` | `lat, lon` or nil |
 | `place()` | `{street, place, region, country}` (each optional) as the status bar shows it, or nil |
 | `teleport(lat, lon, name)` | true once taken (as the map's Go), else `false, why` |
-| `gpsSet(lat, lon, name)`, `gpsClear()`, `gps()` | the GPS destination: `gps()` is `{lat, lon, name, remaining, eta, planning, waypoints, legs}` or nil |
+| `gpsSet(lat, lon, name)`, `gpsClear()`, `gps()` | the GPS destination: `gps()` is `{lat, lon, name, remaining, eta, planning, waypoints, legs, queue}` or nil. `queue` is true when the stops were set on the maps (driven to one after another): `remaining`, `eta`, `off` and `gpsRoute()` are then to `waypoints[1]`, the next stop, not to `lat, lon` (the last one); false for a `gpsSetRoute` route |
 | `gpsRoute()` | 1.6: the planned route as the map draws it: `{version, points = {{lat, lon}, ...}, dist (m), dur (s), elev = {{distM, elevM}, ...}, legs, steps}`, or nil without one. `steps` from 1.7: see "Route maneuvers" below. `version` changes with every new plan (a replan after a wrong turn too); `gps()` also has `off` (m off the route) and `routeVersion` from 1.6. A copy: keep it as long as you like |
 | `toGame(lat, lon, h)`, `toGeo(x, y, z)` | 1.6: lat / lon (h m over the WGS84 ellipsoid, default 0) to the game's `x, y, z`, and back to `lat, lon, h`, in the current anchor's frame as `pose()` gives them; nil before the world is there. Game coordinates change at every rebase (`onBeamNGEarthRebased` from 1.7 says when): convert again rather than keep them |
 | `rebasing()` | 1.7: true between a rebase's two frames (the vehicles are in the new frame already, `toGame` / `toGeo` and `pose()` still in the old one): leave positions alone until `onBeamNGEarthRebased` |

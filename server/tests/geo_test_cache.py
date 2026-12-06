@@ -49,6 +49,15 @@ def _adopt_legacy_mapterhorn(dem_dir):
         return
     dst = root / mtrelease.release_dir(IDENTITY_RELEASE)
     for d in sorted(root.iterdir()):
-        if d.is_dir() and d.name.isdigit() and not (dst / d.name).exists():
+        if not (d.is_dir() and d.name.isdigit()):
+            continue
+        if not (dst / d.name).exists():
             dst.mkdir(exist_ok=True)
             d.rename(dst / d.name)
+            continue
+        # The zoom dir exists already (other runs wrote tiles there): merge per file, never overwriting.
+        for f in sorted(p for p in d.rglob("*") if p.is_file()):
+            target = dst / d.name / f.relative_to(d)
+            if not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                f.rename(target)

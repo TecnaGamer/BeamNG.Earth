@@ -434,7 +434,9 @@ def tree_floor(frame, x0, y0, size, px, veg, missing):
                 _ask_trees(veg, k)      # (every cell it waits for asked at once)
                 missing.append((k, TREES_LAYER))
                 waiting = True
-            continue            # (given up: its trees left out)
+            else:
+                revisit.fault(here=True)    # (given up: its trees left out, the floor not kept: rule K)
+            continue
         if waiting:
             continue
         try:
@@ -1217,25 +1219,32 @@ def cell_sun(key, imagery, md, dem, pending=None, missing=None):
     now = _now()
     with _fits_lock:
         memo = _fits.get(fk)
-    # (made again: after FIT_PARTIAL_S when its photo or ground was not all there; at once when the map data it
+    # (made again: after FIT_PARTIAL_S when its photo or ground was not all there, or something it read faulted (its
+    # record: a short fit is not replayed for good once the cause clears, rule K); at once when the map data it
     # missed is here now, data_ready's own wait)
-    if memo is not None and not (memo[1] and now - memo[0] >= FIT_PARTIAL_S) \
+    if memo is not None and not ((memo[1] or memo[5][0] or memo[5][1]) and now - memo[0] >= FIT_PARTIAL_S) \
             and not (memo[4] and md is not None and all(md.has(k2, layer) for k2, layer in memo[4])):
         if missing is not None and _fit_pending(key, memo[1], memo[4]):
             missing.append((key, SHADE_LAYER))
+        revisit.taken(memo[5])      # (the fit's own record, as it was made: rule K)
         _timed("fit_mem", time.perf_counter(), 1)
         return memo[2], memo[3]
     t0 = time.perf_counter()
     # (its own faults, read for the disk: they still count for the builds round it. Called with no scope open, a fault
     # in it is this scope's and the thread's, no longer the process's: nothing read the process's count for a fit's)
     with revisit.scope() as b:
-        row, info, how = _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing)
+        row, info, how, entry = _cell_sun(key, imagery, md, dem, now, b, pending, missing)
+    with _fits_lock:        # (the memo entry with the fit's record, its hit's: revisit.taken, rule K)
+        if len(_fits) >= FITS_MAX:
+            _fits.pop(next(iter(_fits)))
+        _fits[fk] = (*entry, revisit.record(b))
     _timed(how, t0, 1)
     return row, info
 
 
-def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
-    """cell_sun's fit made (or read from the disk: FIT_KIND) in revisit scope b: (row, info, "fit_made" / "fit_disk")."""
+def _cell_sun(key, imagery, md, dem, now, b, pending, missing):
+    """cell_sun's fit made (or read from the disk: FIT_KIND) in revisit scope b: (row, info, "fit_made" / "fit_disk",
+    its memo entry (time, partial, row, info, data missing), which cell_sun keeps with b's record)."""
     import geodesy
     lon0, lat0, lon1, lat1 = key.bounds()
     latc, lonc = (lat0 + lat1) / 2, (lon0 + lon1) / 2
@@ -1258,15 +1267,11 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
         pending.update(pend)
     if rgb_b is None:
         info = {"cell": str(key), "partial": True, "photo": False}
-        with _fits_lock:
-            if len(_fits) >= FITS_MAX:
-                _fits.pop(next(iter(_fits)))
-            _fits[fk] = (now, True, None, info, [])
         _ask(key, SHADE_LAYER, None)
         revisit.fault()
         if missing is not None and _fit_pending(key, True, []):
             missing.append((key, SHADE_LAYER))
-        return None, info, "fit_made"
+        return None, info, "fit_made", (now, True, None, info, [])
     pad = int(SHADE_PAD_M / FIT_RES_T)
     dn = dn_raw = None
     if dem is not None:
@@ -1287,12 +1292,8 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
         got = _fit_load(dk) if dk is not None else None
         if got is not None:
             row, info = got
-            with _fits_lock:
-                if len(_fits) >= FITS_MAX:
-                    _fits.pop(next(iter(_fits)))
-                _fits[fk] = (now, False, row, info, [])
             log.debug("genground: shade fit %s (kept)", info)
-            return row, info, "fit_disk"
+            return row, info, "fit_disk", (now, False, row, info, [])
     seen = []
     occ = _occluders(fr, x0, y0, size, nb, md, sub, seen=seen)
     sub_all = list(sub)
@@ -1330,10 +1331,7 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
                     break
             info["k"] = k
             row = np.asarray(list(cands[best]) + [t_level, float(b_ok)] + list(k), np.float32)
-    with _fits_lock:
-        if len(_fits) >= FITS_MAX:
-            _fits.pop(next(iter(_fits)))
-        _fits[fk] = (now, partial, row, info, sorted({(k2, layer) for k2, layer in sub}, key=str))
+    entry = (now, partial, row, info, sorted({(k2, layer) for k2, layer in sub}, key=str))
     if partial:
         _ask(key, SHADE_LAYER, None)
     if partial or sub:
@@ -1344,7 +1342,7 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
             and _occluder_stamps(md, okeys) == stamps:
         _fit_store(dk, row, info)
     log.debug("genground: shade fit %s", info)
-    return row, info, "fit_made"
+    return row, info, "fit_made", entry
 
 
 def shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, pending, missing, gr, gc,
@@ -1471,15 +1469,17 @@ def inputs(frame, x0, y0, size, px, md, surface, widths=None, veg=None):
             m = surfacemod.road_mask(frame, x0, y0, size, px, surface, widths, corners=False)
             if m is not None:
                 cover[m >= 128] |= 2
-        except Exception as e:      # (the roads are painted over it anyway)
+        except Exception as e:      # (the roads are painted over it anyway; not kept: rule K)
             log.debug("genground: road mask: %s: %s", type(e).__name__, e)
+            revisit.fault(here=True)
     if md is not None:
         try:
             m = buildingsmod.photo_mask(frame, x0, y0, size, px, md)
             if m is not None:
                 cover[np.asarray(m, bool)] |= 4
-        except Exception as e:      # (the roofs are filled in after anyway)
+        except Exception as e:      # (the roofs are filled in after anyway; not kept: rule K)
             log.debug("genground: building mask: %s: %s", type(e).__name__, e)
+            revisit.fault(here=True)
     if getattr(_far_tl, "on", False):
         # (a far square, render_far: the trees the mod draws at its distance, not each placed one: the canopy's core
         # wooded, its floor faded by the tile's level, FAR_STRENGTH; no trees drawn: their colour)
@@ -1688,11 +1688,12 @@ def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):
     _far_tl.on = True
     _far_tl.share = share
     try:
-        rgb, used = render(imagery, frame, i * FAR_SQ_M, j * FAR_SQ_M, FAR_SQ_M, n, md, surface, widths, pend, veg,
-                           None, relight=False, canopy_out=cout)
+        with revisit.scope() as rb:     # (what it read short with no marker, mapdata's fallback: not a whole memo, rule K)
+            rgb, used = render(imagery, frame, i * FAR_SQ_M, j * FAR_SQ_M, FAR_SQ_M, n, md, surface, widths, pend, veg,
+                               None, relight=False, canopy_out=cout)
     finally:
         _far_tl.on = False
-    complete = GEN_PENDING not in pend
+    complete = GEN_PENDING not in pend and revisit.saveable(rb)
     pend.discard(GEN_PENDING)
     with _far_lock:
         while len(_far_sq) >= FAR_SQ_MAX:
