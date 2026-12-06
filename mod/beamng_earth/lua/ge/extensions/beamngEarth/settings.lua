@@ -79,6 +79,9 @@ M.SCHEMA = {
     label = 'Tree density' },
   treeDistance = { kind = 'enum', default = 'normal', values = { 'nearest', 'near', 'medium', 'normal', 'far', 'farther', 'max' },
     label = 'Tree draw distance' },
+  streetLampBrightness = { kind = 'number', default = 100, min = 0, max = 100, label = 'Street lamp brightness (%)' },
+  streetLampGlow = { kind = 'number', default = 100, min = 0, max = 100, label = 'Street lamp glow (%)' },
+  streetLampBeam = { kind = 'number', default = 100, min = 50, max = 150, label = 'Street lamp beam width (%)' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -341,7 +344,7 @@ M.SCHEMA = {
   devNoticeSeen = { kind = 'string', default = '', maxLen = 40, label = 'Development build notice seen (version)' },
 }
 M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
-  'grassDistance', 'nightLights', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
+  'grassDistance', 'nightLights', 'streetLampBrightness', 'streetLampGlow', 'streetLampBeam', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
@@ -882,6 +885,9 @@ M.APPLY = {
   grassDistance = function(v) require('beamngEarth/groundcover').setDistance(v) end,
   terrainShadows = function(v) require('beamngEarth/terrain').setCastShadows(v) end,
   objectDetail = function(v) require('beamngEarth/enginepref').setLevel(v, inOurLevel()) end,
+  streetLampBrightness = function(v) require('beamngEarth/nightlights').setBrightness(v) end,
+  streetLampGlow = function(v) require('beamngEarth/nightlights').setGlow(v) end,
+  streetLampBeam = function(v) require('beamngEarth/nightlights').setBeam(v) end,
   nightLights = function(v) require('beamngEarth/nightlights').setLightCount(v) end,
   distantTraffic = function(v) require('beamngEarth/trafficvisuals').setEnabled(v) end,
   distantTrafficWithoutTraffic = function(v) require('beamngEarth/trafficvisuals').setWithoutTraffic(v) end,

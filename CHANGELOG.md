@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Improved
+- Graphics settings now let you adjust street lamp brightness, glow and beam width during a drive. All three default to 100%.
 - **Wet roads should no longer turn green, yellow or red on pale roads.** The wet-weather darkening of the ground used a strength that the game adds to the road colour in a way that shifted pale roads' hue; it is now much weaker, so wet roads should darken without changing colour. Pale concrete now looks only slightly darker when wet (the rest of the wet look comes from its shine). Not confirmed in the game yet; the dry roads are unchanged (some dry roads may still look greenish: a separate issue).
 - **The Live air traffic switch should be easier to turn on.** The first click used to replace the switch with the consent box, so it looked like the switch did nothing. The switch now stays visible with the consent text below it, and a "Starting..." note shows after you turn it on until the first aircraft data arrives (up to 10 seconds). The consent text and what is sent are unchanged. Not confirmed in the game yet: please report any layout or controller problem on the Add-ons/Settings page.
 - **GPS route requests have a size limit (16 MiB).** A route answer from the routing service that is larger than that is now treated as a failed route instead of being read in full. Typical routes, including a New York to Los Angeles drive (about 2 MB), are far below it. If a very long multi-stop trip now fails to route, please report it.
