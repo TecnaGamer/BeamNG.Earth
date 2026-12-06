@@ -209,6 +209,50 @@ check(W.sunDimFor(-1) == 1 and W.sunDimFor(2) == W.sunDimFor(1), 'sun: the facto
 check(W.sunDimFor(0.2) > 0.9, 'sun: a few clouds barely dim it')
 near(b.sunDim, W.sunDimFor(1), 1e-12, 'Baltimore overcast: dimmed sun')
 near(wt.sunDim, W.sunDimFor(0.43), 1e-12, 'Whitney: 43 % deck')
+
+-- the combined light floor (tq349: Overcast read as dusk and Thunderstorm as night by day; the deck's sun dimming, the
+-- storm gloom's sun cut and the absorbing Mie haze stacked on the engine's own volumetric-deck dimming): by day the sun
+-- factor written stays above a floor, and the haze's extinction multiplier stays below a cap. Thresholds sit between
+-- the old constants (overcast 0.26 / x30.75, storm 0.13 / x120) and the defaults (0.61 / x1, 0.35 / x40) with margin.
+do
+  local function extK(g)
+    for _, lv in ipairs(W.FOG_TINT) do
+      if lv.field == 'atmoMieExtinction' then return tonumber(W.tintValue(lv, '1', g)) end
+    end
+  end
+  local realOvercast = { code = 3, cover = { low = 100, mid = 100, high = 40 }, visM = 20000, rainMmH = 0,
+    wind = { ms = 4, fromDeg = 200, gustMs = 7 }, slTempC = 2 }
+  local cases = {
+    { 'preset overcast', W.targets(W.presetMsg('overcast')), 0.5, 2 },
+    { 'real overcast (cover 100)', W.targets(realOvercast), 0.5, 2 },
+    { 'Baltimore overcast', b, 0.5, 2 },
+    { 'preset storm', W.targets(W.presetMsg('storm')), 0.3, 60 },
+  }
+  for _, cs in ipairs(cases) do
+    local name, t, floorX, capY = cs[1], cs[2], cs[3], cs[4]
+    local f = W.sunFactorFor(t.sunDim, t.gloom, 1)
+    check(f >= floorX, 'light floor: ' .. name .. ' sun factor by day ' .. string.format('%.3f', f) .. ' >= ' .. floorX)
+    local k = extK(t.fogGrey)
+    check(k and k <= capY, 'light floor: ' .. name .. ' Mie extinction x' .. tostring(k) .. ' <= x' .. capY)
+  end
+  -- (the haze still scatters no more than it extinguishes: absorption = extinction - scattering >= 0)
+  check(W.FOG_MIE_EXT_K >= W.FOG_MIE_SCAT_K, 'light floor: Mie extinction multiplier >= scattering multiplier')
+  -- the floor is a daytime one: none at night, and it never lowers a brighter factor
+  local st = W.targets(W.presetMsg('storm'))
+  near(W.sunFactorFor(st.sunDim, st.gloom, 0), st.sunDim * (1 - W.GLOOM_SUN * st.gloom), 1e-12, 'light floor: none at night')
+  near(W.sunFactorFor(1, 0, 1), 1, 1e-12, 'light floor: a clear sky keeps the full sun')
+  -- each lever is read at call time (the console A/B: set the field, setPresetChoice again)
+  local keep = { W.SUN_FACTOR_FLOOR, W.FOG_MIE_EXT_K, W.SUN_DIM_MAX, W.FOG_GREY_DECK }
+  W.SUN_FACTOR_FLOOR = 0.9
+  near(W.sunFactorFor(st.sunDim, st.gloom, 1), 0.9, 1e-12, 'lever: SUN_FACTOR_FLOOR read at call time')
+  W.FOG_MIE_EXT_K = 7
+  near(extK(1), 7, 1e-9, 'lever: FOG_MIE_EXT_K read at call time')
+  W.SUN_DIM_MAX = 0.5
+  near(W.targets(W.presetMsg('overcast')).sunDim, 0.5, 1e-12, 'lever: SUN_DIM_MAX read at call time')
+  W.FOG_GREY_DECK = 0.4
+  near(W.targets(W.presetMsg('overcast')).fogGrey, 0.4, 1e-12, 'lever: FOG_GREY_DECK read at call time')
+  W.SUN_FACTOR_FLOOR, W.FOG_MIE_EXT_K, W.SUN_DIM_MAX, W.FOG_GREY_DECK = keep[1], keep[2], keep[3], keep[4]
+end
 near(wt.coverage, W.coverageFor(0.43), 1e-12, 'Whitney: 43 % mid deck')
 check(wt.coverage > 0.9 and wt.coverage < 1.1, 'Whitney: partly cloudy on the curve')
 near(wt.cirrusCoverage, 0.3, 1e-12, 'Whitney cirrus')
@@ -395,8 +439,9 @@ check(W.getMode() == 'real' and #toasts == 0 and env.hooks > 100, 'our own write
 run(40)
 check(env.cirrusCov == 0 and env.cirrusDen == 0, 'clearing high cloud disables the cirrus pass exactly')
 -- (times the storm light's gloom: phase B)
-local gl = 1 - W.GLOOM_SUN * W.gloomFor(1, W._cur().rainMmH, 0)
-check(sunB() >= 1.2 * W.sunDimFor(1) * gl - 0.02 and sunB() < 1.2 * (W.sunDimFor(1) + 0.1) * gl,
+-- (and the daytime floor, sunFactorFor: the stub has no time of day, so full day)
+local glm = W.gloomFor(1, W._cur().rainMmH, 0)
+check(sunB() >= 1.2 * W.sunFactorFor(W.sunDimFor(1), glm, 1) - 0.02 and sunB() < 1.2 * W.sunFactorFor(W.sunDimFor(1) + 0.1, glm, 1),
   'sun dimmed under the overcast deck: ' .. tostring(sunB()))
 local sunWrites = sun.applied
 run(10)
@@ -989,7 +1034,7 @@ sun:setField('atmoMiePhaseG', 0, '0.8')
 W.setPresetChoice('storm')
 run(1)
 local ms = { tostring(sun:getField('atmoMieScattering')):match('^(%S+) (%S+) (%S+)$') }
-check(#ms == 3 and math.abs(ms[1] - 0.004 * W.FOG_TINT[1].k) < 1e-6 and math.abs(tonumber(sun:getField('atmoMiePhaseG')) - 0.2) < 1e-6,
+check(#ms == 3 and math.abs(ms[1] - 0.004 * W.FOG_MIE_SCAT_K) < 1e-6 and math.abs(tonumber(sun:getField('atmoMiePhaseG')) - 0.2) < 1e-6,
   'storm: the atmosphere\'s Mie haze up by FOG_TINT (three components kept), a flatter phase: ' .. tostring(sun:getField('atmoMieScattering')))
 beamngEarth_map3d = { isActive = function() return true end }
 run(1)
@@ -1228,6 +1273,31 @@ do
   W.setWetGrip(false)
   check(W.serverWetGrip() == false, 'grip source: Wet road grip off')
   W.setWetGrip(true)
+end
+
+-- tq349: a Lua reload (Ctrl+L: extensions.lua unloads every extension, then loads a fresh module) while the storm's
+-- haze and sun dimming are on. The sky object keeps what was written; the fresh module takes the sky's values as its
+-- base, so the old module must put the level's own values back as it unloads, or the haze is multiplied again
+-- (x120 on x120) and the sun dimmed twice.
+do
+  sun:setField('atmoMieExtinction', 0, '0.0044 0.0044 0.0044')
+  sun:setField('brightness', 0, '1.2')
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(2)
+  local function ext1() return tonumber(tostring(sun:getField('atmoMieExtinction')):match('^(%S+)')) end
+  local st = W.targets(W.presetMsg('storm'))
+  local k1, b1 = ext1(), sunB()
+  near(k1, 0.0044 * W.FOG_MIE_EXT_K, 1e-6, 'reload: tinted before')
+  W.onExtensionUnloaded()
+  package.loaded['beamngEarth/weather'] = nil
+  W = require('beamngEarth/weather')
+  weatherExt = W
+  W.onClientStartMission()
+  W.setMode('preset'); W.setChangeSpeed(0); W.setPresetChoice('storm')
+  run(W.GRACE_S + 2)
+  near(ext1(), k1, 1e-6, 'reload: the haze from the sky\'s own value, not compounded: ' .. tostring(ext1()))
+  near(sunB(), b1, 1e-3, 'reload: the sun dimmed from the level\'s own brightness, not twice: ' .. tostring(sunB()))
+  near(b1, 1.2 * W.sunFactorFor(st.sunDim, st.gloom, 1), 0.03, 'reload: the storm\'s sun factor')
 end
 
 T.done('test_weather')

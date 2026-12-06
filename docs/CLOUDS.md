@@ -35,7 +35,7 @@ Source: ~/bnge-tests/s2/cloudprobes/RESULTS.md (images and montages next to it; 
 - **Wind drift** is ~0.1 km/s per unit windSpeed, along +x (P1/P4).
 - **Lua API** on CloudLayer is only get/setWeatherOffsetKm and regenerateWeatherMap(seed) (P1); no scale, max distance or layer height field (as §1 said).
 - **Ground light.** Coverage 3 vs 0 over the same Manhattan view: mean luma 126 → 91 and hard sun shadows vanish; back at 0 it is bright with hard shadows again (121). Patchy shadows under a patchy cover were not shown (uniform cover, world still streaming) [O].
-- **Follow-up note (not done here; no Lua edited):** weather.lua:18-19 says "the game's clouds cast no shadows, so under overcast the car kept a sharp sun shadow". That is stale for the volumetric deck at high coverage; correct the comment, and re-check whether the ScatterSky.brightness dimming on top of the engine's own dimming now over-darkens overcast, in a separate change.
+- **Follow-up note (2026-12-05, tq349):** the weather.lua header comment ("the game's clouds cast no shadows") is corrected: it was measured 2026-10-10, before the volumetric deck. Whether the ScatterSky.brightness dimming on top of the engine's own dimming over-darkens overcast is **still unmeasured in game**. A player report (Preset Overcast dusk-dark, Thunderstorm near black, winter low sun) makes it likely, so the stacked cuts were reduced as named constants (`SUN_DIM_MAX` 0.7 -> 0.3, `FOG_GREY_DECK` 0.25 -> 0, `FOG_MIE_EXT_K` 120 -> 40, new `SUN_FACTOR_FLOOR` 0.35 by day). The broker A/B (handoff tq349 §5) still has to confirm them.
 
 ## 2. Sliders → fields
 The Environment panel (ui-vue/src/modules/environmentControls/components/envPanels/EnvWeather.vue) has:

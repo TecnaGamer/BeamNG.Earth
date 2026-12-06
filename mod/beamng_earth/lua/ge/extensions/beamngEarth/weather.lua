@@ -15,10 +15,13 @@
 -- the engine's sea-level temperature every frame; the engine lowers it with height itself). The
 -- real UTC offset goes to beamngEarth_sky (its clock), and the cloud base above the ground too (sky
 -- owns the layer's ground-following altitude and the rebase weather-offset shift).
--- The sun dims under a thick cloud deck (ScatterSky.brightness, the direct light only: the game's
--- clouds cast no shadows, so under overcast the car kept a sharp sun shadow; in-game 2026-10-10 the
--- auto exposure keeps the scene's brightness while the shadows fade). The level's own value is put
--- back when the weather stops driving it (manual mode, a mission).
+-- The sun dims under a thick cloud deck (ScatterSky.brightness times sunFactorFor: SUN_DIM_MAX, the storm gloom, a
+-- daytime floor). Measured 2026-10-10, before the volumetric deck: then the clouds cast no shadows, so under overcast
+-- the car kept a sharp sun shadow, and the dimming took it away while the auto exposure kept the scene's brightness.
+-- The volumetric deck now dims the ground light and removes hard shadows itself (docs/CLOUDS.md P8: coverage 3 took
+-- luma 126 -> 91), so ours stacks on the engine's; whether brightness also lowers the sky's ambient (the clouds and the
+-- sky SH are lit by the sun irradiance) is unmeasured, hence the smaller SUN_DIM_MAX (tq349). The level's own value is
+-- put back when the weather stops driving it (manual mode, a mission, the extension unloading).
 -- Gravity follows the player (GRAVITY_ENABLED, independent of the mode): the server's 'gravity'
 -- message (server/gravity.py: WGS84 normal + EGM2008 anomaly at the player, every 2 km / 200 m of
 -- height) with the free-air gradient for the height since; normal gravity by latitude and height
@@ -48,6 +51,8 @@
 -- term in the lit fog dimmed, applyFogTint). Traffic reads trafficDark / trafficSpeedFactor (headlights, slower).
 -- Console: beamngEarth_weather.setMode('real'|'preset'|'manual')   .setPresetChoice(name)   .status()
 --          .setGravityEnabled(bool)
+--          the light levers (tq349): set beamngEarth_weather.SUN_DIM_MAX / SUN_FACTOR_FLOOR / FOG_GREY_DECK /
+--          FOG_MIE_EXT_K / FOG_MIE_SCAT_K, then .setPresetChoice(name) again (retarget; with the change speed instant)
 
 local M = {}
 
@@ -131,7 +136,9 @@ M.SNOW_SIGMA_K, M.SNOW_SIGMA_P = 3.9, 0.8
 -- the fog is, 0..1, from the rain (FOG_GREY_RAIN_MMH gives 1), the snow, the fog codes and an overcast deck.
 -- (rain: full grey at FOG_GREY_RAIN_MMH; 2 gave light rain the storm's thick milky haze, unlike the camera-matched street
 -- photos of 1-2 mm/h rain, where only buildings 300-500 m off fade: phase B, wb11)
-M.FOG_GREY_RAIN_MMH, M.FOG_GREY_SNOW_CMH, M.FOG_GREY_DECK, M.FOG_GREY_FOG = 6, 0.5, 0.25, 0.8
+-- (the deck: 0.25 gave a rainless overcast the absorbing haze, a quarter of the storm's; the engine's deck already greys
+-- and dims, and overcast photos are bright: 0 since tq349, unmeasured in game)
+M.FOG_GREY_RAIN_MMH, M.FOG_GREY_SNOW_CMH, M.FOG_GREY_DECK, M.FOG_GREY_FOG = 6, 0.5, 0, 0.8
 -- The fog cap (the settings' "Thickest fog"; players found real fog too thick, the plan's B11): the least visibility
 -- in m, 0 = none (the real fog down to FOG_VIS_MIN)
 M.FOG_LIMIT_M = 0
@@ -166,9 +173,14 @@ M.DIR_TAU_S = 8
 M.DIR_STD_MIN_DEG, M.DIR_STD_MAX_DEG, M.DIR_GUSTINESS_DEG = 4, 25, 15
 M.DIR_CALM_MS = 0.5
 M.WIND_EPS_MS = 0.15
--- Sun under the deck: brightness factor 1 - SUN_DIM_MAX * deck^SUN_DIM_EXP (a few clouds barely
--- matter, overcast leaves 0.3; probe at noon: 0.35 made the car's shadow faint).
-M.SUN_DIM_MAX, M.SUN_DIM_EXP = 0.7, 1.5
+-- Sun under the deck: brightness factor 1 - SUN_DIM_MAX * deck^SUN_DIM_EXP (a few clouds barely matter). It was 0.7
+-- (overcast left 0.3; probe at noon 2026-10-10: 0.35 made the car's shadow faint), set before the volumetric deck, which
+-- dims the ground light itself (docs/CLOUDS.md P8); with weather phases A-C stacked on top, Overcast read as dusk and
+-- Thunderstorm as night by day (tq349). 0.3 leaves overcast 0.7: unmeasured in game, the coordinator's A/B sets it.
+M.SUN_DIM_MAX, M.SUN_DIM_EXP = 0.3, 1.5
+-- The least daytime sun factor (the ScatterSky.brightness factor after the deck's dimming and the storm gloom:
+-- sunFactorFor), times the daylight share (none at night). 0 = no floor. (tq349, unmeasured in game)
+M.SUN_FACTOR_FLOOR = 0.35
 M.SUN_EPS = 0.02           -- write only when the factor moved this much (each write is a postApply)
 -- Storm light (the weather plan's item 6, phase B; phase A's broker shots: a noon thunderstorm looked like a sunny day
 -- in grey haze, the auto exposure undoing every dimming of the sun and the sky): the gloom (0..1) of a thick deck, rain
@@ -371,6 +383,14 @@ function M.dayShare(tod)
   tod = tonumber(tod)
   if not tod then return 1 end
   return clamp(0.5 + 1.5 * math.cos(2 * math.pi * tod), 0, 1)
+end
+
+-- Pure: the sun's brightness factor (ScatterSky.brightness = the level's own value times it) for the deck's sunDim, the
+-- storm gloom (0 with the storm light off) and the daylight share: sunDim * (1 - GLOOM_SUN * gloom), at least
+-- SUN_FACTOR_FLOOR * day.
+function M.sunFactorFor(sunDim, gloom, day)
+  local f = (tonumber(sunDim) or 1) * (1 - M.GLOOM_SUN * clamp(tonumber(gloom) or 0, 0, 1))
+  return math.max(f, (tonumber(M.SUN_FACTOR_FLOOR) or 0) * clamp(tonumber(day) or 1, 0, 1))
 end
 
 -- Pure: the exposure offset (EV, <= 0) for a gloom and a daylight share.
@@ -1243,11 +1263,17 @@ M._restoreExposure = function() restoreExposure() end -- tests
 -- fallback changed nothing visible; the atmosphere's Mie scattering and extinction x150 with a flatter phase (0.8 ->
 -- 0.2) turned the orange sky and fog a pale grey (water droplets scatter all colours alike), x15 hardly, x50 partly.
 -- Not over the 3D map nor high above the ground (applyFogTint's share: the same fade as the fog's).
+-- (phase C: the haze absorbs more than it scatters, extinction x120 over scattering x20: a darker, slate-grey veil and
+-- sky, as the storm photos show, where scattering x150 made a bright milky one; broker wc4. Those shots were a low sun;
+-- under a winter mid/high-latitude sun the ~85 % absorbing haze took the direct light and the sky's ambient nearly to
+-- black (tq349): extinction x40 over x20, about half absorbing. Unmeasured in game; the coordinator's A/B sets it.)
+-- The Mie multipliers at g = 1 (the engine's absorption = extinction - scattering): read from these fields at every
+-- write (a 'mul' lever's kKey), so a console change takes effect at the next apply; 1 = the sky's own value.
+M.FOG_MIE_SCAT_K = 20
+M.FOG_MIE_EXT_K = 40
 M.FOG_TINT = {
-  -- (phase C: the haze absorbs more than it scatters, extinction x120 over scattering x20: a darker, slate-grey veil and
-  -- sky, as the storm photos show, where scattering x150 made a bright milky one; broker wc4)
-  { field = 'atmoMieScattering', kind = 'mul', k = 20 },
-  { field = 'atmoMieExtinction', kind = 'mul', k = 120 },
+  { field = 'atmoMieScattering', kind = 'mul', kKey = 'FOG_MIE_SCAT_K' },
+  { field = 'atmoMieExtinction', kind = 'mul', kKey = 'FOG_MIE_EXT_K' },
   { field = 'atmoMiePhaseG', kind = 'number', value = 0.2 },
 }
 M.TINT_EPS, M.TINT_ON = 0.05, 0.02
@@ -1278,7 +1304,7 @@ function M.tintValue(lever, base, g)
     local c = {}
     for v in tostring(base or ''):gmatch('[-%d%.eE]+') do c[#c + 1] = tonumber(v) end
     if #c == 0 then return nil end
-    local f = 1 + ((lever.k or 1) - 1) * g
+    local f = 1 + ((tonumber(lever.kKey and M[lever.kKey]) or lever.k or 1) - 1) * g
     local out = {}
     for i, v in ipairs(c) do out[i] = string.format('%.6g', v * f) end
     return table.concat(out, ' ')
@@ -1426,11 +1452,15 @@ local function apply(e)
   local c = S.cur
   setIf(e.getCloudCover, e.setCloudCover, c.coverage, 0.005)
   local gloom = M.STORM_LIGHT and (c.gloom or 0) or 0
-  writeSun(c.sunDim * (1 - M.GLOOM_SUN * gloom))
+  local day     -- (the daylight share: read only when the gloom or the sun floor needs it)
+  if gloom > 0 or c.sunDim * (1 - M.GLOOM_SUN * gloom) < (tonumber(M.SUN_FACTOR_FLOOR) or 0) then
+    local tod = e.getTimeOfDay and e.getTimeOfDay()
+    day = M.dayShare(type(tod) == 'table' and tod.time or nil)
+  end
+  writeSun(M.sunFactorFor(c.sunDim, gloom, day))
   -- (the storm's exposure: not over the 3D map; gloom 0 puts the player's own value back)
   if gloom > 0 and not map3dOn() then
-    local tod = e.getTimeOfDay and e.getTimeOfDay()
-    writeExposure(M.stormEV(gloom, M.dayShare(type(tod) == 'table' and tod.time or nil)))
+    writeExposure(M.stormEV(gloom, day))
   else
     restoreExposure()
   end
@@ -1974,7 +2004,14 @@ function M.onClientEndMission()
   pcall(storm.reset); pcall(streaks.reset); pcall(wetlook.reset); pcall(aquaplane.reset)
   resetState()
 end
-function M.onExtensionUnloaded() M.setCloudCtl(false) end
+-- (the level's own sun, exposure and atmosphere put back: a Lua reload keeps the scene objects, and the fresh module
+-- takes their values as its base, so a tinted sky would be tinted again and the sun dimmed twice; tq349)
+function M.onExtensionUnloaded()
+  M.setCloudCtl(false)
+  pcall(restoreSun)
+  pcall(restoreExposure)
+  pcall(restoreFogTint)
+end
 
 -- A Lua reload mid-level: settings.lua loads (and applies) before this extension, and no level
 -- start follows to apply again, so the saved mode is read here.
