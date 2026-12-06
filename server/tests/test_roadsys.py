@@ -400,6 +400,77 @@ class ChainEndsTest(unittest.TestCase):
         self.assertEqual(roadsys._half_width((None, a)), roadsys.DECK_HALF_MIN_M)
 
 
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 689, "earthfast 689 (roadsys keep_ends) required")
+class EndGroundTest(unittest.TestCase):
+    def test_a_free_ends_abutment_ground_is_the_plans_undug(self):
+        """(688/689, tq240) chain_heights brings a free deck end onto the plans' ground just past it, undug: 687 took
+        off it the dig a floor's lower road gets there (the motorway m passes under the road u's deck 24 m past its own
+        deck's north end, so a low reaches the end's approach point), and a partial dig brought whole decks 0.4-0.6 m
+        down onto the lanes of the decks under them (seal). The ends handed to roadsys_end_lifts are the plans' ground
+        (store.elev, 30 m: over the deck end, where the dig would have lowered it)."""
+        from unittest import mock
+        import roadsys
+        import geotiles
+        import mapcells
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        rows = bridge_network() + [seg("u|0", [[-600, 60], [0, 60]], cls=3, bridge=(0.4, 0.6))]
+        # (a low reaches the deck end's approach point: m is the lower road of u's floor there)
+        fast._ef.roadsys_clear()
+        sq = fast._ef.roadsys_square(table(rows), (-1, 0), ground)
+        reach = [float(l[7][i]) for l in sq.pins() if l[0] == "m" for i in range(len(l[1]))
+                 if abs(l[1][i][0] + 300.0) < 1.0 and 36.0 < l[1][i][1] < 40.0]
+        self.assertTrue(reach and max(reach) > 0.05, reach)
+        cc = roadsys._Cells(cell_fn=lambda k: None)
+        tab = None
+
+        def fake_table(key):
+            return dict(tab, cell=str(key))
+        home = mapcells.cell_of(lat0, lon0)
+        cc.table = fake_table
+        ids, texts, nums, ints, lls, cons, rng = [], [], [], [], [], [], []
+        for fid_, _cell, t, n, i, p, c, r in rows:
+            la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+            ids.append(fid_); texts.append(t); nums.append(n); ints.append(i)
+            lls.append(np.column_stack((np.asarray(lo), np.asarray(la)))); cons.append(list(c)); rng.append(list(r))
+        tab = dict(ids=ids, texts=texts, nums=nums, ints=ints, ll=lls, cons=cons, rng=rng, cell=str(home))
+        roadsys._cells_of[roadsys._reads_of(fake_table)[0]] = (roadsys._reads_of(fake_table)[1], cc)
+        self.addCleanup(roadsys._cells_of.pop, id(fake_table), None)
+        self.addCleanup(roadsys._squares.clear)
+        store = type("S", (), {})()
+        store.frame = geotiles.WorldFrame(lat0, lon0)
+        store.cell_fn = fake_table
+        store.elev = lambda la, lo: np.full(np.shape(la), 30.0)
+
+        def g_ll(la, lo):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return ground(e, n)
+        ys = np.linspace(-36.0, 36.0, 7)
+        la, lo, _ = frame.enu_to_geodetic(np.full(7, -300.0), ys, 0.0)
+        e, n, _ = store.frame.geodetic_to_enu(la, lo, 0.0)
+        deck = np.column_stack((e, n))
+        seen = []
+        real = fast._ef.roadsys_end_lifts
+
+        def spy(plist, ends, *a, **kw):
+            seen.append(list(ends))
+            return real(plist, ends, *a, **kw)
+        roadsys._squares.clear()
+        with mock.patch.object(fast._ef, "roadsys_end_lifts", spy):
+            got = roadsys.chain_heights(store, [("m", 0)], {("m", 0): (None, deck, np.zeros(7), None)}, g_ll)
+        self.assertIsNotNone(got)
+        self.assertEqual(len(seen), 1)
+        z = got["deck_z"][("m", 0)]
+        self.assertLess(float(z[-1]), 30.0 - 1.0, "the deck end under the plans' ground: a dig would lower it")
+        self.assertEqual(len(seen[0]), 1)
+        for gu, (a, b) in zip(seen[0][0], ((deck[0], deck[1]), (deck[-1], deck[-2]))):
+            d = a - b
+            pt = a + d / np.hypot(d[0], d[1]) * roadsys.END_PAST_M
+            pla, plo, _ = store.frame.enu_to_geodetic(np.array([pt[0]]), np.array([pt[1]]), 0.0)
+            want = float(np.asarray(store.frame.geodetic_to_enu(pla, plo, np.array([30.0]))[2])[0])
+            self.assertAlmostEqual(gu, want, places=9)
+
+
 class KeptEndsTest(unittest.TestCase):
     """(M5 round 8, surface 12) A short chain keeps its profile's deck end where the plans' ground past it lies in a
     hollow, and its approach is ramped to it: the kept end's approach read along its own map feature to the first
@@ -526,6 +597,184 @@ class StructureDepthTest(unittest.TestCase):
         self.assertNotIn("unknown", roadsys.RAIL_CLASSES)
 
 
+def _pool_way(lon0, lat0, legs):
+    """A lon / lat way from (lon0, lat0): legs [(bearing deg, length m)] stepped on a sphere's local scale."""
+    pts = [(lon0, lat0)]
+    for brg, m in legs:
+        lon, lat = pts[-1]
+        b = np.radians(brg)
+        pts.append((lon + m * np.sin(b) / (111320.0 * np.cos(np.radians(lat))), lat + m * np.cos(b) / 110574.0))
+    return np.asarray(pts, np.float64)
+
+
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 695, "earthfast 695 (pool_stations) required")
+class PoolMetricTest(unittest.TestCase):
+    """(695, tq259, Codex r259-roadfix #1) ONE CUT METRIC: a mapped range's fraction (bridge, tunnel; level and maxh
+    ranges ride the same remap) lands where the pool cuts it (roads.sub_polyline: lon scaled by the cos of the mean
+    lat), for every roadsys reader: RoadsysSegments(ll=)'s ranges (the square's ends: net.rs seg_ranges, cut_nodes,
+    on_structure, tpts) and earthfast.pool_stations (_run_lines' stops); the pool part's end and the square's are one
+    point. Brute force over random ways (corners to 170 degrees, segments to 600 m, lat -70..70)."""
+
+    def _segs(self, ll, xy, rngs, with_ll=True):
+        n = len(rngs)
+        kw = {"ll": np.ascontiguousarray(ll)} if with_ll else {}
+        return fast._ef.RoadsysSegments(
+            ["w|0"], ["14/0/0"], [("US", "secondary", "", "", "")], np.asarray([(7.0, 7.0, 50.0, 3.5)], np.float64),
+            np.asarray([(2, 0, 4, 0, 0, 2, -1, -1, 0)], np.int64), np.ascontiguousarray(xy), np.asarray([0, len(xy)], np.int64),
+            np.zeros(0, np.int64), [], np.zeros(0, np.int64), np.zeros(n, np.int64),
+            np.asarray(rngs, np.float64).reshape(-1, 4), STYLE, **kw)
+
+    @staticmethod
+    def _frame(ll):
+        import geotiles
+        fr = geotiles.WorldFrame(float(ll[0, 1]), float(ll[0, 0]))
+        e, n, _u = fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.0)
+        return fr, np.ascontiguousarray(np.column_stack((e, n)), np.float64)
+
+    @staticmethod
+    def _at(xy, x):
+        """The point station x m along xy (geom::Line's arc: its segments' lengths summed in order) and the length."""
+        d = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        k = int(min(max(np.searchsorted(d, x, side="right") - 1, 0), len(xy) - 2))
+        u = (x - d[k]) / (d[k + 1] - d[k]) if d[k + 1] > d[k] else 0.0
+        return xy[k] + u * (xy[k + 1] - xy[k]), float(d[-1])
+
+    @staticmethod
+    def _pool_pt(fr, ll, f):
+        import roads
+        part = np.asarray(roads.sub_polyline(np.ascontiguousarray(ll), f, 1.0) if f < 1.0 else
+                          roads.sub_polyline(np.ascontiguousarray(ll), 0.0, 1.0)[-1:], np.float64)
+        e, n, _u = fr.geodetic_to_enu(part[:1, 1], part[:1, 0], 0.0)
+        return np.array([float(e[0]), float(n[0])])
+
+    def _worst(self, ll, fracs, with_ll=True):
+        """The farthest (m) any range end the kernel reads lies from the pool's cut point of the same fraction."""
+        fr, xy = self._frame(ll)
+        # (alternate bridges and tunnels; ranges() gives the bridges first, then the tunnels, each in the given order)
+        rngs = [(a, b, float(j % 2), 0.0) for j, (a, b) in enumerate(fracs)]
+        order = [j for kd in (0, 1) for j in range(len(fracs)) if j % 2 == kd]
+        got = self._segs(ll, xy, rngs, with_ll).ranges()
+        self.assertEqual([g[1] for g in got], [j % 2 for j in order])
+        st = fast._ef.pool_stations(np.ascontiguousarray(ll), xy, [f for ab in fracs for f in ab])
+        worst = 0.0
+        for j, (fid, _kd, a, b) in zip(order, got):
+            self.assertEqual(fid, "w|0")
+            for f_map, f_seg, x in ((fracs[j][0], a, st[2 * j]), (fracs[j][1], b, st[2 * j + 1])):
+                L = self._at(xy, 0.0)[1]
+                q, _L = self._at(xy, f_seg * L)
+                worst = max(worst, float(np.hypot(*(q - self._pool_pt(fr, ll, f_map)))))
+                if with_ll:
+                    self.assertAlmostEqual(f_seg * L, x, delta=1e-6)        # (_run_lines' stops: the same station)
+        return worst
+
+    def test_codex_fixture_east_then_north_at_the_equator(self):
+        """Codex r259-roadfix #1: 0.01 deg east then 0.01 deg north at the equator, a range ending at 0.4: the pool cuts
+        it 890.56 m along, the projected line's own fraction (694) 887.58 m; with ll= the square's end is the pool's."""
+        ll = np.asarray([(0.0, 0.0), (0.01, 0.0), (0.01, 0.01)], np.float64)
+        fr, _xy = self._frame(ll)
+        self.assertAlmostEqual(float(self._pool_pt(fr, ll, 0.4)[0]), 890.56, delta=0.05)
+        self.assertGreater(self._worst(ll, [(0.1, 0.4), (0.4, 0.7)], with_ll=False), 1.0)   # (the 694 reading)
+        self.assertLess(self._worst(ll, [(0.1, 0.4), (0.4, 0.7)]), 0.05)
+
+    def test_every_range_end_is_the_pools_point(self):
+        rng = np.random.default_rng(259)
+        worst = 0.0
+        for _ in range(300):
+            k = int(rng.integers(1, 7))
+            brg = float(rng.uniform(0, 360))
+            legs = []
+            for _j in range(k):
+                legs.append((brg, float(rng.uniform(0.5, 30.0) if rng.random() < 0.3 else rng.uniform(5.0, 600.0))))
+                brg += float(rng.uniform(-170, 170) if rng.random() < 0.5 else rng.uniform(-10, 10))
+            ll = _pool_way(float(rng.uniform(-170, 170)), float(rng.uniform(-70, 70)), legs)
+            # (random fractions, the way's ends, and its vertices' own pool fractions: a range ending on a corner)
+            arc = np.r_[0.0, np.cumsum(np.hypot(np.diff(ll[:, 0]) * np.cos(np.radians(np.mean(ll[:, 1]))), np.diff(ll[:, 1])))]
+            cand = sorted(set([0.0, 1.0] + [float(x) for x in rng.uniform(0, 1, 4)] + [float(x / arc[-1]) for x in arc[1:-1]]))
+            fracs = []
+            for _j in range(3):
+                a, b = sorted(rng.choice(cand, 2, replace=False))
+                fracs.append((float(a), float(b)))
+            worst = max(worst, self._worst(ll, fracs))
+        self.assertLess(worst, 0.05)
+
+    def test_run_lines_puts_a_connector_at_its_vertex(self):
+        """(Codex r259c-roadfix #3) _run_lines' connectors lie at the vertex the lane graph picks (connector_vertices),
+        at that vertex's arc on the line: Codex's equator two-leg way, a connector at fraction 0.5 (the corner): start
+        * L was about 3.7 m before the vertex, where the remapped stops are measured on the line itself."""
+        import mapcells
+        import roadsys
+        ll = np.asarray([(0.0, 0.0), (0.01, 0.0), (0.01, 0.01)], np.float64)
+        fr, xy = self._frame(ll)
+
+        class Table:
+            start, value = np.asarray([0.5, 0.0]), np.asarray(["c1", "c0"])
+            rows = staticmethod(lambda i: np.asarray([0, 1]))
+
+        class Feats:
+            ids, part_off, rules = ["w"], np.asarray([0, 1]), {"connectors": Table}
+            __len__ = lambda self: 1
+            parts = staticmethod(lambda i: [[ll]])
+        feats = Feats()
+        feats.__dict__["_tag_ranges"] = [[(0.1, 0.4, 1)]]
+        home = mapcells.cell_of(0.0, 0.0)
+        roadsys._run_memo.clear()
+        lines, index = roadsys._run_lines(lambda k: feats if str(k) == str(home) else [], home, fr)
+        roadsys._run_memo.clear()
+        _xy, nodes, stops = lines[index[roadsys.feature("w")]]
+        arc = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        self.assertEqual([round(a, 6) for a, _id in nodes], [0.0, round(float(arc[1]), 6)])
+        self.assertGreater(abs(0.5 * arc[-1] - arc[1]), 3.0, "start * L is metres off the vertex here")
+        self.assertEqual(len(stops), 2)
+        self.assertAlmostEqual(stops[1], 890.56, delta=0.05)
+
+    def test_long_leg_bend_is_the_stated_bound(self):
+        """(Codex r259c-roadfix #3) A two-vertex east-west leg of 0.2 degrees at 60 degrees latitude: the pool's cut
+        (the interpolated lon/lat, projected) and the remapped station's point on the projected chord agree ALONG the
+        line and part ACROSS it by L^2 tan(lat) / 8R (subpoly::pool_station's note): 4.2 m at the middle, Codex's
+        4.22 m. Under 1 m on any single segment shorter than sqrt(8R / tan(lat)). (tq259 round 14: the 1 m was
+        tunnelrec.OWN_M, a record mouth's ownership reach; tunnelrec is gone with the record-built tunnels, the bound
+        itself is still the pool metric's stated one (bridges, levels and the legacy tunnel ranges read the remap), so
+        it stays as a literal.)"""
+        OWN_M = 1.0
+        R = 6371000.0
+        for lat, dlon in ((60.0, 0.2), (60.0, 0.05), (30.0, 0.2), (-60.0, 0.2)):
+            ll = np.asarray([(10.0, lat), (10.0 + dlon, lat)], np.float64)
+            fr, xy = self._frame(ll)
+            L = self._at(xy, 0.0)[1]
+            bound = L * L * np.tan(np.radians(abs(lat))) / (8.0 * R)
+            worst = along = 0.0
+            for f in (0.1, 0.25, 0.5, 0.75, 0.9):
+                st = float(fast._ef.pool_stations(np.ascontiguousarray(ll), xy, [f])[0])
+                q, _L = self._at(xy, st)
+                d = self._pool_pt(fr, ll, f) - q
+                t = (xy[1] - xy[0]) / L
+                along = max(along, abs(float(d @ t)))
+                worst = max(worst, abs(float(d[0] * t[1] - d[1] * t[0])))
+            self.assertLess(along, 0.02, "the station is right along the line (3 mm on 11 km at 60, 1.1 cm on 19 km at 30)")
+            self.assertLess(worst, bound * 1.02)
+            self.assertGreater(worst, bound * 0.95, "reached at the middle")
+            self.assertEqual(worst > OWN_M, L > np.sqrt(8.0 * R / np.tan(np.radians(abs(lat)))))
+        ll = np.asarray([(10.0, 60.0), (10.2, 60.0)], np.float64)
+        fr, xy = self._frame(ll)
+        q, _L = self._at(xy, float(fast._ef.pool_stations(np.ascontiguousarray(ll), xy, [0.5])[0]))
+        self.assertAlmostEqual(float(np.hypot(*(self._pool_pt(fr, ll, 0.5) - q))), 4.22, delta=0.1)
+
+    def test_pool_stations_edge_cases(self):
+        """A ring of no length keeps f of the projected line (sub_polyline gives its first point, no part); NaN stays
+        NaN; fractions past the ends clamp to them; xy must be the ring's points."""
+        ll = np.asarray([(5.0, 40.0), (5.0, 40.0)], np.float64)
+        xy = np.asarray([(0.0, 0.0), (0.0, 0.0)], np.float64)
+        self.assertEqual(fast._ef.pool_stations(ll, xy, [0.5]), [0.0])
+        ll = np.asarray([(5.0, 40.0), (5.001, 40.0)], np.float64)
+        _fr, xy = self._frame(ll)
+        got = fast._ef.pool_stations(ll, xy, [-0.5, 0.0, 1.0, 2.0, float("nan")])
+        L = float(np.hypot(*(xy[1] - xy[0])))
+        self.assertEqual(got[:4], [0.0, 0.0, L, L])
+        self.assertTrue(np.isnan(got[4]))
+        with self.assertRaises(ValueError):
+            fast._ef.pool_stations(ll, xy[:1], [0.5])
+
+
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 596, "earthfast 596 (roadsys) required")
 class KernelTest(unittest.TestCase):
     def test_same_bytes_whatever_the_order(self):
@@ -622,6 +871,35 @@ class KernelTest(unittest.TestCase):
         self.assertFalse(any(v for k, v in got.items() if k != "audit_version"), "an empty scene: nothing counted")
         with self.assertRaises(ValueError):
             fast._ef.roadsys_audit(b"nope")
+
+
+class KernelFloorTest(unittest.TestCase):
+    """The BNE_ROADSYS solve kernels' guards are ONE number, the newest roadsys line in fast.py's version notes, and no
+    higher than the native source's VERSION (tq259 round 15, Codex r259o B2: SURFACE_KERNEL stayed at 686 while the
+    solve it reads moved to 695, so a module between 686 and 694 passed the surface guard and failed later inside the
+    heights solve; a merge that bumps one guard and not another leaves the same gap). PIN_TAPER_KERNEL is included
+    when a branch defines it (roads-general-rule round 15 deleted it)."""
+
+    def test_one_floor_equal_to_the_newest_roadsys_native(self):
+        import re
+        import grading
+        import roadsys
+        floors = {"HEIGHTS_KERNEL": roadsys.HEIGHTS_KERNEL, "SURFACE_KERNEL": roadsys.SURFACE_KERNEL,
+                  "POOL_KERNEL": roadsys.POOL_KERNEL}
+        if hasattr(grading, "PIN_TAPER_KERNEL"):
+            floors["PIN_TAPER_KERNEL"] = grading.PIN_TAPER_KERNEL
+        self.assertEqual(len(set(floors.values())), 1, floors)
+        n = next(iter(floors.values()))
+        notes = [int(m.group(1)) for m in re.finditer(r"^# (\d{3})\b[^\n]*\broadsys\b", (HERE / "fast.py").read_text(),
+                                                      re.M)]
+        self.assertTrue(notes, "fast.py has no roadsys version line")
+        self.assertEqual(n, max(notes), "the guards are the newest roadsys native line in fast.py")
+        lib = HERE.parent / "native" / "earthfast" / "src" / "lib.rs"
+        if not lib.exists():
+            self.skipTest("no native source beside the server (a package)")
+        v = re.search(r'm\.add\("VERSION",\s*(\d+)\)', lib.read_text())
+        self.assertIsNotNone(v)
+        self.assertLessEqual(n, int(v.group(1)), "a guard above the native source's VERSION refuses every build")
 
 
 class SwitchTest(unittest.TestCase):
@@ -1205,7 +1483,7 @@ class CeilTest(unittest.TestCase):
         key = mapcells.CellKey(mapcells.ZOOM, 1, 1)
         roadsys._ceil_memo.clear()
         with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
-                mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
+                mock.patch.object(roadsys, "_decks_view", lambda f, gs: object()), \
                 mock.patch.object(roadsys, "_ceil_inputs", inputs):
             for _ in range(3):
                 with revisit.scope() as b:
@@ -1247,7 +1525,7 @@ class CeilTest(unittest.TestCase):
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
                         mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
-                        mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
+                        mock.patch.object(roadsys, "_decks_view", lambda f, gs: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):
                     mid = (la0 + la1) / 2
@@ -1320,7 +1598,7 @@ class CeilTest(unittest.TestCase):
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
                         mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
-                        mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
+                        mock.patch.object(roadsys, "_decks_view", lambda f, gs: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):
                     la = np.array([(la0 + la1) / 2, (la0 + la1) / 2 + 1e-5])
@@ -1448,6 +1726,292 @@ class SkewTest(unittest.TestCase):
         self.assertAlmostEqual(float(le[-1][0]), 3.5 * 0.5 / 0.8660254037844386, places=3)
         self.assertAlmostEqual(float(ri[-1][0]), -3.5 * 0.5 / 0.8660254037844386, places=3)
 
+
+
+class KernelVersionTest(unittest.TestCase):
+    """(694, Codex r252r; 697 after the tq265 friday merge with roads-worse-fix's 695) the heights and surface kernels need the native module of QP_FORMAT 11 (the landing's knot
+    bounds) and R1: an R1-only build claimed 690. (tq259 r15: R2's qtaper, PIN_TAPER_KERNEL, cut.)"""
+
+    def test_the_kernels_name_697(self):
+        import grading
+        import roadsys
+        self.assertEqual((roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (697, 697))
+        self.assertFalse(hasattr(grading, "PIN_TAPER_KERNEL"))
+        self.assertFalse(hasattr(roadsys, "dig_taper"))
+
+
+def _keep_blob(qs, cases=()):
+    """(694, tq257) square.rs legacy_blob in Python, for fake tunnel_lines: qs [(feature, (x, y))]; cases [(x, own, me,
+    arms)], own / an arm's mouths (fixed, built [end], mapped [end]), an arm (id, start, (out x, y), fin, fout, deck,
+    reach, mouths)."""
+    import struct
+
+    def u(v):
+        return struct.pack("<Q", int(v))
+
+    def f(v):
+        return struct.pack("<d", float(v))
+
+    def end(e):
+        fb = e[0].encode()
+        return u(len(fb)) + fb + f(e[1][0]) + f(e[1][1])
+
+    def mouths(m):
+        fixed, built, mapped = m
+        return (u(bool(fixed)) + u(len(built)) + b"".join(end(e) for e in built) + u(len(mapped))
+                + b"".join(end(e) for e in mapped))
+    b = b"RSKC" + u(len(qs)) + b"".join(end(q) for q in qs) + u(len(cases))
+    for x, own, me, arms in cases:
+        b += f(x) + mouths(own) + u(me) + u(len(arms))
+        for aid, start, out, fin, fout, deck, reach, m in arms:
+            b += u(aid) + u(int(start) | int(fin) << 1 | int(fout) << 2 | int(deck) << 3 | int(reach) << 4) + f(out[0]) + f(out[1])
+            b += mouths(m)
+    return b
+
+
+NOM = (False, (), ())           # (no mouths)
+
+
+def _arm(aid, deg, deck, m=NOM):
+    import math
+    r = math.radians(deg)
+    return (aid, True, (math.cos(r), math.sin(r)), True, True, deck, deck, m)
+
+
+class GroundStateMemoTest(unittest.TestCase):
+    """(694, tq257, Codex r238b #6) The whole invariant: no memo of this module answers with another ground state's
+    result. clear_memory lets go of EVERY module dict (a sweep: a memo added later and not let go fails here);
+    set_ground_state always goes through it; each memo that reads the ground or the decks carries the state in its key
+    (a result computed before a change and stored after it is under the old key)."""
+
+    NOT_MEMOS = {"_sq_locks"}       # (one lock per square for single-flight builds: no answer kept in it)
+
+    def _memos(self):
+        import roadsys
+        return sorted(k for k, v in vars(roadsys).items()
+                      if isinstance(v, dict) and k.startswith("_") and not k.startswith("__") and k not in self.NOT_MEMOS)
+
+    def test_clear_memory_and_set_ground_state_let_go_of_every_memo(self):
+        import roadsys
+        names = self._memos()
+        for want in ("_squares", "_short_sq", "_pins", "_cells_of", "_run_memo", "_kept_memo", "_views", "_ceil_memo",
+                     "_ends_memo"):
+            self.assertIn(want, names)
+        old = roadsys.GROUND_STATE
+        try:
+            for go in (roadsys.clear_memory, lambda: roadsys.set_ground_state(old),
+                       lambda: roadsys.set_ground_state(("lids",))):
+                for k in names:
+                    getattr(roadsys, k)[("sentinel", k)] = "the last state's"
+                go()
+                self.assertEqual([k for k in names if getattr(roadsys, k)], [])
+        finally:
+            roadsys.set_ground_state(old)
+
+    def test_the_same_box_reads_its_ramps_again_after_a_state_change(self):
+        """_kept_near (surface pins' ramps) over a real DECKS_FN path at one box: the second query is a memo hit (the
+        view not made again); a new ground state (a worker made again with lids) makes the view and the ramps again and
+        answers with the new ones (693 kept _kept_memo by frame and box, _views by frame: the last state's ramps)."""
+        import roadsys
+        made = []
+
+        class View:
+            def __init__(self, dz):
+                self.dz = dz
+
+            def parts_published_short(self, cells, reg, m):
+                return [("part", None, None, None, None)]
+
+            def kept_of_part(self, key):
+                return [(None, np.array([[54.0, 12.6], [54.0001, 12.6]]), np.array([0.0, 11.0]), self.dz, 30.0, 4.0)]
+
+        def decks(frame):
+            made.append(frame)
+            return View(1.0 if roadsys.GROUND_STATE == () else 2.0)
+        old = roadsys.GROUND_STATE
+        box = (53.9999, 12.5999, 54.0001, 12.6001)
+        try:
+            roadsys.set_ground_state(())
+            with mock.patch.object(roadsys, "DECKS_FN", decks):
+                a = roadsys._kept_near(*box, lambda k: object())
+                b = roadsys._kept_near(*box, lambda k: object())
+                self.assertEqual(len(made), 1, "a memo hit")
+                self.assertEqual([x[2] for x in a], [1.0])
+                self.assertIs(a, b)
+                roadsys.set_ground_state(("lids",))
+                c = roadsys._kept_near(*box, lambda k: object())
+                self.assertEqual(len(made), 2, "the view made again")
+                self.assertEqual([x[2] for x in c], [2.0])
+                self.assertTrue(all(k[-1] == ("lids",) for k in roadsys._kept_memo))
+                self.assertTrue(all(k[-1] == ("lids",) for k in roadsys._views))
+        finally:
+            roadsys.set_ground_state(old)
+
+
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 694, "earthfast 694 (keep cases, one question per tunnel end) required")
+class LegacyKeepTest(unittest.TestCase):
+    """(694, tq257, Codex r238b #1 #3) The keep cases are the stored problem, resolved under the legacy flags in Rust (the
+    active mouths first, then one matching per node). (tq259 round 14: no server code calls the native
+    roadsys_pins_legacy any more: the record-built tunnels and the Python that asked the legacy question per tunnel end
+    are gone. The native function stays compiled until a follow-up after the roadgen merge removes the native record
+    code (a kernel change in files roadgen edits), so its two native-only tests stay with it; the tests of the deleted
+    Python (_legacy_line / _legacy_run's need, one question per range, pins_near's legacy()) went with it.)"""
+
+    def test_pins_legacy_resolves_the_keep_cases_under_the_flags(self):
+        """Point 0: an own-stroke case by a built mouth (kw 0.9) and one by the mapped end of the same tunnel end (0.6):
+        0.9 unflagged, 0.6 flagged. Points 1 / 2: Codex r238b #1's node, decks at 180 and 210 degrees, tunnel ta at 0
+        (its built mouth at the node, no mapped end there) and tb at 5 (built and mapped there): the 180 deck is kept
+        whatever is flagged; the 210 deck only while ta's mouth is there (693 kept 210 with tb when ta was flagged)."""
+        A, TA, TB = ("a", (1.0, 2.0)), ("ta", (3.0, 4.0)), ("tb", (5.0, 6.0))
+        qs = [A, TA, TB]
+        arms = [_arm(1, 180.0, True), _arm(2, 210.0, True), _arm(3, 0.0, False, (False, [TA], [])),
+                _arm(4, 5.0, False, (False, [TB], [TB]))]
+        cases = [(0.0, (False, [A], []), 0, []), (0.0, (False, [], [A]), 0, []), (0.0, NOM, 0, arms), (0.0, NOM, 1, arms)]
+        blob = _keep_blob(qs, cases)
+        kws = [np.array([0.9, 0, 0]), np.array([0.6, 0, 0]), np.array([0, 0.5, 0]), np.array([0, 0, 0.7])]
+        wf, dbase = np.ones(3), np.zeros(3)
+        for fa in (False, True):
+            for fta in (False, True):
+                for ftb in (False, True):
+                    flags = [fa, fta, ftb]
+                    w, low = fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], flags, kws, blob)
+                    k = [0.6 if fa else 0.9, 0.5, 0.0 if fta else 0.7]
+                    np.testing.assert_allclose(np.asarray(low), [1.0 - x for x in k], rtol=0, atol=1e-12, err_msg=str(flags))
+                    np.testing.assert_array_equal(np.asarray(w), wf)
+        with self.assertRaises(ValueError):         # (one flag per question, every byte read)
+            fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], [False, False], kws, blob)
+        with self.assertRaises(ValueError):
+            fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], [False] * 3, kws, blob + b"\0")
+
+    def test_legacy_low_is_each_ends_own_lows_brute_force(self):
+        """(694, tq257, Codex r238b #4) roadsys_pins_legacy's low over random lines with no keep case, against the rule
+        written out: the base lows (dbase) and each UNFLAGGED end's crossing lows over its range (dx) dig as one
+        distance, each unflagged end's record mouths (dm) on their own, the larger; a flagged end's are gone (the
+        recordless solve has neither), bit for bit."""
+        rng = np.random.default_rng(2574)
+        sm = lambda u: (lambda c: c * c * (3.0 - 2.0 * c))(np.clip(u, 0.0, 1.0))
+        for trial in range(200):
+            n = int(rng.integers(1, 6))
+            nq = int(rng.integers(1, 5))
+            qs = [("t%d" % i, (float(i), float(trial))) for i in range(nq)]
+            hand_m = float(rng.choice([0.5, 20.0, 40.0]))
+            vals = [0.0, 3.0, hand_m - 0.1, hand_m + 5.0, np.inf]
+            dbase = rng.choice(vals, n)
+            tuns = []
+            for _ in range(int(rng.integers(0, 3))):
+                q0, q1 = int(rng.integers(0, nq)), int(rng.integers(0, nq))
+                tuns.append((int(rng.integers(0, 2)), q0, q1, np.full(n, 500.0)) + tuple(rng.choice(vals, n) for _ in range(4)))
+            flags = [bool(rng.random() < 0.5) for _ in range(nq)]
+            _w, low = fast._ef.roadsys_pins_legacy(np.ones(n), dbase, hand_m, tuns, flags, [], _keep_blob(qs, []))
+            hm = max(hand_m, 1.0)
+            lw = lambda d: np.where(np.isfinite(d), sm(1.0 - d / hm), 0.0)
+            db, dm = dbase.copy(), np.full(n, np.inf)
+            for _f, q0, q1, _dt, dm0, dm1, dx0, dx1 in tuns:
+                for q, m, x in ((q0, dm0, dx0), (q1, dm1, dx1)):
+                    if not flags[q]:
+                        db, dm = np.minimum(db, x), np.minimum(dm, m)
+            np.testing.assert_array_equal(np.asarray(low), np.maximum(lw(db), lw(dm)), err_msg=f"trial {trial}")
+
+
+@unittest.skipUnless(fast.AVAILABLE, "earthfast required")
+class SquarePinsTest(unittest.TestCase):
+    """_square_pins / _square_pins_in / pins_near over one fake square, for real (tq259 round 14: the record-built
+    tunnels are gone, so the square's lines are the plain 9-tuples dev has with BNE_ROADSYS_TUNNELS off; the earlier
+    tests patched _square_pins whole and never reached this path, tq255: an unbound keeps there failed every pins query
+    with the switch off). The tests of the switch's on side (the keep cases' questions, legacy(), the line outside the
+    box asking nothing) went with the code they tested: that requirement no longer exists."""
+
+    def _square_env(self):
+        """A context running _square_pins / _square_pins_in for real over one fake square: one two-point line, z 0,
+        low 0.2. The fake square has no tunnel_lines: reading it fails the test (no server code asks for it)."""
+        import contextlib
+        import roadsys
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        e, n, _ = frame.geodetic_to_enu(np.array([lat0, lat0]), np.array([lon0, lon0 + 0.0002]), 0.0)
+        xy = np.column_stack((np.asarray(e), np.asarray(n)))
+        one = np.ones(2)
+        sq = (int(np.floor(xy[0, 0] / roadsys.SQUARE_M)), int(np.floor(xy[0, 1] / roadsys.SQUARE_M)))
+
+        class Square:
+            def __init__(self, q):
+                self.q = tuple(q)
+
+            def pins(self):
+                if self.q != sq:        # (pins_near's box spans more squares: the line is the home square's)
+                    return []
+                return [("f1", xy, np.tile([1.0, 0.0], (2, 1)), one, one, 4.0, np.zeros(2), np.full(2, 0.2))]
+
+            def info(self):
+                return (0, "fake", 0)
+
+        @contextlib.contextmanager
+        def env():
+            with mock.patch.dict(roadsys._pins, clear=True), \
+                    mock.patch.object(roadsys, "square", lambda f, fr, q, *a, **k: Square(q)), \
+                    mock.patch.object(fast._ef, "roadsys_squares_of_box", lambda box: [sq]), \
+                    mock.patch.object(fast._ef, "roadsys_blend", lambda nb, pts, *a: np.zeros(len(pts))), \
+                    mock.patch.object(roadsys, "_ramp_pins", lambda *a: []):
+                yield
+        return env, (lat0, lon0, fid, frame, sq)
+
+    def test_square_pins_are_the_plain_lines(self):
+        """The line as dev has it with the switch off: 9 items, no extra (no tunnel ranges, no keep cases), and no
+        exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        with env():
+            got = roadsys._square_pins(fid, frame, sq, None, None)
+        self.assertEqual(len(got), 1)
+        self.assertEqual(len(got[0]), 9)
+        np.testing.assert_allclose(got[0][8], [0.2, 0.2])
+
+    def test_pins_near_through_the_squares(self):
+        """pins_near over _square_pins for real: the line's own low (0.2 against a 5 m today: dz -1), no other
+        argument (pins_near has no legacy parameter any more). Asserted on roadsys.pins_near's own answer, not on what
+        it hands roadshape.pins_near (tq259 round 15, Codex r259o B2: roads-general-rule's pins_near body need not go
+        through that helper; the contract is the targets the grading reads)."""
+        import inspect
+        import roadsys
+        self.assertNotIn("legacy", inspect.signature(roadsys.pins_near).parameters)
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        with env():
+            got = roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                                    lambda a, b: np.full(np.shape(a), 5.0))
+        self.assertEqual(len(got), 1)
+        np.testing.assert_allclose(got[0][2], [-1.0, -1.0])
+        np.testing.assert_allclose(got[0][3], [5.0, 5.0])
+
+    def test_pin_field_swallows_no_roadsys_pins_error(self):
+        """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
+        type and records it in grading._PIN_FAILED: the hook a test reads. Over roadsys.pins_near on the real square
+        path nothing is swallowed (551fccf91's UnboundLocalError was: that gate graded without pins)."""
+        import logging
+        import types
+        import grading
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq) = self._square_env()
+        pins = lambda pl, a0, b0, a1, b1, pad: roadsys.pins_near(  # noqa: E731
+            a0, b0, a1, b1, pad, None, lambda a, b: np.full(np.shape(a), 5.0))
+        planner = types.SimpleNamespace(frame=frame)
+        lat = np.array([lat0, lat0 + 0.00001])
+        lon = np.array([lon0 + 0.0001, lon0 + 0.0001])
+        with env(), mock.patch.object(grading, "PROFILE_PINS", pins), mock.patch.object(grading, "_PIN_FAILED", set()):
+            with self.assertNoLogs("earthd.grading", level=logging.ERROR):
+                got = grading._Planner._pin_field(planner, lat, lon, None, None, np.zeros(2))
+            self.assertEqual(grading._PIN_FAILED, set())
+        self.assertIsNotNone(got)
+
+        # (the hook itself: a pins error is swallowed, logged and recorded)
+        def boom(*a):
+            raise UnboundLocalError("keeps")
+        with mock.patch.object(grading, "PROFILE_PINS", boom), mock.patch.object(grading, "_PIN_FAILED", set()), \
+                mock.patch.object(revisit, "fault", lambda *a, **k: None):
+            with self.assertLogs("earthd.grading", level=logging.ERROR) as cm:
+                self.assertIsNone(grading._Planner._pin_field(types.SimpleNamespace(frame=frame), lat, lon, None, None,
+                                                              np.zeros(2)))
+            self.assertEqual(grading._PIN_FAILED, {"UnboundLocalError"})
+        self.assertIn("road profile pins failed", cm.output[0])
 
 if __name__ == "__main__":
     unittest.main()

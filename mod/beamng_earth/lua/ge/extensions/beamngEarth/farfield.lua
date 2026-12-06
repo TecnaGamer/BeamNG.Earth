@@ -734,22 +734,30 @@ M.PREVIEW_LIFT_MIN_M = 5
 -- (0.03 drew the lifted tiles' skirts as dark lines on hillsides as the 3D map's detail steps came, Rapid City
 -- 2026-11-07; a coarse tile showing through in places is the lesser evil)
 M.PREVIEW_LIFT_EYE_SHARE = 0.008    -- at most this share of the eye's height (never seen from up there)
-local preview = {on = false, eye = 0}
+-- (on: the requested mode, the only thing the frame reads (previewPending / previewGroup); owed: a shutdown's tile
+-- cleanup not yet finished. Kept apart (tq263 r263d): a shutdown that throws part way turns the preview off at once,
+-- so the frames between attempts preview no new tile and show no hidden one again, and only the cleanup is retried)
+local preview = {on = false, eye = 0, owed = false}
 
 function M.setPreview(on, eye)
-  on = on and true or false
   preview.eye = tonumber(eye) or 0
-  if on == preview.on then return end
-  preview.on = on
-  if not on then          -- (back to the swap's own rule: previewed tiles hidden until their group starts)
-    for _, inst in pairs(pending) do
-      if inst.preview then
-        local o = getObj(inst)
-        if o then setHidden(o, true); writePos(o, inst, 0) end
-        inst.hidden, inst.off, inst.preview = true, 0, nil
-      end
+  if on then preview.on, preview.owed = true, false return end   -- (tiles still previewed are wanted again)
+  if not preview.on and not preview.owed then return end         -- (the closed map: nothing owed, no tile walk)
+  preview.on, preview.owed = false, true
+  -- (back to the swap's own rule: previewed tiles hidden until their group starts. Each field is recorded right
+  -- after the engine call that made it true and before the next one (tq263 r263e): a failing writePos leaves the tile
+  -- known hidden (a group start shows it again, refresh) and still flagged, so a retry redoes it and a reopened
+  -- preview takes it again (previewGroup / previewPending reconsider a flagged tile that is hidden))
+  for _, inst in pairs(pending) do
+    if inst.preview then
+      local o = getObj(inst)
+      if o then setHidden(o, true) end
+      inst.hidden = true
+      if o then writePos(o, inst, 0) end
+      inst.off, inst.preview = 0, nil
     end
   end
+  preview.owed = false
 end
 
 local function previewGroup(g)
@@ -765,12 +773,11 @@ local function previewGroup(g)
   end
   for _, key in ipairs(g.add) do
     local a = pending[key]
-    if a and a.loaded and not a.failed and not a.preview and visibleCover(coverOf(a)) then
+    if a and a.loaded and not a.failed and (not a.preview or a.hidden) and visibleCover(coverOf(a)) then
       local o = getObj(a)
-      if o then
-        writePos(o, a, lift)
-        setHidden(o, false)
-        a.off, a.hidden, a.preview = lift, false, true
+      if o then          -- (each field recorded after its own call: a failing setHidden leaves the lift known)
+        writePos(o, a, lift); a.off = lift
+        setHidden(o, false); a.hidden, a.preview = false, true
       end
     end
   end
@@ -781,12 +788,11 @@ end
 local function previewPending()
   local lift = max(M.PREVIEW_LIFT_MIN_M, min(200, preview.eye * M.PREVIEW_LIFT_EYE_SHARE * 0.5))
   for _, a in pairs(pending) do
-    if a.loaded and not a.failed and not a.preview and not a.prefetch and visibleCover(coverOf(a)) then
+    if a.loaded and not a.failed and (not a.preview or a.hidden) and not a.prefetch and visibleCover(coverOf(a)) then
       local o = getObj(a)
       if o then
-        writePos(o, a, lift)
-        setHidden(o, false)
-        a.off, a.hidden, a.preview = lift, false, true
+        writePos(o, a, lift); a.off = lift
+        setHidden(o, false); a.hidden, a.preview = false, true
       end
     end
   end
@@ -1554,10 +1560,24 @@ end
 
 -- The shown tile containing (x, y) in `set` (live, or old with anchor a: keys 'a/L_i_j'), finest
 -- level first, from the exact level up: at most MAX_LEVEL - exactLevel + 1 table lookups.
+-- (the live set's key of each level kept while the player stays in its cell: no number formatting a frame for the
+-- exactMiss metric, tq263. Cells 0 are not kept: floor can give -0, which formats as '-0' but compares equal to 0.)
+local liveKeys = {}            -- level -> { ix, iy, key }
 local function shownAt(set, sess, a, x, y)
   for l = exactLevel, M.MAX_LEVEL do
     local s = lattice.L0 * 2 ^ l
-    local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)
+    local ix, iy = floor(x / s), floor(y / s)
+    local k
+    local c = a == nil and ix ~= 0 and iy ~= 0 and liveKeys[l]
+    if c and c[1] == ix and c[2] == iy then
+      k = c[3]
+    else
+      k = l .. '_' .. ix .. '_' .. iy
+      if a == nil and ix ~= 0 and iy ~= 0 then
+        local e = liveKeys[l]
+        if e then e[1], e[2], e[3] = ix, iy, k else liveKeys[l] = { ix, iy, k } end
+      end
+    end
     local inst = set[a ~= nil and oldKey(sess, a, k) or k]
     if inst and inst.shown and not inst.failed and not inst.doomed then return inst end
   end
@@ -1631,7 +1651,8 @@ function M.update(gov, dt, cam, player, urgentImports)
 
   -- 2. start swap groups whose adds are all loaded, in order; groups sharing a key wait for the
   --    earlier one to finish
-  local busy = {}
+  -- (no swap group, the usual steady state: no busy / kept tables made a frame, tq263)
+  local busy = #groups > 0 and {} or nil
   for _, g in ipairs(groups) do
     if g.state == 'run' then
       for _, k in ipairs(g.add) do busy[k] = true end
@@ -1640,6 +1661,7 @@ function M.update(gov, dt, cam, player, urgentImports)
   end
   local stop = false
   if preview.on then previewPending() end
+  if #groups > 0 then busy = busy or {} end
   for _, g in ipairs(groups) do
     if g.state == 'wait' and preview.on then previewGroup(g) end
     if g.state == 'wait' then
@@ -1669,9 +1691,11 @@ function M.update(gov, dt, cam, player, urgentImports)
       end
     end
   end
-  local kept = {}
-  for _, g in ipairs(groups) do if g.state ~= 'done' then kept[#kept + 1] = g end end
-  groups = kept
+  if #groups > 0 then
+    local kept = {}
+    for _, g in ipairs(groups) do if g.state ~= 'done' then kept[#kept + 1] = g end end
+    groups = kept
+  end
 
   -- 3. far_removes whose earlier adds are all shown
   if rH <= rT then

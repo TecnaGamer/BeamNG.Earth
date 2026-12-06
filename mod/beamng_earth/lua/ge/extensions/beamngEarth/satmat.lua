@@ -74,11 +74,11 @@ M.ASPHALT_FIELDS = {
   { 'useAnisotropic', '1' },
 }
 
--- The road mask beside a far tile's texture (its revision suffix dropped), or nil.
+-- The road mask beside a far tile's texture, one per revision (server surface.road_mask_name: a texture rendered again
+-- has its own mask, and the engine caches textures by path), or nil.
 function M.maskOf(texture)
   if type(texture) ~= 'string' then return nil end
-  local base = texture:gsub('_r%d+%.dds$', '.dds')
-  return (base:gsub('%.dds$', '_road.dds'))
+  return (texture:gsub('%.dds$', '_road.dds'))
 end
 
 -- The near/far ground border (the user, 2026-11-16: "the texture between the ground with collision vs no collision is

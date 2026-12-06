@@ -1417,8 +1417,11 @@ class TileTest(unittest.TestCase):
             sys.path.pop(0)
         import inspect
         self.assertIs(inspect.signature(earthd.Server).parameters["gas_stations"].default, False)
-        self.assertIn('ap.add_argument("--gas-stations", choices=("on", "off"), default="off"',
-                      Path(earthd.__file__).read_text(encoding="utf-8"))
+        # (earthd.main parses with earthargs.build_parser(parser_spec(), home): test_earthargs checks that)
+        import earthargs
+        ap = earthargs.build_parser(earthd.parser_spec(), "/home/x")
+        act = next(a for a in ap._actions if "--gas-stations" in a.option_strings)
+        self.assertEqual((act.default, tuple(act.choices)), ("off", ("on", "off")))
         self.assertIn(("--gas-stations", "on"), start.RECOMMENDED)
         # the app starts the server through launcher.py, with its own copy of the list
         self.assertEqual([x for pair in start.RECOMMENDED for x in pair], launcher.RECOMMENDED)

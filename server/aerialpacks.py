@@ -263,10 +263,16 @@ def consent():
     """May an on-demand build request be sent? Only when the player chose to share anonymous statistics (the welcome
     page's choice, the settings page's switch: telemetry.choices) and telemetry is not off (BNE_TELEMETRY): the request
     tells the project's server which ~15 km cell is being visited (stored without the address). The game's user
-    folder comes from BNGE_USER_DIR (earthd sets it at start; block worker processes inherit it); none: no request."""
+    folder comes from BNGE_USER_DIR (earthd sets it at start; block worker processes inherit it); none: no request.
+    The server's own rule comes first: earthd publishes earthargs.UPLOADS_ENV ("on" only for --telemetry on, not
+    --offline, no CI, BNE_TELEMETRY not off; tq259 round 8, Codex r259j #8); absent (not started by earthd): none."""
     try:
         import cpupin
         import telemetry
+        # (earthargs.UPLOADS_ENV by its literal name: test_plan_neutral's guard reads a computed name as any
+        # switch's; test_aerialpacks checks the two are the same)
+        if os.environ.get("BNGEARTH_UPLOADS") != "on":
+            return False
         user_dir = os.environ.get("BNGE_USER_DIR") or ""
         return bool(user_dir) and telemetry.ON and telemetry.choices(cpupin.player_settings(user_dir))["main"]
     except Exception as e:              # (no request rather than one without the player's choice)

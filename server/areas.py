@@ -109,7 +109,7 @@ def unavailable_msg(n, why=""):
     """The done area's note when n of its items could not be downloaded (MAX_FAILED_PASSES); why: the commonest
     reason (reason())."""
     return (f"{n} items unavailable ({why + '; ' if why else ''}no server had them in {MAX_FAILED_PASSES} tries): "
-            "Resume tries again")
+            "delete the area and Pre-cache it again to retry")
 
 
 class Short(Exception):
@@ -124,7 +124,9 @@ def reason(err):
     host = getattr(err, "host", None) or ""
     if isinstance(err, Short):
         return str(err)
-    if isinstance(err, netfetch.Offline):
+    if getattr(err, "area_why", None):      # (an error that says it itself: dem.Unpinned)
+        what = err.area_why
+    elif isinstance(err, netfetch.Offline):
         what = "offline"
     elif isinstance(err, netfetch.HostUnavailable):
         what = "not answering"
@@ -442,6 +444,7 @@ class Areas:
         code key, Mapterhorn's file list not had yet): no re-check then. Deterministic (sorted JSON); never raises;
         takes no lock of this class (it reads the map data's and the DEM's)."""
         import hashlib
+        import dem as demmod
         mode = a.get("mode", DEFAULT_MODE)
         parts = {"store": STORE_VERSION, "mode": mode}
         try:
@@ -465,6 +468,7 @@ class Areas:
             hm = self._hm_zooms(box, strict=True)
             if hm is None:
                 return None
+            parts["dem_release"] = demmod.pinned_release()
             parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
             im = self.s.imagery
             parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
@@ -519,7 +523,7 @@ class Areas:
         hm = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)
         own = hasattr(self.s.dem, "_coverage")
         try:        # (Mapterhorn's file list: on disk, read again weekly; None when it cannot be had)
-            cov = self.s.dem._coverage() if own else demmod._coverage.get("index")
+            cov = self.s.dem._coverage() if own else demmod.cached_coverage()
         except Exception:
             cov = None
         if strict and own and cov is None:
@@ -927,7 +931,10 @@ class Areas:
         mask = fast._ef.keys_in_boxes(keys, boxes) if boxes else [False] * len(keys)
         if cover:
             mask = [a or b for a, b in zip(mask, fast._ef.keys_in_cover(keys, cover))]
-        return mask
+        # Saved areas use the active release. Superseded and unversioned raw tiles may age out.
+        import dem as demmod
+        prefix = demmod.mapterhorn_cache_prefix()
+        return [p and (not k.startswith("dem/mapterhorn/") or k.startswith(prefix)) for k, p in zip(keys, mask)]
 
     def count_pinned(self):
         cache = self.s.cache
@@ -1200,6 +1207,13 @@ class Areas:
                     self._wait(a, f"waiting for tomorrow: {err.host or 'a host'}'s daily share for downloads ahead "
                                   "is used up", BUDGET_RETRY_S)
                     return None
+                if getattr(err, "retry_soon", True) is False:
+                    # (dem.Unpinned, a Deferred: only the unversioned endpoint has the tile and a download ahead never
+                    # reads it; asking again at once cannot change that: skipped now, the next pass asks again.
+                    # GitHub #1627: FAST_DEFER_TRIES tries a tile on every fast thread, a minute each, near 80 %)
+                    self._count_why(a, err)
+                    self._pace(t0, a)
+                    return False
                 if isinstance(err, (netfetch.Deferred, netfetch.RateLimited)) or getattr(e, "deferred", False):
                     if n + 1 == DEFER_NOTE_TRIES and not self.is_fast(a):
                         self._note(a, f"waiting for {reason(err)}: asked again")

@@ -588,6 +588,16 @@ def give_way_arms(roads, signals=None, country=None, priority=None, stops=False)
     return out
 
 
+def _vertex_half(half, k):
+    """A deck's half width for the pavement outline: a scalar as a float, k-1 segment widths (RoadClearance's
+    other form) as k vertex widths, the wider of the segments at a vertex (never narrower than the ribbon)."""
+    h = np.asarray(half, np.float64)
+    if h.ndim == 0:
+        return float(h)
+    h = np.broadcast_to(h, (max(k - 1, 1),))
+    return np.maximum(np.append(h, h[-1]), np.insert(h, 0, h[0]))[:k]
+
+
 def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=None, country=None, priority=None,
                    ground=None, clearance=None, sign_obstacles=None, de_on=False, de_ctx=None, de_ctl=None):
     """Signals at the junctions with a mapped traffic signal (signals: mapped_signals'; None: at urban junctions of
@@ -682,7 +692,7 @@ def junction_props(roads, box, curb_h=0.15, left_hand=False, decks=(), signals=N
                 import signplacement
                 if paved is None:
                     paved = signplacement.pavement([(w, ln[:, :2]) for w, ln in lines] +
-                                                   [(float(h), np.asarray(pts, np.float64)[:, :2]) for pts, h in decks
+                                                   [(_vertex_half(h, len(pts)), np.asarray(pts, np.float64)[:, :2]) for pts, h in decks
                                                     if len(pts) >= 2])
                     arm_lines = {}
                     for afid, _, ap, _ in roads:

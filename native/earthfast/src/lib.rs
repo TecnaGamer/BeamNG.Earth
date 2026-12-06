@@ -19,6 +19,7 @@ mod cliffselect;
 mod clifflod;
 mod cliffdetail;
 mod cliffstream;
+mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
 use crate::dm::Dm;
@@ -121,6 +122,11 @@ mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
+mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
+#[cfg(feature = "snowpack-inputs")]
+pub mod snowpack_inputs;
+#[cfg(feature = "cloudmodel")]
+pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
@@ -3565,9 +3571,8 @@ pub(crate) fn season_grade_core(img: numpy::ndarray::ArrayView3<u8>, nv_: numpy:
             let mut nvv = vv * (1.0f32 + (tv - 1.0f32) * w);
             if winter > 0.0 {
                 let bare = vg * cg * wi * sm_f32(nn, 0.25, 0.4);
-                let grass = vg * (1.0f32 - cg) * wi;
-                nh = nh + (30.0f32 - nh) * bare + (45.0f32 - nh) * grass;
-                ns = ns * (1.0f32 - wd * bare) * (1.0f32 - 0.45f64 as f32 * grass);
+                nh = nh + (30.0f32 - nh) * bare;
+                ns = ns * (1.0f32 - wd * bare);
                 nvv = nvv * (1.0f32 + 0.15f64 as f32 * bare);
             }
             if spring > 0.0 {
@@ -6828,6 +6833,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(subpoly::sub_polylines, m)?)?;
+    // 695 (tq259, Codex r259-roadfix #1): pool_stations (subpoly::pool_station, where a mapped range fraction lies on a
+    // projected line, the pool's metric: roadsys._run_lines' stops; RoadsysSegments(ll=) remaps its ranges by it)
+    m.add_function(wrap_pyfunction!(subpoly::pool_stations, m)?)?;
     // (504: roads.sub_polyline and its many-ring batch)
     m.add_function(wrap_pyfunction!(reframe_segs, m)?)?;
     m.add_function(wrap_pyfunction!(bc7_encode, m)?)?;
@@ -7220,6 +7228,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(levelways::level_ways_promote, m)?)?;
     // (and roadmesh's per-ribbon rounds: deck_trim_overlaps, keep_up_mask, shared_points)
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_overlaps, m)?)?;
+    m.add_function(wrap_pyfunction!(meshtrim::deck_overlay_clamp, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_coplanar, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::keep_up_mask, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::shared_points, m)?)?;
@@ -7997,6 +8006,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
+    snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
     // black ice from a 0.05 mm film (grip pass 2)
@@ -8040,6 +8050,33 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
     roadstate::py::register(m)?;
-    m.add("VERSION", 673)?;
+    // 675: the finished road deck partitioned into bounded collision-only pieces.
+    m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
+    // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).
+    // 677: deterministic carriageway solver (iteration cap, no wall-clock limit, diagnostics; carriageway_profiles returns None on failure).
+    // 678: class12 decode and class-based Mapterhorn ground filtering.
+    // 678 is reserved for D2 T1/T2 (class12 Mapterhorn source classes, branch d2-t12-sources); it is not on dev yet.
+    // 679 (snowpack.rs, the planet snow pack's format: decode, replay, canonical encoder). It was first claimed as 676
+    // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
+    // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
+    // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
+    // 682 (tq259): the far slot leases (server/farowner.py). restore_batches takes the publish callable,
+    // restore_publish / restore_finished act by lease (never by key), start_renewal admits through _far_admit.
+    // Every caller passes the new signatures. 682 collided with pr1588-fix's airport kernels (and
+    // 683-695 are taken on other branches), so this is 696 = fast.MIN_VERSION; the interface itself
+    // is identified by name, FAR_LEASE_ABI (host/restore.rs), which fast.require_far_lease checks.
+    // 685 (682 and 683 are claimed on other branches, 684 by tq230 speed5): roadsys prof.rs QP_FORMAT 8, a crossing's
+    // floor held over the crossed face (FACE_*), BNE_ROADSYS heights / surface only (HEIGHTS_KERNEL, SURFACE_KERNEL).
+    // 686: QP_FORMAT 9 (685's constant stayed 7): the face floors at matching points of the two roads (prof.rs
+    // face_pairs: the lower road's point under the deck's, not its crossing station; a skewed crossing over a graded road).
+    // (686 also put the crossed faces' edges in square.rs SqStroke.floors, chain_heights' holds: cut in tq259 r15,
+    // Codex r259m P2-2: holds not derived from the face constraints the solve admitted; the crossings' own stations only.)
+    // 697 (tq265 friday merge): winter-dev-races' 696 (far slot leases) + roads-general-rule's 694 (QP_FORMAT 11)
+    // + roads-worse-fix's 695: one number above all three; the roadsys guards stay 697 (KernelFloorTest).
+    // 698 (tq265 friday merge, native rebuild; winter's merge recipe): winter's far slot leases renumbered above
+    // the roads' 697, = fast.MIN_VERSION (the interface itself is still FAR_LEASE_ABI 1).
+    // The crossed-face hold (the crossed faces' edges as chain_heights' holds in SqStroke.floors) was cut (tq259 r15); a crossing's own stations only.
+    // roads-worse-fix's own note: (695, tq259 Codex r238c / d259, THE CUT: SQ_FORMAT 7, the record names each run end's owner tunnel end, rule P's moved portal shelved (a portal is the mapped end), the stub rule in the record, legacy one question per tunnel range, KEEP_ARMS_MAX 16 in resolve_joint and both case readers, a mouth arm never a ramp nor a ramp's deck, floors in the square key; roadsys_tunnel_mouths 10-tuple (owner feature, owner point, inner); roads-general-rule renumbers above, 696); (694, tq257 Codex r238b #1-#4: SQ_FORMAT 6, one pairing rule at a node (resolve_joint: active mouths by the legacy flags, then a maximum matching first by rank), the keep problem stored (kcases), one legacy question per tunnel end (tq), tunnel_lines 7-tuple (tuns 9-tuples: dx per end, r238b #4), roadsys_pins_legacy (questions, flags, case blob; tuns 8-tuples); 693, tq255 Codex r238a #3: SQ_FORMAT 5, mlows apart from lows, keep_by tagged by tunnel, tunnel_lines keep groups, roadsys_pins_legacy kws / kbuilt / klegacy; 692, tq255 Codex r238a: keep_ends pairs one deck arm with one tunnel arm per joint (direction, flow), tunnel_goes_on shared by the record and the mapped fallback, loops read per end; 690 / 691 are roads-general-rule / waterfloor; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 699)?;  // (699: roadtone green_cast, a tone row's 10th column (paved / concrete green-cast margin), tq340 (the integrator renumbers: m1refine-299, pr1528-review, pr1556-review also claim 699); 698: winter's far slot leases above the roads' 697, friday merge; 694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, tq252 (R2's profile_pin_field qtaper and the face-edge holds cut in tq259 r15, Codex r259m); 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

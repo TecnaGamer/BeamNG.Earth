@@ -2376,7 +2376,7 @@ def shoulder(spec):
     return SHOULDER_M
 
 
-def _twin_trimmed(secs, rec=None):
+def _twin_trimmed(secs):
     """secs ([(fid, spec, xy, z, kind)]) with the covered sections of twin tunnels (roads.twin_tunnels: side by side,
     one tube round both) cut to the stretch they share: one twin's portal a few metres deeper than the other's, the
     other's ground kept as it is over it (TUNNEL_KEEP_M wide) left the deeper one's approach on the hill there, its road
@@ -2387,7 +2387,7 @@ def _twin_trimmed(secs, rec=None):
     parts = [(secs[n][0], secs[n][1], np.asarray(secs[n][2], np.float64), np.asarray(secs[n][3], np.float64), 0.0)
              for n in cov]
     out = list(secs)
-    for i, j, _mid, _w in roadsmod.twin_tunnels(parts, rec):
+    for i, j, _mid, _w in roadsmod.twin_tunnels(parts):
         for a, b in ((i, j), (j, i)):
             xa, xb = parts[a][2], parts[b][2]
             ub = xb[-1] - xb[0]
@@ -2730,8 +2730,7 @@ class _Planner:
         covers, opens = [], []
         if feats is not None and len(feats):
             portals = {}
-            rec_subs = set()
-            secs = self._tunnel_sections(feats, key, portals=portals, rec=rec_subs)
+            secs = self._tunnel_sections(feats, key, portals=portals)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -2747,7 +2746,7 @@ class _Planner:
             if roadsmod.UNDERWATER_BOX:
                 plans = self._approach_plans(plans, self._approach_profiles(key))
             plans.extend(self._mouth_plans(secs, portals))
-            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
+            covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
         # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
@@ -4627,8 +4626,19 @@ class _Planner:
         with self.lock:
             got = memo.get(hk)
             self._marks_seen("_cw_regions", hk)
-        if got is not None:
-            return got
+        if got is None:
+            got = self._cw_region_shared(home)
+            with self.lock:
+                if len(memo) > 64:
+                    memo.clear()
+                memo[hk] = got
+                self._marks_at("_cw_regions", hk)
+        if got.get("failed"):
+            import revisit
+            revisit.fault()         # on the original solve, the shared marker and every memory hit
+        return got
+
+    def _cw_region_shared(self, home):
         # (the run's other processes: the first to need a region solves it, the rest read it; each road-tile process
         # solving the same regions for itself, a worker's tiles waited past earthd's 300 s, 2026-11-02)
         sh, mine = self.shared, False
@@ -4638,33 +4648,30 @@ class _Planner:
             try:
                 got, mine = sh.region_claim(tag, hkey)
             except Exception as e:      # (no shared copy: solved here)
-                log.debug("grading: carriageways of %s: shared: %s: %s", hk, type(e).__name__, e)
+                log.debug("grading: carriageways of %s: shared: %s: %s", home, type(e).__name__, e)
                 got, mine = None, False
             if got is not None:
-                with self.lock:
-                    if len(memo) > 64:
-                        memo.clear()
-                    memo[hk] = got
-                    self._marks_at("_cw_regions", hk)
                 return got
         try:
             import revisit
-            with revisit.scope() as solved:
-                got = self._cw_region_calc(home, hk)
-            # (solved short of something: this process's alone, not the run's other processes')
-            if mine and not got.get("failed") and not (solved.n or solved.lidar):
+            with revisit.scope() as inputs:
+                try:
+                    got = self._cw_region_calc(home)
+                except _cw.SolveFailure as e:
+                    log.warning("grading: carriageways of %s: %s", home, e)
+                    got = {"parts": [], "prof": {}, "failed": True}
+                except Exception as e:
+                    _caught(e)
+                    log.warning("grading: carriageways of %s: %s: %s", home, type(e).__name__, e)
+                    return {"parts": [], "prof": {}, "failed": True}
+            if mine and inputs.complete:
                 sh.region_store(tag, hkey, got)
+            return got
         finally:
             if mine:
                 sh.region_release(tag, hkey)
-        with self.lock:
-            if len(memo) > 64:
-                memo.clear()
-            memo[hk] = got
-            self._marks_at("_cw_regions", hk)
-        return got
 
-    def _cw_region_calc(self, home, hk):
+    def _cw_region_calc(self, home):
         f64 = np.float64
         lon0, lat0, lon1, lat1 = (float(v) for v in home.bounds())
         ce, cn, _ = self.frame.geodetic_to_enu(np.array([lat0, lat0, lat1, lat1]), np.array([lon0, lon1, lon0, lon1]),
@@ -4677,14 +4684,8 @@ class _Planner:
                                                   lat1 + pad, lon1 + pad / max(0.05, dmath.cos(math.radians(mid_la))))),
                       key=str)
         parts, seen = [], set()
-        try:
-            cell_parts = [self._cw_cell_parts(k) for k in keys]
-        except Exception as e:      # (a cell that cannot be read: no carriageways here, the rules as before)
-            _caught(e)
-            log.debug("grading: carriageways of %s: %s: %s", hk, type(e).__name__, e)
-            return {"parts": [], "prof": {}, "failed": True}
-        for cp in cell_parts:
-            for q in cp:
+        for k in keys:
+            for q in self._cw_cell_parts(k):
                 if q[0] in seen:
                     continue
                 if ((q[1] >= box_lo) & (q[1] <= box_hi)).all(1).any():
@@ -4695,15 +4696,7 @@ class _Planner:
         for seq in _cw.chains(parts):
             chains.append(([parts[i] for i, _r in seq], [(n, r) for n, (_i, r) in enumerate(seq)]))
         chains = [ch for ch in chains if any(p_[2] for p_ in ch[0]) or len(ch[0]) > 0]
-        prof = {}
-        try:
-            if chains:
-                prof = self._cw_cluster_solve(chains)
-        except Exception as e:      # the rules as before rather than no grading
-            import revisit
-            revisit.fault()         # incomplete profiles must not become a persistent plan/region
-            log.warning("grading: carriageways of %s: %s: %s", hk, type(e).__name__, e)
-            return {"parts": parts, "prof": {}, "failed": True}
+        prof = self._cw_cluster_solve(chains) if chains else {}
         return {"parts": parts, "prof": prof}
 
     def _cw_cluster_solve(self, chains):
@@ -4930,9 +4923,7 @@ class _Planner:
                 continue
             seps += self._cw_overlap(chains, samples, nearest, (na, ia, nb, ib, q, sin, ua), a_up)
         zs = [None] * len(chains)
-        # (one budget for the whole region, every level's solves: per solve, the High Five's six levels' took minutes
-        # and every process needing the region waited on it, 2026-11-02)
-        deadline = time.monotonic() + _cw.BUDGET_S
+        remaining_work = _cw.REGION_WORK_LIMIT
         for L in sorted(set(stage)):
             idx = [n for n in range(len(chains)) if stage[n] == L]
             loc = {n: m for m, n in enumerate(idx)}
@@ -4961,11 +4952,20 @@ class _Planner:
                         d_[loc[nl]]["hi"][jl] = min(d_[loc[nl]]["hi"][jl], zs[nu][ju] - clear)
             bound(seps, cp)
             mine = [t_ for t_ in ties if t_[0] in loc]
+
             def solve_stage():
+                nonlocal remaining_work
+                work_per_round = sum(len(d["t"]) for d in d_) + len(cp)
+                reservation = _cw.ROUNDS * work_per_round
+                if reservation > remaining_work:
+                    raise _cw.SolveFailure(f"carriageway level {L}: region work limit "
+                                           f"({reservation} required, {remaining_work} remaining)")
                 info = {}
-                profiles = _cw.solve(d_, cp, deadline=deadline, diagnostics=info)
-                if not info["converged"]:
-                    raise RuntimeError(f"carriageway level {L}: {info['status']} (feasible={info['feasible']})")
+                try:
+                    profiles = _cw.solve(d_, cp, rounds=_cw.ROUNDS, diagnostics=info)
+                except _cw.SolveFailure as e:
+                    raise _cw.SolveFailure(f"carriageway level {L}: {e}") from e
+                remaining_work -= info["rounds"] * work_per_round
                 return profiles
 
             if mine:
@@ -5041,8 +5041,6 @@ class _Planner:
             log.debug("grading: carriageway at %s: %s: %s", np.round(mid, 1), type(e).__name__, e)
             return None
         if reg.get("failed"):
-            import revisit
-            revisit.fault()         # also on later reads of the session's memoized failed region
             return None
         best = None
         for q in reg["parts"]:
@@ -7281,7 +7279,7 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, rec=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
@@ -7335,8 +7333,6 @@ class _Planner:
                     pxy = np.stack([np.asarray(e_, np.float64), np.asarray(n_, np.float64)], axis=1)
                     # (by the section's own id, the networks' fid.part#section: its mouths are the networks' too)
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
-                    if rec is not None and str(sub) in st.holes:    # (T1: a sub-part of the road system's record)
-                        rec.add(str(sub))
                     if kind and portals is not None:
                         for at, is_mouth in zip((0, -1), st.mouth(sub)):
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)

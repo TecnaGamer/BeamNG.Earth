@@ -981,6 +981,145 @@ class BuildTileTest(unittest.TestCase):
                 with open(os.path.join(tmp, "roads_3_1_1.json")) as fh:
                     self.assertEqual(json.load(fh).get("bldNone"), want)
 
+    def test_write_tile_deck_pieces(self):
+        from collections import Counter
+        from pathlib import Path
+        import cdae
+        import roadmesh
+        import roadsys
+
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[270+x, -240, 10+x/40] for x in range(0, 61, 10)])
+        origin = [256., -256., 0.]
+        mesh = roadmesh.deck([chunk], origin)
+
+        def faces(shape):
+            result = Counter()
+            for m in shape["meshes"]:
+                if m["type"] == 0:
+                    a = cdae.mesh_arrays(m)
+                    for start, count, flags in a["primitives"]:
+                        mat = shape["materials"][int(flags) & cdae.PRIM_MATERIAL_MASK]["name"]
+                        idx = a["indices"][start:start+count].reshape(-1, 3)
+                        result.update((mat, face.tobytes()) for face in a["verts"][idx])
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            def write(switch, revamped):
+                with mock.patch.dict(os.environ, BNE_DECK_PIECES=switch), mock.patch.object(roadsys, "STRUCTURES", revamped):
+                    roads.write_tile(tmp, "/v", 1, 1, -1, [chunk], deck_mesh=mesh)
+                return json.loads((out / "roads_1_1_-1.json").read_bytes())
+
+            legacy = write("off", False)
+            blob = (out / "deck_1_1_-1.cdae").read_bytes()
+            self.assertNotIn("deckCol1", legacy)
+            self.assertEqual(write("on", True), legacy)
+            split = write("on", False)
+            self.assertEqual((out / "deck_1_1_-1.cdae").read_bytes(), blob)
+            self.assertEqual(split["colliders"]["deck"], legacy["colliders"]["deck"])
+            pieces = [k for k in split if k.startswith("deckCol")]
+            self.assertGreater(len(pieces), 1)
+            combined = Counter()
+            for i, what in enumerate(pieces, 1):
+                self.assertEqual(what, f"deckCol{i}")
+                self.assertEqual(split[what]["pos"], origin)
+                shape = cdae.read(out / Path(split[what]["shape"]).name)
+                self.assertIn("Collision-1", shape["names"])
+                combined.update(faces(shape))
+                box, = split["colliders"][what]
+                self.assertGreaterEqual(len(box[6]), 6)
+                self.assertTrue(all(box[0] <= x <= box[3] and box[1] <= y <= box[4]
+                                    for x, y in zip(box[6][::2], box[6][1::2])))
+                self.assertGreater(box[0], origin[0] - 10)
+            self.assertEqual(combined, faces(cdae.decode(blob)))
+
+    def test_overflowing_sloped_ramp_uses_the_local_legacy_hold(self):
+        from pathlib import Path
+        import roadmesh
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[x, 10., x * .05] for x in range(0, 1001, 10)])
+        with tempfile.TemporaryDirectory() as tmp:
+            roads.write_tile(tmp, "/v", 1, 0, 0, [chunk], deck_mesh=roadmesh.deck([chunk], [0., 0., 0.]))
+            data = json.loads(Path(tmp, "roads_1_0_0.json").read_bytes())
+            self.assertNotIn("deckCol1", data)
+            boxes = data["colliders"]["deck"]
+            self.assertGreater(len(boxes), 48)
+            # A reference point 1 m inside the high end of this 5% slab.
+            self.assertTrue(any(b[0] <= 1000 <= b[3] and b[1] <= 10 <= b[4]
+                                and b[2] - 2.5 < 49 < b[2] + 2.2 - .2 for b in boxes))
+
+    def test_piece_write_failure_keeps_only_legacy_deck(self):
+        from pathlib import Path
+        import cdae
+        import roadmesh
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[x, 10., 5.] for x in range(0, 61, 5)])
+        mesh = roadmesh.deck([chunk], [0., 0., 0.])
+        encode = cdae.encode
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            if kwargs.get("collision_only"):
+                calls += 1
+                if calls == 2:
+                    raise ValueError("injected second piece failure")
+            return encode(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cdae, "encode", fail_second):
+            with self.assertLogs("earthd.roads", level="WARNING") as logs:
+                roads.write_tile(tmp, "/v", 1, 0, 0, [chunk], deck_mesh=mesh)
+            self.assertIn("injected second piece failure", " ".join(logs.output))
+            data = json.loads(Path(tmp, "roads_1_0_0.json").read_bytes())
+            self.assertIn("deck", data)
+            self.assertEqual(set(data["colliders"]), {"deck"})
+            self.assertFalse(any(k.startswith("deckCol") for k in data))
+            self.assertFalse(list(Path(tmp).glob("deckCol*.cdae")))
+
+    def test_geotile_deck_piece_pivot_and_relief(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import cdae
+        import geotiles
+        import roadmesh
+
+        tile = geotiles.geobox(*geotiles.tile_of(0., 0.))
+        origin = [*tile.box[:2], 0.]
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[origin[0]+20+x, origin[1]+20, 10+x/3] for x in range(0, 61, 10)])
+        product = SimpleNamespace(chunks=[chunk], dmesh=roadmesh.deck([chunk], origin), tmesh=None, rmesh=None,
+                                  bld=None, props=None, wires=None, park=None, fuel=None, guardrail_rows=None,
+                                  garage_sound=[], wells=[], ctx=[], walks_raw=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, info = blockworker._write_geo_content(tmp, "/v", tile, product)
+            data = json.loads((Path(tmp) / Path(path).name).read_bytes())
+            self.assertIn("deckCol1", info["parts"])
+            independent_pivots = []
+            for what, part in info["parts"].items():
+                if what.startswith("deckCol"):
+                    self.assertTrue(part["col"])
+                    self.assertEqual(part["pivot"], data["deck"]["pivot"])
+                    self.assertEqual(data[what]["pivot"], part["pivot"])
+                    shape = cdae.read(Path(tmp) / Path(data[what]["shape"]).name)
+                    z = np.concatenate([cdae.mesh_arrays(m)["verts"][:, 2] for m in shape["meshes"] if m["type"] == 0])
+                    independent_pivots.append(float(np.median(z)))
+                    self.assertAlmostEqual(part["relief"], float(np.max(abs(z.astype(float) - part["pivot"]))), places=3)
+
+            self.assertGreater(max(independent_pivots) - min(independent_pivots), 5.,
+                               "fixture would misalign pieces if they chose their own median pivots")
+
+            # At this anchor only the taller pieces exceed the collision tolerance.
+            anchor = geodesy.EnuFrame(tile.frame.lat0 + .2, tile.frame.lon0)
+            exact = roads.geo_exact_auto(tile.frame, anchor, info["parts"])
+            pieces = {w for w in info["parts"] if w.startswith("deckCol")}
+            self.assertTrue(pieces.intersection(exact) and pieces.difference(exact))
+            variants = blockworker._geo_exact(1, anchor.lat0, anchor.lon0, *geotiles.tile_of(0., 0.),
+                                              tmp, "/v", exact)
+            self.assertEqual(set(variants), set(exact))
+            self.assertTrue(all((Path(tmp) / Path(path).name).is_file() for path in variants.values()))
+
     def test_collider_boxes_deck(self):
         deck = {"deck": True, "w": 8, "n": [[0, 0, 10], [50, 0, 12]]}
         boxes = roads.collider_boxes(None, [deck, {"w": 6, "n": [[0, 0, 0], [5, 0, 0]]}])
@@ -1016,6 +1155,93 @@ class TrackerTest(unittest.TestCase):
                     await asyncio.sleep(0.01)
         asyncio.run(go())
         return conn, tr, built
+
+    def test_piece_slots_follow_the_connection_capability(self):
+        from itertools import count
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import geotiles
+        import matslots
+        from test_stale_revisit import _Loop
+
+        for geo in (False, True):
+            for capable in (False, True):
+                with self.subTest(geo=geo, capable=capable), tempfile.TemporaryDirectory() as tmp:
+                    tr = roads.GeoTracker() if geo else roads.Tracker()
+                    conn = FakeConn()
+                    conn.s = SimpleNamespace(out_dir=tmp, vfs_dir="/v", far_format="cdae",
+                                             slot_serial=count(), matslots=matslots.MatSlots("test"))
+                    conn.slot_holds = {}
+                    if capable:
+                        conn.deck_pieces = True
+                    def build(aid, x, y, *args):
+                        key = geotiles.key(x, y)
+                        names = blockworker.geo_names(key) if geo else roads.shape_files(aid, x, y)
+                        name = names["json"] if geo else f"roads_{aid}_{x}_{y}.json"
+                        data = {"chunks": [], "colliders": {"deck": [], "deckCol1": [], "deckCol2": []}}
+                        parts = {}
+                        for w in data["colliders"]:
+                            data[w] = {"pos": [0, 0, 0], "shape": "/v/" + names[w]}
+                            parts[w] = {"pivot": 1., "relief": 1., "col": True}
+                            Path(tmp, names[w]).write_bytes(w.encode())
+                        Path(tmp, names["deckCol3"]).write_bytes(b"previous generation")
+                        Path(tmp, name).write_text(json.dumps(data))
+                        item = ("/v/" + name, 1)
+                        if geo:
+                            exact = f"rx_{aid}_{key}_deckCol2.cdae"
+                            Path(tmp, exact).write_bytes(b"exact")
+                            return {"content": (*item, {"parts": parts}), "exact": {"deckCol2": "/v/" + exact}}
+                        return item
+
+                    def one(*args):
+                        if geo:
+                            args[-3]((0, 0), True, False, "auto")
+                        else:
+                            args[-2]((0, 0))
+                    with mock.patch.object(roads.fast._ef, "road_geo" if geo else "anchor_tiles", one):
+                        tr.on_pose(conn, 1, 0, 0, _Loop(), build, **({"frame": FRAME} if geo else {}))
+                    tr.close()
+                    tile, = conn.sent
+                    data = tile["data"]
+                    disk = json.loads(Path(tmp, Path(tile["path"]).name).read_bytes())
+                    self.assertIn("deck", data)
+                    self.assertEqual("deckCol1" in data, capable)
+                    self.assertEqual("deckCol1" in disk["colliders"], capable)
+                    self.assertEqual("deckCol2" in tile.get("exact", {}), capable and geo)
+                    want = {"deck", "deckCol1", "x:deckCol2" if geo else "deckCol2"} if capable else {"deck"}
+                    self.assertEqual(set(tile["slots"]), want)
+                    self.assertEqual(len(conn.slot_holds), len(want))
+                    if not capable:
+                        self.assertEqual(conn.s.matslots.stats()["made"], 1, "only the deck slot was reserved")
+                    if geo:
+                        self.assertEqual("deckCol1" in tr.info[(0, 0)]["parts"], capable)
+
+    def test_legacy_swap_keeps_path_only_deck_snapshot(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import geotiles
+        import staging
+        key = (38595, 49280)
+        names = blockworker.geo_names(geotiles.key(*key))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = SimpleNamespace(out_dir=tmp, vfs_dir="/v")
+            data = {"padding": "a" * staging.INLINE_MAX}
+            for part in ("deck", "deckCol1"):
+                (root / names[part]).write_bytes(part.encode())
+                data[part] = {"shape": "/v/" + names[part], "pos": [0,0,0]}
+            (root / names["json"]).write_text(json.dumps(data))
+            item = ("/v/" + names["json"], 1, {"parts": {"deck": {}, "deckCol1": {}}})
+            pre = roads._geo_publish(server, key, True, lambda aid: {"content": item}, 1, deck_pieces=False)
+            path, _, info = pre.res["content"]
+            self.assertIsNone(pre.files[path], "too large to inline")
+            self.assertEqual(set(info["parts"]), {"deck"})
+            (root / names["deck"]).write_bytes(b"later generation")
+            filtered = json.loads((root / Path(path).name).read_bytes())
+            self.assertNotIn("deckCol1", filtered)
+            self.assertEqual((root / Path(filtered["deck"]["shape"]).name).read_bytes(), b"deck")
 
     def test_sends_near_tiles_once(self):
         conn, tr, built = self.run_poses([(1, 0.0, 0.0)])

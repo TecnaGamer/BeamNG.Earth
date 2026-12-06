@@ -134,13 +134,17 @@ def prune_latest(cache_dir, days=LATEST_DAYS, now=None):
 _ENV_IGNORED = frozenset({
     "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_PLAN_RUN", "BNGE_ROADZ_SESSION", "BNGE_TRACEMALLOC", "BNGE_SAMPLE",
     "BNGE_STACK_DUMP_S", "BNGE_NETLOG", "BNGE_NETSTATE", "BNGE_DEM_STATS", "BNGE_FACTS_LOG", "BNGE_FARTRACE",
-    "BNGE_SERVER_CORES", "BNGE_BUDGET", "BNGE_SHED_MB", "BNGE_DUCKDB_THREADS", "BNGE_DEM_MEM_TILES",
+    "BNGE_SERVER_CORES", "BNGE_SERVER_CORE_CLASS", "BNGE_BUDGET", "BNGE_SHED_MB", "BNGE_DUCKDB_THREADS", "BNGE_DEM_MEM_TILES",
     "BNGE_DEM_MIRROR_MB", "BNGE_DEM_MIRROR_ZSTD", "BNGE_PEERS", "BNGE_SHARE_PORT", "BNGE_SHARE_WAIT_S",
     "BNGE_SHARE_PREFETCH_M", "BNGE_SHARE_BPS", "BNGE_NET_MBPS", "BNGE_NET_LATENCY_MS", "BNGE_CDN_BASE",
     "BNGE_CDN_SWITCH", "BNGE_ROAD_TILE_TIMEOUT", "BNGE_SWITCH_MS", "BNGE_CATCHUP_LEND", "BNGE_VIEW_PENALTY",
     "BNGE_WARM_READ", "BNGE_RANGE_PAR_BLOCKS", "BNGE_HELPER_RADIUS_M", "BNGE_FIN_WORKER", "BNGE_PROVISIONAL_FOLLOW_S",
     "BNGE_TELEPORT_FULL", "BNGE_PROV_HERE", "BNGE_FAST_BASE_V", "BNGE_PHOTO_PNG", "BNGE_NO_BASE_PACK",
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
+    # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
+    "BNGE_BRIDGE_LANE",
+    # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
+    "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
     "BNGE_MEMTABLE", "BNGE_CACHE_DIR", "BNGE_SERVER_LOG", "BNGE_REPORT_URL", "BNGE_MEMWATCH", "BNGE_MEMWATCH_S",
     "BNGE_MEMATTR_S", "BNGE_MAX_RAM_GB", "BNGE_TOTAL_GB", "BNGE_LOW_FREE_GB", "BNGE_TREE", "BNGE_TREE_MB",
@@ -149,6 +153,11 @@ _ENV_IGNORED = frozenset({
     "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
+    # (which process pool runs a road job, and the pools' shape, never what the job builds: the same job and arguments
+    # in any process, and which process gets a job is timing's in every setting. No server start sets one, so a
+    # default install's keys and place notes stay 1.11.0's. tests/test_env_keys.py ENV_INVENTORY classifies every
+    # BNGE_* read, each with its reason; Codex r294-livelate)
+    "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS",
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",

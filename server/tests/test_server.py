@@ -1365,11 +1365,21 @@ class DeleteQueueTest(unittest.TestCase):
             await asyncio.sleep(2.0)
         asyncio.run(run())
         self.assertTrue(os.path.exists(kept))
-        # ~40 files/s, evenly spaced (one per step): never more than a few in any 0.1 s
-        self.assertGreater(len(times), 1.5 * earthd.DELETE_MAX_RATE)
-        self.assertLess(len(times), 2.0 * earthd.DELETE_MAX_RATE + 5)
+        # The cap is an UPPER bound that must hold whatever the machine does; how close it gets is only a floor,
+        # because a loaded machine (the gate runs the heavy tests beside this one) wakes the loop late and the limiter
+        # then starts afresh instead of catching up (no burst): 36 and 54 deletes in the 2 s, not ~80 (gates 3 and 4,
+        # 2026-12-05). So: measured over the real elapsed time, never faster than the cap, evenly spaced, and running.
+        cap = earthd.DELETE_MAX_RATE
+        self.assertGreater(len(times), 0.25 * cap * 2.0, "the limiter delivers, at least a quarter of the cap")
         dt = np.diff(times)
-        self.assertGreater(float(np.median(dt)), 0.5 / earthd.DELETE_MAX_RATE)
+        elapsed = times[-1] - times[0]
+        self.assertLessEqual((len(times) - 1) / elapsed, 1.15 * cap, "never faster than the cap, over the real time")
+        self.assertGreater(float(np.median(dt)), 0.5 / cap)           # one per step: no burst
+        self.assertGreater(float(np.percentile(dt, 5)), 0.0)
+        # (a burst: any 0.5 s window holding far more than the cap allows)
+        w = 0.5
+        most = max(int(((np.array(times) >= t) & (np.array(times) < t + w)).sum()) for t in times)
+        self.assertLessEqual(most, 1.5 * cap * w + 2, "no burst in any half second")
 
     def test_a_slow_delete_does_not_hold_the_event_loop(self):
         """os.remove under a busy disk held the event loop 2.8 and 5.0 s after a teleport (2026-11-09): the file work
@@ -1758,6 +1768,22 @@ class MachineProfileTest(unittest.TestCase):
             self.assertFalse(earthd.photo_process(8, False))
         with mock.patch.dict(os.environ, {"BNGE_PHOTO_PROCESS": "on"}):
             self.assertTrue(earthd.photo_process(4, True))
+
+    def test_far_processes_by_the_chosen_cores(self):
+        """tq248: the far-tile processes were sized from os.cpu_count() whatever server cores the player chose: at
+        most FAR_PER_CORE per chosen core; Auto as before."""
+        import budget
+        for cores, want in (("", 10), ("auto", 10), ("4", 8), ("2", 4), ("1", earthd.WORKERS), ("8", 10)):
+            a = self._args()
+            env = {"BNGE_SERVER_CORES": cores} if cores != "auto" else {}
+            with mock.patch.dict(os.environ, env), mock.patch.object(budget, "road_processes", return_value=4), \
+                    mock.patch.object(budget, "total_gb", return_value=34.4), \
+                    mock.patch.object(budget, "desktop_sizes", return_value=(0, 0, 0, 0, 16, 18)), \
+                    mock.patch.object(earthd.os, "cpu_count", return_value=16):
+                if cores == "auto":
+                    os.environ.pop("BNGE_SERVER_CORES", None)
+                earthd.machine_profile(a, False)
+            self.assertEqual(a.far_max, want, cores)
 
     def test_desktop(self):
         import budget

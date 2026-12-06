@@ -16,7 +16,7 @@ local function mat()
 end
 
 T.check(satmat.maskOf('/temp/s/far_3_-1_0_-1.dds') == '/temp/s/far_3_-1_0_-1_road.dds', 'mask beside the texture')
-T.check(satmat.maskOf('/temp/s/far_3_-1_0_-1_r2.dds') == '/temp/s/far_3_-1_0_-1_road.dds', 'a revision: the same mask')
+T.check(satmat.maskOf('/temp/s/far_3_-1_0_-1_r2.dds') == '/temp/s/far_3_-1_0_-1_r2_road.dds', 'a revision: its own mask')
 
 local m = mat()
 satmat._setTexture(m, '/temp/s/far_3_0_0_0.dds')

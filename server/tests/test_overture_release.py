@@ -12,6 +12,7 @@ The scenarios of Codex's review of the earlier design (overture-1118), each impo
 """
 import gzip
 import json
+import argparse
 import os
 import subprocess
 import sys
@@ -314,6 +315,26 @@ class PickTest(unittest.TestCase):
                              os.path.join(launcher.ROOT, "rel"))
             self.assertEqual(launcher.pick_cache_dir(None, []), "/saved")
             self.assertEqual(launcher.pick_cache_dir("default", []), launcher.apppaths.default_cache_dir())
+
+    def test_cache_and_offline_from_earthds_parse(self):
+        """tq259 round 7 own pass: the pick's cache folder and offline came from a scan of the options' text, so an
+        abbreviation earthd takes ("--cache-d X", "--off") or "~" was missed (the default cache, a network pick)."""
+        import launcher
+        with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved"}):
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-d", "/x"]), "/x")
+            self.assertEqual(launcher.pick_cache_dir(None, ["--cache-dir=~/c"]), os.path.expanduser("~/c"))
+            self.assertEqual(launcher.pick_cache_dir(None, ["--port", "bad", "--cache-dir", "/x"]), "/saved")
+        self.assertEqual(launcher.options_cache(["--off"], "/d"), ("/d", True))
+        self.assertEqual(launcher.options_cache(["--port", "bad"], "/d"), ("/d", True),
+                         "a refused command is offline: nothing fetched for it (round 8, Codex r259j #3)")
+        self.assertEqual(launcher.options_cache([], "/d"), ("/d", False))
+        seen = []
+        with mock.patch.object(op, "Pick", side_effect=lambda cache, offline=False: seen.append((cache, offline))):
+            import start
+            launcher.overture_pick(argparse.Namespace(extra=["--", "--off"], cache_dir="/given"))
+            with mock.patch("apppaths.app_settings", return_value={"cacheDir": "/saved"}):
+                start.overture_pick(["--cache-d", "/y", "--off"])
+        self.assertEqual(seen, [("/given", True), ("/y", True)])
 
     def test_constants_agree(self):
         import cdn

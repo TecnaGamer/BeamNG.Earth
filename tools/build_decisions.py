@@ -53,12 +53,16 @@ DEFAULT_KM = 6.0
 
 
 def player_env():
-    """os.environ as a default player's server has it (the build switches), the lidar given time."""
+    """os.environ as a default player's launcher gives its server (the build switches), the lidar given time."""
     for k in [k for k in os.environ if k.startswith("BNE_")]:
         if k not in PLAYER_SWITCHES:
             print(f"(build switch {k} dropped: players do not have it)", file=sys.stderr)
             del os.environ[k]
     os.environ.update(PLAYER_SWITCHES)
+    # (the Experimental switches on by default, as a default player's launcher gives them: experimental.DEFAULT_ON;
+    # before any planning module is imported, they read the switches at import)
+    import experimental
+    os.environ.update(experimental.default_env())
     os.environ["BNE_LIDAR_GAPS_WAIT"] = "120"   # (not a switch: revisit.NOT_SWITCHES)
     # (every product made again, none read from the builder's own revisit cache: all of them pass the recording
     # hooks; not a switch either)

@@ -169,6 +169,10 @@ class BuildIdTest(Case):
                 self.store, self.stats, self.partial, self.lidar = True, {}, True, "skip"
                 self.only, self.lidar_cells, self.cap, self.quality = None, None, 0, False
         self.enterContext(mock.patch.object(build_cip, "Builder", Fake))
+        # (the DEM switch given: build_cip.dem_switch reads no cdn.json from the network; test_cip_pin covers it)
+        os.environ["BNGE_DEM_CDN"] = "off"
+        import mtrelease
+        self.enterContext(mock.patch.object(mtrelease, "MT_CDN_RELEASE", None))
         self.out = tempfile.mkdtemp(prefix="cippins-out-")
         self.addCleanup(shutil.rmtree, self.out, True)
 
@@ -179,6 +183,61 @@ class BuildIdTest(Case):
             rc = build_cip.main(["--cache", cache, "--out", self.out, "--world", "--scope", "content", "--online",
                                  "--lidar", "skip", "--quality", "off", "--inputs-only", *extra])
         return rc, (json.loads(out[-1]) if rc == 0 else None)
+
+    def switch(self, doc):
+        """cdn.json from the network is doc (BNGE_DEM_CDN not given: build_cip resolves the DEM switch itself)."""
+        import overturepick
+        os.environ.pop("BNGE_DEM_CDN", None)
+        return mock.patch.object(overturepick, "get_switch", lambda get: doc)
+
+    def test_each_run_reads_its_own_dem_switch(self):
+        # (r228c: dem_switch left BNGE_DEM_CDN set after main(): a second main() in this interpreter took it for an
+        # override and planned the first's DEM input)
+        packs = {"dem": {"bngmt": {"enabled": True, "release": "0.0.13"}}}
+        with self.switch(packs):
+            rc, on = self.run_main(self.cache)
+        self.assertEqual(rc, 0)
+        self.assertNotIn("BNGE_DEM_CDN", os.environ)
+        with self.switch({}):
+            rc, off = self.run_main(self.fresh())
+        self.assertEqual(rc, 0)
+        self.assertNotEqual(on["inputs"]["code"]["dem"], off["inputs"]["code"]["dem"])
+        self.assertNotEqual(on["build"], off["build"])
+        self.assertNotEqual(on["plan_key"], off["plan_key"], "another switch: another plan")
+        self.assertNotIn("BNGE_DEM_CDN", os.environ)
+
+    def test_a_build_of_another_dem_switch_is_refused(self):
+        # (a shard or the assembly reads the live switch again: a plan of another switch exits 3, an unknown one 1)
+        packs = {"dem": {"bngmt": {"enabled": True, "release": "0.0.13"}}}
+        pins = os.path.join(self.out, "pins.json")
+        with self.switch(packs):
+            rc, plan = self.run_main(self.cache, "--write-pins", pins)
+        self.assertEqual(rc, 0)
+        def shard(cache):           # (a shard's run: no --inputs-only, the plan's build expected)
+            with mock.patch("builtins.print"):
+                return build_cip.main(["--cache", cache, "--out", self.out, "--world", "--scope", "content",
+                                       "--online", "--lidar", "skip", "--quality", "off", "--pins", pins,
+                                       "--expect-build", plan["build"], "--shard", "0/4"])
+        with self.switch({}):
+            self.assertEqual(shard(self.fresh()), 3)
+        with self.switch(None), self.assertRaises(SystemExit) as cm:
+            shard(self.fresh())
+        self.assertNotIn(cm.exception.code, (0, 3, None))
+        # the assembly of that build's shard records under another switch: exit 1 (SystemExit), no index
+        rec = os.path.join(self.out, f"cip{cip.FORMAT}", "2026-11-18.0", plan["build"], "_build", cip.ARCHIVE, "4")
+        os.makedirs(rec)
+        with open(os.path.join(rec, "0.json"), "w", encoding="utf-8") as fh:
+            json.dump({"plan": {"build": plan["build"], "inputs": plan["inputs"]}}, fh)
+        with self.switch({}), mock.patch("builtins.print"), self.assertRaises(SystemExit) as cm:
+            build_cip.main(["--cache", self.fresh(), "--out", self.out, "--world", "--scope", "content", "--online",
+                            "--lidar", "skip", "--quality", "off", "--pins", pins, "--expect-build", plan["build"],
+                            "--assemble", "--from-shards", "4"])
+        self.assertIn("other code", str(cm.exception.code))
+        self.assertFalse(os.path.exists(os.path.join(self.out, f"cip{cip.FORMAT}", "2026-11-18.0", plan["build"],
+                                                     "index.json")))
+        with self.switch(packs):        # (the plan's switch: the plan's build)
+            rc, again = self.run_main(self.fresh(), "--pins", pins)
+        self.assertEqual((rc, again["build"]), (0, plan["build"]))
 
     def test_the_pin_set_is_in_the_build_id(self):
         inputs = {"code": {"cip": [1, 2]}, "data": {"lanes": "a", "lidar": "skip"}}

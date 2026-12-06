@@ -371,6 +371,43 @@ class StageTest(Base):
                 f.write(data)
             self.assertEqual(addons.check_mod_zip(p) == "", ok, data[:20])
 
+    def test_check_mod_zip_damaged_data(self):
+        """tq273 (Codex r273, r273b P2): damaged compressed data (zlib.error, LZMAError, ZstdError) is a rejected
+        download, deleted, not an exception."""
+        import struct
+        methods = [("deflate", zipfile.ZIP_DEFLATED, 0), ("lzma", zipfile.ZIP_LZMA, 9)]
+        if hasattr(zipfile, "ZIP_ZSTANDARD"):       # (Python 3.14)
+            methods.append(("zstd", zipfile.ZIP_ZSTANDARD, 0))
+        for name, method, skip in methods:
+            with self.subTest(name):
+                b = io.BytesIO()
+                with zipfile.ZipFile(b, "w", method) as z:
+                    z.writestr("lua/ge/extensions/someMod/core.lua", b"return {} " * 200)
+                raw = b.getvalue()
+                zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo("lua/ge/extensions/someMod/core.lua")
+                n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+                at = zi.header_offset + 30 + n + m + skip
+                k = zi.compress_size - skip
+                bad = raw[:at] + b"\xff" * k + raw[at + k:]
+                p = os.path.join(self.tmp.name, "z.zip")
+                with open(p, "wb") as f:
+                    f.write(bad)
+                self.assertIn("damaged", addons.check_mod_zip(p))
+                sha = hashlib.sha256(bad).hexdigest()
+                rel = dict(REL2, assets=[asset("build-2", sha, len(bad))])
+                a = self.make({r"/releases\?": [(200, {}, releases_json(rel), 0)]})
+                with self.assertRaisesRegex(addons.AddonError, "damaged"):
+                    self.stage(a, body=bad)
+                self.assertFalse(any("bnge" in n or "some-mod" in n for n in os.listdir(self.mods(""))), "deleted")
+
+    def test_stage_removes_part_when_the_check_raises(self):
+        """tq273 round 3: whatever check_mod_zip raises, the downloaded .part is not left in the mods folder."""
+        a = self.make()
+        with mock.patch.object(addons, "check_mod_zip", side_effect=MemoryError("boom")), \
+                self.assertRaises(MemoryError):
+            self.stage(a)
+        self.assertFalse(any(n.endswith(addons.PART) for n in os.listdir(self.mods(""))), "no .part left")
+
     def test_applied_cleans_up(self):
         a = self.make()
         m = self.stage(a)

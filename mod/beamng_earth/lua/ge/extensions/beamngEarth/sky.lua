@@ -69,13 +69,29 @@ local function dstActive(rule, y, mo, d)
 end
 
 -- Approximate civil UTC offset (hours) for a position: nearest 15-degree meridian plus the same
--- belt-based DST guess as core_celestial's "auto" rule.
-function M.utcOffsetFor(lat, lon, y, mo, d)
+-- belt-based DST guess as core_celestial's "auto" rule (or `rule`: 'eu'/'us'/'au'/'none', as a TimeOfDay's
+-- dstRule overrides it there).
+function M.utcOffsetFor(lat, lon, y, mo, d, rule)
   local std = math.floor(lon / 15.0 + 0.5)
-  local rule = 'none'
-  if lat <= -30 then rule = 'au'
-  elseif lat >= 30 then rule = (lon > -170 and lon < -30) and 'us' or 'eu' end
+  if rule == nil or rule == 'auto' then
+    rule = 'none'
+    if lat <= -30 then rule = 'au'
+    elseif lat >= 30 then rule = (lon > -170 and lon < -30) and 'us' or 'eu' end
+  end
   return std + (dstActive(rule, y, mo, d) and 1 or 0)
+end
+
+-- The UTC offset (hours) core_celestial puts a TimeOfDay's clock in (its civilOffset, celestial.lua:289-299): the
+-- table's utcOffset when set, else the longitude's meridian and the DST rule (tod.dstRule, else the belt's). Nil
+-- without the place and date. (A Manual sky leaves utcOffset unset: the clock is not UTC there; Codex r349b.)
+function M.civilOffsetOf(tod)
+  if type(tod) ~= 'table' then return nil end
+  local off = tonumber(tod.utcOffset)
+  if off then return off end
+  local lat, lon = tonumber(tod.latitude), tonumber(tod.longitude)
+  local y, mo, d = tonumber(tod.year), tonumber(tod.month), tonumber(tod.day)
+  if not (lat and lon and y and mo and d) then return nil end
+  return M.utcOffsetFor(lat, lon, y, mo, d, tod.dstRule)
 end
 
 local function distKm(lat1, lon1, lat2, lon2)
@@ -236,7 +252,7 @@ function M.status()
   local h = ((tonumber(tod.time) or 0) + 0.5) % 1.0 * 24
   local sunElev = nil
   if tod.year and tod.month and tod.day and tod.latitude and tod.longitude then
-    sunElev = M.sunElevationDeg(tod.year, tod.month, tod.day, h, tod.utcOffset, tod.latitude, tod.longitude)
+    sunElev = M.sunElevationDeg(tod.year, tod.month, tod.day, h, M.civilOffsetOf(tod), tod.latitude, tod.longitude)
   end
   return {
     sunElev = sunElev,
@@ -320,15 +336,19 @@ local function updateClouds(dt)
   local veh = getPlayerVehicle and getPlayerVehicle(0)
   if not veh or not scenetree.MissionGroup then return end
   local p = veh:getPosition()
+  -- (both coordinates read before lastPos is touched: it is nil or one whole earlier pair, never half of one, so a
+  -- failed read leaves it as it was, tq263 r263d)
+  local px, py = p.x, p.y
   -- rebase: the player jumps by kilometres in one frame without moving; shift the weather map too
-  if lastPos and ((p.x - lastPos.x) ^ 2 + (p.y - lastPos.y) ^ 2) > M.JUMP_M * M.JUMP_M
+  if lastPos and ((px - lastPos.x) ^ 2 + (py - lastPos.y) ^ 2) > M.JUMP_M * M.JUMP_M
     and rawget(_G, 'CloudLayer') and CloudLayer.getWeatherOffsetKm and CloudLayer.setWeatherOffsetKm then
     pcall(function()
       local off = CloudLayer.getWeatherOffsetKm()
-      CloudLayer.setWeatherOffsetKm(Point3F(M.shiftedOffsetKm(off, lastPos.x, lastPos.y, p.x, p.y)))
+      CloudLayer.setWeatherOffsetKm(Point3F(M.shiftedOffsetKm(off, lastPos.x, lastPos.y, px, py)))
     end)
   end
-  lastPos = { x = p.x, y = p.y }
+  if lastPos then lastPos.x, lastPos.y = px, py   -- (one table kept, not a new one a frame: tq263)
+  else lastPos = { x = px, y = py } end
   cloudTimer = cloudTimer + (dt or 0)
   if cloudTimer < M.CLOUD_CHECK_S then return end
   cloudTimer = 0
