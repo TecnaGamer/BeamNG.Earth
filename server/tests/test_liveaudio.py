@@ -248,7 +248,7 @@ class LiveAudioTest(unittest.TestCase):
                 pass
 
         class Proc:
-            stdin = mock.Mock()
+            stdin = mock.Mock(write=lambda data: len(data))     # (a write returns the byte count: _writer slices by it)
             stdout = Pipe([])
             stderr = Pipe([b"no audio device: ALSA said no\n"], 0.5)
 
