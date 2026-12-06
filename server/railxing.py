@@ -125,8 +125,12 @@ def _arc_of(line, pt):
 
 def clusters(line, hits):
     """Group hits (rail index, point xy) of one road's crossings with tracks into crossings: [[(arc, rail index, pt)]]
-    sorted along the road, a new one where the gap passes CLUSTER_M or the span MAX_SPAN_M. Pure."""
-    arcs = sorted((_arc_of(line, np.asarray(p, np.float64)), ri, np.asarray(p, np.float64)) for ri, p in hits)
+    sorted along the road, a new one where the gap passes CLUSTER_M or the span MAX_SPAN_M. Pure.
+    Sorted by (arc, rail index) only: a track met twice at one arc (a rail vertex on the road) tied there and the
+    tuples' third items, point arrays, were compared (ValueError, the tile's roads lost: XQ16XARW, tq287); tied hits
+    keep their order in hits. Every untied input sorts as before (the points were never reached)."""
+    arcs = sorted(((_arc_of(line, np.asarray(p, np.float64)), ri, np.asarray(p, np.float64)) for ri, p in hits),
+                  key=lambda h: (h[0], h[1]))
     out = []
     for h in arcs:
         if out and h[0] - out[-1][-1][0] <= CLUSTER_M and h[0] - out[-1][0][0] <= MAX_SPAN_M:

@@ -518,5 +518,118 @@ class PrefillTest(unittest.TestCase):
         self.assertEqual(len(r["written"]), 1, r)                                       # the macro colour only
 
 
+def _zip_bytes(names, deflate_member=None, compress=zipfile.ZIP_STORED):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compress) as z:
+        for n in names:
+            z.writestr(n, (b"pixels " * 400) if n == deflate_member else b"x")
+    return buf.getvalue()
+
+
+def zlib_corrupt(raw, member, skip=0):
+    """The zip's bytes with member's compressed data replaced by 0xff past skip header bytes (deflate: BTYPE 11,
+    zlib.error; LZMA with skip 9: LZMAError; Zstandard: ZstdError)."""
+    import struct
+    zi = zipfile.ZipFile(io.BytesIO(raw)).getinfo(member)
+    n, m = struct.unpack_from("<HH", raw, zi.header_offset + 26)
+    at = zi.header_offset + 30 + n + m + skip
+    k = zi.compress_size - skip
+    return raw[:at] + b"\xff" * k + raw[at + k:]
+
+
+class OverlayZipTest(unittest.TestCase):
+    """tq273: a mod zip whose entry list zipfile cannot read must not stop the prefill, and must never count as 'no
+    overlay' (Codex r273 P2). Round 3 (Codex r273b): there is no lenient reader of our own; whatever zipfile raises
+    listing a mounted mod zip (a name flagged UTF-8 that is not, a damaged directory, MemoryError) makes every
+    /assets/materials/ and /levels/ source count as replaced, the same whatever order the mods folder is walked in."""
+
+    ODD = "assets/materials/it\u2019s.png"           # (flag 0x800, UTF-8 e2 80 99 -> 0x91: no UTF-8)
+
+    def odd_zip(self, names):
+        raw = _zip_bytes(names)
+        self.assertEqual(raw.count(b"\xe2\x80\x99"), 2)
+        return raw.replace(b"\xe2\x80\x99", b"\x91zz")     # (local + central name)
+
+    def mods(self, d, files):
+        os.makedirs(os.path.join(d, "mods", "sub"), exist_ok=True)
+        for name, raw in files.items():
+            with open(os.path.join(d, "mods", name), "wb") as f:
+                f.write(raw)
+
+    def test_odd_name_zip_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.mods(d, {"odd.zip": self.odd_zip([self.ODD, "assets/materials/terrain/Rock_d.png", "lua/x.lua"]),
+                          "sub/good.zip": _zip_bytes(["levels/some/art/a.png"])})
+            with self.assertRaises(UnicodeDecodeError):
+                zipfile.ZipFile(os.path.join(d, "mods", "odd.zip"))
+            src = tp.Sources(d, None)
+            idx = src._overlay_index()
+            self.assertIn("levels/some/art/a.png", idx, "the good zip beside it is still read")
+            self.assertTrue(src._overlay_unknown, "the odd zip's files are unknown")
+            self.assertTrue(src.overridden("/assets/materials/terrain/Rock_d.png"))
+            self.assertTrue(src.overridden("/assets/materials/terrain/Grass_d.png"), "fail closed: any material")
+            self.assertTrue(src.overridden("/levels/beamng_earth/art/x.png"))
+            self.assertFalse(src.overridden("/temp/beamng_earth/x.png"), "the server's own squares still fill")
+            self.assertFalse(hasattr(tp, "zip_names_tolerant"), "no lenient central-directory reader of our own")
+
+    def test_any_listing_error_fails_closed(self):
+        from unittest import mock
+        real = zipfile.ZipFile
+
+        def flaky(path, *a, **kw):
+            if os.path.basename(str(path)) == "big.zip":
+                raise MemoryError("a directory too large to hold")
+            return real(path, *a, **kw)
+        with tempfile.TemporaryDirectory() as d:
+            self.mods(d, {"big.zip": _zip_bytes(["levels/x/y.png"]),
+                          "sub/fine.zip": _zip_bytes(["levels/other/b.png"])})
+            with mock.patch.object(tp.zipfile, "ZipFile", flaky):
+                src = tp.Sources(d, None)
+                self.assertIn("levels/other/b.png", src._overlay_index())
+            self.assertTrue(src._overlay_unknown)
+            self.assertTrue(src.overridden("/assets/materials/terrain/Grass_d.png"))
+
+    def test_unreadable_zip_fails_closed(self):
+        good = _zip_bytes(["assets/materials/terrain/Rock_d.png", "levels/some/art/a.png"])
+        cut = good[:good.index(b"PK\x01\x02") + 10]       # (truncated inside its central directory)
+        size = int.from_bytes(good[-10:-6], "little")       # (the end record's directory size, 4 too large)
+        bad_cd = good[:-10] + (size + 4).to_bytes(4, "little") + good[-6:]
+        for name, raw in (("cut.zip", cut), ("junk.zip", b"not a zip at all"),
+                          ("cd.zip", bad_cd)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                self.mods(d, {name: raw, "sub/fine.zip": _zip_bytes(["levels/other/b.png"])})
+                src = tp.Sources(d, None)
+                self.assertIn("levels/other/b.png", src._overlay_index())
+                self.assertTrue(src._overlay_unknown)
+                self.assertTrue(src.overridden("/assets/materials/terrain/Grass_d.png"))
+                self.assertTrue(src.overridden("/levels/beamng_earth/art/x.png"))
+                self.assertFalse(src.overridden("/temp/beamng_earth/x.png"), "the server's own squares still fill")
+                self.assertFalse(src.overridden("/art/x.png"))
+
+    def test_off_mod_unreadable_is_ignored(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.mods(d, {"broken.zip": b"junk", "db.json": json.dumps({"mods": {"broken": {"active": False}}})
+                          .encode()})
+            src = tp.Sources(d, None)
+            self.assertFalse(src.overridden("/levels/a/b.png"), "a mod the game has off is not mounted")
+
+    def test_corrupt_stock_member_skips_one_pack(self):
+        methods = [("deflate", zipfile.ZIP_DEFLATED, 0), ("lzma", zipfile.ZIP_LZMA, 9)]
+        if hasattr(zipfile, "ZIP_ZSTANDARD"):       # (Python 3.14)
+            methods.append(("zstd", zipfile.ZIP_ZSTANDARD, 0))
+        for name, method, skip in methods:
+            with self.subTest(name), tempfile.TemporaryDirectory() as d:
+                mat = os.path.join(d, "game", "content", "assets", "materials")
+                os.makedirs(mat)
+                raw = _zip_bytes(["assets/materials/terrain/a.png", "assets/materials/terrain/b.png"],
+                                 deflate_member="assets/materials/terrain/a.png", compress=method)
+                with open(os.path.join(mat, "terrain.zip"), "wb") as f:
+                    f.write(zlib_corrupt(raw, "assets/materials/terrain/a.png", skip))
+                src = tp.Sources(d, os.path.join(d, "game"))
+                self.assertIsNone(src.read("/assets/materials/terrain/a.png"), "a damaged member: no source")
+                self.assertEqual(src.read("/assets/materials/terrain/b.png"), b"x")
+                src.close()
+
+
 if __name__ == "__main__":
     unittest.main()

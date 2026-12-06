@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import url2pathname
 
 PACK_URL_ENV = 'BNE_CLIFFS_PACK_URL'
+OFFLINE_ENV = 'BNGEARTH_PREP_OFFLINE'   # '1': the server starts --offline; its supervisor's preparation fetches nothing
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_SOURCE_BYTES = 64 * 1024 * 1024
 MAX_PACK_BYTES = 512 * 1024 * 1024
@@ -149,7 +150,9 @@ def source_overrides(entries, env):
                  or apppaths.default_cache_dir())
     try:
         import netfetch
-        fetcher = netfetch.default_fetcher()
+        # (a server started --offline: its supervisor put OFFLINE_ENV into the preparation's env only; the files
+        # already verified in the cache are used, nothing is requested: tq259 round 8, Codex r259j #4c)
+        fetcher = netfetch.Fetcher(offline=True) if env.get(OFFLINE_ENV) == '1' else netfetch.default_fetcher()
         url = pack_url(env, cache, fetcher)
         return resolve(entries, cache / 'cliff-textures-v1', url=url, fetcher=fetcher,
                        local=bool(env.get(PACK_URL_ENV, '').strip()))

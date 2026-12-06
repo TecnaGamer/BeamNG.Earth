@@ -193,4 +193,106 @@ sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('b', 0, 0, 0, 512) } 
 sea.update(5, p4); sea.update(5, p4)
 T.check(blocks()[sea.PREFIX .. 'a'] == nil and blocks()[sea.PREFIX .. 'b'] ~= nil, 'the server\'s new set replaces it')
 
+-- tq263: the reconcile passes run only when want / made / madeRivers changed (setVer). Settled, an update scans no tile
+-- set (pairs is counted: tileAt's one scan under the player stays); a new message, a rebase, a clear each wake it.
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }      -- (off every tile: tileAt scans them all)
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('c', 0, 0, 0, 512), tile('d', 512, 0, 0, 512) } })
+  sea.update(5, p0); sea.update(5, p0); sea.update(5, p0)
+  local realPairs, scans = pairs, 0
+  pairs = function(t) scans = scans + 1; return realPairs(t) end
+  sea.update(5, p0)
+  pairs = realPairs
+  T.check(scans <= 2, 'settled: no reconcile scans (only tileAt and the river cull): ' .. scans)
+  T.check(blocks()[sea.PREFIX .. 'c'] and blocks()[sea.PREFIX .. 'd'] and not blocks()[sea.PREFIX .. 'b'], 'settled set kept')
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('c', 0, 0, 0, 512) } })
+  sea.update(5, p0)
+  T.check(blocks()[sea.PREFIX .. 'd'] == nil and blocks()[sea.PREFIX .. 'c'] ~= nil, 'a new message wakes the passes')
+  local cpf = sea.CREATE_PER_FRAME
+  sea.CREATE_PER_FRAME = 0          -- nothing may be made: never settled while a tile is missing
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('c', 0, 0, 0, 512), tile('e', 1024, 0, 0, 512) } })
+  sea.update(5, p0); sea.update(5, p0)
+  sea.CREATE_PER_FRAME = cpf
+  sea.update(5, p0)
+  T.check(blocks()[sea.PREFIX .. 'e'] ~= nil, 'a tile left missing by the per-frame cap is made later')
+  sea.transform(shift, 6)
+  sea.update(6, p0)
+  T.check(blocks()[sea.PREFIX .. 'e'] ~= nil, 'after a rebase the set is still there')
+  sea.clear(); sea.update(6, p0)
+  T.check(next(blocks()) == nil, 'clear removes everything')
+  sea.onMessage({ type = 'sea', anchorId = 6, tiles = { tile('f', 0, 0, 0, 512) } })
+  sea.update(6, p0)
+  T.check(blocks()[sea.PREFIX .. 'f'] ~= nil, 'made again after a clear')
+end
+
+-- tq263 r263a: every change bumps setVer BEFORE its first write that can fail (a delete, a mapping), so a change cut
+-- short by an error (core pcalls each message) still wakes the passes, which finish it as dev's every-frame passes did.
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
+  sea.onMessage({ type = 'sea', anchorId = 6, tiles = { tile('g', 0, 0, 0, 512), tile('h', 512, 0, 0, 512) } })
+  sea.update(6, p0); sea.update(6, p0); sea.update(6, p0)
+  local g = blocks()[sea.PREFIX .. 'g']
+  T.check(g and blocks()[sea.PREFIX .. 'h'], 'failing delete: set made (test setup)')
+  local realDelete = g.delete
+  g.delete = function(self) self.delete = realDelete; error('injected delete failure') end
+  local ok = pcall(sea.onMessage, { type = 'sea', anchorId = 6, tiles = { tile('h', 512, 0, 0, 512), tile('i', 1024, 0, 0, 512) } })
+  T.check(not ok, 'failing delete: replan threw (test setup)')
+  sea.update(6, p0); sea.update(6, p0)
+  T.check(blocks()[sea.PREFIX .. 'g'] == nil, 'a replan cut short by a failing delete: the old tile still goes')
+  T.check(blocks()[sea.PREFIX .. 'i'] ~= nil, 'a replan cut short by a failing delete: the new tile is still made')
+  local rv, calls = sea.riversVersion, 0
+  local bad = { apply = function(_, x, y, z) calls = calls + 1; if calls == 3 then error('injected mapping failure') end; return x, y, z end }
+  T.check(not pcall(sea.transform, bad, 7), 'failing mapping: transform threw (test setup)')
+  T.check(sea.riversVersion ~= rv, 'a rebase cut short mid-mapping still bumps riversVersion (ambience\'s river sounds)')
+end
+
+-- (adversarial pass: a clear cut short by a failing delete; the next updates still remove the rest, and a later set
+-- is made. What makes it recover is update's anchor check, outside the version gate: removeAll throws before it clears
+-- madeAnchor, so the next update calls it again (want is nil). The bump positions in clear and removeAll are not
+-- load-bearing on this path (dev's clear passed it too; r263e Low): the test checks the recovery path itself and the
+-- one bump a failed clear must still make, riversVersion, which ambience's river sounds follow)
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
+  sea.clear()
+  sea.onMessage({ type = 'sea', anchorId = 8, tiles = { tile('j', 0, 0, 0, 512), tile('k', 512, 0, 0, 512) } })
+  sea.update(8, p0); sea.update(8, p0); sea.update(8, p0)
+  local j = blocks()[sea.PREFIX .. 'j']
+  T.check(j and blocks()[sea.PREFIX .. 'k'], 'failing clear: set made (test setup)')
+  local realDelete = j.delete
+  j.delete = function(self) self.delete = realDelete; error('injected delete failure') end
+  local rv = sea.riversVersion
+  T.check(not pcall(sea.clear), 'failing clear: clear threw (test setup)')
+  T.check(sea.riversVersion ~= rv, 'a clear cut short by a failing delete still bumps riversVersion')
+  T.check(sea.status().tiles > 0, 'failing clear: tiles left for update to remove (test setup: the retry path runs)')
+  sea.update(8, p0)
+  T.check(next(blocks()) == nil, 'a clear cut short by a failing delete: the next update removes every tile')
+  sea.onMessage({ type = 'sea', anchorId = 8, tiles = { tile('j', 0, 0, 0, 512) } })
+  sea.update(8, p0); sea.update(8, p0)
+  T.check(blocks()[sea.PREFIX .. 'j'] ~= nil, 'and the next set is made')
+end
+
+-- (round 17 sweep: update's pass records settledVer only after a pass that found nothing missing; a create that throws
+-- leaves its tile missing (made is written last in create), so the next pass makes it, and only then it settles)
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }
+  sea.clear(); sea.update(9, p0)
+  local realC, failed = createObject, false
+  createObject = function(class)
+    if not failed and class == 'WaterBlock' then failed = true; error('injected create failure') end
+    return realC(class)
+  end
+  sea.onMessage({ type = 'sea', anchorId = 9, tiles = { tile('m', 0, 0, 0, 512), tile('n', 512, 0, 0, 512) } })
+  local ok = pcall(sea.update, 9, p0)
+  createObject = realC
+  T.check(not ok and failed, 'failing create: the pass threw (test setup)')
+  sea.update(9, p0); sea.update(9, p0)
+  T.check(blocks()[sea.PREFIX .. 'm'] ~= nil and blocks()[sea.PREFIX .. 'n'] ~= nil,
+    'a pass cut short by a failing create: the next pass makes both tiles')
+  local realPairs, scans = pairs, 0
+  pairs = function(t) scans = scans + 1; return realPairs(t) end
+  sea.update(9, p0)
+  pairs = realPairs
+  T.check(scans <= 2, 'and then it settles: ' .. scans)
+end
+
 T.done('test_sea')

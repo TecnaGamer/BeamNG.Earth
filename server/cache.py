@@ -89,8 +89,11 @@ MIRRORED = ("mapdata-mirror",)      # counted and cleared, never evicted file by
 KEPT = ("gravity", "airports")                              # counted only
 # never evicted nor cleared: the server runs' decided builds of the weekly datasets (pagesdata's session: a few hundred
 # bytes a dataset; a worker started later reads them, and one gone would decide again, maybe on a newer pin). Its own
-# prune removes old runs' (pagesdata.start_session)
-RUN_KEEP = ("pagesdata/session/",)
+# prune removes old runs' (pagesdata.start_session). The start's metadata snapshots (mtarchive.write_snapshot: the
+# binding and the file list every worker of a run reads for the whole run, BNGE_MT_START_*; Codex r205i P1-1): one gone
+# mid-run would let a later worker read newer metadata than the start's choice. Their own prune removes the ones no
+# live run keeps (mtarchive.SNAPSHOT_KEEP_S, keep_snapshots)
+RUN_KEEP = ("pagesdata/session/", "dem/mtarchive/v2/start/")
 DEFAULT_CAP_GB = 20.0
 MAX_CAP_GB = 1e6            # 1 PB: anything above is a mistake (and would overflow)
 GB = 1e9                    # the page's GB (decimal, as disk sizes are sold)

@@ -367,6 +367,12 @@ def audit_input(path, quad, terrain, entries, lines, near=None):
                 rows["e"], rows["k"] = int(e), int(kind)
                 rows["p"] = np.asarray(tri, dtype=float).reshape(-1, 9)
                 f.write(rows.tobytes())
+        # (10) the road class of each line (the clearance floor by the class of the lane under a structure), after
+        # NEAR: an auditor from before it reads NEAR where it always did and stops before this section
+        f.write(b"CLS1" + struct.pack("<I", len(lines)))
+        for road in lines:
+            c = str(road.get("cls") or "").encode("ascii", "replace")[:255]
+            f.write(struct.pack("<B", len(c)) + c)
 
 
 NEAR_PAD_M = 2.0        # m round a tile's quad the neighbour tiles' tops are handed to its audit (near_tops)
