@@ -462,7 +462,7 @@ M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 -- (M.commit, Codex r279-flip3 #3): the next start reads the file, so a value not in it would be a restart that
 -- applies nothing.
 M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
-  'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
+  'standalonePaths', 'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
   'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
   'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide',
