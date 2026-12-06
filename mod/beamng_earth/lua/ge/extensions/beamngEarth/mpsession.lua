@@ -22,6 +22,7 @@
 -- a while): each player builds their own world; the cars still show in the right place (mpanchor converts positions).
 -- BeamMP's files are not changed: its client events, its own functions, and mpanchor's wrap of positionGE.handle.
 local M = {}
+local i18n = require('beamngEarth/i18n')
 
 M.PROTO = 2                 -- as the plugin's G.PROTO
 -- (shared world building, commented out 2026-10-27 (off since 2026-10-23; the user: not coming back for a while))
@@ -480,10 +481,10 @@ function M.noteReleases(me)
   log('W', 'beamngEarth', 'BeamMP: other map data than ours (' .. own .. '): ' .. text .. '; world building not shared')
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger then
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: other map data',
-      msg = text .. ' build the world from other map data than yours (' .. own .. '). World building is not shared '
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.critical('multiplayer.mapDataMismatch.title', nil, 'BeamNG.Earth: other map data'),
+      msg = i18n.critical('multiplayer.mapDataMismatch.notice', { players = text, release = own }, text .. ' build the world from other map data than yours (' .. own .. '). World building is not shared '
         .. 'with them and roads may not line up where you meet. BeamNG.Earth picks its map data when it starts: '
-        .. 'restart it (the app) on the older side to match.', config = { timeOut = 30000 } })
+        .. 'restart it (the app) on the older side to match.'), config = { timeOut = 30000 } })
   end
 end
 

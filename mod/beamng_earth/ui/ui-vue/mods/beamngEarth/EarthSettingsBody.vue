@@ -2,9 +2,9 @@
   <!-- One page of BeamNG.Earth's settings (earthSettingsStore.js: the schema and the shared state): its presets and
        rows, the game's own BngRow / BngSelect / BngSwitch ... Shown in the pause menu's BeamNG.Earth tab
        (EarthSettingsPage.vue) and in the full settings page (EarthSettings.vue). -->
-  <div class="earth-main">
-    <BngCardHeading>{{ category.name }}</BngCardHeading>
-    <div v-if="category.intro" class="earth-intro">{{ category.intro }}</div>
+  <div class="earth-main" :dir="direction">
+    <BngCardHeading>{{ pageLabel(category) }}</BngCardHeading>
+    <div v-if="category.intro" class="earth-intro">{{ settingText(category.intro) }}</div>
 
     <!-- Restart world server: a setting read only at the server's start differs from its start-time value, or a restart
          is under way (earthRestart.js; settings.uiRestartServer) -->
@@ -13,7 +13,7 @@
         <div>{{ restart.text }}</div>
         <div v-if="restart.note" class="earth-note">{{ restart.note }}</div>
       </div>
-      <BngButton v-if="restart.button" :accent="ACCENTS.main" @click="restartServer">Restart world server</BngButton>
+      <BngButton v-if="restart.button" :accent="ACCENTS.main" @click="restartServer">{{ criticalText("settings.restartWorldServer", "Restart world server") }}</BngButton>
     </div>
 
     <!-- A change the settings file did not keep (settings.lua M.commit: a setting read at the server's start keeps its
@@ -33,11 +33,11 @@
           @click="setQuality(p.id)"
           @mouseenter="setHelp(p)"
           @focusin="setHelp(p)"
-        >{{ p.name }}</BngButton>
+        >{{ t(p.name) }}</BngButton>
       </div>
       <div class="earth-intro">
-        {{ config.quality === "custom" ? "Custom: your own mix of the settings below." : presetLine }}
-        <template v-if="detectedPick"> Recommended for this computer: {{ presetName(detectedPick) }}.</template>
+        {{ config.quality === "custom" ? t('settings.customPreset') : presetLine }}
+        <template v-if="detectedPick"> {{ t('settings.recommendedForThisComputer', { presetName: presetName(detectedPick) }) }}</template>
       </div>
     </template>
 
@@ -51,7 +51,7 @@
       @mouseenter="setHelp(item)"
       @focusin="setHelp(item)"
     >
-      <template #label>{{ item.name }}</template>
+      <template #label>{{ settingText(item.name) }}</template>
 
       <BngSelect
         v-if="item.type === 'select'"
@@ -66,7 +66,7 @@
           :modelValue="config[item.id] === true"
           @update:modelValue="val => onSwitchChange(item, val)"
         />
-        <span v-if="item.consent && airPending" class="earth-value">Starting...</span>
+        <span v-if="item.consent && airPending" class="earth-value">{{ criticalText("settings.airTraffic.starting", "Starting...") }}</span>
       </div>
       <BngSlider
         v-else-if="item.type === 'float'"
@@ -96,7 +96,7 @@
       <span v-else-if="item.type === 'info'" class="earth-value">{{ infoValue(item) }}</span>
       <div v-else-if="item.type === 'text'" class="earth-text">{{ infoValue(item) }}</div>
       <div v-else-if="item.type === 'links'" class="earth-links">
-        <BngButton v-for="l in item.links" :key="l.url" :accent="ACCENTS.outlined" @click="openLink(l.url)">{{ l.label }}</BngButton>
+        <BngButton v-for="l in item.links" :key="l.url" :accent="ACCENTS.outlined" @click="openLink(l.url)">{{ settingText(l.label) }}</BngButton>
       </div>
       <div v-else-if="item.type === 'contributors'" class="earth-people">
         <span
@@ -104,20 +104,17 @@
           :key="c.login"
           class="earth-person"
           tabindex="0"
-          :title="'github.com/' + c.login + (c.prs.length ? ' (' + c.prs.length + (c.prs.length === 1 ? ' pull request)' : ' pull requests)') : ' (commits merged)')"
+          :title="'github.com/' + c.login + ' (' + (c.prs.length ? t('settings.contributorPullRequests', { count: c.prs.length }) : t('settings.contributorCommits')) + ')' "
           @click="openLink('https://github.com/' + c.login)"
           @keydown.enter="openLink('https://github.com/' + c.login)"
         >{{ c.login }}</span>
       </div>
-      <BngButton v-else-if="item.type === 'feedback'" :accent="ACCENTS.outlined" @click="openFeedback(item.what)">{{ item.label }}</BngButton>
+      <BngButton v-else-if="item.type === 'feedback'" :accent="ACCENTS.outlined" @click="openFeedback(item.what)">{{ t(item.label) }}</BngButton>
 
-      <!-- Clear cache: asks in the row first -->
+      <!-- Keep the row's single registered controller action on the opener. -->
       <div v-else-if="item.type === 'action'" class="earth-inline">
-        <span v-if="cacheConfirm" class="earth-value">Delete the downloaded elevation and imagery?</span>
-        <span v-else-if="cacheResult" class="earth-value">{{ cacheResult }}</span>
-        <BngButton v-if="cacheConfirm" :accent="ACCENTS.main" @click="confirmClearCache">Clear</BngButton>
-        <BngButton v-if="cacheConfirm" :accent="ACCENTS.outlined" @click="cancelClearCache">Cancel</BngButton>
-        <BngButton v-else :accent="ACCENTS.outlined" :disabled="cacheBusy" @click="askClearCache">{{ cacheBusy ? "Clearing..." : "Clear cache" }}</BngButton>
+        <span v-if="cacheResult" class="earth-value">{{ cacheResult }}</span>
+        <BngButton :accent="ACCENTS.outlined" :disabled="cacheBusy || cacheConfirm" @click="askClearCache">{{ cacheBusy ? criticalText("settings.cacheClearing", "Clearing...") : criticalText("settings.item.cacheClear.name", "Clear cache") }}</BngButton>
       </div>
 
       <!-- A path: the system's window, or typed -->
@@ -126,29 +123,47 @@
           <BngInput
             class="earth-path-input"
             v-model="pathText[item.what]"
-            :placeholder="item.placeholder"
+            :placeholder="t(item.placeholder)"
             @focus="typing(true)"
             @blur="typing(false)"
             @keydown.enter.stop.prevent="usePath(item)"
           />
-          <BngButton :accent="ACCENTS.outlined" :disabled="!!pathBusy || !(pathText[item.what] || '').trim()" @click="usePath(item)">Use</BngButton>
-          <BngButton :accent="ACCENTS.outlined" :disabled="!!pathBusy" @click="sendPath(item, true)">{{ pathBusy === item.what && pathPick ? "Window open..." : "Change..." }}</BngButton>
+          <BngButton :accent="ACCENTS.outlined" :disabled="!!pathBusy || !(pathText[item.what] || '').trim()" @click="usePath(item)">{{ t('settings.use') }}</BngButton>
+          <BngButton :accent="ACCENTS.outlined" :disabled="!!pathBusy" @click="sendPath(item, true)">{{ pathBusy === item.what && pathPick ? t('settings.pathWindowOpen') : t('settings.pathChange') }}</BngButton>
         </div>
         <div class="earth-note" :class="{ 'is-error': pathMsg[item.what] && !pathMsg[item.what].ok }">{{ pathNote(item) }}</div>
       </div>
     </BngRow>
+    <div v-if="item.id === 'cacheClear' && cacheConfirm" ref="cacheDialog" class="earth-consent" tabindex="-1"
+         @keydown.esc.stop.prevent="cancelClearCache">
+      <span class="earth-value" data-confirmation="warning">{{ cacheCopy.warning }}</span>
+      <div class="earth-inline">
+        <BngButton :accent="ACCENTS.main" @click="confirmClearCache()"><span data-confirmation="accept">{{ cacheCopy.accept }}</span></BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="cancelClearCache"><span data-confirmation="cancel">{{ cacheCopy.cancel }}</span></BngButton>
+      </div>
+    </div>
     <!-- The consent box: a sibling below its row, not in the row's slot. The game's BngRow (bngRow.vue) keeps ONE
          registered control, the latest; a BngButton in its slot registers itself and takes it from the switch (a click
          on the switch then ran Cancel, and closing the box left the row with none, so the label and controller OK did
          nothing). Out here the buttons find no row and are ordinary buttons (Codex r342air). -->
-    <div v-if="item.type === 'bool' && consentAsk === item.id" :ref="el => { consentBox = el }" class="earth-consent">
-      <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+    <div v-if="item.type === 'bool' && consentAsk === item.id" :ref="el => { consentBox = el }" class="earth-consent" @keydown.esc.stop.prevent="cancelConsent">
+      <div data-confirmation="warning">{{ airConsentCopy.warning }}</div>
       <div class="earth-inline">
-        <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
-        <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+        <BngButton :accent="ACCENTS.main" @click="acceptConsent"><span data-confirmation="accept">{{ airConsentCopy.accept }}</span></BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="cancelConsent"><span data-confirmation="cancel">{{ airConsentCopy.cancel }}</span></BngButton>
       </div>
     </div>
     </template>
+
+    <BngRow v-if="category.name === 'Interface'" class="earth-row">
+      <template #label>{{ t('settings.language.label') }}</template>
+      <BngSelect
+        :value="preference"
+        :options="localeChoices"
+        :config="languageOptionConfig"
+        @valueChanged="chooseLanguage"
+      />
+    </BngRow>
 
     <!-- Developer: the overlay presets (session only) -->
     <div v-if="category.devPresets" class="earth-presets">
@@ -157,21 +172,23 @@
         :key="p.id"
         :accent="dev.lastPreset === p.id && dev.active ? ACCENTS.main : ACCENTS.outlined"
         @click="applyDevPreset(p.id)"
-      >{{ p.label }}</BngButton>
+      >{{ t(p.label) }}</BngButton>
     </div>
   </div>
 </template>
 
 <script setup>
-import { computed, reactive, watch, nextTick } from "vue"
+import { t, criticalText, confirmationShown, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
+import { computed, reactive, ref, watch, nextTick, onUnmounted } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
-  cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
+  pageLabel, settingText,
+  cacheCopy, cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
-  confirmClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
-  consentAsk, acceptConsent, cancelConsent, airPending,
+  confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
+  consentAsk, acceptConsent as acceptAirTraffic, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
@@ -182,13 +199,29 @@ const props = defineProps({
 
 const category = computed(() => categoryNamed(props.page))
 const rows = computed(() => visibleItems(category.value))
+const localeChoices = computed(() => [{ value: "auto", label: t("settings.language.automatic") }, ...languageOptions.value])
+const languageOptionConfig = { value: option => option.value, label: option => option.label }
 
 function setHelp(item) { help.value = item }
-function cancelClearCache() { cacheConfirm.value = false }
+const cacheDialog = ref([])
+function confirmClearCache() { clearCacheWithNotice(cacheDialog.value?.[0]) }
+watch(cacheConfirm, opened => {
+  if (opened) nextTick(() => cacheDialog.value?.[0]?.focus())
+})
+watch(() => category.value?.name, cancelClearCache)
+onUnmounted(cancelClearCache)
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
 const numberText = reactive({})
 // the consent box below the air traffic row: scrolled into view when it opens (null again once it closes)
 let consentBox = null
+const airConsentCopy = computed(() => ({
+  warning: criticalText("settings.airTraffic.disclosure", "Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop."),
+  accept: criticalText("addons.turnOn", "Turn on"),
+  cancel: criticalText("settings.cancel", "Cancel"),
+}))
+function acceptConsent() {
+  if (confirmationShown(consentBox, airConsentCopy.value)) acceptAirTraffic()
+}
 watch(consentAsk, id => {
   if (!id) return
   nextTick(() => { if (consentBox && consentBox.scrollIntoView) consentBox.scrollIntoView({ block: "nearest", behavior: "smooth" }) })

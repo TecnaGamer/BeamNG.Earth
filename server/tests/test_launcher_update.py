@@ -1,5 +1,7 @@
 """The launcher's update question before the game starts (launcher.update_at_start)."""
 import argparse
+import json
+from tempfile import TemporaryDirectory
 import os
 from pathlib import Path
 import sys
@@ -9,6 +11,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))       # (server/: selfupdate)
 import launcher
+import localization
 
 NEWER = {"current": "1.0.0", "latest": "1.1.0", "url": "https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.1.0"}
 
@@ -45,6 +48,49 @@ class UpdateAtStart(unittest.TestCase):
             self.assertTrue(r)
             self.assertEqual(len(asked), 1)
             self.assertEqual(self.started, [1])
+
+    def test_unavailable_or_invalid_question_never_reaches_popup_console_or_download(self):
+        for english in (None, "{", "{}", json.dumps({
+            "launcher.update.question": "Install {latest} now?",
+            "launcher.update.prompt": "Install now? [Y/n] ",
+        }), json.dumps({
+            "launcher.update.question": "—",
+            "launcher.update.prompt": "Install now? [Y/n] ",
+        }), json.dumps({"launcher.update.question": ["Invalid"]})):
+            with self.subTest(english=english), TemporaryDirectory() as work:
+                source = Path(work) / "en.json"
+                if english is not None:
+                    source.write_text(english, encoding="utf-8")
+                with mock.patch.object(localization, "_translator", localization.Translator(root=source.parent)):
+                    popup = mock.Mock(return_value=True)
+                    self.assertEqual(self.go(answer="", popup=popup), (False, []))
+                    popup.assert_not_called()
+                    self.assertEqual((self.downloads, self.started), ([], []))
+
+    def test_missing_console_prompt_does_not_accept_enter(self):
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            (root / "en.json").write_text(json.dumps({
+                "launcher.update.question": "Install {latest} now? You have {current}.",
+                "launcher.update.prompt": "—",
+            }), encoding="utf-8")
+            with mock.patch.object(localization, "_translator", localization.Translator(root=root)):
+                self.assertEqual(self.go(answer=""), (False, []))
+        self.assertEqual((self.downloads, self.started), ([], []))
+
+    def test_invalid_versions_cannot_authorize_an_update(self):
+        for value in (None, "", "—", [], False):
+            with self.subTest(value=value):
+                popup = mock.Mock(return_value=True)
+                self.assertEqual(self.go(got={**NEWER, "latest": value}, popup=popup), (False, []))
+                popup.assert_not_called()
+        self.assertEqual((self.downloads, self.started), ([], []))
+
+    def test_console_sees_versions_and_the_download_disclosure(self):
+        result, asked = self.go("yes")
+        self.assertTrue(result)
+        self.assertIn("1.1.0 is out (you have 1.0.0)", asked[0])
+        self.assertIn("Yes downloads it and starts the new version.", asked[0])
 
     def test_no_starts_this_version(self):
         r, _ = self.go("n")
