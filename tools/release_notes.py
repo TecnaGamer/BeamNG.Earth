@@ -34,7 +34,9 @@ def changelog_section(version, text=None):
         with open(CHANGELOG, encoding="utf-8") as f:
             text = f.read()
     number, _, kind = version.partition("-")
-    head = re.compile(r"^## " + re.escape(number) + (r" " + re.escape(kind) if kind else "") + r"\b.*$", re.M)
+    # exact release kind: "1.11.1" must not take the "## 1.11.1 beta" section (its downloads are v1.11.1-beta, not v1.11.1)
+    tail = r" " + re.escape(kind) + r"(?:[ \t]+\(.*)?[ \t]*" if kind else r"(?:[ \t]+\(.*)?[ \t]*"  # then only the optional "(date)"
+    head = re.compile(r"^## " + re.escape(number) + tail + r"$", re.M)
     m = head.search(text)
     if not m:
         raise SystemExit(f"CHANGELOG.md has no section for {version}")
