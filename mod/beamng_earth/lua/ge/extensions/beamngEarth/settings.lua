@@ -1067,9 +1067,17 @@ function M.uiState()
   if at and at.status then
     local a = at.status()
     status.airTrafficConsent = at.CONSENT_VERSION
-    if not a.on then status.airTraffic = 'Off'
-    elseif a.connected then status.airTraffic = string.format('%d aircraft (%s)', a.count or 0, a.credit or a.source or '')
-    else status.airTraffic = 'Waiting for data' .. (a.error and (': ' .. a.error) or '') end
+    if not a.on then
+      status.airTraffic = 'Off'
+      status.airTrafficMessage = { key = 'settings.option.off' }
+    elseif a.connected then
+      status.airTraffic = string.format('%d aircraft (%s)', a.count or 0, a.credit or a.source or '')
+      status.airTrafficMessage = { key = 'settings.airTraffic.count', params = { count = a.count or 0, source = a.credit or a.source or '' } }
+    else
+      status.airTraffic = 'Waiting for data' .. (a.error and (': ' .. a.error) or '')
+      status.airTrafficMessage = a.error and { key = 'settings.airTraffic.waitingError', params = { error = a.error } }
+        or { key = 'settings.airTraffic.waiting' }
+    end
   end
   -- the download cache: the server's last numbers, fresh ones asked every CACHE_POLL-th call (the page
   -- polls every 2 s while it is open)

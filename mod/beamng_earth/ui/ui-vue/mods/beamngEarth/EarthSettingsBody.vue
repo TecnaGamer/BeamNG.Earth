@@ -66,7 +66,7 @@
           :modelValue="config[item.id] === true"
           @update:modelValue="val => onSwitchChange(item, val)"
         />
-        <span v-if="item.consent && airPending" class="earth-value">Starting...</span>
+        <span v-if="item.consent && airPending" class="earth-value">{{ criticalText("settings.airTraffic.starting", "Starting...") }}</span>
       </div>
       <BngSlider
         v-else-if="item.type === 'float'"
@@ -146,11 +146,11 @@
          registered control, the latest; a BngButton in its slot registers itself and takes it from the switch (a click
          on the switch then ran Cancel, and closing the box left the row with none, so the label and controller OK did
          nothing). Out here the buttons find no row and are ordinary buttons (Codex r342air). -->
-    <div v-if="item.type === 'bool' && consentAsk === item.id" :ref="el => { consentBox = el }" class="earth-consent">
-      <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+    <div v-if="item.type === 'bool' && consentAsk === item.id" :ref="el => { consentBox = el }" class="earth-consent" @keydown.esc.stop.prevent="cancelConsent">
+      <div data-confirmation="warning">{{ airConsentCopy.warning }}</div>
       <div class="earth-inline">
-        <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
-        <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+        <BngButton :accent="ACCENTS.main" @click="acceptConsent"><span data-confirmation="accept">{{ airConsentCopy.accept }}</span></BngButton>
+        <BngButton :accent="ACCENTS.outlined" @click="cancelConsent"><span data-confirmation="cancel">{{ airConsentCopy.cancel }}</span></BngButton>
       </div>
     </div>
     </template>
@@ -178,7 +178,7 @@
 </template>
 
 <script setup>
-import { t, criticalText, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
+import { t, criticalText, confirmationShown, direction, preference, languageOptions, chooseLanguage } from "./i18n.js"
 import { computed, reactive, ref, watch, nextTick, onUnmounted } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
@@ -188,7 +188,7 @@ import {
   setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
   confirmClearCache as clearCacheWithNotice, cancelClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
-  consentAsk, acceptConsent, cancelConsent, airPending,
+  consentAsk, acceptConsent as acceptAirTraffic, cancelConsent, airPending,
 } from "./earthSettingsStore.js"
 import { CONTRIBUTORS } from "./contributors.js"
 import EarthAddons from "./EarthAddons.vue"
@@ -214,6 +214,14 @@ onUnmounted(cancelClearCache)
 const numberText = reactive({})
 // the consent box below the air traffic row: scrolled into view when it opens (null again once it closes)
 let consentBox = null
+const airConsentCopy = computed(() => ({
+  warning: criticalText("settings.airTraffic.disclosure", "Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop."),
+  accept: criticalText("addons.turnOn", "Turn on"),
+  cancel: criticalText("settings.cancel", "Cancel"),
+}))
+function acceptConsent() {
+  if (confirmationShown(consentBox, airConsentCopy.value)) acceptAirTraffic()
+}
 watch(consentAsk, id => {
   if (!id) return
   nextTick(() => { if (consentBox && consentBox.scrollIntoView) consentBox.scrollIntoView({ block: "nearest", behavior: "smooth" }) })

@@ -59,6 +59,8 @@ assert.ok(boxAt > rowEnd, "the consent box renders after the row (a sibling belo
 const boxTag = vue.slice(vue.lastIndexOf("<div", boxAt), boxAt)
 assert.ok(boxTag.includes("consentAsk === item.id"), "the box shows for the asking row only")
 assert.ok(!/if \(el\)/.test(boxTag), "the box's ref clears when it closes (no detached element kept)")
+assert.ok(vue.includes('confirmationShown(consentBox, airConsentCopy.value)'), "the consent button checks the rendered copy")
+assert.ok(vue.includes('criticalText("settings.airTraffic.starting"'), "the startup label uses the current locale")
 assert.ok(vue.includes("Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop."), "consent text unchanged")
 
 console.log("test_airconsent: ok")

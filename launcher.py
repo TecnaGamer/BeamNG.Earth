@@ -742,13 +742,13 @@ def experimental_env(user_dir, env, settings=None):
         import experimental
         ids = experimental.apply(env, user_dir, d=settings)
     except Exception as e:      # (an unreadable file: the defaults, the default-on switches too)
-        say(f"The experimental settings were not read ({type(e).__name__}: {e}); the defaults apply.")
+        say(t("launcher.settings.experimentsDefault", detail=f"{type(e).__name__}: {e}"))
         try:
             import experimental
             experimental.apply_defaults(env)
             return [sid for sid in experimental.chosen({}) if experimental.env_effective(env, sid)]   # (in force only)
         except Exception as e2:     # (experimental itself not importable: nothing can apply them)
-            say(f"The experimental switches could not be set up ({type(e2).__name__}: {e2}); they are all off.")
+            say(t("launcher.settings.experimentsOff", detail=f"{type(e2).__name__}: {e2}"))
             return []
     if ids:
         say("Experimental features on (the settings page): " + ", ".join(ids))
@@ -764,8 +764,8 @@ def ground_source_env(user_dir, env, settings=None):
         _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir) if settings is None else settings)
     except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
         off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
-        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
-            + ("from the aerial photos (BNE_GEN_GROUND set by hand)." if off else "generated."))
+        key = "launcher.settings.groundPhotosFallback" if off else "launcher.settings.groundGeneratedFallback"
+        say(t(key, detail=f"{type(e).__name__}: {e}"))
         return
     if env.get("BNE_GEN_GROUND"):
         say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")
@@ -1019,7 +1019,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     childenv.put(env, SNAPSHOT_ENV, snapshot)
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
     if not settings_ok:
-        say("The settings file could not be read; the world server starts with the default settings.")
+        say(t("launcher.settings.unreadable"))
     restart_env(user_dir, env, restart_times, settings)
     try:            # (the cliff choice of the same read, frozen for the preparation below and the server: tq259 round 6;
         # the first generation's from first_start, frozen once with the mod's texture plan: round 16, r259t P3-3)
@@ -1042,7 +1042,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, [] if given is None else [f"--cache-dir={given}"]))
         if parsed.args.offline:     # (the preparation fetches nothing for an --offline server: tq259 round 8, #4c)
             childenv.put(env, PREP_OFFLINE_ENV, "1")
-    cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
+    cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row(t("launcher.label.cliffs"), text))
     env.pop(PREP_OFFLINE_ENV, None)     # (the preparation's alone, never the child's; canonical: upper-case)
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
         childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
@@ -1071,7 +1071,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
     except Exception as e:      # (RuntimeError "can't start new thread", MemoryError: the log file still has it all)
         try:
-            row("World server", f"its warnings are not shown here ({type(e).__name__}); its log: {log_path}")
+            row(t("launcher.label.worldServer"), t("launcher.server.warningsNotShown", reason=type(e).__name__, path=log_path))
         except Exception:
             pass
     return proc
@@ -2401,9 +2401,9 @@ def watch_game_log(user_dir, since):
 # "<unix time> ...: <state>" each, written at the game's start and again whenever the BeamNG.Earth level starts. A patch
 # that does not apply (a game update it does not recognise: BeamNG 0.40.6 dropped terfast and texkeep unseen, 2026-11-22)
 # is said here as a problem, not left in a file nobody reads; the mod says it in the game too (enginepatches.lua).
-ENGINE_PATCHES = {"gcpatch": "grass kept across terrain block moves", "texkeep": "faster ground texture updates",
-                  "terfast": "faster terrain block swaps", "dtsmooth": "steady game speed",
-                  "cloudctl": "volumetric cloud settings"}
+ENGINE_PATCHES = {"gcpatch": "enginePatch.grass", "texkeep": "enginePatch.textures",
+                  "terfast": "enginePatch.terrain", "dtsmooth": "enginePatch.speed",
+                  "cloudctl": "enginePatch.clouds"}
 PATCH_WATCH_S = 600         # s after the game's start the status files are watched (Windows: the attach waits for the game)
 
 
@@ -2480,12 +2480,10 @@ def watch_patch_status(user_dir, since, names=tuple(ENGINE_PATCHES), optional=No
                 left.discard(name)
                 kind, text = patch_row(name, state, msg, optional)
                 if kind == "problem":
-                    problem(f"Engine patch {name} ({ENGINE_PATCHES[name]}) is NOT applied: {text}",
-                            "The game runs without it (it still works; this part can be slower). This BeamNG.drive "
-                            "version is probably newer than this BeamNG.Earth: an update of BeamNG.Earth brings it "
-                            "back. (Status: temp/beamngEarth_%s.txt in the game's user folder.)" % name)
+                    problem(t("launcher.enginePatch.failed", patch=name, purpose=t(ENGINE_PATCHES[name]), detail=text),
+                            t("launcher.enginePatch.hint", path=f"temp/beamngEarth_{name}.txt"))
                 else:
-                    row("Engine patch", text)
+                    row(t("launcher.label.enginePatch"), text)
 
     threading.Thread(target=run, name="watch-patch-status", daemon=True).start()
 
@@ -3019,15 +3017,15 @@ def start_replaced(path):
     import selfupdate
     path = os.path.realpath(path)
     if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
-        problem(f"The updated BeamNG.Earth could not be started ({path}).", "Starting this version instead.")
+        problem(t("launcher.update.startFailed", detail=path), t("launcher.update.current"))
         return False
-    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+    print(t("launcher.update.launching", name=os.path.basename(path)), flush=True)
     env = clean_env()
     env[selfupdate.RESTARTED_ENV] = "1"
     try:
         proc = subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path), start_new_session=True)
     except OSError as e:
-        problem(f"The updated BeamNG.Earth could not be started ({e}).", "Starting this version instead.")
+        problem(t("launcher.update.startFailed", detail=str(e)), t("launcher.update.current"))
         return False
     try:
         code = proc.wait(timeout=HANDOVER_CHECK_S)
@@ -3035,7 +3033,7 @@ def start_replaced(path):
         return True
     if code == 0:
         return True
-    problem(f"The updated BeamNG.Earth closed right after starting ({code}).", "Starting this version instead.")
+    problem(t("launcher.update.exitedEarly", code=code), t("launcher.update.current"))
     return False
 
 

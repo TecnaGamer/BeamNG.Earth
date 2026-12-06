@@ -4,6 +4,8 @@ import test from "node:test"
 import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 
 import { restartView } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/earthRestart.js"
+import { title as plantTitle } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/mapplants.js"
+import { title as aircraftTitle } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/mapaircraft.js"
 
 const catalogs = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/locales/", import.meta.url)
 const read = name => JSON.parse(readFileSync(new URL(name + ".json", catalogs), "utf-8"))
@@ -200,7 +202,7 @@ test("the in-game selector lists all 13 catalogs and can override automatic lang
   assert.equal(ui.localizationReport().active, "es-419")
 })
 
-test("settings use localized labels and upstream English in save and restart notices", () => {
+test("settings use current localized names in save and restart notices", () => {
   const ui = createTranslator(manifest, en)
   ui.load("pl-PL", pl)
   ui.select("pl-PL")
@@ -222,12 +224,34 @@ test("settings use localized labels and upstream English in save and restart not
   store.status.value.restart = { fixedParents: { roadSigns: true }, pending: ["roadSigns", "serverCoreClass"], restartable: false }
   assert.ok(store.visibleItems(experimental).some(item => item.id === "expNlRoadSigns"))
   assert.ok(store.restart.value.text.includes(pl["settings.item.roadSigns.name"]))
-  assert.match(store.restart.value.text, /World server CPU core type/)
+  assert.ok(store.restart.value.text.includes(pl["settings.item.serverCoreClass.name"]))
   store.updateSetting("roadSigns")
   assert.equal(store.saveError.value, pl["settings.item.roadSigns.name"] + ": Write failed.")
   store.config.value.serverCoreClass = "performance"
   store.updateSetting("serverCoreClass")
-  assert.equal(store.saveError.value, "World server CPU core type: Write failed.")
+  assert.equal(store.saveError.value, pl["settings.item.serverCoreClass.name"] + ": Write failed.")
+})
+
+test("new catalog labels follow language switches and detailed help falls back", () => {
+  const ui = createTranslator(manifest, en)
+  const german = read("de-DE")
+  ui.load("de-DE", german)
+  ui.load("pl-PL", pl)
+  ui.select("de-DE")
+  assert.equal(ui.t("settings.airTraffic.starting"), "Wird gestartet…")
+  assert.equal(ui.t("map.stops.added", { stop: 3 }), "Stopp 3 hinzugefügt")
+  assert.equal(ui.t("settings.item.serverCoreClass.desc"), en["settings.item.serverCoreClass.desc"])
+  ui.select("pl-PL")
+  assert.equal(ui.t("settings.airTraffic.starting"), "Uruchamianie…")
+  assert.equal(ui.t("map.stops.added", { stop: 3 }), "Dodano przystanek 3")
+  assert.notEqual(ui.t("settings.item.serverCoreClass.desc"), en["settings.item.serverCoreClass.desc"])
+  const plant = { name: "Test Station", fuel: "N", mw: 1200, closed: true, closedYear: 2040 }
+  assert.match(plantTitle(plant, ui.t, ui.number), /Test Station.*jądrowa.*MW.*2040/)
+  const plane = { f: "BNG123", t: "B738", g: true }
+  assert.match(aircraftTitle(plane, ui.t), /BNG123.*B738.*na ziemi.*GPS/)
+  ui.select("de-DE")
+  assert.match(plantTitle(plant, ui.t, ui.number), /Test Station.*Kernenergie.*MW.*2040/)
+  assert.match(aircraftTitle(plane, ui.t), /BNG123.*B738.*am Boden.*GPS/)
 })
 
 test("separately evaluated UI modules share the preference and one request per catalog", async t => {

@@ -1,6 +1,9 @@
 import { messageText, t } from "./i18n.js"
 
 const errors = new Map([
+  ["Set a destination first", "map.stops.setDestination"],
+  ["Not a place on the map", "map.stops.invalidPlace"],
+  ["Already on the route", "map.stops.duplicate"],
   ["type a latitude and longitude", "map.error.coordinateRequired"],
   ["not a latitude, longitude", "map.error.invalidCoordinates"],
   ["two latitudes or two longitudes", "map.error.duplicateAxis"],
@@ -28,6 +31,10 @@ export function mapMessage(value) {
   const key = errors.get(value)
   if (key) return t(key)
   if (typeof value === "string") {
+    const limit = /^At most (\d+) stops on a route$/.exec(value)
+    if (limit) return t("map.stops.maximum", { limit: Number(limit[1]) })
+    const overlap = /^Stop (\d+) is already there: remove it first$/.exec(value)
+    if (overlap) return t("map.stops.destinationOnStop", { stop: Number(overlap[1]) })
     const service = /^Address search service (refused the request|error) \(HTTP (\d{3})\)$/.exec(value)
     if (service) {
       const params = { status: service[2] }

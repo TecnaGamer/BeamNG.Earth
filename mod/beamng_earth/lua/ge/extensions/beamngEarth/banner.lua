@@ -177,6 +177,8 @@ function M.compute(info, t)
   end
   local bt = info.building and M.BUILDING_TEXT[info.building]
   if bt and not e then          -- (the server answers: no red, no instruction; the game's pause says the rest)
+    bt = info.building == 'hold' and i18n.critical('hud.banner.groundBuildingPaused', nil, bt)
+      or i18n.t('hud.banner.groundBuilding', nil, bt)
     text = (text ~= '') and (text .. '\n' .. bt) or bt
     if M.LEVEL_RANK.info > M.LEVEL_RANK[level] then level = 'info' end
     if id == 'ok' then id = 'building' end

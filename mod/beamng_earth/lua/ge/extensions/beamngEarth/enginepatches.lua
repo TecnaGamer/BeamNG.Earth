@@ -17,6 +17,7 @@
 -- frame (core calls M.tick from its once-a-second performance sample until M.done()).
 
 local M = {}
+local i18n = require('beamngEarth/i18n')
 
 M.NAMES = { 'gcpatch', 'texkeep', 'terfast', 'dtsmooth' }
 M.WHAT = {
@@ -24,6 +25,12 @@ M.WHAT = {
   texkeep = 'faster ground texture updates',
   terfast = 'faster terrain block swaps',
   dtsmooth = 'steady game speed',
+}
+local PURPOSE_KEYS = {
+  gcpatch = 'enginePatch.grass',
+  texkeep = 'enginePatch.textures',
+  terfast = 'enginePatch.terrain',
+  dtsmooth = 'enginePatch.speed',
 }
 M.CHECK_S = 4          -- s after the level start: every patch has written its line by then (it polls every 0.25 s)
 M.SLACK_S = 3          -- a line this much older than the level start still counts (clock steps, the flag's poll)
@@ -83,11 +90,15 @@ function M.tick(now, warn)
   if #failed > 0 and not st.warned and warn then
     st.warned = true
     local parts = {}
-    for _, n in ipairs(failed) do parts[#parts + 1] = n .. ' (' .. M.WHAT[n] .. ')' end
-    pcall(warn, 'BeamNG.Earth: engine patch not applied',
-      'This BeamNG.drive version is not one the engine patches know: ' .. table.concat(parts, ', ') ..
+    for _, n in ipairs(failed) do
+      parts[#parts + 1] = n .. ' (' .. i18n.t(PURPOSE_KEYS[n], nil, M.WHAT[n]) .. ')'
+    end
+    local patches, path = table.concat(parts, ', '), 'temp/beamngEarth_<name>.txt'
+    local fallback = 'This BeamNG.drive version is not one the engine patches know: ' .. patches ..
       ' did not apply, so the game runs without them (it still works; ground updates can be slower). '
-      .. 'A BeamNG.Earth update brings them back. Details: temp/beamngEarth_<name>.txt in the game\'s user folder.')
+      .. 'A BeamNG.Earth update brings them back. Details: ' .. path .. ' in the game\'s user folder.'
+    pcall(warn, i18n.critical('hud.enginePatch.title', nil, 'BeamNG.Earth: engine patch not applied'),
+      i18n.critical('hud.enginePatch.warning', { patches = patches, path = path }, fallback))
   end
   return true
 end

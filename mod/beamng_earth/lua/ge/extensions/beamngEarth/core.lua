@@ -308,7 +308,7 @@ local function requestAnchor(lat, lon, purpose, cx, cy, place)
     return false
   end
   if st.releaseHold then      -- (a server of other map data than this level's world: nothing is asked of it)
-    setStatus(M._releaseHoldText())
+    setStatus(M._releaseHoldText(), 'hud.mapDataChanged.hold')
     return false
   end
   local id = nextId()
@@ -1457,7 +1457,7 @@ local function onMessage(msg)
       log('W', 'beamngEarth', 'memory: ' .. msg.memoryNote)
       local gh = rawget(_G, 'guihooks')
       if gh and gh.trigger then
-        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: not enough memory', msg = msg.memoryNote,
+        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = require('beamngEarth/i18n').critical('hud.memoryWarning.title', nil, 'BeamNG.Earth: not enough memory'), msg = msg.memoryNote,
           config = { timeOut = 30000 } })
       end
     end
@@ -4306,7 +4306,8 @@ M._restart = M._srvrestart.new()
 M._relpin = require('beamngEarth/releasepin')
 M._relpinState = M._relpin.new()
 function M._releaseHoldText()
-  return 'The world server uses other map data than this level was built with: load the level again'
+  return require('beamngEarth/i18n').critical('hud.mapDataChanged.hold', nil,
+    'The world server uses other map data than this level was built with: load the level again')
 end
 -- A server of another map data release than this level's world (releasepin.lua, st.releaseHold): the world stays as it
 -- is (no anchor, no resync, the block does not follow: old roads never meet new terrain) and the player is told to
@@ -4315,13 +4316,14 @@ function M._releaseMismatch(serverRelease)
   local pin = M._relpin.pinned(M._relpinState)
   log('W', 'beamngEarth', string.format("the world server reads map data %s, this level's world %s: held (load the "
     .. 'level again)', tostring(serverRelease or M._relpin.NONE), tostring(pin)))
-  setStatus(M._releaseHoldText())
+  setStatus(M._releaseHoldText(), 'hud.mapDataChanged.hold')
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger and M._releaseToasted ~= st.sessionId then
     M._releaseToasted = st.sessionId
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: map data changed',
-      msg = 'The world server now uses other map data than this level was built with. Load the level again to '
-        .. 'continue building the world.', config = { timeOut = 30000 } })
+    local i18n = require('beamngEarth/i18n')
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.critical('hud.mapDataChanged.title', nil, 'BeamNG.Earth: map data changed'),
+      msg = i18n.critical('hud.mapDataChanged.reload', nil, 'The world server now uses other map data than this level was built with. Load the level again to '
+        .. 'continue building the world.'), config = { timeOut = 30000 } })
   end
 end
 M._restartCtx = {}

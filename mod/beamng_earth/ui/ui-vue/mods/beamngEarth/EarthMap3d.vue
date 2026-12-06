@@ -63,14 +63,14 @@
       <div class="m3-sub">{{ latlon }} &middot; {{ height }}</div>
     </div>
 
-    <div v-if="toast" class="map-toast">{{ messageText(toast) }}</div>
+    <div v-if="toast" class="map-toast">{{ mapMessage(toast) }}</div>
 
     <!-- right-click menu (the 2D map's) -->
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmt(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">{{ criticalText("map3d.teleportHere", "Teleport here") }}</div>
       <div class="ctx-item" @click="ctxGps">{{ t('map3d.setGPSDestination') }}</div>
-      <div v-if="ms.gps" class="ctx-item" @click="ctxStop">Add stop here</div>
+      <div v-if="ms.gps" class="ctx-item" @click="ctxStop">{{ t('map.stops.addHere') }}</div>
       <div class="ctx-item" @click="ctxSave">{{ t('map3d.saveThisPlace') }}</div>
       <div class="ctx-item" @click="ctxCopy">{{ t('map3d.copyCoordinates') }}</div>
       <div v-if="ms.gps" class="ctx-item" @click="clearGps">{{ t('map3d.clearGPS') }}</div>
@@ -84,7 +84,7 @@
           <span v-if="ms.gps.planning" class="gps-dist">{{ t('map3d.planningRoute') }}</span>
           <span v-else-if="ms.gps.remaining != null" class="gps-dist">{{ fmtMiles(ms.gps.remaining) }}<template
             v-if="ms.gps.eta != null">, {{ fmtDur(ms.gps.eta) }}</template><template
-            v-if="ms.gps.queue"> to the next stop</template></span>
+            v-if="ms.gps.queue"> {{ t('map.stops.next') }}</template></span>
           <span v-if="ms.gps.routeError" class="gps-warn" :title="ms.gps.routeError">{{ t('map3d.noRoadRouteHeadingStraight') }}</span>
           <button class="map-btn small" @click="flyTo(ms.gps.lat, ms.gps.lon)">{{ t('map3d.show') }}</button>
           <button class="map-btn small" :disabled="!!ms.cannotGo || busy" @click="teleportTo(ms.gps.lat, ms.gps.lon, ms.gps.name)">{{ criticalText("map3d.teleport", "Teleport") }}</button>
@@ -99,13 +99,13 @@
             <span class="stop-num">{{ i + 1 }}</span>
             <span class="stop-name" :title="fmt(s.lat, s.lon)">{{ s.name || fmt(s.lat, s.lon) }}</span>
             <span v-if="stopRows && stopRows[i].dist != null" class="gps-dist">{{ fmtMiles(stopRows[i].dist) }}</span>
-            <button class="map-btn small stop-btn" :disabled="i === 0" title="Earlier" @click="moveStopAt(i, -1)">&#9650;</button>
-            <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" title="Later" @click="moveStopAt(i, 1)">&#9660;</button>
-            <button class="map-btn small stop-btn" title="Remove this stop" @click="removeStopAt(i)">&#10005;</button>
+            <button class="map-btn small stop-btn" :disabled="i === 0" :title="t('map.stops.earlier')" @click="moveStopAt(i, -1)">&#9650;</button>
+            <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" :title="t('map.stops.later')" @click="moveStopAt(i, 1)">&#9660;</button>
+            <button class="map-btn small stop-btn" :title="t('map.stops.remove')" @click="removeStopAt(i)">&#10005;</button>
           </div>
           <div class="gps-stop">
-            <button class="map-btn small" @click="clearStops">Clear stops</button>
-            <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">Avoid highways does not apply to an add-on's route through waypoints</span>
+            <button class="map-btn small" @click="clearStops">{{ t('map.stops.clear') }}</button>
+            <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
           </div>
         </div>
       </div>
@@ -120,7 +120,7 @@
       <div class="confirm-btns">
         <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">{{ criticalText("map3d.teleport", "Teleport") }}</button>
         <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ t(ms.gps ? 'map3d.setGPSDestination' : 'map3d.setGPS') }}</button>
-        <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">Add stop</button>
+        <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">{{ t('map.stops.add') }}</button>
         <button class="map-btn" @click="setTarget(null)">{{ criticalText("map3d.cancel", "Cancel") }}</button>
       </div>
     </div>
@@ -245,7 +245,7 @@ function saveView() {
 // one write with the GPS state's revision (settings.uiMapRoute, tq257)
 function routeHere() {
   const rev = stp.currentRev(ms.value)
-  if (rev === null) { msg.value = "The GPS is not ready yet"; pollMap(); return }
+  if (rev === null) { msg.value = notice('map.stops.notReady'); pollMap(); return }
   gpsWrites++
   engineLua(`beamngEarth_map3d.gpsHere(${luaStr((place.value || "").split(",")[0])}, ${rev})`, r => {
     msg.value = r && r.stale ? r.error : r && r.ok === false ? notice('map3d.gpsNoRoute') : ""
@@ -309,11 +309,11 @@ const stopRows = computed(() => {
 // answer's revision and gps (null: cleared) adopted. Stale: nothing written, said, polled at once.
 function sendGps(points, gps, then) {
   const call = stp.routeCall(points, stp.currentRev(ms.value))
-  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? "The GPS is not ready yet" : "Not a place on the map"); pollMap(); return }
+  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? notice('map.stops.notReady') : notice('map.stops.invalidPlace')); pollMap(); return }
   gpsWrites++
   engineLua(call, r => {
     if (!r || !r.ok) {
-      showToast((r && r.error) || "The GPS could not take the stops")
+      showToast((r && r.error) || notice('map.stops.rejected'))
       if (r && r.stale) pollMap()
       return
     }
@@ -329,7 +329,7 @@ function addStopAt(lat, lon, name) {
   const g = ms.value.gps
   const r = stp.addStop(stops.value, { lat, lon: ((lon + 180) % 360 + 360) % 360 - 180, name }, g)
   if (r.error) { showToast(r.error); return }
-  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(`Stop ${r.stops.length} added`))
+  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(notice('map.stops.added', { stop: r.stops.length })))
 }
 function gpsDest() { const g = ms.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
 function removeStopAt(i) { if (ms.value.gps) sendRoute(stp.removeStop(stops.value, i), gpsDest()) }

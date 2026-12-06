@@ -25,14 +25,14 @@ export const settingsSchema = [
       { id: "groundPhoto", type: "select", default: "2048", name: "settings.item.groundPhoto.name", desc: "settings.item.groundPhoto.desc",
         note: "settings.item.groundPhoto.note",
         options: [ { label: "settings.option.1024light", value: "1024" }, { label: "settings.option.2048default", value: "2048" }, { label: "settings.option.4096sharpest", value: "4096" } ] },
-      { id: "groundSource", type: "select", default: "generated", name: "Ground", desc: "Where the colour of the ground and the roofs comes from. Generated (the default): made from 10 m satellite colour and the map (land cover, fields, parks, pitches, squares, pools, paths, hedges, streams, tree heights, roads and buildings), with no 1 m aerial photos to download: places load faster, most where the photo servers are slow or have no photos, but the ground shows less real detail where the map has none (unmapped ponds, drives and yards, crop stripes), and roofs take their mapped or typical colours. Aerial photos: the real 1 m photos where a free source exists (each square waits for its photo downloads, so places load more slowly where the photo servers are slow). Places you visited before are built again once.",
+      { id: "groundSource", type: "select", default: "generated", name: "settings.item.groundSource.name", desc: "settings.item.groundSource.desc",
         note: RESTART_NOTE,
-        options: [ { label: "Generated (default)", value: "generated" }, { label: "Aerial photos", value: "photos" } ] },
-      { id: "naturalCliffs", type: "bool", default: true, name: "Natural cliffs", desc: "Rock faces, outcrops and scattered rocks on steep terrain.", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true },
-      { id: "cliffRoadCuts", type: "bool", default: true, name: "Road-cut cliffs", desc: "Exposed rock faces and associated rocks where roads cut into hillsides.", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true },
-      { id: "cliffTextures", type: "select", default: "bundled", name: "Cliff textures", desc: "Bundled textures use less memory. Optional 4K textures add close-up detail and need an extra download. If unavailable, bundled textures are used.", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true, options: [{ label: "Bundled", value: "bundled" }, { label: "4K (optional download)", value: "4k" }] },
-      { id: "cliffDetail", type: "select", default: "normal", name: "Cliff detail", desc: "Low and Medium build simpler nearby cliffs. Higher settings keep detailed cliff shapes farther away. Texture sharpness stays the same. Graphics presets also set this choice.", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true,
-        options: [ { label: "Low", value: "low" }, { label: "Medium", value: "medium" }, { label: "Normal", value: "normal" }, { label: "High", value: "high" }, { label: "Extreme", value: "extreme" } ] },
+        options: [ { label: "settings.option.generatedDefault", value: "generated" }, { label: "settings.option.aerialPhotos", value: "photos" } ] },
+      { id: "naturalCliffs", type: "bool", default: true, name: "settings.item.naturalCliffs.name", desc: "settings.item.naturalCliffs.desc", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true },
+      { id: "cliffRoadCuts", type: "bool", default: true, name: "settings.item.cliffRoadCuts.name", desc: "settings.item.cliffRoadCuts.desc", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true },
+      { id: "cliffTextures", type: "select", default: "bundled", name: "settings.item.cliffTextures.name", desc: "settings.item.cliffTextures.desc", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true, options: [{ label: "settings.option.bundled", value: "bundled" }, { label: "settings.option.4kOptionalDownload", value: "4k" }] },
+      { id: "cliffDetail", type: "select", default: "normal", name: "settings.item.cliffDetail.name", desc: "settings.item.cliffDetail.desc", note: RESTART_NOTE, showIf: () => status.value.cliffsAvailable === true,
+        options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.medium", value: "medium" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.high", value: "high" }, { label: "settings.option.extreme", value: "extreme" } ] },
       { id: "groundGrid", type: "select", default: "1", name: "settings.item.groundGrid.name", desc: "settings.item.groundGrid.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.1mdefault", value: "1" }, { label: "settings.option.2mlighter", value: "2" } ] },
@@ -50,9 +50,9 @@ export const settingsSchema = [
       { id: "grassDistance", type: "select", default: "normal", name: "settings.item.grassDistance.name", desc: "settings.item.grassDistance.desc", showIf: c => c.groundCover !== false,
         options: [ { label: "settings.option.near", value: "near" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.far", value: "far" } ] },
       { id: "rocks", type: "bool", default: true, name: "settings.item.rocks.name", desc: "settings.item.rocks.desc" },
-      { id: "powerPlants", type: "bool", default: true, name: "Power plants", desc: "Steam plumes over the real coal, nuclear, gas, oil, biomass and geothermal plants within about 25 miles, drifting with the live wind and growing in cold, damp air; red aviation lights on their towers and chimneys at night; and a generic plant (towers, chimneys, halls) where the map has the plant but none of its buildings. Based on devo343's Earth Power Plants. The mapped cooling towers and chimneys themselves are always drawn as real towers." },
-      { id: "plumeDetail", type: "select", default: "high", name: "Steam plume detail", desc: "How many steam puffs the plumes move each frame (the quality presets set it: Low and Medium, the Steam Deck's, use Low). Low suits handhelds.", showIf: c => c.powerPlants === true,
-        options: [ { label: "Low", value: "low" }, { label: "Medium", value: "medium" }, { label: "High", value: "high" } ] },
+      { id: "powerPlants", type: "bool", default: true, name: "settings.item.powerPlants.name", desc: "settings.item.powerPlants.desc" },
+      { id: "plumeDetail", type: "select", default: "high", name: "settings.item.plumeDetail.name", desc: "settings.item.plumeDetail.desc", showIf: c => c.powerPlants === true,
+        options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.medium", value: "medium" }, { label: "settings.option.high", value: "high" } ] },
       { id: "nightLights", type: "select", default: "normal", name: "settings.item.nightLights.name", desc: "settings.item.nightLights.desc",
         options: [ { label: "settings.option.few", value: "few" }, { label: "settings.option.normal", value: "normal" }, { label: "settings.option.many", value: "many" } ] },
       { id: "roadDetail", type: "select", default: "full", name: "settings.item.roadDetail.name", desc: "settings.item.roadDetail.desc",
@@ -86,7 +86,7 @@ export const settingsSchema = [
       { id: "rumbleStrips", type: "bool", default: true, name: "settings.item.rumbleStrips.name", desc: "settings.item.rumbleStrips.desc" },
       { id: "townSigns", type: "bool", default: true, name: "settings.item.townSigns.name", desc: "settings.item.townSigns.desc" },
       { id: "adaptiveTraffic", type: "bool", default: false, name: "settings.item.adaptiveTraffic.name", desc: "settings.item.adaptiveTraffic.desc" },
-      { id: "stationBuses", type: "bool", default: true, name: "Buses at bus stations", desc: "One parked city bus at the bus station nearest you while traffic is on. Spawning it can pause the game for about a second on slower PCs; turn it off to never spawn one. Applies within a few seconds." },
+      { id: "stationBuses", type: "bool", default: true, name: "settings.item.stationBuses.name", desc: "settings.item.stationBuses.desc" },
       { id: "autodriveObstacles", type: "bool", default: false, name: "settings.item.autodriveObstacles.name", desc: "settings.item.autodriveObstacles.desc" },
       { id: "autodriveOncomingPass", type: "bool", default: false, name: "settings.item.autodriveOncomingPass.name", desc: "settings.item.autodriveOncomingPass.desc" },
       { id: "rebaseDistance", type: "float", min: 2000, max: 16000, step: 100, default: 15000, name: "settings.item.rebaseDistance.name", desc: "settings.item.rebaseDistance.desc" },
@@ -95,88 +95,88 @@ export const settingsSchema = [
   {
     // the weather (lua/ge/extensions/beamngEarth/weather.lua; the weather plan 2026-11-24, phase A): Real, a preset or
     // Off, and how it looks; also in the radial menu (Weather)
-    name: "Weather",
-    intro: "Real weather where you are, a weather of your choice, or Off. Also in the radial menu: Weather. In multiplayer the server can set the weather for everyone; Show rain and snow and Rain visibility stay yours.",
+    name: "Weather", label: "settings.item.weatherMode.name",
+    intro: "settings.intro.weather",
     items: [
       { id: "weatherNow", type: "info", name: "settings.item.weather.name", desc: "settings.item.weather.desc" },
       { id: "weatherMode", type: "select", default: "real", name: "settings.item.weatherMode.name", desc: "settings.item.weatherMode.desc",
         note: "settings.item.weatherMode.note",
-        options: [ { label: "settings.option.realweather", value: "real" }, { label: "Preset", value: "preset" }, { label: "Off (game controls)", value: "manual" } ] },
-      { id: "weatherPreset", type: "select", default: "rain", name: "Preset", desc: "The weather to show with Weather set to Preset. Rain, snow, fog and wind as named; Thunderstorm is heavy rain with strong gusts, lightning and thunder; Sleet is rain and wet snow together; Freezing rain falls as rain below 0 C.", showIf: c => c.weatherMode === "preset",
-        options: [ { label: "Clear", value: "clear" }, { label: "Few clouds", value: "fewclouds" }, { label: "Cloudy", value: "cloudy" }, { label: "Overcast", value: "overcast" }, { label: "Drizzle", value: "drizzle" }, { label: "Rain", value: "rain" }, { label: "Heavy rain", value: "heavyrain" }, { label: "Thunderstorm", value: "storm" }, { label: "Fog", value: "fog" }, { label: "Light snow", value: "lightsnow" }, { label: "Snow", value: "snow" }, { label: "Blizzard", value: "blizzard" }, { label: "Sleet", value: "sleet" }, { label: "Freezing rain", value: "freezingrain" }, { label: "Hail shower", value: "hail" } ] },
-      { id: "weatherIntensity", type: "float", min: 0, max: 1.5, step: 0.05, default: 1, name: "Intensity", desc: "How strong the weather is, for the real weather and the presets: rain and snow, wind and fog scale with it. 1: as it is. 0: no rain, snow or wind and clear air (the clouds stay). Up to 1.5 for more.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherPrecip", type: "bool", default: true, name: "Show rain and snow", desc: "The falling rain and snow around you. Off: none drawn (the weather itself, its fog and wind, stays). Rain and snow always stop in tunnels, parking structures and under bridges." },
-      { id: "rainVisibility", type: "float", min: 0.5, max: 2.5, step: 0.1, default: 1.3, name: "Rain visibility", desc: "How many raindrops and snowflakes are drawn for the same rain. Real light rain is hard to see; 1.3 (the default) shows a little more than real. Higher costs a little frame time." },
-      { id: "weatherStreaks", type: "bool", default: false, name: "Rain streaks", desc: "Extra streaks of falling rain around you, lit by the sun, headlights and street lamps. Real rain hardly shows as streaks by day, so this is off by default; it costs some frame time on slower PCs and the Steam Deck. Off: the near drops only.", showIf: c => c.weatherMode !== "manual" && c.weatherPrecip !== false },
-      { id: "weatherStormLight", type: "bool", default: true, name: "Storm light", desc: "Under a thick cloud deck, in rain and in thunderstorms the day gets darker and the sun loses its shadows, as it really does. Off: the light of a clear day under any weather.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherLightning", type: "bool", default: true, name: "Lightning and thunder", desc: "Lightning flashes and bolts in thunderstorms (the real ones where the weather data has them, and the Thunderstorm and Hail presets), with the thunder after the flash by the distance (about 5 seconds per mile). In multiplayer everyone with the same weather sees the same strikes.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherSoundSource", type: "select", default: "prerecorded", name: "Weather sounds", desc: "Pre-recorded: the rain and thunder sound files in the mod. Live: the BeamNG.Earth app makes the thunder as you hear it (a different thunder for every strike) and plays it through your default audio device at the game's volume; the rain stays the pre-recorded loops for now. If the live sound fails or stops, the pre-recorded sounds come back by themselves; the line below says which plays.",
+        options: [ { label: "settings.option.realweather", value: "real" }, { label: "settings.option.weatherPreset", value: "preset" }, { label: "settings.option.weatherOff", value: "manual" } ] },
+      { id: "weatherPreset", type: "select", default: "rain", name: "settings.option.weatherPreset", desc: "settings.item.weatherPreset.desc", showIf: c => c.weatherMode === "preset",
+        options: [ { label: "settings.weather.preset.clear", value: "clear" }, { label: "settings.weather.preset.fewClouds", value: "fewclouds" }, { label: "settings.weather.preset.cloudy", value: "cloudy" }, { label: "settings.weather.preset.overcast", value: "overcast" }, { label: "settings.weather.preset.drizzle", value: "drizzle" }, { label: "settings.weather.preset.rain", value: "rain" }, { label: "settings.weather.preset.heavyRain", value: "heavyrain" }, { label: "settings.weather.preset.thunderstorm", value: "storm" }, { label: "settings.weather.preset.fog", value: "fog" }, { label: "settings.weather.preset.lightSnow", value: "lightsnow" }, { label: "settings.weather.preset.snow", value: "snow" }, { label: "settings.weather.preset.blizzard", value: "blizzard" }, { label: "settings.weather.preset.sleet", value: "sleet" }, { label: "settings.weather.preset.freezingRain", value: "freezingrain" }, { label: "settings.weather.preset.hailShower", value: "hail" } ] },
+      { id: "weatherIntensity", type: "float", min: 0, max: 1.5, step: 0.05, default: 1, name: "settings.item.weatherIntensity.name", desc: "settings.item.weatherIntensity.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherPrecip", type: "bool", default: true, name: "settings.item.weatherPrecip.name", desc: "settings.item.weatherPrecip.desc" },
+      { id: "rainVisibility", type: "float", min: 0.5, max: 2.5, step: 0.1, default: 1.3, name: "settings.item.rainVisibility.name", desc: "settings.item.rainVisibility.desc" },
+      { id: "weatherStreaks", type: "bool", default: false, name: "settings.item.weatherStreaks.name", desc: "settings.item.weatherStreaks.desc", showIf: c => c.weatherMode !== "manual" && c.weatherPrecip !== false },
+      { id: "weatherStormLight", type: "bool", default: true, name: "settings.item.weatherStormLight.name", desc: "settings.item.weatherStormLight.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherLightning", type: "bool", default: true, name: "settings.item.weatherLightning.name", desc: "settings.item.weatherLightning.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherSoundSource", type: "select", default: "prerecorded", name: "settings.item.weatherSoundSource.name", desc: "settings.item.weatherSoundSource.desc",
         showIf: c => c.weatherMode !== "manual",
-        options: [ { label: "Pre-recorded (default)", value: "prerecorded" }, { label: "Live", value: "live" } ] },
-      { id: "weatherThunderSound", type: "select", default: "generated", name: "Thunder sound", desc: "Generated: thunder made by BeamNG.Earth's own physical model of a lightning channel. Recorded: thunder layered from real field recordings (CC0, credited in CREDITS.md), a different mix for every strike. Both work with pre-recorded and live weather sounds.", showIf: c => c.weatherMode !== "manual",
-        options: [ { label: "Generated (default)", value: "generated" }, { label: "Recorded", value: "recorded" } ] },
-      { id: "weatherRainSound", type: "select", default: "generated", name: "Rain sound", desc: "Generated: rain made by BeamNG.Earth's own physical model of drops. Recorded: real rain field recordings (CC0, credited in CREDITS.md), cleaned and mixed into light, medium and heavy rain, on the car roof and under shelter. Both work with pre-recorded and live weather sounds.", showIf: c => c.weatherMode !== "manual",
-        options: [ { label: "Generated (default)", value: "generated" }, { label: "Recorded", value: "recorded" } ] },
-      { id: "weatherWindSound", type: "select", default: "generated", name: "Wind sound", desc: "Generated: wind made by BeamNG.Earth's own model (gusts, rumble, whistling off wires and edges, trees roaring in a gale). Recorded: real wind field recordings (CC0, credited in CREDITS.md), screened for birds, traffic and voices. Both play at the same loudness, with pre-recorded and live weather sounds.", showIf: c => c.weatherMode !== "manual",
-        options: [ { label: "Generated (default)", value: "generated" }, { label: "Recorded", value: "recorded" } ] },
-      { id: "weatherSoundNow", type: "info", name: "Weather sounds now", desc: "Which weather sounds play now, and why the pre-recorded ones play when Live is chosen.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherWetLook", type: "bool", default: true, name: "Wet look", desc: "City streets, sidewalks, markings, bridges and buildings look darker and glossier while it rains and for a while after, drying slowly (with the winter road conditions on: the road condition). City streets change as new ground loads around you.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherWetGrip", type: "bool", default: true, name: "Wet road grip", desc: "Roads lose grip in the rain shown, as real wet roads do: a little when damp, more when wet, and they stay slippery while they dry. At speed, standing water in the puddles and the water on the road in heavy rain can make the tyres aquaplane (from about 60 mph in deep water). Traffic drives a little more carefully on wet roads. Off: the roads keep their dry grip in any weather, the server's rain history (Experimental, Wet roads (server)) included; Winter's snow, slush, frost and ice still apply. With a preset or Off above, only the weather shown wets the roads.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherPuddleLook", type: "bool", default: true, name: "New puddle look", desc: "Experimental, on by default and still being tested. Puddles look like still water mirroring the grey sky (dark at night), the wet streets reflect an overcast sky instead of a sunny one, and the puddles fill by how much it has rained: a drizzle only wets the road, an hour of heavy rain fills them, and the deep ones last for hours after. The roads' wetness and grip follow the same water. In multiplayer with the host's real weather everyone sees the same puddles. No water film in tunnels and under bridges. With New puddles (server) under Experimental (off by default), puddles also start from the real rain of the last day.", showIf: c => c.weatherMode !== "manual" },
-      { id: "weatherChange", type: "select", default: "60", name: "Changes take", desc: "How long the weather takes to change to a new state: a new real report, another preset or intensity. Instant: at once.", showIf: c => c.weatherMode !== "manual",
-        options: [ { label: "Instant", value: "0" }, { label: "30 seconds", value: "30" }, { label: "1 minute (default)", value: "60" }, { label: "2 minutes", value: "120" } ] },
-      { id: "realClouds", type: "bool", default: true, name: "Real clouds", desc: "With Real weather: the real cloud cover. Off: clear skies, the rest of the real weather stays.", showIf: c => c.weatherMode === "real" },
-      { id: "realFog", type: "bool", default: true, name: "Real fog", desc: "With Real weather: the real visibility (fog, haze, mist). Off: clear air; rain and snow still thicken the air a little.", showIf: c => c.weatherMode === "real" },
-      { id: "realWind", type: "bool", default: true, name: "Real wind", desc: "With Real weather: the real wind and its gusts, which push the cars too. Off: calm.", showIf: c => c.weatherMode === "real" },
-      { id: "realPrecip", type: "bool", default: true, name: "Real rain and snow", desc: "With Real weather: the real rain, snow and hail. Off: dry.", showIf: c => c.weatherMode === "real" },
-      { id: "fogLimit", type: "select", default: "0", name: "Thickest fog", desc: "Limits how thick the fog can get, for the real weather and the presets: the shortest distance you can always see. Real: as thick as it really is.", showIf: c => c.weatherMode !== "manual",
-        options: [ { label: "Real", value: "0" }, { label: "650 ft (200 m)", value: "200" }, { label: "1/3 mile (500 m)", value: "500" }, { label: "1 mile (1.6 km)", value: "1600" } ] },
+        options: [ { label: "settings.option.preRecordedDefault", value: "prerecorded" }, { label: "settings.option.liveWeatherSound", value: "live" } ] },
+      { id: "weatherThunderSound", type: "select", default: "generated", name: "settings.item.weatherThunderSound.name", desc: "settings.item.weatherThunderSound.desc", showIf: c => c.weatherMode !== "manual",
+        options: [ { label: "settings.option.generatedDefault", value: "generated" }, { label: "settings.option.recorded", value: "recorded" } ] },
+      { id: "weatherRainSound", type: "select", default: "generated", name: "settings.item.weatherRainSound.name", desc: "settings.item.weatherRainSound.desc", showIf: c => c.weatherMode !== "manual",
+        options: [ { label: "settings.option.generatedDefault", value: "generated" }, { label: "settings.option.recorded", value: "recorded" } ] },
+      { id: "weatherWindSound", type: "select", default: "generated", name: "settings.item.weatherWindSound.name", desc: "settings.item.weatherWindSound.desc", showIf: c => c.weatherMode !== "manual",
+        options: [ { label: "settings.option.generatedDefault", value: "generated" }, { label: "settings.option.recorded", value: "recorded" } ] },
+      { id: "weatherSoundNow", type: "info", name: "settings.item.weatherSoundNow.name", desc: "settings.item.weatherSoundNow.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherWetLook", type: "bool", default: true, name: "settings.item.weatherWetLook.name", desc: "settings.item.weatherWetLook.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherWetGrip", type: "bool", default: true, name: "settings.item.weatherWetGrip.name", desc: "settings.item.weatherWetGrip.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherPuddleLook", type: "bool", default: true, name: "settings.item.weatherPuddleLook.name", desc: "settings.item.weatherPuddleLook.desc", showIf: c => c.weatherMode !== "manual" },
+      { id: "weatherChange", type: "select", default: "60", name: "settings.item.weatherChange.name", desc: "settings.item.weatherChange.desc", showIf: c => c.weatherMode !== "manual",
+        options: [ { label: "settings.option.instant", value: "0" }, { label: "settings.option.30Seconds", value: "30" }, { label: "settings.option.1MinuteDefault", value: "60" }, { label: "settings.option.2Minutes", value: "120" } ] },
+      { id: "realClouds", type: "bool", default: true, name: "settings.item.realClouds.name", desc: "settings.item.realClouds.desc", showIf: c => c.weatherMode === "real" },
+      { id: "realFog", type: "bool", default: true, name: "settings.item.realFog.name", desc: "settings.item.realFog.desc", showIf: c => c.weatherMode === "real" },
+      { id: "realWind", type: "bool", default: true, name: "settings.item.realWind.name", desc: "settings.item.realWind.desc", showIf: c => c.weatherMode === "real" },
+      { id: "realPrecip", type: "bool", default: true, name: "settings.item.realPrecip.name", desc: "settings.item.realPrecip.desc", showIf: c => c.weatherMode === "real" },
+      { id: "fogLimit", type: "select", default: "0", name: "settings.item.fogLimit.name", desc: "settings.item.fogLimit.desc", showIf: c => c.weatherMode !== "manual",
+        options: [ { label: "settings.option.realFogLimit", value: "0" }, { label: "settings.option.650Ft200M", value: "200" }, { label: "settings.option.13Mile500M", value: "500" }, { label: "settings.option.1Mile16Km", value: "1600" } ] },
     ],
   },
   {
     // the live air traffic (lua/ge/extensions/beamngEarth/airtraffic.lua, server/airtraffic.py): devo343's Live Air
     // Traffic add-on built in. Off by default; turning it on asks first (consent: what is sent and to whom)
-    name: "Air traffic",
-    intro: "Real aircraft in the sky around you, from live ADS-B data: models with liveries and lights, contrails, sounds and labels, and the aircraft on the maps. Based on devo343's Live Air Traffic add-on. Off by default.",
+    name: "Air traffic", label: "settings.page.airTraffic",
+    intro: "settings.intro.airTraffic",
     items: [
-      { id: "airTrafficNow", type: "info", name: "Now", desc: "What the live air traffic is doing: off, waiting for data, or how many aircraft and from which source." },
-      { id: "airTraffic", type: "bool", default: false, name: "Live air traffic", consent: true,
-        desc: "Shows the real aircraft around you while you are in the world. To find them, BeamNG.Earth sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, or to airplanes.live or adsb.fi when adsb.lol is busy. Nothing is sent while this is off. Keys: Ctrl+Alt+A on / off, Ctrl+Alt+K labels, Ctrl+Alt+C contrails, Ctrl+Alt+I what is that plane, Ctrl+Alt+S sounds, Ctrl+Alt+F follow." },
-      { id: "airTrafficRoutes", type: "bool", default: false, name: "Flight routes", showIf: c => c.airTraffic === true,
-        desc: "Where each airline flight is going (for example ATL > JFK) in the labels and the map. Sends the flight numbers of the aircraft around you (not your position) to adsbdb.com, at most one every 2 seconds. Routes are kept in memory only, never saved." },
-      { id: "airTrafficRangeNm", type: "float", min: 10, max: 150, step: 5, default: 60, name: "Search radius (NM)", showIf: c => c.airTraffic === true,
-        desc: "How far around you aircraft are shown, in nautical miles (60 NM is about 69 miles / 111 km)." },
-      { id: "airTrafficLabels", type: "select", default: "off", name: "Labels", showIf: c => c.airTraffic === true,
-        desc: "Off by default. The text over the nearest few aircraft and the one you look at (never parked ones): full (flight, type, altitude, speed, route), the flight number only, or the aircraft type only. Ctrl+Alt+K turns them on and cycles them.",
-        options: [ { label: "Full", value: "full" }, { label: "Flight number", value: "flight" }, { label: "Aircraft type", value: "type" }, { label: "Off", value: "off" } ] },
-      { id: "airTrafficContrails", type: "bool", default: true, name: "Contrails", showIf: c => c.airTraffic === true,
-        desc: "Contrails behind jets above the level where their exhaust freezes, worked out from the real weather's temperature and pressure; they last longer when the air up there is humid (high cloud about). Hidden behind the cloud deck. The graphics preset sets how many are drawn." },
-      { id: "airTrafficSounds", type: "bool", default: true, name: "Aircraft sounds", showIf: c => c.airTraffic === true,
-        desc: "Engine sounds of the aircraft near enough to hear, delayed by the speed of sound, with Doppler. Synthesised by devo343's add-on; the close-up jet sound is from Pixabay." },
-      { id: "airTrafficVolume", type: "float", min: 0, max: 200, step: 5, default: 100, name: "Sound volume (%)", showIf: c => c.airTraffic === true && c.airTrafficSounds !== false,
-        desc: "The aircraft sounds' volume." },
-      { id: "airTrafficGround", type: "bool", default: true, name: "Aircraft on the ground", showIf: c => c.airTraffic === true,
-        desc: "Parked and taxiing aircraft at airports." },
-      { id: "airTrafficSizeBoost", type: "bool", default: true, name: "Enlarge distant aircraft", showIf: c => c.airTraffic === true,
-        desc: "Far-away aircraft drawn up to 2.5 times larger so they read as aircraft rather than specks." },
-      { id: "airTrafficMaxModels", type: "float", min: 0, max: 100, step: 1, default: 0, name: "Most aircraft models", showIf: c => c.airTraffic === true,
-        desc: "The most 3D aircraft at once, nearest first. 0: by the graphics preset (12 on Low, 20 on Medium, 40 on High, 60 on Ultra)." },
-      { id: "airTrafficMap", type: "bool", default: true, name: "Aircraft on the maps", showIf: c => c.airTraffic === true,
-        desc: "The aircraft on the 2D and 3D maps. Click one to set the GPS to where it is." },
-      { id: "airTrafficCredit", type: "text", name: "Data", desc: "The sources of the aircraft data (CREDITS.md)." },
+      { id: "airTrafficNow", type: "info", name: "settings.item.airTrafficNow.name", desc: "settings.item.airTrafficNow.desc" },
+      { id: "airTraffic", type: "bool", default: false, name: "settings.item.airTraffic.name", consent: true,
+        desc: "settings.item.airTraffic.desc" },
+      { id: "airTrafficRoutes", type: "bool", default: false, name: "settings.item.airTrafficRoutes.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficRoutes.desc" },
+      { id: "airTrafficRangeNm", type: "float", min: 10, max: 150, step: 5, default: 60, name: "settings.item.airTrafficRangeNm.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficRangeNm.desc" },
+      { id: "airTrafficLabels", type: "select", default: "off", name: "settings.item.airTrafficLabels.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficLabels.desc",
+        options: [ { label: "settings.option.full", value: "full" }, { label: "settings.option.flightNumber", value: "flight" }, { label: "settings.option.aircraftType", value: "type" }, { label: "settings.option.off", value: "off" } ] },
+      { id: "airTrafficContrails", type: "bool", default: true, name: "settings.item.airTrafficContrails.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficContrails.desc" },
+      { id: "airTrafficSounds", type: "bool", default: true, name: "settings.item.airTrafficSounds.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficSounds.desc" },
+      { id: "airTrafficVolume", type: "float", min: 0, max: 200, step: 5, default: 100, name: "settings.item.airTrafficVolume.name", showIf: c => c.airTraffic === true && c.airTrafficSounds !== false,
+        desc: "settings.item.airTrafficVolume.desc" },
+      { id: "airTrafficGround", type: "bool", default: true, name: "settings.item.airTrafficGround.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficGround.desc" },
+      { id: "airTrafficSizeBoost", type: "bool", default: true, name: "settings.item.airTrafficSizeBoost.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficSizeBoost.desc" },
+      { id: "airTrafficMaxModels", type: "float", min: 0, max: 100, step: 1, default: 0, name: "settings.item.airTrafficMaxModels.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficMaxModels.desc" },
+      { id: "airTrafficMap", type: "bool", default: true, name: "settings.item.airTrafficMap.name", showIf: c => c.airTraffic === true,
+        desc: "settings.item.airTrafficMap.desc" },
+      { id: "airTrafficCredit", type: "text", name: "settings.item.airTrafficCredit.name", desc: "settings.item.airTrafficCredit.desc" },
     ],
   },
   {
     // the BNE_* build switches a player may turn on (server/experimental.py FEATURES: the launcher starts the server
     // with them; settings.lua SCHEMA); off by default but for settings.lua M.DEFAULT_ON (experimental.DEFAULT_ON_SINCE)
     name: "Experimental", label: "settings.page.experimental",
-    intro: "Features still being tested. Most are off by default; the ones marked on by default are on unless you turn them off here. Each takes effect when the world server restarts (the Restart world server button at the top of the page; the game stays open). Changing a switch from its default can make BeamNG.Earth build some places itself (the prebuilt shared world data is made for the default settings) and build places you visited again, so first visits may load more slowly.",
+    intro: "settings.intro.experimental",
     items: [
-      { id: "roadSigns", type: "bool", default: true, name: "settings.item.roadSigns.name", desc: "On by default and still being tested: turn it off here if it looks wrong. Ordinary signs where the road data implies them: no entry, dead end, crossings, bends, roundabouts, give way and stop, tunnels, bus stops, in Ukraine, Czechia, Poland and Germany. Needs Roads. Turning it off applies at once.",
+      { id: "roadSigns", type: "bool", default: true, name: "settings.item.roadSigns.name", desc: "settings.item.roadSigns.desc",
         note: RESTART_NOTE },
       { id: "expNlRoadSigns", type: "bool", default: false, name: "settings.item.expNlRoadSigns.name", desc: "settings.item.expNlRoadSigns.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "roadSigns") },
-      { id: "expRoadRevamp", type: "bool", default: false, name: "settings.item.expRoadRevamp.name", desc: "Experimental Preview, off by default: the road revamp is still in progress and some places may look worse than with it off. It switches on the road revamp's parts below; Road surface overlay and New sidewalks have their own switches and are not included. Lane and width changes aim to follow what the road's speed needs; bridge decks aim to curve over crests and dips to suit their speed; footbridges should not block the road below; abandoned and disused railways should mostly not cross roads (worn heritage lines are still cut at motorways, and abandoned lines at trunk roads); racetracks aim to keep their surface, with any tunnel dug under the track and no street poles or lamps along it; at level crossings the track should run up to the crossing panel, with no buffer stops where a siding is cut at a road and no station platform worked out across a road; tracks beside a road up a hillside should not be buried in a raised bank. It also turns on: wide, rounded cut and fill slopes like the stock maps (with rocks on steep rural cuts), bridge decks that aim to follow the road's curve and bank, and highways built as one continuous road surface, where lanes widen and narrow smoothly, exits split off at their real gore, and bridge decks follow the same surface, aiming to avoid overlapping slabs or parapets across lanes. Places you visited before are built again once.",
+      { id: "expRoadRevamp", type: "bool", default: false, name: "settings.item.expRoadRevamp.name", desc: "settings.item.expRoadRevamp.desc",
         note: RESTART_NOTE },
       { id: "expSurfaceOverlay", type: "bool", default: false, name: "settings.item.expSurfaceOverlay.name", desc: "settings.item.expSurfaceOverlay.desc",
         note: RESTART_NOTE },
@@ -184,7 +184,7 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expEuScenery", type: "bool", default: false, name: "settings.item.expEuScenery.name", desc: "settings.item.expEuScenery.desc",
         note: RESTART_NOTE },
-      { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "On by default and still being tested: turn it off here if it looks wrong. Should add steel guard rails where the ground falls away beside paved country roads (high embankments, cliffs, the valley side of mountain roads) and none is mapped. Some drops may be missed.",
+      { id: "expDropRails", type: "bool", default: true, name: "settings.item.expDropRails.name", desc: "settings.item.expDropRails.desc",
         note: RESTART_NOTE },
       { id: "expEntranceFlares", type: "bool", default: false, name: "settings.item.expEntranceFlares.name", desc: "settings.item.expEntranceFlares.desc",
         note: RESTART_NOTE },
@@ -200,9 +200,9 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expTerrainBumps", type: "bool", default: false, name: "settings.item.expTerrainBumps.name", desc: "settings.item.expTerrainBumps.desc",
         note: RESTART_NOTE },
-      { id: "expRoadFollow", type: "bool", default: false, name: "Roads follow the land", desc: "Experimental. Roads keep more of the real hills and dips in the ground under them instead of being smoothed flat. Best where the elevation comes from lidar (most of the US and much of Europe); on the coarse global elevation roads get bumpier. Motorways and trunk roads are unchanged.",
+      { id: "expRoadFollow", type: "bool", default: false, name: "settings.item.expRoadFollow.name", desc: "settings.item.expRoadFollow.desc",
         note: RESTART_NOTE },
-      { id: "expCliffWalls", type: "bool", default: true, name: "settings.item.expCliffWalls.name", desc: "On by default and still being tested: turn it off here if it looks wrong. Where a country road runs through a deep cutting, the sides should become rock faces instead of dry-stone walls.",
+      { id: "expCliffWalls", type: "bool", default: true, name: "settings.item.expCliffWalls.name", desc: "settings.item.expCliffWalls.desc",
         note: RESTART_NOTE },
       { id: "expTunnelLids", type: "bool", default: false, name: "settings.item.expTunnelLids.name", desc: "settings.item.expTunnelLids.desc",
         note: RESTART_NOTE },
@@ -226,17 +226,17 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expStaleRevisit", type: "bool", default: false, name: "settings.item.expStaleRevisit.name", desc: "settings.item.expStaleRevisit.desc",
         note: RESTART_NOTE },
-      { id: "expWinter", type: "bool", default: true, name: "Winter", desc: "Experimental, on by default and still being tested (switch it off here if it looks wrong): some places may show too little or too much snow. Snow and ice from the real weather. Roads get slippery with snow, slush, frost or ice: grip follows the snow on the ground and the road's class (main roads are cleared and salted first, bridges freeze first); the road's condition shows in the status bar. Snow lies on the ground near and far, cut by the real terrain: lower on slopes facing away from the sun, none on cliffs, evergreen forests dark and bare ones brown, rivers open and lakes frozen after a cold spell, snow that has lingered where the real weather left it and mapped glaciers and ice; the 3D grass thins under snow and deep snow gets its own ground texture. Broadleaf trees go bare tree by tree through late autumn (some oaks and young beeches keep their dead brown leaves), near and far; evergreens stay green. Streets look their winter state by class: main roads plowed to wet black lanes with slush at the edges, side streets packed white with wheel tracks, markings fading under snow, snowbanks along plowed roads, sidewalks shovelled or trampled, white bridge decks. Not yet: snowy roofs and snow on trees",
+      { id: "expWinter", type: "bool", default: true, name: "settings.item.expWinter.name", desc: "settings.item.expWinter.desc",
         note: RESTART_NOTE },
-      { id: "expWetRoads", type: "bool", default: true, name: "Wet roads (server)", desc: "Experimental, on by default and still being tested. The world server keeps the roads wet for hours after real rain as they dry: tyre spray, and less grip while Weather is Real weather and Wet road grip (Weather page) is on (included in Winter).",
+      { id: "expWetRoads", type: "bool", default: true, name: "settings.item.expWetRoads.name", desc: "settings.item.expWetRoads.desc",
         note: RESTART_NOTE },
-      { id: "expPuddlesV2", type: "bool", default: false, name: "New puddles (server)", desc: "Experimental. The world server sends the last day of real rain with the weather, so New puddle look (Weather page) starts with the puddles a wet morning left. Later versions add new puddle shapes and water along the kerbs. Places you visited are built again once with it.",
+      { id: "expPuddlesV2", type: "bool", default: false, name: "settings.item.expPuddlesV2.name", desc: "settings.item.expPuddlesV2.desc",
         note: RESTART_NOTE },
-      { id: "expLeafCycle", type: "bool", default: true, name: "Leaf cycle", desc: "Experimental, on by default and still being tested. Broadleaf trees follow the real date at the place: in autumn they colour and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates follow the latitude, the height and the climate. Needs Winter.",
+      { id: "expLeafCycle", type: "bool", default: true, name: "settings.item.expLeafCycle.name", desc: "settings.item.expLeafCycle.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
-      { id: "expLocalSnow", type: "bool", default: true, name: "Local snow", desc: "Experimental, on by default and still being tested, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
+      { id: "expLocalSnow", type: "bool", default: true, name: "settings.item.expLocalSnow.name", desc: "settings.item.expLocalSnow.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
-      { id: "expLocalRoadState", type: "bool", default: true, name: "Local road state", desc: "Experimental, on by default and still being tested, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
+      { id: "expLocalRoadState", type: "bool", default: true, name: "settings.item.expLocalRoadState.name", desc: "settings.item.expLocalRoadState.desc",
         note: RESTART_NOTE, showIf: c => parentOn(c, "expWinter") },  // (Winter off: not in effect, hidden; the choice kept)
     ],
   },
@@ -250,7 +250,7 @@ export const settingsSchema = [
       { id: "telemetry", type: "bool", default: true, name: "settings.item.telemetry.name", desc: "settings.item.telemetry.desc" },
       { id: "telemetryPerf", type: "bool", default: true, name: "settings.item.telemetryPerf.name", desc: "settings.item.telemetryPerf.desc", showIf: c => c.telemetry !== false },
       { id: "telemetryNet", type: "bool", default: true, name: "settings.item.telemetryNet.name", desc: "settings.item.telemetryNet.desc", showIf: c => c.telemetry !== false },
-      { id: "mapPause", type: "bool", default: true, name: "Pause the game while the map is open", desc: "The 2D map pauses the game while it is open and lets it run again when you close it, like the game's own map. Never paused in a BeamMP session (it would stop every car on your screen)." },
+      { id: "mapPause", type: "bool", default: true, name: "settings.item.mapPause.name", desc: "settings.item.mapPause.desc" },
       { id: "mapStyle", type: "select", default: "2d", name: "settings.item.mapStyle.name", desc: "settings.item.mapStyle.desc", options: [ { label: "settings.option.2d", value: "2d" }, { label: "settings.option.3dexperimental", value: "3d" } ] },
       { id: "routeAvoidHighways", type: "bool", default: false, name: "settings.item.routeAvoidHighways.name", desc: "settings.item.routeAvoidHighways.desc" },
       { id: "hudVisible", type: "bool", default: false, name: "settings.item.hudVisible.name", desc: "settings.item.hudVisible.desc" },
@@ -285,12 +285,12 @@ export const settingsSchema = [
     name: "Performance", label: "settings.page.performance",
     intro: "settings.intro.performance",
     items: [
-      { id: "serverCores", type: "select", default: "auto", name: "settings.item.serverCores.name", desc: "The CPU cores the app builds the map on; the game keeps the others. Auto: a quarter of your cores (one on a 4-core CPU). On an older CPU where the map loads slowly or pauses while you drive, 2 can load it much faster, at a few frames per second. The app never takes more than half your cores (on a CPU with two kinds of cores, half your CPU threads).",
+      { id: "serverCores", type: "select", default: "auto", name: "settings.item.serverCores.name", desc: "settings.item.serverCores.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.auto", value: "auto" }, { label: "settings.option.1", value: "1" }, { label: "settings.option.2", value: "2" }, { label: "settings.option.3", value: "3" }, { label: "settings.option.4", value: "4" }, { label: "settings.option.6", value: "6" }, { label: "settings.option.8", value: "8" } ] },
-      { id: "serverCoreClass", type: "select", default: "auto", name: "World server CPU core type", desc: "Only for CPUs with two kinds of cores (Intel 12th gen and newer: performance and efficiency cores); on other CPUs this changes nothing. Auto: the app gets the efficiency cores (up to half your CPU threads) plus at least one performance core (more only while its share is short, e.g. with few efficiency cores), and the game keeps at least four performance cores (with four or fewer, the app gets efficiency cores only). A number you pick under World server CPU cores is the most the app takes: it counts cores of either kind (in Auto one performance core, then efficiency cores, then more performance cores if the number needs them), stays within half your CPU threads, and can leave the game fewer than four performance cores (always at least one). Performance: the app starts on performance cores only, which may load the map faster but leaves the game fewer of them; where the game cannot spare one (without a number, a CPU with four or fewer performance cores), the app uses Auto instead. Efficiency: the app takes the efficiency cores first, as before.",
+      { id: "serverCoreClass", type: "select", default: "auto", name: "settings.item.serverCoreClass.name", desc: "settings.item.serverCoreClass.desc",
         note: RESTART_NOTE,
-        options: [ { label: "settings.option.auto", value: "auto" }, { label: "Performance cores", value: "performance" }, { label: "Efficiency cores first", value: "efficiency" } ] },
+        options: [ { label: "settings.option.auto", value: "auto" }, { label: "settings.option.performanceCores", value: "performance" }, { label: "settings.option.efficiencyCoresFirst", value: "efficiency" } ] },
       { id: "serverPriority", type: "select", default: "low", name: "settings.item.serverPriority.name", desc: "settings.item.serverPriority.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.normal", value: "normal" } ] },
@@ -329,7 +329,7 @@ export const settingsSchema = [
       { id: "contributors", type: "contributors", name: "settings.item.contributors.name", desc: "settings.item.contributors.desc" },
       { id: "credits", type: "text", name: "settings.item.credits.name", desc: "settings.item.credits.desc" },
       { id: "attribution", type: "text", name: "settings.item.attribution.name", desc: "settings.item.attribution.desc" },
-      { id: "weatherSounds", type: "text", name: "Weather sounds", desc: "Where the thunder and rain sounds come from (CREDITS.md)." },
+      { id: "weatherSounds", type: "text", name: "settings.item.weatherSoundSource.name", desc: "settings.item.weatherSounds.desc" },
     ],
   },
   {
@@ -409,7 +409,8 @@ let pathSentAt = 0
 // Settings added upstream can carry their English text directly until they have catalog entries.
 export const settingText = text => typeof text === "string" && text.startsWith("settings.") ? t(text) : text
 export const pageLabel = page => settingText(page.label ?? page.name)
-export const optionConfig = { value: o => o.value, label: o => settingText(o.label) }    // (BngSelect: our options' fields)
+export const optionConfig = { value: o => o.value, label: o => o.label === "settings.option.4kOptionalDownload"
+  ? criticalText("settings.option.4kOptionalDownload", "4K (optional download)") : settingText(o.label) }    // (BngSelect: our options' fields)
 export const presetLine = computed(() => {
   const p = qualityPresets.find(q => q.id === config.value.quality)
   return p ? `${t(p.name)}: ${t(p.desc)}` : ""
@@ -435,6 +436,9 @@ export const connectionText = computed(() => {
 const OFFLINE_STATUS = "Offline - using cached data"
 export const statusText = computed(() => {
   const message = status.value.statusMessage
+  if (message?.key === "hud.mapDataChanged.hold") {
+    return criticalText("hud.mapDataChanged.hold", "The world server uses other map data than this level was built with: load the level again")
+  }
   if (message?.key) return t(message.key, message.params)
   const line = status.value.status || "-"
   return typeof line === "string" ? line.replaceAll(OFFLINE_STATUS, () => t("settings.status.offline")) : line
@@ -487,18 +491,35 @@ export function fmt(v, digits) {
   return (typeof v === "number") ? v.toFixed(digits) : "-"
 }
 
+function weatherSoundText(text) {
+  if (!text || text === "Pre-recorded") return t("settings.weatherSound.recorded")
+  if (text === "Live") return t("settings.option.liveWeatherSound")
+  if (text === "Pre-recorded (the live sound stopped answering)") return t("settings.weatherSound.unresponsive")
+  if (text === "Pre-recorded (waiting for the live sound)") return t("settings.weatherSound.waiting")
+  const latency = /^Live \((\d+) ms output latency\)$/.exec(text)
+  if (latency) return t("settings.weatherSound.latency", { latency: Number(latency[1]) })
+  const failed = /^Pre-recorded \(live failed: (.+)\)$/.exec(text)
+  if (failed) return t("settings.weatherSound.liveFailed", { reason: failed[1] })
+  const unavailable = /^Pre-recorded \(live not available: (.+)\)$/.exec(text)
+  if (unavailable) return t("settings.weatherSound.unavailable", { reason: unavailable[1] })
+  return text
+}
+
 export function infoValue(item) {
   const s = status.value
   if (item.id === "connection") return connectionText.value
   if (item.id === "anchor") return s.anchorId ? `#${s.anchorId}  ${fmt(s.anchorLat, 5)}, ${fmt(s.anchorLon, 5)}` : t('settings.noOrigin')
   if (item.id === "player") return (typeof s.playerLat === "number") ? t('settings.positionFromOrigin', { latitude: fmt(s.playerLat, 5), longitude: fmt(s.playerLon, 5), distance: number(s.dist / 1000, 1) }) : "-"
   if (item.id === "attribution") return s.attribution || "-"
-  if (item.id === "weatherSoundNow") return s.weatherSound || "Pre-recorded"
-  if (item.id === "weatherSounds") return "Thunder and rain generated by BeamNG.Earth's own synthesiser (native/weathersynth): no recordings."
+  if (item.id === "weatherSoundNow") return weatherSoundText(s.weatherSound)
+  if (item.id === "weatherSounds") return t("settings.weatherSound.credits")
   if (item.id === "credits") return s.credits || "-"
   if (item.id === "weather" || item.id === "weatherNow") return s.weather || "-"
   if (item.id === "gravity") return s.gravity || "-"
-  if (item.id === "airTrafficNow") return s.airTraffic || "Off"
+  if (item.id === "airTrafficNow") {
+    const message = s.airTrafficMessage
+    return message?.key ? t(message.key, message.params) : s.airTraffic || t("settings.option.off")
+  }
   if (item.id === "airTrafficCredit") return "Aircraft data: adsb.lol (ODbL), airplanes.live and adsb.fi (https://adsb.fi), live from their volunteer receivers. Flight routes: adsbdb.com. Aircraft models, sounds and the add-on's code: devo343 (Live Air Traffic). Close-up jet sound: Pixabay. If you can, support these networks by feeding them with an ADS-B receiver."
   if (item.id === "cacheUsage") return (s.cache && s.cache.line) || "-"
   if (item.id === "memoryUsage") return (s.memory && s.memory.line) || "-"
@@ -643,6 +664,7 @@ export const airPending = ref(false)   // the air traffic was turned on and has 
 let airPendingAt = 0
 function startAirPending() { airPending.value = true; airPendingAt = Date.now() }
 export function acceptConsent() {
+  if (consentAsk.value !== "airTraffic") return
   const v = status.value.airTrafficConsent || 1
   consentAsk.value = ""
   startAirPending()

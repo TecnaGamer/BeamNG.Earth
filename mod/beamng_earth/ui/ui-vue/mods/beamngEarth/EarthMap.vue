@@ -115,7 +115,7 @@
         class="marker station plant"
         :class="{ closed: m.closed }"
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
-        :title="mp.title(m)"
+        :title="mp.title(m, t, number)"
         @mousedown.stop
         @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
       >
@@ -217,8 +217,8 @@
               <span class="result-copy">
                 <span class="result-heading"><span class="result-name">{{ r.saved ? '★ ' : '' }}{{ r.name }}</span>
                   <span class="result-kind">{{ r.groupLabel }}</span>
-                  <span v-if="state.gps" class="result-stop" role="button" title="Add as a stop on the GPS route, before the destination"
-                        @click.stop="pickResult(r, true)">+ Stop</span></span>
+                  <span v-if="state.gps" class="result-stop" role="button" :title="t('map.stops.addHelp')"
+                        @click.stop="pickResult(r, true)">{{ t('map.stops.shortAdd') }}</span></span>
                 <span class="result-meta">{{ r.meta }}</span>
                 <span v-if="r.description" class="result-description">{{ r.description }}</span>
               </span>
@@ -281,10 +281,10 @@
             <input type="checkbox" v-model="fuelOn" /> {{ t('map.gasStations') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
           <label class="layer-opt" :title="t('map.eVChargersWhereTheMap')">
             <input type="checkbox" v-model="evOn" /> {{ t('map.eVChargers') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
-          <label class="layer-opt" title="Coal, nuclear, gas, oil, biomass and geothermal power plants (the biggest first when zoomed out; faded: closed but still standing); click one to set the GPS">
-            <input type="checkbox" v-model="plantsOn" /> Power plants</label>
-          <label v-if="airFeature" class="layer-opt" title="The live air traffic's aircraft (Settings, Air traffic); click one to set the GPS to where it is">
-            <input type="checkbox" v-model="airOn" /> Aircraft <span class="layer-hint">(live)</span></label>
+          <label class="layer-opt" :title="t('map.powerPlants.help')">
+            <input type="checkbox" v-model="plantsOn" /> {{ t('settings.item.powerPlants.name') }}</label>
+          <label v-if="airFeature" class="layer-opt" :title="t('map.aircraft.help')">
+            <input type="checkbox" v-model="airOn" /> {{ t('map.aircraft.layer') }} <span class="layer-hint">{{ t('map.aircraft.live') }}</span></label>
           <label class="layer-opt" :title="t('map.whatIsDownloadedOnThis')">
             <input type="checkbox" v-model="cacheOn" /> {{ t('map.cache') }} <span class="layer-hint">{{ t('map.downloadedData') }}</span></label>
           <BngSelect v-if="cacheOn" class="cache-select" :value="cacheMode" :options="cacheModeOptions"
@@ -334,7 +334,7 @@
       <div class="ctx-where">{{ fmtLatLon(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!state.cannotGo }" @click="ctxTeleport">{{ t('map.teleportHere') }}</div>
       <div class="ctx-item" @click="ctxGps">{{ t('map.setGPSDestination') }}</div>
-      <div v-if="state.gps" class="ctx-item" @click="ctxStop">Add stop here</div>
+      <div v-if="state.gps" class="ctx-item" @click="ctxStop">{{ t('map.stops.addHere') }}</div>
       <div class="ctx-item" @click="ctxNearest">{{ t('map.nearestStationFromHere') }}</div>
       <div class="ctx-item" @click="ctxSave">{{ t('map.saveThisPlace') }}</div>
       <div class="ctx-item" @click="ctxCopy">{{ t('map.copyCoordinates') }}</div>
@@ -349,7 +349,7 @@
         <span v-if="state.gps.planning && !routePts.length" class="gps-dist">{{ t('map.planningRoute') }}</span>
         <span v-else-if="state.gps.remaining != null" class="gps-dist">{{ fmtMiles(state.gps.remaining) }}<template
           v-if="state.gps.eta != null">, {{ fmtDur(state.gps.eta) }}</template><template
-          v-if="state.gps.queue"> to the next stop</template></span>
+          v-if="state.gps.queue"> {{ t('map.stops.next') }}</template></span>
         <span v-if="state.gps.routeError && !routePts.length" class="gps-warn" :title="state.gps.routeError">{{ t('map.noRoadRouteHeadingStraight') }}</span>
         <span v-else-if="state.gps.avoidHighways && state.gps.avoided === false && routePts.length" class="gps-warn"
               :title="t('map.onlyAMotorwayReachesThis')">{{ t('map.noRouteWithoutHighways') }}</span>
@@ -378,9 +378,9 @@
           <span class="stop-name" :title="fmtLatLon(s.lat, s.lon)">{{ s.name || fmtLatLon(s.lat, s.lon) }}</span>
           <span v-if="stopRows && stopRows[i].dist != null" class="gps-dist">{{ fmtMiles(stopRows[i].dist) }}<template
             v-if="stopRows[i].dur != null">, {{ fmtDur(stopRows[i].dur) }}</template></span>
-          <button class="map-btn small stop-btn" :disabled="i === 0" title="Earlier" @click="moveStopAt(i, -1)">&#9650;</button>
-          <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" title="Later" @click="moveStopAt(i, 1)">&#9660;</button>
-          <button class="map-btn small stop-btn" title="Remove this stop" @click="removeStopAt(i)">&#10005;</button>
+          <button class="map-btn small stop-btn" :disabled="i === 0" :title="t('map.stops.earlier')" @click="moveStopAt(i, -1)">&#9650;</button>
+          <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" :title="t('map.stops.later')" @click="moveStopAt(i, 1)">&#9660;</button>
+          <button class="map-btn small stop-btn" :title="t('map.stops.remove')" @click="removeStopAt(i)">&#10005;</button>
         </div>
         <div class="gps-stop">
           <span class="stop-num dest">&#9873;</span>
@@ -389,8 +389,8 @@
             v-if="stopRows[stops.length].dur != null">, {{ fmtDur(stopRows[stops.length].dur) }}</template></span>
         </div>
         <div class="gps-stop">
-          <button class="map-btn small" @click="clearStops">Clear stops</button>
-          <span v-if="state.gps.avoidHighways && !state.gps.queue" class="gps-warn">Avoid highways does not apply to an add-on's route through waypoints</span>
+          <button class="map-btn small" @click="clearStops">{{ t('map.stops.clear') }}</button>
+          <span v-if="state.gps.avoidHighways && !state.gps.queue" class="gps-warn">{{ t('map.stops.addonHighways') }}</span>
         </div>
       </div>
     </div>
@@ -435,7 +435,7 @@
       <div v-if="!areaAsk.plan" class="confirm-where">{{ t('map.workingOutWhatItNeeds') }}</div>
       <template v-else-if="areaAsk.plan.ok">
         <div class="confirm-where"><template v-if="areaAsk.plan.km != null">{{ t('map.ofRoute', { fmtMiles: fmtMiles(areaAsk.plan.km * 1000) }) }}
-          </template><span data-area-estimate>{{ areaEstimate || "Download details are unavailable. Try again when the translations load." }}</span></div>
+          </template><span data-area-estimate>{{ areaEstimate || criticalText('map.preCacheDetailsUnavailable', 'Download details are unavailable. Try again when the translations load.') }}</span></div>
         <div v-for="hst in areaHosts" :key="hst[0]" class="area-host">{{ t('map.requests', { hst: hst[0], hst2: hst[1].toLocaleString() }) }}<template
           v-if="hst[2] > 1"> {{ t('map.aboutDaysItsDailyLimit', { Math: Math.ceil(hst[2]) }) }}</template></div>
         <div v-if="areaAsk.plan.excluded && areaAsk.plan.excluded.length" class="confirm-warn">{{ t('map.notIncludedTheseSourcesAre', { areaAsk: areaAsk.plan.excluded.join(", ") }) }}</div>
@@ -1463,7 +1463,7 @@ pollAir()
 onUnmounted(() => clearInterval(airTimer))
 const airMarkers = computed(() => {
   if (!airOn.value || !airFeature.value) return []
-  return ma.markers(airItems.value, view.value.z, screen, onScreen)
+  return ma.markers(airItems.value, view.value.z, screen, onScreen, t)
 })
 // Nearest for the car (finder.lua: its kind, the GPS, the message saying where)
 function nearestStation() {
@@ -2085,11 +2085,11 @@ const stopMarkers = computed(() => {
 // nothing written, said, and the page polls the GPS's state at once.
 function sendGps(points, gps, then) {
   const call = st.routeCall(points, st.currentRev(state.value))
-  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? "The GPS is not ready yet" : "Not a place on the map"); poll(); return }
+  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? translatedNotice('map.stops.notReady') : translatedNotice('map.stops.invalidPlace')); poll(); return }
   gpsWrites++
   engineLua(call, r => {
     if (!r || !r.ok) {
-      showToast((r && r.error) || "The GPS could not take the stops")
+      showToast((r && r.error) || translatedNotice('map.stops.rejected'))
       if (r && r.stale) poll()
       return
     }
@@ -2107,7 +2107,7 @@ function addStopAt(lat, lon, name) {
   const g = state.value.gps
   const r = st.addStop(stops.value, { lat, lon: mm.wrapLon(lon), name }, g)
   if (r.error) { showToast(r.error); return }
-  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(`Stop ${r.stops.length} added`))
+  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(translatedNotice('map.stops.added', { stop: r.stops.length })))
 }
 function gpsDest() { const g = state.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
 function removeStopAt(i) { if (state.value.gps) sendRoute(st.removeStop(stops.value, i), gpsDest()) }
