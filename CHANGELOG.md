@@ -4,6 +4,8 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+- With standalone paths enabled, walking and cycling routes tagged as lit in OpenStreetMap get lamps beside the path. Nearby mapped lamps take priority.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**

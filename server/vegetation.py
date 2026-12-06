@@ -334,7 +334,7 @@ class Vegetation:
         import standalonepaths
         self._standalone_paths = standalonepaths.enabled()
         if self.dir and self._standalone_paths:
-            self.dir = os.path.join(self.dir, "standalone-paths-v5")  # individual trees use their trunk position
+            self.dir = os.path.join(self.dir, "standalone-paths-v6")  # reserve the ground at lit path lamp sites
         self._mem = OrderedDict()
         self._lock = threading.Lock()
         self._cell_locks = {}
@@ -569,10 +569,13 @@ class Vegetation:
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
         if self._standalone_paths:
             import pathlayout
-            path_frame, _, path_parts = pathlayout.cell_parts(
+            path_frame, path_box, path_parts = pathlayout.cell_parts(
                 cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
             paths.frame = path_frame
-            paths.blockers = tuple((xy, width / 2) for _, xy, width, _ in path_parts)
+            import pedestrianlighting
+            sites = pedestrianlighting.path_sites(path_parts, road_cells, path_box, path_frame, self.md)
+            paths.blockers = tuple(pathlayout.blockers(path_parts)) + tuple(
+                (np.array([[x - .15, y], [x + .15, y]]), .35) for _, x, y, _, _ in sites)
         tops = np.zeros(h.shape, bool)
         k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
         for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):

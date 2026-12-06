@@ -44,11 +44,15 @@ def finish_props(rows, frame, box, cells, urban=None, widths=None, *, path_parts
         return rows
     if path_parts is None:
         path_parts = parts(frame, box, cells, urban, widths)
-    blockers = [(xy, width / 2) for _, xy, width, _ in path_parts]
-    return clear_props(rows, blockers)
+    return clear_props(rows, [(xy, width / 2) for _, xy, width, _ in path_parts])
 
 
 def parts(frame, box, cells, urban=None, widths=None, quick=False):
     if not enabled():
         return []
-    return pathlayout.parts(frame, box, cells, urban, widths, quick)
+    return surface_parts(pathlayout.parts(frame, box, cells, urban, widths, quick))
+
+
+def surface_parts(path_parts):
+    return [(part.fid, xy, part.width, part.material)
+            for part in path_parts for _, _, xy in part.runs]

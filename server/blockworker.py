@@ -2396,6 +2396,15 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     radar_props, P.speed_traps = radars.tile_rows(frame, box, _s.md, elev, _s.widths, urban)
     if radar_props:
         props = (props or []) + radar_props
+    import standalonepaths
+    if items is not None and standalonepaths.enabled():
+        import pathlayout
+        import pedestrianlighting
+        layout = pathlayout.parts(frame, box, cells, urban, _s.widths)
+        path_parts = standalonepaths.surface_parts(layout)
+        props.extend(pedestrianlighting.tile_rows(layout, cells, frame, box, _s.md, drawn,
+            props, mapped_lamps, rings, clearance[0] if clearance else None, near_roads,
+            poleprofiles.lamp_country_selector(pole_profile, frame)))
     import racedig                  # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
     racedig.tile_clear(frame, cells, props, wires, elev, _s.md)
     P.signs = signs
@@ -2410,7 +2419,6 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             oil_wells = [r for r, hit in zip(oil_wells, bands.points([r[:2] for r in oil_wells])) if not hit]
         if turbine_rows:
             turbine_rows = [r for r, hit in zip(turbine_rows, bands.points([(r["x"], r["y"]) for r in turbine_rows])) if not hit]
-    import standalonepaths
     props = standalonepaths.finish_props(props, frame, box, cells, urban, _s.widths, path_parts=path_parts)
     P.bld, P.props, P.wires, P.park, P.fuel, P.fuel_pads = bld, props, wires, park, fuel, fuel_pads
     P.fuel_tried = fuel_tried
