@@ -792,7 +792,8 @@ POLE_LAMP_EVERY = {"trunk", "primary", "secondary"}
 
 
 def lamp_stride():
-    return 2 if os.environ.get("BNE_HALF_STREET_LAMPS") == "on" else 1
+    half_density = os.environ.get("BNE_HALF_STREET_LAMPS") == "on"
+    return 2 if half_density else 1
 
 
 def pole_lamp(cls, k, region, stride=1):

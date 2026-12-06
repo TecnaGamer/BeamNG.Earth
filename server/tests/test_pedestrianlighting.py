@@ -191,8 +191,10 @@ class LightingTest(unittest.TestCase):
         with patch.dict(os.environ, BNE_STRICT_LIGHTING="off", BNE_PEDESTRIAN_LIGHTING="on"):
             self.assertTrue(lighting.enabled())
             self.assertFalse(furniture.strict_lighting())
-        self.assertEqual(experimental.env_for({"strictOsmLighting":True}), {"BNE_STRICT_LIGHTING":"on"})
-        self.assertEqual(experimental.env_for({}), {})
+        defaults = experimental.default_env()
+        self.assertEqual(experimental.env_for({"strictOsmLighting": True}), {**defaults, "BNE_STRICT_LIGHTING": "on"})
+        self.assertNotIn("BNE_PEDESTRIAN_LIGHTING", defaults)
+        self.assertNotIn("BNE_STRICT_LIGHTING", defaults)
 
     def test_road_builder_keeps_lighting_independent_of_path_coverage(self):
         import roads
