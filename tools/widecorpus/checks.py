@@ -264,8 +264,11 @@ def ray_height(tri, pts, ref=None):
 # is the median of the centred window i-h..i+h, h = min(SAG_HALF, i, n-1-i): 31 samples (60 m) in the run's interior,
 # shrinking symmetrically at the run's ends (h = 0 at the end sample itself, whose dip is then 0). The window is always
 # odd, so the median is the middle of the sorted window, no averaging; a constant grade gives a dip of exactly 0.
+# Heights are rounded to whole millimetres first (np.rint, half to even) and the dips are integer differences of
+# those, so the > 100 mm test does not move with the vertical datum (no float subtraction at the threshold).
+# Only ground and bridge samples are scored: a tunnel floor (its own track) is neither an anchor nor scored.
 SAG_HALF = 15           # samples each side of the running median (2 m spacing: +-30 m, a 60 m window)
-SAG_DIP_M = .10         # m below the running median that counts (profile_sag_over_10cm)
+SAG_DIP_MM = 100        # whole mm below the running median that count (profile_sag_over_10cm: > 100 mm)
 SAG_NEAR_M = 50.        # m plan distance to a structure sample (on a deck, or on the ground under a soffit)
 
 
@@ -323,7 +326,7 @@ def near_points(points, anchors, radius):
 def lane_metrics(source, quad, terrain, tops, soffits, floors):
     """Per-tile lane measurements. profile_sag_* (tq358) are always emitted, even with no lanes, so an absent key is a
     result from before the class, never a 0: profile_sag_samples = profile samples within SAG_NEAR_M (plan) of a
-    structure sample, profile_sag_over_10cm = those with a dip > SAG_DIP_M, profile_sag_max_m = their largest dip
+    structure sample (tunnel floors excluded), profile_sag_over_10cm = those with a dip > SAG_DIP_MM, profile_sag_max_m = their largest dip
     (m, 4 decimals, 0 when none; report only)."""
     counts = Counter()
     counts["profile_sag_over_10cm"] = 0
@@ -363,8 +366,9 @@ def lane_metrics(source, quad, terrain, tops, soffits, floors):
     dips, dip_at = [], []
     for track in tracks.values():
         s,z,b,ix = np.asarray(sorted(track)).T
+        mm = np.rint(z*1000)                                 # (whole mm: the dips below are exact integers)
         for run in profile_runs(s, z):
-            dips.append(sag_reference(z[run])-z[run])
+            dips.append(sag_reference(mm[run])-mm[run])
             dip_at.append(ix[run].astype(np.int64))
         adjacent = np.diff(s)==2
         counts["grade_over_15pct"] += int(((np.abs(np.diff(z))>.30)&adjacent).sum())
@@ -378,10 +382,11 @@ def lane_metrics(source, quad, terrain, tops, soffits, floors):
         # structures: lane samples on a deck (a bridge line with a deck under it) or on the ground under a soffit
         structure = ((levels=="bridge") & np.isfinite(height)) | under
         dip, at = np.concatenate(dips), np.concatenate(dip_at)
-        near = near_points(pts, pts[structure], SAG_NEAR_M)[at]
+        # (scored: ground and bridge samples only; a tunnel floor beside a bridge is not this class's scope)
+        near = near_points(pts, pts[structure], SAG_NEAR_M)[at] & (levels[at] != "tunnel")
         counts["profile_sag_samples"] = int(near.sum())
-        counts["profile_sag_over_10cm"] = int(((dip>SAG_DIP_M) & near).sum())
-        counts["profile_sag_max_m"] = round(float(np.max(dip[near], initial=0.)), 4)
+        counts["profile_sag_over_10cm"] = int(((dip > SAG_DIP_MM) & near).sum())
+        counts["profile_sag_max_m"] = round(float(np.max(dip[near], initial=0.))/1000, 4)
     for road in source:
         if road["level"]!="bridge":
             continue
