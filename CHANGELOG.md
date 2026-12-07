@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- **The uncompressed road-tile mirror (`mapdata-mirror`) should no longer grow unboundedly on Windows or under worker processes.** Mapped `pack.bin` files are now opened with delete sharing on Windows, pruning counts only bytes actually freed and sweeps orphaned `pack.bin` folders left without an `ok` marker, and pool worker writes trigger the throttled mirror prune through a shared `.pruned` stamp. Covered by server unit tests; not confirmed in the game yet.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**

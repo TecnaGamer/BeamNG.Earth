@@ -76,6 +76,7 @@ import overture
 import pmtiles
 import rangeread
 import revisit
+import revisitpack
 import levelways
 import roadsmooth
 import staging
@@ -1883,21 +1884,30 @@ class MapData:
     _mirror_lock = threading.Lock()
 
     def _mirror_note(self, nbytes):
-        """Count what this process wrote; every MIRROR_MB / 8 of it, the mirror cut back to MIRROR_MB. Only in the
-        server's own process: every worker process walked the whole mirror (~100k files) at its first write, several
-        at once on a first visit, on the server's few CPUs while the world loaded (2026-10-30); earthd prunes it at
-        its start too (prune_own_caches)."""
-        import multiprocessing
-        if multiprocessing.current_process().name != "MainProcess":
+        """Count what this process wrote; every MIRROR_MB / 8 of it, cut the mirror back to MIRROR_MB. A shared
+        .pruned stamp in mapdata-mirror serializes the walk across processes (worker pools write most layers in a
+        session, so skipping non-MainProcess writers let the mirror grow unbounded across long runs)."""
+        if MIRROR_MB <= 0:
             return
         with MapData._mirror_lock:
             MapData._mirror_written += nbytes
             now = time.monotonic()
-            # (at most every MIRROR_PRUNE_S: each prune walks the whole mirror, as dem.Dem's)
             if MapData._mirror_written < MIRROR_MB * 1e6 / 8 or now - MapData._mirror_pruned < MIRROR_PRUNE_S:
                 return
             MapData._mirror_written, MapData._mirror_pruned = 0, now
-        # (beside the write: the walk stat()s every file, 0.5-1 s on a desktop, in the block build that wrote)
+        mark = os.path.join(self.cache_dir, "mapdata-mirror", ".pruned")
+        try:
+            if time.time() - os.path.getmtime(mark) < MIRROR_PRUNE_S:
+                return
+        except OSError:
+            pass
+        try:
+            os.makedirs(os.path.dirname(mark), exist_ok=True)
+            with open(mark, "ab"):
+                pass
+            os.utime(mark)
+        except OSError:
+            pass
         threading.Thread(target=self._mirror_prune, daemon=True, name="mapdata-mirror-prune").start()
 
     def _mirror_prune(self):
@@ -2363,51 +2373,105 @@ def _pack(path, arrays):
 
 def _unpack(path, header):
     """{name: array} of a PACK_FILE (its header): views of one read-only mapping, the small ones (MIRROR_SMALL)
-    copied into memory as a plain load gave them (writable)."""
+    copied into memory as a plain load gave them (writable). Opened with FILE_SHARE_DELETE so held mappings do not
+    block unlink where the OS permits."""
     import mmap
-    with open(path, "rb") as fh:
-        size = os.fstat(fh.fileno()).st_size
-        mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) if size else None
-    out = {}
-    for n, descr, shape, off in header:
-        dt = np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
-        count = int(np.prod(shape)) if shape else 1
-        nbytes = count * dt.itemsize
-        if off + nbytes > size:
-            raise ValueError(f"mapdata mirror: {n} past the end of {path}")
-        if nbytes == 0 or mm is None:
-            a = np.empty(shape, dt)
-        else:
-            a = np.frombuffer(mm, dt, count, off).reshape(shape)
-            if nbytes <= MIRROR_SMALL:
-                a = a.copy()
-        out[n] = a
+    fd = revisitpack._open_read(path)
+    try:
+        size = os.fstat(fd).st_size
+        mm = mmap.mmap(fd, 0, access=mmap.ACCESS_READ) if size else None
+    finally:
+        os.close(fd)
+    out, kept = {}, False
+    try:
+        for n, descr, shape, off in header:
+            dt = np.lib.format.descr_to_dtype(descr if isinstance(descr, str) else [tuple(x) for x in descr])
+            count = int(np.prod(shape)) if shape else 1
+            nbytes = count * dt.itemsize
+            if off + nbytes > size:
+                raise ValueError(f"mapdata mirror: {n} past the end of {path}")
+            if nbytes == 0 or mm is None:
+                a = np.empty(shape, dt)
+            else:
+                a = np.frombuffer(mm, dt, count, off).reshape(shape)
+                if nbytes <= MIRROR_SMALL:
+                    a = a.copy()
+                else:
+                    kept = True
+            out[n] = a
+    except BaseException:
+        if mm is not None:
+            mm.close()
+        raise
+    if mm is not None and not kept:
+        mm.close()
     return out
+
+
+def _remove_mirror_entry(dpath):
+    """Evict a mirror folder (unlinking 'ok' so readers stop using it, plus any unmapped payload files) and return
+    whatever bytes remain on disk (e.g. a pack.bin still mapped on Windows, swept once unmapped)."""
+    try:
+        names = os.listdir(dpath)
+    except OSError:
+        return 0
+    for fn in sorted(names, key=lambda x: (x != "ok", x)):
+        p = os.path.join(dpath, fn)
+        try:
+            if os.path.isdir(p) and not os.path.islink(p):
+                _remove_mirror_entry(p)
+            else:
+                os.remove(p)
+        except OSError:
+            pass
+    try:
+        os.rmdir(dpath)
+        return 0
+    except OSError:
+        pass
+    if not os.path.exists(dpath):
+        return 0
+    try:
+        return sum(os.path.getsize(os.path.join(dpath, f)) for f in os.listdir(dpath)
+                   if os.path.isfile(os.path.join(dpath, f)))
+    except OSError:
+        return 0
 
 
 def prune_mirror(cache_dir):
     """The uncompressed mirror cut back to 80 % of MIRROR_MB when over it, the least recently written folders first
-    (a process's writes, and earthd at start: a session that only reads it never pruned it)."""
+    (only subtracting bytes actually freed on disk, and counting/sweeping orphaned pack.bin folders whose 'ok' was
+    unlinked earlier while a Windows mapping held pack.bin)."""
     root = os.path.join(cache_dir, "mapdata-mirror")
     entries, total = [], 0
     for dirpath, dirnames, filenames in os.walk(root):
-        if "ok" in filenames:
+        if dirpath.endswith(".tmp"):
+            dirnames[:] = []
+            continue
+        has_ok = "ok" in filenames
+        has_orphan = not has_ok and not dirnames and any(
+            f == PACK_FILE or f.endswith((".npy", ".zst")) for f in filenames)
+        if has_ok or has_orphan:
             try:
                 n = sum(os.path.getsize(os.path.join(dirpath, f)) for f in filenames)
-                entries.append((os.path.getmtime(os.path.join(dirpath, "ok")), n, dirpath))
+                mt = os.path.getmtime(os.path.join(dirpath, "ok")) if has_ok else 0.0
+                entries.append((mt, n, dirpath))
                 total += n
             except OSError:
                 pass
             dirnames[:] = []
-    if total <= MIRROR_MB * 1e6:
+    cap = MIRROR_MB * 1e6
+    if total <= cap:
         return 0
-    import shutil
+    target = 0.8 * cap
     removed = 0
     for _, n, dpath in sorted(entries):
-        shutil.rmtree(dpath, ignore_errors=True)
-        total -= n
-        removed += 1
-        if total <= 0.8 * MIRROR_MB * 1e6:
+        left = _remove_mirror_entry(dpath)
+        freed = max(0, n - left)
+        total -= freed
+        if left == 0 and not os.path.exists(dpath):
+            removed += 1
+        if total <= target:
             break
     return removed
 
