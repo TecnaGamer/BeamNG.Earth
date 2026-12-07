@@ -168,12 +168,14 @@ class StandalonePathsTest(unittest.TestCase):
                                 group=np.full(2, vegetation.G_SHRUB))
         blockers = [(xy, w / 2) for _, xy, w, _ in self.parts(f)]
         self.assertEqual(vegetation._off_paths(items, FRAME, blockers).tolist(), [False, True])
-        on = vegetation.Vegetation(None, "cache").dir
+        from test_vegetation import FakeMapData, KEY
+        md = FakeMapData()
+        on = vegetation.Vegetation(md, "cache")._path(KEY.x, KEY.y)
         with patch.dict(os.environ, BNE_STANDALONE_PATHS="off"):
             paintlist.clear()
             np.testing.assert_array_equal(surface.photo_roads(rgb, FRAME, 0, 0, 32, [f]), rgb)
             np.testing.assert_array_equal(surface.paint_roads(lawn, LAT + y / M_LAT, LON + x / M_LON, [f], 1.), lawn)
-            self.assertNotEqual(vegetation.Vegetation(None, "cache").dir, on)
+            self.assertNotEqual(vegetation.Vegetation(md, "cache")._path(KEY.x, KEY.y), on)
 
     def test_tree_on_a_promenade_removed_by_cell_builder(self):
         from test_vegetation import FakeMapData, KEY
@@ -217,11 +219,13 @@ class StandalonePathsTest(unittest.TestCase):
             with revisit.scope() as attempt:
                 provisional = veg.cell(KEY)
             self.assertFalse(attempt.complete)
-            self.assertFalse(veg.ready(KEY))
+            self.assertTrue(veg.is_short(KEY))
             self.assertFalse(cache_path.exists())
 
             neighbour_ready = True
-            complete = veg.cell(KEY)
+            with patch.object(vegetation, "SHORT_RETRY_S", -1.):
+                self.assertFalse(veg.ready(KEY))
+                complete = veg.cell(KEY)
             self.assertEqual(np.count_nonzero(provisional.kind == vegetation.KIND_TREE),
                              np.count_nonzero(complete.kind == vegetation.KIND_TREE) + 1)
             self.assertTrue(cache_path.is_file())
@@ -408,6 +412,23 @@ class StandalonePathsTest(unittest.TestCase):
             build.assert_called_once_with(KEY.x, KEY.y)
             self.assertTrue(old.exists())
             self.assertTrue(Path(v._path(KEY.x, KEY.y)).exists())
+
+    def test_neighbour_tile_building_blocks_only_the_intersecting_driveway(self):
+        import mapgeom
+        from test_worldprops import FakeMD, FRAME as frame, box, feats
+        street = [(np.array([[-50., -12.], [100., -12.]]), 4., "residential", True)]
+        house = buildings.plan(rect(20, 3, 12, 9), {"class": "house"}, 0, 53.7, 17.5)
+        house.wall = None
+        for x, min_h, expected in ((26, 0, 0), (60, 0, 1), (26, 4, 1)):
+            obstacles = feats("buildings", [
+                ("home", box(26, 7.5, 12, 9), {"min_height": 0.}),
+                ("other", box(x, -4, 12, 4), {"min_height": min_h}),
+            ], mapgeom.POLYGON)
+            rings = buildings.neighbour_drive_rings(frame, 0, 0, FakeMD({"buildings": obstacles}), ())
+            self.assertEqual(len(rings), int(min_h == 0))
+            drives = []
+            buildings.doors([(house, 0., 0.)], street, 0., 0., drives, drive_rings=rings)
+            self.assertEqual(len(drives), expected)
 
     def test_infer_house_access_only_on_a_local_street_without_existing_access(self):
         street = np.array([[-50., 6.], [100., 6.]])

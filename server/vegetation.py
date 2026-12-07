@@ -643,7 +643,7 @@ class Vegetation:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
         if self._standalone_paths:
-            ident["standalone-paths-v6"] = getattr(self.surface, "urban", None) is not None
+            ident["standalone-paths-v7"] = getattr(self.surface, "urban", None) is not None
         return ident
 
     def _folder(self):

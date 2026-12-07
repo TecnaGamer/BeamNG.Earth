@@ -346,7 +346,7 @@ class PinnedOsmTagsTest(tj.JoinAtDecodeTest if tj is not None else unittest.Test
         self.addCleanup(md.close)
         md.rail_tags = md.lane_tags = md.station_tags = None
         md.layer_arrays = lambda key, layer, kind="demand": (dict(self.files_by_cell[tj.mapdata._key(key)]), True)
-        md.osmtags = mock.Mock(cell=mock.Mock(side_effect=OSError("no Layercake here")),
+        md.osmtags = mock.Mock(versioned_cell=mock.Mock(side_effect=OSError("no Layercake here")),
                                highway_geometry=lambda *a, **k: {})
         return md, t
 
