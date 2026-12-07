@@ -6130,6 +6130,18 @@ def _nearest_building_footprint(items, x0, y0, px, py, model_major_m):
     return best[2], best[3]
 
 
+def _model_footprints(items, cx, cy, radius, x0, y0):
+    kept, replaced = [], []
+    for item in items:
+        spec = item[0]
+        c = spec.ring.mean(0) + (x0, y0)
+        if spec.cls != "toll_booth" and dnp.sq(c[0] - cx) + dnp.sq(c[1] - cy) <= radius * radius:
+            replaced.append(item)
+        else:
+            kept.append(item)
+    return kept, replaced
+
+
 def _suppress_under_models(items, radii, x0, y0):
     """items (tile_buildings', rings relative to (x0, y0)) with every footprint whose centre falls inside one
     of radii's circles dropped: a baked 3dmr.eu model (_custom_tile_entries' radii, [(id, cx, cy, radius)]
@@ -6144,22 +6156,10 @@ def _suppress_under_models(items, radii, x0, y0):
 
     log = logging.getLogger("earthd.buildings")
     for cid, cx, cy, r in radii:
-        kept = []
-        n = 0
-        for it in items:
-            spec = it[0]
-            c = spec.ring.mean(0) + (x0, y0)
-            if (
-                spec.cls != "toll_booth"
-                and dnp.sq(c[0] - cx) + dnp.sq(c[1] - cy) <= r * r
-            ):
-                n += 1
-                continue
-            kept.append(it)
-        items = kept
-        if n:
+        items, replaced = _model_footprints(items, cx, cy, r, x0, y0)
+        if replaced:
             log.info(
-                "3dmr model %s: suppressed %d procedural building(s) under it", cid, n
+                "3dmr model %s: suppressed %d procedural building(s) under it", cid, len(replaced)
             )
     return items
 
@@ -6334,6 +6334,7 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
     tex_vfs_dir = vfs_dir.rsplit("/", 1)[0] + "/threedmr_cache"
     log.info("3dmr: baking %d custom model(s) in tile", len(custom))
     entries, radii = [], []
+    unclaimed = items if origin is not None and threedmr.lod_enabled() else None
     for c in custom:
         cid = c["id"]
         try:
@@ -6387,6 +6388,17 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     tilt = threedmr.bridge_tilt(surf, _ground_at, cid, road_ends=ends)
                 else:
                     log.warning("3dmr model %s: bridge without a deck to drive on", cid)
+            cx, cy = c["xy"]
+            pos_xy = [round(float(cx), 2), round(float(cy), 2), 0.0]
+            radius = min(max(max(dx, dy) / 2.0 + SUPPRESS_MARGIN_M, SUPPRESS_MIN_M), SUPPRESS_MAX_M)
+            procedural_lod = None
+            if unclaimed is not None:
+                remaining, replaced = _model_footprints(unclaimed, cx, cy, radius, *origin)
+                if replaced and not is_bridge and len(pos) <= threedmr.SPLIT_VERTEX_TRIGGER:
+                    mesh = build(replaced, lite=True)
+                    if mesh is not None and len(mesh[0]) <= threedmr.SPLIT_VERTEX_LIMIT:
+                        local = mesh[0] + [origin[0] - pos_xy[0], origin[1] - pos_xy[1], 0.]
+                        procedural_lod = (local, *mesh[1:])
             pngs = [_tex_to_png(t[0], t[1]) for t in textures]
             factors = [t[2] for t in textures]
             has_alphas = [t[3] for t in textures]
@@ -6406,6 +6418,7 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     alpha_cutoff=alpha_cutoffs[0],
                     tex_cache_dir=cache_dir,
                     tilt=tilt,
+                    procedural_lod=procedural_lod,
                 )
             else:
                 res = threedmr.write_model(
@@ -6422,12 +6435,12 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     alpha_cutoff=alpha_cutoffs,
                     tex_cache_dir=cache_dir,
                     tilt=tilt,
+                    procedural_lod=procedural_lod,
                 )
             # a mesh over Torque's 16-bit IBO limit (threedmr.SPLIT_VERTEX_TRIGGER) comes back as several
             # sections (threedmr.write_model's "sections"), each its own TSStatic entry at the same pos -
             # a model with none (the common case) is just [res] itself
             sections = res.get("sections", [res])
-            pos_xy = [round(float(c["xy"][0]), 2), round(float(c["xy"][1]), 2), 0.0]
             plate = None
             if surf is not None:
                 try:
@@ -6476,11 +6489,9 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     cid,
                     res["support_dz"],
                 )
-            radius = min(
-                max(max(dx, dy) / 2.0 + SUPPRESS_MARGIN_M, SUPPRESS_MIN_M),
-                SUPPRESS_MAX_M,
-            )
-            radii.append((cid, float(c["xy"][0]), float(c["xy"][1]), radius))
+            radii.append((cid, float(cx), float(cy), radius))
+            if unclaimed is not None:
+                unclaimed = remaining
         except threedmr.UnsupportedModelError:
             pass  # already logged (threedmr.gltf_mesh): not a transient failure, no revisit.fault()
         except Exception:

@@ -556,7 +556,8 @@ LOD_TOP_SIZE = 2.0          # px: the size of the one (or the last, coarsest) de
 @profile_step('Native shape encoding')
 def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2=None,
            tangent_uvs=None, object_name="tile", tri_materials=None, colors=None, collision_only=False, lods=None,
-           collisions=None, close=False, open_tris=None, packed=None, parts=None, split_drawn=False, unaligned=None):
+           collisions=None, close=False, open_tris=None, packed=None, parts=None, split_drawn=False, unaligned=None,
+           min_detail_px=LOD_TOP_SIZE):
     """Shape bytes for one static mesh, laid out exactly as the engine writes a compiled
     Collada file with the same geometry.
 
@@ -575,7 +576,7 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     lods: coarser detail levels of the same object, the engine's own camera LOD (TSShapeInstance picks the finest
     detail whose size is at most the shape's projected size in pixels): a list of (size_px, dict of positions, tris
     and optional uvs / tri_materials / colors, same material list), sizes falling, the last one drawn down to
-    LOD_TOP_SIZE px. The main mesh is drawn from lods[0]'s size up: lods=[(300, lite)] draws the full mesh while the
+    min_detail_px (default LOD_TOP_SIZE). The main mesh is drawn from lods[0]'s size up: lods=[(300, lite)] draws the full mesh while the
     shape spans 300 px or more, the lite one below.
     collisions: the shape's collision as separate meshes beside the drawn one, [(positions, tris, tri_materials or
     None)] (the same material list): objects "Colmesh<k>" in a "Collision-1" detail (each a null mesh in the drawn
@@ -658,7 +659,7 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     for Pc, Tc, TMc in (collisions or []):
         cols.extend(detail(dict(positions=Pc, tris=Tc, tri_materials=TMc)))
 
-    sizes = [float(size) for size, _ in (lods or [])] + [LOD_TOP_SIZE]
+    sizes = [float(size) for size, _ in (lods or [])] + [float(min_detail_px)]
     smallest_visible = len(sizes) - 1
     fast.require(572, "mesh_slots")
     names, slots = fast._ef.mesh_slots(object_name, [len(level) for level in levels], len(cols), collision_only)
@@ -702,7 +703,7 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
         "details": details,
     }
     out = bytearray()
-    for v in (LOD_TOP_SIZE, smallest_visible, radius, radius, centre, bounds):
+    for v in (float(min_detail_px), smallest_visible, radius, radius, centre, bounds):
         _pack(out, v)       # smallestVisibleSize/DL, radius, tubeRadius
     for name in SHAPE_VECTORS:
         n, size, data = shape_vecs.get(name, _empty(SHAPE_VECTOR_ELEM[name]))

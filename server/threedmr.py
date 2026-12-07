@@ -59,17 +59,18 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 29  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
-# walkway bridges under it left out too)
+# walkway bridges under it left out too; 30: optional per-model visual detail, using the procedural mesh it replaces)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
 ENABLE_ENV = "BNE_3DMR"
+LOD_ENV = "BNE_3DMR_LOD"
 NO_YAW_ENV = "BNGE_3DMR_NO_YAW"  # set: skip osm_yaw's OSM lookup entirely, model placed as downloaded
 # (a fallback if OSM is unreachable from a session)
 NO_REPOSITION_ENV = "BNGE_3DMR_NO_REPOSITION"  # set: skip model_position's OSM-polygon level and buildings.
@@ -226,6 +227,12 @@ def _cached_json(path, url, iface, timeout, what):
 def enabled():
     """Are the 3dmr.eu models on (ENABLE_ENV not "off")?"""
     return os.environ.get(ENABLE_ENV, "on") != "off"
+
+
+def lod_enabled():
+    import revisit
+
+    return revisit.switch_on(LOD_ENV)
 
 
 def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):
@@ -2292,6 +2299,30 @@ def split_mesh(positions, tris, uvs, normals, tri_materials, limit=SPLIT_VERTEX_
     return sections
 
 
+def _model_lod(tris, tri_materials, png_bytes, procedural):
+    """Marshal the used geometry and unique decoded texture sizes to the native detail policy."""
+    pngs = png_bytes if isinstance(png_bytes, (list, tuple)) else [png_bytes]
+    slots = np.unique(tri_materials) if tri_materials is not None else [0]
+    seen, texels = set(), 0
+    for slot in slots:
+        png = pngs[int(slot)]
+        if png:
+            digest = hashlib.sha256(png).digest()
+            if digest not in seen:
+                try:
+                    with Image.open(io.BytesIO(png)) as img:
+                        texels += img.width * img.height
+                except (OSError, Image.DecompressionBombError):
+                    return cdae.LOD_TOP_SIZE, None
+                seen.add(digest)
+    kernel = getattr(fast._ef, "model_lod_sizes", None)
+    if not callable(kernel):
+        raise fast.NativeMissing("BNE_3DMR_LOD needs the model_lod_sizes kernel. " + fast.REBUILD)
+    _, _, old_tris, old_materials, _, _ = procedural
+    minimum, switch = kernel(len(tris), len(slots), texels, len(old_tris), len(np.unique(old_materials)))
+    return minimum, (switch, procedural) if switch else None
+
+
 def _write_section(
     out_dir,
     name_id,
@@ -2305,6 +2336,8 @@ def _write_section(
     alpha_cutoff,
     force_multi=False,
     tex_cache_dir=None,
+    min_detail_px=cdae.LOD_TOP_SIZE,
+    lod=None,
 ):
     """One section's worth of write_model's own write: threedmr_<name_id>.cdae (+ its texture(s)), named
     exactly as write_model always has for an unsplit model (force_multi False, name_id the model_id itself -
@@ -2317,7 +2350,27 @@ def _write_section(
     _persistent_png_dir(tex_cache_dir) (write_persistent_png) instead of out_dir, under the same names as
     always; the .cdae always goes into out_dir either way (it is re-created by the revisit cache on a later
     visit, unlike a texture)."""
-    shape_name = f"threedmr_{name_id}.cdae"
+    def write_shape(materials, tri_mats):
+        name = f"threedmr_{name_id}.cdae"
+        opts = dict(normals=normals, uvs=uvs, material=materials, tri_materials=tri_mats,
+                    object_name=materials if isinstance(materials, str) else materials[0])
+        if lod is not None:
+            switch, (pos, uv, faces, ids, names, colors) = lod
+            near = [materials] if isinstance(materials, str) else list(materials)
+            all_materials = near + [m for m in names if m not in near]
+            remap = np.asarray([all_materials.index(m) for m in names], np.int64)
+            opts.update(material=all_materials, tri_materials=tri_mats if tri_mats is not None else np.zeros(len(tris), np.int64),
+                        lods=[(switch, dict(positions=pos, tris=faces, uvs=uv, tri_materials=remap[ids], colors=colors))])
+        if lod is not None or min_detail_px != cdae.LOD_TOP_SIZE:
+            data = cdae.encode(P, tris, min_detail_px=min_detail_px, **opts)
+            digest = hashlib.sha256(data).hexdigest()[:16]
+            name = f"threedmr_{name_id}_lod_{digest}.cdae"
+            with staging.staged_write(os.path.join(out_dir, name)) as tmp:
+                with open(tmp, "wb") as f:
+                    f.write(data)
+        else:
+            cdae.write(os.path.join(out_dir, name), P, tris, close=False, **opts)
+        return name
 
     def write_tex(tex_name, png):
         if tex_cache_dir is not None:
@@ -2328,16 +2381,7 @@ def _write_section(
     multi = force_multi or isinstance(png_bytes, (list, tuple))
     if not multi:
         material = f"threedmr_{name_id}"
-        cdae.write(
-            os.path.join(out_dir, shape_name),
-            P,
-            tris,
-            normals=normals,
-            uvs=uvs,
-            material=material,
-            object_name=material,
-            close=False,            # (a placed 3dmr model, as made: not Earth's geometry)
-        )
+        shape_name = write_shape(material, None)
         result = {"shape": shape_name, "texture": None, "material": material}
         if png_bytes:
             tex_name = f"threedmr_{name_id}.png"
@@ -2353,17 +2397,7 @@ def _write_section(
 
     pngs = png_bytes if isinstance(png_bytes, (list, tuple)) else [png_bytes]
     materials = [f"threedmr_{name_id}_{i}" for i in range(len(pngs))]
-    cdae.write(
-        os.path.join(out_dir, shape_name),
-        P,
-        tris,
-        normals=normals,
-        uvs=uvs,
-        material=materials,
-        tri_materials=tri_materials,
-        object_name=materials[0],
-        close=False,                # (a placed 3dmr model, as made)
-    )
+    shape_name = write_shape(materials, tri_materials)
     textures = [None] * len(pngs)
     written = {}  # sha256(png bytes) -> tex_name already written: several slots sharing the same source
     # image (observed on 3dmr.eu id 10: 234 materials, several byte-identical) write one
@@ -2454,6 +2488,7 @@ def write_model(
     alpha_cutoff=None,
     tex_cache_dir=None,
     tilt=None,
+    procedural_lod=None,
 ):
     """Write threedmr_<id>.cdae (and its texture(s)) into out_dir, atomically. positions are centered on the
     mesh's own bbox center first (glTFs are not origin-centered: some carry their original georeferenced
@@ -2516,6 +2551,8 @@ def write_model(
         P[:, 2] += tilt_dz(tilt, P[:, :2] - np.asarray(offset_xy, np.float64))
 
     if len(P) <= SPLIT_VERTEX_TRIGGER:
+        minimum, lod = (_model_lod(tris, tri_materials, png_bytes, procedural_lod) if procedural_lod is not None
+                        else (cdae.LOD_TOP_SIZE, None))
         result = _write_section(
             out_dir,
             model_id,
@@ -2528,6 +2565,8 @@ def write_model(
             has_alpha,
             alpha_cutoff,
             tex_cache_dir=tex_cache_dir,
+            min_detail_px=minimum,
+            lod=lod,
         )
         result["support_dz"] = support_dz
         return result
