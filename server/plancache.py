@@ -44,6 +44,45 @@ RUN_ENV = "BNGE_PLAN_RUN"
 STAGE_ON = os.environ.get("BNE_STAGE_SHARE", "on") != "off"   # (road stages shared by the run's processes; off: each its own)
 STAGE_WAIT_S = 45.0         # s a process waits for another making a cell's road stage before it makes it too
 STAGE_SLICE_MS = 200        # ms of that wait between two looks at the waiting job's cancel check
+BNMC_NATIVE = 699
+
+
+def _plancache_pack_on():
+    return os.environ.get("BNGE_PLANCACHE_PACK", "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+class _DictNpz:
+    """NpzFile-like wrapper over a decoded BNMC dict."""
+    __slots__ = ("_d", "files")
+
+    def __init__(self, d):
+        self._d = d
+        self.files = list(d)
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _open_plan_src(src):
+    """Open either a BNMC binary plan or a legacy zipfile .npz from path or BytesIO."""
+    if isinstance(src, io.BytesIO):
+        raw = src.getvalue()
+    else:
+        with open(src, "rb") as fh:
+            raw = fh.read()
+    if raw[:4] == b"BNMC":
+        import fast
+        ef = fast.native(BNMC_NATIVE, "plancache bnmc")
+        if ef is None or not hasattr(ef, "cellstore_decode"):
+            raise ValueError("plancache: BNMC plan requires a rebuilt earthfast kernel")
+        return _DictNpz(ef.cellstore_decode(raw))
+    return np.load(io.BytesIO(raw), allow_pickle=False)
 
 
 def _stage_ef():
@@ -242,7 +281,7 @@ class PlanCache:
                 elif self.fresh:
                     return None
             self._note_final(key, final)
-            with np.load(src, allow_pickle=False) as f:
+            with _open_plan_src(src) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
                 lists = {g: _split(f, g) for g in ("k", "v", "o")}
                 plans = _plans_from(meta["plans"], f)
@@ -470,9 +509,16 @@ class PlanCache:
             p = self._path(key)
             os.makedirs(self.dir, exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
-            buf = io.BytesIO()          # (the bytes kept in hand: hashed and put in the revisit cache, not read back)
-            np.savez(buf, **arrays)
-            data = buf.getvalue()
+            data = None
+            if _plancache_pack_on():
+                import fast
+                ef = fast.native(BNMC_NATIVE, "plancache bnmc")
+                if ef is not None and hasattr(ef, "cellstore_encode"):
+                    data = bytes(ef.cellstore_encode(arrays, 1, 1))
+            if data is None:
+                buf = io.BytesIO()      # (the bytes kept in hand: hashed and put in the revisit cache, not read back)
+                np.savez(buf, **arrays)
+                data = buf.getvalue()
             with open(tmp, "wb") as fh:
                 fh.write(data)
             provenance = None

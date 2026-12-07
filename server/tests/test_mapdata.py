@@ -841,6 +841,7 @@ class DeterminismTest(Sources, SmallBlocks, unittest.TestCase):
 
 @needs_duckdb
 class CacheTest(Sources, SmallBlocks, unittest.TestCase):
+    @mock.patch.dict(os.environ, {"BNGE_CELLSTORE": "off"})
     def test_layout_and_hits(self):
         cache = os.path.join(self.tmp, "cache")
         md, t = self.mapdata(cache=cache)
@@ -933,6 +934,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertEqual(builds, ["roads"])
         self.assertEqual(out["a"], out["b"])
 
+    @mock.patch.dict(os.environ, {"BNGE_CELLSTORE": "off"})
     def test_mirror_shared_and_kept_fresh(self):
         """The uncompressed mirror: a second process reads the layers memory-mapped (the same digest, `en` included),
         a rewritten layer file makes its mirror stale, and the mirror is cut back to MIRROR_MB."""
@@ -962,6 +964,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         left = [d for d, _, f in os.walk(root) if "ok" in f]
         self.assertEqual(left, [])
 
+    @mock.patch.dict(os.environ, {"BNGE_CELLSTORE": "off"})
     def test_old_mirror_folders_are_read_and_packed(self):
         """A mirror folder from before the pack (one .npy per array) is still read, the same arrays, and on Linux
         packed into one file for the next read (mapdata.PACK_FILE)."""
@@ -988,6 +991,7 @@ class CacheTest(Sources, SmallBlocks, unittest.TestCase):
         md2, _ = self.mapdata(cache=cache)
         self.assertEqual(md2.cell(mf.CELL).digest(), digest)
 
+    @mock.patch.dict(os.environ, {"BNGE_CELLSTORE": "off"})
     def test_corrupt_layer_files_are_rebuilt(self):
         """A damaged layer file (truncated, a flipped byte in the deflate stream, an old layout without
         provenance) is a miss: rebuilt from the raw blocks, same digest, not a permanent error."""
@@ -1046,6 +1050,7 @@ class KindsTest(Sources, SmallBlocks, unittest.TestCase):
         self.assertFalse(os.path.exists(md.path(mf.CELL, "roads")))
         self.assertEqual(len(md.cell(mf.CELL, ("roads",)).layers["roads"]), 6)  # demand gets it
 
+    @mock.patch.dict(os.environ, {"BNGE_CELLSTORE": "off"})
     def test_prefetch_and_background(self):
         md, t = self.mapdata()
         self.assertTrue(md.prefetch(mf.CELL, ("roads", "landcover")))

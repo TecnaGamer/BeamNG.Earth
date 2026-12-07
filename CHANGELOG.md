@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Improved
+- **Saved map data and road plan caches should take much less disk space and far fewer files.** Map cells and road plans now store losslessly in sharded pack files instead of individual compressed files and uncompressed mirror copies, while keeping the same decoded numbers. Covered by server unit tests and benchmarks on saved cache data; if a saved place fails to load or starts more slowly after updating, please report it.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
