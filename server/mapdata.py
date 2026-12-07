@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import dnp
 
+import fast
 import geodesy
 import gradesep
 import mapcells
@@ -274,6 +275,25 @@ _FALLBACK_KINDS = ("demand", "urgent")      # (the kinds _build falls back to th
 BUILD_WAIT_S = 180.0        # a cell layer another process is building is waited for this long (xproc.once)
 MIRROR_MB = 2048
 MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per process (each prune walks it all)
+CELLSTORE_NATIVE = 699
+_ef_cs = fast.native(CELLSTORE_NATIVE, "mapdata cellstore")
+_cellstore = _ef_cs if (_ef_cs is not None and hasattr(_ef_cs, "CellPackStore")) else None
+
+
+def _cellstore_mode():
+    """('pack' | 'files', codec) by default (BNGE_CELLSTORE=on), or None (.npz + mirror) when BNGE_CELLSTORE=off."""
+    if _cellstore is None:
+        return None
+    v = (os.environ.get("BNGE_CELLSTORE") or "on").strip().lower()
+    if v in ("off", "0", "no", "false"):
+        return None
+    codec = 2 if v in ("lz4", "pack-lz4", "files-lz4") else 1
+    return ("files" if v in ("files", "bnmc", "files-lz4") else "pack"), codec
+
+
+def effective_mirror_mb():
+    """The uncompressed pack.bin mirror's budget: 0 when BNGE_CELLSTORE is active, else MIRROR_MB."""
+    return 0 if _cellstore_mode() is not None else MIRROR_MB
 _ASK = object()         # (MapData._rails / _lanes: the tag data's version not asked for yet)
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
@@ -585,6 +605,9 @@ class MapData:
             self.pmtiles.close()
         if getattr(self, "bnwt", None) is not None:
             self.bnwt.close()
+        cs = self.__dict__.get("_cs_packs")
+        if cs is not None:
+            cs.close()
 
     def _rails(self, key, layer, feats, built=_ASK):
         """The roads layer's rail segments with OSM's railway tags (railtags.py), once per build of them."""
@@ -686,7 +709,7 @@ class MapData:
         layer with rail segments; _lanes: one with features): a layer without rails must not fetch the rail tags'
         manifest for its key."""
         import roadlayercache
-        if not roadlayercache.ON or MIRROR_MB <= 0:
+        if not roadlayercache.ON or effective_mirror_mb() <= 0:
             return None, {}
         stamp = self._dec_stamp(layer, str(key))
         if stamp is None:
@@ -720,8 +743,19 @@ class MapData:
             key = mapcells.CellKey(z, x, y)
         except ValueError:
             return None
+        path = self.path(key, layer)
+        cm = _cellstore_mode()
+        if cm is not None:
+            if cm[0] == "pack":
+                st = self._pack_store().stamp(self._cs_key(path))
+                if st is not None:
+                    return st
+            try:
+                return "bnmc " + self._stamp(self._bnmc_path(path))
+            except OSError:
+                pass
         try:
-            return self._stamp(self.path(key, layer))
+            return self._stamp(path)
         except OSError:
             pass
         r = getattr(self, "cip", None)
@@ -737,7 +771,7 @@ class MapData:
     def roads_product_dir(self, key, name):
         """The folder of a product of cell key's roads layer (beside its mirror, pruned with it: prune_mirror), or None
         without a mirror."""
-        if MIRROR_MB <= 0:
+        if effective_mirror_mb() <= 0:
             return None
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
 
@@ -747,8 +781,20 @@ class MapData:
         is kept by (genground's sun fits on disk, FIT_KIND; the decoded layers of STAMPED_LAYERS carry the stamp they
         were read with, layer_stamp_of)."""
         key = _key(key)
+        path = self.path(key, layer)
+        cm = _cellstore_mode()
+        if cm is not None:
+            if cm[0] == "pack":
+                st = self._pack_store().stamp(self._cs_key(path))
+                if st is not None:
+                    return st
+            try:
+                st = os.stat(self._bnmc_path(path))
+                return f"bnmc {st.st_size} {st.st_mtime_ns} {st.st_ino}"
+            except OSError:
+                pass
         try:
-            st = os.stat(self.path(key, layer))
+            st = os.stat(path)
             return f"{st.st_size} {st.st_mtime_ns} {st.st_ino}"
         except OSError:
             pass
@@ -1124,10 +1170,66 @@ class MapData:
                     del self._locks[k]
 
     # --- one layer -------------------------------------------------------------------------------
+    def _cs_key(self, path):
+        return os.path.relpath(path, os.path.join(self.cache_dir, "mapdata")).replace("\\", "/")[:-4]
+
+    @staticmethod
+    def _bnmc_path(path):
+        return path[:-4] + ".bnmc"
+
+    def _pack_store(self):
+        cs = self.__dict__.get("_cs_packs")
+        if cs is None:
+            with self._lock:
+                cs = self.__dict__.get("_cs_packs")
+                if cs is None:
+                    cs = self.__dict__["_cs_packs"] = _cellstore.CellPackStore(
+                        os.path.join(self.cache_dir, "mapdata", "packs"))
+        return cs
+
+    def _has_stored(self, path):
+        cm = _cellstore_mode()
+        if cm is not None and hasattr(self, "cache_dir"):
+            if cm[0] == "pack" and MapData._pack_store(self).has(MapData._cs_key(self, path)):
+                return True
+            if os.path.exists(MapData._bnmc_path(path)):
+                return True
+        return os.path.exists(path)
+
+    def stored_bytes(self, key, layer):
+        """Stored byte size of a cached cell layer (.mpk record, .bnmc file, or .npz file), or 0 when absent."""
+        path = self.path(key, layer)
+        cm = _cellstore_mode()
+        if cm is not None and hasattr(self, "cache_dir"):
+            if cm[0] == "pack":
+                st = self._pack_store().stamp(self._cs_key(path))
+                if st is not None:
+                    parts = st.split()
+                    if len(parts) >= 3:
+                        pfile = os.path.join(self.cache_dir, "mapdata", "packs", parts[1] + ".mpk")
+                        try:
+                            with open(pfile, "rb") as fh:
+                                fh.seek(int(parts[2]))
+                                hdr = fh.read(12)
+                            if len(hdr) == 12:
+                                klen = int.from_bytes(hdr[4:6], "little")
+                                slen = int.from_bytes(hdr[8:12], "little")
+                                return 16 + klen + slen
+                        except (OSError, ValueError):
+                            pass
+            try:
+                return os.path.getsize(self._bnmc_path(path))
+            except OSError:
+                pass
+        try:
+            return os.path.getsize(path)
+        except OSError:
+            return 0
+
     def has(self, key, layer):
         """True when the layer's file exists, or its CIP cell is on disk with it (not read: cheap enough for the event
         loop)."""
-        if os.path.exists(self.path(key, layer)):
+        if MapData._has_stored(self, self.path(key, layer)):
             return True
         r = getattr(self, "cip", None)
         return r is not None and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
@@ -1154,6 +1256,20 @@ class MapData:
 
     def _prov_read(self, path):
         memo = self.__dict__.setdefault("_prov_memo", {})
+        cm = _cellstore_mode()
+        if cm is not None:
+            try:
+                raw_p = self._pack_store().provenance(self._cs_key(path)) if cm[0] == "pack" else None
+                if raw_p is None:
+                    raw_p = _cellstore.cellstore_provenance(self._bnmc_path(path))
+                if raw_p is not None:
+                    p = json.loads(raw_p)
+                    if len(memo) > 4096:
+                        memo.clear()
+                    memo[path] = p
+                    return p
+            except Exception:
+                pass
         p = None
         try:
             with np.load(path, allow_pickle=False) as z:
@@ -1205,9 +1321,23 @@ class MapData:
             except Exception:
                 pass
 
-    def _load(self, path):
+    def _load(self, path, frame=None):
         """A layer file's arrays, or None when it is missing or unreadable (truncated, a damaged
         deflate stream, another layout): a miss, rebuilt and written again."""
+        cm = _cellstore_mode()
+        if cm is not None:
+            origin = np.ascontiguousarray(frame.origin, np.float64) if frame is not None else None
+            rot = np.ascontiguousarray(frame.rot, np.float64) if frame is not None else None
+            arrays = None
+            if cm[0] == "pack":
+                arrays = self._pack_store().get(self._cs_key(path), origin, rot)
+            if arrays is None:
+                arrays = _cellstore.cellstore_load(self._bnmc_path(path), origin, rot)
+            if arrays is not None:
+                if "provenance" not in arrays:
+                    log.warning("mapdata: %s has no provenance record: rebuilding it", path)
+                    return None
+                return arrays
         def read():
             with np.load(path, allow_pickle=False) as z:
                 return {k: z[k] for k in z.files}
@@ -1224,6 +1354,14 @@ class MapData:
         return arrays
 
     def _store(self, path, arrays):
+        cm = _cellstore_mode()
+        if cm is not None:
+            mode, codec = cm
+            if mode == "pack":
+                self._pack_store().put(self._cs_key(path), arrays, 1, codec, True)
+            else:
+                _cellstore.cellstore_store(self._bnmc_path(path), arrays, 1, codec, True)
+            return
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp.npz"
         _savez_deflated(tmp, arrays, STORE_LEVEL)
@@ -1672,7 +1810,7 @@ class MapData:
                 self.osmfuel = osmfuel.OsmFuel(self.raw_dir, self.fetcher)
         self.osmfuel.warm(kind)
 
-    def layer_arrays(self, key, layer, kind="demand"):
+    def layer_arrays(self, key, layer, kind="demand", frame=None):
         """(arrays, hit) of one cell's layer: from the cache, or built and cached. A StandIn (a dict) when the tiles
         failed and these are the parquet cell's, stored or built now, with or without a provenance record
         (_decoded_layer marks the layer); that fallback's outcome, its arrays or its error, kept STAND_IN_S
@@ -1684,7 +1822,7 @@ class MapData:
         arrays = self._mirror_load(path)
         if arrays is not None:
             return arrays, True
-        arrays = self._load(path)
+        arrays = self._load(path, frame=frame)
         if arrays is not None:
             return self._mirrored(key, layer, path, arrays), True
         if getattr(self, "cip", None) is not None:
@@ -1700,7 +1838,7 @@ class MapData:
             return got, False
         with self._key_lock(key, layer):
             # another thread, or another of the server's processes (xproc), built it meanwhile
-            arrays, mine = xproc.once(path + ".lock", lambda: self._load(path), BUILD_WAIT_S, kind)
+            arrays, mine = xproc.once(path + ".lock", lambda: self._load(path, frame=frame), BUILD_WAIT_S, kind)
             if arrays is not None:
                 self._stand_in_drop(path)
                 return self._mirrored(key, layer, path, arrays), True
@@ -1722,7 +1860,7 @@ class MapData:
                     # (the tiles failed: the parquet cell, kept with the parquet ones; asked of the tiles again next
                     # time it is not in memory and STAND_IN_S has passed)
                     ppath = self.path(key, layer, parquet=True)
-                    if not os.path.exists(ppath):
+                    if not self._has_stored(ppath):
                         self._store(ppath, arrays)
                     got = StandIn(self._mirrored(key, layer, ppath, arrays))
                     since = self._stand_in_put(path, got, None, kind) if fell and kind in _FALLBACK_KINDS else None
@@ -1802,7 +1940,7 @@ class MapData:
 
     def _mirror_load(self, path):
         """The mirrored arrays of a layer file (the large ones memory-mapped), or None (none, or not of this file)."""
-        if MIRROR_MB <= 0:
+        if effective_mirror_mb() <= 0:
             return None
         d = self._mirror_dir(path)
         try:
@@ -1846,7 +1984,7 @@ class MapData:
 
     def _mirrored(self, key, layer, path, arrays):
         """arrays written to the mirror and read back from it (memory-mapped), or as they are when it cannot be."""
-        if MIRROR_MB <= 0 or "provenance" not in arrays:
+        if effective_mirror_mb() <= 0 or "provenance" not in arrays:
             return arrays
         d = self._mirror_dir(path)
         full = dict(arrays)
@@ -1888,13 +2026,14 @@ class MapData:
         at once on a first visit, on the server's few CPUs while the world loaded (2026-10-30); earthd prunes it at
         its start too (prune_own_caches)."""
         import multiprocessing
-        if multiprocessing.current_process().name != "MainProcess":
+        mb = effective_mirror_mb()
+        if mb <= 0 or multiprocessing.current_process().name != "MainProcess":
             return
         with MapData._mirror_lock:
             MapData._mirror_written += nbytes
             now = time.monotonic()
             # (at most every MIRROR_PRUNE_S: each prune walks the whole mirror, as dem.Dem's)
-            if MapData._mirror_written < MIRROR_MB * 1e6 / 8 or now - MapData._mirror_pruned < MIRROR_PRUNE_S:
+            if MapData._mirror_written < mb * 1e6 / 8 or now - MapData._mirror_pruned < MIRROR_PRUNE_S:
                 return
             MapData._mirror_written, MapData._mirror_pruned = 0, now
         # (beside the write: the walk stat()s every file, 0.5-1 s on a desktop, in the block build that wrote)
@@ -1917,7 +2056,7 @@ class MapData:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
-            arrays, hit = self.layer_arrays(key, layer, kind)
+            arrays, hit = self.layer_arrays(key, layer, kind, frame=frame if layer in VECTOR_LAYERS else None)
             t1 = time.perf_counter()
             fallback = isinstance(arrays, StandIn)
             since = getattr(arrays, "since", None) if fallback else None    # (a kept fallback's: when it ended)
@@ -2296,10 +2435,10 @@ class MapData:
         Raises the sources' netfetch errors. (France's measured buildings are a step of their own: areas.py "bdtopo".)"""
         key = _key(key)
         path = self.path(key, layer)
-        if os.path.exists(path):
+        if self._has_stored(path):
             return False
         with self._key_lock(key, layer):
-            got, mine = xproc.once(path + ".lock", lambda: path if os.path.exists(path) else None, BUILD_WAIT_S,
+            got, mine = xproc.once(path + ".lock", lambda: path if self._has_stored(path) else None, BUILD_WAIT_S,
                                    "predownload")
             if got is not None:
                 return False
@@ -2308,7 +2447,7 @@ class MapData:
                 dest = path
                 if arrays.pop("_fallback", None) is not None:
                     dest = self.path(key, layer, parquet=True)      # (as layer_arrays: with the parquet cells)
-                    if not os.path.exists(dest):
+                    if not self._has_stored(dest):
                         self._store(dest, arrays)
                     return "fallback"
                 self._store(dest, arrays)
@@ -2399,7 +2538,8 @@ def prune_mirror(cache_dir):
             except OSError:
                 pass
             dirnames[:] = []
-    if total <= MIRROR_MB * 1e6:
+    cap = effective_mirror_mb() * 1e6
+    if total <= cap:
         return 0
     import shutil
     removed = 0
@@ -2407,7 +2547,7 @@ def prune_mirror(cache_dir):
         shutil.rmtree(dpath, ignore_errors=True)
         total -= n
         removed += 1
-        if total <= 0.8 * MIRROR_MB * 1e6:
+        if total <= 0.8 * cap:
             break
     return removed
 
@@ -2677,7 +2817,7 @@ def main(argv=None):
                 s = summarize(cd)
                 s["seconds"] = round(dt, 2)
                 s["net"] = _net_delta(before, fetcher.snapshot())
-                s["cache_bytes"] = {layer: os.path.getsize(md.path(k, layer)) for layer in layers}
+                s["cache_bytes"] = {layer: md.stored_bytes(k, layer) for layer in layers}
                 report.append(s)
         if a.dump:
             raw, nraw = _dir_size(md.raw_dir)

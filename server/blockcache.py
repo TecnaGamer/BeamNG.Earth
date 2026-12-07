@@ -162,6 +162,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
     "BNGE_STALE_ANY_SWITCHES",
+    "BNGE_CELLSTORE",       # (mapdata: lossless BNMC / .mpk cell storage; identical arrays and digests)
+    "BNGE_PLANCACHE_PACK",  # (plancache: lossless BNMC plan serialization)
 })
 
 _code = []

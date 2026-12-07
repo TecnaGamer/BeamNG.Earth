@@ -72,6 +72,8 @@ NO_OUTPUT = {
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
     "BNGE_PLANCACHE": "the within-run plan cache on or off (the same plans)",
+    "BNGE_CELLSTORE": "the map cells' lossless Rust on-disk packing (the same arrays and CellData digests)",
+    "BNGE_PLANCACHE_PACK": "the road plans' lossless BNMC binary packing (the same plan arrays)",
     "BNGE_DECISIONS": "the shared archives on or off (their items are this server's own keys' plans)",
     "BNGE_DECISIONS_PUBKEY": "the builder keys accepted",
     "BNGE_DECISIONS_REQUEST": "asking for an archive to be built",
@@ -267,6 +269,8 @@ ENV_INVENTORY = {
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
     "BNGE_BRIDGE_LANE": (ROUTE, "deckspans.LANE_ON (set by no start): earthd Connection.bridge_lane's pose deckWait (deck_first rank) and warm_roads' first= order of the same cells; no job argument or key reads it (argued, not proven, for block bytes)"),
+    "BNGE_CELLSTORE": (ROUTE, "mapdata: lossless BNMC / .mpk cell storage (identical arrays and digests)"),
+    "BNGE_PLANCACHE_PACK": (ROUTE, "plancache: lossless BNMC binary plan storage (identical plan arrays)"),
     # --- keyed ---
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
     "BNGE_3DMR_NO_REPOSITION": (KEYED, "threedmr: skips the model's repositioning (model placement)"),
@@ -391,7 +395,8 @@ IGNORED_UNREAD = {
     "BNGE_MCP_URL": "read by tools/mcp.py only (a dev tool, not the server)",
 }
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one).
-NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE"})
+NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE",
+                       "BNGE_CELLSTORE", "BNGE_PLANCACHE_PACK"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
