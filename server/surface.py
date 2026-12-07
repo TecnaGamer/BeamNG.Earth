@@ -234,6 +234,7 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
     import europewalks
 
     european = europewalks.enabled()
+    mapped_slabs = europewalks.mapped_slabs_enabled()
     h, w = idx.shape
     grid = grid_affine(lat, lon)
     la_c, lo_c = float(np.mean(lat)), float(np.mean(lon))
@@ -325,6 +326,8 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
 
     def taper_of(f):
         return roadsmod.road_tapers(f, urban_fn, widths)
+
+    walk_margin = 4. / square + 2.
     for feats in feats_list:
         if feats is None or len(feats) == 0:
             continue
@@ -338,10 +341,11 @@ def paint_roads(idx, lat, lon, feats_list, square, urban_fn=None, widths=None, e
             if fid in seen:
                 continue
             if specs[i] is None:
-                m = 4. / square + 2.
-                if (european and c_hi[i] >= -m and c_lo[i] <= w + m
-                        and r_hi[i] >= -m and r_lo[i] <= h + m):
-                    walk = europewalks.mapped_walk(feats, i)
+                if (european and c_hi[i] >= -walk_margin and c_lo[i] <= w + walk_margin
+                        and r_hi[i] >= -walk_margin and r_lo[i] <= h + walk_margin):
+                    if mapped_slabs and europewalks.mapped_walk(feats, i, slabs=True) is not None:
+                        continue  # the slab supplies its own surface and its openings
+                    walk = europewalks.mapped_walk(feats, i, slabs=False)
                     if walk is not None:
                         seen.add(fid)
                         for ring in roadsmod.ground_parts(feats, i):

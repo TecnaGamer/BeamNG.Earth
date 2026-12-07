@@ -7752,6 +7752,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // centres, repair patch strips along a tile's roads) and follow_tris's `clear` (a whole overlay triangle raised
     // where the ground bulges inside it: no dip under its lift). 495-498 are other branches'
     m.add_function(wrap_pyfunction!(sidewalks::v2::sidewalk_mesh2, m)?)?;
+    m.add("MAPPED_FOOTPATH_PROFILE", 1)?;
     m.add_function(wrap_pyfunction!(sidewalks::v2::sidewalk_probes, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::v2::sidewalk_reveal, m)?)?;
     m.add_function(wrap_pyfunction!(sidewalks::v2::walk_crossings, m)?)?;
