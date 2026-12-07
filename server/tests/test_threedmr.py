@@ -1972,6 +1972,82 @@ class FeatureVersionTest(unittest.TestCase):
         src = inspect.getsource(blockworker._roads_tile_cached)
         self.assertIn("threedmr.FEATURE_VERSION", src)
 
+    def test_enabling_model_lod_does_not_reuse_cached_shapes(self):
+        import bakepack
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(revisit, "ON", True), \
+                mock.patch.object(threedmr, "_model_lod_kernel", return_value=lambda *_: (2, 0)):
+            def key(value):
+                with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: value}),
+                      mock.patch.object(revisit, "_code", []), mock.patch.object(revisit, "_switches", []),
+                      mock.patch.object(bakepack, "_switches", [])):
+                    road = revisit.key("roadsg", "model-test", threedmr.FEATURE_VERSION, *threedmr.lod_cache_parts())
+                    return road, revisit.plans_switches_key(), bakepack.switches(), revisit.key("far", "model-test")
+
+            off, *baseline = key("off")
+            on, *adaptive = key("on")
+            self.assertEqual(adaptive, baseline)
+            self.assertTrue(revisit.store(tmp, "roadsg", off, {"model.cdae": b"original"}))
+            self.assertIsNone(revisit.load(tmp, "roadsg", on))
+            self.assertTrue(revisit.store(tmp, "roadsg", on, {"model.cdae": b"adaptive"}))
+            self.assertEqual(revisit.load(tmp, "roadsg", key("yes")[0])[0]["model.cdae"], b"adaptive")
+            self.assertEqual(revisit.load(tmp, "roadsg", off)[0]["model.cdae"], b"original")
+
+    def test_missing_lod_kernel_is_checked_once_and_uses_baseline_key(self):
+        with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_lod_checked", False), mock.patch.object(threedmr, "_lod_kernel", None),
+              mock.patch.object(threedmr.fast, "_ef", object()), self.assertLogs(threedmr.log, "WARNING") as logs):
+            self.assertFalse(threedmr.lod_enabled())
+            self.assertEqual(threedmr.lod_cache_parts(), ())
+            self.assertEqual(threedmr._model_lod([], None, None, None), (2, None))
+        self.assertEqual(len(logs.output), 1)
+
+
+@unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
+class ModelLodTest(unittest.TestCase):
+    def setUp(self):
+        self.pos = np.array([[0., 0., 0.], [2., 0., 1.], [0., 2., 1.]])
+        self.tris = np.array([[0, 1, 2]])
+        self.uv = np.array([[0., 0.], [1., 0.], [0., 1.]])
+        self.proxy = (self.pos, self.uv, np.repeat(self.tris, 32, axis=0), np.zeros(32, np.int64), ["bld"], None)
+
+    def detail(self, tmp, texture=None, proxy=None):
+        data = threedmr.write_model(tmp, 90001, self.pos, self.tris, self.uv, None, texture, 0., procedural_lod=proxy)
+        return data, cdae.read(Path(tmp, data["shape"]))
+
+    def test_cheap_import_keeps_detail_to_a_smaller_projection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original, raw = self.detail(tmp)
+            result, shape = self.detail(tmp, texture=_image("PNG", (10, 20, 30)), proxy=self.proxy)
+        self.assertEqual(raw["smallestVisibleSize"], 2.)
+        self.assertEqual(shape["smallestVisibleSize"], 1.)
+        self.assertIn("detail1", shape["names"])
+        self.assertNotEqual(original["shape"], result["shape"])
+        self.assertEqual(raw["meshes"][0]["verts"], shape["meshes"][0]["verts"])
+
+    def test_expensive_texture_selects_procedural_detail_and_keeps_the_original_close(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tex = _image("PNG", (10, 20, 30), size=1024)
+            _, raw = self.detail(tmp, texture=tex)
+            entry, shape = self.detail(tmp, texture=tex, proxy=self.proxy)
+            self.assertEqual(entry, self.detail(tmp, texture=tex, proxy=self.proxy)[0])
+            changed = (self.pos + [0., 0., 1.], *self.proxy[1:])
+            self.assertNotEqual(entry["shape"], self.detail(tmp, texture=tex, proxy=changed)[0]["shape"])
+        self.assertEqual(shape["smallestVisibleSize"], 2.)
+        self.assertEqual(shape["smallestVisibleDL"], 1)
+        self.assertIn("detail192", shape["names"])
+        self.assertEqual(raw["meshes"][0]["verts"], shape["meshes"][0]["verts"])
+        self.assertEqual(raw["meshes"][0]["indices"], shape["meshes"][0]["indices"])
+        self.assertEqual({m["name"] for m in shape["materials"]}, {"threedmr_90001", "bld"})
+
+    def test_texture_slots_sharing_an_image_count_one_image(self):
+        png = _image("PNG", (10, 20, 30), size=64)
+        different = _image("PNG", (11, 20, 30), size=64)
+        fit = threedmr._model_lod
+        tris, ids = np.repeat(self.tris, 12, axis=0), np.array([0, 1] * 6)
+        self.assertEqual(fit(tris, ids, [png, png], self.proxy), (1, None))
+        self.assertEqual(fit(tris, ids, [png, different], self.proxy), (2, None))
+
 
 def _binary_stl(triangles):
     """A minimal binary STL (80-byte header, 4-byte triangle count, 50 bytes/triangle: 12-byte normal - left

@@ -436,6 +436,7 @@ def all_source_id(here):
 # switch itself; the lidar's wait (a complete item is the same however long it waited). None may keep two computers'
 # keys apart (decisions.py: items built on the project's machine are found under the player's own keys).
 NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
+                "BNE_3DMR_LOD",      # only the road tile keys include the optional model LOD policy
                 "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",

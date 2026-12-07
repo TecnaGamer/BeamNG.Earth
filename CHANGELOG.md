@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- **Experimental detail levels for imported 3D buildings.** With `BNE_3DMR_LOD=on`, inexpensive models can stay visible at a smaller screen size, and costly models can switch to the mapped building's simpler shape at a distance. This setting is off by default.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
