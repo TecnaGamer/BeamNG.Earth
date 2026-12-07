@@ -413,6 +413,23 @@ if __name__ == "__main__":
 
 
 class LaneTagsTest(unittest.TestCase):
+    def test_rebuilt_lane_shard_keeps_the_separate_side_as_a_kerb(self):
+        f = features([[(10., 100.), (110., 100.)]], ["residential"])
+        f.attrs["src_record"] = np.array(["w21@3"])
+        lo, la = f.lonlat[0]
+        key = mapcells.cell_of(float(la), float(lo))
+        sx, sy = key.x >> (key.z - 7), key.y >> (key.z - 7)
+        shard = {"ways": {"21": {"highway": "residential", "sidewalk:left": "yes", "sidewalk:right": "separate"}}}
+        fetch = _Fetcher({"lanes/manifest.json": json.dumps({"built": "sidewalk-rebuild"}).encode(),
+                          f"lanes/{sx}/{sy}.json.gz": gzip.compress(json.dumps(shard).encode())})
+        with tempfile.TemporaryDirectory() as d:
+            railtags.LaneTags(d, fetch).join(f, key)
+        self.assertEqual(f.attrs["osm_sidewalk_left"][0], "yes")
+        self.assertEqual(f.attrs["osm_sidewalk_right"][0], "separate")
+        spec = roads.road_specs(f, lambda la, lo: np.ones(np.shape(la), bool))[0]
+        self.assertEqual(spec.sides, (1,))
+        self.assertEqual(roads._separate_walk_sides(f, 0)[1], (-1,))
+
     def test_road_segments_get_their_ways_lane_tags(self):
         f = features([[(0.0, 100.0), (250.0, 100.0)], [(0.0, 0.0), (5.0, 5.0)], [(0.0, 120.0), (250.0, 120.0)]],
                      ["primary", "residential", "standard_gauge"], subtypes=["road", "road", "rail"])

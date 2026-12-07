@@ -3155,8 +3155,11 @@ class _Planner:
             if drivefeat.ENDS and plans:
                 # the mapped turning circles' bulbs and passing places held at their roads' heights (roadends.py)
                 try:
+                    import roadcorners
                     import roadends
-                    epads = roadends.corner_pads(roadends.rows_of(pparts, self.frame), self.frame)
+                    # The same mapped pads as paint and kerbs, at the placed road's planned height.
+                    _, _, corners = roadcorners.source([feats], widths=self.widths, frame=self.frame, bounds=box)
+                    epads = [pad for pad in corners if pad.get("drive_pad")]
                     eplans = roadends.grade(epads, plans[:len(pspecs)])
                     plans.extend(eplans)
                     pclip.extend([True] * len(eplans))

@@ -706,6 +706,8 @@ class MapData:
         vers["osm_tags"] = self.osm_tags_build()
         switches = [levelways.ON, lanesections.ON, roadsmooth.ON, roadsmooth.G2_ON, roadsmooth.RAIL_ON,
                     roadsmooth.SWITCH_PIN_ON, railtags.LANES_ON]
+        if railtags.XSEC_ON:
+            switches.append(("xsec", railtags.xsec_identity()))
         try:
             return roadlayercache.key(revisit.code_key(), stamp, vers.get("rail_tags", "-"), vers.get("lane_tags", "-"),
                                       switches, vers["osm_tags"]), vers
@@ -936,6 +938,7 @@ class MapData:
             import osmyears
             return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self))
         import europewalks
+        import railtags
 
         rails = getattr(self, "rail_tags", None)
         lanes = getattr(self, "lane_tags", None)
@@ -947,6 +950,8 @@ class MapData:
              "osmtags": self.osm_tags_build(network=False),
              "gradesep": (gradesep.VERSION, gradesep.MODE) if gradesep.TUNNELS else None,
              "osmfuel": OSM_POI_VERSION if OSM_FUEL else False}
+        if railtags.XSEC_ON:
+            v["lane_xsec"] = railtags.xsec_identity()
         st = getattr(self, "station_tags", None)
         if st is not None:                      # (the chargers' capacity and charge points: the weekly build in use)
             v["stations"] = st.known()
@@ -965,6 +970,7 @@ class MapData:
         if lanesections.ON:                     # (likewise the merged highways' lane sections, PR #880)
             v["lanesections"] = lanesections.VERSION
         import roads
+        v["sidewalk_sides"] = roads.SIDEWALK_SIDES_VERSION
         if not roads.WIDTH_MODEL_ON or not roads.WINDING_ON:    # (the measured default widths' switches: off keyed)
             v["widths"] = (roads.WIDTH_MODEL_ON, roads.WINDING_ON)
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)
