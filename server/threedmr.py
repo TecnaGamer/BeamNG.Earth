@@ -59,18 +59,21 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 29  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
 # move a model that used to sit at its stale api point; 29, GitHub #1071: a bridge by its 3dmr.eu tags or its
 # turned bounding box, its deck traced along its own axis past its piers, laid onto its mapped bridge, the rail and
-# walkway bridges under it left out too; 30: optional per-model visual detail, using the procedural mesh it replaces)
+# walkway bridges under it left out too)
 # The settings page's "3D models from 3dmr.eu" switch (cpupin.apply_player_settings sets BNE_3DMR=off when it is off;
 # a BNE_ variable, so revisit.code_key keeps what was built with and without the models apart): off, search_ids
 # finds no model (the player's own local models stay)
 ENABLE_ENV = "BNE_3DMR"
 LOD_ENV = "BNE_3DMR_LOD"
+_lod_lock = threading.Lock()
+_lod_checked = False
+_lod_kernel = None
 NO_YAW_ENV = "BNGE_3DMR_NO_YAW"  # set: skip osm_yaw's OSM lookup entirely, model placed as downloaded
 # (a fallback if OSM is unreachable from a session)
 NO_REPOSITION_ENV = "BNGE_3DMR_NO_REPOSITION"  # set: skip model_position's OSM-polygon level and buildings.
@@ -232,7 +235,27 @@ def enabled():
 def lod_enabled():
     import revisit
 
-    return revisit.switch_on(LOD_ENV)
+    return revisit.switch_on(LOD_ENV) and _model_lod_kernel() is not None
+
+
+def _model_lod_kernel():
+    """Resolve the optional export at most once per process, when requested."""
+    global _lod_checked, _lod_kernel
+    if not _lod_checked:
+        with _lod_lock:
+            if not _lod_checked:
+                kernel = getattr(fast._ef, "model_lod_sizes", None)
+                if callable(kernel):
+                    _lod_kernel = kernel
+                else:
+                    log.warning("%s needs the model_lod_sizes kernel. Using the original 3dmr meshes.", LOD_ENV)
+                _lod_checked = True
+    return _lod_kernel
+
+
+def lod_cache_parts():
+    """Only road tiles with working adaptive LOD get a separate cache key."""
+    return ("3dmr-lod-v1",) if lod_enabled() else ()
 
 
 def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):
@@ -2301,6 +2324,9 @@ def split_mesh(positions, tris, uvs, normals, tri_materials, limit=SPLIT_VERTEX_
 
 def _model_lod(tris, tri_materials, png_bytes, procedural):
     """Marshal the used geometry and unique decoded texture sizes to the native detail policy."""
+    kernel = _model_lod_kernel()
+    if kernel is None:
+        return cdae.LOD_TOP_SIZE, None
     pngs = png_bytes if isinstance(png_bytes, (list, tuple)) else [png_bytes]
     slots = np.unique(tri_materials) if tri_materials is not None else [0]
     seen, texels = set(), 0
@@ -2315,9 +2341,6 @@ def _model_lod(tris, tri_materials, png_bytes, procedural):
                 except (OSError, Image.DecompressionBombError):
                     return cdae.LOD_TOP_SIZE, None
                 seen.add(digest)
-    kernel = getattr(fast._ef, "model_lod_sizes", None)
-    if not callable(kernel):
-        raise fast.NativeMissing("BNE_3DMR_LOD needs the model_lod_sizes kernel. " + fast.REBUILD)
     _, _, old_tris, old_materials, _, _ = procedural
     minimum, switch = kernel(len(tris), len(slots), texels, len(old_tris), len(np.unique(old_materials)))
     return minimum, (switch, procedural) if switch else None

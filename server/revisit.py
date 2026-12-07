@@ -436,6 +436,7 @@ def all_source_id(here):
 # switch itself; the lidar's wait (a complete item is the same however long it waited). None may keep two computers'
 # keys apart (decisions.py: items built on the project's machine are found under the player's own keys).
 NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
+                "BNE_3DMR_LOD",      # only the road tile keys include the optional model LOD policy
                 "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
@@ -496,7 +497,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_MT_ENDPOINT", "BNE_3DMR_LOD")
+ON_ONLY = ("BNE_MT_ENDPOINT",)
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete

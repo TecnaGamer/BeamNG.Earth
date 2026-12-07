@@ -1946,8 +1946,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_30(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 30)
+    def test_version_is_29(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 29)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
@@ -1973,18 +1973,34 @@ class FeatureVersionTest(unittest.TestCase):
         self.assertIn("threedmr.FEATURE_VERSION", src)
 
     def test_enabling_model_lod_does_not_reuse_cached_shapes(self):
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(revisit, "ON", True):
+        import bakepack
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(revisit, "ON", True), \
+                mock.patch.object(threedmr, "_model_lod_kernel", return_value=lambda *_: (2, 0)):
             def key(value):
                 with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: value}),
-                      mock.patch.object(revisit, "_code", [])):
-                    return revisit.key("roadsg", "model-test", threedmr.FEATURE_VERSION)
+                      mock.patch.object(revisit, "_code", []), mock.patch.object(revisit, "_switches", []),
+                      mock.patch.object(bakepack, "_switches", [])):
+                    road = revisit.key("roadsg", "model-test", threedmr.FEATURE_VERSION, *threedmr.lod_cache_parts())
+                    return road, revisit.plans_switches_key(), bakepack.switches(), revisit.key("far", "model-test")
 
-            off, on = key("off"), key("on")
+            off, *baseline = key("off")
+            on, *adaptive = key("on")
+            self.assertEqual(adaptive, baseline)
             self.assertTrue(revisit.store(tmp, "roadsg", off, {"model.cdae": b"original"}))
             self.assertIsNone(revisit.load(tmp, "roadsg", on))
             self.assertTrue(revisit.store(tmp, "roadsg", on, {"model.cdae": b"adaptive"}))
-            self.assertEqual(revisit.load(tmp, "roadsg", key("yes"))[0]["model.cdae"], b"adaptive")
+            self.assertEqual(revisit.load(tmp, "roadsg", key("yes")[0])[0]["model.cdae"], b"adaptive")
             self.assertEqual(revisit.load(tmp, "roadsg", off)[0]["model.cdae"], b"original")
+
+    def test_missing_lod_kernel_is_checked_once_and_uses_baseline_key(self):
+        with (mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_lod_checked", False), mock.patch.object(threedmr, "_lod_kernel", None),
+              mock.patch.object(threedmr.fast, "_ef", object()), self.assertLogs(threedmr.log, "WARNING") as logs):
+            self.assertFalse(threedmr.lod_enabled())
+            self.assertEqual(threedmr.lod_cache_parts(), ())
+            self.assertEqual(threedmr._model_lod([], None, None, None), (2, None))
+        self.assertEqual(len(logs.output), 1)
 
 
 @unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")

@@ -1372,6 +1372,20 @@ class CustomModelSuppressionTest(unittest.TestCase):
         out = bld._suppress_under_models(items, [], 0.0, 0.0)
         self.assertEqual(out, items)
 
+    def test_flag_without_native_lod_keeps_the_import(self):
+        near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
+        with (tempfile.TemporaryDirectory() as tmp,
+              mock.patch.dict(os.environ, {threedmr.LOD_ENV: "on"}),
+              mock.patch.object(threedmr, "_model_lod_kernel", return_value=None),
+              mock.patch("buildings._model_mesh", return_value=self._gltf_mesh((7., 7.))),
+              mock.patch("threedmr.update_materials")):
+            entries, radii, _ = bld.custom_models(
+                self.f, [{"id": 90011, "xy": (110., 212.)}], lambda la, lo: np.zeros(np.shape(la)),
+                tmp, "/world", items=[(near, 0., 0.)], origin=(100., 200.))
+            shape = cdae.read(Path(tmp, Path(entries[0]["shape"]).name))
+        self.assertEqual(shape["smallestVisibleSize"], 2.)
+        self.assertEqual(len(radii), 1)
+
     @unittest.skipUnless(hasattr(threedmr.fast._ef, "model_lod_sizes"), "requires the locally rebuilt model LOD kernel")
     def test_model_bake_uses_its_procedural_replacement_only_with_lod_on(self):
         near = bld.plan(rect(7, 8, 7, 7), {"class": "house", "height": 6.}, 0, 39.28, -76.59)
