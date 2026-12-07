@@ -7,7 +7,7 @@ from unittest import mock
 
 import numpy as np
 
-from checks import Terrain, lane_metrics, near_points, profile_runs, sag_reference, surface
+from checks import SAG_VERSION, Terrain, lane_metrics, near_points, profile_runs, sag_dips_mm, sag_reference, surface
 from compare import LANE_FIELDS, REVIEW_LIMIT, UNITS, pair, validate_metrics
 
 SAG = ("profile_sag_over_10cm", "profile_sag_max_m", "profile_sag_samples")
@@ -142,13 +142,20 @@ class ProfileSag(unittest.TestCase):
                                 soffit(119, 131, datum + 6), []) for datum in (0., 32., -432.1)]
             self.assertEqual([g["profile_sag_over_10cm"] for g in got], [want]*3)
             self.assertEqual({g["profile_sag_max_m"] for g in got}, {depth})
+        # a 100 mm dip whose heights sit on half millimetres (-8.1595 / -8.2595 m), then 1 mm and 32 m higher
+        for shift in (0., .001, 32., -.0005):
+            z = np.full(31, -8.1595+shift)
+            z[15] = -8.2595+shift
+            self.assertEqual(sag_dips_mm(z)[15], 100)
 
-    def test_the_window_is_60_m(self):
-        # a 20 m trench (11 samples at -0.30): a 31-sample median spans it, a shorter one (11 samples) would not
-        trench = lambda x: np.where(np.abs(x-100) <= 10.5, -.3, 0.)
-        got = lane_metrics([road([[0, 0], [400, 0]])], QUAD, block(trench), [], soffit(119, 131), [])
-        self.assertEqual(got["profile_sag_over_10cm"], 11)
-        self.assertAlmostEqual(got["profile_sag_max_m"], .3, places=4)
+    def test_the_window_is_31_samples(self):
+        # trenches at -0.30 m: 15 samples (86..114 m) are fewer than half of a 31-sample window wherever it sits,
+        # so all 15 count (a window of 29 or fewer: none at the middle); 16 samples (86..116 m) are more than half of
+        # every window centred in them, so none count (a window of 33 or more: all 16)
+        for width, want in ((14.5, 15), (15.5, 0)):
+            trench = lambda x: np.where(np.abs(x-(86+width-.5)) <= width, -.3, 0.)
+            got = lane_metrics([road([[0, 0], [400, 0]])], QUAD, block(trench), [], soffit(119, 131), [])
+            self.assertEqual(got["profile_sag_over_10cm"], want)
 
     def test_a_mapped_bridge_without_a_deck_is_no_structure(self):
         # the bridge way is mapped but nothing was built under it: its samples are holes, not anchors
@@ -176,6 +183,12 @@ class SagCompare(unittest.TestCase):
         self.assertEqual(got["delta"]["profile_sag_max_m"], .26)          # (a max over tiles, not a sum)
         fixed = pair({"id": "p"}, scene(4, .2, 40), scene(0, .02, 40))
         self.assertLess(fixed["score_candidate"], fixed["score_default"])
+        # rules never mix: one side measured by round 1 (no version), the other by these rules
+        current = scene(0, .02, 40)
+        current["tiles"]["A"]["metrics"]["profile_sag_version"] = SAG_VERSION
+        with self.assertRaisesRegex(ValueError, "profile sag versions"):
+            pair({"id": "p"}, current, scene(5, .31, 30))
+        self.assertNotIn("profile_sag_version", got["delta"])
         legacy = {"tiles": {"A": {"metrics": {**dict.fromkeys(LANE_FIELDS - set(SAG), 0), "lane_samples": 1,
                                               "marking_fragments": 0, "source_faults": 0, "lidar_waits": 0}}}}
         with self.assertRaisesRegex(ValueError, "profile_sag_over_10cm"):
@@ -186,31 +199,50 @@ class SagCompare(unittest.TestCase):
         self.assertEqual(summary["worse"], {"profile_sag_over_10cm": 5})
         self.assertEqual(summary["better"], {})                           # (profile_sag_samples fell 80 -> 60)
 
-    def test_a_resumed_run_never_compares_a_record_from_before_the_class(self):
+    def test_a_resumed_run_never_mixes_sag_rules(self):
+        import degrade_report
         import degrade_run
         lanes = {**dict.fromkeys(LANE_FIELDS | {"marking_fragments", "source_faults", "lidar_waits"}, 0),
-                 "lane_samples": 4}
-        old = {k: v for k, v in lanes.items() if k not in SAG}
-        with tempfile.TemporaryDirectory() as d:
+                 "lane_samples": 4, "profile_sag_version": SAG_VERSION}
+        round1 = {k: v for k, v in lanes.items() if k != "profile_sag_version"}
+        pre = {k: v for k, v in round1.items() if k not in SAG}
+        identity = degrade_run.digest([{"id": "p"}, 30, "c", degrade_run.degrade.env("D0")])
+        row = lambda m: dict(id="p", identity=identity, snapshot="t", code="c", tiles={"A": dict(metrics=m, seconds=1)})
+        # (in the worktree, not the system temporary folder: a read-only sandbox can still run it)
+        with tempfile.TemporaryDirectory(prefix=".test_sag-", dir=Path(__file__).resolve().parent) as d:
             out = Path(d)
-            identity = degrade_run.digest([{"id": "p"}, 30, "c", degrade_run.degrade.env("D0")])
-            row = dict(id="p", identity=identity, snapshot="t", code="c", tiles={"A": dict(metrics=old, seconds=1)})
-            (out / "D0.json").write_text(json.dumps(row))
             (out / "D0").mkdir()
-            # build_step: the kept tiles measured again, not the old record returned
-            with mock.patch("checks.measure", return_value={"A": dict(metrics=lanes, seconds=1)}) as measure:
-                got = degrade_run.build_step({"id": "p"}, out, "D0", 30, out, "c", "t")
-            measure.assert_called_once()
-            self.assertEqual(got["tiles"]["A"]["metrics"], lanes)
-            self.assertEqual(json.loads((out / "D0.json").read_text())["tiles"]["A"]["metrics"], lanes)
-            # compare_step: an old record on either side is refused before pair() could read its absent keys as 0
-            (out / "D1.json").write_text(json.dumps(dict(row, tiles={"A": dict(metrics=lanes, seconds=1)})))
-            (out / "D0.json").write_text(json.dumps(row))
+            # build_step: a record of other rules (before the class, round 1) is measured again from the kept tiles
+            for old in (pre, round1):
+                (out / "D0.json").write_text(json.dumps(row(old)))
+                with mock.patch("checks.measure", return_value={"A": dict(metrics=lanes, seconds=1)}) as measure:
+                    got = degrade_run.build_step({"id": "p"}, out, "D0", 30, out, "c", "t")
+                measure.assert_called_once()
+                self.assertEqual(got["tiles"]["A"]["metrics"], lanes)
+                self.assertEqual(json.loads((out / "D0.json").read_text())["tiles"]["A"]["metrics"], lanes)
+            # a current record is reused as it is
+            with mock.patch("checks.measure") as measure:
+                degrade_run.build_step({"id": "p"}, out, "D0", 30, out, "c", "t")
+            measure.assert_not_called()
+            # compare_step: a record of other rules on either side is refused before pair()
+            (out / "D1.json").write_text(json.dumps(row(lanes)))
             with mock.patch("degrade_metrics.Build"), mock.patch("degrade_metrics.place_rows"), \
                     mock.patch("degrade_metrics.save_rows"), mock.patch("degrade_metrics.building_rows", return_value={}):
-                with self.assertRaisesRegex(ValueError, "D0 A missing measurements: profile_sag_max_m"):
-                    degrade_run.compare_step({"id": "p"}, out, "D1", None)
-            self.assertFalse((out / "cmp_D1.json").exists())
+                for old, error in ((pre, "D0 A missing measurements: profile_sag_max_m"),
+                                   (round1, "D0 A profile sag version None, not")):
+                    (out / "D0.json").write_text(json.dumps(row(old)))
+                    with self.assertRaisesRegex(ValueError, error):
+                        degrade_run.compare_step({"id": "p"}, out, "D1", None)
+                    self.assertFalse((out / "cmp_D1.json").exists())
+                (out / "D0.json").write_text(json.dumps(row(lanes)))
+                degrade_run.compare_step({"id": "p"}, out, "D1", None)
+            # the report: a saved comparison of these rules is read, an older one (or none) holds the place out
+            self.assertTrue(degrade_report.current_comparison(out / "cmp_D1.json"))
+            stale = json.loads((out / "cmp_D1.json").read_text())
+            del stale["profile_sag_version"]
+            (out / "cmp_D2.json").write_text(json.dumps(stale))
+            self.assertFalse(degrade_report.current_comparison(out / "cmp_D2.json"))
+            self.assertFalse(degrade_report.current_comparison(out / "cmp_D3.json"))
 
 
 if __name__ == "__main__":

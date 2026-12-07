@@ -64,8 +64,12 @@ def pair(p, default, candidate, across_builds=False):
     versions = {t["metrics"].get("audit_version", 1.0) for tree in (a,b) for t in tree.values()}
     if len(versions) > 1:
         raise ValueError(f"different audit versions {sorted(versions)}: measure both with the same auditor")
+    # The profile sag rules (checks.SAG_VERSION; absent: before the class or its round 1): never compared across
+    sag = {t["metrics"].get("profile_sag_version") for tree in (a,b) for t in tree.values()}
+    if len(sag) > 1:
+        raise ValueError(f"different profile sag versions {sorted(sag, key=str)}: measure both with the same checks")
     fields = sorted((set(UNITS) | COVERAGE | {k for tree in (a,b) for t in tree.values() for k in t["metrics"]})
-                    - {"audit_version"})
+                    - {"audit_version", "profile_sag_version"})
     per_tile = {}
     for key in sorted(a):
         d = {k:round(b[key]["metrics"].get(k,0)-a[key]["metrics"].get(k,0),6) for k in fields}
@@ -92,7 +96,8 @@ def pair(p, default, candidate, across_builds=False):
     worse = sum(max(0,d[k])/u for d in per_tile.values() for k,u in UNITS.items())
     better = sum(max(0,-d[k])/u for d in per_tile.values() for k,u in UNITS.items())
     return dict(id=p["id"], score_default=scores[0], score_candidate=scores[1], regression=round(worse,3),
-                improvement=round(better,3), delta=delta, per_tile=per_tile, alerts=alerts)
+                improvement=round(better,3), delta=delta, per_tile=per_tile, alerts=alerts,
+                profile_sag_version=next(iter(sag)))
 
 
 def record(run, p, label, env, code, radius):
@@ -114,6 +119,11 @@ def validate_metrics(data,label):
         required=TILE_FIELDS | LANE_FIELDS if metrics.get("lane_samples",0)>0 else TILE_FIELDS
         if required-metrics.keys():
             raise ValueError(f'{label} {key} missing measurements: {", ".join(sorted(required-metrics.keys()))}')
+        if metrics.get("lane_samples",0)>0:
+            from checks import SAG_VERSION
+            if metrics.get("profile_sag_version")!=SAG_VERSION:
+                raise ValueError(f'{label} {key} profile sag version {metrics.get("profile_sag_version")}, '
+                                 f'not {SAG_VERSION}: measure again')
 
 
 def confirmed_failure(run, p, configs, code, radius):

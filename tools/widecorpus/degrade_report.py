@@ -39,7 +39,8 @@ def collect(run, ps, steps):
         out = run / p["id"]
         if not (out / "D0.json").is_file():
             continue
-        ok = all((out / f"rows_{s}.npz").is_file() for s in steps if s != "D0")
+        ok = all((out / f"rows_{s}.npz").is_file() and current_comparison(out / f"cmp_{s}.json")
+                 for s in steps if s != "D0")
         if not ok:
             continue
         done.append(p["id"])
@@ -69,6 +70,16 @@ def collect(run, ps, steps):
             pairs[s].append(read(out / f"cmp_{s}.json"))
     cat = lambda d: {k: np.concatenate(v) for k, v in d.items() if v}     # noqa: E731
     return done, {s: cat(pooled[s]) for s in steps}, {s: cat(blds[s]) for s in steps}, pairs, times, per_place, excluded
+
+
+def current_comparison(path):
+    """A saved step comparison made with the current profile sag rules (checks.SAG_VERSION): a place with an older
+    one (a resumed run that stopped part way) is held out of the tables until it is compared again."""
+    from checks import SAG_VERSION
+    try:
+        return read(path).get("profile_sag_version") == SAG_VERSION
+    except (OSError, ValueError):
+        return False
 
 
 def _with_areas(r):
