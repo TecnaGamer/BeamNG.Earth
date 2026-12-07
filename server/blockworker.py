@@ -2726,24 +2726,22 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
                  left_hand, mph, gas_stations, buried, lamp_region, country, scratch_vfs, pole_profile, wait_gaps,
                  de_junctions, towns_on, wear)
     elif not revisit.has(_s.cache_dir, "roadsg", k):
-        os.makedirs(scratch, exist_ok=True)
+        import tempfile
+        parent = os.path.dirname(os.path.abspath(scratch))
+        os.makedirs(parent, exist_ok=True)
         try:
-            if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
-                import roadz
-                with roadz.precache_gaps_wait():
-                    _geo_content(gx, gy, zoom, scratch, scratch_vfs, buildings, left_hand, mph, gas_stations, buried,
-                                 lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
+            with tempfile.TemporaryDirectory(prefix=".late-", dir=parent) as tmp_scratch:
+                if wait_gaps:       # (the fast mode's own road processes, the game paused: no live tile waits on them)
+                    import roadz
+                    with roadz.precache_gaps_wait():
+                        _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                     buried, lamp_region, country, pole_profile=pole_profile,
+                                     de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
+                    _geo_content(gx, gy, zoom, tmp_scratch, scratch_vfs, buildings, left_hand, mph, gas_stations,
+                                 buried, lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
                                  towns_on=towns_on, wear=wear)
-            else:               # (the live road pool: keep its short lidar wait, live play shares these processes)
-                _geo_content(gx, gy, zoom, scratch, scratch_vfs, buildings, left_hand, mph, gas_stations, buried,
-                             lamp_region, country, pole_profile=pole_profile, de_junctions=de_junctions,
-                             towns_on=towns_on, wear=wear)
         finally:
-            for name in geo_names(tile_key).values():
-                try:
-                    os.remove(os.path.join(scratch, name))
-                except OSError:
-                    pass
             with _geo_lock:
                 _geo_inputs.pop(tile_key, None)
     return k if revisit.has(_s.cache_dir, "roadsg", k) else None
