@@ -416,8 +416,6 @@ ECO_EVERGREEN = {793: 0.84, 799: 0.53, 792: 0.52, 805: 0.93, 795: 0.10, 806: 0.5
                  # (no plots: the ecoregion's own name) the Illyrian and southern Anatolian deciduous and montane
                  # woods; the Chilean matorral's and the Cape's sclerophyll scrub and woods
                  794: 0.4, 804: 0.3, 596: 0.9, 89: 0.9, 90: 0.9}
-TREEGENUS_MIN = 0.01        # (39) the genus map's conifers (broadleaves) at least this share of the trees for its split
-ECO_NO_BEECH = (785, 787, 789, 790, 791, 792, 793, 796, 797, 798, 799, 803, 804, 805)     # (39: no beech belt)
 MED_EVERGREEN = 0.6             # (Greece's, Anatolia's, the Maghreb's, Chile's, the Cape's: no plots)
 
 
@@ -577,15 +575,18 @@ def _conifer_share(lat, lon, north=True):
     """The share of conifers among the trees: (35) the forests' leaf type around the point (leaftype.py: Copernicus
     Land Cover 100 m's Forest Type, 2019), else the coarse rule below. South of the tropics no less than the coarse
     rule: the map takes the radiata pine plantations of Chile, New Zealand and South Africa for evergreen
-    broadleaves (Kaingaroa's 0.27, Biobio's 0.0). north: Europe's north's birches (NORTH_CONIFER_FACTOR); without it
-    the maps' own share."""
+    broadleaves (Kaingaroa's 0.27, Biobio's 0.0). north: Europe's north's birches (species.rs NORTH_CONIFER_FACTOR in
+    NORTH_CONIFER_ECO); without it the maps' own share. The rule is the native kernel's (species.rs conifer_share_at,
+    the one species_groups uses); the map is read here."""
+    import ecoregion
     import leaftype
+    _need_species("conifer_share")
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    m = np.reshape(_on_grid(leaftype.conifer_share, lat, lon), lat.shape)
-    coarse = _conifer_share_coarse(lat, lon)
-    m = np.where(lat < -23.5, np.fmax(m, coarse), m)
-    m = np.where(np.isnan(m), coarse, m)
-    return m * north_conifer_factor(lat, lon) if north else m
+    la, lo = np.ascontiguousarray(np.ravel(lat)), np.ascontiguousarray(np.ravel(lon))
+    m = np.ascontiguousarray(np.ravel(_on_grid(leaftype.conifer_share, la, lo)), np.float64)
+    eco = np.ascontiguousarray(ecoregion.eco_many(la, lo), np.int64) if north else None
+    out = fast._ef.conifer_share(m, la, lo, eco, _species_ids(NORTH_CONIFER_ECO))
+    return np.reshape(out, lat.shape)
 
 
 # Rules tied to a region name its RESOLVE ecoregions (ecoregion.ids: the names checked when first used), not a box of
@@ -604,58 +605,19 @@ def _in_eco(lat, lon, names, eco=None):
     return _in(np.asarray(eco), _eco_ids(names))
 
 
+# ---- The species rules' notes (species_groups, conifer_odds, veteran_oaks, open_groups, coast_palms). Their code
+# and their values are the native module's (native/earthfast/src/species.rs): the upper-case names below that are
+# not defined here are its constants. Here only what Python still reads: the ecoregion names the kernel gets as ids
+# (NORTH_CONIFER_ECO, JAPAN_ECO, GREAT_LAKES_ECO, EUC_ECO), the stands' grid and mix, the heights' DEM zoom and
+# what the tile code asks of the maps beforehand (EUC_FROM, COAST_PALM_M, ...).
+
 # (49) Fennoscandia's and the Baltic's forests have more broadleaves (their birches) than the leaf type maps give: EU-Forest's
 # plots 60-68 N 69-72 % conifers where the maps made 81-84 %, 68-70 N 39 % against 55 % (the user, 2026-11-19: "the
 # birch 10 % in the game, 15 % in the data"). The conifer share there times this factor by latitude, Europe only
 # (NORTH_CONIFER_ECO: Fennoscandia's and European Russia's boreal and hemiboreal ecoregions west of the Urals, where
 # the inventories are; Siberia's taiga as it was).
-NORTH_CONIFER_FACTOR = ((57.0, 1.0), (60.0, 0.86), (66.0, 0.86), (69.0, 0.72))
 NORTH_CONIFER_ECO = ("Scandinavian and Russian taiga", "Scandinavian coastal conifer forests",
                      "Scandinavian Montane Birch forest and grasslands", "Sarmatic mixed forests", "Kola Peninsula tundra")
-
-
-def north_conifer_factor(lat, lon):
-    """Per point: the factor on the conifer share in Europe's north (NORTH_CONIFER_*), 1 elsewhere."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    f = dnp.interp(lat, [a for a, _ in NORTH_CONIFER_FACTOR], [b for _, b in NORTH_CONIFER_FACTOR])
-    north = lat >= NORTH_CONIFER_FACTOR[0][0]       # (no lookup where the factor is 1 anyway)
-    out = np.ones(len(np.atleast_1d(lat)))
-    if north.any():
-        idx = np.flatnonzero(np.atleast_1d(north))
-        la, lo = np.atleast_1d(lat)[idx], np.atleast_1d(lon)[idx]
-        out[idx] = np.where(_in_eco(la, lo, NORTH_CONIFER_ECO), np.atleast_1d(f)[idx], 1.0)
-    return out if np.ndim(lat) else out[0]
-
-
-CONIFER_TILT_H = 12.0           # (37) the taller trees more likely the conifers: a tree's weight its height over this,
-CONIFER_TILT = (0.5, 1.2)       # within these
-
-
-def conifer_odds(share, height, is_tree=None):
-    """Per tree: the chance that it is a conifer, the local share tilted by its height (the tall ones more likely, the
-    short ones the broadleaf scrub) with the cell's mean kept to the share: 1 - (1 - share) ** (w / mean w). (37:
-    was share * w, which took a third of the trees off every conifer forest: Bory Tucholskie's 0.97 pines made 66 %
-    conifers, Finland's 49 %.)"""
-    share = np.clip(np.asarray(share, np.float64), 0.0, 1.0)
-    w = np.clip(np.asarray(height, np.float64) / CONIFER_TILT_H, *CONIFER_TILT)
-    wt = w if is_tree is None else w[np.asarray(is_tree, bool)]
-    a = w / (math.fsum(wt.tolist()) / wt.size if wt.size else 1.0)     # (an exact sum: the same mean on every CPU)
-    return 1.0 - dnp.power(1.0 - share, a)
-
-
-def _conifer_share_coarse(lat, lon):
-    """The regional share of conifers (a coarse climate stand-in where the leaf type map has no forest). Beyond North
-    America (2026-10-15: Douglas firs stood in Punjab's fields): few in the tropics and subtropics, the pines of the
-    Mediterranean, the boreal north."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    west = lon < -100.0
-    share = np.where(west, 0.7, 0.2)
-    share = np.where(np.abs(lat) > 45.0, np.maximum(share, 0.6), share)
-    alat = np.abs(lat)
-    other = np.where(alat < 23.5, 0.02, np.where(alat < 35.0, 0.08, np.where(alat <= 45.0, 0.2, share)))
-    mediterranean = (lat > 30.0) & (lat < 46.0) & (lon > -10.0) & (lon < 40.0)
-    other = np.where(mediterranean, 0.3, other)
-    return np.where(_north_america(lat, lon), share, other)
 
 
 def _plain(o):
@@ -692,6 +654,8 @@ def rs_tag(cells):
         return ""
     t = roadsurf.cells_tags(cells)
     return t[0] if t else ""
+
+
 # Eurasia's species (29; the stock survey 2026-11-15: East Coast USA's "aspen" shapes wear the game's birch bark and
 # leaves, /assets/materials/tree/birch): outside the Americas, the tropics and the southern hemisphere, the generic
 # broadleaves become birches, oaks or beeches and the conifers Scots pines or spruces (Douglas firs stand in: no stock
@@ -709,125 +673,61 @@ BROAD_STAND_MIX = 0.55      # (35) the broadleaves' species more mixed than the 
                             # stands
 # Koppen classes (Beck et al.) -> (birch, oak, beech) shares of the broadleaves
 K_BOREAL = (19, 20, 23, 24, 27, 28, 29, 30)     # Dsc Dsd Dwc Dwd Dfc Dfd ET EF
-K_CONTINENTAL = (17, 18, 21, 22, 25, 26)        # Dsa Dsb Dwa Dwb Dfa Dfb
-K_OCEANIC = (12, 13, 15, 16)                    # Cwb Cwc Cfb Cfc
-K_MED = (8, 9, 10)                              # Csa Csb Csc
-K_SUBTROPICAL = (11, 14)                        # Cwa Cfa
-K_COLD_ARID = (5, 7)                            # BWk BSk
-K_HOT_ARID = (4, 6)                             # BWh BSh: the broadleaves Italy's (olives, holm oaks), not oaks
-BOREAL_LAT = 55.0           # (a Dfc / ET class south of this is a mountain's: continental shares)
-# (35) the continental climates' (Dfb, Dfa, Dwb...) by continental_shares, not one triple: the birches' share of the
+# (35) the continental climates' (Dfb, Dfa, Dwb...) by their own shares (species.rs continental), not one triple: the birches' share of the
 # broadleaves rises eastwards (the national inventories: Germany ~10 %: birch 4.5 % of the forest of ~45 % broadleaves;
 # Poland ~22 %: 6.8 % of ~31 %; Belarus and European Russia over half), lower in the forest steppe's south (Ukraine:
 # oaks); the beeches (standing in for the hornbeams, limes and maples too: smooth grey bark, oval crowns) end at their
 # range's eastern edge (Fagus sylvatica: eastern Poland, the Carpathians), the oaks take the rest. Was a flat 0.40
 # birches: walls of them in Silesia's oak-hornbeam woods (the user's test at Syrynka, 2026-11-18).
-CONT_BIRCH_LON = ((10.0, 0.10), (20.0, 0.20), (28.0, 0.45), (40.0, 0.60), (60.0, 0.60), (90.0, 0.45))
 # (49) more of them in central Europe: EU-Forest's 48-52 N, birch 16 % of the broadleaves, the rule's 9 %
-CONT_BIRCH_SOUTH = ((40.0, 0.1), (46.0, 0.45), (50.0, 0.85), (54.0, 1.0))  # (latitude, factor): fewer to the south
-                                            # (Anatolia's, the Balkans', Ukraine's forest steppe: oaks; Ukraine's
-                                            # birch ~8 % of a forest of ~57 % broadleaves)
-NORTH_BIRCH_LAT = ((55.0, 0.30), (58.0, 0.65), (60.0, 0.85), (62.0, 0.95))
-CONT_BEECH_LON = (20.0, 26.0)               # the beeches' part of the rest: CONT_BEECH up to the first, none east
-CONT_BEECH = 0.45                           # of the second (the uphill gain, BEECH_UPHILL, still adds them)
-BROAD_SHARES = {"boreal": (1.0, 0.0, 0.0), "continental": (0.20, 0.44, 0.36), "oceanic": (0.12, 0.48, 0.40),
-                "med": (0.05, 0.95, 0.0), "subtropical": (0.05, 0.70, 0.25), "cold_arid": (0.30, 0.70, 0.0)}
-# (36) the rest of the world's broadleaves by region (broad_shares; the stock shapes stand in: the beeches for the
+# (36) the rest of the world's broadleaves by region (species.rs broad_share; the stock shapes stand in: the beeches for the
 # maples, limes, hornbeams, tulip trees; the oaks for the hickories, ashes, elms):
 # - the oceanic climates: the birches' share by latitude (France ~5 %: birch 2-3 % of a forest of ~70 % broadleaves;
 #   Great Britain ~18 %: the NFI's birch beside oak, ash, sycamore, beech; Norway's coast mostly birch)
-OCEANIC_BIRCH_LAT = ((45.0, 0.05), (50.0, 0.10), (55.0, 0.20), (60.0, 0.40), (63.0, 0.75), (66.0, 0.95))
 # - East Asia's temperate forests (east of EAST_ASIA_LON: Manchuria, Korea, the Russian Far East: Mongolian oak,
 #   Asian white birch, maples, limes; Japan's cool temperate belt: Japanese beech first, Quercus crispula, birches)
-EAST_ASIA_LON = 100.0
-EAST_ASIA_BIRCH_LAT = ((35.0, 0.05), (40.0, 0.12), (45.0, 0.30), (50.0, 0.45))   # (Korea's and north China's oaks
-EAST_ASIA_BEECH = 0.35                      # and pines in the south; Manchuria's birches in the north), the beeches
-                                            # (maples, limes) this part of the rest
 # - the cold steppes' (BSk, BWk) broadleaves: the birch groves (kolki) of the forest steppe in the north, the planted
 #   poplars, elms and locusts (oaks stand in) of the south's towns and shelterbelts
-COLD_ARID_BIRCH_LAT = ((40.0, 0.05), (46.0, 0.15), (52.0, 0.50))
 JAPAN_ECO = ("Taiheiyo evergreen forests", "Taiheiyo montane deciduous forests", "Nihonkai evergreen forests",
              "Nihonkai montane deciduous forests", "Hokkaido deciduous forests", "Hokkaido montane conifer forests",
              "Honshu alpine conifer forests")     # (Japan's main islands; the Nansei Islands are subtropical)
-JAPAN_SHARES = (0.15, 0.40, 0.45)
 # - North America outside the dry West (the USFS FIA's eastern hardwoods: oak-hickory first, maples and beech, the
 #   birches only in the north's northern hardwoods and the boreal aspen-birch): the birches' share by latitude, the
 #   beeches (maples, beech, tulip tree, basswood) NA_BEECH of the rest
-NA_BIRCH_LAT = ((32.0, 0.02), (38.0, 0.04), (42.0, 0.10), (46.0, 0.30), (50.0, 0.60), (54.0, 0.90))
-NA_BEECH = 0.42
 # (43) the spruce-shaped share of North America's generic conifers by latitude: the mid-Atlantic's and the
 # Appalachians' conifers mostly pines (Virginia, pitch, shortleaf, eastern white pine) and hemlocks, the north's
 # spruces and firs (Canada's NFI: 85 %)
-NA_SPRUCE_LAT = ((38.0, 0.25), (42.0, 0.5), (45.0, 0.8), (48.0, 0.85))
-NA_SPRUCE_LAKES = 0.65              # (Minnesota, Wisconsin, Michigan, Ontario's south: the red, white and jack pines)
 GREAT_LAKES_ECO = ("Western Great Lakes forests", "Upper Midwest US forest-savanna transition",
                    "Southern Great Lakes forests", "Eastern Great Lakes lowland forests")
 # - elsewhere outside the tropics and Eurasia (the pampas', the Highveld's, the Middle East's planted and riverside
 #   trees: oaks, planes, poplars, elms; birches hardly)
-OTHER_SHARES = (0.03, 0.62, 0.35)
 # (35) by the ecoregion where the Koppen class misleads: the Cantabrian and northwest Iberian oak woods (Galicia,
 # northern Portugal, Asturias: Quercus robur and pyrenaica, birches; beeches only in the mountains, BEECH_UPHILL)
-ECO_BROAD_SHARES = {648: (0.25, 0.75, 0.0), 800: (0.25, 0.75, 0.0)}
-BEECH_UPHILL = 0.85         # the beeches' share gained over the beech belt (from the birches and oaks)
 # (37) the beech belt (submontane and montane: the oak-hornbeam woods give way to beech, fir and sycamore; Bieszczady
 # NP: beech ~60 % of the forest, oaks hardly any above 500 m) from BEECH_BELT_M[0] below the spruce line, whole at
 # BEECH_BELT_M[1] below it (50 N: 334 to 734 m; 46 N, the Alps: 494 to 894; 36 N, Honshu: 894 to 1294). Was the
 # montane belt (700 m below the line to the line) and 0.5: the Bieszczady at 700 m half oaks.
-BEECH_BELT_M = (800.0, 400.0)
-PINE_WOOD_SHARE = (0.5, 0.9)    # (37) the forest's conifer share over which its beeches become birches and oaks
-PINE_WOOD_BIRCH = 0.6           # (of those: the rest oaks)
 # spruces (of the conifers): SPRUCE_LAT's share by latitude in the lowlands, rising over the montane belt (MONTANE_M
 # below the spruce line) to SPRUCE_MOUNTAIN halfway up it (the firs and spruces of the montane belt); the line
 # SPRUCE_LINE_M at 50 N, SPRUCE_LINE_PER_DEG lower a degree north. The mountains' effect fades out north of
 # MOUNTAIN_FADE (the boreal lowlands' own shares). Above the line SPRUCE_TAKES_BROAD of the broadleaves are spruces too
 # (the upper montane belt: the Tatras, the Alps).
-SPRUCE_LAT = ((45.0, 0.08), (50.0, 0.10), (55.0, 0.28), (60.0, 0.45), (65.0, 0.35), (70.0, 0.20))
 # (36) west of SPRUCE_LON[0] (Germany, Czechia, Austria, Switzerland, Scandinavia: Norway spruce planted and native
 # from the uplands down; the inventories: Germany's conifers ~46 % spruce, Czechia's ~70 %, Sweden's ~50 %) the
 # spruces' share by SPRUCE_CENTRAL, east of SPRUCE_LON[1] by SPRUCE_LAT (Poland's, Belarus' and Russia's pine lands:
 # Poland's conifers ~13 % spruce and fir)
-SPRUCE_CENTRAL = ((45.0, 0.20), (48.0, 0.45), (52.0, 0.35), (55.0, 0.35), (60.0, 0.50), (65.0, 0.40), (70.0, 0.20))
-SPRUCE_LON = (16.0, 21.0)
-SPRUCE_PLAIN_M = (120.0, 350.0)     # (37) SPRUCE_CENTRAL's share from nothing at the first height to whole at the second
-SPRUCE_PLAIN_LAT = 56.0
-CONICAL_JAPAN = 0.7                 # (38) the conical (spruce-shaped) share of Japan's conifers at least
-CONICAL_CHINA = 0.5                 # and of East Asia's south of CONICAL_CHINA_LAT
-CONICAL_CHINA_LAT = 32.0
-ATLANTIC_SPRUCE = 0.6               # (39) the spruces' share of the oceanic northwest's conifers at least
-ATLANTIC_SPRUCE_LAT = 50.0
-ATLANTIC_SPRUCE_LON = 13.0
-SPRUCE_MOUNTAIN = 0.85
-SPRUCE_LINE_M = 1100.0
-SPRUCE_LINE_PER_DEG = 40.0
-MONTANE_M = 700.0
-SPRUCE_RAMP_M = 300.0
-SPRUCE_TAKES_BROAD = 0.7
-MOUNTAIN_FADE = (55.0, 60.0)
 ELEV_ZOOM = 10              # the DEM's zoom for a tree's height above the sea (coarse: one tile serves a cell)
 # dead trees: SNAG_SHARE of the forest trees (land cover tree, not in town) SNAG_H tall, outside the tropics
-SNAG_SHARE = 0.015
-SNAG_H = (6.0, 18.0)
-SNAG_FROM = None            # (set below: the groups a dead tree may stand in for, broadleaf / conifer)
 # warm towns' palms outside the tropics and North America (its own, earthfast.regional_groups): Koppen class ->
 # (the share in town, outside town, the latitude they stop at); date and fan palms (Italy's, West Coast USA's)
-DRY_PALMS = {8: (0.15, 0.0, 44.0), 4: (0.45, 0.15, 36.0), 6: (0.30, 0.03, 36.0), 14: (0.08, 0.0, 35.0)}
 # (54) ... but by the sea and low: palms need mild winters, and a fan palm in a street is a coast's sight (Nice, Split),
 # not a plateau's (Valensole, 550 m, 100 km inland: two of them by its car park, the user's 2026-11-24). Their share
-# times palm_fit: the sea (Koppen class 0 on its 0.1 degree grid) within PALM_COAST_DEG (full) or PALM_INLAND_DEG
+# times species.rs palm_factor: the sea (Koppen class 0 on its 0.1 degree grid) within PALM_COAST_DEG (full) or PALM_INLAND_DEG
 # (3/4), else PALM_INLAND_KEEP, outside the deserts' and steppes' classes (their oases: any distance); and full below
 # PALM_ELEV_M[0], none from PALM_ELEV_M[1] up, linear between (the winters' mildness: the height decides most)
-PALM_COAST_DEG = 0.2
-PALM_INLAND_DEG = 0.4
-PALM_ELEV_M = (200.0, 450.0)
-PALM_INLAND_KEEP = 0.5      # (farther from the sea: Seville, Cordoba, Murcia, low and mild, have palms in plenty)
-K_DRY_PALMS = (4, 6)             # BWh, BSh: the hot deserts' and steppes' palms are their oases', inland too
-PALM_FROM = None
 # the rainforests (Koppen Af, Am): every generic broadleaf a tropical tree (the shapes span 5-33 m since the stock
 # survey), and fewer palms outside town (regional_groups' 20 % of the tropics' trees: RAINFOREST_PALM_KEEP of them)
 K_RAINFOREST = (1, 2)
-K_TROPICS = (1, 2, 3)             # Af Am Aw: the coconut palms' (34)
-REDWOOD_MIN_M = 25.0
-STEPPE_JUNIPER = 0.6
 # (35) the juniper woodlands' ecoregions: Anatolia's steppes and Taurus, the Elburz, the Kopet Dag, eastern Iran,
 # Baluchistan and Afghanistan, the Alai and western Tian Shan, Oman's Al-Hajar, the Asir, the High Atlas, Spain's
 # Meseta (J. thurifera)
@@ -852,13 +752,6 @@ STEPPE_JUNIPER = 0.6
 # - the maritime and Mediterranean pines (Pinus pinaster, pinea, halepensis, brutia: Italy's maritime pines and, for
 #   the tall forest grown ones, its Scots pine) for the conifers of the Mediterranean's lowland ecoregions and the
 #   Atlantic's Cantabrian and northwest Iberian ones (Galicia, Portugal, the Landes) below MARITIME_PINE_M.
-SAVANNA_LAT = 35.0
-ECO_LAUREL = (233, 236, 251, 268, 283, 643, 657, 659, 668, 670, 680, 681, 682)
-ECO_LAUREL_SHARE = 0.6
-SOUTH_BEECH_LAT = -35.0
-ECO_MARITIME_PINE = (648, 800)
-MARITIME_PINE_M = 1000.0
-ECO_JUNIPER = (59, 652, 694, 695, 721, 723, 727, 730, 756, 757, 758, 792, 804, 814, 816, 834)
 # (35) the eucalypt plantations of Portugal and Galicia (Eucalyptus globulus; E. nitens higher up in Galicia): a
 # quarter of both forests (Portugal's IFN6 2015: 845 000 ha of 3.2 M, its first species; Galicia's IFN4: about 30 %),
 # most of them in the Atlantic lowlands north of the Tagus, few in the Alentejo's cork and holm oak montado or on the
@@ -867,21 +760,9 @@ ECO_JUNIPER = (59, 652, 694, 695, 721, 723, 727, 730, 756, 757, 758, 792, 804, 8
 EUC_ECO = ("Cantabrian mixed forests", "Northwest Iberian montane forests",
            "Iberian sclerophyllous and semi-deciduous forests",
            "Southwest Iberian Mediterranean sclerophyllous and mixed forests")     # (western Iberia's)
-EUC_SHARE = 0.45            # of the forest stands in the western lowlands north of EUC_SOUTH
-EUC_SEA_DEG = (0.8, 1.6)    # the Atlantic within the first (degrees): the full share; within the second: half; farther:
-                            # none (the interior's Iberian ecoregions, the meseta's, have none: was a longitude band)
-EUC_SOUTH = ((38.5, 0.3), (39.5, 1.0))      # (latitude, the share's factor): the Alentejo's few
-EUC_ELEV = (300.0, 700.0)   # the share falls to nothing between these heights above the sea (m)
 EUC_FROM = None             # (set below: the groups a plantation replaces)
 
 
-def redwood_belt(lat, lon):
-    """The coast redwoods' fog belt (Big Sur to the Oregon line, ~40-60 km inland): a strip east of the coast, its
-    edge from -122.0 at 37 N to -124.25 at 42 N. (35: kept over RESOLVE's Northern California coastal forests, which
-    leave out Muir Woods' and Big Sur's canyons at 0.05 degrees.)"""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    return (lat > 35.8) & (lat < 42.3) & (lon < -122.0 - 0.45 * (lat - 37.0)) & (lon > -125.0)
-RAINFOREST_PALM_KEEP = 0.4
 # (45) the tropics' shores: the coconut palms' belt behind the beach (Bali's, Goa's, Kerala's, Zanzibar's, the
 # Caribbean's, Sri Lanka's). Before, a shore's trees were palms at the climate's share as anywhere (the regional
 # kernel's 20 % off town, the rainforests' RAINFOREST_PALM_KEEP of them: Porto Seguro's beach 3 %, Phuket's 12 %, Bali's
@@ -889,41 +770,7 @@ RAINFOREST_PALM_KEEP = 0.4
 # in the tropics' climates (Af Am Aw), COAST_PALM_SHARE of the broadleaves palms (the rainforests' thinning not there);
 # the casuarinas (pine_west), the mangroves' trees and the towns' (the kernel's 60 % already) kept.
 COAST_PALM_M = 120.0
-COAST_PALM_SHARE = 0.6
 COAST_PALM_LAT = 28.0
-COAST_PALM_FROM = None          # (set below)
-
-
-def coast_palms(group, lat, lon, lcls, coast, u):
-    """Per tree: the shore's broadleaves (coast: within COAST_PALM_M) in the tropics' climates palms at
-    COAST_PALM_SHARE (u: a hashed [0, 1)). Pure."""
-    import climate
-    g = np.array(group, np.uint8, copy=True)
-    lc = np.asarray(lcls)
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    cand = np.asarray(coast, bool) & _in(g, COAST_PALM_FROM) & (lc != WC["mangrove"]) & (lc != WC["built"]) \
-        & (np.abs(lat) < COAST_PALM_LAT)
-    if cand.any():
-        k = climate.koppen_many(lat[cand], lon[cand])
-        idx = np.flatnonzero(cand)[_in(k, K_TROPICS)]
-        g[idx[np.asarray(u)[idx] < COAST_PALM_SHARE]] = G_PALM
-    return g
-
-
-def eucalypt_share(lat, lon, elev=None):
-    """Per point: the share of the forest's stands that are eucalypt plantations (Portugal and Galicia, EUC_*)."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    z = np.zeros(len(lat)) if elev is None else np.asarray(elev, np.float64)
-    out = np.zeros(len(lat))
-    cand = np.flatnonzero(_in_eco(lat, lon, EUC_ECO))
-    if not len(cand):
-        return out
-    la, lo = lat[cand], lon[cand]
-    inland = np.where(_sea_within(la, lo, EUC_SEA_DEG[0]), 1.0, np.where(_sea_within(la, lo, EUC_SEA_DEG[1]), 0.5, 0.0))
-    south = dnp.interp(la, [a for a, _ in EUC_SOUTH], [b for _, b in EUC_SOUTH])
-    up = np.clip((EUC_ELEV[1] - z[cand]) / (EUC_ELEV[1] - EUC_ELEV[0]), 0.0, 1.0)
-    out[cand] = EUC_SHARE * inland * south * up
-    return out
 
 
 def stand_u(mx, my, gx, gy, lat, salt):
@@ -952,83 +799,9 @@ def _mixed(stand, single, u_mix, mix=None):
     return np.where(u_mix < (STAND_MIX if mix is None else mix), single, stand)
 
 
-def continental_shares(lat, lon):
-    """Per tree: the continental climates' (birch, oak, beech) shares of the broadleaves (CONT_*), an (n, 3) array."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    birch = dnp.interp(lon, [a for a, _ in CONT_BIRCH_LON], [b for _, b in CONT_BIRCH_LON]) * \
-        dnp.interp(lat, [a for a, _ in CONT_BIRCH_SOUTH], [b for _, b in CONT_BIRCH_SOUTH])
-    # (39) the north's broadleaves birches whatever the longitude (EU-Forest's plots: southern Finland's 99 %, central
-    # Sweden's 88 %, the Baltic states' 40 %)
-    birch = np.maximum(birch, dnp.interp(lat, [a for a, _ in NORTH_BIRCH_LAT], [b for _, b in NORTH_BIRCH_LAT]))
-    beech = CONT_BEECH * np.clip((CONT_BEECH_LON[1] - lon) / (CONT_BEECH_LON[1] - CONT_BEECH_LON[0]), 0.0, 1.0)
-    rest = 1.0 - birch
-    return np.stack([birch, rest * (1.0 - beech), rest * beech], axis=1)
-
-
-def broad_shares(lat, lon, koppen, eco, montane=None, conifer=None):
-    """Per tree: the (birch, oak, beech) shares of the broadleaves anywhere outside the tropics (the constants above:
-    Eurasia's by its climates, East Asia's, Japan's, North America's, the rest's; ECO_BROAD_SHARES; more beeches
-    uphill: montane, the beech belt's [0, 1] at each tree; fewer in the conifer forests: conifer, the forest's
-    conifer share there), an (n, 3) array."""
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    k = np.asarray(koppen)
-    n = len(lat)
-    ea = eurasia(lat, lon)
-    na = _north_america(lat, lon)
-    sh = np.tile(np.array(OTHER_SHARES), (n, 1))
-    sh[ea] = continental_shares(lat, lon)[ea]
-    boreal = _in(k, K_BOREAL) & (lat >= BOREAL_LAT)
-    oceanic = _in(k, K_OCEANIC)
-    for name, m in (("oceanic", oceanic), ("med", _in(k, K_MED)), ("subtropical", _in(k, K_SUBTROPICAL)),
-                    ("cold_arid", _in(k, K_COLD_ARID))):
-        sh[ea & m] = BROAD_SHARES[name]
-    ob = dnp.interp(lat, [a for a, _ in OCEANIC_BIRCH_LAT], [b for _, b in OCEANIC_BIRCH_LAT])
-    m = ea & oceanic
-    sh[m] = np.stack([ob, (1.0 - ob) * 0.5, (1.0 - ob) * 0.5], axis=1)[m]
-    cb = dnp.interp(lat, [a for a, _ in COLD_ARID_BIRCH_LAT], [b for _, b in COLD_ARID_BIRCH_LAT])
-    m = ea & _in(k, K_COLD_ARID)
-    sh[m] = np.stack([cb, 1.0 - cb, np.zeros(n)], axis=1)[m]
-    eb = dnp.interp(lat, [a for a, _ in EAST_ASIA_BIRCH_LAT], [b for _, b in EAST_ASIA_BIRCH_LAT])
-    m = ea & (lon >= EAST_ASIA_LON) & ~_in(k, K_MED + K_COLD_ARID)
-    sh[m] = np.stack([eb, (1.0 - eb) * (1.0 - EAST_ASIA_BEECH), (1.0 - eb) * EAST_ASIA_BEECH], axis=1)[m]
-    sh[ea & _in_eco(lat, lon, JAPAN_ECO, eco)] = JAPAN_SHARES
-    nb = dnp.interp(lat, [a for a, _ in NA_BIRCH_LAT], [b for _, b in NA_BIRCH_LAT])
-    sh[na] = np.stack([nb, (1.0 - nb) * (1.0 - NA_BEECH), (1.0 - nb) * NA_BEECH], axis=1)[na]
-    sh[boreal] = BROAD_SHARES["boreal"]
-    for e_, share in ECO_BROAD_SHARES.items():
-        sh[np.asarray(eco) == e_] = share
-    if conifer is not None:
-        # (37) the broadleaves of a pine or spruce forest (the lowlands' sands and bogs, the boreal and hemiboreal
-        # forests: Bory Tucholskie, the Landes, Brandenburg, the Great Lakes' pinelands) its pioneers, birches and
-        # aspens, and oaks: the beeches (maples, limes, hornbeams) want the richer soils of the mixed and broadleaf
-        # woods. Not in the warm climates (the Mediterranean's and the subtropics' pine woods: oaks already).
-        cold = _in(k, K_BOREAL + K_CONTINENTAL + K_OCEANIC + K_COLD_ARID)
-        f = np.clip((np.asarray(conifer, np.float64) - PINE_WOOD_SHARE[0]) / (PINE_WOOD_SHARE[1] - PINE_WOOD_SHARE[0]),
-                    0.0, 1.0) * cold
-        if montane is not None:
-            f = f * (1.0 - montane)          # (the mountains' spruce-fir-beech woods keep their beeches)
-        moved = sh[:, 2] * f
-        sh[:, 2] -= moved
-        sh[:, 0] += moved * PINE_WOOD_BIRCH
-        sh[:, 1] += moved * (1.0 - PINE_WOOD_BIRCH)
-    if montane is not None:
-        uphill = np.where(boreal, 0.0, montane)
-        gain = np.minimum(BEECH_UPHILL * uphill, sh[:, 0] + sh[:, 1])
-        rest = np.maximum(sh[:, 0] + sh[:, 1], 1e-9)
-        sh[:, 0] -= gain * sh[:, 0] / rest
-        sh[:, 1] -= gain * sh[:, 1] / rest
-        sh[:, 2] += gain
-    return sh
-
-
 def eurasia(lat, lon):
     lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
     return _in_box(lat, lon, EURASIA_BOX)
-
-
-def spruce_line(lat):
-    """The height above the sea (m) from which the conifers are mostly spruces, at latitude lat."""
-    return np.clip(SPRUCE_LINE_M + (50.0 - np.asarray(lat, np.float64)) * SPRUCE_LINE_PER_DEG, 500.0, 1700.0)
 
 
 def _sea_within(lat, lon, deg):
@@ -1045,228 +818,116 @@ def _sea_within(lat, lon, deg):
     return sea
 
 
-def palm_fit(lat, lon, elev, k):
-    """(54) Per point: the town palms' share factor 0..1 by the sea's nearness and the height (PALM_*); the hot
-    deserts' and steppes' classes (K_DRY_PALMS) by the height only. elev None: as at the sea's level. Pure."""
-    lat, lon = np.atleast_1d(np.asarray(lat, np.float64)), np.atleast_1d(np.asarray(lon, np.float64))
-    n = len(lat)
-    f = np.ones(n)
-    dry = _in(np.atleast_1d(np.asarray(k)), K_DRY_PALMS)
-    rest = np.flatnonzero(~dry)
-    if len(rest):
-        coast = np.asarray(_on_grid(lambda a, b: _sea_within(a, b, PALM_COAST_DEG), lat[rest], lon[rest]), bool)
-        part = np.asarray(_on_grid(lambda a, b: _sea_within(a, b, PALM_INLAND_DEG), lat[rest], lon[rest]), bool)
-        f[rest] = np.where(coast, 1.0, np.where(part, 0.75, PALM_INLAND_KEEP))
-    if elev is not None:
-        e = np.atleast_1d(np.asarray(elev, np.float64))
-        lo, hi = PALM_ELEV_M
-        f *= np.clip((hi - e) / (hi - lo), 0.0, 1.0)
-    return f
+# The species rules are the native module's (native/earthfast/src/species.rs: earthfast.species_groups and the kernels
+# beside it, their constants there; PR #1545's review: new server logic in Rust, no Python twin). Here the maps are
+# read (the leaf type, the genus shares, the ecoregions, the Koppen classes, on the grids _on_grid reads them on) and
+# handed over as arrays, with the sea within the rings as a callback. tests/test_species.py holds their outputs on a
+# world grid (a changed rule changes them: bump VERSION).
+SPECIES_NATIVE_VERSION = 700      # (species.rs: the maintainer raises it with fast.MIN_VERSION at merge, CONTRIBUTING.md)
+
+
+def _need_species(what):
+    """Raise fast.NativeMissing unless the native module has species.rs's kernel what (a module built before it: rebuild)."""
+    fast.require(SPECIES_NATIVE_VERSION, what)
+    if not callable(getattr(fast._ef, what, None)):
+        raise fast.NativeMissing(f"{what} needs the native module with species.rs (earthfast): {fast.REBUILD}")
+
+
+def _species_ids(names):
+    """The ECO_IDs of ecoregions by name (ecoregion.ids), as ints for the kernel."""
+    return [int(i) for i in _eco_ids(tuple(names))]
+
+
+def _sea_callback(lat, lon, deg):
+    """species.rs's sea callback: vegetation._sea_within, per point (bool)."""
+    return _sea_within(lat, lon, deg)
 
 
 def species_groups(group, height, lat, lon, lcls, koppen, elev, u_broad, u_conifer, u_snag, u_palm, u_alt=None,
                    u_stand=None):
     """The groups after regional(): Eurasia's species (birch / oak / beech, pine_eu / spruce), dead trees, the warm
-    towns' palms and the rainforests' trees (the constants above). koppen: the class at each tree (climate.koppen_many);
-    elev: its height above the sea (m) or None (no DEM: as in the lowlands); u_broad, u_conifer: the species choices'
-    [0, 1) (stand_u, mixed); u_snag, u_palm, u_alt: hashed [0, 1) per tree (u_alt None: u_snag's); u_stand: a stand's
-    [0, 1) for the eucalypt plantations and the laurel forests (stand_u, not mixed; None: neither). Pure."""
-    g = np.array(group, np.uint8, copy=True)
-    h = np.asarray(height, np.float64)
-    lat, lon = np.asarray(lat, np.float64), np.asarray(lon, np.float64)
-    k = np.asarray(koppen)
-    built = np.asarray(lcls) == WC["built"]
-    ea = eurasia(lat, lon)
-    eco = eco_med(lat, lon)
-    z = np.zeros(len(g)) if elev is None else np.asarray(elev, np.float64)
-    line = spruce_line(lat)
-    fade = np.clip((MOUNTAIN_FADE[1] - lat) / (MOUNTAIN_FADE[1] - MOUNTAIN_FADE[0]), 0.0, 1.0)
-    # (39) the dry climates' mountains (Iberia's, the Atlas', Anatolia's, Central Asia's: Csa Csb Csc, BSk BWk BSh BWh)
-    # keep their pines (black, Scots, Aleppo, Brutia pines; EU-Forest: Spain's conifers 2 % firs) and their oaks: no
-    # spruce or beech belt (before: a third of Spain's mountain conifers spruces, León's broadleaves 30 % beeches)
-    # spruce belt; the beech belt kept in the Mediterranean's own beech mountains (the Apennines', Calabria's, the
-    # Balkans': EU-Forest's Calabria 30 % beeches), not in ECO_NO_BEECH (Iberia's, the Maghreb's, Anatolia's)
-    dry = _in(k, K_COLD_ARID + K_HOT_ARID)
-    beech_fade = fade * ~(dry | (_in(k, K_MED) & _in(eco, ECO_NO_BEECH)))
-    fade = fade * ~(dry | _in(k, K_MED))
-    montane = np.clip((z - (line - MONTANE_M)) / MONTANE_M, 0.0, 1.0) * fade
-    upper = np.clip((z - line) / SPRUCE_RAMP_M, 0.0, 1.0) * fade
-    ua = np.asarray(u_snag if u_alt is None else u_alt)
-    # the upper montane belt's broadleaves: most of them spruces
-    g[ea & (g == G_DECIDUOUS) & (ua < SPRUCE_TAKES_BROAD * upper)] = G_CONIFER
-    # (39) Europe's genera where ForestPaths' map has a say (treegenus.py): the conifers' pines against spruces, firs and
-    # larches, the broadleaves' beeches and oaks from it, its other broadleaves by the rules below
-    import treegenus
-    tg = _on_grid(treegenus.shares, lat, lon) if ea.any() else np.full((len(g), 7), np.nan)
-    con = ea & (g == G_CONIFER)
-    if con.any():
-        east = dnp.interp(lat, [a for a, _ in SPRUCE_LAT], [b for _, b in SPRUCE_LAT])
-        west = dnp.interp(lat, [a for a, _ in SPRUCE_CENTRAL], [b for _, b in SPRUCE_CENTRAL])
-        t = np.clip((lon - SPRUCE_LON[0]) / (SPRUCE_LON[1] - SPRUCE_LON[0]), 0.0, 1.0)
-        # (37) central Europe's spruces are its uplands' (Bavaria, Bohemia, the Harz): its plain's conifers
-        # (Brandenburg's, Pomerania's, the Netherlands') pines, as Poland's; north of SPRUCE_PLAIN_LAT the lowland
-        # spruces are the boreal forest's own
-        upland = np.clip((z - SPRUCE_PLAIN_M[0]) / (SPRUCE_PLAIN_M[1] - SPRUCE_PLAIN_M[0]), 0.0, 1.0)
-        upland = np.where(lat >= SPRUCE_PLAIN_LAT, 1.0, upland)
-        base = east + (west - east) * (1.0 - t) * upland
-        # (38) East Asia's warm temperate conifers are mostly conical ones (Japan's sugi and hinoki plantations, ~40 %
-        # of its forest, against its red and black pines; southern China's and Taiwan's Chinese fir beside the Masson
-        # pine): the spruces' shapes (Douglas firs) for them, not the Scots pines'
-        japan = _in_eco(lat, lon, JAPAN_ECO, eco)
-        base = np.where(japan, np.maximum(base, CONICAL_JAPAN), base)
-        # (39) the Atlantic's oceanic north (Ireland, Great Britain, Denmark, the Low Countries): its conifers the
-        # planted Sitka and Norway spruces first (EU-Forest's plots: Ireland's conifers 77 % spruces, Scotland's
-        # 64 %, Denmark's 67 %, England's 51 %, the Netherlands' 37 %)
-        atl = _in(k, K_OCEANIC) & (lat > ATLANTIC_SPRUCE_LAT) & (lon < ATLANTIC_SPRUCE_LON)
-        base = np.where(atl, np.maximum(base, ATLANTIC_SPRUCE), base)
-        base = np.where((lon >= EAST_ASIA_LON) & (lat < CONICAL_CHINA_LAT) & ~japan,
-                        np.maximum(base, CONICAL_CHINA), base)
-        p = base + (SPRUCE_MOUNTAIN - base) * np.clip(2.0 * montane, 0.0, 1.0)      # (no pines from mid-belt up)
-        needle = tg[:, [treegenus.LARIX, treegenus.PICEA, treegenus.PINUS, treegenus.OTHER_NEEDLE]].sum(axis=1)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            p_tg = (tg[:, treegenus.LARIX] + tg[:, treegenus.PICEA] + tg[:, treegenus.OTHER_NEEDLE]) / needle
-        p = np.where(~np.isnan(p_tg) & (needle > TREEGENUS_MIN), p_tg, p)
-        g[con] = np.where(np.asarray(u_conifer)[con] < p[con], G_SPRUCE, G_PINE_EU)
-    # (43) North America's remaining generic conifers (the regional kernel's dry West, Pacific coast and Southeast pines
-    # aside: the boreal forest, the Rockies' north, the Great Lakes, New England): spruces' shapes for its spruces,
-    # firs, hemlocks, Douglas firs, cedars and larches, the pines' for its jack, lodgepole, red and white pines (Canada's
-    # NFI 2020, growing stock: spruce 44.3 %, pine 11.7 %, fir 8.3 %, hemlock 6.2 %, Douglas fir 3.5 %, cedar and other
-    # 3.0 %, larch 1.5 %: pines 15 % of the conifers; Maine: spruce/fir 33 % of the forest, pines 7 %); the Great Lakes'
-    # sands more pines (NA_SPRUCE_LAKES), the mid-Atlantic's mostly pines (NA_SPRUCE_LAT). Before, all of them Douglas firs (the generic conifer).
-    nac = _north_america(lat, lon) & (g == G_CONIFER)
-    if nac.any():
-        p = dnp.interp(lat, [a for a, _ in NA_SPRUCE_LAT], [b for _, b in NA_SPRUCE_LAT])
-        p = np.where(_in_eco(lat, lon, GREAT_LAKES_ECO, eco), np.minimum(p, NA_SPRUCE_LAKES), p)
-        g[nac] = np.where(np.asarray(u_conifer)[nac] < p[nac], G_SPRUCE, G_PINE_EU)
-    # broadleaves: Italy's in the hot deserts and steppes; birch / oak / beech by the climate, more beeches uphill
-    g[ea & (g == G_DECIDUOUS) & _in(k, K_HOT_ARID)] = G_MEDITERRANEAN
-    # (36) everywhere outside the tropics (before, Eurasia only: elsewhere the generic group, a quarter of whose
-    # shapes are birches, chose by height alone)
-    dec = (g == G_DECIDUOUS) & (np.abs(lat) >= 23.5)
-    if dec.any():
-        beech_up = np.clip((z - (line - BEECH_BELT_M[0])) / (BEECH_BELT_M[0] - BEECH_BELT_M[1]), 0.0, 1.0) * beech_fade
-        sh = broad_shares(lat, lon, k, eco, beech_up, _conifer_share(lat, lon))
-        broad = tg[:, [treegenus.FAGUS, treegenus.QUERCUS, treegenus.OTHER_BROAD]].sum(axis=1)
-        ok = ~np.isnan(broad) & (broad > TREEGENUS_MIN)
-        if ok.any():
-            with np.errstate(invalid="ignore", divide="ignore"):
-                f, q, o = (tg[:, i] / broad for i in (treegenus.FAGUS, treegenus.QUERCUS, treegenus.OTHER_BROAD))
-                r = sh / np.maximum(sh.sum(axis=1), 1e-9)[:, None]
-            sh_tg = np.stack([o * r[:, 0], q + o * r[:, 1], f + o * r[:, 2]], axis=1)
-            sh = np.where(ok[:, None], sh_tg, sh)
-        u = np.asarray(u_broad)
-        pick = np.where(u < sh[:, 0], G_BIRCH, np.where(u < sh[:, 0] + sh[:, 1], G_OAK, G_BEECH)).astype(np.uint8)
-        g[dec] = pick[dec]
-    # the rainforests: no temperate broadleaves, fewer palms in the forest
-    rain = _in(k, K_RAINFOREST) & (np.abs(lat) < 23.5)
-    g[rain & (g == G_DECIDUOUS)] = G_TROPICAL
-    # (30) a mangrove's trees (WorldCover 95, any climate: the Red Sea's, the Indus delta's) tropical broadleaves
-    mangrove = np.asarray(lcls) == WC["mangrove"]
-    g[mangrove & _in(g, (G_DECIDUOUS, G_MEDITERRANEAN, G_PALM, G_OAK, G_BIRCH, G_BEECH))] = G_TROPICAL
-    sparse = rain & (g == G_PALM) & ~built & (np.asarray(u_palm) >= RAINFOREST_PALM_KEEP)
-    g[sparse] = G_TROPICAL
-    # warm towns' date and fan palms
-    na = (lat > 24.0) & (lon > -170.0) & (lon < -50.0)
-    cand = ~na & (np.abs(lat) >= 23.5) & _in(g, PALM_FROM)
-    if cand.any():
-        up = np.asarray(u_palm)
-        fit = np.zeros(len(g))
-        ci = np.flatnonzero(cand & _in(k, tuple(DRY_PALMS)))
-        if len(ci):             # (54: the sea near and low, palm_fit)
-            fit[ci] = palm_fit(lat[ci], lon[ci], None if elev is None else np.asarray(elev)[ci], k[ci])
-        for kk, (p_town, p_out, lat_max) in DRY_PALMS.items():
-            m = cand & (k == kk) & (np.abs(lat) < lat_max)
-            g[m & (up < np.where(built, p_town, p_out) * fit)] = G_PALM_DRY
-    # (34) coconut-type palms only in the tropics' climates (Af, Am, Aw): any other palm (California's, Florida's north,
-    # the Mediterranean's, the Gulf's) the fan and date palms (the gallery 2026-11-17: the palm group mixed both)
-    g[(g == G_PALM) & ~_in(k, K_TROPICS)] = G_PALM_DRY
-    # (34) the Old World's juniper woodlands' open country (35: their ecoregions, ECO_JUNIPER; before, any BSk / BWk
-    # outside North America, which put junipers on the Kazakh and Mongolian steppes): its low trees junipers
-    # (Juniperus excelsa / polycarpos / seravschanica / thurifera / procera; Utah's shapes, as regional_groups does in
-    # the dry West), STEPPE_JUNIPER of them
-    c_ = np.asarray(lcls)
-    steppe = _in(eco, ECO_JUNIPER) & _in(c_, (WC["shrub"], WC["grass"], WC["bare"])) & (h < 9.0)
-    g[steppe & _in(g, (G_DECIDUOUS, G_OAK, G_BIRCH, G_CONIFER, G_PINE_EU, G_SPRUCE))
-      & (np.asarray(u_palm) < STEPPE_JUNIPER)] = G_JUNIPER
-    # (34) the coast redwoods only in their fog belt (the gallery 2026-11-17: pine_west's tallest were redwoods, drawn
-    # for any 25 m+ conifer from Washington to the Southeast's loblolly pines)
-    g[(g == G_PINE_WEST) & redwood_belt(lat, lon) & (h >= REDWOOD_MIN_M)] = G_REDWOOD
-    g = _world_groups(g, lat, lon, c_, eco, z, u_stand)
-    # (35) Portugal's and Galicia's eucalypt plantations: whole stands of the forest's trees
-    if u_stand is not None:
-        wood = (np.asarray(lcls) == WC["tree"]) & _in(g, EUC_FROM) & _in(k, K_MED + K_OCEANIC)
-        if wood.any():
-            g[wood & (np.asarray(u_stand) < eucalypt_share(lat, lon, elev))] = G_EUCALYPTUS
-    # dead trees in the forests outside the tropics
-    forest = (np.asarray(lcls) == WC["tree"]) & (np.abs(lat) >= 23.5) & (h >= SNAG_H[0]) & (h <= SNAG_H[1])
-    snag = forest & (np.asarray(u_snag) < SNAG_SHARE)
-    broad, conif = SNAG_FROM
-    g[snag & _in(g, broad)] = G_SNAG_BROAD
-    g[snag & _in(g, conif)] = G_SNAG_CONIFER
-    return g
-
-
-BROAD_FROM = (G_DECIDUOUS, G_OAK, G_BIRCH, G_BEECH)
-CONIFER_FROM = (G_CONIFER, G_PINE_EU, G_SPRUCE)
-
-
-def _world_groups(g, lat, lon, lcls, eco, elev, u_stand):
-    """species_groups' biome rules (35; the constants by SAVANNA_LAT): the tropics' rainforest and savanna trees,
-    the tropics' and the south's pines, the laurel forests, the south's beeches, the maritime pines. g changed in
-    place and returned."""
-    import ecoregion as er
+    towns' palms, the eucalypt plantations and the biome rules (the rainforests', the savannas', the laurel forests',
+    the south's trees), by the native kernel. koppen: the class at each tree (climate.koppen_many); elev: its height
+    above the sea (m) or None (no DEM: as in the lowlands); u_broad, u_conifer: the species choices' [0, 1) (stand_u,
+    mixed); u_snag, u_palm, u_alt: hashed [0, 1) per tree (u_alt None: u_snag's); u_stand: a stand's [0, 1) for the
+    eucalypt plantations and the laurel forests (stand_u, not mixed; None: neither). Its lookups here: the ecoregions
+    (the raw and the Mediterranean fringe's), their biomes and realms, the leaf type map's conifer share and evergreen
+    broadleaves and the genus map's shares, the sea within the rings (the kernel's callback). Pure."""
+    _need_species("species_groups")
+    import ecoregion
     import leaftype
-    bio, realm = er.biome_of(eco), er.realm_of(eco)
-    alat = np.abs(lat)
-    med = _in(eco, ECO_MED)
-    laurel_eco = _in(eco, ECO_LAUREL)
-    built = lcls == WC["built"]
-    hot = ~laurel_eco & (_in(bio, (er.B_TROP_MOIST, er.B_TROP_DRY, er.B_TROP_GRASS, er.B_MANGROVE))
-                         | ((alat < 23.5) & ~_in(bio, (er.B_TROP_CONIFER, er.B_TEMP_BROAD, er.B_TEMP_CONIFER,
-                                                          er.B_MONTANE_GRASS, er.B_MEDITERRANEAN, er.B_DESERT,
-                                                          er.B_TEMP_GRASS))))
-    broad = _in(g, BROAD_FROM) | ((g == G_MEDITERRANEAN) & ~med)
-    # savannas and the dry country's open land: acacias (also of the trees regional_groups made the tropics' own);
-    # the rest of the tropics' broadleaves: the rainforest's
-    # (the hot deserts' woods too: the Kalahari's camelthorns, the Sahel's; not the oases' and the Nile's, which
-    # Eurasia's rule made Italy's: olives, carobs)
-    desert = (bio == er.B_DESERT) & (alat < SAVANNA_LAT) & ~med
-    open_dry = _in(bio, (er.B_TROP_DRY, er.B_DESERT)) & (lcls != WC["tree"]) & (alat < SAVANNA_LAT) & ~med
-    acacia_from = _in(g, BROAD_FROM + (G_TROPICAL,))
-    savanna = (~built & (lcls != WC["mangrove"])
-               & (((acacia_from | broad) & (((bio == er.B_TROP_GRASS) & hot) | open_dry)) | (acacia_from & desert)))
-    g[savanna] = G_SAVANNA
-    g[broad & ~savanna & hot] = G_TROPICAL
-    # the conifers of the tropics, the hot deserts and the south: pines
-    g[_in(g, CONIFER_FROM) & (hot | desert | (bio == er.B_TROP_CONIFER) | (lat < -23.5))] = G_PINE_WEST
-    # the laurel forests
-    australia = (realm == er.R_AUSTRALASIA) & (lon > 110.0) & (lon < 155.0)
-    if u_stand is not None:
-        cand = _in(g, BROAD_FROM) & ~hot & ~med & ~australia & (alat < 45.0)
-        if cand.any():
-            evb = np.nan_to_num(_on_grid(leaftype.evergreen_broad_share, lat, lon), nan=0.0)
-            share = np.maximum(evb, np.where(laurel_eco, ECO_LAUREL_SHARE, 0.0))
-            g[cand & (np.asarray(u_stand) < share)] = G_LAUREL
-    # the south's beeches (Nothofagus)
-    south = (lat < SOUTH_BEECH_LAT) & ((realm == er.R_NEOTROPIC) | ((realm == er.R_AUSTRALASIA)
-                                                                   & ((lon > 160.0) | (lat < -39.5))))
-    g[south & _in(g, BROAD_FROM)] = G_BEECH
-    # (38) Australia's other broadleaves (the regional kernel's eucalypts take most): its forests' and woodlands' are
-    # eucalypts too (mountain ash, messmate, stringybarks, boxes; the wattles below them), not East Coast USA's oaks
-    # and beeches (the reality check at the Victorian Alps' foothills: 11 %); the towns' planted oaks and planes kept
-    g[australia & ~built & ~south & _in(g, BROAD_FROM)] = G_EUCALYPTUS
-    # the maritime and Mediterranean pines
-    g[_in(g, CONIFER_FROM) & (med | _in(eco, ECO_MARITIME_PINE)) & (elev < MARITIME_PINE_M)] = G_PINE_MARITIME
-    return g
+    import treegenus
+    f64 = np.float64
+    la = np.ascontiguousarray(lat, f64)
+    lo = np.ascontiguousarray(lon, f64)
+    n = len(group)
+    ea = eurasia(la, lo)
+    eco = eco_med(la, lo)
+    eco_raw = np.ascontiguousarray(ecoregion.eco_many(la, lo), np.int64)
+    bio = np.ascontiguousarray(ecoregion.biome_of(eco), np.int64)
+    realm = np.ascontiguousarray(ecoregion.realm_of(eco), np.int64)
+    cg = np.ascontiguousarray(np.reshape(_on_grid(leaftype.conifer_share, la, lo), la.shape), f64)
+    tg = np.ascontiguousarray(_on_grid(treegenus.shares, la, lo) if ea.any() else np.full((n, 7), np.nan), f64)
+    evb = np.ascontiguousarray(np.nan_to_num(_on_grid(leaftype.evergreen_broad_share, la, lo), nan=0.0), f64)
+    has_elev = elev is not None
+    z = np.zeros(n) if elev is None else np.ascontiguousarray(elev, f64)
+    ua = u_snag if u_alt is None else u_alt
+    sets = [_species_ids(NORTH_CONIFER_ECO), _species_ids(JAPAN_ECO), _species_ids(GREAT_LAKES_ECO),
+            _species_ids(EUC_ECO)]
+    stand = None if u_stand is None else np.ascontiguousarray(u_stand, f64)
+    return fast._ef.species_groups(
+        np.ascontiguousarray(group, np.uint8), np.ascontiguousarray(height, f64), la, lo,
+        np.ascontiguousarray(lcls, np.uint8), np.ascontiguousarray(koppen, np.int64), z, has_elev,
+        np.ascontiguousarray(u_broad, f64), np.ascontiguousarray(u_conifer, f64),
+        np.ascontiguousarray(u_snag, f64), np.ascontiguousarray(u_palm, f64), np.ascontiguousarray(ua, f64), stand,
+        eco_raw, np.ascontiguousarray(eco, np.int64), bio, realm, cg, tg, evb, sets, _sea_callback)
 
 
-COAST_PALM_FROM = (G_DECIDUOUS, G_TROPICAL, G_SAVANNA, G_LAUREL, G_MEDITERRANEAN, G_OAK, G_BEECH, G_BIRCH)
+def conifer_odds(share, height, is_tree=None):
+    """Per tree: the chance that it is a conifer, the local share tilted by its height (the tall ones more likely, the
+    short ones the broadleaf scrub) with the cell's mean kept to the share: 1 - (1 - share) ** (w / mean w) (37), by
+    the native kernel (the mean an exact sum, as math.fsum's). Pure."""
+    _need_species("conifer_odds")
+    s, h = np.broadcast_arrays(np.asarray(share, np.float64), np.asarray(height, np.float64))
+    t = None if is_tree is None else np.ascontiguousarray(np.broadcast_to(np.asarray(is_tree, bool), s.shape)).ravel()
+    out = fast._ef.conifer_odds(np.ascontiguousarray(s).ravel(), np.ascontiguousarray(h).ravel(), t)
+    return np.reshape(out, s.shape)
+
+
+def veteran_oaks(group, height, lat, lcls, cover, u):
+    """group with the veteran oaks in G_OAK_VETERAN: the forest's (land cover tree) oaks and broadleaves tall enough
+    where the canopy cover (_cover_at) is loose, u (hashed [0, 1) per tree) under their share (species.rs VETERAN_*),
+    by the native kernel. Pure."""
+    _need_species("veteran_oaks")
+    f64 = np.float64
+    return fast._ef.veteran_oaks(np.ascontiguousarray(group, np.uint8), np.ascontiguousarray(height, f64),
+                                 np.ascontiguousarray(lat, f64), np.ascontiguousarray(lcls, np.uint8),
+                                 np.ascontiguousarray(cover, f64), np.ascontiguousarray(u, f64))
+
+
+def open_groups(group, open_):
+    """group with the trees in the open (per item, open_) in their _open twins (species.rs), by the native kernel.
+    Pure."""
+    _need_species("open_groups")
+    return fast._ef.open_groups(np.ascontiguousarray(group, np.uint8), np.ascontiguousarray(open_, bool))
+
+
+def coast_palms(group, lat, lon, lcls, coast, u):
+    """Per tree: the shore's broadleaves (coast: within COAST_PALM_M) in the tropics' climates palms (species.rs
+    COAST_PALM_*; u: a hashed [0, 1)), by the native kernel (climate.koppen_many its callback). Pure."""
+    _need_species("coast_palms")
+    import climate
+    f64 = np.float64
+
+    def koppen(a, b):
+        return np.ascontiguousarray(climate.koppen_many(a, b), np.int64)
+
+    return fast._ef.coast_palms(np.ascontiguousarray(group, np.uint8), np.ascontiguousarray(lat, f64),
+                                np.ascontiguousarray(lon, f64), np.ascontiguousarray(lcls, np.uint8),
+                                np.ascontiguousarray(coast, bool), np.ascontiguousarray(u, f64), koppen)
+
+
 EUC_FROM = (G_DECIDUOUS, G_CONIFER, G_MEDITERRANEAN, G_BIRCH, G_OAK, G_BEECH, G_PINE_EU, G_SPRUCE, G_PINE_MARITIME)
-SNAG_FROM = ((G_DECIDUOUS, G_BIRCH, G_OAK, G_BEECH, G_OAK_WEST), (G_CONIFER, G_PINE_EU, G_SPRUCE, G_PINE_WEST))
-OPEN_FROM = {G_DECIDUOUS: G_DECIDUOUS_OPEN, G_OAK: G_DECIDUOUS_OPEN, G_BIRCH: G_BIRCH_OPEN, G_BEECH: G_BEECH_OPEN,
-             G_PINE_WEST: G_PINE_WEST_OPEN, G_MEDITERRANEAN: G_MEDITERRANEAN_OPEN, G_TROPICAL: G_TROPICAL_OPEN,
-             G_CONIFER: G_CONIFER_OPEN, G_SPRUCE: G_SPRUCE_OPEN, G_PINE_EU: G_PINE_EU_OPEN,
-             G_SNAG_BROAD: G_DECIDUOUS_OPEN, G_SNAG_CONIFER: G_CONIFER_OPEN}
 
 
 # (55) The veteran oaks (the user, 2026-11-24: "the veteran should be there but rare inside loose forests"): East
@@ -1276,11 +937,7 @@ OPEN_FROM = {G_DECIDUOUS: G_DECIDUOUS_OPEN, G_OAK: G_DECIDUOUS_OPEN, G_BIRCH: G_
 # across, an old oak's) where the canopy is loose (under VETERAN_COVER of the pixels within VETERAN_WIN_M are canopy:
 # an old oak grew up in the open, a wood pasture's, a forest edge's or a glade's), in the temperate latitudes, never
 # in the open (by a road, in town: their _open twins are not taken).
-VETERAN_SHARE = 0.03
-VETERAN_H = (11.0, 17.0)
-VETERAN_COVER = 0.6
 VETERAN_WIN_M = 15.0
-VETERAN_LAT = (30.0, 62.0)
 
 
 def _cover_at(m, r, jj, ii):
@@ -1296,26 +953,6 @@ def _cover_at(m, r, jj, ii):
     s = c[r1, c1] - c[r0, c1] - c[r1, c0] + c[r0, c0]
     return s / np.maximum(1, (r1 - r0) * (c1 - c0))
 
-
-def veteran_oaks(group, height, lat, lcls, cover, u):
-    """group with the veteran oaks (VETERAN_*) in G_OAK_VETERAN: the forest's (land cover tree) oaks and broadleaves
-    VETERAN_H tall where the canopy cover is under VETERAN_COVER, u (hashed [0, 1) per tree) under VETERAN_SHARE.
-    Pure."""
-    g = np.array(group, np.uint8, copy=True)
-    h, a = np.asarray(height), np.abs(np.asarray(lat))
-    v = _in(g, (G_OAK, G_DECIDUOUS)) & (np.asarray(lcls) == WC["tree"]) & (h >= VETERAN_H[0]) & (h <= VETERAN_H[1])         & (a >= VETERAN_LAT[0]) & (a <= VETERAN_LAT[1]) & (np.asarray(cover) < VETERAN_COVER)         & (np.asarray(u) < VETERAN_SHARE)
-    g[v] = G_OAK_VETERAN
-    return g
-
-
-def open_groups(group, open_):
-    """group with the trees in the open (per item, open_) in their OPEN_FROM twins. Pure."""
-    g = np.array(group, np.uint8, copy=True)
-    o = np.asarray(open_, bool)
-    for a, b in OPEN_FROM.items():
-        g[o & (g == a)] = b
-    return g
-PALM_FROM = (G_DECIDUOUS, G_BIRCH, G_OAK, G_BEECH, G_MEDITERRANEAN)
 
 # The bushes by the climate (30; the stock survey 2026-11-16): the same bushes in the same places (the canopy's 1-3 m
 # tops, the scatter, the forest edges, the field hedges), their shapes from the climate at each one (Koppen, climate.py)

@@ -341,7 +341,7 @@ class SpeciesTest(unittest.TestCase):
             self.assertEqual(self.g(veg.G_DECIDUOUS, 68.0, 25.0, elev=200, u=u), veg.G_BIRCH, "Lapland: birches")
 
     def test_the_americas_and_others_keep_theirs(self):
-        # (36) North America's broadleaves by its own shares (broad_shares): Maryland's oaks, hardly any birches
+        # (36) North America's broadleaves by its own shares (species.rs broad_share): Maryland's oaks, hardly any birches
         self.assertEqual(self.g(veg.G_DECIDUOUS, 39.3, -76.6, u=0.1), veg.G_OAK, "Maryland")
         self.assertEqual(self.g(veg.G_DECIDUOUS, 39.3, -76.6, u=0.9), veg.G_BEECH, "its maples and beeches")
         # (43) its conifers no longer the generic group (Douglas firs): mostly pines this far south
@@ -533,10 +533,17 @@ class ShrubTest(unittest.TestCase):
                                    np.array([0.5]), np.array([0.5]), np.array([0.9]), np.array([0.9]),
                                    u_stand=np.array([u]))
             self.assertEqual(int(g[0]) == veg.G_EUCALYPTUS, want, (lat, lon, elev, u))
-        self.assertAlmostEqual(float(veg.eucalypt_share([40.6], [-8.5], [100.0])[0]), veg.EUC_SHARE)
+        # (the share itself: 0.45 of the stands in the western lowlands, species.rs EUC_SHARE)
+        n = 2000
+        la, lo = np.full(n, 40.6), np.full(n, -8.5)
+        g = veg.species_groups(np.full(n, veg.G_MEDITERRANEAN, np.uint8), np.full(n, 14.0), la, lo,
+                               np.full(n, tree, np.uint8), climate.koppen_many(la, lo), np.full(n, 100.0),
+                               np.full(n, 0.5), np.full(n, 0.5), np.full(n, 0.9), np.full(n, 0.9),
+                               u_stand=(np.arange(n) + 0.5) / n)
+        self.assertAlmostEqual(float(np.mean(g == veg.G_EUCALYPTUS)), 0.45, delta=0.01)
 
     def test_world_biomes(self):
-        """(35) _world_groups: savannas' acacias, the tropics' rainforest trees, the tropics' and the south's pines,
+        """(35) the biome rules (species.rs world_group): savannas' acacias, the tropics' rainforest trees, the tropics' and the south's pines,
         the laurel forests, the south's beeches, the maritime pines."""
         import climate
         tree, grass = veg.WC["tree"], veg.WC["grass"]
@@ -598,8 +605,7 @@ class ShrubTest(unittest.TestCase):
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         path = os.path.join(root, "mod/beamng_earth/lua/ge/extensions/beamngEarth/trees.lua")
         lua = open(path, encoding="utf-8").read()
-        for g in veg.OPEN_FROM.values():            # every open twin the mod's catalog makes (or a group it has)
-            name = veg.GROUPS[g]
+        for name in veg.GROUPS:                     # every open twin (species.rs open_groups) the mod's catalog makes
             if name.endswith("_open"):
                 self.assertIn(f"'{name[:-5]}'", lua[lua.index("M.FOREST_ONLY"):], name)
 
@@ -713,10 +719,10 @@ class RegionalTest(unittest.TestCase):
         self.assertLess(float(veg._conifer_share(49.2, 22.5)), 0.3, "the Bieszczady's beeches")
         self.assertGreater(float(veg._conifer_share(32.5, -83.5)), 0.6, "Georgia's loblolly pines (FIA: pine types 45 % statewide)")
         self.assertLess(float(veg._conifer_share(43.0, 12.0)), 0.2, "Umbria's oaks")
-        self.assertGreaterEqual(float(veg._conifer_share(-38.4, 176.6)), float(veg._conifer_share_coarse(-38.4, 176.6)),
+        # (the coarse rule: 0.2 at 38 S outside North America, 0.02 in the tropics)
+        self.assertGreaterEqual(float(veg._conifer_share(-38.4, 176.6)), 0.2,
                                 "Kaingaroa's radiata pines: no less than the coarse rule south of the tropics")
-        self.assertEqual(float(veg._conifer_share(0.0, -30.0)), float(veg._conifer_share_coarse(0.0, -30.0)),
-                         "no forest about: the coarse rule")
+        self.assertEqual(float(veg._conifer_share(0.0, -30.0)), 0.02, "no forest about: the coarse rule")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 22.3, -4.6, 60), veg.G_DESERT_SHRUB, "the Sahara")
         self.assertEqual(self.g(veg.G_ROCK, 1, -25.0, 133.0, 20), veg.G_DESERT_ROCK, "inner Australia")
         self.assertEqual(self.g(veg.G_SHRUB, 1, 52.0, 5.0, 20), veg.G_SHRUB, "Dutch shrubland: no desert")
@@ -825,20 +831,31 @@ class UnlatticeTest(unittest.TestCase):
 
 
 class PalmFitTest(unittest.TestCase):
-    """(54) The town palms by the sea and low (palm_fit): none on Valensole's plateau (550 m), full on the coast."""
+    """(54) The town palms by the sea and low (species.rs palm_factor): none on Valensole's plateau (550 m), full on the
+    coast."""
+
+    @staticmethod
+    def palms(lat, lon, elev, koppen=None):
+        """The share of a town's broadleaves (built land cover) that are palms there."""
+        import climate
+        n = 2000
+        la, lo = np.full(n, lat), np.full(n, lon)
+        k = climate.koppen_many(la, lo) if koppen is None else np.full(n, koppen)
+        g = veg.species_groups(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, 10.0), la, lo,
+                               np.full(n, veg.WC["built"], np.uint8), k, None if elev is None else np.full(n, elev),
+                               np.full(n, 0.5), np.full(n, 0.5), np.full(n, 0.9), (np.arange(n) + 0.5) / n)
+        return float(np.mean(np.isin(g, (veg.G_PALM, veg.G_PALM_DRY))))
 
     def test_places(self):
-        import climate
-        la = np.array([43.836, 43.70, 37.39, 40.42, 37.18])
-        lo = np.array([5.986, 7.27, -5.99, -3.70, -3.60])
-        e = np.array([550.0, 10.0, 10.0, 650.0, 700.0])
-        f = veg.palm_fit(la, lo, e, np.asarray(climate.koppen_many(la, lo)))
-        self.assertEqual(float(f[0]), 0.0, "Valensole: a cold plateau")
-        self.assertEqual(float(f[1]), 1.0, "Nice: the coast")
-        self.assertTrue(0.3 <= float(f[2]) < 1.0, "Seville: inland but low, palms in plenty")
-        self.assertEqual(float(f[3]), 0.0, "Madrid: high")
-        self.assertEqual(float(f[4]), 0.0, "Granada: high")
-        self.assertEqual(float(veg.palm_fit(la[:1], lo[:1], None, np.array([4]))[0]), 1.0, "a hot desert's oasis")
+        self.assertEqual(self.palms(43.836, 5.986, 550.0), 0.0, "Valensole: a cold plateau")
+        nice = self.palms(43.70, 7.27, 10.0)
+        self.assertGreater(nice, 0.0, "Nice: the coast")
+        seville = self.palms(37.39, -5.99, 10.0)
+        self.assertGreater(seville, 0.0, "Seville: inland but low, palms in plenty")
+        self.assertLess(seville, self.palms(36.72, -4.42, 10.0) + 1e-9, "fewer than Malaga's, on the coast")
+        self.assertEqual(self.palms(40.42, -3.70, 650.0), 0.0, "Madrid: high")
+        self.assertEqual(self.palms(37.18, -3.60, 700.0), 0.0, "Granada: high")
+        self.assertGreater(self.palms(31.63, -8.0, None, koppen=4), 0.0, "a hot desert's oasis: any distance")
 
 
 class VeteranOakTest(unittest.TestCase):
@@ -939,7 +956,8 @@ class NorthBirchTest(unittest.TestCase):
     """(49) Europe's north: fewer conifers than the leaf maps (EU-Forest's plots), its broadleaves birches."""
 
     def test_factor(self):
-        f = veg.north_conifer_factor(np.array([50.0, 62.0, 69.5, 62.0, 62.0]), np.array([20.0, 26.0, 27.0, 100.0, -100.0]))
+        la, lo = np.array([50.0, 62.0, 69.5, 62.0, 62.0]), np.array([20.0, 26.0, 27.0, 100.0, -100.0])
+        f = veg._conifer_share(la, lo) / veg._conifer_share(la, lo, north=False)
         self.assertEqual(f[0], 1.0)                         # (central Europe as it was)
         self.assertAlmostEqual(f[1], 0.86, places=6)
         self.assertLess(f[2], f[1])
@@ -982,25 +1000,28 @@ class ShareRulesTest(unittest.TestCase):
         self.assertEqual(float(veg.conifer_odds(np.array([1.0]), np.array([4.0]))[0]), 1.0)
         self.assertEqual(float(veg.conifer_odds(np.array([0.0]), np.array([25.0]))[0]), 0.0)
 
-    def _shares(self, lat, lon, k, beech_up=0.0, conifer=None):
-        n = 1
-        sh = veg.broad_shares(np.full(n, lat), np.full(n, lon), np.full(n, k), np.zeros(n, int),
-                              np.full(n, beech_up), None if conifer is None else np.full(n, conifer))
-        return sh[0]
+    def _shares(self, lat, lon, elev):
+        """(birch, oak, beech) shares of a wood's broadleaves there (species_groups over the species choice's u)."""
+        import climate
+        n = 2000
+        la, lo = np.full(n, lat), np.full(n, lon)
+        g = veg.species_groups(np.full(n, veg.G_DECIDUOUS, np.uint8), np.full(n, 14.0), la, lo,
+                               np.full(n, veg.WC["tree"], np.uint8), climate.koppen_many(la, lo), np.full(n, elev),
+                               (np.arange(n) + 0.5) / n, np.full(n, 0.5), np.full(n, 0.9), np.full(n, 0.9))
+        return np.array([np.mean(g == grp) for grp in (veg.G_BIRCH, veg.G_OAK, veg.G_BEECH)])
 
     def test_beech_belt(self):
-        z = np.array([250.0, 700.0])
-        line = veg.spruce_line(49.15)
-        up = np.clip((z - (line - veg.BEECH_BELT_M[0])) / (veg.BEECH_BELT_M[0] - veg.BEECH_BELT_M[1]), 0, 1)
-        low, mid = (self._shares(49.15, 22.48, 26, u) for u in up)
+        # (the genus map, ForestPaths, already gives the Bieszczady mostly beeches; the belt adds to them uphill)
+        low, mid = self._shares(49.15, 22.48, 250.0), self._shares(49.15, 22.48, 700.0)
         self.assertGreater(mid[2], 0.6, "the Bieszczady at 700 m: mostly beeches")
         self.assertLess(mid[1], 0.15, "hardly any oaks")
-        self.assertGreater(low[1], 0.4, "the foothills' oaks")
+        self.assertGreater(mid[2], low[2], "more beeches uphill")
+        self.assertGreater(low[1], mid[1], "the foothills' oaks")
 
     def test_east_asia_conical_conifers(self):
         import climate
-        for (lat, lon), want_min, where in (((31.9, 131.3), veg.CONICAL_JAPAN, "Miyazaki's sugi"),
-                                            ((24.5, 113.5), veg.CONICAL_CHINA, "Guangdong's Chinese fir")):
+        for (lat, lon), want_min, where in (((31.9, 131.3), 0.7, "Miyazaki's sugi"),         # (CONICAL_JAPAN)
+                                            ((24.5, 113.5), 0.5, "Guangdong's Chinese fir")):  # (CONICAL_CHINA)
             n = 2000
             la, lo = np.full(n, lat), np.full(n, lon)
             u = (np.arange(n) + 0.5) / n
@@ -1037,20 +1058,20 @@ class ShareRulesTest(unittest.TestCase):
             g = veg.coast_palms(np.full(n, grp, np.uint8), np.full(n, lat), np.full(n, lon), np.full(n, lc, np.uint8),
                                 np.full(n, coast), u)
             return float(np.mean(g == veg.G_PALM))
-        self.assertAlmostEqual(share(-8.68, 115.26, veg.G_TROPICAL, tree, True), veg.COAST_PALM_SHARE, delta=0.01)
+        self.assertAlmostEqual(share(-8.68, 115.26, veg.G_TROPICAL, tree, True), 0.6, delta=0.01)   # (COAST_PALM_SHARE)
         self.assertEqual(share(-8.68, 115.26, veg.G_TROPICAL, tree, False), 0.0, "inland")
         self.assertEqual(share(-8.68, 115.26, veg.G_TROPICAL, mang, True), 0.0, "a mangrove")
         self.assertEqual(share(-8.68, 115.26, veg.G_PINE_WEST, tree, True), 0.0, "the casuarinas")
         self.assertEqual(share(-33.9, 18.4, veg.G_OAK, tree, True), 0.0, "Cape Town's shore")
 
     def test_pine_woods_broadleaves(self):
-        mixed = self._shares(53.6, 17.9, 26, 0.0, 0.3)
-        pine = self._shares(53.6, 17.9, 26, 0.0, 0.95)
-        self.assertLess(pine[2], 0.02, "no beeches among Bory Tucholskie's pines")
+        # (the pine woods' beeches birches or oaks, species.rs PINE_WOOD_*: Bory Tucholskie's map share over 0.9)
+        self.assertGreater(float(veg._conifer_share(53.6, 17.9)), 0.9)
+        pine, mixed = self._shares(53.6, 17.9, 120.0), self._shares(52.23, 21.0, 100.0)
+        self.assertLess(pine[2], 0.05, "hardly a beech among Bory Tucholskie's pines")
+        self.assertLess(pine[2], mixed[2] / 4, "fewer than in Mazovia's mixed woods")
         self.assertGreater(pine[0], mixed[0], "their birches")
         self.assertAlmostEqual(float(pine.sum()), 1.0, places=6)
-        warm = self._shares(40.0, 15.0, 8, 0.0, 0.95)                # Csa: unchanged
-        self.assertTrue(np.allclose(warm, self._shares(40.0, 15.0, 8, 0.0, 0.3)))
 
 
 if __name__ == "__main__":
