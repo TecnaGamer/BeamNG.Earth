@@ -1752,77 +1752,39 @@ def tilt_dz(tilt, xy):
     return da + slope * (u - ua)
 
 
-def _bridge_approach_profile(start, start_grade, finish, finish_grade, steps, du):
-    """Cubic between the deck and the road, with grades measured away from the deck."""
-    t = (np.arange(steps + 1) / steps)[:, None]
-    a, b = (1 - t)**2, t**2
-    return (a * ((1 + 2 * t) * start + t * steps * du * start_grade)
-            + b * ((3 - 2 * t) * finish + (t - 1) * steps * du * finish_grade))
-
-
 def _fit_bridge_approach(X, Y, V, z, ok, end, inside, inward, min_steps, du, approaches, material_ids, ground):
-    """Extend each carriageway to stable terrain, blending onto the deck where the road arrives above it."""
+    """Sample the deck and terrain at this end, then apply the approach heights returned by earthfast."""
     u, v, width = approaches.T
     distance = np.abs(V[end, :, None] - v[None, :])
     covers = (np.abs(u) < BRIDGE_APPROACH_END_TOL_M) & (distance <= width / 2)
     columns = np.flatnonzero(ok[end] & ok[end + inward] & covers.any(axis=1))
     fitted = np.full(ok.shape, -1, np.int64)
-    if len(columns) < 2:
-        return fitted
     max_steps = end if inward > 0 else len(z) - end - 1
+    if len(columns) < 2 or max_steps < min_steps:
+        return fitted
     rows = end - inward * np.arange(max_steps + 1)
     ix = np.ix_(rows, columns)
     ground_z = np.asarray(ground(X[ix].ravel(), Y[ix].ravel()), np.float64).reshape(len(rows), len(columns))
-    height = z[end, columns].copy()
-    deck_grade = (height - z[end + inward, columns]) / du
-    gap = height - ground_z[0]
-    rise = np.maximum(-gap, 0.0)
-    start_grade = np.where(gap < 0., (ground_z[1] - ground_z[0]) / du, deck_grade)
-    usable = np.isfinite(gap) & (abs(gap) <= BRIDGE_APPROACH_GAP_MAX_M)
     nearest = np.argmin(np.where(covers[columns], distance[columns], np.inf), axis=1)
-    inner_steps = min(int(round(BRIDGE_APPROACH_DECK_BLEND_M / du)), inside // 2)
-    if inner_steps:
-        inner = end + inward * np.arange(inner_steps + 1)
-        deck_ix = np.ix_(inner, columns)
-        blend = z[deck_ix] + _bridge_approach_profile(
-            rise, deck_grade - start_grade, np.zeros_like(rise), np.zeros_like(rise), inner_steps, du)
-        usable &= ((rise == 0.) | (ok[deck_ix].all(axis=0)
-                                   & (abs(np.diff(blend, axis=0)).max(axis=0) <= BRIDGE_APPROACH_GRADE_MAX * du)))
-    else:
-        usable &= rise == 0.
-
-    # Try a common length across each carriageway, favoring complete coverage before a shorter ramp.
-    for group in np.split(np.arange(len(columns)), np.flatnonzero(np.diff(columns) != 1) + 1):
-        best, count = None, 0
-        for steps in range(min_steps, max_steps + 1):
-            ground_part = ground_z[:steps + 1, group]
-            finish = ground_part[-1]
-            surface = _bridge_approach_profile(height[group] + rise[group], start_grade[group], finish,
-                                               (finish - ground_part[-2]) / du, steps, du)
-            surface = np.maximum(surface, ground_part)
-            good = (usable[group] & np.isfinite(surface).all(axis=0)
-                    & (abs(np.diff(surface, axis=0)).max(axis=0) <= BRIDGE_APPROACH_GRADE_MAX * du))
-            adjacent = good[:-1] & good[1:]
-            good = np.r_[adjacent, False] | np.r_[False, adjacent]
-            if good.sum() > count:
-                best, count = (steps, surface[:, good], group[good]), int(good.sum())
-            if count == len(group):
-                break
-        if best is None:
-            continue
-        steps, surface, selected = best
-        cols = columns[selected]
-        ix = np.ix_(rows[:steps + 1], cols)
-        z[ix] = surface
-        ok[ix] = True
-        fitted[ix] = material_ids[nearest[selected]]
-        if inner_steps and np.any(rise[selected] > 0.):
-            lifted = selected[rise[selected] > 0.]
-            lifted_ix = np.ix_(inner[1:], columns[lifted])
-            lifted_z = blend[1:, lifted]
-            draws = lifted_z - z[lifted_ix] >= BRIDGE_APPROACH_DRAW_CLEAR_M
-            z[lifted_ix] = lifted_z
-            fitted[lifted_ix] = np.where(draws, material_ids[nearest[lifted]], -1)
+    materials = material_ids[nearest]
+    blend_steps = min(int(round(BRIDGE_APPROACH_DECK_BLEND_M / du)), inside // 2)
+    inner = end + inward * np.arange(max(1, blend_steps) + 1)
+    deck_ix = np.ix_(inner, columns)
+    deck_z = np.where(ok[deck_ix], z[deck_ix], np.nan)
+    solve = getattr(fast._ef, "model_bridge_approach", None)
+    if solve is None:
+        raise fast.NativeMissing("3dmr bridge approaches need the model_bridge_approach kernel. " + fast.REBUILD)
+    ramp, blend = solve(ground_z, deck_z, columns.tolist(), min_steps, blend_steps, du,
+                        BRIDGE_APPROACH_GRADE_MAX, BRIDGE_APPROACH_GAP_MAX_M)
+    present = np.isfinite(ramp)
+    z[ix] = np.where(present, ramp, z[ix])
+    ok[ix] |= present
+    fitted[ix] = np.where(present, materials, -1)
+    inner_ix = np.ix_(inner[1:blend_steps + 1], columns)
+    top = z[inner_ix]
+    draws = blend - top >= BRIDGE_APPROACH_DRAW_CLEAR_M
+    z[inner_ix] = np.where(np.isfinite(blend), blend, top)
+    fitted[inner_ix] = np.where(draws, materials, -1)
     return fitted
 
 
@@ -1846,7 +1808,7 @@ def _bridge_approach_paint(top, faces, chunks):
             quad = np.array([left[i], right[i], right[i + 1], left[i + 1]])
             axis = mid[i + 1] - mid[i]
             across = right[i] - left[i]
-            length2, width2 = axis @ axis, across @ across
+            length2, width2 = dnp.matmul(axis, axis), dnp.matmul(across, across)
             if not length2 or not width2:
                 continue
             hits = np.flatnonzero((plane[:, 2] > 1e-9)
@@ -1856,9 +1818,10 @@ def _bridge_approach_paint(top, faces, chunks):
                 piece = _intersection(quad, normals[j], offsets[j])
                 if piece is None:
                     continue
-                z = surface[j, 0, 2] - (piece - xy[j, 0]) @ plane[j, :2] / plane[j, 2]
+                z = surface[j, 0, 2] - dnp.matmul(piece - xy[j, 0], plane[j, :2]) / plane[j, 2]
                 rel = piece - mid[i]
-                uv = np.c_[.5 + rel @ across / width2, v[i] + (v[i + 1] - v[i]) * (rel @ axis / length2)]
+                uv = np.c_[.5 + dnp.matmul(rel, across) / width2,
+                           v[i] + (v[i + 1] - v[i]) * (dnp.matmul(rel, axis) / length2)]
                 yield np.c_[piece, z + MARK_MIN_M], uv, material
 
 

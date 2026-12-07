@@ -111,6 +111,7 @@ mod areacover;
 mod geotiles;
 mod chaingraph;
 mod geocontent;
+mod modelbridge;
 mod farcontent;
 mod sidewalks;
 mod townwalk;
@@ -6989,6 +6990,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(farglobal::far_clip_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::geo_owns, m)?)?;
     m.add_function(wrap_pyfunction!(geocontent::clip_tris_convex, m)?)?;
+    m.add_function(wrap_pyfunction!(modelbridge::model_bridge_approach, m)?)?;
     m.add_function(wrap_pyfunction!(f32z::f32_pack, m)?)?;
     m.add_function(wrap_pyfunction!(f32z::f32_unpack, m)?)?;
     m.add_function(wrap_pyfunction!(packz::zstd_pack, m)?)?;
