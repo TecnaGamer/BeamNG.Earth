@@ -14,6 +14,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - **The map's day/night badge and the air traffic night fallback may now follow the local sun more closely** when no time zone is set (they used the clock as if it were UTC). Not confirmed in the game yet.
 
 ### Fixed
+- **Mapped power lines in Poland keep their verified supports during line simplification.** Wires on minor lines now use each endpoint's own tile to check road clearance, including across tile boundaries. Saved areas rebuild road tiles when their cached inputs expire.
 - **Reloading the mod (Ctrl+L), turning weather off, or opening the 3D map in a storm should no longer dim the sky a second time or overwrite a lighting value you changed yourself.** The weather lighting is only put back when it is still the value the mod wrote. Covered by mod unit tests; not confirmed in the game yet.
 
 ### Known issues

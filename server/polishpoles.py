@@ -16,7 +16,7 @@ SNAPSHOT = Path(__file__).parent / "data/polish_poles.npz"
 
 @lru_cache(maxsize=1)
 def _signature():
-    return "pl-poles-v1-" + hashlib.sha256(SNAPSHOT.read_bytes()).hexdigest()[:16]
+    return "pl-poles-v2-" + hashlib.sha256(SNAPSHOT.read_bytes()).hexdigest()[:16]
 
 
 SOUTH, WEST, NORTH, EAST = 48.75, 14., 55.75, 24.25
@@ -179,13 +179,14 @@ class Supports:
 
 
     def align(self, lonlat, east, north):
-        """Snap supported Polish vertices to their point and flag other proposed tower positions."""
-        excluded, confirmed = set(), {}
+        """Snap supported Polish vertices. Return a per-vertex mask and the confirmed support identities."""
+        keep = np.ones(len(lonlat), dtype=bool)
+        confirmed = {}
         for i, (lon, lat) in enumerate(lonlat):
             if not inside(lat, lon):
                 # A clearance shift across the border must not introduce an unverified pole.
                 if at_position(self.frame, east[i], north[i]):
-                    excluded.add((east[i], north[i]))
+                    keep[i] = False
                 continue
             px, py, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
             key = self._nearest_xy(px, py, 8.)
@@ -199,5 +200,5 @@ class Supports:
                     confirmed[x, y] = key
                     self.standalone.add(key)
                     continue
-            excluded.add((east[i], north[i]))
-        return excluded - confirmed.keys(), confirmed
+            keep[i] = False
+        return keep, confirmed

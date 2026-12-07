@@ -644,10 +644,10 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
         lines.sort(key=lambda q: q[0])          # (the same order in every tile: shared towers decided alike)
         ll = np.concatenate([r for _, r in lines])
         e, n = _placed(frame, md, ll, clear_m, box)
-        excluded = set()
+        keep_vertices = None
         confirmed = {}
         if evidence is not None:
-            excluded, confirmed = evidence.align(ll, e, n)
+            keep_vertices, confirmed = evidence.align(ll, e, n)
         la2, lo2, _ = frame.enu_to_geodetic(e, n, np.zeros(len(e)))
         la2, lo2 = np.asarray(la2, np.float64), np.asarray(lo2, np.float64)
         _, _, z = frame.geodetic_to_enu(la2, lo2, np.asarray(elev(la2, lo2), np.float64))
@@ -659,6 +659,12 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
             for ring in rings:
                 here ^= Path(ring).contains_points(pts[:, :2])
             stop |= here
+        if keep_vertices is not None and not keep_vertices.all():
+            # Substation vertices describe gantries. Only proposed tower sites need evidence.
+            keep_vertices |= stop
+            # Compact each input way before the native minimum-span and tower deduplication passes.
+            off = np.r_[0, np.cumsum(keep_vertices, dtype=np.int64)][off]
+            pts, stop = pts[keep_vertices], stop[keep_vertices]
         # (the yards for the gantries' fit: BNE_POWER_YARDS; none: every end where it is mapped, as before)
         rings = [np.asarray(r, np.float64)[:, :2] for _, rs in subs for r in rs] if YARDS_ON else []
         yard_id = np.array([k for k, (_, rs) in enumerate(subs) for _ in rs] if YARDS_ON else [], np.int64)
@@ -696,8 +702,6 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
 
         def accepted_row(tower):
             site = tuple(tower[:2])
-            if site in excluded:
-                return None
             if site not in accepted:
                 actual = candidates.get(site, tower)
                 x, y, z, yaw, scale = actual
@@ -712,8 +716,7 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
 
         def span_ok(supports):
             anchors = {tuple(q[1:3]): q[1:] for q in supports.reshape(2, 6) if q[0] == 1}
-            return not excluded.intersection(anchors) and all(accepted_row(anchors[site]) is not None
-                                                               for site in anchors if site in confirmed)
+            return all(accepted_row(tower) is not None for site, tower in anchors.items() if site in confirmed)
 
         for tower in towers:
             row = accepted_row(tower)
@@ -722,7 +725,7 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
                 site = tuple(tower[:2])
                 if site in confirmed:
                     evidence.drawn.add(confirmed[site])
-        filter_spans = bool(excluded or confirmed)
+        filter_spans = bool(confirmed)
         keep = [i for i, support in enumerate(sup) if span_ok(support)] if filter_spans else range(len(sup))
         if context is not None:
             relevant = None

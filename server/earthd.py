@@ -3945,7 +3945,8 @@ class Server:
                     layers = mappedpoles._layers(self.mapdata, anchor.frame, tx, ty,
                                                  mappedpoles.EVERYWHERE_MAX_SPAN_M + 5.)
                     mappedpoles.place(anchor.frame, pole_box, layers, elev, props, wires, None, everywhere=True,
-                                      clearance=clearance[0] if clearance else None, only_poland=True)
+                                      clearance=clearance[0] if clearance else None, only_poland=True,
+                                      remote_clear=remote_clear)
                 except (poolsmod.Abandoned, fast.NativeMissing):
                     raise
                 except Exception as ex:

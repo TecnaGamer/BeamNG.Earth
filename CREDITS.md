@@ -10,6 +10,12 @@ Status: **in use** = used by the current main branch; **branch** = on a feature 
 yet; **planned** = in the roadmap, not used yet; **reference** = consulted for research or tuning
 only, nothing redistributed. Licence notes marked *(verify)* must be re-checked before any release.
 
+## Polish power supports (bundled)
+
+Polish power supports and national boundary: GUGiK / Geoportal, BDOT10k and PRG,
+retrieved 2026-11-28 and processed by BeamNG.Earth.
+[Data notice and reuse terms](server/data/polish_poles.NOTICE.md).
+
 ## Regional furniture experiment (bundled, opt-in)
 
 - `server/data/country_bounds.zip`: worldwide territorial countries/dependencies,

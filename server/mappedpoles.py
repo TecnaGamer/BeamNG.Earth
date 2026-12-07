@@ -160,13 +160,15 @@ def _french_kit(pole_profile):
     return franceroads.ON and poleprofiles.kit_enabled(pole_profile)
 
 
-def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, everywhere=False, clearance=None, only_poland=False):
+def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, everywhere=False, clearance=None,
+          only_poland=False, remote_clear=None):
     """Append mapped rural FR props and wires in the existing furniture formats.
 
     Points retain their mapped side and coordinates. Missing mapping is unknown,
     not evidence of a buried network. No photo/location-specific exception.
     everywhere: the mapped poles of every country (the stock pole and wires), but France's while its own scenery
-    places them; urban_fn is not used. clearance: the tile's shared furniture.RoadClearance (None: none checked).
+    places them; urban_fn is not used. clearance: the tile's shared furniture.RoadClearance. For Polish
+    supports in neighbouring tiles, remote_clear checks the same model against the owning tile's roads.
     """
     if not everywhere and not _french_kit(pole_profile):
         return
@@ -279,6 +281,7 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
     lon = np.array([unique[k][2] for k in keys])
     _, _, z = frame.geodetic_to_enu(lat, lon, np.asarray(elev(lat, lon), float))
     poles, rows_of = {}, {}
+    remote_poles = set()
     bands = getattr(elev, "content_bands", None)
     local_rows, local_wires, context = [], [], []
     for k, key in enumerate(keys):
@@ -288,15 +291,17 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
         pole = (*map(float, xy), float(z[k]), yaw.get(key, 0.), style)
         row = [style.group, round(pole[0], 2), round(pole[1], 2), round(pole[2], 2), round(pole[3], 1), 1.,
                style.height, 0.]
-        if clearance is not None:
+        if remote_clear is not None or clearance is not None:
             if polishpoles.inside(lat_k, lon_k):
-                if not clearance.clear(row):
+                if remote_clear is not None and not furniture._owns(box, *xy):
+                    remote_poles.add(key)
+                elif clearance is not None and not clearance.clear(row):
                     continue
-            else:
+            elif clearance is not None:
                 row = _clear_spot(clearance, row)
-            if row is None:
-                continue                # (on a carriageway with no clear spot near: its spans go too, below)
-            pole = (row[1], row[2], pole[2], pole[3], style)
+                if row is None:
+                    continue
+                pole = (row[1], row[2], pole[2], pole[3], style)
         poles[key] = pole
         rows_of[key] = row
         if furniture._owns(box, *pole[:2]):
@@ -309,6 +314,12 @@ def place(frame, box, layers, elev, props, wires, pole_profile, urban_fn=None, e
         owned = furniture._owns(box, pa[0], pa[1])
         if not owned and (bands is None or not furniture._owns(box, pb[0], pb[1])):
             continue
+        # Only a span emitted here or used for local bridge clearance needs its remote endpoint.
+        other = b if owned else a
+        if other in remote_poles:
+            x, y, z_other, heading, style = poles[other]
+            if not remote_clear(style.group, style.height, (x, y, z_other, heading, 1.)):
+                continue
         conductors = []
         aa, ab = pa[4].wire_anchors, pb[4].wire_anchors
         if aa is None and ab is None:   # two stock poles: the stock wires, as between guessed ones
@@ -341,7 +352,7 @@ def _layers(md, frame, tx, ty, margin=MARGIN_M):
             for k in roads.cells_of_tile(frame, tx, ty, margin=margin)]
 
 
-def tile_poles(frame, tx, ty, md, elev, props, wires, pole_profile, urban_fn=None, clearance=None):
+def tile_poles(frame, tx, ty, md, elev, props, wires, pole_profile, urban_fn=None, clearance=None, remote_clear=None):
     if md is None or not (EVERYWHERE or _french_kit(pole_profile)):
         return
     import roads
@@ -351,7 +362,7 @@ def tile_poles(frame, tx, ty, md, elev, props, wires, pole_profile, urban_fn=Non
               clearance=clearance)
     if EVERYWHERE:
         place(frame, roads.tile_bbox(tx, ty), layers, elev, props, wires, pole_profile, everywhere=True,
-              clearance=clearance)
+              clearance=clearance, remote_clear=remote_clear)
 
 
 def road_points(md, frame, tx, ty, pole_profile=None):

@@ -95,9 +95,11 @@ class PolishPolesTest(unittest.TestCase):
 
     def test_only_confirmed_high_line_vertices_and_spans(self):
         frame = geodesy.EnuFrame(52.23, 21.01)
-        points = [[25., 30.], [125., 30.], [230., 30.]]
+        points = [[25., 30.], [125., 30.]]
+        # The unsupported first vertex is close enough to thin away the first real pole.
+        way = [[13., 30.], *points, [230., 30.]]
         layer = infrastructure(frame, [pole("n1", *points[0]), pole("n2", *points[1]),
-                                       line(points, "power_line", voltage="15000")])
+                                       line(way, "power_line", voltage="15000")])
         md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": layer}))
         box = (0., 0., 256., 256.)
         elev = lambda la, lo: np.zeros_like(la)
@@ -105,12 +107,13 @@ class PolishPolesTest(unittest.TestCase):
             # Exercise the native layout, with the road relocation proposing a shifted position.
             evidence = polishpoles.Supports(frame, polishpoles.bounds(frame, box), [layer])
             ll = layer.parts(2)[0][0]
-            x, y, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)
             props, wires = [], []
-            with patch.object(powerlines, "_placed", return_value=(x+5., y+3.)):
-                powerlines._lay(frame, md, elev, [], [("way", ll)], powerlines.G_POLE, powerlines.POLE_H,
+            # A second way has no confirmed vertices. It must not change the first way's offsets.
+            with patch.object(powerlines, "_off_roads", side_effect=lambda fr, md, e, n, ll, m: (e + 5., n + 3.)):
+                ways = [("empty", ll[[0, -1]]), ("way", ll)]
+                powerlines._lay(frame, md, elev, [], ways, powerlines.G_POLE, powerlines.POLE_H,
                                 powerlines.POLE_ARMS, 1., .012, box, props, wires, None, evidence)
-        self.assertEqual([r[1:3] for r in props], points[:2])
+        self.assertEqual([r[1:3] for r in props], points)
         self.assertEqual(len(wires), len(powerlines.POLE_ARMS))
 
     def test_mapped_pole_in_road_is_skipped_with_its_wires(self):
@@ -122,6 +125,35 @@ class PolishPolesTest(unittest.TestCase):
                           props, wires, None, everywhere=True, clearance=clearance)
         self.assertEqual([r[1:3] for r in props], [[50., 10.]])
         self.assertEqual(wires, [])
+
+    def test_minor_line_checks_remote_pole_before_emitting_wires_or_bridge_context(self):
+        import roads
+        from test_roadsmooth import _features
+
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        xy = [(180., 90.), (380., 90.)]
+        service = _features(frame, [[(380., 0.), (380., 200.)]], ["service"])
+
+        def flat(lat, lon):
+            return np.zeros_like(lat)
+
+        for ids in (("n1", "n2"), ("n2", "n1")):  # Either end can own the span.
+            layer = infrastructure(frame, [pole(key, *p) for key, p in zip(ids, xy)] + [line(xy)])
+            md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": layer}))
+            for blocked in (False, True):
+                cells = [service] if blocked else []
+                with self.subTest(ids=ids, blocked=blocked):
+                    for tx in range(2):
+                        props, wires, context = [], [], []
+                        flat.content_bands = SimpleNamespace(clear_wires=lambda rows, spans, nearby: context.extend(nearby))
+                        clearance = roads.build_clearance(frame, tx, 0, cells, flat)
+                        remote = powerlines.adjacent_clearance(frame, tx, lambda key: service if blocked else None,
+                                                               flat, None, None, None, False, "PL", None)
+                        mappedpoles.tile_poles(frame, tx, 0, md, flat, props, wires, None,
+                                               clearance=clearance, remote_clear=remote)
+                        self.assertEqual([row[1:3] for row in props], [] if blocked and tx == 1 else [list(xy[tx])])
+                        self.assertEqual(len(wires), 3 if not blocked and ids[tx] == "n1" else 0)
+                        self.assertEqual(len(context), 0 if blocked else 3)
 
     def test_infrastructure_read_error_keeps_fallback_road_tile(self):
         import revisit

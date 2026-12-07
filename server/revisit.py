@@ -1515,14 +1515,16 @@ def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=No
 
 
 def has(cache_dir, kind, k):
-    """Is item k kept (in a pack, or a zip of before)? Nothing read. In a stale() scope: or under an older generation's
-    key."""
+    """Is item k kept, including under an older key in a stale() scope? Road geotiles also check expiry."""
     if not _stale_alone(kind) and _has(cache_dir, kind, k):
         return True
     return any(_has(cache_dir, kind, alt) for _gid, alt in _stale_alts(kind, k))
 
 
 def _has(cache_dir, kind, k):
+    if kind == "roadsg":
+        # A saved area may need to rebuild a partial tile under the same key.
+        return _load(cache_dir, kind, k) is not None
     try:
         if revisitpack.store_for(cache_dir).has(kind, k):
             return True

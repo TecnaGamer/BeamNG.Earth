@@ -203,9 +203,9 @@ OSM object centers and Wikidata coordinates identify the destination, not a veri
 
 ## Polish power supports
 
-The bundled snapshot uses the Polish Head Office of Geodesy and Cartography (GUGiK)
-national BDOT10k point layer and the State Register of Boundaries (PRG), retrieved
-2026-11-28. It contains 154,651 distinct active power-support coordinates. The
+BeamNG.Earth processed the BDOT10k point layer and the State Register of Boundaries
+(PRG) from GUGiK / Geoportal, retrieved 2026-11-28. The [data notice](server/data/polish_poles.NOTICE.md)
+records the agency's reuse statement. The snapshot contains 154,651 distinct active power-support coordinates. The
 existing Overture infrastructure layer supplies OpenStreetMap support points and
 overhead lines. Coverage and survey dates vary. The standalone BDOT10k model is
 a visual approximation of a tall support; the inventory does not specify its mesh.
@@ -217,7 +217,7 @@ a visual approximation of a tall support; the inventory does not specify its mes
   The service returned EPSG:2180 in the GML geometry.
 
 For the distributed snapshot, use the two inputs with the SHA-256 digests above; the agency updates its URLs in place.
-Exact copies of the retrieved files are available as [Parquet](https://raw.githubusercontent.com/Maverick568/BeamNG.Earth/d1263f6c6dad6607e757b3244aa7cba4459b0caa/OT_BUWT_P.parquet) and [GML](https://raw.githubusercontent.com/Maverick568/BeamNG.Earth/d1263f6c6dad6607e757b3244aa7cba4459b0caa/border.gml).
+BeamNG.Earth-data mirrors the original [Parquet](https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/322ad28309c4df4114c1a60f468fd01f24fa08cc/polish-poles/2026-11-28/OT_BUWT_P.parquet) and [GML](https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/322ad28309c4df4114c1a60f468fd01f24fa08cc/polish-poles/2026-11-28/border.gml).
 The reference build uses NumPy 2.5.4, PyArrow 26.0.1, pyproj 3.8.0 (PROJ 9.8.1)
 and Shapely 2.2.0 (GEOS 3.14.1). Point arrays are sorted and unique, rings are
 normalized before quantization, indices are little-endian int64 and coordinates
