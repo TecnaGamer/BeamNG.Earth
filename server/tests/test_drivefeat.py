@@ -28,6 +28,19 @@ Spec = namedtuple("Spec", "width kind oneway dir lanes cls")
 
 
 class DefaultsTest(unittest.TestCase):
+    def test_sidewalk_rule_is_keyed_even_when_drive_features_are_off(self):
+        import mapdata
+        import roads
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(drivefeat, "identity", return_value=None):
+            md = mapdata.MapData(tmp)
+            self.addCleanup(md.close)
+            before = md.versions()
+            self.assertNotIn("drive", before)
+            self.assertEqual(before["sidewalk_sides"], roads.SIDEWALK_SIDES_VERSION)
+            with mock.patch.object(roads, "SIDEWALK_SIDES_VERSION", roads.SIDEWALK_SIDES_VERSION + 1):
+                after = md.versions()
+            self.assertNotEqual(before, after)
+
     def test_every_switch_off_by_default(self):
         env = {k: v for k, v in os.environ.items() if k not in drivefeat.SWITCHES}
         with mock.patch.dict(os.environ, env, clear=True):
@@ -294,13 +307,13 @@ class TileShapesTest(unittest.TestCase):
         private = drivefeat.barrier_rows(frame, (-100, -100, 100, 100), pts, roads, ground, {"r1": False})
         self.assertIn("dp_liftgate", [r[0] for r in private])
 
-    def test_turning_circle_only_at_a_dead_end(self):
+    def test_unmeasured_turning_circle_and_through_road_turning_loop(self):
         import geodesy
         frame = geodesy.EnuFrame(33.3, -111.86)
         roads = self._roads(7.0)
         la, lo, _ = frame.enu_to_geodetic(np.array([80.5, 40.0]), np.array([0.0, 0.0]), np.zeros(2))
         nodes = [(1, float(lo[0]), float(la[0]), {"highway": "turning_circle"}),
-                 (2, float(lo[1]), float(la[1]), {"highway": "turning_circle"})]
+                 (2, float(lo[1]), float(la[1]), {"highway": "turning_loop"})]
         class US:
             @staticmethod
             def at(*_a):
@@ -309,9 +322,13 @@ class TileShapesTest(unittest.TestCase):
                 mock.patch("roadends._nodes_ll", lambda *a: nodes), mock.patch("countrybounds.bundled", lambda: US):
             import roadends
             pads = roadends.corner_pads(roads, frame)
+            with mock.patch.object(US, "at", return_value="NL"):
+                dutch = roadends.corner_pads(roads, frame)
         self.assertEqual(len(pads), 1)
         r = float(np.max(np.hypot(*(pads[0]["fills"][0][:, :2] - pads[0]["centre"]).T)))
         self.assertAlmostEqual(r, roadends.R_BIG, places=3)
+        r_nl = np.linalg.norm(dutch[0]["fills"][0][0, :2] - dutch[0]["centre"])
+        self.assertAlmostEqual(r_nl, roadends.R_SMALL, places=3)
         import grading
         p = grading.Plan(np.asarray(roads[0][2])[:, :2], np.full(9, 5.0), 3.5)
         got = roadends.grade(pads, [("r1", p)])

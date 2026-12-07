@@ -5,6 +5,7 @@ import os
 import sys
 import unittest
 from types import SimpleNamespace
+from collections import OrderedDict
 from unittest.mock import patch
 
 import numpy as np
@@ -35,6 +36,91 @@ def curved(chunks, m="line_white"):
 
 
 class CurbCornerPaintTest(unittest.TestCase):
+    def test_concurrent_pad_readers_both_inherit_a_failed_shard(self):
+        import drivefeat
+        import revisit
+        from concurrent.futures import Future, ThreadPoolExecutor
+        from threading import Event
+
+        reading, waiting = Event(), Event()
+
+        class TrackedFuture(Future):
+            def result(self, *args, **kwargs):
+                waiting.set()
+                return super().result(*args, **kwargs)
+
+        def fail(*args):
+            reading.set()
+            if not waiting.wait(5.):
+                raise AssertionError("second pad reader did not join the in-flight build")
+            revisit.fault()
+            return None
+
+        f = features([[(10, 80), (50, 80)]], ["residential"])
+        roads.road_specs(f)
+
+        def read():
+            with revisit.scope() as build:
+                roadcorners.source([f], frame=FRAME)
+            return build.complete
+
+        with patch.object(drivefeat, "ENDS", True), patch.object(roadcorners, "Future", TrackedFuture), \
+                patch.object(roadcorners, "_CACHE", OrderedDict()), patch.object(roadcorners, "_PENDING", {}), \
+                patch("roadends._nodes_ll", side_effect=fail) as fetch, ThreadPoolExecutor(2) as pool:
+            owner = pool.submit(read)
+            self.assertTrue(reading.wait(5.))
+            waiter = pool.submit(read)
+            self.assertFalse(owner.result(timeout=10.))
+            self.assertFalse(waiter.result(timeout=10.))
+            self.assertEqual(fetch.call_count, 1)
+            self.assertFalse(roadcorners._CACHE)
+
+    def test_failed_drive_shard_is_retried_and_paint_mask_and_kerbs_share_pads(self):
+        import drivefeat
+        import drivetags
+        import revisit
+        import roadends
+
+        for in_ground in (False, True):
+            with self.subTest(in_ground=in_ground), patch.object(drivefeat, "ENDS", True), \
+                    patch.object(roads, "ROADS_IN_GROUND", in_ground), patch.object(roadcorners, "_CACHE", OrderedDict()), \
+                    patch("countrybounds.bundled", return_value=SimpleNamespace(at=lambda *_: "US")):
+                f = features([[(10, 80), (50, 80)]], ["residential"], widths=[(0, 6.)])
+                lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
+                tags = drivetags.DriveTags(None, None)
+                shard = {"nodes": [[123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"}]]}
+                with patch.object(tags, "version", return_value="pinned"), \
+                        patch.object(tags, "shard", side_effect=[None, shard]) as read, \
+                        patch.object(drivetags, "DEFAULT", [tags]):
+                    with revisit.scope() as failed:
+                        self.assertEqual(surface.corner_pads(FRAME, 0., 0., 256., [f]), [])
+                    self.assertFalse(failed.complete)
+                    self.assertFalse(roadcorners._CACHE)
+                    with revisit.scope() as retried:
+                        pads = surface.corner_pads(FRAME, 0., 0., 256., [f])
+                    self.assertTrue(retried.complete, retried.why_not())
+                    self.assertEqual(len(pads), 1)
+                    walks = []
+                    chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)
+                    self.assertEqual(read.call_count, 2, "the tile must reuse the ground's entry")
+                self.assertTrue(walks)
+                fills = [c for c in chunks if len(c.get("poly", ())) == roadends.SEGS]
+                self.assertEqual(len(fills), int(not in_ground))
+                sf = SimpleNamespace(urban=None)
+                with patch.object(surface, "_square_roads", return_value=[f]), \
+                        patch.object(surface, "_square_pads", return_value=[]), \
+                        patch.object(surface, "_square_lots", return_value=[]), \
+                        patch.object(surface, "_photo_pavement", return_value=None):
+                    mask = surface.road_mask(FRAME, 0., 0., 256., 256, sf)
+                self.assertGreater(mask[256 - 87, 50], 0, "pavement beyond the carriageway under the circle's kerb")
+                # Material paint uses its own frame, so allow another read of the same pinned shard.
+                with patch.object(tags, "version", return_value="pinned"), \
+                        patch.object(tags, "shard", return_value=shard), patch.object(drivetags, "DEFAULT", [tags]):
+                    yy, xx = np.meshgrid(np.arange(76., 93.), np.arange(42., 59.), indexing="ij")
+                    la, lo, _ = FRAME.enu_to_geodetic(xx, yy, 0.)
+                    paint = surface.paint_roads(np.full(xx.shape, surface.LAWN), la, lo, [f], 1.)
+                self.assertEqual(paint[11, 8], surface.ROAD_MATERIAL["paved"])
+
     def test_curb_return_fill_painted_in_the_road_tone(self):
         """The user, 2026-11-11: "side walk corners still need improvment, you can tell because the road paint is a
         diffrent shape": the asphalt between a curb return's arc and the old square corner is painted with the roads,

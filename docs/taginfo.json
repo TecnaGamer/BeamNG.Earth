@@ -466,6 +466,21 @@
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
     },
     {
+      "key": "sidewalk:both",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "sidewalk:left",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
+      "key": "sidewalk:right",
+      "description": "Lane details and roundabout tags retained in the weekly OSM lane shards; individual values may have partial rendering support.",
+      "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
+    },
+    {
       "key": "site",
       "description": "Select active individual wind turbines and determine their placement and dimensions.",
       "doc_url": "https://github.com/TecnaGamer/BeamNG.Earth/blob/main/docs/OSM_TAGS.md"
