@@ -98,6 +98,13 @@ def require(version, what):
         raise NativeMissing(f"{what} needs road_swap_snapshot in earthfast {version}. Rebuild the native module.")
 
 
+def require_model_bridge(what):
+    """Check the bridge fitter by name as well as the startup ABI version."""
+    require(MIN_VERSION, what)
+    if not callable(getattr(_ef, "model_bridge_approach", None)):
+        raise NativeMissing(f"{what} needs model_bridge_approach in earthfast {MIN_VERSION}: {REBUILD}{_loaded()}")
+
+
 FAR_LEASE_ABI = 1       # farowner.FAR_LEASE_ABI: the far slot leases' native interface, by name (not the counter)
 
 

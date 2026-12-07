@@ -167,6 +167,7 @@ M.WALK_KIND = { road = 'roadSurf', walk = 'roadSurf', bank = 'roadSurf', walkcol
   railcol2 = 'roadCol', railcol3 = 'roadCol', buscol = 'roadCol', barrier = 'roadCol', deck = 'roadDrive',
   tunnel = 'roadDrive' }
 for _, what in ipairs(M.DECK_PIECES) do M.WALK_KIND[what] = 'roadDrive' end
+M.WALK_KIND.modelRamp, M.WALK_KIND.modelRampCol = 'roadSurf', 'roadDrive'
 M.DUE = true
 M.DUE_S = 10
 M.DUE_MIN_M = 150
@@ -598,6 +599,8 @@ local function dropTile(key)
   if t.road then deleteQ[#deleteQ + 1] = t.road end
   if t.puddle then deleteQ[#deleteQ + 1] = t.puddle end
   if t.deck then deleteQ[#deleteQ + 1] = t.deck end
+  if t.modelRamp then deleteQ[#deleteQ + 1] = t.modelRamp end
+  if t.modelRampCol then deleteQ[#deleteQ + 1] = t.modelRampCol end
   for _, w in ipairs(withStreamParts({ 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol' })) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
   if t.wire then deleteQ[#deleteQ + 1] = t.wire end
   for _, w in ipairs(M.SIGN_WHATS) do if t[w] then deleteQ[#deleteQ + 1] = t[w] end end
@@ -958,7 +961,7 @@ local geotile = require('beamngEarth/geotile')
 local geodesy = require('beamngEarth/geodesy')
 local anchorObj = nil       -- the current anchor (geodesy) the geotiles are placed into (M.update, onTile)
 M.CONTENT_WHATS = { 'signs', 'deck', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'wire', 'tunnel', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol' }
-M.SKIN_WHATS = { 'road', 'walk', 'walkcol', 'puddle', 'bank' }     -- (puddle: shown only while wet, M.setPuddles; bank: winter W3's snowbanks, render only, with winter on)
+M.SKIN_WHATS = { 'road', 'walk', 'walkcol', 'puddle', 'bank', 'modelRamp', 'modelRampCol' }
 
 local swapState = nil        -- a generation swap being staged: { gen, parts, tiles } (M.swapBegin)
 local swapBack = nil         -- a rollback's collision still to come: { reloaded, frames } (M.swapUndo)
@@ -1292,13 +1295,16 @@ function M.onGeoTile(msg, currentAnchor, a)
   -- model - the doubled objects and the flickering double bridge; M.replace moves these ones instead)
   if type(data.b3dmr) == 'table' then
     t.customAt = {}
+    local bridgePl
     for _, ci in ipairs(data.b3dmr) do
       if type(ci) == 'table' and type(ci.shape) == 'string' and type(ci.pos) == 'table' then
+        if ci.bridge and not bridgePl then bridgePl = partPlacement(t, a, 0) end
         local pp = t.pls.bld or t.rowPl
+        if ci.bridge then pp = bridgePl end
         local pos = { ci.pos[1], ci.pos[2], ci.pos[3] or 0 }
         local x, y, z = pp.xf:apply(pos[1], pos[2], pos[3])
         local id = spawnCustom(key, ci.shape, { x, y, z }, pp.q, ci.col)
-        if id then t.customAt[#t.customAt + 1] = { id = id, pos = pos } end
+        if id then t.customAt[#t.customAt + 1] = { id = id, pos = pos, bridge = ci.bridge } end
       end
     end
   end
@@ -1349,7 +1355,7 @@ function M.onSkin(msg, currentAnchor)
     swapState.skins = swapState.skins + 1
     if not swapState.tiles[t] then
       swapState.tiles[t] = { skin = t.skin, walk = t.colliders.walk, walkcol = t.colliders.walkcol,
-        wantWalk = t.colWant.walk, wantWalkcol = t.colWant.walkcol }
+        wantWalk = t.colWant.walk, wantWalkcol = t.colWant.walkcol, wantRamp = t.colWant.modelRampCol }
     end
   end
   -- the previous skin: its objects kept as the old ones (swapped as the new are made), its queue entries gone
@@ -1377,6 +1383,7 @@ function M.onSkin(msg, currentAnchor)
   local cols = type(data.colliders) == 'table' and data.colliders or {}
   t.colliders.walk, t.colliders.walkcol = cols.walk, cols.walkcol
   t.colWant.walk, t.colWant.walkcol = nil, nil
+  t.colWant.modelRampCol = nil
   local pv = type(data.pivot) == 'table' and data.pivot or {}
   t.skin = { anchor = msg.anchorId, anchorObj = anchorObj, pending = 0,
     pivot = { tonumber(pv[1]) or t.cx or 0, tonumber(pv[2]) or t.cy or 0, tonumber(pv[3]) or 0 }, q = tonumber(data.q) or 0 }
@@ -1398,12 +1405,17 @@ function M.onSkin(msg, currentAnchor)
       if sl then w = { shape = sl.path, pos = w.pos }; t.slots[what] = sl end
       t.skin[what] = { shape = w.shape, pos = w.pos, spots = spots }
       local q = { key = geoKey(msg.key), walk = w, what = what, tile = t, skin = true,
-        renderOnly = (M._cliffsOn and M.isCliffStrip(what)) or what == 'road' or what == 'puddle' or what == 'bank' or (leanWalk and what == 'walk'), stage = stage and msg.swap or nil }
+        renderOnly = (M._cliffsOn and M.isCliffStrip(what)) or what == 'road' or what == 'puddle' or what == 'bank'
+          or what == 'modelRamp' or (leanWalk and what == 'walk'), stage = stage and msg.swap or nil }
       if not q.renderOnly then t.colWant[what] = true end
       t.skin.pending = t.skin.pending + 1
       if stage then swapState.expect = swapState.expect + 1 end
       -- (a staged part is always made now, far colliders too: all of the swap's ground is committed in one frame)
-      if stage or q.renderOnly or M.collideNear(t) then walkQ[#walkQ + 1] = q else parked[#parked + 1] = q end
+      if stage or q.renderOnly or what == 'modelRampCol' or M.collideNear(t) then
+        walkQ[#walkQ + 1] = q
+      else
+        parked[#parked + 1] = q
+      end
     else
       slotDrop(sl)
     end
@@ -1489,7 +1501,7 @@ function M.swapCount(gen)
 end
 
 local function oldCollide(t, w)     -- the collisionType an old skin part had (as the creation loop gave it)
-  if w == 'walkcol' then return 'Collision Mesh' end
+  if w == 'walkcol' or w == 'modelRampCol' then return 'Collision Mesh' end
   if w == 'walk' and not (t.oldSkin and t.oldSkin.walkcol) then return 'Visible Mesh Final' end
   return 'None'
 end
@@ -1591,6 +1603,7 @@ local function swapRestore(sw)      -- the staged parts go, each tile's skin is 
     t.skin = undo.skin
     t.colliders.walk, t.colliders.walkcol = undo.walk, undo.walkcol
     t.colWant.walk, t.colWant.walkcol = undo.wantWalk, undo.wantWalkcol
+    t.colWant.modelRampCol = undo.wantRamp
   end
   sinceChange = stopwatch.new()
 end
@@ -1817,10 +1830,12 @@ function M.replace(a, aid)
         sk.stale = true
       end
       if t.customAt then          -- its 3dmr models (onGeoTile): moved as its parts are
-        local pp = t.pls.bld or t.rowPl
+        local bridgePl
         for _, c in ipairs(t.customAt) do
           local o = scenetree.findObjectById(c.id)
           if o then
+            if c.bridge and not bridgePl then bridgePl = partPlacement(t, a, 0) end
+            local pp = c.bridge and bridgePl or (t.pls.bld or t.rowPl)
             local x, y, z = pp.xf:apply(c.pos[1], c.pos[2], c.pos[3])
             o:setPosRot(x, y, z, pp.q[1], pp.q[2], pp.q[3], pp.q[4])
           end
@@ -2832,7 +2847,7 @@ M.GHOST_FAR_WAIT_S = 2      -- ... from this long after the rebase on
 local ghostSince = nil      -- stopwatch since the last rebase that left ghosts
 
 local WHATS = { 'walk', 'road', 'puddle', 'deck', 'bld', 'bld2', 'bld3', 'bld4', 'bldcol', 'walkcol', 'wire', 'signs', 'tunnel', 'barrier', 'rail', 'rail2', 'rail3', 'railcol', 'railcol2', 'railcol3', 'buscol',
-  'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn' }
+  'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn', 'modelRamp', 'modelRampCol' }
 
 -- hello's cliffs ({available, natural, roadCuts}; core.lua): the cliff parts join WHATS, CONTENT_WHATS and SKIN_WHATS
 -- (rebuilt in place) when cliffs are on; off (the default) the lists stay exactly the ones without cliffs.
@@ -3170,7 +3185,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       t = nil
     end
     -- (BEHIND: a collider whose tile fell behind the moving car while it waited: parked again, not made only to go)
-    if t and q.what ~= 'road' and q.what ~= 'wire' and not q.renderOnly and not staged and M.behindDir()
+    if t and q.what ~= 'road' and q.what ~= 'wire' and q.what ~= 'modelRampCol' and not q.renderOnly and not staged and M.behindDir()
         and not M.collideNear(t) then
       parked[#parked + 1] = q
       t = nil
@@ -3182,7 +3197,8 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       loadMaterials()
       local isRoad = q.what == 'road' or q.what == 'wire' or q.renderOnly   -- render-only meshes
       -- the buildings' and sidewalks' lean meshes are a collision detail (server cdae collision_only): never drawn
-      local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
+      local collide = (M.DECK_PIECE_SET[q.what] or q.what == 'bldcol' or q.what == 'walkcol' or q.what == 'modelRampCol'
+        or M.isRailCol(q.what) or q.what == 'buscol' or (M._cliffsOn and M.isCliffCollider(q.what))) and 'Collision Mesh' or not isRoad
       local ok, id = pcall(createWalk, walk, staged and 'None' or collide, q.what:sub(1, 3) == 'bld',
         M.DECK_PIECE_SET[q.what])
       if ok then slotMade(id, walk.shape, (q.what == 'deck' or q.what == 'tunnel' or M.DECK_PIECE_SET[q.what]) and t.waterguard or nil) end
@@ -3220,7 +3236,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       if ok and t.geo and (q.what == 'deck' or q.what == 'road') then M._markBridge(t.gkey) end
       if ok and M.partMade then M.partMade(q.what, t, q.skin, id) end     -- (keepup.lua: a debug recorder)
       if ok and not q.deckStage then
-        if not isRoad then t.cq = t.cq or {}; t.cq[q.what] = q end
+        if not isRoad and q.what ~= 'modelRampCol' then t.cq = t.cq or {}; t.cq[q.what] = q end
         if isRoad or staged then t[q.what] = id else       -- (a staged collider: registered at the swap's commit)
           t[q.what] = id; markTileCollider(t); newColliders[#newColliders + 1] = { id, q, objectBox(id) }
           t.colAt = t.colAt or {}; t.colAt[q.what] = now()
@@ -4105,13 +4121,17 @@ end
 -- made or not (a tile that came has its deck queued, made by the urgent imports and turned solid by the NEED rebuilds
 -- before the car reaches it, this module's own job), or it has no deck there at all (the server built none). Roads
 -- off: 'ready' (no deck ever comes).
+function M.modelBridgePending(t)
+  return t.data and t.data.bridgeInputsHash and not (t.modelRampCol or (t.oldSkin and t.oldSkin.modelRampCol))
+end
+
 function M.deckAt(x, y)
   if not M.enabled then return 'ready' end
   if M.geo then
     local k = M.geoKeyAt(x, y)
     if not k then return 'ready' end
     local t = tiles[geoKey(k)]
-    if not t then return 'missing', k end
+    if not t or M.modelBridgePending(t) then return 'missing', k end
     return 'ready'
   end
   if not anchorId then return 'ready' end
@@ -4143,7 +4163,8 @@ M.deckGrid = {
     if M.geo then
       if not anchorObj then return 'ready' end
       local k = geotile.key(ix, iy)
-      if not tiles[geoKey(k)] then return 'missing', k end
+      local t = tiles[geoKey(k)]
+      if not t or M.modelBridgePending(t) then return 'missing', k end
       return 'ready'
     end
     if not anchorId then return 'ready' end

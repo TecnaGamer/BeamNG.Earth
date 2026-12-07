@@ -27,6 +27,7 @@ the caller passes one: iface).
 """
 
 import contextlib
+import functools
 import hashlib
 import io
 import json
@@ -59,7 +60,7 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 33  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 34  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
@@ -264,6 +265,51 @@ _region_lock = threading.Lock()
 REGION_PAGES = 20               # (the search is paged: /<page>, from 1, until an empty page)
 
 
+def _region_file(cache_dir, lat, lon):
+    i, j = math.floor(float(lat) / REGION_DEG), math.floor(float(lon) / REGION_DEG)
+    return i, j, os.path.join(cache_dir, "threedmr_cache", f"region_{i}_{j}.json")
+
+
+@functools.lru_cache(maxsize=512)
+def _file_digest(path, stamp):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _revision(path):
+    try:
+        st = os.stat(path)
+        return _file_digest(path, (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino))
+    except OSError:
+        return None
+
+
+def _model_revision(cache_dir, model_id):
+    root = os.path.join(cache_dir, "threedmr_cache")
+    return (_revision(os.path.join(root, f"{model_id}.glb")),
+            _revision(os.path.join(root, f"info_{model_id}.json")),
+            position_override(model_id), position_fix(model_id), bool(os.environ.get(NO_YAW_ENV)),
+            bool(os.environ.get(NO_REPOSITION_ENV)))
+
+
+def cache_signature(cache_dir, lat, lon):
+    """Offline identity for the catalog and model bytes used by a road tile."""
+    if not (enabled() and cache_dir):
+        return ()
+    i, j, path = _region_file(cache_dir, lat, lon)
+    try:
+        expired = time.time() - os.path.getmtime(path) >= REGION_TTL_S
+        with open(path) as f:
+            ids = sorted({int(mid) for mid in json.load(f)})
+    except (OSError, ValueError, TypeError):
+        ids, expired = [], True
+    return (i, j, _revision(path), expired, bool(os.environ.get(NO_YAW_ENV)),
+            bool(os.environ.get(NO_REPOSITION_ENV)), tuple((mid, _model_revision(cache_dir, mid)) for mid in ids))
+
+
 def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
     """Model ids of 3dmr.eu's coordinate search for the REGION_DEG square holding (lat, lon), reaching
     SEARCH_CORRECT_R_M past its corners (a model whose api point is stale and far off, model_position corrects),
@@ -273,12 +319,11 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
 
     if not enabled() or not cache_dir:
         return []
-    i, j = math.floor(float(lat) / REGION_DEG), math.floor(float(lon) / REGION_DEG)
+    i, j, path = _region_file(cache_dir, lat, lon)
     clat, clon = (i + 0.5) * REGION_DEG, (j + 0.5) * REGION_DEG
     half = math.hypot(REGION_DEG / 2 * 111320.0 * dmath.cos(math.radians(min(abs(clat) + REGION_DEG / 2, 89.9))),
                       REGION_DEG / 2 * 110540.0)
     rng = int(math.ceil(half + SEARCH_CORRECT_R_M))
-    path = os.path.join(cache_dir, "threedmr_cache", f"region_{i}_{j}.json")
     old = None
     try:
         with open(path) as f:
@@ -1752,9 +1797,28 @@ def tilt_dz(tilt, xy):
     return da + slope * (u - ua)
 
 
-def _fit_bridge_approach(X, Y, V, z, ok, end, inside, inward, min_steps, du, approaches, material_ids, ground):
+def _approach_columns(xy, across, approach, lateral, distance):
+    """Move a deck section onto the mapped road, with its first row fixed at the model seam."""
+    path = approach[4]
+    arc = np.r_[0., np.cumsum(dnp.norm(np.diff(path[:, :2], axis=0), axis=1))]
+    # Centre the cross section on the mapped road and use its width at each row.
+    mid = np.column_stack([dnp.interp(distance, arc, path[:, j]) for j in range(2)])
+    k = np.clip(np.searchsorted(arc, distance, side="right") - 1, 0, len(arc) - 2)
+    step = path[k + 1, :2] - path[k, :2]
+    heading = step / dnp.norm(step, axis=1)[:, None]
+    normal = np.column_stack((-heading[:, 1], heading[:, 0]))
+    sign = 1. if dnp.matmul(normal[0], across) >= 0. else -1.
+    width = dnp.interp(distance, arc, path[:, 2])
+    offsets = width[:, None] * (sign * lateral / approach[2])[None, :]
+    target = mid[:, None] + normal[:, None] * offsets[:, :, None]
+    # Fade the model's cross section into the road's bearing and width over the first few metres.
+    weight = np.minimum(distance / BRIDGE_APRON_M, 1.)[:, None, None]
+    return xy + weight * (target - xy), distance <= arc[-1]
+
+
+def _fit_bridge_approach(X, Y, V, z, ok, owners, end, inside, inward, min_steps, du, ends, approaches, material_ids, ground):
     """Sample the deck and terrain at this end, then apply the approach heights returned by earthfast."""
-    u, v, width = approaches.T
+    u, v, width = ends.T
     distance = np.abs(V[end, :, None] - v[None, :])
     covers = (np.abs(u) < BRIDGE_APPROACH_END_TOL_M) & (distance <= width / 2)
     columns = np.flatnonzero(ok[end] & ok[end + inward] & covers.any(axis=1))
@@ -1764,21 +1828,47 @@ def _fit_bridge_approach(X, Y, V, z, ok, end, inside, inward, min_steps, du, app
         return fitted
     rows = end - inward * np.arange(max_steps + 1)
     ix = np.ix_(rows, columns)
-    ground_z = np.asarray(ground(X[ix].ravel(), Y[ix].ravel()), np.float64).reshape(len(rows), len(columns))
     nearest = np.argmin(np.where(covers[columns], distance[columns], np.inf), axis=1)
     materials = material_ids[nearest]
+    xy = np.stack((X[ix], Y[ix]), axis=2)
+    covered = np.ones(xy.shape[:2], bool)
+    across = np.array([X[end, -1] - X[end, 0], Y[end, -1] - Y[end, 0]])
+    for a in np.unique(nearest):
+        if len(approaches[a]) < 5:
+            continue
+        choice = nearest == a
+        xy[:, choice], valid = _approach_columns(xy[:, choice], across, approaches[a], V[end, columns[choice]] - v[a],
+                                                  np.arange(len(rows)) * du)
+        covered[:, choice] = valid[:, None]
+    ground_z = np.asarray(ground(xy[..., 0].ravel(), xy[..., 1].ravel()), np.float64).reshape(xy.shape[:2])
+    ground_z[~covered] = np.nan
     blend_steps = min(int(round(BRIDGE_APPROACH_DECK_BLEND_M / du)), inside // 2)
     inner = end + inward * np.arange(max(1, blend_steps) + 1)
     deck_ix = np.ix_(inner, columns)
     deck_z = np.where(ok[deck_ix], z[deck_ix], np.nan)
-    solve = getattr(fast._ef, "model_bridge_approach", None)
-    if solve is None:
-        raise fast.NativeMissing("3dmr bridge approaches need the model_bridge_approach kernel. " + fast.REBUILD)
-    ramp, blend = solve(ground_z, deck_z, columns.tolist(), min_steps, blend_steps, du,
-                        BRIDGE_APPROACH_GRADE_MAX, BRIDGE_APPROACH_GAP_MAX_M)
+    ramp = np.full(ground_z.shape, np.nan)
+    blend = np.full((blend_steps, len(columns)), np.nan)
+    for a in np.unique(nearest):
+        choice = nearest == a
+        rc, bc = fast._ef.model_bridge_approach(ground_z[:, choice], deck_z[:, choice], columns[choice].tolist(),
+                                               min_steps, blend_steps, du, BRIDGE_APPROACH_GRADE_MAX,
+                                               BRIDGE_APPROACH_GAP_MAX_M)
+        # On a bend the inside edge travels less than the centreline. Check its emitted grade as well.
+        steps = dnp.norm(np.diff(xy[:, choice], axis=0), axis=2)
+        too_steep = np.any(np.abs(np.diff(rc, axis=0)) > BRIDGE_APPROACH_GRADE_MAX * steps + 1e-9, axis=0)
+        rc[:, too_steep], bc[:, too_steep] = np.nan, np.nan
+        continuous = np.isfinite(rc[0])
+        adjacent = np.diff(columns[choice]) == 1
+        pairs = continuous[:-1] & continuous[1:] & adjacent
+        lone = ~(np.r_[pairs, False] | np.r_[False, pairs])
+        rc[:, lone], bc[:, lone] = np.nan, np.nan
+        ramp[:, choice], blend[:, choice] = rc, bc
     present = np.isfinite(ramp)
+    X[ix] = np.where(present, xy[..., 0], X[ix])
+    Y[ix] = np.where(present, xy[..., 1], Y[ix])
     z[ix] = np.where(present, ramp, z[ix])
     ok[ix] |= present
+    owners[ix] = np.where(present, nearest, -1)
     fitted[ix] = np.where(present, materials, -1)
     inner_ix = np.ix_(inner[1:blend_steps + 1], columns)
     top = z[inner_ix]
@@ -1867,19 +1957,20 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     ok = np.isfinite(Z)
     Zt = np.where(ok, Z, 0.0) + tilt_dz(tilt, np.c_[X.ravel(), Y.ravel()]).reshape(Z.shape)
     fitted = np.full((nu, nv), -1, np.int64)
+    owners = np.full((nu, nv), -1, np.int64)
     if fit_approaches and pad and ib > ia:
         ends = np.asarray([row[:3] for row in road_approaches], np.float64)
         materials, material_ids = np.unique([row[3] for row in road_approaches], return_inverse=True)
         u, v = deck_uv(surf, ends[:, :2])
         for end, inward in ((ia, 1), (ib, -1)):
-            fit = _fit_bridge_approach(X, Y, V, Zt, ok, end, ib - ia, inward, max(1, na), du,
-                                       np.c_[u - U[end, 0], v, ends[:, 2]], material_ids, approach_ground)
+            fit = _fit_bridge_approach(X, Y, V, Zt, ok, owners, end, ib - ia, inward, max(1, na), du,
+                                       np.c_[u - U[end, 0], v, ends[:, 2]], road_approaches, material_ids, approach_ground)
             fitted = np.maximum(fitted, fit)
     stride = 1
     while 2 * ok[:, ::stride].sum() > BRIDGE_SLAB_VERTS_MAX:
         stride += 1
     if stride > 1:
-        X, Y, U, V, Zt, ok, fitted = (a[:, ::stride] for a in (X, Y, U, V, Zt, ok, fitted))
+        X, Y, U, V, Zt, ok, fitted, owners = (a[:, ::stride] for a in (X, Y, U, V, Zt, ok, fitted, owners))
     complete = ((fitted[:-1, :-1] >= 0) & (fitted[1:, :-1] >= 0)
                 & (fitted[1:, 1:] >= 0) & (fitted[:-1, 1:] >= 0))
     approach_cells = np.where(complete, fitted[:-1, :-1], -1)
@@ -1889,6 +1980,10 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
     nt = len(top)
     verts = np.vstack([top, top - [0.0, 0.0, BRIDGE_SLAB_M]])
     cell = ok[:-1, :-1] & ok[1:, :-1] & ok[1:, 1:] & ok[:-1, 1:]
+    # A bent lane must not pull the next carriageway or the deck's old straight apron into its own mesh.
+    join = owners[:, :-1] == owners[:, 1:]
+    cell[:ia] &= join[:ia]
+    cell[ib:] &= join[ib + 1:]
     out, approach_faces, approach_materials = [], [], []
 
     def face(a, b, c, outward):
@@ -1922,7 +2017,8 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
         js = np.nonzero(ok[i])[0]
         ends.append((float(X[i, js].mean()), float(Y[i, js].mean()), float(np.median(Zt[i, js]))))
     name = f"threedmr_{model_id}_deck.cdae"
-    cdae.write(os.path.join(out_dir, name), verts, T, collision_only=True, close=False)   # (a placed model, as made)
+    if out_dir is not None:
+        cdae.write(os.path.join(out_dir, name), verts, T, collision_only=True, close=False)
     result = {"shape": name, "verts": verts, "tris": T, "ends": ends}
     if approach_faces:
         used, tri = np.unique(np.asarray(approach_faces, np.int64), return_inverse=True)
@@ -1939,8 +2035,12 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
             tris.append(np.array([(0, i, i + 1) for i in range(1, len(p) - 1)]) + offset)
             approach_materials.extend([mats.index(material)] * (len(p) - 2))
             offset += len(p)
-        cdae.write(os.path.join(out_dir, approach_name), np.concatenate(points), np.concatenate(tris),
-                   material=mats, tri_materials=approach_materials, uvs=np.concatenate(uvs), close=False)
+        visual = (np.concatenate(points), np.concatenate(tris), np.concatenate(uvs), mats, np.asarray(approach_materials))
+        if out_dir is None:
+            result["visual"] = visual
+        else:
+            cdae.write(os.path.join(out_dir, approach_name), visual[0], visual[1],
+                       material=mats, tri_materials=visual[4], uvs=visual[2], close=False)
         result["approach"] = approach_name
     return result
 
@@ -1967,9 +2067,12 @@ def bridge_footprint(model_id, cache_dir, mesh):
     called only when not cached). Every tile near the model reads the same answer (no race with the tile that
     bakes it, which is what the old bridge_boxes.json had: a neighbour built first kept its stub)."""
     path = os.path.join(cache_dir, "threedmr_cache", f"bridge_{model_id}_v{FEATURE_VERSION}.json")
+    revision = lambda: hashlib.sha256(repr(_model_revision(cache_dir, model_id)).encode()).hexdigest()
     try:
         with open(path) as f:
-            return json.load(f)
+            cached = json.load(f)
+        if cached.get("revision") == revision():
+            return cached["footprint"]
     except (OSError, ValueError):
         pass
     pos, tris, is_bridge = mesh()
@@ -1981,7 +2084,7 @@ def bridge_footprint(model_id, cache_dir, mesh):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = staging.tmp_for(path)
     with open(tmp, "w") as f:
-        json.dump(fp, f)
+        json.dump({"revision": revision(), "footprint": fp}, f)
     staging.replace(tmp, path)
     return fp
 
