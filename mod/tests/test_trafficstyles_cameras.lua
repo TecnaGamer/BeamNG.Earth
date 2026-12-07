@@ -86,6 +86,7 @@ local function reset()
   files, sizes, reads, got, opened, closed = {}, {}, {}, {}, 0, 0
   C.BATCH_LINES, C.MAX_USER_FILES, C.MAX_FILE_BYTES, C.MAX_ROWS = 2000, 8, 8 * 1024 * 1024, 200000
   C.CHUNK_BYTES, C.BATCH_BYTES, C.MAX_LINE_BYTES = 64 * 1024, 256 * 1024, 512
+  C.INDEX_BATCH, C.MAX_TILE_ROWS = 2000, 1000
   lat0, lon0 = 56.25, 48.25
   setFiles()
 end
@@ -311,6 +312,25 @@ reset()
 files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon)
 C.update(0.1, nil)
 check('no api: read, no near cameras', C.stats.bundled == 1 and #C.near() == 0)
+
+-- (review of PR #1620) a file's cameras go into their tiles a batch a frame, at most MAX_TILE_ROWS a tile
+reset()
+C.INDEX_BATCH = 2
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(5)
+C.update(3, api)
+check('index: the file read, 2 of its 5 cameras in their tiles, not in use yet', C.stats.loading and C.stats.bundled == 0)
+C.update(3, api)
+check('index: 4 in, still not in use', C.stats.loading and #C.near() == 0)
+C.update(3, api)
+check('index: complete on the third frame, all 5 in use', not C.stats.loading and C.stats.bundled == 5 and #C.near() == 5,
+  C.stats.bundled)
+reset()
+C.MAX_TILE_ROWS = 3
+files[DATA] = string.format('%.7f\t%.7f\t60\t\n', lat0, camLon):rep(5) .. string.format('%.7f\t%.7f\t60\t\n', lat0 + 1, camLon)
+loadAll(api)
+check('tile cap: 3 of the 5 in one tile kept, the one elsewhere too, 2 counted out', C.stats.bundled == 4
+  and C.stats.tileCapped == 2 and #C.near() == 3, C.stats.bundled .. ' ' .. tostring(C.stats.tileCapped))
+reset()
 
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

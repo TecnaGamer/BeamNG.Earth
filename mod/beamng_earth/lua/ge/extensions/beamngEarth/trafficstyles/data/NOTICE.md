@@ -14,6 +14,11 @@ back-off, Retry-After honoured, the answer capped at the mod's own limits and ch
 area["ISO3166-1"="RU"][admin_level=2]->.a;node[highway=speed_camera](area.a);out;
 ```
 
+Since 2026-12-07 the tool asks for the same cameras plus an out-count record (`::count` in the CSV fields, `out count;`
+after `out;`) and replaces a snapshot only when that record ends the answer and matches the number of cameras in it,
+so an answer Overpass ended early is never kept. The count field is dropped before writing: the file's form is the
+same. The snapshot above predates that check.
+
 © OpenStreetMap contributors. This file is a derived database of OpenStreetMap data and is available under the Open
 Database License (ODbL) 1.0: https://opendatacommons.org/licenses/odbl/1-0/. See
 https://www.openstreetmap.org/copyright.

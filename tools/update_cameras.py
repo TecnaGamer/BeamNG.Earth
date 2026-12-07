@@ -12,6 +12,9 @@ request at a time, at most TRIES attempts with a growing pause (BACKOFF_S), Retr
 (capped at RETRY_AFTER_MAX_S), any other 4xx stops at once, no redirects followed, a generic project User-Agent (no
 personal data). Only the query below (the country code in it) is sent. The answer is capped at the mod's own limits
 (cameras.lua MAX_FILE_BYTES, MAX_ROWS) and checked line by line before it replaces the file (written to .part first).
+The query ends in `out count;`, and an answer replaces the snapshot only with that count record as its last line and
+the count equal to the cameras in it (review of PR #1620): Overpass can end a 200 answer early (a timeout, a memory
+limit) with no error line, and a cut answer read as a whole one would replace the snapshot with part of it.
 
   python3 tools/update_cameras.py RU
 
@@ -34,8 +37,8 @@ DATA_DIR = os.path.join(ROOT, "mod", "beamng_earth", "lua", "ge", "extensions", 
 OVERPASS = "https://overpass-api.de/api/interpreter"
 OVERPASS_HOST = "overpass-api.de"
 USER_AGENT = "BeamNG.Earth-data-build"
-QUERY = ('[out:csv(::lat,::lon,maxspeed,direction;false)][timeout:300];'
-         'area["ISO3166-1"="{cc}"][admin_level=2]->.a;node[highway=speed_camera](area.a);out;')
+QUERY = ('[out:csv(::lat,::lon,maxspeed,direction,::count;false)][timeout:300];'
+         'area["ISO3166-1"="{cc}"][admin_level=2]->.a;node[highway=speed_camera](area.a);out;out count;')
 TIMEOUT_S = 330                 # the query's own [timeout:300] and some
 TRIES = 4
 BACKOFF_S = (60, 120, 240)      # s before the 2nd, 3rd, 4th try (the rate-limit notes: at least 30 s after a 429)
@@ -77,6 +80,31 @@ def rows_of(body):
     return out
 
 
+def answer_rows(body):
+    """An Overpass answer to QUERY (bytes) -> its camera lines in the file's form (lat, lon, maxspeed, direction).
+    Every line has the query's five fields: a camera (the count field empty) or, as the last line and only there, the
+    out-count record (only the count field, a whole number) equal to the cameras before it. Raises ValueError with no
+    count record, a count that does not match, or anything else rows_of refuses."""
+    if len(body) > MAX_BYTES:
+        raise ValueError(f"answer over {MAX_BYTES} bytes")
+    lines = [ln for ln in body.decode("utf-8").splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError("no cameras came back (a wrong country code?)")
+    *cams, last = lines
+    f = last.split("\t")
+    if len(f) != 5 or any(f[:4]) or not f[4].isdigit():
+        raise ValueError(f"no out count record at the end (the answer may be cut short): {last[:80]!r}")
+    out = []
+    for n, line in enumerate(cams, 1):
+        g = line.split("\t")
+        if len(g) != 5 or g[4] != "":
+            raise ValueError(f"line {n} is not a camera of the query's form: {line[:80]!r}")
+        out.append("\t".join(g[:4]))
+    if int(f[4]) != len(out):
+        raise ValueError(f"out count {f[4]} but {len(out)} cameras: the answer was cut short")
+    return rows_of("\n".join(out).encode("utf-8"))
+
+
 def fetch(cc, opener=None, sleep=None, tries=TRIES):
     """The country's camera lines from the main Overpass instance, one request at a time (see the module's notes)."""
     opener = opener or _open
@@ -89,7 +117,7 @@ def fetch(cc, opener=None, sleep=None, tries=TRIES):
             req = urllib.request.Request(OVERPASS, data=data, headers={"User-Agent": USER_AGENT})
             with opener(req, timeout=TIMEOUT_S) as r:
                 body = r.read(MAX_BYTES + 1)
-            return rows_of(body)
+            return answer_rows(body)
         except urllib.error.HTTPError as e:
             if e.code not in RETRY_CODES:
                 raise SystemExit(f"HTTP {e.code} from {OVERPASS_HOST}: not retried")

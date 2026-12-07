@@ -128,5 +128,25 @@ M.setEnabled(false, true)
 check('window Off: the setting written, unhooked', switch == false and M.onUpdate == nil)
 untouched('window Off')
 
+-- (review of PR #1620) the window's own On unticked: switched off, and nothing below it in the window runs that frame
+M.setEnabled(true, true)
+M.toggleWindow()
+local widgets, ends = {}, 0
+rawset(ui_imgui, 'Begin', function() return true end)
+rawset(ui_imgui, 'End', function() ends = ends + 1 end)
+rawset(ui_imgui, 'Checkbox', function(label, p)
+  if label == 'On##tds_on' then p[0] = false return true end
+  widgets[#widgets + 1] = label
+  return false
+end)
+rawset(ui_imgui, 'SliderInt', function(label) widgets[#widgets + 1] = label return false end)
+rawset(ui_imgui, 'Button', function(label) widgets[#widgets + 1] = label return false end)
+M.onUpdate(0.1)
+check('window Off: switched off from the window, the setting written', M.enabled() == false and switch == false
+  and M.onUpdate == nil)
+check('window Off: the window closed once, nothing below On drawn that frame', ends == 1 and #widgets == 0,
+  ends .. ' ' .. table.concat(widgets, ','))
+untouched('window Off, in the window')
+
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

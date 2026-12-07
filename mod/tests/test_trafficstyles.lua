@@ -1560,11 +1560,12 @@ do
   check('api: one of our own cars is not equipped', mine == nil or A.equip(mine, {}) == false)
   cmds = {}
   check('api: unequip', A.unequip(7001) == true and A.guests()[7001] == nil)
-  check('api: unequip clears the flags', table.concat(cmds[7001] or {}, '|'):find('_tdsRunYellow = false', 1, true))
+  check('api: unequip takes the light hook out', table.concat(cmds[7001] or {}, '|'):find('mapmgr.setSignals = _tdsSigOrig', 1, true)
+    and not M._sigHooked()[7001])
   check('api: unequip twice: nothing', A.unequip(7001) == false)
   A.equip(7002, nil)
   check('api: equip with no driver: a normal one, no yellow run', A.guests()[7002].style == 'normal'
-    and table.concat(cmds[7002] or {}, '|'):find('_tdsRunYellow = false', 1, true))
+    and table.concat(cmds[7002] or {}, '|'):find('_tdsRunYellow = false', 1, true) and M._sigHooked()[7002] == true)
   local ngA = package.loaded['beamngEarth/navgraph']
   local prevTS = ngA and ngA.trafficStatus
   if ngA then
@@ -1577,11 +1578,16 @@ do
     ngA.trafficStatus = prevTS
   end
   cmds[7002] = {}
+  -- (review of PR #1620) a car with the light hook in whose driver record is gone: still taken out on unload
+  M._sigHooked()[7003] = true
+  cmds[7003] = {}
 end
 
 M.onExtensionUnloaded()
 check('unload: the guest helpers out', M.api.guests()[7002] == nil
-  and table.concat(cmds[7002] or {}, '|'):find('_tdsRunYellow = false', 1, true) ~= nil)
+  and table.concat(cmds[7002] or {}, '|'):find('mapmgr.setSignals = _tdsSigOrig', 1, true) ~= nil)
+check('unload: the light hook out of a car with no driver record too', table.concat(cmds[7003] or {}, '|'):find('mapmgr.setSignals = _tdsSigOrig', 1, true) ~= nil)
+check('unload: no car left hooked', next(M._sigHooked()) == nil)
 check('unload: Earth\'s roll wait back', roadsE.deferWhileRolling == roadsE.origDefer)
 check('unload: the far clumps Earth\'s own again (its own no-collide groups kept)', roadsE.treesE.NO_COLLIDE.conifer_clump == nil
   and roadsE.treesE.NO_COLLIDE.tuft == true)

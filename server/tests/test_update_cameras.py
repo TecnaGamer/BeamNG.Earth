@@ -21,6 +21,8 @@ uc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(uc)
 
 GOOD = b"55.7558260\t37.6173000\t60\t90\n59.9\t30.3\tRU:urban\t\n43.1\t131.9\t\t\n"
+# the same cameras as Overpass answers QUERY: a fifth field (::count, empty on a camera) and the out-count record last
+ANSWER = b"55.7558260\t37.6173000\t60\t90\t\n59.9\t30.3\tRU:urban\t\t\n43.1\t131.9\t\t\t\n\t\t\t\t3\n"
 
 
 def http_error(code, retry_after=None):
@@ -55,7 +57,7 @@ class Policy(unittest.TestCase):
         self.assertNotIn("@", uc.USER_AGENT, "a generic User-Agent, no contact data")
 
     def test_a_good_answer(self):
-        op = Opener(GOOD)
+        op = Opener(ANSWER)
         self.assertEqual(len(uc.fetch("RU", opener=op, sleep=lambda s: None)), 3)
         url, headers, timeout = op.calls[0]
         self.assertEqual(url, uc.OVERPASS)
@@ -64,7 +66,7 @@ class Policy(unittest.TestCase):
 
     def test_retry_after_honoured_and_capped(self):
         sleeps = []
-        op = Opener(http_error(429, "45"), http_error(503, "99999"), GOOD)
+        op = Opener(http_error(429, "45"), http_error(503, "99999"), ANSWER)
         self.assertEqual(len(uc.fetch("RU", opener=op, sleep=sleeps.append)), 3)
         self.assertEqual(sleeps, [45, uc.RETRY_AFTER_MAX_S])
         self.assertEqual(len(op.calls), 3)
@@ -91,12 +93,21 @@ class Policy(unittest.TestCase):
 
     def test_bad_answers_retried_never_kept(self):
         sleeps = []
-        op = Opener(b"<html>rate limited</html>\n", GOOD)
+        op = Opener(b"<html>rate limited</html>\n", GOOD, ANSWER[:-len(b"\t\t\t\t3\n")], ANSWER)
         self.assertEqual(len(uc.fetch("RU", opener=op, sleep=sleeps.append)), 3)
-        self.assertEqual(sleeps, [uc.BACKOFF_S[0]])
+        self.assertEqual(sleeps, list(uc.BACKOFF_S), "an error page, an answer with no count, a cut one: all asked again")
 
 
 class Checks(unittest.TestCase):
+    def test_answer_needs_its_out_count_record(self):
+        self.assertEqual(uc.answer_rows(ANSWER), uc.rows_of(GOOD), "the file's form: the count field dropped")
+        self.assertIn("out count;", uc.QUERY)
+        cams = ANSWER[:-len(b"\t\t\t\t3\n")]
+        for bad in (cams, cams + b"\t\t\t\t4\n", b"\t\t\t\t3\n" + cams, GOOD, cams + b"\t\t\t\tx\n",
+                    cams + b"\t\t\t\t3\nruntime error: out of memory\n", b"55.7\t37.6\t60\t90\t1\n\t\t\t\t1\n"):
+            with self.assertRaises(ValueError, msg=bad):
+                uc.answer_rows(bad)
+
     def test_rows(self):
         self.assertEqual(len(uc.rows_of(GOOD)), 3)
         for bad in (b"", b"\n\n", b"91.0\t10.0\t\t\n", b"10.0\t181.0\t\t\n", b"10.0,20.0,60\n",

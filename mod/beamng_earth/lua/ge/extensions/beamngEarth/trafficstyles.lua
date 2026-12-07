@@ -25,7 +25,8 @@ local S = require('beamngEarth/trafficstyles/styles')
 local LOG = require('beamngEarth/trafficstyles/logger')
 local CAM = require('beamngEarth/trafficstyles/cameras')
 local LN = require('beamngEarth/trafficstyles/lanes')
-local SIG_HOOK = require('beamngEarth/trafficstyles/sighook')
+local SIG = require('beamngEarth/trafficstyles/sighook')
+local SIG_HOOK, SIG_UNHOOK = SIG.HOOK, SIG.UNHOOK
 local MC = require('beamngEarth/trafficstyles/modcars')
 local OB = require('beamngEarth/trafficstyles/obstacles')
 -- Mod cars in the traffic (modcars.lua): ids (id -> {model, config, tries, checkAt}), the one being spawned, when next
@@ -42,6 +43,8 @@ local LABEL_M = 180          -- labels over the cars this close to the camera
 local st = S.merge(nil)      -- the settings
 local cars = {}              -- id -> { d (the driver), respawn, sent, sentMode, at, cap, limit }
 local patched = {}           -- id -> true: the soft launch (MC.SOFT_LAUNCH / NO_LAUNCH) put into its vehicle Lua
+local sigHooked = {}         -- id -> true: the traffic-light wrapper (sighook.lua) sent into its vehicle Lua; kept apart
+                             -- from the driver records, so it is taken out whatever became of the record
 local hooked = nil           -- the per-frame hook and the events in place (refreshHooks)
 local restoreAll, refreshHooks
 local hookFns = {}           -- the hooks refreshHooks puts in place while on
@@ -1419,7 +1422,7 @@ end
 local function release(id, v)
   if cars[id] and cars[id].pass then send(id, 'ai.driveInLane("on") ai.reset()') end
   if cars[id] then signalOff(id, cars[id]) end
-  if cars[id] then send(id, '_tdsRunYellow = false _tdsStopBack = 0') end
+  if sigHooked[id] then send(id, SIG_UNHOOK) sigHooked[id] = nil end    -- (the game's own lights again)
   if patched[id] then send(id, MC.UNPATCH) patched[id] = nil end     -- (its own launch again, no push cap left)
   if cars[id] and cars[id].sentMode then
     send(id, 'ai.setSpeedMode("legal")')
@@ -2166,6 +2169,7 @@ function API.equip(vid, d)
     .. tostring(tonumber(S.STOP_BACK_M) or 0))
   if ok then
     guests[vid] = d
+    sigHooked[vid] = true
     if st.log then pcall(LOG.note, vid, 'guestOn', { sty = d.style }) end
   end
   return ok
@@ -2176,7 +2180,8 @@ function API.unequip(vid)
   vid = tonumber(vid)
   if not vid or not guests[vid] then return false end
   guests[vid] = nil
-  send(vid, '_tdsRunYellow = false _tdsStopBack = 0')
+  send(vid, SIG_UNHOOK)
+  sigHooked[vid] = nil
   if st.log then pcall(LOG.note, vid, 'guestOff', {}) end
   return true
 end
@@ -2259,7 +2264,7 @@ local function tick()
       if cars[id] then                                              -- (its role sets its own speed now)
         if cars[id].pass then send(id, 'ai.driveInLane("on")') end  -- (not left on the oncoming lane)
         signalOff(id, cars[id])
-        send(id, '_tdsRunYellow = false _tdsStopBack = 0')  -- (its role's own way with lights now)
+        if sigHooked[id] then send(id, SIG_UNHOOK) sigHooked[id] = nil end  -- (its role's own way with lights now)
         cars[id] = nil
       end
     else
@@ -2282,7 +2287,9 @@ local function tick()
         -- reckless drivers run yellow lights when they could not stop in comfort, and every car stops short of the
         -- line (sighook.lua: the wrapper goes in once, the flags every new driver)
         local runYellow = st.runYellow and c.d.style == 'reckless'
-        send(id, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = ' .. tostring(tonumber(S.STOP_BACK_M) or 0))
+        if send(id, SIG_HOOK .. '\n_tdsRunYellow = ' .. tostring(runYellow == true) .. '\n_tdsStopBack = ' .. tostring(tonumber(S.STOP_BACK_M) or 0)) then
+          sigHooked[id] = true
+        end
         -- (every car, not only the mod cars: BeamNG.Earth's own launch made soft too (thrusters.applyVelocity over 0.5 s at
         -- least, no one-step spin of the tyres), its one-frame push set stock ETK coupes swaying, in game 2026-11-30; a mod
         -- car's push capped at MC.PUSH_MAX_MS as well)
@@ -2458,6 +2465,9 @@ local function drawWindow()
     local changed, reassign = false, false
     if im.Checkbox('On##tds_on', p.on) then
       M.setEnabled(p.on[0], true)
+      -- (switched off: nothing below runs this frame, so no setting, slider or button turns anything back on;
+      -- review of PR #1620)
+      if not st.on then im.End() return end
     end
     im.Separator()
     im.Text('Share of drivers (%%):')
@@ -2944,6 +2954,9 @@ local function update(dtReal, dtSim)
   if win and win[0] then
     local ok, err = pcall(drawWindow)
     if not ok then log('E', 'trafficDriverStyles', 'window: ' .. tostring(err)) win[0] = false end
+    -- switched off in the window: setEnabled(false) put everything back, so nothing below (the tuning, the
+    -- wrappers) goes in again this frame (review of PR #1620)
+    if not st.on then return end
   end
   if st.log and still then
     LOG.ON = true                       -- (nothing logged while paused: the cars stand)
@@ -3047,6 +3060,8 @@ function restoreAll(why)
   pcall(releaseAll)
   for id in pairs(patched) do send(id, MC.UNPATCH) end
   patched = {}
+  for id in pairs(sigHooked) do send(id, SIG_UNHOOK) end
+  sigHooked = {}
   pcall(pushCapClear)
   pcall(earthSpeeding, false)
   pcall(earthOvertake, false)
@@ -3062,6 +3077,7 @@ function restoreAll(why)
   pcall(CAM._reset)
 end
 M._restoreAll = function(why) return restoreAll(why) end     -- (tests)
+M._sigHooked = function() return sigHooked end               -- (tests)
 
 -- The per-frame hook and the game events only while on (as airtraffic.lua): off, the extension costs nothing a frame.
 local HOOKS = { 'onUpdate', 'onNavgraphReloaded', 'onTrafficAction', 'onTrafficVehicleCrashed', 'onAiReport' }

@@ -16,9 +16,15 @@
 --
 -- No debug library (the vehicle sandbox refuses debug.setupvalue): setmetatable on the entries and mapmgr.setSignals,
 -- a plain field, wrapped. Sent to a car with its flags; the wrapper goes in once per version (_tdsSigV).
-return [[
+--
+-- UNHOOK takes it all out again (the styles switched off or unloaded, the car given back to the game, review of PR
+-- #1620): mapmgr.setSignals back to the game's own (if no one wrapped it since: else ours only passes through), every
+-- signal entry back to plain fields, the flags cleared. trafficstyles.lua keeps the cars it was sent to (sigHooked)
+-- apart from its driver records, so a car whose record went (respawned, handed to another role) is put back too.
+local SIG = {}
+SIG.HOOK = [[
 if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'function' then
-  _tdsSigV, _tdsSig = 2, true
+  _tdsSigV, _tdsSig, _tdsSigMeta = 2, true, nil
   local sqrt, huge = math.sqrt, math.huge
   local YELLOW_DECEL, YELLOW_GO_S = 3, 3
   local function speedNow()
@@ -110,13 +116,50 @@ if _tdsSigV ~= 2 and type(mapmgr) == 'table' and type(mapmgr.setSignals) == 'fun
       end
     end
   end
+  _tdsSigMeta = meta
   local orig = mapmgr.setSignals
-  mapmgr.setSignals = function(data, ...)
-    pcall(wrapAll, data)
+  local wrap
+  wrap = function(data, ...)
+    if _tdsSig and _tdsSigWrap == wrap then pcall(wrapAll, data) end   -- (taken out, or an older one of ours: passes through)
     return orig(data, ...)
   end
+  _tdsSigOrig, _tdsSigWrap = orig, wrap
+  mapmgr.setSignals = wrap
   local ok = pcall(wrapAll, mapmgr.signalsData)
   obj:queueGameEngineLua(string.format('if beamngEarth_trafficstyles then beamngEarth_trafficstyles.onSigHook(%d, %s) end',
     obj:getId(), tostring(ok)))
 end
 ]]
+
+SIG.UNHOOK = [[
+if _tdsSig and type(mapmgr) == 'table' then
+  local meta = _tdsSigMeta
+  if _tdsSigWrap and mapmgr.setSignals == _tdsSigWrap and _tdsSigOrig then mapmgr.setSignals = _tdsSigOrig end
+  local KEYS = { '_tdsA', '_tdsP', '_tdsPS', '_tdsPB', '_tdsN1', '_tdsN2', '_tdsGo' }
+  local function unwrapAll(data)
+    if type(data) ~= 'table' then return end
+    for _, t1 in pairs(data) do
+      if type(t1) == 'table' then
+        for _, t2 in pairs(t1) do
+          if type(t2) == 'table' then
+            for _, sig in pairs(t2) do
+              if type(sig) == 'table' and meta and getmetatable(sig) == meta then
+                local a, p = rawget(sig, '_tdsA'), rawget(sig, '_tdsP')
+                setmetatable(sig, nil)
+                for _, k in ipairs(KEYS) do rawset(sig, k, nil) end
+                rawset(sig, 'action', a)
+                rawset(sig, 'pos', p)
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  pcall(unwrapAll, mapmgr.signalsData)
+  _tdsSigV, _tdsSig, _tdsSigMeta, _tdsSigWrap, _tdsSigOrig = nil, nil, nil, nil, nil
+end
+_tdsRunYellow, _tdsStopBack = nil, nil
+]]
+
+return SIG

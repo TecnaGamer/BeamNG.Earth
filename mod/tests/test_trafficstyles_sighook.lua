@@ -19,7 +19,8 @@ local carX, carV = 0, 15           -- the car's front at (carX, 0), its speed (m
 obj = { queueGameEngineLua = function(_, s) reported = s end, getId = function() return 9 end,
   getFrontPositionXYZ = function() return carX, 0, 0 end, getSmoothRefVelocityXYZ = function() return carV, 0, 0 end }
 
-local src = require('beamngEarth/trafficstyles/sighook')
+local SIG = require('beamngEarth/trafficstyles/sighook')
+local src = SIG.HOOK
 assert(load(src .. '\n_tdsRunYellow = true'))()
 check('wrapper in, reported back', _tdsSig == true and _tdsSigV == 2 and reported and reported:find('onSigHook%(9, true%)'), reported)
 local sig = mapmgr.signalsData.a.b[1]
@@ -87,6 +88,43 @@ mapmgr.setSignals = function(data) mapmgr.signalsData = data end
 mapmgr.signalsData = { a = { b = { o } } }
 assert(load(src .. '\n_tdsStopBack = 3'))()
 check('over an older wrapper: its action kept, the position moved', o.action == 2 and o.pos.x == 92 and _tdsSigV == 2)
+
+-- taken out again (review of PR #1620: switched off, unloaded, or the car given back): the game's setSignals back, every
+-- entry plain again with its last action and its own position, the flags cleared; sent again later it goes back in
+do
+  local plain = function(data) mapmgr.signalsData = data end
+  mapmgr.setSignals = plain
+  _tdsSigV, _tdsSig = nil, nil
+  mapmgr.signalsData = { a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } }
+  assert(load(src .. '\n_tdsRunYellow = true\n_tdsStopBack = 3'))()
+  local e = mapmgr.signalsData.a.b[1]
+  e.action = 2
+  check('in: wrapped, moved', mapmgr.setSignals ~= plain and getmetatable(e) ~= nil and e.pos.x == 92)
+  assert(load(SIG.UNHOOK))()
+  check('out: the game setSignals back', mapmgr.setSignals == plain)
+  check('out: the entry plain, its last action and own position', getmetatable(e) == nil and rawget(e, 'action') == 2
+    and rawget(e, 'pos').x == 95 and rawget(e, '_tdsA') == nil and rawget(e, '_tdsP') == nil and rawget(e, '_tdsN1') == nil)
+  check('out: flags cleared', _tdsSig == nil and _tdsSigV == nil and _tdsRunYellow == nil and _tdsStopBack == nil)
+  mapmgr.setSignals({ a = { b = { { action = 1, pos = vec3(95, 0, 1) } } } })
+  check('out: a new table stays plain', getmetatable(mapmgr.signalsData.a.b[1]) == nil)
+  assert(load(SIG.UNHOOK))()
+  check('out twice: nothing breaks', mapmgr.setSignals == plain)
+  -- someone wrapped setSignals over ours: ours is left in the chain but only passes through
+  assert(load(src .. '\n_tdsStopBack = 3'))()
+  local ours = mapmgr.setSignals
+  local seen = 0
+  mapmgr.setSignals = function(data, ...) seen = seen + 1 return ours(data, ...) end
+  local theirs = mapmgr.setSignals
+  assert(load(SIG.UNHOOK))()
+  check('wrapped over: theirs kept', mapmgr.setSignals == theirs)
+  mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+  check('wrapped over: ours passes through', seen == 1 and getmetatable(mapmgr.signalsData.a.b[1]) == nil)
+  assert(load(src .. '\n_tdsStopBack = 3'))()
+  mapmgr.setSignals({ a = { b = { { action = 0, pos = vec3(95, 0, 1) } } } })
+  local w = mapmgr.signalsData.a.b[1]
+  check('back in over it: wrapped once, moved once', getmetatable(w) ~= nil and w.pos.x == 92)
+end
+
 
 print(string.format('%d passed, %d failed', passed, failed))
 os.exit(failed == 0 and 0 or 1)

@@ -6,7 +6,8 @@
 -- in pieces of CHUNK_BYTES (at most BATCH_BYTES and BATCH_LINES lines a frame), never more than MAX_FILE_BYTES + 1
 -- bytes of it (a file known by its size to be over the cap is not opened at all); at most MAX_ROWS cameras in all. A
 -- file over a cap or with no camera in it is left out whole, and a new reading replaces the data in use only once it
--- is complete. Tiles of TILE_DEG; only the tiles within NEED_M of the player are held, and the cameras within NEAR_M
+-- is complete. A file's cameras go into their tiles a batch a frame too (INDEX_BATCH), at most MAX_TILE_ROWS a tile
+-- (the rest left out and counted): review of PR #1620, no frame indexes a whole file and no tile grows without bound. Tiles of TILE_DEG; only the tiles within NEED_M of the player are held, and the cameras within NEAR_M
 -- of it are worked out in game coordinates (BeamNG.Earth's api.toGame: they change when its world's origin moves)
 -- every NEAR_S.
 local C = {}
@@ -24,6 +25,8 @@ C.BATCH_LINES = 2000
 C.CHUNK_BYTES = 64 * 1024     -- one read from a file
 C.BATCH_BYTES = 256 * 1024    -- at most this much read in one frame
 C.MAX_LINE_BYTES = 512        -- a longer line is no camera: dropped without being kept whole
+C.INDEX_BATCH = 2000          -- cameras put into their tiles in one frame
+C.MAX_TILE_ROWS = 1000        -- cameras in one tile at most (the bundled Russian data: 109 in the densest, Moscow)
 
 -- Slowing for a camera: a car is "at" one ahead within AHEAD_COS of its way (about 25 degrees) and within its look
 -- distance; still at it until AFTER_M past it. Its cap there: the camera's limit (its own maxspeed, else the road's)
@@ -41,7 +44,7 @@ local near = {}          -- { { x, y, ms, key } } in game coordinates, round the
 local nearAt = -1e9
 local warned = {}        -- camera key -> true (told the player)
 local clock = 0
-C.stats = { bundled = 0, cameras = 0, files = 0, skipped = 0, lastSkip = nil, loading = false, reads = 0 }
+C.stats = { bundled = 0, cameras = 0, files = 0, skipped = 0, lastSkip = nil, loading = false, reads = 0, tileCapped = 0 }
 
 local function tileOf(lat, lon)
   return math.floor(lat / C.TILE_DEG), math.floor(lon / C.TILE_DEG)
@@ -219,8 +222,9 @@ local function nextFile(L)
   end
 end
 
--- A file finished (closed): its cameras into the new tiles, unless why (left out whole: over a cap, unreadable) or it
--- had none. (MAX_ROWS is checked as the cameras are read: a file within it here keeps the total within it.)
+-- A file finished (closed): its cameras queued for the new tiles (indexStep), unless why (left out whole: over a cap,
+-- unreadable) or it had none. (MAX_ROWS is checked as the cameras are read: a file within it here keeps the total
+-- within it.)
 local function fileDone(L, why)
   local list, path = L.fileList, L.path
   closeFile(L)
@@ -229,15 +233,31 @@ local function fileDone(L, why)
   elseif #list == 0 then
     skip(path, 'no cameras')
   else
-    for _, cam in ipairs(list) do
-      local key = C.tileKey(tileOf(cam.lat, cam.lon))
-      local t = L.data[key]
-      if not t then t = {} L.data[key] = t end
-      t[#t + 1] = cam
-    end
+    L.index = { list = list, i = 1 }
     L.n = L.n + #list
     L.filesRead = L.filesRead + 1
   end
+end
+
+-- At most `budget` queued cameras into their tiles (MAX_TILE_ROWS a tile: the rest left out). -> how many were taken
+local function indexStep(L, budget)
+  local q = L.index
+  local list, i = q.list, q.i
+  local last = math.min(#list, i + budget - 1)
+  for k = i, last do
+    local cam = list[k]
+    local key = C.tileKey(tileOf(cam.lat, cam.lon))
+    local t = L.data[key]
+    if not t then t = {} L.data[key] = t end
+    if #t < C.MAX_TILE_ROWS then
+      t[#t + 1] = cam
+    else
+      L.n, L.capped = L.n - 1, (L.capped or 0) + 1
+    end
+  end
+  q.i = last + 1
+  if q.i > #list then L.index = nil end
+  return last - i + 1
 end
 
 -- One frame of reading: at most BATCH_LINES lines parsed and BATCH_BYTES read. True once the reading is complete (and
@@ -245,12 +265,19 @@ end
 function C.loadStep()
   local L = loading
   if not L then return true end
-  local lines, readNow = 0, 0
+  local lines, readNow, indexed = 0, 0, 0
   while lines < C.BATCH_LINES do
+    if L.index then
+      -- (the last file's cameras into their tiles first, a batch a frame; the next file once they are all in)
+      if indexed >= C.INDEX_BATCH then return false end
+      indexed = indexed + indexStep(L, C.INDEX_BATCH - indexed)
+      if L.index then return false end
+    end
     if not L.h then
       if not nextFile(L) then
         active, loading = L.data, nil
         C.stats.bundled, C.stats.files, C.stats.loading = L.n, L.filesRead, false
+        C.stats.tileCapped = L.capped or 0
         C.stats.reads = C.stats.reads + 1
         tiles, nearAt = {}, -1e9
         return true
