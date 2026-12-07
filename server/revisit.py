@@ -1655,6 +1655,13 @@ def prune(cache_dir, pinned=(), before=None):
                              files_match=lambda n: n.endswith(".zip") or n.endswith(SIDE_SUFFIXES))
 
 
+def live_prune(cache_dir, pinned=None, protect_s=revisitpack.PROTECT_S, now=None, force=False):
+    """Mid-session throttled revisit pack eviction keeping revisit/ under MAX_MB."""
+    return revisitpack.live_prune(cache_dir, MAX_MB * 1e6, pinned=pinned, protect_s=protect_s,
+                                  files_match=lambda n: n.endswith(".zip") or n.endswith(SIDE_SUFFIXES),
+                                  now=now, force=force)
+
+
 def swap(text, tokens):
     """text with each (a, b) of tokens replaced in turn."""
     for a, b in tokens:

@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- **The `revisit` tile cache should stay closer to its size limit during long driving sessions.** Rotating a revisit pack now triggers a throttled, cross-process locked background prune instead of pruning only at server start, while protecting recently used packs, active writer heads, and pinned saved areas. Covered by server unit tests; not confirmed alone in the game yet.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
