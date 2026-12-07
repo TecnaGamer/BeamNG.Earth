@@ -59,7 +59,7 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 30  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 31  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
@@ -1440,7 +1440,9 @@ BRIDGE_APRON_M = 8.0  # m the collision slab goes on past each end of the deck, 
 BRIDGE_APRON_DROP_M = 0.6  # ... to this far under its end row's lowest: no lip where the road meets the bridge
 BRIDGE_APPROACH_END_TOL_M = 12.0  # only mapped road ends at this end of the traced deck
 BRIDGE_APPROACH_GRADE_MAX = 0.18
-BRIDGE_APPROACH_GAP_MAX_M = 1.0  # a local join, not a ramp over a separate level
+BRIDGE_APPROACH_GAP_MAX_M = 6.0
+BRIDGE_APPROACH_MAX_M = 64.0
+BRIDGE_APPROACH_DECK_BLEND_M = 12.0
 BRIDGE_SLAB_M = 0.5  # m thick, the collision slab (closed: its top faces up whatever side the engine collides)
 BRIDGE_SLAB_VERTS_MAX = 60000  # Torque's 16-bit index buffer: coarser across the bridge over this
 BRIDGE_REACH_M = 2000.0  # m from a tile a bridge model's centre may stand and its deck still reach into it
@@ -1749,8 +1751,16 @@ def tilt_dz(tilt, xy):
     return da + slope * (u - ua)
 
 
-def _fit_bridge_approach(X, Y, V, z, ok, end, inward, steps, du, approaches, material_ids, ground):
-    """Extend driveable deck columns from the exact seam into the drawn terrain."""
+def _bridge_approach_profile(start, start_grade, finish, finish_grade, steps, du):
+    """Cubic between the deck and the road, with grades measured away from the deck."""
+    t = (np.arange(steps + 1) / steps)[:, None]
+    a, b = (1 - t)**2, t**2
+    return (a * ((1 + 2 * t) * start + t * steps * du * start_grade)
+            + b * ((3 - 2 * t) * finish + (t - 1) * steps * du * finish_grade))
+
+
+def _fit_bridge_approach(X, Y, V, z, ok, end, inside, inward, min_steps, du, approaches, material_ids, ground):
+    """Extend each carriageway to stable terrain, blending onto the deck where the road arrives above it."""
     u, v, width = approaches.T
     distance = np.abs(V[end, :, None] - v[None, :])
     covers = (np.abs(u) < BRIDGE_APPROACH_END_TOL_M) & (distance <= width / 2)
@@ -1758,27 +1768,57 @@ def _fit_bridge_approach(X, Y, V, z, ok, end, inward, steps, du, approaches, mat
     fitted = np.full(ok.shape, -1, np.int64)
     if len(columns) < 2:
         return fitted
-    rows = end - inward * np.arange(steps + 1)
+    max_steps = end if inward > 0 else len(z) - end - 1
+    rows = end - inward * np.arange(max_steps + 1)
     ix = np.ix_(rows, columns)
     ground_z = np.asarray(ground(X[ix].ravel(), Y[ix].ravel()), np.float64).reshape(len(rows), len(columns))
-    height = z[end, columns]
-    grade = (height - z[end + inward, columns]) / du
+    height = z[end, columns].copy()
+    deck_grade = (height - z[end + inward, columns]) / du
     gap = height - ground_z[0]
-    good = (np.isfinite(ground_z).all(axis=0) & (abs(grade) <= BRIDGE_APPROACH_GRADE_MAX)
-            & (gap >= -BRIDGE_END_EPS_M) & (gap <= BRIDGE_APPROACH_GAP_MAX_M))
-    t = (np.arange(steps + 1) / steps)[:, None]
-    ground_grade = (ground_z[1] - ground_z[0]) / du
-    # Offset the sampled terrain with a cubic that matches deck height and grade at the seam,
-    # then reaches zero offset and zero offset grade at the outer end.
-    offset = ((1 + 2 * t) * gap + t * steps * du * (grade - ground_grade)) * (1 - t)**2
-    surface = ground_z + offset
-    good &= (abs(np.diff(surface, axis=0)).max(axis=0) <= BRIDGE_APPROACH_GRADE_MAX * du)
-    adjacent = good[:-1] & good[1:] & (np.diff(columns) == 1)
-    good = np.r_[adjacent, False] | np.r_[False, adjacent]
-    ix = np.ix_(rows[1:], columns[good])
-    z[ix] = surface[1:, good]
-    nearest = np.argmin(np.where(covers[columns[good]], distance[columns[good]], np.inf), axis=1)
-    fitted[np.ix_(rows, columns[good])] = material_ids[nearest]
+    rise = np.maximum(-gap, 0.0)
+    start_grade = np.where(gap < 0., (ground_z[1] - ground_z[0]) / du, deck_grade)
+    usable = np.isfinite(gap) & (abs(gap) <= BRIDGE_APPROACH_GAP_MAX_M)
+    nearest = np.argmin(np.where(covers[columns], distance[columns], np.inf), axis=1)
+    inner_steps = min(int(round(BRIDGE_APPROACH_DECK_BLEND_M / du)), inside // 2)
+    if inner_steps:
+        inner = end + inward * np.arange(inner_steps + 1)
+        deck_ix = np.ix_(inner, columns)
+        blend = z[deck_ix] + _bridge_approach_profile(
+            rise, deck_grade - start_grade, np.zeros_like(rise), np.zeros_like(rise), inner_steps, du)
+        usable &= ((rise == 0.) | (ok[deck_ix].all(axis=0)
+                                   & (abs(np.diff(blend, axis=0)).max(axis=0) <= BRIDGE_APPROACH_GRADE_MAX * du)))
+    else:
+        usable &= rise == 0.
+
+    # Try a common length across each carriageway, favoring complete coverage before a shorter ramp.
+    for group in np.split(np.arange(len(columns)), np.flatnonzero(np.diff(columns) != 1) + 1):
+        best, count = None, 0
+        for steps in range(min_steps, max_steps + 1):
+            ground_part = ground_z[:steps + 1, group]
+            finish = ground_part[-1]
+            surface = _bridge_approach_profile(height[group] + rise[group], start_grade[group], finish,
+                                               (finish - ground_part[-2]) / du, steps, du)
+            surface = np.maximum(surface, ground_part)
+            good = (usable[group] & np.isfinite(surface).all(axis=0)
+                    & (abs(np.diff(surface, axis=0)).max(axis=0) <= BRIDGE_APPROACH_GRADE_MAX * du))
+            adjacent = good[:-1] & good[1:]
+            good = np.r_[adjacent, False] | np.r_[False, adjacent]
+            if good.sum() > count:
+                best, count = (steps, surface[:, good], group[good]), int(good.sum())
+            if count == len(group):
+                break
+        if best is None:
+            continue
+        steps, surface, selected = best
+        cols = columns[selected]
+        ix = np.ix_(rows[:steps + 1], cols)
+        z[ix] = surface
+        ok[ix] = True
+        fitted[ix] = material_ids[nearest[selected]]
+        if inner_steps and np.any(rise[selected] > 0.):
+            lifted = selected[rise[selected] > 0.]
+            z[np.ix_(inner, columns[lifted])] = blend[:, lifted]
+            fitted[np.ix_(inner, cols)] = material_ids[nearest[selected]]
     return fitted
 
 
@@ -1793,43 +1833,53 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
         return None
     Z = np.array(surf["z"], np.float64)
     du = surf["du"]
+    fit_approaches = bool(road_approaches) and approach_ground is not None
     if tilt is not None and len(tilt) > 4:      # (only where the road runs on the deck: bridge_tilt's span)
         us = surf["u0"] + du * np.arange(Z.shape[0])
-        Z[(us < tilt[4][0] - du / 2) | (us > tilt[4][1] + du / 2)] = np.nan
+        lo, hi = tilt[4]
+        if fit_approaches:
+            # Use the actual model seam when it is close to the mapped bridge boundary.
+            ends = us[np.flatnonzero(np.isfinite(Z).any(axis=1))]
+            if len(ends) and 0 < lo - ends[0] < BRIDGE_APPROACH_END_TOL_M:
+                lo = ends[0]
+            if len(ends) and 0 < ends[-1] - hi < BRIDGE_APPROACH_END_TOL_M:
+                hi = ends[-1]
+        Z[(us < lo - du / 2) | (us > hi + du / 2)] = np.nan
     rows = np.nonzero(np.isfinite(Z).any(1))[0]
     if not len(rows):
         return None
     na = int(round(BRIDGE_APRON_M / du))
+    pad = max(na, int(BRIDGE_APPROACH_MAX_M / du)) if fit_approaches else na
     ia, ib = int(rows[0]), int(rows[-1])
-    Z = np.vstack([np.full((na, Z.shape[1]), np.nan), Z, np.full((na, Z.shape[1]), np.nan)])
-    ia, ib = ia + na, ib + na
-    u0 = surf["u0"] - na * du
+    Z = np.pad(Z[ia:ib + 1], ((pad, pad), (0, 0)), constant_values=np.nan)
+    u0 = surf["u0"] + (ia - pad) * du
+    ia, ib = pad, ib - ia + pad
     for k in range(1, na + 1):       # the aprons: each end's own row sinking to its lowest less the drop (a raised
         for i, j in ((ia, ia - k), (ib, ib + k)):          # median too: no ledge at its end)
             Z[j] = Z[i] + (np.nanmin(Z[i]) - BRIDGE_APRON_DROP_M - Z[i]) * k / na
     nu, nv = Z.shape
-    stride = 1
-    while 2 * np.isfinite(Z[:, ::stride]).sum() > BRIDGE_SLAB_VERTS_MAX:
-        stride += 1
-    Z = Z[:, ::stride]
-    dv = surf["dv"] * stride
-    nv = Z.shape[1]
-    U, V = np.meshgrid(u0 + du * np.arange(nu), surf["v0"] + dv * np.arange(nv), indexing="ij")
+    U, V = np.meshgrid(u0 + du * np.arange(nu), surf["v0"] + surf["dv"] * np.arange(nv), indexing="ij")
     X, Y = deck_xy(surf, U, V)
     ok = np.isfinite(Z)
     Zt = np.where(ok, Z, 0.0) + tilt_dz(tilt, np.c_[X.ravel(), Y.ravel()]).reshape(Z.shape)
-    approach_cells = np.full((nu - 1, nv - 1), -1, np.int64)
-    if road_approaches and approach_ground is not None and na and ib > ia:
+    fitted = np.full((nu, nv), -1, np.int64)
+    if fit_approaches and pad and ib > ia:
         ends = np.asarray([row[:3] for row in road_approaches], np.float64)
         materials, material_ids = np.unique([row[3] for row in road_approaches], return_inverse=True)
         u, v = deck_uv(surf, ends[:, :2])
         for end, inward in ((ia, 1), (ib, -1)):
-            fitted = _fit_bridge_approach(X, Y, V, Zt, ok, end, inward, na, du,
-                                          np.c_[u - U[end, 0], v, ends[:, 2]], material_ids, approach_ground)
-            complete = ((fitted[:-1, :-1] >= 0) & (fitted[1:, :-1] >= 0)
-                        & (fitted[1:, 1:] >= 0) & (fitted[:-1, 1:] >= 0))
-            approach_cells[complete] = fitted[:-1, :-1][complete]
-    idx = -np.ones(Z.shape, np.int64)
+            fit = _fit_bridge_approach(X, Y, V, Zt, ok, end, ib - ia, inward, max(1, na), du,
+                                       np.c_[u - U[end, 0], v, ends[:, 2]], material_ids, approach_ground)
+            fitted = np.maximum(fitted, fit)
+    stride = 1
+    while 2 * ok[:, ::stride].sum() > BRIDGE_SLAB_VERTS_MAX:
+        stride += 1
+    if stride > 1:
+        X, Y, U, V, Zt, ok, fitted = (a[:, ::stride] for a in (X, Y, U, V, Zt, ok, fitted))
+    complete = ((fitted[:-1, :-1] >= 0) & (fitted[1:, :-1] >= 0)
+                & (fitted[1:, 1:] >= 0) & (fitted[:-1, 1:] >= 0))
+    approach_cells = np.where(complete, fitted[:-1, :-1], -1)
+    idx = np.full(ok.shape, -1, np.int64)
     idx[ok] = np.arange(int(ok.sum()))
     top = np.c_[X[ok], Y[ok], Zt[ok]]
     nt = len(top)
