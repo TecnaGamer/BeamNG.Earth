@@ -302,7 +302,7 @@ def _await_part(lock, pp, wait_s=None):
                 return pp, False
             return None, True
         try:
-            st = os.stat(lock)
+            st = os.stat(xproc.where(lock))     # (in the local folder with xproc.local_locks on)
             now = (st.st_mtime_ns, st.st_size)
         except OSError:
             now = None

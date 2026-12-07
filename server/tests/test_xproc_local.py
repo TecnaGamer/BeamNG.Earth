@@ -27,15 +27,17 @@ class _Local:
 
     def local_on(self):
         self.local = tempfile.mkdtemp()
-        old = (os.environ.get(xproc.LOCAL_ENV), list(xproc._LOCAL))
+        old = (os.environ.get(xproc.LOCAL_ENV), list(xproc._LOCAL), os.environ.get(xproc.ROOT_ENV))
         os.environ[xproc.LOCAL_ENV] = self.local
-        xproc._LOCAL[:] = [None, False]
+        os.environ.pop(xproc.ROOT_ENV, None)
+        xproc._LOCAL[:] = [None, False, None]
 
         def back():
-            if old[0] is None:
-                os.environ.pop(xproc.LOCAL_ENV, None)
-            else:
-                os.environ[xproc.LOCAL_ENV] = old[0]
+            for name, v in ((xproc.LOCAL_ENV, old[0]), (xproc.ROOT_ENV, old[2])):
+                if v is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = v
             xproc._LOCAL[:] = old[1]
             shutil.rmtree(self.local, ignore_errors=True)
         self.addCleanup(back)
@@ -55,7 +57,7 @@ class WhereTest(_Local, unittest.TestCase):
         self.addCleanup(self.forget_held, self.dir)
 
     def test_off_a_lock_is_beside_its_work(self):
-        with mock.patch.object(xproc, "_LOCAL", [None, True]):
+        with mock.patch.object(xproc, "_LOCAL", [None, True, None]):
             p = os.path.join(self.dir, "a", "b.npz.lock")
             self.assertEqual(xproc.where(p), p)
 
@@ -142,24 +144,77 @@ class WhereTest(_Local, unittest.TestCase):
         os.remove(xproc.where(tile + ".claim"))
         self.assertTrue(dem.Dem._mirror_claim(fake, (15, 5213, 9727)))
 
+    def test_only_the_caches_locks_move(self):
+        """A lock outside the cache the decision was made for (the game's materials file, shared with servers of
+        other caches) stays beside its work: every server takes the same file whatever its setting."""
+        self.local_on()
+        cache = os.path.join(self.dir, "cache")
+        os.environ[xproc.ROOT_ENV] = cache + os.sep         # (a trailing separator as well)
+        xproc._LOCAL[:] = [None, False, None]
+        inside = os.path.join(cache, "dem", "locks", "a.lock")
+        outside = os.path.join(self.dir, "game", "art", "main.materials.json.lock")
+        self.assertNotEqual(xproc.where(inside), inside)
+        self.assertEqual(xproc.where(outside), outside)
+        self.assertEqual(xproc.where(os.path.join(self.dir, "cache-2", "a.lock")),
+                         os.path.join(self.dir, "cache-2", "a.lock"))       # (a sibling sharing the prefix)
+        self.assertTrue(xproc.take(outside))
+        self.assertTrue(os.path.exists(outside))
+        xproc.release(outside)
+
+    def test_a_folder_ending_in_a_separator_maps_once(self):
+        self.local_on()
+        os.environ[xproc.LOCAL_ENV] = self.local + os.sep
+        xproc._LOCAL[:] = [None, False, None]
+        w = xproc.where(os.path.join(self.dir, "x.npz.lock"))
+        self.assertEqual(xproc.where(w), w)
+
+    def test_a_holders_token_is_read_by_the_work_path(self):
+        self.local_on()
+        work = os.path.join(self.dir, "mapdata", "t.npz.lock")
+        self.assertTrue(xproc.take(work))
+        self.assertIsNotNone(xproc._token(work))
+        self.assertEqual(xproc._token(work), xproc._token(xproc.where(work)))
+        xproc.release(work)
+
+    def test_roadz_breaks_a_dead_holders_claim_at_once(self):
+        """roadz._await_part reads the holder by the work path: a claim whose process is gone is taken over at once
+        (not after its wait) with the locks local as beside the work."""
+        import roadz
+        self.local_on()
+        lock = os.path.join(self.dir, "lidar", "n1.lock")
+        part = os.path.join(self.dir, "lidar", "n1.part")
+        real = xproc.where(lock)
+        os.makedirs(os.path.dirname(real), exist_ok=True)
+        dead = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True,
+                              text=True).stdout.strip()
+        with open(real, "w") as fh:          # (another process's lock, as take writes it, its process ended)
+            fh.write(f"1 0 {dead} tok-dead")
+        t0 = time.monotonic()
+        got = roadz._await_part(lock, part, 4.0)
+        self.assertEqual(got, (None, True))
+        self.assertLess(time.monotonic() - t0, 2.0)
+        xproc.release(lock)
+
     def test_the_settings_change_no_block_key(self):
-        with mock.patch.dict(os.environ, {xproc.LOCAL_ENV: self.dir, xproc.SWITCH_ENV: "on"}):
+        with mock.patch.dict(os.environ, {xproc.LOCAL_ENV: self.dir, xproc.SWITCH_ENV: "on", xproc.ROOT_ENV: self.dir}):
             keyed = dict(blockcache.env_key())
         self.assertNotIn(xproc.LOCAL_ENV, keyed)
         self.assertNotIn(xproc.SWITCH_ENV, keyed)
+        self.assertNotIn(xproc.ROOT_ENV, keyed)
 
 
 class SwitchTest(unittest.TestCase):
     def setUp(self):
-        self.old = (os.environ.get(xproc.LOCAL_ENV), list(xproc._LOCAL))
+        self.old = (os.environ.get(xproc.LOCAL_ENV), list(xproc._LOCAL), os.environ.get(xproc.ROOT_ENV))
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def tearDown(self):
-        if self.old[0] is None:
-            os.environ.pop(xproc.LOCAL_ENV, None)
-        else:
-            os.environ[xproc.LOCAL_ENV] = self.old[0]
+        for name, v in ((xproc.LOCAL_ENV, self.old[0]), (xproc.ROOT_ENV, self.old[2])):
+            if v is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = v
         xproc._LOCAL[:] = self.old[1]
 
     def test_off_says_so_to_the_workers(self):
@@ -173,6 +228,8 @@ class SwitchTest(unittest.TestCase):
         self.assertTrue(d.startswith(self.tmp))
         self.assertTrue(os.path.isdir(d))
         self.assertEqual(os.environ[xproc.LOCAL_ENV], d)
+        self.assertEqual(os.path.normcase(os.environ[xproc.ROOT_ENV]),
+                         os.path.normcase(os.path.join(self.tmp, "cache")))
 
     def test_auto_leaves_a_cache_on_the_temporary_folders_drive(self):
         self.assertIsNone(xproc.local_locks(os.path.join(tempfile.gettempdir(), "earth-cache"), "auto"))
@@ -197,6 +254,12 @@ class SwitchTest(unittest.TestCase):
         with mock.patch.object(ctypes.windll.kernel32, "GetDriveTypeW", return_value=4):
             self.assertFalse(xproc._apart_and_slow(other + r"\cache"))      # a mapped network drive
         self.assertFalse(xproc._apart_and_slow(os.path.join(tempfile.gettempdir(), "cache")))
+        with mock.patch.object(xproc, "_real", side_effect=lambda p: r"\\nas\share\cache" if "cache" in p else
+                               tempfile.gettempdir()), \
+                mock.patch.object(ctypes.windll.kernel32, "GetDriveTypeW", return_value=3), \
+                mock.patch.object(xproc, "seek_penalty", return_value=True):
+            self.assertFalse(xproc._apart_and_slow(other + r"\cache"))     # a local link to a share is the share
+        self.assertEqual(xproc._real(other + r"\nowhere\cache").lower(), (other + r"\nowhere\cache").lower())
 
     def test_seek_penalty_never_raises(self):
         self.assertIn(xproc.seek_penalty(tempfile.gettempdir()), (True, False, None))
@@ -204,7 +267,7 @@ class SwitchTest(unittest.TestCase):
 
     def test_prune_takes_only_old_files(self):
         os.environ[xproc.LOCAL_ENV] = self.tmp
-        xproc._LOCAL[:] = [None, False]
+        xproc._LOCAL[:] = [None, False, None]
         os.makedirs(os.path.join(self.tmp, "ab"))
         old, new = os.path.join(self.tmp, "ab", "1-x.lock"), os.path.join(self.tmp, "ab", "2-y.lock")
         for p in (old, new):

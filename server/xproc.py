@@ -51,27 +51,37 @@ KIND_RANK = {"urgent": 0, "demand": 1, "prefetch": 2, "background": 3, "predownl
 RUN_ENV = "BNGE_ROADZ_SESSION"      # (earthd's; not BNE_: those are part of the revisit cache's code key)
 RUN_KEEP_S = 86400.0
 LOCAL_ENV = "BNGE_XPROC_LOCAL"      # this run's folder for lock files ("" or unset: beside their work), set by earthd
+ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
+ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
 SWITCH_ENV = "BNGE_LOCKS_LOCAL"     # the player's switch: auto (the default) / on / off
 LOCAL_KEEP_S = 86400.0              # s: a file in the local folder older than this is a dead process's (prune_local)
-_LOCAL = [None, False]              # (the folder or None, read from LOCAL_ENV yet)
+_LOCAL = [None, False, None]        # (the folder or None, read from the env yet, the cache root or None)
+
+
+def _norm(p):
+    return os.path.normcase(os.path.normpath(os.path.abspath(p)))
 
 
 def _local_dir():
     if not _LOCAL[1]:
-        _LOCAL[0] = os.environ.get(LOCAL_ENV) or None
-        _LOCAL[1] = True
+        d, root = os.environ.get(LOCAL_ENV) or None, os.environ.get(ROOT_ENV) or None
+        _LOCAL[:] = [os.path.normpath(d) if d else None, True, _norm(root) if root else None]
     return _LOCAL[0]
 
 
 def where(path):
     """The file this run keeps path's lock (or claim) in: path itself, or with local_locks on, a file in the local
     folder named by path's hash (the same for every process of every server on this PC that uses path, whatever its
-    spelling: abspath and normcase). A path already there is its own."""
+    spelling: abspath and normcase). A path already there is its own; one outside the cache folder the decision was
+    made for (ROOT_ENV: a lock in the game's folder, say, shared with servers of other caches) stays beside its work."""
     d = _local_dir()
     if d is None:
         return path
-    full = os.path.normcase(os.path.abspath(path))
+    full = _norm(path)
     if full.startswith(os.path.normcase(d) + os.sep):
+        return path
+    root = _LOCAL[2]
+    if root is not None and not full.startswith(root.rstrip(os.sep) + os.sep):
         return path
     h = hashlib.sha1(full.encode("utf-8", "surrogateescape")).hexdigest()
     return os.path.join(d, h[:2], h[2:18] + "-" + os.path.basename(full)[-60:])
@@ -93,21 +103,24 @@ def local_locks(cache_dir, mode=None):
             os.makedirs(d, exist_ok=True)
         except OSError:
             d = None
+    root = _norm(cache_dir)
     os.environ[LOCAL_ENV] = d or ""
-    _LOCAL[:] = [d, True]
+    os.environ[ROOT_ENV] = root if d else ""
+    _LOCAL[:] = [d, True, root if d else None]
     return d
 
 
 def _apart_and_slow(cache_dir):
     """Windows: is cache_dir on a local drive (fixed or removable, not a network share) other than the temporary
     folder's, one that does not say it is an SSD (no seek penalty)? A USB bridge may not answer the seek penalty
-    query: unknown counts as slow (moving the locks off a fast drive costs nothing either). Elsewhere: False."""
+    query: unknown counts as slow (moving the locks off a fast drive costs nothing either). The drive is the one the
+    folder really is on (realpath: a link on a local disk to a share is the share). Elsewhere: False."""
     if os.name != "nt":
         return False
     try:
         import tempfile
-        drive = os.path.splitdrive(os.path.abspath(cache_dir))[0]
-        temp = os.path.splitdrive(os.path.abspath(tempfile.gettempdir()))[0]
+        drive = os.path.splitdrive(_real(cache_dir))[0]
+        temp = os.path.splitdrive(_real(tempfile.gettempdir()))[0]
         if len(drive) != 2 or drive[1] != ":" or drive.lower() == temp.lower():
             return False            # (a UNC path: a share's locks may be other PCs' too; the same drive: no gain)
         import ctypes
@@ -116,6 +129,26 @@ def _apart_and_slow(cache_dir):
         return seek_penalty(drive) is not False
     except Exception:
         return False
+
+
+def _real(p):
+    """p's real path, its links and junctions followed as far as they exist (a \\\\?\\UNC\\ answer as \\\\server)."""
+    r = os.path.realpath(os.path.abspath(p))
+    if r.startswith("\\\\?\\UNC\\"):
+        r = "\\\\" + r[8:]
+    elif r.startswith("\\\\?\\"):
+        r = r[4:]
+    return r
+
+
+def _real(p):
+    """p's real path, its links and junctions followed as far as they exist (a \\\\?\\UNC\\ answer as \\\\server)."""
+    r = os.path.realpath(os.path.abspath(p))
+    if r.startswith("\\\\?\\UNC\\"):
+        r = "\\\\" + r[8:]
+    elif r.startswith("\\\\?\\"):
+        r = r[4:]
+    return r
 
 
 def seek_penalty(path):
@@ -347,6 +380,7 @@ class _guard:
 
 def _token(lock):
     """The token written in lock (its taker's), or None (released, being written, or a lock without one)."""
+    lock = where(lock)
     try:
         with open(lock, "rb") as fh:
             held = fh.read().split()
