@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- **Dense railway tiles whose lean track collider splits into extra parts should no longer build full-detail track collision.** When a tile's railway collision mesh split past 65,535 vertices into `railcol2` or `railcol3`, those overflow parts were created with visible-mesh collision and could leave the drawn `rail` meshes colliding when `railcol` itself was absent. All split railway collider parts now use `Collision Mesh` and keep the drawn track meshes visual-only. Covered by mod unit tests; not confirmed in the game yet.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
