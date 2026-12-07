@@ -18,7 +18,7 @@ import fast  # noqa: E402
 class RequireTest(unittest.TestCase):
     def test_shipped_kernel_meets_server_calls(self):
         server = Path(fast.__file__).parent
-        fast.require_model_bridge("server startup")
+        fast.require(fast.MIN_VERSION, "server startup")
         for path in sorted(server.glob("*.py")):
             src = path.read_text(encoding="utf-8")
             if "fast" not in src:
@@ -50,12 +50,6 @@ class RequireTest(unittest.TestCase):
             with self.subTest(fields=sorted(fields)), mock.patch.object(fast, "_ef", module), \
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
-
-    def test_startup_rejects_missing_bridge_solver(self):
-        module = types.SimpleNamespace(VERSION=fast.MIN_VERSION, road_swap_snapshot=lambda: None,
-                                       ROAD_SWAP_SNAPSHOT_VERSION=2)
-        with mock.patch.object(fast, "_ef", module), self.assertRaisesRegex(fast.NativeMissing, "model_bridge_approach"):
-            fast.require_model_bridge("the world server")
 
     def test_require(self):
         saved = fast._ef

@@ -6438,7 +6438,7 @@ def _custom_tile_entries(frame, custom, ground, out_dir, vfs_dir, road_ends=None
                     cx, cy = pos_xy[:2]
                     approaches = [(x - cx, y - cy, width, material, path - [cx, cy, 0.])
                                   for x, y, width, material, path in (road_approaches or {}).get(cid, ())]
-                    if approaches and bridge_inputs is not None:
+                    if approaches and bridge_inputs is not None and threedmr.bridge_approach_available():
                         paint = [{**chunk, "n": chunk["n"] - [cx, cy, 0.]}
                                  for chunk in (approach_paint or {}).get(cid, ())]
                         deferred = True

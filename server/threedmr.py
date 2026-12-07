@@ -1953,6 +1953,11 @@ def _bridge_approach_paint(top, faces, chunks):
                 yield np.c_[piece, z + MARK_MIN_M], uv, material
 
 
+def bridge_approach_available():
+    """Whether the loaded native module can fit an approach to the anchor terrain."""
+    return callable(getattr(fast._ef, "model_bridge_approach", None))
+
+
 def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), approach_ground=None,
                       approach_paint=()):
     """threedmr_<id>_deck.cdae: the deck surface (bridge_deck_surface, leaned by tilt and cut to its span) as a closed invisible
@@ -1965,7 +1970,7 @@ def write_bridge_deck(out_dir, model_id, surf, tilt=None, road_approaches=(), ap
         return None
     Z = np.array(surf["z"], np.float64)
     du = surf["du"]
-    fit_approaches = bool(road_approaches) and approach_ground is not None
+    fit_approaches = bool(road_approaches) and approach_ground is not None and bridge_approach_available()
     if tilt is not None and len(tilt) > 4:      # (only where the road runs on the deck: bridge_tilt's span)
         us = surf["u0"] + du * np.arange(Z.shape[0])
         lo, hi = tilt[4]

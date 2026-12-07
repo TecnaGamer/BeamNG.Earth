@@ -1558,6 +1558,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     _md_versions(bool(buildings)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
                     pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir),
                     threedmr.cache_signature(models_dir, model_lat, model_lon) if buildings else (),
+                    bool(buildings and threedmr.bridge_approach_available()),
                     ("rules", _ground_rules()),
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
@@ -2732,7 +2733,8 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        _md_versions(bool(buildings)) if md is None else md, float(buried), lamp_region, country,
                        GEO_SKIN_MARGIN_M, *cliff_settings.cache_parts,
                        pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(models_dir),
-                       threedmr.cache_signature(models_dir, *geotiles.centre(gx, gy, z)) if buildings else (), *_radar_key(),
+                       threedmr.cache_signature(models_dir, *geotiles.centre(gx, gy, z)) if buildings else (),
+                       bool(buildings and threedmr.bridge_approach_available()), *_radar_key(),
                        bool(towns_on), roadwear.wear_key(wear, _geo_lat(key)), *_surf_tags(tile.frame, *tile.box[:4]),
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
                        ("rules", _ground_rules() if rules is None else rules),
@@ -2817,10 +2819,12 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None, br
     import revisit
     import heightmap as heightmapmod
     import snowroad
+    import threedmr
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)),
-                       *(() if bridge_content is None else (("model_bridge", bridge_content),)), *snowroad.skin_key(wear))
+                       *(() if bridge_content is None else
+                         (("model_bridge", bridge_content, threedmr.bridge_approach_available()),)), *snowroad.skin_key(wear))
 
 
 def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings, left_hand,
