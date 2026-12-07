@@ -259,7 +259,8 @@ class SwitchTest(unittest.TestCase):
                 mock.patch.object(ctypes.windll.kernel32, "GetDriveTypeW", return_value=3), \
                 mock.patch.object(xproc, "seek_penalty", return_value=True):
             self.assertFalse(xproc._apart_and_slow(other + r"\cache"))     # a local link to a share is the share
-        self.assertEqual(xproc._real(other + r"\nowhere\cache").lower(), (other + r"\nowhere\cache").lower())
+        nowhere = os.path.join(tempfile.gettempdir(), "bnge-no-such-folder", "cache")
+        self.assertEqual(os.path.normcase(xproc._real(nowhere)), os.path.normcase(os.path.realpath(nowhere)))
 
     def test_seek_penalty_never_raises(self):
         self.assertIn(xproc.seek_penalty(tempfile.gettempdir()), (True, False, None))

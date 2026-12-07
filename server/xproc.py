@@ -52,7 +52,6 @@ RUN_ENV = "BNGE_ROADZ_SESSION"      # (earthd's; not BNE_: those are part of the
 RUN_KEEP_S = 86400.0
 LOCAL_ENV = "BNGE_XPROC_LOCAL"      # this run's folder for lock files ("" or unset: beside their work), set by earthd
 ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
-ROOT_ENV = "BNGE_XPROC_ROOT"        # the cache folder it was decided for: only locks under it move (set by earthd)
 SWITCH_ENV = "BNGE_LOCKS_LOCAL"     # the player's switch: auto (the default) / on / off
 LOCAL_KEEP_S = 86400.0              # s: a file in the local folder older than this is a dead process's (prune_local)
 _LOCAL = [None, False, None]        # (the folder or None, read from the env yet, the cache root or None)
@@ -129,16 +128,6 @@ def _apart_and_slow(cache_dir):
         return seek_penalty(drive) is not False
     except Exception:
         return False
-
-
-def _real(p):
-    """p's real path, its links and junctions followed as far as they exist (a \\\\?\\UNC\\ answer as \\\\server)."""
-    r = os.path.realpath(os.path.abspath(p))
-    if r.startswith("\\\\?\\UNC\\"):
-        r = "\\\\" + r[8:]
-    elif r.startswith("\\\\?\\"):
-        r = r[4:]
-    return r
 
 
 def _real(p):
