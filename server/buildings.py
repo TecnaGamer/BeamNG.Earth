@@ -6734,7 +6734,8 @@ def bridge_footprints(frame, tx, ty, cache_dir, cell_fn=None):
 
             fp = threedmr.bridge_footprint(mid, cache_dir, mesh)
             if fp.get("bridge") and cell_fn is not None:
-                mx, my = bridge_align(frame, fp, (mx, my), (mid, mlat, mlon), cell_fn)
+                mx, my = bridge_align(frame, fp, (mx, my), (mid, mlat, mlon), cell_fn,
+                                      revision=threedmr.model_revision(cache_dir, mid))
         except threedmr.UnsupportedModelError:
             continue
         except Exception:
@@ -6758,7 +6759,7 @@ BRIDGE_ALIGN_NEAR_M = 15.0  # m beside its deck (and past its ends, plus the abo
 BRIDGE_ALIGN_STEP_M = 4.0  # m between the mapped bridges' points weighed
 BRIDGE_ALIGN_POINTS = 600  # ... at most this many of them
 BRIDGE_ALIGN_GRID_M = (1.0, 0.5)  # m: the moves tried along / across
-_ALIGN_MEMO = {}            # (model id, its position) -> its aligned (lat, lon) (per process: every tile the same)
+_ALIGN_MEMO = {}            # model geometry and position -> its aligned (lat, lon)
 
 
 def mapped_bridge_lines(frame, road_layers, box):
@@ -6856,16 +6857,18 @@ def bridge_shift(fp, centre, lines):
     return float(dus[a[k]]), float(dvs[b[k]])
 
 
-def bridge_align(frame, fp, centre, key, cell_fn):
+def bridge_align(frame, fp, centre, key, cell_fn, revision=None):
     """centre (x, y) of a model bridge (bridge_footprints') moved onto its mapped bridge (bridge_shift, over the mapped
     bridges of the map cells under its deck: cell_fn(key) -> their roads layer), the same in every tile (kept per
     model: _ALIGN_MEMO)."""
+    import json
     import logging
     import mapcells
     import threedmr
 
     mid, mlat, mlon = key
-    k = (int(mid), threedmr.FEATURE_VERSION, round(float(mlat), 7), round(float(mlon), 7))
+    k = (int(mid), threedmr.FEATURE_VERSION, round(float(mlat), 7), round(float(mlon), 7),
+         revision, json.dumps(fp, sort_keys=True))
     got = _ALIGN_MEMO.get(k)
     if got is None:
         cols = [(i, c) for i, c in enumerate(fp["cols"]) if c]

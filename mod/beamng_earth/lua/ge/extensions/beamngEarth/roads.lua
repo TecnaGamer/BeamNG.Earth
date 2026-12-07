@@ -3432,6 +3432,9 @@ noteNewColliders = function()
       log('I', 'beamngEarth', 'roads: a ' .. tostring(q.what) .. ' mesh around the player held until it is clear')
     elseif t and t.deckFallback and t.deck == c[1] then
       retireDeckPieces(t)
+    elseif t and q.what == 'modelRampCol' and t.modelRampCol == c[1] then
+      t.modelRampSolid = c[1]
+      t.modelRampReload = reloads + 1
     end
   end
   newColliders = {}
@@ -4122,7 +4125,9 @@ end
 -- before the car reaches it, this module's own job), or it has no deck there at all (the server built none). Roads
 -- off: 'ready' (no deck ever comes).
 function M.modelBridgePending(t)
-  return t.data and t.data.bridgeInputsHash and not (t.modelRampCol or (t.oldSkin and t.oldSkin.modelRampCol))
+  local solid = t.modelRampSolid
+  return t.data and t.data.bridgeInputsHash and not (solid and reloads >= t.modelRampReload and
+    (solid == t.modelRampCol or (t.oldSkin and solid == t.oldSkin.modelRampCol)))
 end
 
 function M.deckAt(x, y)
@@ -4137,7 +4142,7 @@ function M.deckAt(x, y)
   if not anchorId then return 'ready' end
   local sq = math.floor(x / M.TILE_M) .. '_' .. math.floor(y / M.TILE_M)
   local t = tiles[tileKey(anchorId, sq)]
-  if not t or t.ghost then return 'missing', sq end
+  if not t or t.ghost or M.modelBridgePending(t) then return 'missing', sq end
   return 'ready'
 end
 
@@ -4170,7 +4175,7 @@ M.deckGrid = {
     if not anchorId then return 'ready' end
     local sq = ix .. '_' .. iy
     local t = tiles[tileKey(anchorId, sq)]
-    if not t or t.ghost then return 'missing', sq end
+    if not t or t.ghost or M.modelBridgePending(t) then return 'missing', sq end
     return 'ready'
   end,
 }

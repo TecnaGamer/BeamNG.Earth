@@ -2648,6 +2648,9 @@ class ModelBridgeAlignTest(unittest.TestCase):
             self.assertEqual(lines.call_count, 2, "a map cell not had: asked again")
             self.assertEqual(bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: []), (x, y))
             self.assertEqual(lines.call_count, 2, "the other tiles take the same answer")
+            bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: [], revision="new OSM record")
+            bld.bridge_align(f, dict(self.FP, du=self.FP["du"] + 1.), (100.0, 50.0), key, lambda k: [])
+            self.assertEqual(lines.call_count, 4, "both a source change and a footprint change invalidate the memo")
         bld._ALIGN_MEMO.clear()
         custom = [{"id": 54, "xy": (100.0, 50.0), "source": "api"}, {"id": 52, "xy": (0.0, 0.0)},
                   {"id": 54, "xy": (1.0, 1.0), "local": {"file": "x.stl"}}]

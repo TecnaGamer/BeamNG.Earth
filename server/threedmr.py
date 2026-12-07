@@ -260,7 +260,7 @@ def search_ids(lat, lon, range_m, cache_dir, iface=None, timeout=30.0):
 REGION_DEG = 0.5
 REGION_TTL_S = 14 * 86400.0
 REGION_RETRY_S = 600.0          # a stale region list's failed refresh: asked again after this, doubling to a day
-_region_backoff = {}            # (i, j) -> netfetch.Backoff (under _region_lock)
+_region_backoff = {}            # region cache path -> netfetch.Backoff (under _region_lock)
 _region_lock = threading.Lock()
 REGION_PAGES = 20               # (the search is paged: /<page>, from 1, until an empty page)
 
@@ -287,12 +287,34 @@ def _revision(path):
         return None
 
 
-def _model_revision(cache_dir, model_id):
+def model_revision(cache_dir, model_id):
     root = os.path.join(cache_dir, "threedmr_cache")
+    override, fix = position_override(model_id), position_fix(model_id)
+    coords = {tuple(pos[:2]) for pos in (override, fix) if pos is not None}
+    info = cached_info(model_id, cache_dir)
+    if info is not None:
+        try:
+            api = float(info["lat"]), float(info["lon"])
+        except (KeyError, TypeError, ValueError):
+            pass
+        else:
+            if all(math.isfinite(v) for v in api):
+                coords.add(api)
+                try:
+                    osm_pos = osm_polygon_position(*api, model_id, cache_dir, offline=True)
+                except (ValueError, TypeError, IndexError):
+                    osm_pos = None
+                for pos in (desc_position(info), osm_pos):
+                    if pos is not None:
+                        coords.add(pos)
+    osm = tuple((pos, _revision(_ring_cache_path(cache_dir, *pos)[1])) for pos in sorted(coords))
     return (_revision(os.path.join(root, f"{model_id}.glb")),
             _revision(os.path.join(root, f"info_{model_id}.json")),
-            position_override(model_id), position_fix(model_id), bool(os.environ.get(NO_YAW_ENV)),
-            bool(os.environ.get(NO_REPOSITION_ENV)))
+            override, fix, bool(os.environ.get(NO_YAW_ENV)), bool(os.environ.get(NO_REPOSITION_ENV)), osm)
+
+
+def _bridge_path(cache_dir, model_id):
+    return os.path.join(cache_dir, "threedmr_cache", f"bridge_{model_id}_v{FEATURE_VERSION}.json")
 
 
 def cache_signature(cache_dir, lat, lon):
@@ -307,14 +329,15 @@ def cache_signature(cache_dir, lat, lon):
     except (OSError, ValueError, TypeError):
         ids, expired = [], True
     return (i, j, _revision(path), expired, bool(os.environ.get(NO_YAW_ENV)),
-            bool(os.environ.get(NO_REPOSITION_ENV)), tuple((mid, _model_revision(cache_dir, mid)) for mid in ids))
+            bool(os.environ.get(NO_REPOSITION_ENV)),
+            tuple((mid, model_revision(cache_dir, mid), _revision(_bridge_path(cache_dir, mid))) for mid in ids))
 
 
 def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
     """Model ids of 3dmr.eu's coordinate search for the REGION_DEG square holding (lat, lon), reaching
     SEARCH_CORRECT_R_M past its corners (a model whose api point is stale and far off, model_position corrects),
     cached under <cache_dir>/threedmr_cache/region_<i>_<j>.json. [] with the models off. A first search that fails
-    is a revisit fault (the tile is rebuilt next visit); an old list stands in when its refresh fails."""
+    is a revisit fault; an old list stands in until the next refresh attempt if its refresh fails."""
     import revisit
 
     if not enabled() or not cache_dir:
@@ -327,17 +350,26 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
     old = None
     try:
         with open(path) as f:
-            old = json.load(f)
+            catalog = json.load(f)
+        if not isinstance(catalog, list):
+            raise ValueError("not a list of model ids")
+        old = [int(v) for v in catalog]
         if time.time() - os.path.getmtime(path) < REGION_TTL_S:
-            return [int(v) for v in old]
+            return old
     except (OSError, ValueError, TypeError):
         old = None
     with _region_lock:      # (a stale list: the search asked again only after the backoff, not on every tile)
-        backoff = _region_backoff.get((i, j))
+        backoff = _region_backoff.get(path)
         if backoff is None:
-            backoff = _region_backoff[(i, j)] = netfetch.Backoff(REGION_RETRY_S, 86400.0)
-        if old is not None and not backoff.due(time.monotonic()):
-            return [int(v) for v in old]
+            backoff = _region_backoff[path] = netfetch.Backoff(REGION_RETRY_S, 86400.0)
+        now = time.monotonic()
+        wait = 0.0 if backoff.due(now) else backoff.until - now
+    if wait:
+        if old is not None:
+            revisit.expires(time.time() + wait)
+            return old
+        revisit.fault()
+        return []
     ids = []
     try:
         for page in range(1, REGION_PAGES + 1):
@@ -352,9 +384,14 @@ def region_ids(lat, lon, cache_dir, iface=None, timeout=30.0):
     except (ValueError, OSError, TypeError) as e:
         if old is not None:     # (stale-if-error: logged once in a row, asked again after the backoff)
             with _region_lock:
-                netfetch.refresh_failed(log, backoff, time.monotonic(), f"3dmr search {i},{j}", e)
-            return [int(v) for v in old]
-        log.warning("3dmr search %s,%s: %s", i, j, e)
+                now = time.monotonic()
+                netfetch.refresh_failed(log, backoff, now, f"3dmr search {i},{j}", e)
+                wait = backoff.until - now
+            revisit.expires(time.time() + wait)
+            return old
+        with _region_lock:
+            first = backoff.failed(time.monotonic())
+        log.log(logging.WARNING if first else logging.DEBUG, "3dmr search %s,%s: %s", i, j, e)
         revisit.fault()
         return []
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -949,7 +986,8 @@ def osm_polygon_position(lat, lon, model_id, cache_dir, iface=None, timeout=30.0
     coslat = dmath.cos(math.radians(lat))
     clat = lat + cn / 111132.0
     clon = lon + ce / (111320.0 * coslat)
-    _seed_ring_cache(cache_dir, clat, clon, ring_xy, tagged)
+    if not offline:
+        _seed_ring_cache(cache_dir, clat, clon, ring_xy, tagged)
     return clat, clon
 
 
@@ -2066,8 +2104,8 @@ def bridge_footprint(model_id, cache_dir, mesh):
     frame of the mesh as baked (mesh(): (positions, tris) after the yaw, centred on their bbox like write_model,
     called only when not cached). Every tile near the model reads the same answer (no race with the tile that
     bakes it, which is what the old bridge_boxes.json had: a neighbour built first kept its stub)."""
-    path = os.path.join(cache_dir, "threedmr_cache", f"bridge_{model_id}_v{FEATURE_VERSION}.json")
-    revision = lambda: hashlib.sha256(repr(_model_revision(cache_dir, model_id)).encode()).hexdigest()
+    path = _bridge_path(cache_dir, model_id)
+    revision = lambda: hashlib.sha256(repr(model_revision(cache_dir, model_id)).encode()).hexdigest()
     try:
         with open(path) as f:
             cached = json.load(f)

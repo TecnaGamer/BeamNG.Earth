@@ -983,11 +983,17 @@ class RegionIdsTest(unittest.TestCase):
             path = os.path.join(d, "threedmr_cache", "region_20_40.json")
             old = time.time() - threedmr.REGION_TTL_S - 10
             os.utime(path, (old, old))
-            faults = []
-            with mock.patch("threedmr._urllib_fetch", side_effect=OSError("down")), \
-                    mock.patch("revisit.fault", side_effect=lambda: faults.append(1)):
-                self.assertEqual(threedmr.region_ids(10.1, 20.1, d), [7])
-            self.assertEqual(faults, [], "an old list stands in: no fault")
+            with mock.patch("threedmr._urllib_fetch", side_effect=OSError("down")) as failed:
+                with revisit.scope() as first:
+                    self.assertEqual(threedmr.region_ids(10.1, 20.1, d), [7])
+                self.assertFalse(first.complete)
+                self.assertGreater(first.kept_until()[1], time.time())
+                requests = failed.call_count
+                with revisit.scope() as inside_backoff:
+                    self.assertEqual(threedmr.region_ids(10.1, 20.1, d), [7])
+                self.assertFalse(inside_backoff.complete)
+                self.assertAlmostEqual(inside_backoff.until, first.until, delta=1.)
+                self.assertEqual(failed.call_count, requests)
 
     def test_first_search_failing_faults(self):
         faults = []
@@ -1997,6 +2003,24 @@ class FeatureVersionTest(unittest.TestCase):
                 self.assertEqual(mesh.call_count, 3)
             catalog.write_text("[22, 53]", encoding="utf-8")
             self.assertNotEqual(changed, threedmr.cache_signature(tmp, .1, .1))
+
+    def test_cached_osm_fields_and_footprint_content_change_the_road_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "threedmr_cache")
+            root.mkdir()
+            (root / "region_0_0.json").write_text("[90001]", encoding="utf-8")
+            (root / "info_90001.json").write_text('{"lat":0.1,"lon":0.1}', encoding="utf-8")
+            yaw = Path(threedmr._ring_cache_path(tmp, .1, .1)[1])
+            footprint = Path(threedmr._bridge_path(tmp, 90001))
+            initial = threedmr.cache_signature(tmp, .1, .1)
+            yaw.write_text('{"yaw":14,"ring":null}', encoding="utf-8")
+            with_yaw = threedmr.cache_signature(tmp, .1, .1)
+            self.assertNotEqual(initial, with_yaw)
+            yaw.write_text('{"yaw":14,"ring":[[1,1],[5,1],[5,5],[1,5]],"tagged":true}', encoding="utf-8")
+            with_position = threedmr.cache_signature(tmp, .1, .1)
+            self.assertNotEqual(with_yaw, with_position)
+            footprint.write_text('{"footprint":{"bridge":true}}', encoding="utf-8")
+            self.assertNotEqual(with_position, threedmr.cache_signature(tmp, .1, .1))
 
 
 def _binary_stl(triangles):

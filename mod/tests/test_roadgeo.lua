@@ -78,7 +78,7 @@ local B = geodesy.newAnchor(LAT, LON)                                           
 -- the car at the tile's centre in A's world
 car.x, car.y = A:geodeticToWorld(clat, clon, 0)
 
-local content = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h = "abc",
+local content = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h = "abc", bridgeInputsHash = "ramp",
   bldcol = { shape = "/s/rg_bldcol.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   bld = { shape = "/s/rg_bld.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   deck = { shape = "/s/rg_deck.cdae", pos = { -118, -118, 0 }, pivot = 12, relief = 2 },
@@ -122,7 +122,8 @@ run(1, A)
 do  -- the deck guard's grid (deckguard.lua scanSpan): this tile in, its neighbour missing, in the geotiles' own cells
   local fx, fy = roads.deckGrid.xy(car.x, car.y)
   T.check(math.floor(fx) == gx and math.floor(fy) == gy, 'deckGrid.xy: the geotile under the point')
-  T.check(roads.deckGrid.at(gx, gy) == 'ready' and roads.deckAt(car.x, car.y) == 'ready', 'deckGrid.at: the tile in')
+  T.check(roads.deckGrid.at(gx, gy) == 'missing' and roads.deckAt(car.x, car.y) == 'missing',
+    'the tile arrived but its model approach is waiting for collision')
   local st, k = roads.deckGrid.at(gx + 1, gy)
   T.check(st == 'missing' and k == geotile.key(gx + 1, gy), 'deckGrid.at: its neighbour missing, by its key')
 end
@@ -183,6 +184,7 @@ end
 
 -- its skin for A
 T.check(roads.onSkin(skinOf(1, A), 1), 'skin accepted')
+T.check(roads.deckAt(car.x, car.y) == 'missing', 'deck guard waits for the ramp before its collider is imported')
 run(1, A)
 T.check(#objsWith('rs_1_road') == 1 and #objsWith('rs_1_walk.') == 1, 'skin made')
 T.check(objsWith('rs_1_modelRamp.')[1].fields.collisionType == 'None'
@@ -197,6 +199,16 @@ do  -- the puddles: made hidden while dry, shown and hidden again as the ground 
 end
 roads.collisionRebuilt()
 T.check(roads.settledFor(1, car.x, car.y), 'settled: the geotile under the car made with its skin')
+T.check(roads.deckAt(car.x, car.y) == 'ready', 'deck guard sees the ramp after its collision reload')
+do
+  local ramp = { data = { bridgeInputsHash = 'ramp' }, modelRampCol = 12, modelRampSolid = 12,
+    modelRampReload = roads.reloads() + 1 }
+  T.check(roads.modelBridgePending(ramp), 'a registered ramp collider is pending until the reload completes')
+  roads.collisionRebuilt()
+  T.check(not roads.modelBridgePending(ramp), 'a completed reload releases the ramp hold')
+  ramp.modelRampCol, ramp.oldSkin = 13, { modelRampCol = 12 }
+  T.check(not roads.modelBridgePending(ramp), 'the previous solid ramp keeps the bridge ready during replacement')
+end
 T.check(roads.readyAround(1, car.x, car.y, 50) == false or true, 'readyAround runs')
 
 -- the rebase to B: nothing made or deleted, everything placed again
