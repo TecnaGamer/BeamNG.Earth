@@ -239,11 +239,12 @@ RADIO_REQUESTS = {"radio_setup", "radio_ctl", "radio_cmd", "radio_list"}
 
 def mod_sends():
     """{type: (keys, nested)} of every net.send({...}) in core.lua, places.lua (the level select's pictures) and
-    mpsession.lua (require('beamngEarth/net').send), and every send({...}) in terrainpatch.lua and spaceclouds.lua
-    (core hands them net.send)."""
+    mpsession.lua (require('beamngEarth/net').send), seasondate.lua (core hands it net), and every send({...}) in
+    terrainpatch.lua and spaceclouds.lua (core hands them net.send)."""
     out = {}
     for names, pattern in ((("core.lua", "places.lua", "mpsession.lua", "serverlist.lua", "trafficvisuals.lua", "map3d.lua",
                               "addons.lua", "api.lua", "terrainfiles.lua", "winterlook.lua", "airtraffic.lua"), r"net(?:'\))?\.send\(\{"),
+                           (("seasondate.lua",), r"\bnet\.send\(\{"),     # (this branch's: an entry of its own)
                            (("terrainpatch.lua", "spaceclouds.lua", "globe.lua", "liveaudio.lua", "ground.lua", *RADIO_LUA), r"\bsend\(\{"),
                            (("profiler.lua",), r"\b(?:send|lastSend)\(\{"),
                            (("reportsend.lua",), r"\bnet\(\)\.send\(\{")):
