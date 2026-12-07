@@ -116,6 +116,7 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 - **Dynamic cliffs** (by Austint30) are included but hidden and off unless the world server is started with `BNE_CLIFFS=on`.
 
 ### Added
+- Mapped sidewalks and paved footpaths can now be raised, textured slabs that follow the ground and leave gaps at driveways and crossings.
 - **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (once a destination is set;
   or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
   order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
