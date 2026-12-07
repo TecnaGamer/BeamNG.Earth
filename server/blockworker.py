@@ -1864,8 +1864,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _s.md.side_prefetch(roadsmod.cells_of_tile(frame, tx, ty))
     _dem_warm(frame, roadsmod.tile_bbox(tx, ty), zoom)     # (its ground too: the buildings' bases waited on it)
     mark("warm")
-    cell_keys = roadsmod.cells_of_tile(frame, tx, ty,
-                                       200 if poleprofiles.kit_enabled(pole_profile) else roadsmod.OVERLAP)
+    import standalonepaths
+    standalone_enabled = buildings and standalonepaths.enabled()
+    road_margin = roadsmod.NEAR_M if standalone_enabled else roadsmod.OVERLAP
+    cell_keys = roadsmod.cells_of_tile(frame, tx, ty, 200 if poleprofiles.kit_enabled(pole_profile) else road_margin)
     import mapcells
 
     def road_cell(key):
@@ -2090,7 +2092,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props[:] = furniture.off_buildings(props, rings)     # (no street tree in a house)
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
             props[:] = natural.off_mapped(props, frame, tx, ty, _s.md, (furniture.G_STREET_TREE,))
-        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR", bands=bands))
+        drive_rings = (buildingsmod.neighbour_drive_rings(frame, tx, ty, _s.md, skip)
+                       if standalone_enabled and items else ())
+        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
+                                      infer_fences=frontage_country != "FR", bands=bands))
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -2396,8 +2401,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     radar_props, P.speed_traps = radars.tile_rows(frame, box, _s.md, elev, _s.widths, urban)
     if radar_props:
         props = (props or []) + radar_props
-    import standalonepaths
-    if items is not None and standalonepaths.enabled():
+    if items is not None and standalone_enabled:
         import pathlayout
         import pedestrianlighting
         layout = pathlayout.parts(frame, box, cells, urban, _s.widths)

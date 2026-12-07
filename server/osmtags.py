@@ -19,7 +19,7 @@ A layer of its own is not needed: mapdata joins the tags into the roads layer wh
 since roads 10; the cell file is Overture's alone), from the server run's one build of the weekly tag shards
 (osmtagshards.py, pagesdata's session), so a road's lanes and width agree in every cell and process of a run, and that
 build is in every key made of them (MapData.versions() "osmtags"). This file is read when the run has no shard build
-(the decode is then keyed "layercake"), or stands in for a shard that could not be read (a stand-in: nothing kept is
+(the decode is then keyed by its pinned ETag), or stands in for a shard that could not be read (a stand-in: nothing kept is
 made of it). Unreachable: no tags, the roads use their width guesses (roads.carriageway), as before.
 """
 import json
@@ -108,10 +108,24 @@ class OsmTags:
         self.raw_dir, self.fetcher, self.url = raw_dir, fetcher, url
         self._lock = threading.Lock()
         self._remote = None         # (etag, RemoteFile)
+        # A fresh on-disk pin identifies cached products even before this process reads a cell.
+        try:
+            with open(os.path.join(raw_dir, self.DIR, "pinned")) as pin:
+                etag, size, when = pin.read().splitlines()[:3]
+            self._pin = (etag, float(when)) if etag and int(size) > 0 else None
+        except (OSError, ValueError):
+            self._pin = None
         self._checked = 0.0
         self._reader = overture.Reader(raw_dir, fetcher)
         self._meta = None           # (RemoteFile, row groups) of the version in use: _groups
         self._tables = {}           # (id(RemoteFile), row group) -> its decoded ways (_table), least recent first
+
+    def known_build(self):
+        """Cache identity without fetching or refreshing the file."""
+        pin = self._pin  # immutable snapshot; version() can be waiting on the network
+        if pin and time.time() - pin[1] < VERSION_TTL_S:
+            return "layercake:" + pin[0]
+        return None
 
     def version(self, kind="demand"):
         """(etag, RemoteFile) of the version in use: the one pinned on disk while fresh, else the server's."""
@@ -125,11 +139,12 @@ class OsmTags:
             d = os.path.join(self.raw_dir, self.DIR, re.sub(r"[^A-Za-z0-9]+", "_", etag).strip("_"))
             self._remote = (etag, rangeread.RemoteFile([self.url], size, d, self.fetcher, if_match=etag))
             self._checked = time.time() - VERSION_TTL_S + fresh_for     # (asked again after fresh_for)
+            self._pin = (etag, self._checked)
             return self._remote
 
     def _forget(self):
         with self._lock:
-            self._remote = None
+            self._remote = self._pin = None
             try:
                 os.remove(os.path.join(self.raw_dir, self.DIR, "pinned"))
             except OSError:
@@ -139,25 +154,29 @@ class OsmTags:
         """({way id: {column: value}} of the OSM highways whose bbox touches bounds (lon0, lat0, lon1, lat1), [the
         highway=raceway and highway=busway ways among them: {"id", "coords" (k, 2) lon/lat, tags...}]): one pass for
         both. A version that changed under the reads is dropped and the cell asked once more on the new one."""
+        return self.versioned_cell(bounds, kind)[0]
+
+    def versioned_cell(self, bounds, kind):
+        """The rows and the exact file version that supplied them, including after a retry."""
         for attempt in (0, 1):
             etag, remote = self.version(kind)
             try:
-                return self._cell(remote, bounds, kind)
+                return self._cell(remote, bounds, kind), etag, remote
             except rangeread.Changed:
                 if attempt:
                     raise
                 log.info("osmtags: %s changed (was %s), taking the new version", self.url, etag)
                 self._forget()
-        return {}, []
 
-    def highway_geometry(self, bounds, kind="demand", need=None):
+    def highway_geometry(self, bounds, kind="demand", need=None, *, remote=None):
         """{way id: (k, 2) lon/lat} of the tagged motorways / trunks (and their links) with a lane count whose bbox
         touches bounds: PR #471's match for a highway whose Overture way id OSM no longer has (roadlanes.join). Asked
         only then (roadlanes.join's geometry callback): the geometry column of their row groups was ~33 MB more of a
         cold downtown Los Angeles visit (4 road tiles, 2026-11-04) when every cell read it. need: [(lon0, lat0, lon1,
         lat1)] of the highways to match: only the ways whose bbox (GEOMETRY_MARGIN_M round it) holds one of them
         (roadlanes.join's own first test) and their row groups' geometry are read; none: nothing is read."""
-        etag, remote = self.version(kind)
+        if remote is None:
+            _, remote = self.version(kind)
         rd = self._reader
         files = {PATH: remote}
         con, proto, errors = rd._connect(files, kind)

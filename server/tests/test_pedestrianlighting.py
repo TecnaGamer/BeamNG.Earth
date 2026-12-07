@@ -60,6 +60,10 @@ class PathLightingTest(unittest.TestCase):
     def test_vegetation_cache_follows_the_lighting_tag_at_a_post(self):
         import geodesy
         import vegetation
+        import mapdata
+        import osmtagshards
+        import osmtags
+        import time
         from test_vegetation import FakeMapData, KEY
 
         md = FakeMapData()
@@ -75,13 +79,24 @@ class PathLightingTest(unittest.TestCase):
         path = mapgeom.build("roads", np.array(["walk"]), [(mapgeom.LINE, [[np.column_stack((lo, la))]])])
         path.attrs["class"] = np.array(["footway"])
         md.cd.layers["roads"] = path
-        with tempfile.TemporaryDirectory() as cache:
+        path.attrs["src_record"] = np.array(["w42@1"])
+        with tempfile.TemporaryDirectory() as cache, patch.object(osmtagshards, "ON", False):
             counts = []
             for revision, tag in [("week1", "no"), ("week2", "yes"), ("week1", "no")]:
-                md.versions = lambda: {"osmtags": revision}
-                path.attrs["osm_way_lit"] = np.array([tag])
-                warm = vegetation.Vegetation(md, cache).cell(KEY)
-                cold = vegetation.Vegetation(md).cell(KEY)
+                source = mapdata.MapData(cache, fetcher=object(), release=md.release)
+                self.addCleanup(source.close)
+                pin = Path(source.raw_dir, osmtags.OsmTags.DIR, "pinned")
+                pin.parent.mkdir(parents=True, exist_ok=True)
+                pin.write_text(f'"{revision}"\n100\n{time.time()}\n')
+                # Only the map features and Parquet rows are synthetic. Version selection,
+                # tag joining and the vegetation cache all use their production paths.
+                with patch.object(source._layercake(), "_cell", return_value=({42: {"lit": tag}}, [])):
+                    source._osm_join(KEY, path, "demand")
+                reader = vegetation.Vegetation(source, cache)
+                self.assertEqual(reader.ready(KEY), len(counts) == 2)
+                with patch.object(source, "cell", side_effect=md.cell), patch.object(source, "cells", None):
+                    warm = reader.cell(KEY)
+                    cold = vegetation.Vegetation(source).cell(KEY)
                 for field in vars(cold):
                     np.testing.assert_array_equal(getattr(warm, field), getattr(cold, field))
                 counts.append(np.count_nonzero(warm.kind == vegetation.KIND_TREE))
@@ -101,6 +116,16 @@ class PathLightingTest(unittest.TestCase):
         self.assertGreater(len(filtered), 0)
         for post in (a, b, c):
             self.assertNotIn(post, filtered)
+
+    def test_failed_shore_lookup_keeps_default_verge_and_retries(self):
+        import revisit
+        f = self.route()
+        expected = self.rows(f)
+        self.assertTrue(expected)
+        md = FakeMD({})
+        with patch.object(md, "cell", side_effect=OSError("water unavailable")), revisit.scope() as attempt:
+            self.assertEqual(self.rows(f, md=md), expected)
+        self.assertFalse(attempt.complete)
 
     def test_unknown_negative_and_conditional_tags(self):
         for value in ("no", "", "automatic", "yes;no"):

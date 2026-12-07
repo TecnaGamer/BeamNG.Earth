@@ -334,7 +334,7 @@ class Vegetation:
         import standalonepaths
         self._standalone_paths = standalonepaths.enabled()
         if self.dir and self._standalone_paths:
-            self.dir = os.path.join(self.dir, "standalone-paths-v6")  # reserve the ground at lit path lamp sites
+            self.dir = os.path.join(self.dir, "standalone-paths-v7")  # reserve the ground at lit path lamp sites
         self._mem = OrderedDict()
         self._lock = threading.Lock()
         self._cell_locks = {}

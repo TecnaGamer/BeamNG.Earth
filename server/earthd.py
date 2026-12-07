@@ -3623,8 +3623,11 @@ class Server:
             return res[:2]
         self.mapdata.warm(roadsmod.tile_needs(anchor.frame, tx, ty, self.buildings, self.road_widths is not None,
                                               1 + seacarvemod.LINE_CELLS if self.sea is not None else 0))
+        import standalonepaths
+        standalone_enabled = self.buildings and standalonepaths.enabled()
+        road_margin = roadsmod.NEAR_M if standalone_enabled else roadsmod.OVERLAP
         cells = [self.mapdata.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-                 for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, 200 if poleprofiles.kit_enabled(Server.pole_profile(self, anchor)) else roadsmod.OVERLAP)]
+                 for k in roadsmod.cells_of_tile(anchor.frame, tx, ty, 200 if poleprofiles.kit_enabled(Server.pole_profile(self, anchor)) else road_margin)]
         zoom = anchor.zooms[0]
         urban = self.surface.urban if self.surface is not None and hasattr(self.surface, "urban") else None
         g = self.grader_for(anchor)
@@ -3656,7 +3659,6 @@ class Server:
         wires = [] if self.buildings else None
         park = [] if self.buildings else None
         signs = [] if self.buildings and poleprofiles.kit_enabled(Server.pole_profile(self, anchor)) else None
-        import standalonepaths
         items = town = None
         wrows, mapped_lamps = [], None
         path_parts = None
@@ -3790,7 +3792,10 @@ class Server:
             if naturalmod.TREES:        # (nor a made-up one by a mapped tree, natural.py)
                 props[:] = naturalmod.off_mapped(props, anchor.frame, tx, ty, self.mapdata,
                                                  (furnituremod.G_STREET_TREE,))
-            props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR"))
+            drive_rings = (buildingsmod.neighbour_drive_rings(anchor.frame, tx, ty, self.mapdata, skip)
+                           if standalone_enabled and items else ())
+            props.extend(buildingsmod.doors(items, lines, x0, y0, drives, drive_rings=drive_rings,
+                                          infer_fences=frontage_country != "FR"))
             props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
             drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
             chunks += drives
@@ -4021,7 +4026,7 @@ class Server:
         radar_props, speed_traps = radars.tile_rows(anchor.frame, box, self.mapdata, elev, self.road_widths, urban)
         if radar_props:
             props = (props or []) + radar_props
-        if items is not None and standalonepaths.enabled():
+        if items is not None and standalone_enabled:
             import pathlayout
             import pedestrianlighting
             layout = pathlayout.parts(anchor.frame, box, cells, urban, self.road_widths)

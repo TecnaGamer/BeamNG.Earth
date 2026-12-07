@@ -1,6 +1,7 @@
 """Place street lamps beside standalone paths with direct OSM lighting evidence."""
 
 from collections import defaultdict
+import logging
 import math
 
 import numpy as np
@@ -13,6 +14,11 @@ import mapcells
 import lightingranges
 import mapgeom
 import pathlayout
+import pools
+import revisit
+import roads
+
+log = logging.getLogger("earthd.pedestrianlighting")
 
 # Spacing and mounting height in metres, by Overture path class.
 PROFILES = {"pedestrian": (20.0, 4.0), "footway": (20.0, 4.0), "cycleway": (25.0, 5.0), "path": (20.0, 3.5)}
@@ -41,8 +47,8 @@ class Neighbors:
 def stations(xy, spacing, phase, box):
     """Walk full-feature chainage but allocate stations only on segments near the tile."""
     chain = furniture._arclen(xy)
-    lo = np.asarray(box[:2]) - 36.0
-    hi = np.asarray(box[2:]) + 36.0
+    lo = np.asarray(box[:2]) - roads.NEAR_M
+    hi = np.asarray(box[2:]) + roads.NEAR_M
     near = np.all((np.maximum(xy[:-1], xy[1:]) >= lo) & (np.minimum(xy[:-1], xy[1:]) <= hi), axis=1)
     for j in np.flatnonzero(near & (np.diff(chain) > 1e-6)):
         delta = xy[j + 1] - xy[j]
@@ -147,7 +153,13 @@ def path_sites(parts, cells, box, frame, md=None):
     centres = np.array([site[1] for site in pending])
     normals = np.array([site[2] for site in pending])
     if md is not None:
-        normals *= lake_side(frame, md, centres, normals, [site[3] for site in pending])[:, None]
+        try:
+            normals *= lake_side(frame, md, centres, normals, [site[3] for site in pending])[:, None]
+        except pools.Abandoned:
+            raise
+        except Exception as e:
+            log.debug("path lighting: shoreline unavailable: %s", e)
+            revisit.fault(here=True)  # use the default verge for this build only
     for (key, centre, _, offset, kind), normal in zip(pending, normals):
         if not np.any(normal):
             continue

@@ -5842,7 +5842,7 @@ DRIVEWAY_W = 3.2            # m
 DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile chunk's look (roads.LOOK)
 
 
-def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
+def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, drive_rings=()):
     """Prop rows (trees.lua rows, group "door") of a front door per house: on the wall whose middle is
     nearest a road and faces it, a row house's to one side, others' in the middle. lines: [(centreline
     (k, 2) in the anchor frame, half width[, class, urban])]. A building close to an urban main street gets
@@ -5880,7 +5880,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
     if infer_drives:
-        footprints = _DriveIndex(others)
+        footprints = _DriveIndex(others + [(None, ring) for ring in drive_rings])
         services = _DriveIndex((None, line[j:j+2]) for line in service_lines for j in range(len(line)-1))
     for spec, gmin, gmax in items:
         if (spec.min_h or 0.0) > 0.5:
@@ -6727,7 +6727,11 @@ def road_tile_items(
     return items, custom
 
 
-def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=None):
+def neighbour_drive_rings(frame, tx, ty, md, skip):
+    return near_rings(frame, tx, ty, md, margin=DOOR_ROAD_M + DRIVEWAY_W, skip=skip, neighbours=True)
+
+
+def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=None, neighbours=False):
     """The outer rings (k, 2) in the anchor frame of every building of the map within margin m of road tile (tx, ty):
     its own and its neighbours' (road_tile_items has only the ones whose centre is in it). skip: ids left out.
     city_classes selects mapped urban facades on both sides of a geotile boundary."""
@@ -6751,6 +6755,18 @@ def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=Non
             min_height = f.attrs.get("min_height")
             if min_height is not None:
                 eligible &= ~(min_height > .5)
+        if neighbours:
+            cx, cy = f.outer_centres(frame)
+            ml = ml_box_centres(f, frame)
+            if ml is not None:
+                cx, cy = np.where(np.isnan(ml[0]), cx, ml[0]), np.where(np.isnan(ml[1]), cy, ml[1])
+            eligible = ~roads.box_owns(roads.tile_bbox(tx, ty), cx, cy)
+            if "min_height" in f.attrs:
+                eligible &= ~(f.attrs["min_height"] > .5)
+            if "level" in f.attrs:
+                eligible &= ~(f.attrs["level"] < 0)
+            if "is_underground" in f.attrs:
+                eligible &= ~f.attrs["is_underground"].astype(bool)
         bx = f.boxes(frame)
         rings = []          # (the cell's outer rings converted in one call)
         for i in range(len(f)):
