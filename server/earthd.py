@@ -1847,7 +1847,84 @@ class Server:
         if no_game:
             self._wipe_leaked_packs_once()
             self._prune_packs()
+        self._sweep_temp_clutter(no_game=no_game)
         self.trash_thread = self._empty_trash()
+
+    def _sweep_temp_clutter(self, no_game=False):
+        """Remove leaked worker scratch folders (.roadsg-*, .rskin-*, .late-*), stale late_scratch files, legacy root
+        terrain*.ter/.terrain.json files, and retired maptiles folders under self.root without touching active sessions."""
+        wall = time.time()
+        try:
+            entries = list(os.scandir(self.root))
+        except OSError:
+            entries = []
+        for de in entries:
+            name = de.name
+            try:
+                if de.is_dir(follow_symlinks=False):
+                    if name.startswith((".roadsg-", ".rskin-", ".late-")):
+                        age = wall - de.stat(follow_symlinks=False).st_mtime
+                        if no_game or age > 600.0:
+                            self._rmtree_outside(de.path, later=True)
+                    elif name == "late_scratch":
+                        if no_game:
+                            self._rmtree_outside(de.path, later=True)
+                        else:
+                            self._sweep_late_scratch_files(de.path, wall, 300.0)
+                elif de.is_file(follow_symlinks=False) and name.startswith("terrain") and (
+                        name.endswith(".ter") or name.endswith(".terrain.json")):
+                    age = wall - de.stat(follow_symlinks=False).st_mtime
+                    if no_game or age > 3600.0:
+                        self._remove(de.path)
+            except OSError:
+                continue
+
+        def clean_maptiles():
+            gap = 0.0 if no_game else maptilesmod.PRUNE_GAP_S
+            try:
+                maptilesmod.remove_old_dirs(self.root, gap_s=gap)
+                mdir = os.path.join(self.root, maptilesmod.MAP_DIR)
+                if os.path.isdir(mdir):
+                    maptilesmod.prune(mdir, gap_s=gap)
+            except Exception as e:
+                log.debug("maptiles startup clean: %s", e)
+
+        if any(os.path.isdir(os.path.join(self.root, d)) for d in (*maptilesmod.OLD_MAP_DIRS, maptilesmod.MAP_DIR)):
+            threading.Thread(target=clean_maptiles, name="maptiles-clean", daemon=True).start()
+
+    def _sweep_late_scratch_files(self, d, wall, max_age_s):
+        try:
+            with os.scandir(d) as it:
+                for de in it:
+                    try:
+                        if de.is_file(follow_symlinks=False) and wall - de.stat(follow_symlinks=False).st_mtime > max_age_s:
+                            self._remove(de.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def _sweep_runtime_scratch(self):
+        """Periodic off-loop cleanup of leaked worker scratch folders older than 600s."""
+        wall = time.time()
+        for root_dir in {self.root, getattr(self, "out_dir", None)}:
+            if not root_dir or not os.path.isdir(root_dir):
+                continue
+            try:
+                with os.scandir(root_dir) as it:
+                    for de in it:
+                        name = de.name
+                        try:
+                            if de.is_dir(follow_symlinks=False):
+                                if name.startswith((".roadsg-", ".rskin-", ".late-")):
+                                    if wall - de.stat(follow_symlinks=False).st_mtime > 600.0:
+                                        shutil.rmtree(de.path, ignore_errors=True)
+                                elif root_dir == self.root and name == "late_scratch":
+                                    self._sweep_late_scratch_files(de.path, wall, 300.0)
+                        except OSError:
+                            continue
+            except OSError:
+                continue
 
     def _pack_ledger(self):
         """The packs we write into the game's terrain texture cache (terrainpacks.Ledger, in the server's cache)."""
@@ -2188,6 +2265,10 @@ class Server:
                     self.remove_revision_files(self.block_files.close(lease.token))
                     lease.terrain_pinned = False
         self.expire_leases()
+        now_m = time.monotonic()
+        if now_m - self.__dict__.get("_scratch_swept_at", 0.0) >= 60.0:
+            self.__dict__["_scratch_swept_at"] = now_m
+            await asyncio.to_thread(self._sweep_runtime_scratch)
         heartbeat, candidates, grace = self._session_sweep_snapshot()
         if not heartbeat and not candidates:
             return []

@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- **Temporary worker scratch directories left behind in the session folder should be cleaned up automatically.** Ad-hoc geometry staging uses scoped temporary directories, and the server sweeps aged `.roadsg-*`, `.rskin-*`, `.late-*`, `late_scratch`, root `terrain*`, and retired `maptiles` remnants on startup and during long sessions without removing active files. Covered by server unit tests; not confirmed in the game yet.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
