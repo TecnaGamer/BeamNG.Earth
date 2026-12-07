@@ -708,7 +708,9 @@ class ServerTest(ServerHarness):
             heights[cx] = os.path.basename(m["heightmap"])
             if n == 2:
                 c.send({"type": "commit_terrain", "anchorId": aid, "cx": cx, "cy": 0})
-        time.sleep(0.2)
+        end = time.monotonic() + 20             # (the cache's trimming deletes run on a thread: wait for them, not a fixed 0.2 s)
+        while time.monotonic() < end and len(glob.glob(os.path.join(self.server.out_dir, "hm_*.png"))) > earthd.HM_CACHE:
+            time.sleep(0.02)
         files = sorted(os.path.basename(p) for p in glob.glob(os.path.join(self.server.out_dir, "hm_*.png")))
         self.assertLessEqual(len(files), earthd.HM_CACHE, files)
         # Never deleted: the committed terrain, the two before it, the last two handed out.
