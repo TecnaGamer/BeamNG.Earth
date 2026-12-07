@@ -596,7 +596,7 @@ class PlanCache:
     def busy(self, key):
         """Is a process planning cell key now (its claim's lock is there)? A stat, nothing opened (a lock open for
         reading cannot be released on Windows: xproc.once)."""
-        return os.path.exists(self._path(key) + ".lock")
+        return os.path.exists(xproc.where(self._path(key) + ".lock"))
 
 
     # ---- road stages (grading._Planner._road_stage): made by one process of the run, read by the others ----
