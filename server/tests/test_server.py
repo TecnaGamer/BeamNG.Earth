@@ -1495,7 +1495,11 @@ class GeoFilesTest(unittest.TestCase):
         async def run():
             s.geo_dropped("roads", (5, 7), "g17_5_7", grace=0.05)
             s.geo_dropped("roads", (6, 7), "g17_6_7", grace=0.05)      # (another game still has it)
-            await asyncio.sleep(1.0)
+            for _ in range(400):                # (wait for the deletes themselves, up to 20 s: a loaded machine runs them late)
+                if not any(os.path.exists(os.path.join(s.out_dir, n)) for n in gone):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)            # (room for a wrong delete of the held file)
         asyncio.run(run())
         for n in gone:
             self.assertFalse(os.path.exists(os.path.join(s.out_dir, n)), n)
