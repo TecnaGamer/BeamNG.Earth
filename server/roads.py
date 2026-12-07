@@ -16540,6 +16540,10 @@ def fail_retry_s(fails, e):
 # does not depend on it.
 SHORT_RETRY_S = 3
 SHORT_RETRY_MAX_S = 120
+# A short skin the same as the one sent for the anchor goes again this many times at its retries (tq375 round 2: the
+# mod reports no skin it failed to apply, roads.lua onSkin; the identical short retries were the only way back), then
+# no more: before, it went at every retry, every 2 min for good.
+SKIN_SAME_RESENDS = 2
 
 
 def short_retry_s(n):
@@ -16817,6 +16821,7 @@ class GeoTracker:
         # skins keeps meaning a whole skin sent). Out wherever the mod can have lost it: a new anchor, a drop, again(),
         # reskin, a swap given up, content sent (roads.lua onGeoTile makes the tile anew, without its skin)
         self.skin_kept = set()
+        self.skin_same = {}     # (gx, gy) -> its kept skin's identical re-sends so far (SKIN_SAME_RESENDS)
         self.skin_gen = 0       # (reskin) bumped when every skin is due again: a skin started before is not counted
         self.reskinning = set()     # (gx, gy) whose skin reskin asked for again: done for progress() meanwhile
 
@@ -17041,6 +17046,7 @@ class GeoTracker:
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
             self.skin_kept = set()      # (another anchor's skins: the mod's are not this one's)
+            self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
             self.short_due = {}
             self.need = {}
@@ -17141,6 +17147,7 @@ class GeoTracker:
         self.sent.discard(k)
         self.skins.discard(k)
         self.skin_kept.discard(k)
+        self.skin_same.pop(k, None)
         if hasattr(self, "tile_gen"):
             self.tile_gen.pop(k, None)
         self.skin_h.pop(k, None)
@@ -17398,10 +17405,20 @@ class GeoTracker:
             h1 = (sk[1] or {}).get("h") if len(sk) > 1 else None
             # (the same skin as the one the mod has: not sent again. skin_kept: one sent for this anchor and not lost
             # since, short or whole: a short tile's retries, every 2 min for as long as it stays short, sent the same
-            # bytes each time before, tq375; content sent by this build: the mod made the tile anew, without a skin)
+            # bytes each time before, tq375. Still sent: SKIN_SAME_RESENDS times at its first short retries (the mod
+            # tells no failure to apply one: these were its only way back) and once whole (the tile then done, its
+            # retries over); content sent by this build: the mod made the tile anew, without a skin)
             content_now = c is not None and not held_content
+            kept_same = (not local_swap and h1 is not None and self.skin_h.get(key) == h1 and not content_now
+                         and key in self.skin_kept)
             same = (not local_swap and h1 is not None and self.skin_h.get(key) == h1 and not content_now
-                    and (key in self.skin_kept or (again and key in self.skins)))
+                    and ((again and key in self.skins)
+                         or (kept_same and skin_short and self.skin_same.get(key, 0) >= SKIN_SAME_RESENDS)))
+            if not same:
+                if kept_same:
+                    self.skin_same[key] = self.skin_same.get(key, 0) + 1
+                else:
+                    self.skin_same.pop(key, None)
             if same:
                 sk = None
             else:

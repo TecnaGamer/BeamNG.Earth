@@ -1021,13 +1021,9 @@ class ReviewTest(unittest.TestCase):
         self.assertNotIn(key, tracker.redo | tracker.skins)
         self.assertIn(key, tracker.retry)
         with patch.object(blockworker, "_roads_cell", return_value=[]):
-            clean = self.tile_build(content=False)
-        deliver(clean)
+            deliver(self.tile_build(content=False))
         self.assertIn(key, tracker.skins)
-        # (the fault here is only flagged: the whole skin has the short one's bytes, which the mod has; counted whole,
-        # not sent again, tq375)
-        self.assertEqual(clean["skin"][1]["h"], first["skin"][1]["h"])
-        self.assertEqual([c.args[0]["type"] for c in conn.send.call_args_list], ["roads_tile", "roads_skin"])
+        self.assertEqual([c.args[0]["type"] for c in conn.send.call_args_list], ["roads_tile", "roads_skin", "roads_skin"])
 
     def test_clean_skin_only_result_clears_the_short_count(self):
         """Codex tq205b r1: a short skin counts once per result (shorts 1, 2), and an accepted clean skin-only result
