@@ -133,6 +133,7 @@ import roadmesh as roadmeshmod  # noqa: E402
 import roadwear  # noqa: E402
 import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
+import staticmaps  # noqa: E402
 import latework  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
 import farowner  # noqa: E402
@@ -1531,6 +1532,7 @@ class Server:
         self.cache_dir = cache_dir
         self.picking = None          # the settings page's file window open (apppaths.pick): for which path
         revisitmod.CACHE_DIR = cache_dir
+        staticmaps.CACHE_DIR = cache_dir    # (the species maps decoded once, in <cache>/staticmaps)
         self.refetched = 0              # far textures whose missing photo tiles were fetched here (make_tile)
         try:                            # (BeamMP sharing v2: a session's mark left by an earlier run; share_hub sets it)
             os.remove(os.path.join(cache_dir, "share", "active"))
