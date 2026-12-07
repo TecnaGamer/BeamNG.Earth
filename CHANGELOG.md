@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- Roads next to places with incomplete map data should stop re-sending and reloading the same road surface every couple of minutes, which could cause small hitches there.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
