@@ -8,7 +8,7 @@ The masked field saves to the local game profile. The launcher command `BeamNG.E
 
 As road tiles load, the server queries intersecting Mapillary cells in Poland, caches them by location and refreshes them by calendar month. The road and sign layers key their caches by the actual cell observations and use those same observations throughout a build. If the service is offline or rate-limited, previously saved observations remain available. Network latency can increase the generation time on a first visit. Only confirmed classifications with an installed Polish design are rendered. Limit values must match the original artwork exactly.
 
-With a token, the bundled snapshot adds 14,611 OSM nodes, 50 Wrocław inventory records and 145 Mapillary observations with identified Polish designs. Try **53.7281, 17.4980** near Charzykowy. Source coverage and survey dates vary. The Geoportal PRG boundary is checked again after moving a pole to the shoulder. Direction is inferred from the road when no absolute bearing is available. A Mapillary detection without a road nearby uses its surveyed position with a north-facing plate.
+With a token, the bundled snapshot adds 14,611 OSM nodes, 50 Wrocław inventory records and four Mapillary observations near Charzykowy. Try **53.7281, 17.4980**. Source coverage and survey dates vary. The Geoportal PRG boundary is checked again after moving a pole to the shoulder. Direction is inferred from the road when no absolute bearing is available. A Mapillary detection without a road nearby uses its surveyed position with a north-facing plate.
 
 ## Default signs
 
@@ -28,16 +28,18 @@ Run the importer on a source checkout. Install Shapely 2 or later. Reading a PBF
 
 ```sh
 python tools/import_pl_signs.py --boundary poland-boundary.geojson --build-boundary --osm poland.osm.pbf
-python tools/import_pl_signs.py --boundary poland-boundary.geojson --mapillary area1.geojson area2.geojson
+python tools/import_pl_signs.py --boundary poland-boundary.geojson --mapillary sample.geojson
 python tools/import_pl_signs.py --boundary poland-boundary.geojson --wroclaw B-5.geojson B-16.geojson B-18.geojson
 ```
 
 Each command atomically replaces the named source layer. Include all exports you want to keep for that source. The other layers keep their records. The server reads the files at startup and includes their content in the road tile cache keys when enabled. See the [source notice](../server/data/pl_signs/NOTICE.md) for the exact inputs and their terms.
 
-For Mapillary Graph API data, request a small bounding box in west, south, east, north order. The tool prompts for the client access token without displaying it. It also accepts the local environment variable `MAPILLARY_ACCESS_TOKEN`. It follows result pages and extracts matching traffic sign features. A token is only needed when downloading more data.
+Keep the bundled Mapillary layer to a small, attributed selection of derived observations from contributor exports (at most ten). Keep raw exports, Graph API responses and live cell caches out of release packages. [Mapillary terms of use](https://www.mapillary.com/terms)
+
+For a private Graph API sample, choose an output directory outside the checkout. The importer requests up to ten features in one small bounding box. It prompts for the client access token or reads `MAPILLARY_ACCESS_TOKEN`.
 
 ```sh
-python tools/import_pl_signs.py --boundary poland-boundary.geojson --bbox 17.488 53.724 17.506 53.733
+python tools/import_pl_signs.py --boundary poland-boundary.geojson --bbox 17.488 53.724 17.506 53.733 --out ../local-sign-sample
 ```
 
 To check the integration, run the following commands from the project root.

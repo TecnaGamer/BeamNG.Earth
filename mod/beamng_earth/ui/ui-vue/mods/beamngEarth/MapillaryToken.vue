@@ -1,5 +1,7 @@
 <template>
   <div>
+    <div>Traffic sign data from <a href="https://www.mapillary.com/"
+      @click.prevent="openLink('https://www.mapillary.com/')">Mapillary</a>.</div>
     <div class="controls">
       <input v-model="entry" type="password" aria-label="Mapillary client access token" maxlength="4096"
         autocomplete="off" spellcheck="false" placeholder="Paste a client access token"
@@ -16,7 +18,7 @@
 <script setup>
 import { onMounted, onBeforeUnmount, ref } from "vue"
 import { BngButton, ACCENTS } from "@/common/components/base"
-import { engineLua, restartServer, status, typing } from "./earthSettingsStore.js"
+import { engineLua, openLink, restartServer, status, typing } from "./earthSettingsStore.js"
 
 const entry = ref("")
 const mode = ref("default")

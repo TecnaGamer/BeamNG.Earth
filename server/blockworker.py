@@ -423,7 +423,7 @@ def _memattr_loop(every_s, extra_roots=None, exclude=()):
 
 
 def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_level=logging.INFO, airports=False,
-         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off"):
+         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off", *, mapillary_token=""):
     """nice: this worker's niceness on top of the server's (earthd NICE_*): the terrain blocks' workers keep the
     server's own, the road tiles' and the far field's run below them, so the ground under the car wins the server's
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
@@ -431,6 +431,8 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     global _s
     # A helper may serve clients with different choices. Never use its own launcher
     # preference for a client's job, or mix painted and mesh roads within one world.
+    import plmapillary
+    plmapillary.START_TOKEN = mapillary_token
     if roads_in_ground is not None:
         import roads as roadsmod
         roadsmod.ROADS_IN_GROUND = roads_in_ground
@@ -508,7 +510,7 @@ def retry_live(fn, *args, **kwargs):
         return late_job(lambda: True, fn, *args, **kwargs)
 
 
-def init_late(*initargs):
+def init_late(*initargs, mapillary_token=""):
     """init for the late pool's processes (latework.py: road content a session built short, built again once its lidar
     is in): a plan run and lidar-decision run of their own (plancache.RUN_ENV, xproc.RUN_ENV + LATE_RUN), so they read
     none of the session's rule decisions nor what was planned short on them (its run's plan files, cell facts and
@@ -517,7 +519,7 @@ def init_late(*initargs):
     _LATE[0] = True
     import revisit          # (why a late build was not kept, logged: blockworker._geo_content's "not kept" line)
     revisit.SITES = True
-    init(*initargs)
+    init(*initargs, mapillary_token=mapillary_token)
 
 
 LATE_AID = -2       # (the late pool's planning anchor: the plans are the planning regions', whatever the anchor)
@@ -1485,14 +1487,17 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
         sv = None
     import plsigns
     polish = ()
+    templates = None
     if replacements or (rsigns and plsigns.covers(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty))):
-        polish = (("pl_road_replacements", plsigns.signature(), replacements),)
+        import plstock
+        templates, hashes = plstock.template_inputs()
+        polish = (("pl_road_replacements", plsigns.signature(), hashes, replacements),)
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
                     ("rules", _ground_rules()), *_radar_key(), *de, *polish)
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
                          lambda: _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country,
-                                             dirs, rsigns, dej, towns_on, replacements),
+                                             dirs, rsigns, dej, towns_on, replacements, templates),
                          lambda res: {"n": int(res[1])}, lambda path, extra: (path, int(extra.get("n", 0))),
                          files_of=_vfs_files)
 
@@ -1505,7 +1510,7 @@ def _vfs_files(text, vfs_dir):
 
 
 def _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, mph=True, country=None, dirs=False,
-                rsigns=False, dej=False, towns_on=False, replacements=()):
+                rsigns=False, dej=False, towns_on=False, replacements=(), templates=None):
     """signs_tile's build."""
     import signstream
     g, _ = _s.anchor(aid, lat, lon)
@@ -1522,7 +1527,7 @@ def _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, 
         towns = _s.towns.town_state(frame, roadsmod.cells_of_tile(frame, tx, ty, TOWNS_MARGIN_M))
     return signstream.build_tile(_s.md, frame, aid, tx, ty, elev, out_dir, vfs_dir,
                                  _s.surface.urban if _s.surface is not None else None, _s.widths, left_hand, mph,
-                                 country, dirs, rsigns, dej, towns, replacements)
+                                 country, dirs, rsigns, dej, towns, replacements, templates)
 
 
 def _stack_watch(what):

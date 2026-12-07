@@ -425,6 +425,12 @@ elsewhere); the add-on's own synthesised distant-jet sound is used instead.
 
 If you can, support these networks by feeding them with an ADS-B receiver.
 
+## Polish road signs
+
+The bundled OSM sign database is © OpenStreetMap contributors. The four Mapillary sign observations near Charzykowy are derived metadata. Both layers are distributed under ODbL 1.0. The Wrocław inventory is from Urząd Miejski Wrocławia. [Source notices and reuse conditions](server/data/pl_signs/NOTICE.md) · [Mapillary](https://www.mapillary.com/) · [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
+
+The rasterised C-9 sign and its plate adapt odder's artwork under CC BY-SA 2.5. The optional C-18 and C-19 sign faces adapt artwork by Harry-C under CC BY 3.0. [C-9 adaptation notice](mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/cc-by-sa-2.5/NOTICE.md) · [C-18](https://commons.wikimedia.org/wiki/File:PL_road_sign_C-18.svg) · [C-19](https://commons.wikimedia.org/wiki/File:PL_road_sign_C-19.svg) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+
 ## resvg-py 0.5.0
 
 The optional Polish sign preparer renders verified SVG originals with resvg-py (MIT).

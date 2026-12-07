@@ -51,7 +51,8 @@ class PolishSigns(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(raw).hexdigest(), sources[code]["sha256"])
                 g = plsigns.group(code)
                 self.assertEqual(materials[g]["Stages"][0]["retroreflectivity"], 0.35)
-                model = ET.parse(assets / (g + "_plate.dae"))
+                face_dir = assets / "cc-by-sa-2.5" if code == "C-9" else assets
+                model = ET.parse(face_dir / (g + "_plate.dae"))
                 triangles = model.findall(".//{*}triangles")
                 self.assertEqual({t.get("material") for t in triangles}, {g+"-mat", "bne_cable_steel-mat"})
                 texture = ROOT / "mod/beamng_earth" / materials[g]["Stages"][0]["baseColorMap"].lstrip("/")
@@ -93,7 +94,7 @@ class PolishSigns(unittest.TestCase):
         transport = FakeTransport(script={"map_features": [(302, {"Location": "https://other.invalid/"}, b"", 0.)]})
         fetcher = netfetch.Fetcher(transport=transport)
         with mock.patch.object(netfetch, "default_fetcher", return_value=fetcher), self.assertRaises(netfetch.FetchError):
-            list(importer.graph_features((17., 52., 17.1, 52.1), "test-only"))
+            list(importer.graph_features((17., 52., 17.01, 52.01), "test-only"))
         self.assertEqual(len(transport.calls), 1)
         self.assertTrue(transport.calls[0][1].startswith("https://graph.mapillary.com/"))
         self.assertEqual(transport.calls[0][2]["Authorization"], "OAuth test-only")
@@ -108,6 +109,32 @@ class PolishSigns(unittest.TestCase):
         self.assertEqual(importer.mapillary_code("regulatory--maximum-speed-limit-20--g1"), "B-33-20")
         self.assertEqual(importer.bearing("WNW"), 292.5)
         self.assertIsNone(importer.bearing("backward"))
+
+    def test_mapillary_sample_limits_and_packaging_destination(self):
+        import plmapillary
+        sample = json.loads((plsigns.DATA / "mapillary.json").read_bytes())
+        self.assertLessEqual(len(sample), importer.MAPILLARY_SAMPLE_LIMIT)
+        read = mock.Mock(return_value={"data": [{"object_type": "trafficsign"}] * 20,
+                                       "paging": {"next": "another page"}})
+        self.assertEqual(len(list(plmapillary.read_pages((17, 53, 17.01, 53.01), read, sample_size=10))), 10)
+        read.assert_called_once()
+        argv = ["import_pl_signs", "--boundary", "unused", "--bbox", "17", "53", "17.01", "53.01"]
+        with mock.patch.object(sys, "argv", argv), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            importer.main()
+
+    def test_oversized_contributor_sample_leaves_bundle_intact(self):
+        from tempfile import TemporaryDirectory
+        try:
+            from shapely import box
+        except ImportError:
+            self.skipTest("The position importer requires Shapely 2")
+        with TemporaryDirectory() as tmp, mock.patch.object(importer, "STORE", Path(tmp)):
+            path = Path(tmp) / "mapillary.json"
+            path.write_bytes(b"[]")
+            rows = [(i, 1., 1., "A-7", None) for i in range(importer.MAPILLARY_SAMPLE_LIMIT + 1)]
+            with self.assertRaisesRegex(ValueError, "bundled Mapillary sample"):
+                importer.write_layer("mapillary", rows, box(0, 0, 2, 2), {"A-7"}, Path(tmp))
+            self.assertEqual(path.read_bytes(), b"[]")
 
     def test_switch_and_tile_ownership(self):
         self.assertEqual(experimental.env_for({}).get("BNE_ROADSIGNS"), "on")

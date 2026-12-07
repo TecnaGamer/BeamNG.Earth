@@ -11,6 +11,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "tools/sign_art/pl/sources.json"
 STORE = ROOT / "server/data/pl_signs"
+MAPILLARY_SAMPLE_LIMIT = 10
 COMPASS = "N NNE NE ENE E ESE SE SSE S SSW SW WSW W WNW NW NNW".split()
 import sys
 sys.path.insert(0, str(ROOT / "server"))
@@ -60,16 +61,18 @@ def osm_points(path):
 
 
 def graph_features(bbox, token):
-    """Follow cursors on the fixed Mapillary origin. The access token stays in the header."""
+    """Fetch one local sample. The access token stays in the header."""
     west, south, east, north = bbox
     if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
         raise ValueError("Expected west south east north")
+    if east - west > 0.02 or north - south > 0.02:
+        raise ValueError("A local sample covers at most 0.02 degrees on each axis")
     import netfetch
     fetcher = netfetch.default_fetcher()
 
     def read(url):
         return json.loads(fetcher.get(url, headers={"Authorization": "OAuth " + token}, max_bytes=4 << 20).body)
-    for f in read_pages(bbox, read):
+    for f in read_pages(bbox, read, sample_size=MAPILLARY_SAMPLE_LIMIT):
         yield {"geometry": f.get("geometry"), "properties": f}
 
 
@@ -100,6 +103,7 @@ def write_layer(source, rows, boundary, supported, out):
     from shapely import contains_xy, prepare
     prepare(boundary)
     kept, skipped = {}, Counter()
+    bundled_sample = source == "mapillary" and out.resolve() == STORE.resolve()
     for ident, lon, lat, code, angle in rows:
         if code not in supported:
             skipped["unsupported"] += 1
@@ -109,6 +113,8 @@ def write_layer(source, rows, boundary, supported, out):
             skipped["outside"] += 1
             continue
         kept[str(ident)] = [str(ident), round(lon, 7), round(lat, 7), code, angle]
+        if bundled_sample and len(kept) > MAPILLARY_SAMPLE_LIMIT:
+            raise ValueError(f"The bundled Mapillary sample may contain at most {MAPILLARY_SAMPLE_LIMIT} observations")
     out.mkdir(exist_ok=True, parents=True)
     dest = out / (source + ".json")
     # Build each input source atomically; other source files survive a refresh.
@@ -138,7 +144,6 @@ def write_boundary(boundary, out):
 
 
 def main():
-    from shapely.geometry import shape
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--boundary", type=Path, required=True, help="Geoportal PRG GranicaPanstwa, WGS84 GeoJSON")
     ap.add_argument("--osm", type=Path, help="Poland .osm.pbf or Overpass JSON node export")
@@ -149,8 +154,11 @@ def main():
     ap.add_argument("--out", type=Path, default=STORE)
     ap.add_argument("--build-boundary", action="store_true", help="Rebuild the game's exact PRG boundary")
     args = ap.parse_args()
+    if args.bbox and args.out.resolve().is_relative_to(ROOT):
+        ap.error("Graph API samples are for local use. Choose --out outside the source checkout.")
     if not any((args.osm, args.wroclaw, args.mapillary, args.bbox, args.build_boundary)):
         ap.error("Choose a source")
+    from shapely.geometry import shape
     features = json.loads(args.boundary.read_text(encoding="utf-8-sig"))["features"]
     boundary = shape(features[0]["geometry"])
     if len(features) != 1 or boundary.geom_type not in {"Polygon", "MultiPolygon"}:

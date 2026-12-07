@@ -36,13 +36,27 @@ class PolishMapillary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp,
                 MAPILLARY_ACCESS_TOKEN="legacy-test"):
             path = Path(tmp, "settings", "beamngearth-mapillary.json")
-            self.addCleanup(api.token.cache_clear)
-            api.token.cache_clear()
-            self.assertEqual(api.token(), "")
-            for data, expected in [({"token":"game-test"}, "game-test"), ({"token":""}, ""), ({}, "")]:
+            self.assertEqual(api.read_profile_token(tmp), "")
+            for data, expected in [({"token":"game-test"}, "game-test"), ({"token":""}, ""), ({"token":[]}, ""), ({}, "")]:
                 api.atomic_write(path, json.dumps(data).encode())
-                api.token.cache_clear()
-                self.assertEqual(api.token(), expected)
+                self.assertEqual(api.read_profile_token(tmp), expected)
+
+    def test_late_spawn_uses_startup_choice_until_server_restart(self):
+        from concurrent.futures import ProcessPoolExecutor
+        from functools import partial
+        import multiprocessing
+        import blockworker
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, BNGE_USER_DIR=tmp):
+            path = Path(tmp, "settings", "beamngearth-mapillary.json")
+            api.atomic_write(path, b'{"token":"first"}')
+            for initializer, saved, edited in ((blockworker.init, "first", ""), (blockworker.init_late, "", "second")):
+                token = api.read_profile_token(tmp)
+                api.atomic_write(path, json.dumps({"token": edited}).encode())
+                with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn"),
+                                         initializer=partial(initializer, mapillary_token=token),
+                                         initargs=(tmp, True, False, False, False, False, None)) as pool:
+                    self.assertEqual(pool.submit(api.token).result(timeout=45), saved)
+
     def test_current_tile_only_and_offline_revisit(self):
         cell = mapcells.cell_of(53.69, 17.56)
         lat, lon = cell.center()

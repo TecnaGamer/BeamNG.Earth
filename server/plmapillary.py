@@ -2,6 +2,7 @@
 from functools import lru_cache
 from mapillaryinputs import build_inputs, state
 import getpass
+from itertools import islice
 import json
 import logging
 import math
@@ -20,18 +21,22 @@ _retry_after = 0.
 TILE_MAX_REQUESTS = 12
 TILE_MAX_ROWS = 8_000
 TILE_MAX_SECONDS = 8.
+START_TOKEN = ""
 
 
-@lru_cache(maxsize=1)
-def token():
-    user = os.environ.get("BNGE_USER_DIR")
+def read_profile_token(user):
+    """The served profile's choice, read by the server before creating its pools."""
     if user:
         try:
             value = json.loads((Path(user) / "settings" / "beamngearth-mapillary.json").read_bytes())["token"]
             return value if isinstance(value, str) and re.fullmatch(r"[!-~]{1,4096}", value) else ""
-        except (OSError, ValueError, TypeError, KeyError):
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
             pass
     return ""
+
+
+def token():
+    return START_TOKEN
 
 
 def atomic_write(path, data):
@@ -57,7 +62,6 @@ def configure(user_dir=None):
     if not re.fullmatch(r"[!-~]{1,4096}", value):
         raise SystemExit("Nie zapisano tokenu. Potrzebny jest token dostepu klienta Mapillary.")
     atomic_write(Path(user_dir) / "settings" / "beamngearth-mapillary.json", json.dumps({"token": value}).encode())
-    token.cache_clear()
     print("Token zapisany dla tego profilu gry. Uruchom ponownie BeamNG.Earth.")
 
 
@@ -71,17 +75,19 @@ def mapillary_code(value):
     return "B-33-" + speed[1] if speed else classes().get(value)
 
 
-def read_pages(bounds, read, depth=0):
+def read_pages(bounds, read, depth=0, *, sample_size=None):
     args = {"bbox": ",".join(f"{v:.8f}" for v in bounds), "fields": "id,geometry,object_type,object_value",
-            "object_values": "regulatory--*,warning--*,information--*,complementary--*", "limit": 1000}
+            "object_values": "regulatory--*,warning--*,information--*,complementary--*", "limit": sample_size or 1000}
     seen = set()
     while True:
         page = read("https://graph.mapillary.com/map_features?" + urlencode(args))
         if not isinstance(page, dict) or not isinstance(page.get("data"), list):
             raise ValueError("Invalid Mapillary response")
-        for f in page["data"]:
+        for f in islice(page["data"], sample_size):
             if isinstance(f, dict) and f.get("object_type") in ("trafficsign", "traffic_sign"):
                 yield f
+        if sample_size is not None:
+            return
         paging = page.get("paging") or {}
         if not isinstance(paging, dict):
             raise ValueError("Invalid Mapillary paging")

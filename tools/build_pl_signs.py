@@ -155,8 +155,10 @@ def main():
     materials = {}
     sources = json.loads((ART / "sources.json").read_text(encoding="utf8"))
     for code, source in sources.items():
-        group = make_model(code, source)
-        materials[group] = material(group)
+        folder = Path("cc-by-sa-2.5") if code == "C-9" else Path()
+        (OUT / folder).mkdir(exist_ok=True)
+        group = make_model(code, source, out=OUT / folder)
+        materials[group] = material(group, (Path(VFS) / folder).as_posix())
     (OUT / "pl_signs.materials.json").write_text(json.dumps(materials, indent=2) + "\n", encoding="utf8")
     build_roundabout_post(sources)
 

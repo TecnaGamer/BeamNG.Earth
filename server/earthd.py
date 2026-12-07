@@ -13707,6 +13707,9 @@ async def main_async(args, restart=None):
                  {4: "one each for the blocks, the road tiles and the far tiles",
                   2: "one for the road tiles; the blocks and the far tiles in the server's own"}.get(
                       procs, "none: everything in the server's own process"))
+    import plmapillary
+    plmapillary.START_TOKEN = plmapillary.read_profile_token(args.user_dir)
+    worker_init = functools.partial(blockworker.init, mapillary_token=plmapillary.token())
     ctx = multiprocessing.get_context("spawn") if args.block_process == "on" and procs > 1 else None
     if ctx is not None and procs > 2:
         for lane in (LANE_REQUEST, LANE_PREFETCH):
@@ -13726,7 +13729,7 @@ async def main_async(args, restart=None):
             block_pools.append((v2_pool(
                 "block", prefetch_procs() if lane == LANE_PREFETCH else 1,
                 v2host.P1 if lane == LANE_PREFETCH else v2host.P0, "block-ahead" if lane == LANE_PREFETCH else "block-req",
-                mp_context=ctx, initializer=blockworker.init,
+                mp_context=ctx, initializer=worker_init,
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on",
@@ -13737,7 +13740,7 @@ async def main_async(args, restart=None):
         if args.near_visual == "detail" and photo_process():
             # requested blocks' photos and stand-ins in a process of their own (Server._base_process / _stand_in)
             photo_pool = poolsmod.RespawningPool(
-                "photo", 1, mp_context=ctx, initializer=blockworker.init,
+                "photo", 1, mp_context=ctx, initializer=worker_init,
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on", None,
@@ -13749,7 +13752,7 @@ async def main_async(args, restart=None):
         # server is over its memory limit, pools.RespawningPool._admit. Never the block lanes, the road tiles, the
         # photos or the late pool: the player's own blocks and the roads under the car wait for those (the late pool:
         # a short-seat block's rebuild a request can join, a live road geotile's retry; Codex r248b P1-3))
-        far_kw = dict(mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
+        far_kw = dict(mp_context=ctx, initializer=worker_init, over_limit_gate=True,
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
@@ -13769,7 +13772,7 @@ async def main_async(args, restart=None):
     road_pool = None
     if ctx is not None and args.roads == "on" and args.road_processes > 0:
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
-            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, mp_context=ctx, initializer=blockworker.init,
+            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, mp_context=ctx, initializer=worker_init,
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
@@ -13780,7 +13783,7 @@ async def main_async(args, restart=None):
     if road_pool is not None:
         def make_fast_pool(n):          # (the saved areas' fast mode: Server.fast_precache)
             return poolsmod.RespawningPool(
-                "fast pre-cache", n, mp_context=ctx, initializer=blockworker.init,
+                "fast pre-cache", n, mp_context=ctx, initializer=worker_init,
                 initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                           args.surface == "on", None, logging.getLogger().level,
                           args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
@@ -13788,7 +13791,7 @@ async def main_async(args, restart=None):
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
         far_bld_pool = poolsmod.RespawningPool(   # far building tiles (blockworker.far_buildings_tile)
-            "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
+            "far building", 1, mp_context=ctx, initializer=worker_init, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
@@ -13796,7 +13799,8 @@ async def main_async(args, restart=None):
     if road_pool is not None and not compact and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
         late_pool = poolsmod.RespawningPool(
-            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
+            "late", latework.processes(), mp_context=ctx,
+            initializer=functools.partial(blockworker.init_late, mapillary_token=plmapillary.token()),
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,

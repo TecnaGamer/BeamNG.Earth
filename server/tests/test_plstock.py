@@ -1,5 +1,6 @@
 """Default signs on the three arms of a roundabout, with and without surveyed designs."""
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -35,6 +36,61 @@ class PolishDefaults(unittest.TestCase):
         expected = dezones._merged(dezones._merged(parts[0], parts[1]), parts[2])
         for actual, stock in zip(plstock._merge_signs(parts), expected):
             np.testing.assert_array_equal(actual, stock)
+
+    def test_sign_cache_pins_resolved_dae_and_retries_stock_fallback(self):
+        import blockworker
+        import plsignart
+        import revisit
+        code = "A-7"
+        original = plstock.template_bytes(code)
+        signs = np.array([[0., 0., 0., 1.]])
+        table = np.array([[0., 0., 2., 2., 0., 1.]])
+        md = SimpleNamespace(highway_signs=SimpleNamespace(version=lambda: "v1"), versions=lambda: {})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = plsignart.folder(tmp) / "pl_a_7_plate.dae"
+            path.parent.mkdir(parents=True)
+            builds = []
+
+            def build(*args):
+                near = plstock.Nearby([], templates=args[-1])
+                stock, mesh = plstock.split(self.frame, signs, table, [code], near, (0., 0.))
+                builds.append("stock" if len(stock) else mesh[3][0])
+                (Path(tmp) / "signs_1_0_0.json").write_text("{}")
+                return "/tile/signs_1_0_0.json", 1
+
+            def visit():
+                blockworker.signs_tile(1, self.frame.lat0, self.frame.lon0, 15, 0, 0, tmp, "/tile", rsigns=True)
+
+            with (mock.patch.object(plstock, "BUNDLED", Path(tmp)),
+                  mock.patch.dict(plstock.os.environ, BNGE_USER_DIR=tmp),
+                  mock.patch.object(plsigns, "supported_codes", return_value=(code,)),
+                  mock.patch.object(plsigns, "covers", return_value=True),
+                  mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir=tmp, md=md)),
+                  mock.patch.object(blockworker, "_ground_rules", return_value="rules"),
+                  mock.patch.object(blockworker, "_signs_tile", side_effect=build),
+                  mock.patch.object(revisit, "ON", True), mock.patch.object(revisit, "SKIP", set())):
+                for content in (None, b"<broken", original, original + b"\n"):
+                    if content is not None:
+                        path.write_bytes(content)
+                    visit()
+                    visit()
+            self.assertEqual(builds[:4], ["stock"] * 4)
+            self.assertEqual(len(builds), 6)  # both valid versions hit on their second visit
+            self.assertNotIn("stock", builds[4:])
+
+    def test_roundabout_posts_clear_the_full_pavement_before_suppressing_signs(self):
+        code = guardrails.polish_groups().index("pl_c_12")
+        # A second road crosses the detected location. The surveyed post must use the safe arm.
+        roads = [("crossing", SimpleNamespace(width=6.), np.array([[-10., 0., 0.], [10., 0., 0.]]), 0.)]
+        observations = [[code, 0., 0., 0., 0.]]
+        for y, expected in ((-5., [(-5., plstock.POST)]), (-3.4, [])):
+            with (mock.patch.object(plstock, "ring_entries", return_value=[[None, 0., y, None, 0.]]),
+                  mock.patch.object(plsigns, "tile_rows", return_value=observations),
+                  mock.patch("islands.ring_fids", return_value=set())):
+                layout = plstock.post_layout(None, self.frame, (-20., -20., 20., 20.), self.ground,
+                                             None, False, False, roads)
+            self.assertEqual([(r[2], guardrails.polish_groups()[r[0]]) for r in layout.rows], expected)
+            self.assertEqual(layout.matched("A-7", 0., y, 0.), bool(expected))
 
     def test_direction_and_role_at_roundabout(self):
         self.assertTrue(self.survey.matched("C-12", 3., 0., 0.))

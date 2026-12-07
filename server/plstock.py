@@ -1,6 +1,7 @@
 """Use the same Polish sign artwork for measured signs and the project's generated sign layers."""
 from collections import defaultdict
 from functools import lru_cache
+import hashlib
 import dmath
 import dnp
 import os
@@ -27,6 +28,8 @@ FURNITURE = {"giveway": "A-7", "stop": "B-20"}
 MATCH_M = 12.
 POST = "pl_a_7_c_12"
 POST_REACH = 20.  # Allow for a detection upstream of the generated shoulder point.
+BUNDLED = (Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1])) /
+           "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/pl_signs")
 
 
 def approach_distance(row, x, y, yaw, reach, lateral, angle):
@@ -44,9 +47,10 @@ def in_country(frame, x, y):
 
 
 class Nearby:
-    def __init__(self, rows, anchors=()):
+    def __init__(self, rows, anchors=(), templates=None):
         import guardrails
         self.rows = rows
+        self.templates = {} if templates is None else templates
         self.items = defaultdict(list)
         groups = guardrails.polish_groups()
         for row in (*rows, *anchors):
@@ -119,9 +123,10 @@ def ring_entries(roads, ring, frame, bounds):
     return sorted(result, key=lambda row: tuple(row[1:3]) + (row[4],))
 
 
-def roundabout_layout(entries, observed, frame, elev):
+def roundabout_layout(entries, observed, frame, elev, pavement=()):
     """A measured circle or an incoming arm owns one assembly. A yield sign alone cannot identify a roundabout."""
     import guardrails
+    import exitsigns
     groups = guardrails.polish_groups()
     circle, priority, stop, pair = (groups.index(g) for g in ("pl_c_12", "pl_a_7", "pl_b_20", POST))
     anchors = list(entries)
@@ -164,7 +169,13 @@ def roundabout_layout(entries, observed, frame, elev):
         at = min((r for r in hits if r[0] != stop),
                  key=lambda r: (r[0] != circle, dmath.hypot(r[1]-anchor[1], r[2]-anchor[2])),
                  default=anchor)
-        x, y, z, yaw = (anchor if i in use_arm_pose else at)[1:5]
+        pose = anchor if i in use_arm_pose else at
+        # Clear the 0.90 m yield plate plus a 0.15 m gap to the pavement edge.
+        if not exitsigns._clear(np.asarray(pose[1:3]), 0.60, pavement):
+            if pose is anchor or not exitsigns._clear(np.asarray(anchor[1:3]), 0.60, pavement):
+                continue
+            pose = anchor
+        x, y, z, yaw = pose[1:5]
         a = dmath.radians(yaw)
         fx, fy = round(dmath.cos(a), 6), round(dmath.sin(a), 6)
         group, height = (circle, plsigns.HEIGHT) if stops else (pair, 3.6)
@@ -244,20 +255,59 @@ def post_layout(md, frame, bounds, elev, context, left_hand, mph, local_roads=()
             import islands
             roads = list(local_roads)
             ring = islands.ring_fids(roads)
+            context = None
     found = plsigns.tile_rows(frame, window, roads, elev, getattr(md, "cache_dir", None), getattr(md, "fetcher", None))
-    return roundabout_layout(ring_entries(roads, ring, frame, window), found, frame, elev)
+    entries = ring_entries(roads, ring, frame, window)
+    import guardrails
+    circle = guardrails.polish_groups().index("pl_c_12")
+    if not entries and not any(row[0] == circle for row in found):
+        return roundabout_layout(entries, found, frame, elev)
+    import exitsigns
+    if context is not None:
+        x, y = np.asarray([r[1:3] for r in (*entries, *found)]).T
+        lat, lon, _ = frame.enu_to_geodetic(x, y, 0.)
+        pavement = exitsigns._outlines(context.pavements(frame, np.c_[lon, lat], left_hand))
+    else:
+        pavement = exitsigns._outlines([(fid, sp, np.asarray(line), sp.width) for fid, sp, line, _ in roads])
+    return roundabout_layout(entries, found, frame, elev, pavement)
+
+
+def template_bytes(code):
+    """Resolve the same bundled or prepared DAE that supplies the display geometry."""
+    import plsignart
+    group = plsigns.group(code)
+    directory = BUNDLED / "cc-by-sa-2.5" if code == "C-9" else BUNDLED
+    file = directory / (group + "_plate.dae")
+    try:
+        return file.read_bytes()
+    except FileNotFoundError:
+        user = os.environ.get("BNGE_USER_DIR")
+        if not user:
+            raise
+        return (plsignart.folder(user) / file.name).read_bytes()
+
+
+def template_inputs():
+    """Pin replacement meshes before the cache lookup so the builder sees the bytes in its key."""
+    sources = {}
+    hashes = []
+    roles = set(ROLES.values())
+    for code in sorted(plsigns.supported_codes()):
+        if code not in roles and not code.startswith("B-33-"):
+            continue
+        try:
+            raw = template_bytes(code)
+        except OSError:
+            raw = None
+        sources[code] = raw
+        hashes.append((code, hashlib.sha256(raw).hexdigest() if raw is not None else None))
+    return sources, hashes
 
 
 @lru_cache(maxsize=128)
-def template(code):
-    """Read the display geometry from the same DAE as the Forest instance, with its original UVs."""
-    import plsignart
+def _parse_template(code, raw):
     group = plsigns.group(code)
-    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    file = root / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/pl_signs" / (group + "_plate.dae")
-    if not file.is_file():
-        file = plsignart.folder(os.environ["BNGE_USER_DIR"]) / file.name
-    mesh = ET.parse(file).find(".//{*}geometry/{*}mesh")
+    mesh = ET.fromstring(raw).find(".//{*}geometry/{*}mesh")
     pos_id = mesh.find("{*}vertices/{*}input").get("source")[1:]
     def array(ident, width):
         elem = mesh.find(f"{{*}}source[@id='{ident}']/{{*}}float_array")
@@ -275,8 +325,19 @@ def template(code):
     return pos, np.vstack(tris), uv, mats, np.concatenate(indices), bottom
 
 
-def replacement(code, row, origin, mount=None):
-    pos, triangles, uv, mats, indices, bottom = template(code)
+def template(code, sources=None):
+    if sources is None:
+        return _parse_template(code, template_bytes(code))
+    if code not in sources:
+        sources[code] = template_bytes(code)
+    raw = sources[code]
+    if raw is None:
+        raise FileNotFoundError(code)
+    return _parse_template(code, raw)
+
+
+def replacement(code, row, origin, mount=None, geometry=None):
+    pos, triangles, uv, mats, indices, bottom = template(code) if geometry is None else geometry
     x, y, zg, zr, tx, ty = row[:6]
     length = dmath.hypot(tx, ty)
     tx, ty = tx / length, ty / length
@@ -302,12 +363,13 @@ def split(frame, signs, table, codes, nearby, origin, stacked=False):
             keep.append(i)
             continue
         try:
-            mount = row[9] if stacked else None
-            part = replacement(code, row, origin, mount)
-        except (OSError, KeyError, ET.ParseError):
+            geometry = template(code, nearby.templates)
+        except (OSError, KeyError, ET.ParseError, AttributeError, IndexError, TypeError, ValueError):
+            import revisit
+            revisit.fault(here=True)
             keep.append(i)
             continue
-        parts.append(part)
+        parts.append(replacement(code, row, origin, row[9] if stacked else None, geometry))
     return table[keep], _merge_signs(parts)
 
 

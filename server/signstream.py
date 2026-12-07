@@ -67,7 +67,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, meshes, dirs_faces=None):
 
 
 def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, widths=None,
-               left_hand=False, mph=True, country=None, dirs=False, rsigns=False, dej=False, towns=None, replacements=()):
+               left_hand=False, mph=True, country=None, dirs=False, rsigns=False, dej=False, towns=None, replacements=(),
+               templates=None):
     source = getattr(md, 'highway_signs', None)
     if source is None:
         return None
@@ -93,7 +94,7 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
     pl = None
     if replacements or (rsigns and plsigns.covers(frame, (x0, y0, x1, y1))):
         import plstock
-        pl = plstock.Nearby(replacements)
+        pl = plstock.Nearby(replacements, templates=templates)
     speeds = _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, speedsigns.style(country, us), dej, towns, pl)
     dir_mesh, dir_faces = (_dirs(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir, vfs_dir, aid,
                                  autobahn=german) if dirs else (None, {}))

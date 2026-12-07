@@ -111,7 +111,7 @@ def cache_parts(frame=None, box=None, rsigns=True, md=None, cache_dir=None):
                 rows = plmapillary.snapshot(key, cache_dir, getattr(md, "fetcher", None))
                 digest.update(json.dumps([list(key), rows], separators=(",", ":")).encode())
             live = digest.hexdigest()
-    return (("pl_signs", "roundabout-post-v2", signature(), live),)
+    return (("pl_signs", "roundabout-post-v3", signature(), live),)
 
 
 def cell(lon, lat):

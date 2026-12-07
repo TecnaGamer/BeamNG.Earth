@@ -494,7 +494,8 @@ local PL_SIGNS = {
   'pl_a_1', 'pl_a_12a', 'pl_a_6b', 'pl_a_6c'
 }
 for _, g in ipairs(PL_SIGNS) do
-  M.CATALOG[g] = { { '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/' .. g .. '_plate', 2.75 } }
+  local folder = g == 'pl_c_9' and 'cc-by-sa-2.5/' or ''
+  M.CATALOG[g] = { { '/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/' .. folder .. g .. '_plate', 2.75 } }
   M.GROUP_MAX_M[g] = 450
   M.ONE_SPELLING[g] = true
 end
