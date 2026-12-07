@@ -117,6 +117,7 @@ local LENS_PROFILE = { lamplens_white = 'LIGHT_WHITE', lamplens_yellow = 'LIGHT_
 M.LANTERN = { range = 20, inner = 65, outer = 150, brightness = 4.0, color = '1 0.68 0.12 1', drop = 0.12, tilt = 0 }
 
 local brightnessScale, glowScale, beamScale = 1, 1, 1
+local lampGlowEnabled
 local lastCheck = -1e9
 local shown = {}         -- material name -> the factor and nits set (set again only when they change)
 local shownMap = {}      -- material name -> the emissive map set (none: its materials.json's, M.MAPS' first)
@@ -173,10 +174,12 @@ local function apply(night, step)
       end
     end
   end
-  if night ~= M.night then
-    -- the lamps' far glow (trees.lua's lampglow group, off by day)
+  local showLampGlow = night and glowScale > 0
+  if showLampGlow ~= lampGlowEnabled then
     local okt, trees = pcall(require, 'beamngEarth/trees')
-    if okt and trees.setGroupEnabled then pcall(trees.setGroupEnabled, { 'lampglow' }, night) end
+    if okt and pcall(trees.setGroupEnabled, { 'lampglow' }, showLampGlow) then
+      lampGlowEnabled = showLampGlow
+    end
   end
   M.night = night
   M.nightStep = night and step or nil
@@ -389,6 +392,7 @@ end
 
 -- A new level or session: the materials are new (applied again at the next check), the lights gone.
 function M.reset()
+  lampGlowEnabled = nil
   M.night, M.nightStep, lastCheck, lastLights, shown, shownMap = nil, nil, -1e9, -1e9, {}, {}
   for _, e in ipairs(pool) do
     local o = scenetree.findObjectById(e.id)

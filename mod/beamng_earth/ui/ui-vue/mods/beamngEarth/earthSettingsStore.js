@@ -576,10 +576,11 @@ export function refresh() {
 
 // The settings file's last failed write, said on the page (settings.lua M.commit: a setting read at the server's start
 // keeps its saved value; Codex r279-flip3 #3: the answer's error was dropped here). Cleared by the next answer.
-export const saveError = ref("")
+const lastSaveError = ref("")
+export const saveError = computed(() => lastSaveError.value || status.value.lampSaveError || "")
 function saveAnswer(name, res) {
-  if (res && typeof res.error === "string" && res.error) saveError.value = `${name}: ${res.error}.`
-  else if (res) saveError.value = ""
+  if (res && typeof res.error === "string" && res.error) lastSaveError.value = `${name}: ${res.error}.`
+  else if (res) lastSaveError.value = ""
 }
 
 export function updateSetting(key) {

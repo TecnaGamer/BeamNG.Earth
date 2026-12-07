@@ -79,9 +79,9 @@ M.SCHEMA = {
     label = 'Tree density' },
   treeDistance = { kind = 'enum', default = 'normal', values = { 'nearest', 'near', 'medium', 'normal', 'far', 'farther', 'max' },
     label = 'Tree draw distance' },
-  streetLampBrightness = { kind = 'number', default = 100, min = 0, max = 100, label = 'Street lamp brightness (%)' },
-  streetLampGlow = { kind = 'number', default = 100, min = 0, max = 100, label = 'Street lamp glow (%)' },
-  streetLampBeam = { kind = 'number', default = 100, min = 50, max = 150, label = 'Street lamp beam width (%)' },
+  streetLampBrightness = { kind = 'number', default = 100, min = 0, max = 100, debounceSave = true, label = 'Street lamp brightness (%)' },
+  streetLampGlow = { kind = 'number', default = 100, min = 0, max = 100, debounceSave = true, label = 'Street lamp glow (%)' },
+  streetLampBeam = { kind = 'number', default = 100, min = 50, max = 150, debounceSave = true, label = 'Street lamp beam width (%)' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -471,6 +471,7 @@ M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass
   'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2', 'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
 M.SAVE_FAILED = 'the settings file could not be written: the change is not kept'
 M._persisted = {}       -- (the RESTART_KEYS values the file holds: as loaded, then as last saved; M.commit)
+local lampSaveIn, lampSaveError
 
 -- The ONE grammar of a saved value, the mod's and the server's (server experimental.py's comment, which this follows;
 -- shared cases mod/tests/fixtures/exp_defaults.json, read by both suites; Codex r279-flip3 #1):
@@ -650,7 +651,14 @@ end
 -- nothing; Codex r279-flip3 #3: set, a preset, the first run's preset and the reset all come here). Returns whether it
 -- was written and the keys put back.
 function M.commit()
-  if M.save() then M.persist(); return true, {} end
+  local pendingLampSave = lampSaveIn ~= nil
+  lampSaveIn = nil
+  if M.save() then
+    lampSaveError = nil
+    M.persist()
+    return true, {}
+  end
+  if pendingLampSave then lampSaveError = 'Street lamp settings could not be saved. They apply until the game closes.' end
   local back = {}
   for _, k in ipairs(M.RESTART_KEYS) do
     if M._persisted[k] ~= nil and values[k] ~= M._persisted[k] then values[k] = M._persisted[k]; back[#back + 1] = k end
@@ -978,8 +986,8 @@ function M.applyAll()
   for _, k in ipairs(M.ORDER) do if k ~= 'hudVisible' then M.apply(k) end end
 end
 
--- Validate, store, save and apply one value. Returns { ok, value, error }.
-function M.set(key, v)
+-- Validate, store and apply one value. The page's lamp sliders share a trailing save.
+function M.set(key, v, fromPage)
   local val, err = M.validate(key, v)
   if val == nil then return { ok = false, error = err, value = values[key] } end
   if key == 'quality' then
@@ -994,6 +1002,11 @@ function M.set(key, v)
   local follows = false
   for _, k in ipairs(M.PRESET_KEYS) do if k == key then follows = true end end
   if follows then values.quality = M.matchingPreset() or 'custom' end     -- (a knob moved: Custom, or the preset it now is)
+  if fromPage and M.SCHEMA[key].debounceSave then
+    lampSaveIn = 0.25
+    M.apply(key)
+    return { ok = true, value = val, quality = values.quality }
+  end
   local saved = M.commit()
   if not saved and M.isRestartKey(key) then
     -- (a setting read at the server's start counts only through the file: not written, the page keeps the last saved
@@ -1050,6 +1063,7 @@ function M.uiState()
   local st = core and core._state and core._state() or nil
   local dev = ext('beamngEarth_dev')
   local status = {
+    lampSaveError = lampSaveError,
     connection = net.state(), lastError = (not net.isConnected()) and net.lastError or nil,
     session = st and st.sessionId, anchorId = st and st.anchorId,
     anchorLat = st and st.anchor and st.anchor.lat, anchorLon = st and st.anchor and st.anchor.lon,
@@ -1106,7 +1120,7 @@ function M.uiState()
     dev = dev and dev.state and dev.state() or nil, hudVisible = ui.visible }
 end
 
-function M.uiSet(key, v) return M.set(key, v) end
+function M.uiSet(key, v) return M.set(key, v, true) end
 
 
 function M.uiReset()
@@ -1775,7 +1789,13 @@ function M.onExtensionLoaded()
   M.applyAll()
 end
 
+local function flushLampSave()
+  if lampSaveIn then M.commit() end
+end
+M.onExit = flushLampSave
+
 function M.onExtensionUnloaded()
+  flushLampSave()
   M.mapOpened(false)
   M.redirectBigMap(false)
 end
@@ -1875,7 +1895,11 @@ local function releaseMap(why)
   if mapCtl then M.mapControls(false) else M.mapHold(false) end
 end
 
-function M.onUpdate()
+function M.onUpdate(dtReal)
+  if lampSaveIn and dtReal then
+    lampSaveIn = lampSaveIn - dtReal
+    if lampSaveIn <= 0 then M.commit() end
+  end
   if mapOpen then keepMapMenuActions() end
   if (mapCtl or mapPaused) and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
     releaseMap(string.format('the map has not asked for %.0f s', os.clock() - mapPolledAt))

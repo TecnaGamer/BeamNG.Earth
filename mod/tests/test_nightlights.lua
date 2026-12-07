@@ -6,6 +6,7 @@ local S = dofile(dir .. '/stubs.lua')
 os.clockhp = function() return 0 end
 
 local nl = require('beamngEarth/nightlights')
+local trees = require('beamngEarth/trees')
 local groups = { 'streetlight', 'lamplens', 'pole' }
 nl.onRows('1:0_0', { { 0, 0, 0, 0 }, { 1, 10, 0, 8 }, { 1, 50, 0, 8 }, { 2, 5, 5, 0 }, { 1, 400, 0, 8 } }, groups)
 nl.onRows('1:1_0', { { 1, 20, 3, 8 } }, groups)
@@ -170,14 +171,22 @@ before = S.calls.reload_Material or 0
 clock = clock + 2; nl.update()
 T.check(mats.bne_bld_facade.fields.emissiveFactor == '0 0 0' and mats.bne_bld_facade.fields.emissiveMap == nl.MAPS.bne_bld_facade[3],
   'by day the glow off, the map not swapped')
+nl.setGlow(0)
+nl.update()
+nl.setGlow(25)
+nl.update()
+T.check(trees.groupOff.lampglow == true, 'raising glow during the day keeps the far halos off')
+nl.setGlow(0)
 core_environment.getLightState = function() return { isNight = true } end
 tod = (20 - 12) / 24                                  -- (the next evening: the evening's map back with the glow)
 clock = clock + 2; nl.update()
+T.check(trees.groupOff.lampglow == true, 'dusk keeps the far halos off at zero glow')
 T.check(mats.bne_bld_facade.fields.emissiveMap == nl.MAPS.bne_bld_facade[1] and nl.status().errors == 0,
   'the evening: its map back')
-for _, percent in ipairs({25, 0, 100}) do
+for _, percent in ipairs({25, 0, 1, 100}) do
   nl.setGlow(percent)
   nl.update()
+  T.check((trees.groupOff.lampglow == true) == (percent == 0), 'nighttime lampglow group at ' .. percent .. '%')
   for _, name in ipairs({'bne_lamp_lens', 'bne_lamp_glow0', 'bne_fr_glass'}) do
     local m = mats[name].fields
     T.near(tonumber(m.emissiveIntensityNits), nl.MATERIALS[name][2] * percent / 100, 1e-6, 'live glow for ' .. name)
