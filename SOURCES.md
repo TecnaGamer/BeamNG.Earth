@@ -156,6 +156,10 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 
 ## Data that comes with the app (no download)
 
+- **City packs' buildings** (opt-in, `BNE_CITY_PACKS`; bundled, no requests while playing): pack `scl`, Santiago de
+  Chile: zones, outlines, parks and supermarkets (OpenStreetMap and Overture Maps) and floors per footprint (Google
+  Open Buildings 2.5D Temporal, https://sites.research.google/gr/open-buildings/). Licences and attribution:
+  `server/data/citypacks/scl/NOTICE.md`.
 - **Country and state borders, big town names** (Natural Earth): the world map.
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.

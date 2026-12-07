@@ -58,7 +58,9 @@ def materials():
     import mergesigns
     import milemarkers
     import speedsigns
-    out = set(buildings.MATERIALS) | set(sidewalks.MATERIALS) | set(EXTRA)
+    import citypackbuildings      # (buildings.MATERIALS lists every shipped pack's: only the enabled packs' are prewarmed)
+    out = (set(buildings.MATERIALS) - set(citypackbuildings.MATERIALS)) | set(citypackbuildings.enabled_materials())
+    out |= set(sidewalks.MATERIALS) | set(EXTRA)
     # the highway signs' (signstream.py)
     out |= set(exitsigns.GUIDE_MATERIALS) | set(milemarkers.MATERIALS) | set(mergesigns.MATERIALS)
     out |= set(speedsigns.MATERIALS)

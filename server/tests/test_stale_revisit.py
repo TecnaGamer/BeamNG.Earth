@@ -19,6 +19,7 @@ import numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import blockcache  # noqa: E402
+import citypackbuildings  # noqa: E402
 import fast  # noqa: E402
 import geodesy  # noqa: E402
 import heightmap  # noqa: E402
@@ -1103,6 +1104,50 @@ class SwapTest(unittest.TestCase):
         self.assertEqual(len([m for m in after if m["type"] == "veg_tile"]), 3)
         self.assertFalse([m for m in after if m["type"] == "veg_drop"])
         self.assertEqual(tr.sent, sent)
+
+
+class CityPackDataTest(unittest.TestCase):
+    """A city pack's tables updated under the same BNE_CITY_PACKS: the items kept before are never a stand-in."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="bnge_stale_pack_")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.addCleanup(revisitpack.reset)
+        self.addCleanup(lambda: setattr(revisit._tl, "stale", None))
+        shutil.copytree(os.path.join(citypackbuildings.ROOT, "scl"), os.path.join(self.d, "packs", "scl"))
+        for p in (mock.patch.multiple(citypackbuildings, ROOT=os.path.join(self.d, "packs"), PACKS=("scl",), ON=True),
+                  mock.patch.dict(os.environ, {"BNE_CITY_PACKS": "scl"})):
+            p.start()
+            self.addCleanup(self._restart)      # (after the patches are undone: cleanups run last first)
+            self.addCleanup(p.stop)
+        self._restart()
+
+    @staticmethod
+    def _restart():
+        """What a new server process reads again."""
+        citypackbuildings._snapshot.cache_clear()
+        citypackbuildings.data_key.cache_clear()
+        _Bump(revisit.SIM_BUMP)._reset()
+
+    def test_changed_tables_are_another_content(self):
+        revisit.register(self.d, now=0.0)
+        k = revisit.key("roadsg", "tile")
+        self.assertTrue(revisit.store(self.d, "roadsg", k, {"a": b"old buildings"}))
+        with _Bump("b"):                        # an update that leaves the pack's tables alone: shown
+            with revisit.stale(revisit.older(self.d, now=1.0)):
+                self.assertEqual(_job(self.d, ("tile",)), {"data": b"old buildings"})
+        with open(os.path.join(self.d, "packs", "scl", "rules.json"), "ab") as f:
+            f.write(b" ")
+        self._restart()
+        with _Bump("b"):
+            self.assertEqual(revisit.older(self.d, now=1.0), [])
+            with revisit.stale(revisit.older(self.d, now=1.0)):
+                self.assertIsNone(_job(self.d, ("tile",)))
+
+    def test_off_the_record_has_no_pack_field(self):
+        self.assertIn("packs", revisit.generation())
+        with mock.patch.object(citypackbuildings, "ON", False):
+            self.assertNotIn("packs", revisit.generation())
 
 
 if __name__ == "__main__":

@@ -1,0 +1,27 @@
+{
+  "id": "scl",
+  "name": "Santiago de Chile",
+  "materials": [
+    "bne_citypack_scl_apt_a", "bne_citypack_scl_apt_b", "bne_citypack_scl_apt_c", "bne_citypack_scl_apt_d",
+    "bne_citypack_scl_bloque", "bne_citypack_scl_casa50", "bne_citypack_scl_church", "bne_citypack_scl_concrete",
+    "bne_citypack_scl_condo", "bne_citypack_scl_facade_apt", "bne_citypack_scl_facade_brick70", "bne_citypack_scl_facade_low",
+    "bne_citypack_scl_facade_mod", "bne_citypack_scl_facade_old", "bne_citypack_scl_low_a", "bne_citypack_scl_low_b",
+    "bne_citypack_scl_low_c", "bne_citypack_scl_low_d", "bne_citypack_scl_metal", "bne_citypack_scl_old_a",
+    "bne_citypack_scl_old_b", "bne_citypack_scl_old_c", "bne_citypack_scl_old_d", "bne_citypack_scl_plaster",
+    "bne_citypack_scl_poblacion", "bne_citypack_scl_roof_flat", "bne_citypack_scl_roof_tile", "bne_citypack_scl_roof_zinc",
+    "bne_citypack_scl_strip", "bne_citypack_scl_super", "bne_citypack_scl_torre", "bne_citypack_scl_trim",
+    "bne_citypack_scl_upkeep_a", "bne_citypack_scl_upkeep_b"
+  ],
+  "trim": "bne_citypack_scl_trim",
+  "flat_roof": {"instead_of": ["bne_citypack_scl_roof_tile"], "look": ["bne_citypack_scl_roof_flat", [0.52, 0.52, 0.52]]},
+  "max_floors": 75,
+  "top_tier": "tower",
+  "stores": {
+    "archetype": {"box": "liber", "big": "jambo"},
+    "fascia": {"liber": [3.95, 5.3, 10.6, 36.0], "jambo": [6.15, 7.65, 17.0, 45.0]},
+    "own_chains": ["lider", "jumbo"],
+    "own_family": "own",
+    "chain_family": "chain",
+    "format_band": {"express": {"band": "super_express", "min_ground_h": 2.9}}
+  }
+}
