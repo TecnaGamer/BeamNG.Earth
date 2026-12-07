@@ -633,7 +633,7 @@ class Vegetation:
                 "urban": self.surface is not None, "dem": dem_id,
                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
         if self._standalone_paths:
-            ident["standalone-paths-v6"] = getattr(self.surface, "urban", None) is not None
+            ident["standalone-paths-v7"] = getattr(self.surface, "urban", None) is not None
         return ident
 
     def _folder(self):
