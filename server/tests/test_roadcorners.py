@@ -164,6 +164,24 @@ class CurbCornerPaintTest(unittest.TestCase):
         far = int(round((32.0 - (hw + 6.0)) * 4)), int(round((hw + 6.0 + 32.0) * 4))
         np.testing.assert_array_equal(photo[far], image[far], "the block's corner beyond the arc: the photo")
 
+    def test_grading_uses_the_shared_mapped_pad(self):
+        import drivefeat
+        import mapcells
+        import roadends
+        from test_grading import FakeMD
+
+        f = features([[(10, 80), (55, 80)]], ["residential"], widths=[(0, 6.)])
+        lat, lon, _ = FRAME.enu_to_geodetic(55., 80., 0.)
+        node = (123, float(lon), float(lat), {"highway": "turning_circle", "diameter": "20"})
+        g = grading._Planner(FRAME, FakeMD(f), flat)
+        with patch.object(drivefeat, "ENDS", True), patch.object(roadends, "_nodes_ll", return_value=[node]), \
+                patch.object(roadcorners, "source", wraps=roadcorners.source) as source:
+            _, plans, _ = g._make_cell_roads(mapcells.cell_of(float(lat), float(lon)))
+        source.assert_called_once()
+        pads = [plan for fid, plan in plans if fid.startswith("drivepad:")]
+        self.assertEqual(len(pads), 1)
+        np.testing.assert_allclose(np.linalg.norm(pads[0].xy - (55., 80.), axis=1), 5., atol=0.001)
+
 
 class PavementCornerTest(unittest.TestCase):
     def test_oneway_highway_corner_keeps_yellow_left_edges(self):

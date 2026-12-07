@@ -339,6 +339,8 @@ class BuildTileTest(unittest.TestCase):
         for cls, general, left, right, expected in (
             ("residential", "separate", None, None, {1: roads.SEPARATE_KERB_W, -1: roads.SEPARATE_KERB_W}),
             ("residential", "", "separate", "no", {1: roads.SEPARATE_KERB_W}),
+            ("residential", "", "separate", None, {1: roads.SEPARATE_KERB_W, -1: roads.SIDEWALK["w"]}),
+            ("residential", "", None, "no", {1: roads.SIDEWALK["w"]}),
             ("living_street", "both", "yes", "separate", {1: roads.SIDEWALK["w"], -1: roads.SEPARATE_KERB_W}),
             ("residential", "both", None, "no", {1: roads.SIDEWALK["w"]}),
             ("residential", "no", None, None, {}),

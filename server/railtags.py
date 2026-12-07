@@ -483,20 +483,24 @@ XSEC_ATTR = "osm_xsec"
 @lru_cache(maxsize=8)
 def _local_xsec_build(path):
     """Pin the manifest from the local --xsec build for this server run."""
-    try:
-        with open(os.path.join(path, "manifest.json"), "rb") as fh:
-            data = fh.read(1_000_001)
-        manifest = json.loads(data) if len(data) <= 1_000_000 else None
-        if isinstance(manifest, dict) and isinstance(manifest.get("built"), str) and manifest["built"]:
-            return hashlib.sha256(data).hexdigest()
-    except (OSError, ValueError):
-        pass
-    log.warning("local lane cross-sections need a readable build manifest in %s", path)
-    return None
+    with open(os.path.join(path, "manifest.json"), "rb") as fh:
+        data = fh.read(1_000_001)
+    manifest = json.loads(data) if len(data) <= 1_000_000 else None
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("built"), str) or not manifest["built"]:
+        raise ValueError("invalid cross-section build manifest")
+    return hashlib.sha256(data).hexdigest()
 
 
 def xsec_identity():
-    return _local_xsec_build(os.path.abspath(XSEC_DIR)) if XSEC_ON and XSEC_DIR else None
+    if not XSEC_ON or not XSEC_DIR:
+        return None
+    try:
+        return _local_xsec_build(os.path.abspath(XSEC_DIR))
+    except (OSError, ValueError) as exc:
+        import revisit
+        revisit.fault()
+        log.debug("local lane cross-section manifest: %s", exc)
+        return None
 
 
 class XsecTable:
@@ -544,10 +548,16 @@ def xsec_table(sh, key):
     if slot not in _XSEC_LOCAL:
         try:
             with gzip.open(os.path.join(XSEC_DIR, str(xy[0]), f"{xy[1]}.json.gz"), "rt", encoding="utf-8") as fh:
-                d = json.load(fh).get("xsec")
+                doc = json.load(fh)
+            if not isinstance(doc, dict) or ("xsec" in doc and not isinstance(doc["xsec"], dict)):
+                raise ValueError("invalid local cross-section shard")
+            d = doc.get("xsec")
             _XSEC_LOCAL[slot] = XsecTable(d) if isinstance(d, dict) else None
-        except (OSError, ValueError):
-            _XSEC_LOCAL[slot] = None
+        except (OSError, EOFError, ValueError, TypeError) as exc:
+            import revisit
+            revisit.fault()
+            log.debug("local lane cross-sections %s: %s", xy, exc)
+            return None
     return _XSEC_LOCAL[slot]
 # OpenStreetMap's lane-level road tags (tools/build_lane_tags.py), attrs osm_<key with ':' as '_'>: the road markings'
 # lane-by-lane data (markings.py). bus:lanes:forward, bus:lanes:backward and psv:lanes join only if the shard has them.
@@ -751,6 +761,8 @@ class LaneTags(Shards):
                      if lon0 - pad <= lo <= lon1 + pad and lat0 - pad <= la <= lat1 + pad]
         feats.__dict__["_sign_nodes"] = found
         if XSEC_ON:             # (the road system's cross-sections: the street tags of the way covering most of a road)
+            import revisit
+            faults = revisit.thread_faults()
             col = np.full(n, None, object)
             xs = xsec_table(sh, key)
             if xs is not None and rec is not None:
@@ -759,6 +771,8 @@ class LaneTags(Shards):
             feats.attrs[XSEC_ATTR] = col
         import roadlanes
         roadlanes.invalidate(feats)
+        if XSEC_ON and revisit.thread_faults() != faults:
+            return False        # the local fallback could not be read, so MapData retries the join
 
 
 def sign_nodes(feats):

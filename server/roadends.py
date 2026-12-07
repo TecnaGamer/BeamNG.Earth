@@ -223,19 +223,3 @@ def grade(pads, plans, frame=None):
         q.rid = grading.road_id(fid)
         out.append((fid, q))
     return out
-
-
-def rows_of(parts, frame):
-    """junctions-style rows [(fid, spec, pts (k, 3), lon)] of a grading cell's parts [(fid, spec, lon/lat ring)]."""
-    got = [(fid, sp, np.asarray(r, np.float64)) for fid, sp, r in parts if len(r) >= 2]
-    if not got:
-        return []
-    ll = np.concatenate([r for _f, _s, r in got])
-    e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
-    out, k = [], 0
-    for fid, sp, r in got:
-        out.append((fid, sp, np.c_[np.asarray(e)[k:k + len(r)], np.asarray(n)[k:k + len(r)], np.zeros(len(r))],
-                    float(np.mean(r[:, 0]))))
-        k += len(r)
-    out.sort(key=lambda row: (row[0], tuple(np.round(row[2][0, :2], 3))))
-    return out
