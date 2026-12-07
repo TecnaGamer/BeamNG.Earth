@@ -160,9 +160,9 @@ def warp(lat, lon):
 
 
 # road surface kind (roads.py) -> material; drawn in this order (paved last: it wins at junctions)
-ROAD_MATERIAL = {"dirt": DIRT, "gravel": LOOSE, "cobble": COBBLE, "paved": ASPHALT,
+ROAD_MATERIAL = {"dirt": DIRT, "gravel": LOOSE, "cobble": COBBLE, "brick": BRICK, "pavers": PAVERS, "paved": ASPHALT,
                  "rock": ROCK, "grass": GRASS}     # rock and grass roads: the ground's own materials (roads.terrain_surface)
-ROAD_ORDER = ("dirt", "gravel", "rock", "grass", "cobble", "paved")
+ROAD_ORDER = ("dirt", "gravel", "rock", "grass", "cobble", "brick", "pavers", "paved")
 
 
 def grid_affine(lat, lon):

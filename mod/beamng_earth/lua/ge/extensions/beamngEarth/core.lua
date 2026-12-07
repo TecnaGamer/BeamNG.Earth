@@ -4570,9 +4570,18 @@ M.onVehicleSwitched = function(oldId, newId, player)
 end
 -- (vehicles spawned / removed, traffic's pooled ones shown / hidden: a slow frame's context in the anonymous summary;
 -- GitHub #594, freezes as traffic despawns)
-M.onVehicleSpawned = function() M._psum.mod.note('spawn') end
-M.onVehicleDestroyed = function() M._psum.mod.note('despawn') end
-M.onVehicleActiveChanged = function(_, active) M._psum.mod.note(active and 'spawn' or 'despawn') end
+M.onVehicleSpawned = function(id)
+  M._psum.mod.note('spawn')
+  if st.inOurLevel and st.anchor then pcall(function() require('beamngEarth/vilniusbus').onVehicleSpawned(id, st.anchor) end) end
+end
+M.onVehicleDestroyed = function(id)
+  M._psum.mod.note('despawn')
+  pcall(function() require('beamngEarth/vilniusbus').onVehicleDestroyed(id) end)
+end
+M.onVehicleActiveChanged = function(id, active)
+  M._psum.mod.note(active and 'spawn' or 'despawn')
+  if active and st.inOurLevel and st.anchor then pcall(function() require('beamngEarth/vilniusbus').onVehicleSpawned(id, st.anchor) end) end
+end
 M.onClientEndMission = onClientEndMission
 M.onExit = function() notePlayerPos(true); if st.inOurLevel then pcall(trees.saveShapes, true) end end           -- the game closing (a crash or a kill: the last periodic one)
 M.onClientPostStartMission = onClientPostStartMission

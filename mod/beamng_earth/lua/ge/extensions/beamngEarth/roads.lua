@@ -1187,6 +1187,7 @@ function M.onGeoTile(msg, currentAnchor, a)
   a = a or anchorObj
   if not a then return false end
   anchorObj = a
+  pcall(function() require('beamngEarth/vilniuslod2').ensureAnchor(a) end)
   local ok, data = true, msg.data
   if type(data) ~= 'table' then ok, data = pcall(jsonDecode, readFile(msg.path) or '') end
   if not ok or type(data) ~= 'table' then
@@ -1220,6 +1221,9 @@ function M.onGeoTile(msg, currentAnchor, a)
       T.onGeoRows('t'..old.gkey, old.gkey, data.talus.items, data.talus.groups, 17,
         old.frame, old.rowPivot or 0, old.anchorObj)
       old.talus = true
+    end
+    if type(data.bld_faces) == 'table' then
+      require('beamngEarth/bldfaces').register(data.bld_faces)
     end
     M.geoStats.kept = M.geoStats.kept + 1
     return true
@@ -1295,6 +1299,9 @@ function M.onGeoTile(msg, currentAnchor, a)
     end
   end
   geoRows(key, t, data)
+  if type(data.bld_faces) == 'table' then
+    require('beamngEarth/bldfaces').register(data.bld_faces)
+  end
   queueGeoParts(key, t, data)
   if M.onKeepupTile then M.onKeepupTile(t, false) end
   M.geoStats.tiles = M.geoStats.tiles + 1
@@ -1988,6 +1995,9 @@ function M.onTile(msg, currentAnchor, a)
   tiles[key].signData = {}
   if type(data.dirs_faces) == 'table' then       -- the direction boards' Materials, before their shape (dirsigns.lua)
     require('beamngEarth/dirsigns').register(data.dirs_faces)
+  end
+  if type(data.bld_faces) == 'table' then        -- baked Vilnius building facade & roof Materials (bldfaces.lua)
+    require('beamngEarth/bldfaces').register(data.bld_faces)
   end
   for _, what in ipairs(M.SIGN_WHATS) do
     local sign = data[what]
@@ -3970,6 +3980,7 @@ function M.clear()
     slotObjGone(id)
   end
   M._resetBuildings()
+  pcall(function() require('beamngEarth/vilniuslod2').clear() end)
   deleteQ = {}
   walkQ, parked = {}, {}
   if collisionDirty then be:reloadCollision(); M.collisionRebuilt() end
@@ -3978,6 +3989,7 @@ end
 -- The level ended: its objects are gone with it.
 function M.reset()
   M._resetBuildings()
+  pcall(function() require('beamngEarth/vilniuslod2').clear() end)
   M._contentObjs = {}
   M.swapCancel()            -- (a generation swap's tiles and parts go with the level)
   for _, t in pairs(tiles) do sea.release(t.waterguard) end

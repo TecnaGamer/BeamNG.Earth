@@ -100,6 +100,23 @@
                  "e": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]]},
       "networks": [{"network": "bg:motorway", "plate": "a"}, {"network": "bg:national", "ref": "^\\d{1,2}$", "plate": "n"},
                    {"network": "e-road", "plate": "e"}]
+    },
+    "LT": {
+      "verified": false,
+      "board": {"freeway": {"bg": [0, 110, 60], "ink": [255, 255, 255], "trim": [255, 255, 255]},
+                "road":    {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]},
+                "urban":   {"bg": [255, 255, 255], "ink": [0, 0, 0], "trim": [0, 0, 0]}},
+      "plates": {"a": [0, [196, 30, 36], [255, 255, 255], [255, 255, 255]],
+                 "k": [0, [255, 205, 0], [0, 0, 0], [0, 0, 0]],
+                 "r": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
+                 "e": [0, [0, 128, 64], [255, 255, 255], [255, 255, 255]]},
+      "networks": [
+        {"network": "lt:national", "ref": "^A\\d", "plate": "a"},
+        {"network": "lt:national", "plate": "k"},
+        {"network": "lt:regional", "plate": "k"},
+        {"network": "lt:local", "plate": "r"},
+        {"network": "", "ref": "^A\\d{1,2}$", "plate": "a"},
+        {"network": "e-road", "plate": "e"}]
     }
   }
 }

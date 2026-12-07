@@ -1128,7 +1128,7 @@ M.REGIONS = {
     'ME', 'MK', 'RS', 'XK', 'MD', 'UA', 'BY', 'FO', 'GI', 'IM', 'JE', 'GG' },
   asiaPacific = { 'JP', 'KR', 'TW', 'HK', 'MO', 'SG', 'MY', 'TH', 'ID', 'PH', 'AU', 'NZ' },
 }
-M.COUNTRY_NAMES = { US = 'United States', DE = 'Germany', IT = 'Italy', FR = 'France', JP = 'Japan' }   -- (countryRef)
+M.COUNTRY_NAMES = { US = 'United States', DE = 'Germany', IT = 'Italy', FR = 'France', JP = 'Japan', LT = 'Lithuania' }   -- (countryRef)
 M.GROUP_SIZE = 40       -- vehicles drawn for the traffic's pool
 local regionOfCountry = {}
 for region, list in pairs(M.REGIONS) do for _, cc in ipairs(list) do regionOfCountry[cc] = region end end
@@ -1164,7 +1164,7 @@ M.POLICE_GROUP_SIZE = 10
 function M.policeGroupParams(cc, getSetting)
   local region = M.regionOf(cc)
   if not region then return nil end
-  local allMods = getSetting and getSetting('trafficAllowMods') and true or false
+  local allMods = (getSetting and getSetting('trafficAllowMods') and true or false) or string.upper(cc) == 'LT'
   local params = { filters = { Type = { car = 1, truck = 0.6 }, Region = { [region] = 1, default = 1 },
     ['Config Type'] = { police = 1 } }, country = M.COUNTRY_NAMES[string.upper(cc)] or 'default', maxYear = 0,
     minPop = 0, allConfigs = true, allMods = allMods, modelPopPower = 1, configPopPower = 1 }

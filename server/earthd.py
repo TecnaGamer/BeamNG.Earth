@@ -3920,7 +3920,8 @@ class Server:
                     items=items, origin=(x0, y0))
                 custom_entries = _baked_entries
             bld, _ = buildingsmod.road_tile(anchor.frame, tx, ty, self.mapdata, elev, None, None,
-                                            items, entries=_baked_entries, radii=_baked_radii)
+                                            items, out_dir=self.out_dir, vfs_dir=self.vfs_dir,
+                                            entries=_baked_entries, radii=_baked_radii)
             garage_sound = buildingsmod.garage_sound_boxes(items, *roadsmod.tile_bbox(tx, ty)[:2],
                                                            roadsmod.SOUND_GARAGE)
             oil_wells = oilwells.tile_wells(anchor.frame, tx, ty, elev)     # (the mod's pump jacks)

@@ -1,0 +1,6 @@
+numpy>=1.26
+Pillow>=10.0
+scipy>=1.11
+pyproj>=3.6
+opencv-python-headless>=4.9
+laspy[lazrs]>=2.5

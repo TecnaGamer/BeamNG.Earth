@@ -31,6 +31,8 @@
                     "warn.double_left", "warn.roundabout", "mand.roundabout", "warn.signals", "info.oneway",
                     "warn.narrow_both", "warn.side_right", "warn.side_left", "mand.bicycle", "info.bus_stop",
                     "info.parking"],
+           "order": ["priority", "warning", "prohibition", "mandatory", "information"]},
+    "LT": {"atlas": "vienna_w", "lateral": [0.5, 1.2], "mount": [2.0, 1.5], "gap_m": [10, 20], "max_on_pole": 3,
            "order": ["priority", "warning", "prohibition", "mandatory", "information"]}
   },
   "rules": ["reg.no_entry", "info.dead_end", "info.crossing_right", "warn.curve_right", "warn.curve_left",

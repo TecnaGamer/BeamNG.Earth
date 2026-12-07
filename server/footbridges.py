@@ -127,8 +127,20 @@ def deck(xy, zg, crossers):
     road = _over_roads(xy, crossers)
     if (room[mid & road] < CLEAR_ROAD_M).any():
         return None                 # (a slab across a carriageway at its level)
-    if (z[mid] < zg[mid] - BURIED_M).any() or room[mid].max() < CLEAR_GROUND_M:
-        return None                 # (in the ground: the elevation's own bridge, a hill; or nothing under it)
+    # Allow arched/river bridges whose approach embankments rise slightly above the straight chord
+    buried = mid & (z < zg - BURIED_M)
+    if buried.any():
+        if room[mid].max() >= 3.0 and (s[buried].max() < 30.0 or s[buried].min() > L - 30.0 or buried.mean() < 0.25):
+            # Gently lift the chord over the embankment approaches (keeping ends pinned at zg[0], zg[-1])
+            need = np.maximum(0.0, (zg + 0.15) - z)
+            need[0] = 0.0
+            need[-1] = 0.0
+            z = z + need
+            room = z - DECK_D - zg
+        else:
+            return None             # (in the ground: the elevation's own bridge, a hill)
+    if room[mid].max() < CLEAR_GROUND_M:
+        return None                 # (nothing under it)
     return z
 
 

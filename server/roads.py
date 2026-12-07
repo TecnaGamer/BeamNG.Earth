@@ -162,17 +162,49 @@ def terrain_surface(spec):
     return None
 
 
+# Smooth flat-topped pavers (Gedimino pr., renovated streets) vs red bricks vs rough Old Town cobblestones
+SMOOTH_PAVER_SURFS = {
+    "paving_stones", "paver", "pavers", "paver_blocks", "interlocking",
+    "interlocking_pavers", "interlocking_stones", "block_pavers", "paving_stone",
+    "flagstone", "flagstones", "tiles", "stone", "stones",
+}
+BRICK_SURFS = {"bricks"}
+SMOOTH_PAVER_LOOK = {"m": "italy_sidewalk_tiles", "tl": 2.5, "p": 20, "strip": 2.5}
+BRICK_LOOK = {"m": "bne_sidewalk_brick", "tl": 2.5, "p": 20, "strip": 2.5}
+
+
+def _cobble_subtype(spec):
+    """Distinguish smooth flat pavers ('pavers'), red brick ('brick'), and bumpy Old Town setts/cobbles ('cobble')."""
+    if spec.surf in BRICK_SURFS:
+        return "brick"
+    if spec.surf in SMOOTH_PAVER_SURFS or (spec.surf == "sett" and spec.cls in ("primary", "secondary", "trunk")):
+        return "pavers"
+    return "cobble"
+
+
 def surface_material_kind(spec):
-    """The material the ground under a spec is painted with (surface.py): 'rock' / 'grass' for those surfaces, else
-    the spec's kind (paved, cobble, gravel, dirt)."""
-    return terrain_surface(spec) or spec.kind
+    """The material the ground under a spec is painted with (surface.py): 'rock' / 'grass' for those surfaces,
+    'pavers' / 'brick' / 'cobble' for stone/brick streets, else the spec's kind (paved, gravel, dirt)."""
+    ts = terrain_surface(spec)
+    if ts is not None:
+        return ts
+    if spec.kind == "cobble":
+        return _cobble_subtype(spec)
+    return spec.kind
 
 
 def look_of(spec, fid=None):
-    """A spec's road look: gridmap v2's concrete for a `surface=concrete` street, a dirt or gravel strip (DIRT_LOOK:
-    texture length its aspect times the width, one variation per road id fid), else its kind's (LOOK)."""
+    """A spec's road look: gridmap v2's concrete for a `surface=concrete` street, smooth pavers or red brick for
+    those stone surfaces, a dirt or gravel strip (DIRT_LOOK), else its kind's (LOOK)."""
     if spec.kind == "paved" and spec.surf == "concrete":
         return CONCRETE
+    if spec.kind == "cobble":
+        sub = _cobble_subtype(spec)
+        if sub == "pavers":
+            return SMOOTH_PAVER_LOOK
+        if sub == "brick":
+            return BRICK_LOOK
+        return LOOK["cobble"]
     look = DIRT_LOOK.get(spec.kind) if DIRT_STRIPS else None
     if look is None:
         return LOOK[spec.kind]
@@ -15440,7 +15472,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     for k_road, (fid, spec, pts, _) in enumerate(roads):
         # the carriageway painted into the ground (surface.photo_roads); a dirt or gravel road's strip over it
         # (DIRT_LOOK)
-        if ROADS_IN_GROUND and not (DIRT_STRIPS and spec.kind in DIRT_LOOK):
+        if ROADS_IN_GROUND and not (DIRT_STRIPS and spec.kind in DIRT_LOOK) and spec.kind != "cobble":
             continue
         if rough(spec):
             continue
@@ -17721,6 +17753,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
         import buildings
         x0, y0, _, _ = tile_bbox(tx, ty)
         meshes = bld[0] if isinstance(bld[0], list) else [bld[0]]
+        if not meshes:
+            data["bldNone"] = True
         for k, mesh in enumerate(meshes[:BLD_PARTS_MAX]):   # under the engine's 16-bit index limit each
             what = "bld" if k == 0 else f"bld{k + 1}"
             shape = f"bld_{aid}_{tx}_{ty}.cdae" if k == 0 else f"bld_{aid}_{tx}_{ty}_{k + 1}.cdae"
@@ -17732,6 +17766,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
             buildings.write(os.path.join(out_dir, shape), bld[2], collision_only=True)
             data["bldcol"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
             boxes["bldcol"] = bld[1]
+        if len(bld) > 3 and bld[3]:
+            data["bld_faces"] = bld[3]
     if boxes:
         data["colliders"] = boxes
     if wires:                       # utility pole wires (furniture.wire_mesh), render-only

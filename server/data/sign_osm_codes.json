@@ -35,6 +35,23 @@
       "verified": ["B2", "P2", "P3", "P4", "P6", "IP6", "A8", "A12"],
       "plates": "^E\\d+[a-z]*$"
     },
-    "UA": {"codes": {}, "verified": []}
+    "UA": {"codes": {}, "verified": []},
+    "LT": {
+      "codes": {"101": "warn.curve_right", "102": "warn.curve_left", "103": "warn.double_right",
+                "104": "warn.double_left", "117": "warn.slippery", "118": "warn.bump",
+                "120": "warn.narrow_both", "125": "warn.crossroads", "126": "warn.roundabout",
+                "127": "warn.signals", "130": "warn.pedestrians", "131": "warn.children",
+                "132": "warn.cyclists", "135": "warn.animals", "140": "warn.roadworks", "145": "warn.danger",
+                "201": "prio.main_road", "202": "prio.main_road_end", "203": "prio.give_way",
+                "204": "prio.stop", "205": "prio.oncoming",
+                "301": "reg.no_entry", "302": "reg.no_vehicles", "325": "reg.no_overtaking",
+                "326": "reg.no_overtaking_end", "332": "reg.no_stopping", "333": "reg.no_parking",
+                "409": "mand.roundabout", "411": "mand.bicycle", "412": "mand.pedestrian",
+                "501": "info.motorway", "502": "info.motorway_end", "503": "info.oneway",
+                "528": "info.parking", "533": "info.crossing_right", "540": "info.dead_end",
+                "552": "info.living_street", "553": "info.living_street_end"},
+      "verified": [],
+      "plates": "^8\\d{2}$"
+    }
   }
 }

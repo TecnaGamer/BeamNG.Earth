@@ -748,6 +748,8 @@ class Dem:
         self.hkdtm = (hkdtmmod.HkDtm(hklidar.at(os.path.dirname(cache_dir), self.fetcher)) if hkdtmmod.ON
                       else None)
         self.hkdtm_served = set()       # tile keys with Hong Kong's LiDAR heights in them
+        self.local_dem_dir = os.environ.get("BNE_LOCAL_DEM_DIR", "").strip()
+        self.local_dem_served = set()   # tile keys blended with local Terrarium tiles
         self._mem_raw = OrderedDict()   # (src name, z, x, y) -> bytes not written to disk (MEM_RAW_BYTES)
         self._mem_raw_bytes = 0
         self._mem_miss = OrderedDict()  # (src name, z, x, y) -> 404s not written to disk (MEM_MISSES)
@@ -915,6 +917,39 @@ class Dem:
                 self.hkdtm_served.add(key)
         return out
 
+    def _local_dem_path(self, z, x, y):
+        """Return path to a local Terrarium override tile (.webp or .png) if present, else None."""
+        if not self.local_dem_dir:
+            return None
+        for ext in ("webp", "png"):
+            p = os.path.join(self.local_dem_dir, str(z), str(x), f"{y}.{ext}")
+            if os.path.isfile(p):
+                return p
+        return None
+
+    def _local_dem(self, key, a):
+        """Blend local Terrarium override tile into heights a when BNE_LOCAL_DEM_DIR provides one."""
+        if a is None or not self.local_dem_dir:
+            return a
+        p = self._local_dem_path(*key)
+        if p is None:
+            return a
+        try:
+            with open(p, "rb") as f:
+                h = decode_terrarium(f.read(), TILE)
+        except (OSError, ValueError) as e:
+            log.debug("localdem %s: %s", key, e)
+            return a
+        ok = np.isfinite(h) & (h > -1000.0)
+        if not ok.any():
+            return a
+        out = self._blend(key, a, h, ok)
+        if out is not a:
+            self._count("localdem:tile")
+            with self._lock:
+                self.local_dem_served.add(key)
+        return out
+
     def _blend(self, key, a, h, ok):
         """Tile key's heights a with lidar heights h put in where ok, their edges feathered into a over
         HRDEM_FEATHER_M (a new array; a itself where there are none off its sea)."""
@@ -1053,6 +1088,10 @@ class Dem:
         if idx.get(_tile_xy(lat, lon, COVERAGE_ZOOM), GLOBAL_ZOOM) > GLOBAL_ZOOM:
             return False
         if (self.lidarbc is not None or HRDEM_NEAR) and hrdemmod.in_bounds(GLOBAL_ZOOM, *_tile_xy(lat, lon, GLOBAL_ZOOM)):
+            return False
+        if self.local_dem_dir and (
+                self._local_dem_path(FINE_ZOOM, *_tile_xy(lat, lon, FINE_ZOOM)) is not None
+                or self._local_dem_path(MAX_ZOOM, *_tile_xy(lat, lon, MAX_ZOOM)) is not None):
             return False
         return True
 
@@ -1651,7 +1690,8 @@ class Dem:
         # (made with the opt-in Canadian lidar, the settings page's Experimental switch: BNE_LIDARBC's own files and
         # its bias, BNE_HRDEM_NEAR's whole HRDEM. Their tiles apart: off, the mirror's tiles as before)
         hk += ("b" if getattr(self, "lidarbc", None) is not None else "") + \
-            ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "")
+            ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "") + \
+            ("l" if self._local_dem_path(z, x, y) is not None else "")
         return os.path.join(self.cache_dir, "decoded", f"v{DECODED_VERSION}m{MIRROR_GEN}",
                             _source_cache_id(self.release, self.cdn_release is not None),
                             f"g{int(self.ground_filter)}{hk}", str(z), str(x),
@@ -1817,7 +1857,7 @@ class Dem:
         return None
 
     def _make_tile(self, key):
-        return self._hongkong(key, self._canada(key, self._make_tile0(key)))
+        return self._local_dem(key, self._hongkong(key, self._canada(key, self._make_tile0(key))))
 
     def _make_tile0(self, key):
         fast.require(678, "DEM source selection")
@@ -2117,7 +2157,7 @@ class Dem:
                 key = (z, k[0] % n, k[1])
                 got = memo.get(key)
                 if got is None:
-                    got = os.path.exists(self._path(MAPTERHORN, *key))
+                    got = os.path.exists(self._path(MAPTERHORN, *key)) or self._local_dem_path(*key) is not None
                     if len(memo) > 65536:
                         memo.clear()
                     memo[key] = got
