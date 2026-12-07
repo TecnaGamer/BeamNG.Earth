@@ -2505,7 +2505,7 @@ class ModelBridgeTest(unittest.TestCase):
         return (P, np.zeros((len(P), 2)), np.array(T, np.int64), None, [(None, None, None, False, None)],
                 np.zeros(len(T), np.int64))
 
-    def _bake(self, **patches):
+    def _bake(self, *, approaches=None, bridge_inputs=None, **patches):
         custom = [{"id": 22, "xy": (10.0, 10.0)}]
         ground = lambda la, lo: np.zeros(np.shape(la))
         res = {"shape": "threedmr_22.cdae", "texture": None, "material": "threedmr_22", "has_alpha": False,
@@ -2521,7 +2521,8 @@ class ModelBridgeTest(unittest.TestCase):
                 with mock.patch.multiple("threedmr", **patches) if patches else mock.patch("os.sep", os.sep):
                     entries, radii, _b = bld._custom_tile_entries(
                         self.f, custom, ground, out, "/temp/beamngEarth/s1",
-                        road_ends={22: [(-80.0, 10.0, 1.0), (100.0, 10.0, 2.0)]})
+                        road_ends={22: [(-80.0, 10.0, 1.0), (100.0, 10.0, 2.0)]},
+                        road_approaches=approaches, bridge_inputs=bridge_inputs)
                 files = sorted(os.listdir(out))
         return entries, write_model, fault, files
 
@@ -2542,6 +2543,16 @@ class ModelBridgeTest(unittest.TestCase):
         self.assertEqual([(e["shape"].rsplit("/", 1)[1], e.get("col", True)) for e in entries],
                          [("threedmr_22.cdae", True)])
         fault.assert_called()
+
+    def test_a_missing_approach_kernel_keeps_the_standard_deck_collider(self):
+        inputs = []
+        approaches = {22: [(-90., 10., 8., "road_asphalt", np.array([[-90., 10., 0.], [-120., 10., 0.]]))]}
+        entries, _write, fault, files = self._bake(
+            approaches=approaches, bridge_inputs=inputs, bridge_approach_available=lambda: False)
+        self.assertEqual(inputs, [])
+        self.assertFalse(entries[0]["col"])
+        self.assertIn("threedmr_22_deck.cdae", files)
+        fault.assert_not_called()
 
     def test_stub_chunks_under_the_model_left_out(self):
         fps = [(self.FP, (0.0, 0.0), 22)]
@@ -2648,6 +2659,9 @@ class ModelBridgeAlignTest(unittest.TestCase):
             self.assertEqual(lines.call_count, 2, "a map cell not had: asked again")
             self.assertEqual(bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: []), (x, y))
             self.assertEqual(lines.call_count, 2, "the other tiles take the same answer")
+            bld.bridge_align(f, self.FP, (100.0, 50.0), key, lambda k: [], revision="new OSM record")
+            bld.bridge_align(f, dict(self.FP, du=self.FP["du"] + 1.), (100.0, 50.0), key, lambda k: [])
+            self.assertEqual(lines.call_count, 4, "both a source change and a footprint change invalidate the memo")
         bld._ALIGN_MEMO.clear()
         custom = [{"id": 54, "xy": (100.0, 50.0), "source": "api"}, {"id": 52, "xy": (0.0, 0.0)},
                   {"id": 54, "xy": (1.0, 1.0), "local": {"file": "x.stl"}}]

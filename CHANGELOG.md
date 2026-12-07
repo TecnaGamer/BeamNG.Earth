@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Improved
+- Imported road bridges can follow the mapped carriageway down to the terrain, including bends and lane markings.
+
 ## 1.11.2 beta (2026-12-06)
 
 **TLDR: which file do I need?**
