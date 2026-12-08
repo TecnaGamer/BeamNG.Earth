@@ -236,6 +236,21 @@ def _source(layer, release):
     return "chm", maprasters.CHM_RELEASE + ("-bc" if maprasters.BC_CANOPY else "")
 
 
+def _mode_ok(layer, arrays):
+    """False for a canopy cell with LidarBC's blended in read without BNE_BC_CANOPY: such cells were written to the
+    plain folder before the "-bc" one (_source; Codex r384-vegkey r2 P1). It is built again (and written over)."""
+    if layer != "canopy" or maprasters.BC_CANOPY:
+        return True
+    try:
+        return json.loads(str(arrays["provenance"])).get("id") != LIDAR_CANOPY["id"]
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return True
+
+
+def _if_mode_ok(layer, arrays):
+    return arrays if arrays is not None and _mode_ok(layer, arrays) else None
+
+
 def _cip_layer(layer):
     """Is the layer taken from its CIP cell (cip.py) when it has one? Not the canopy with LidarBC's blended in: the
     CIP cells hold Meta / WRI's alone."""
@@ -1243,7 +1258,7 @@ class MapData:
         arrays)."""
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None:
+            if got is not None and _mode_ok(layer, got):
                 return got
         if layer in VECTOR_LAYERS:
             # the roads' OpenStreetMap tag shard tile is fetched alongside Overture's (each half a fresh cell's wait),
@@ -1691,16 +1706,16 @@ class MapData:
         key = _key(key)
         path = self.path(key, layer)
         arrays = self._mirror_load(path)
-        if arrays is not None:
+        if arrays is not None and _mode_ok(layer, arrays):
             return arrays, True
         arrays = self._load(path)
-        if arrays is not None:
+        if arrays is not None and _mode_ok(layer, arrays):
             return self._mirrored(key, layer, path, arrays), True
         if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
-            if got is not None:
+            if got is not None and _mode_ok(layer, got):    # (a CIP built with LidarBC's blend: from the sources)
                 return got, True
         # (the tiles failed less than STAND_IN_S ago: the fallback's outcome again, a stand-in still; the tiles' file,
         # once there, is read above before this)
@@ -1709,7 +1724,7 @@ class MapData:
             return got, False
         with self._key_lock(key, layer):
             # another thread, or another of the server's processes (xproc), built it meanwhile
-            arrays, mine = xproc.once(path + ".lock", lambda: self._load(path), BUILD_WAIT_S, kind)
+            arrays, mine = xproc.once(path + ".lock", lambda: _if_mode_ok(layer, self._load(path)), BUILD_WAIT_S, kind)
             if arrays is not None:
                 self._stand_in_drop(path)
                 return self._mirrored(key, layer, path, arrays), True

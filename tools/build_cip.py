@@ -73,6 +73,11 @@ import cip  # noqa: E402
 import quality  # noqa: E402
 import fast  # noqa: E402
 import mapcells  # noqa: E402
+import maprasters  # noqa: E402
+
+# (a CIP cell's canopy is Meta / WRI's alone, whatever BNE_BC_CANOPY says: the players' MapData takes no canopy from a
+# CIP cell in that mode, mapdata._cip_layer, and reads it as Meta / WRI's otherwise; Codex r384-vegkey r2 P1)
+maprasters.BC_CANOPY = False
 
 N = 1 << cip.ZOOM
 VECTOR = ("roads", "connectors", "buildings", "water", "land_use", "infrastructure", "building_parts", "places",

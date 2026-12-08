@@ -631,49 +631,94 @@ class CellKeyTest(unittest.TestCase):
             self.assertNotEqual(self.path(), base)
         self.assertEqual(self.path(), base)
 
-    def test_file_moves_with_the_aerials_road_surface_verdicts(self):
-        # (Codex r384-vegkey P1: a verdict learned on one drive changes a road's width and sidewalks on the next start)
+    @staticmethod
+    def long_road(cls="residential"):
+        """A road layer of one segment whose first point is three cells west of KEY and which crosses KEY (a segment is
+        kept whole in every cell it touches: its home cell, its first point's, any distance away)."""
+        import mapgeom
+        w = mapcells.CellKey(KEY.z, KEY.x - 3, KEY.y).bounds()
+        b = KEY.bounds()
+        lat = (b[1] + b[3]) / 2
+        pts = [((w[0] + w[2]) / 2, lat), ((b[0] + b[2]) / 2, lat)]
+        rt = lambda dt: mapgeom.RuleTable(np.zeros(0, np.int32), np.zeros(0, dt), np.zeros(0, np.float32),  # noqa: E731
+                                          np.zeros(0, np.float32))
+        return mapgeom.Features(
+            layer="roads", ids=np.array(["long"]), kind=np.full(1, mapgeom.LINE, np.uint8),
+            part_off=np.array([0, 1], np.int64), ring_off=np.array([0, 1], np.int64),
+            coord_off=np.array([0, 2], np.int64), lonlat=np.array(pts, np.float64),
+            attrs={"class": np.array([cls]), "subtype": np.array(["road"])},
+            rules={"surface": rt("<U32"), "width": rt(np.float32), "level": rt(np.float32), "flags": rt("<U8"),
+                   "subclass": rt("<U8")})
+
+    def test_rs_cells_follow_a_roads_home_any_distance_away(self):
+        # (Codex r384-vegkey r2 P1: a 5 x 5 ring round the cell missed a segment whose first point is further)
+        from unittest import mock
+        import roadsurf
+        far = str(mapcells.CellKey(KEY.z, KEY.x - 3, KEY.y))
+        with mock.patch.object(roadsurf, "ON", True):
+            self.assertEqual(veg.rs_cells([None, self.long_road()]), [far])
+            self.assertEqual(veg.rs_cells([self.long_road("primary")]), [], "a class the aerial does not judge")
+        with mock.patch.object(roadsurf, "ON", False):
+            self.assertEqual(veg.rs_cells([self.long_road()]), [])
+
+    def test_kept_cell_rebuilt_when_its_roads_verdicts_move(self):
+        # (Codex r384-vegkey P1, r2 P1: a verdict learned on one drive changes a road's width and sidewalks on the next
+        # start; the road's home cell is three cells away)
         import json
         import os
         from unittest import mock
         import roadsurf
         store = os.path.join(self.tmp.name, "rs")
+        far = mapcells.CellKey(KEY.z, KEY.x - 3, KEY.y)
+        real = veg.rs_cells
         with mock.patch.object(roadsurf, "ON", True), mock.patch.object(roadsurf, "cache_dir", lambda: store), \
                 mock.patch.object(roadsurf, "t0", lambda: float("inf")), \
-                mock.patch.object(roadsurf, "_entries", {}), mock.patch.object(roadsurf, "_digests", {}):
-            v = veg.Vegetation(self.md(), self.tmp.name)
-            base = v._path(KEY.x, KEY.y)
-            self.assertEqual(base, self.path(), "no verdicts: the plain name")
+                mock.patch.object(roadsurf, "_entries", {}), mock.patch.object(roadsurf, "_digests", {}), \
+                mock.patch.object(veg, "rs_cells", lambda layers: real([self.long_road()])):
 
-            def verdict(dx, dy, kind):
-                cell = mapcells.CellKey(KEY.z, KEY.x + dx, KEY.y + dy)
-                p = roadsurf._path(cell)
+            def verdict(kind):
+                p = roadsurf._path(far)
                 os.makedirs(os.path.dirname(p), exist_ok=True)
                 with open(p, "w") as fh:
-                    json.dump({"v": {"w1": [kind, 1.0]}}, fh)
+                    json.dump({"v": {"long": [kind, 1.0]}}, fh)
                 roadsurf._entries.clear()
                 roadsurf._digests.clear()
-            verdict(3, 0, roadsurf.UNPAVED)
-            self.assertEqual(v._path(KEY.x, KEY.y), base, "three cells away: no road of the cell's has its home there")
-            verdict(-2, 2, roadsurf.UNPAVED)       # (a neighbour's road whose first point is one ring further)
-            got = v._path(KEY.x, KEY.y)
-            self.assertNotEqual(got, base)
-            self.assertEqual(os.path.dirname(got), os.path.dirname(base), "the file's name, the folder the same")
-            verdict(-2, 2, roadsurf.PAVED)
-            self.assertNotIn(v._path(KEY.x, KEY.y), (base, got))
-            self.assertEqual(v.cell_ident(KEY), (os.path.basename(os.path.dirname(os.path.dirname(got))),
-                                                 os.path.basename(v._path(KEY.x, KEY.y))[len(str(KEY.y)):-4]))
+
+            def builds():
+                v = veg.Vegetation(self.md(), self.tmp.name)
+                real_build, n = v._build, []
+                v._build = lambda x, y: n.append(1) or real_build(x, y)
+                it = v.cell(KEY)
+                return len(n), it, v
+            n, it, v = builds()
+            self.assertEqual(n, 1)
+            self.assertEqual(v._path(KEY.x, KEY.y), self.path(), "the verdicts not in the file's name")
+            self.assertEqual(veg.Vegetation.rs_of(it), ([str(far)], ""))
+            self.assertEqual(builds()[0], 0, "the same verdicts: the kept file")
+            verdict(roadsurf.UNPAVED)
+            n, it, _ = builds()
+            self.assertEqual(n, 1, "a verdict learned since at the road's home: built again")
+            tag = veg.Vegetation.rs_of(it)[1]
+            self.assertTrue(tag.startswith("rs"))
+            n, it, _ = builds()
+            self.assertEqual((n, veg.Vegetation.rs_of(it)), (0, ([str(far)], tag)), "kept with the new verdicts")
+            verdict(roadsurf.PAVED)
+            self.assertEqual(builds()[0], 1)
 
     def test_short_cell_not_ready_past_its_retry(self):
         # (Codex r384-vegkey P2: the warm thread and genground's build_soon skipped a short cell kept in memory)
         from unittest import mock
         v = veg.Vegetation(self.short_md("water"), self.tmp.name)
+        self.assertIsNone(v.peek(KEY), "nothing built")
         v.cell(KEY)
         self.assertTrue(v.ready(KEY), "served meanwhile")
+        self.assertTrue(v.is_short(KEY), "genground keeps its photo pending")
+        self.assertIsNotNone(v.peek(KEY))
         with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
             self.assertFalse(v.ready(KEY), "to be built again")
         w = veg.Vegetation(self.md(), self.tmp.name)
         w.cell(KEY)
+        self.assertFalse(w.is_short(KEY))
         with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
             self.assertTrue(w.ready(KEY), "a whole cell stays ready")
 

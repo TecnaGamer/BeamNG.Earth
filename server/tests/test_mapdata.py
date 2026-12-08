@@ -771,6 +771,27 @@ class RasterLayerTest(Sources, SmallBlocks, unittest.TestCase):
         np.testing.assert_array_equal(ch.data, mf.canopy_value(cc, rr))
         self.assertLessEqual(t.count("dataforgood"), 1 + 4)   # header + at most one read per row of 4 tiles
 
+    def test_legacy_blended_canopy_not_read_without_bc(self):
+        # (Codex r384-vegkey r2 P1: BNE_BC_CANOPY once wrote LidarBC's blend to the plain folder; without the switch it
+        # was read there as Meta / WRI's, under the default key)
+        cache = os.path.join(self.tmp, "cache")
+        md, _ = self.mapdata(cache=cache)
+        arrays, _ = md.layer_arrays(mf.CELL, "canopy")
+        base = np.array(arrays["data"])
+        path = md.path(mf.CELL, "canopy")
+        blended = {k: np.array(v) for k, v in arrays.items()}
+        blended["data"] = np.full_like(base, 7)
+        blended["provenance"] = np.array(json.dumps(dict(mapdata.LIDAR_CANOPY)))
+        os.remove(path)
+        md._store(path, blended)
+        with mock.patch.object(maprasters, "BC_CANOPY", True):
+            self.assertTrue(mapdata._mode_ok("canopy", blended), "the blend in its own mode")
+        for fresh in (False, True):         # (its mirror, then another process's read of the file)
+            got, _ = (self.mapdata(cache=cache)[0] if fresh else md).layer_arrays(mf.CELL, "canopy")
+            np.testing.assert_array_equal(got["data"], base, "built again from Meta / WRI's")
+            self.assertNotEqual(json.loads(str(got["provenance"])).get("id"), mapdata.LIDAR_CANOPY["id"])
+        self.assertTrue(mapdata._mode_ok("landcover", blended), "only the canopy's")
+
     def test_missing_canopy_file(self):
         files = {k: v for k, v in self.files.items() if "dataforgood" not in k}
         md, t = self.mapdata(files)

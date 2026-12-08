@@ -854,27 +854,34 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
         return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
     tkey = geotiles.key(gx, gy)
     name = f"veg_{tkey}.flat.json" if flat else f"veg_{tkey}.json"
-    # (its cell's key, Vegetation.cell_ident: every input of its trees beyond the map data's versions and the rules,
-    # the build switches, the widths, the DEM, the aerial's road surface verdicts round it; none: its cell is not kept,
-    # nor is the geotile. Codex r384-vegkey P1)
-    vid = _veg().cell_ident(geotiles.tile_cell(gx, gy))
+    # (its cell's folder, Vegetation.cell_ident: every input of its trees beyond the map data's versions and the rules,
+    # the build switches, the widths, the DEM; none: its cell is not kept, nor is the geotile. The aerial's road surface
+    # verdicts its cell was built with are checked as the cell's file is (vegetation.rs_tag). Codex r384-vegkey P1)
+    import vegetation as vegetationmod
+    ckey = geotiles.tile_cell(gx, gy)
+    vid = _veg().cell_ident()
     if vid is None:
         return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
-    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()),
-                    ("veg",) + tuple(vid))
+    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()), ("veg", vid))
     got = revisit.load(_s.cache_dir, "vegg", k)
     if got is not None:
         blobs, extra = got
-        _write_bytes(os.path.join(out_dir, name), blobs["veg.json"])
-        return f"{vfs_dir}/{name}", int(extra["n"]), tuple(extra["frame"]), extra["pivot"]
+        rs = extra.get("rs")
+        if isinstance(rs, list) and len(rs) == 2 and vegetationmod.rs_tag(rs[0]) == rs[1]:
+            _write_bytes(os.path.join(out_dir, name), blobs["veg.json"])
+            return f"{vfs_dir}/{name}", int(extra["n"]), tuple(extra["frame"]), extra["pivot"]
     with revisit.scope() as f0:
         res = _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
-    if res is not None and revisit.ON and f0.complete:
+    # (kept under the folder its cell was read under: a map data identity learned during the build, the OSM tags'
+    # manifest, moves the cell's and is not this key's. Codex r384-vegkey r2 P1)
+    items = _veg().peek(ckey)
+    if res is not None and revisit.ON and f0.complete and items is not None and _veg().cell_ident() == vid:
         try:
             with open(os.path.join(out_dir, name), "rb") as f:
                 data = f.read()
+            cells, tag = vegetationmod.Vegetation.rs_of(items)
             revisit.store(_s.cache_dir, "vegg", k, {"veg.json": data},
-                          {"n": int(res[1]), "frame": list(res[2]), "pivot": res[3]})
+                          {"n": int(res[1]), "frame": list(res[2]), "pivot": res[3], "rs": [list(cells), tag]})
         except Exception as ex:          # (not kept rather than no tile)
             log.debug("revisit: trees geotile %s not kept: %s: %s", tkey, type(ex).__name__, ex)
     return res
