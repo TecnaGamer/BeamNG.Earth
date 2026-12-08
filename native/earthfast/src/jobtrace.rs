@@ -1090,7 +1090,7 @@ mod tests {
         assert!(matches!(read_regular(&d.join("a.json")), FileRead::Data(..)));
         assert!(matches!(read_regular(&d.join("l.json")), FileRead::Odd));
         assert!(matches!(read_regular(&d.join("none.json")), FileRead::Missing));
-        if ok == Ok(true) {
+        if matches!(ok, Ok(true)) {
             assert!(matches!(read_regular(&d.join("p.json")), FileRead::Odd), "a pipe is never opened");
         }
         let _ = fs::remove_dir_all(&d);
