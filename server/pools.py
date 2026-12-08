@@ -9,6 +9,7 @@ import collections
 import concurrent.futures
 import budget
 import functools
+import jobtrace
 import logging
 import os
 import signal
@@ -264,6 +265,8 @@ def _named_init(name, init, *initargs):
             ctypes.CDLL(None, use_errno=True).prctl(15, proc_name(name).encode(), 0, 0, 0)     # PR_SET_NAME
         except (OSError, AttributeError):
             pass
+    if jobtrace.ON:                 # (BNGE_JOBTRACE: which pool this process serves)
+        jobtrace.proc(name)
     if init is not None:
         init(*initargs)
 
@@ -295,7 +298,9 @@ def _call(fn, args, kwargs):
     armed = _arm_dump()
     with budget.job_lock():
         try:
-            return fn(*args, **kwargs)
+            if not jobtrace.ON:
+                return fn(*args, **kwargs)
+            return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)
         finally:
             if armed:
                 try:
@@ -1923,6 +1928,8 @@ class SlotPool:
                     self.inflight += 1
                 fut.add_done_callback(self._done)
                 self._queue[1 if low else 0].append((fut, fn, args, kwargs, make_args, where))
+                if jobtrace.ON:
+                    jobtrace.emit("queue", pool=self.name, kind=jobtrace.kind_of(fn), key=jobtrace.key(args), low=low)
                 self._queue_cv.notify()
             return fut
         import fast
@@ -1974,6 +1981,7 @@ class SlotPool:
             args, kwargs = make_args()
         i = self._take()
         where.append(i)
+        jt = jobtrace.dispatch(self.name, i, fn, args) if jobtrace.ON else None
         try:
             slot = self.slots[i]
             fut = slot.submit(fn, *args, **kwargs)
@@ -2000,6 +2008,8 @@ class SlotPool:
                     pass
                 raise Abandoned()
         finally:
+            if jt is not None:              # (sys.exc_info: the exception leaving this finally, if any)
+                jobtrace.finish(jt, sys.exc_info()[0])
             where.clear()
             self._give(i)
 

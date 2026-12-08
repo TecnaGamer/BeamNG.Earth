@@ -162,6 +162,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
     "BNGE_STALE_ANY_SWITCHES",
+    # (tq384 stage 0's opt-in job trace and its run id: records only, jobtrace.py; through BNGE_SERVER_ENV too, env_key)
+    "BNGE_JOBTRACE", "BNGE_JOBTRACE_RUN",
 })
 
 _code = []
@@ -201,7 +203,18 @@ def warm():
 
 
 def env_key():
-    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("BNGE_") and k not in _ENV_IGNORED))
+    # (BNGE_SERVER_ENV, keyed verbatim, without the job trace's items: tracing on through the launcher's server-only
+    # variables keys as off; any other text keys as before, jobtrace.strip_server_env. Codex r366 P1 #2)
+    import jobtrace
+    out = []
+    for k, v in os.environ.items():
+        if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k == "BNGE_SERVER_ENV":
+                v = jobtrace.strip_server_env(v)
+                if v is None:
+                    continue
+            out.append((k, v))
+    return tuple(sorted(out))
 
 
 def settings(grading, md, widths, surface, sea, airports, lids):
