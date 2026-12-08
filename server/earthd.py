@@ -68,6 +68,7 @@ import errno  # noqa: E402
 import glob  # noqa: E402
 import functools  # noqa: E402
 import itertools  # noqa: E402
+import jobtrace  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
@@ -3340,6 +3341,7 @@ class Server:
         # (an anchor shown from an older version: that version's content and skin, or nothing yet (None: asked again),
         # never the current one's beside it: Connection.stale_run)
         st = Server.stale_of(self, anchor)
+        jst = jobtrace.ON and bool(st)      # (BNGE_JOBTRACE: st is the stage sums past a slow tile, below)
         job = revisitmod.StaleJob(blockworker.roads_geo, st, only=True) if st else blockworker.roads_geo
         lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
         pending = getattr(anchor, "short_geo", None)
@@ -3409,6 +3411,11 @@ class Server:
                     pending.popitem(last=False)
             else:
                 pending.pop((gx, gy), None)
+        if jobtrace.ON:     # (BNGE_JOBTRACE: this tile's result, its passes' digests)
+            jobtrace.roadgeo(res, aid, gx, gy, stale=jst, swap=getattr(anchor, "swap_gate", None) is not None,
+                             late=pool is not self.road_pool, content=content, skin=skin, exact=exact,
+                             queue=waited[0] if waited else 0.0, wall=time.perf_counter() - t0,
+                             vfs_dir=self.vfs_dir, out_dir=self.out_dir)
         return res
 
     def geo_content_key(self, gx, gy):
@@ -4307,6 +4314,8 @@ class Server:
                 if again:
                     log.info("osm fuel: cell %s brought %d stations: road tiles %s again", k, len(rows), sorted(again))
                     roads.again(again)
+                    if jobtrace.ON:     # (BNGE_JOBTRACE: tiles built again, and why)
+                        jobtrace.emit("invalidate", cause="fuel", n=len(again), geo=bool(geo))
 
     def keep_fuel_pads(self, pads):
         """Keep the road tile's pads and refresh the material layers of the affected blocks."""

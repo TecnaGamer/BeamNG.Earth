@@ -198,6 +198,106 @@ def wait_kind(lock):
     return "claim"
 
 
+def roadgeo(res, aid, gx, gy, stale, swap, late, content, skin, exact, queue, wall, vfs_dir, out_dir):
+    """(earthd.build_roads_geo, the parent) a road geotile's result: what was asked, whether it came back short, the
+    queue and wall seconds, and a digest of each pass (content, skin, exact; their files hashed on the writer thread).
+    Nothing of res is changed."""
+    try:
+        f = {"aid": aid, "gx": int(gx), "gy": int(gy), "stale": bool(stale), "swap": bool(swap), "late": bool(late),
+             "ask_content": bool(content), "ask_skin": bool(skin), "ask_exact": bool(exact),
+             "queue": round(float(queue), 4), "wall": round(float(wall), 4), "got": res is not None}
+        if res is not None:
+            try:
+                f["short"] = bool(res.get("exact_short")
+                                  or (res.get("content") and (res["content"][2] or {}).get("complete") is False)
+                                  or (res.get("skin") and res["skin"][1].get("complete") is False))
+            except Exception:
+                f["short"] = None
+            for part, name in (("content", "dc"), ("skin", "ds"), ("exact", "de")):
+                if res.get(part):
+                    f[name] = digest(res[part], vfs_dir, out_dir)
+        _ef.jobtrace_emit("roadgeo", f)
+    except Exception:
+        pass
+
+
+def cell_name(key):
+    """A cell key as the plan locks name it: "z_x_y" (a tuple's parts joined), else its text."""
+    try:
+        return "_".join(str(int(v)) for v in key) if isinstance(key, (tuple, list)) else str(key)
+    except Exception:
+        return "?"
+
+
+def plan_end(tok, key, mine, b, got):
+    """(grading._Planner._plan_cell, after its claim's release) a cell planned on this thread: its "plan" record with
+    thread CPU, wall and the waits inside it (end); b: its revisit scope (whole when nothing it read was missing)."""
+    try:
+        whole = b.n == 0 and b.lidar == 0
+        short = ""
+        if not whole:
+            try:
+                short = b.why_not()
+            except Exception:
+                short = "?"
+        end(tok, "plan", cell=cell_name(key), mine=bool(mine), ok=got is not None, whole=whole, short=short,
+            thread=threading.current_thread().name)
+    except Exception:
+        pass
+
+
+_home = []
+
+
+def _home_parts():
+    """The home folder's names (a user name among them: never a wait's kind), lower case."""
+    if not _home:
+        try:
+            _home.append(frozenset(p.lower() for p in os.path.expanduser("~").replace("\\", "/").split("/") if p))
+        except Exception:
+            _home.append(frozenset())
+    return _home[0]
+
+
+def _lock_kind(lock):
+    """A wait's kind from its lock's folders: "w_" and the nearest of its 3 nearest folders named in letters only
+    (format numbers, run ids and signatures skipped: <cache>/plans/<run>/<signature>/z_x_y.npz.lock is "w_plans"), at
+    most 24 characters; "w_lock" when there is none."""
+    try:
+        home = _home_parts()
+        for d in reversed(str(lock).replace("\\", "/").split("/")[:-1][-3:]):
+            if d and d.lower() not in home and all(c.isascii() and (c.isalpha() or c in "_-") for c in d):
+                return "w_" + d.lower().replace("-", "_")[:22]
+    except Exception:
+        pass
+    return "w_lock"
+
+
+def once_wait(wait_fn, lock, *a):
+    """(xproc.once, past its first look) wait_fn(lock, *a) as it is, timed: a "wait" record with the lock's file name,
+    its folder's kind and the outcome: came (another process's result), mine (this process took the claim: the
+    holder; the analysis joins its later "plan" record by cell), local (built here without the lock), or the
+    exception's name. The lock file itself is never opened here (on Windows a reader blocks its holder's release)."""
+    t0 = time.monotonic()
+    out = "?"
+    try:
+        r = wait_fn(lock, *a)
+        try:
+            out = "came" if r[0] is not None else ("mine" if r[1] else "local")
+        except Exception:
+            pass
+        return r
+    except BaseException as e:
+        out = type(e).__name__
+        raise
+    finally:
+        try:
+            wait(_lock_kind(lock), time.monotonic() - t0, lock=os.path.basename(str(lock)), cls=wait_kind(str(lock)),
+                 rank=str(a[2]) if len(a) > 2 else None, outcome=out)     # (a: ready, wait_s, kind, ...)
+        except Exception:
+            pass
+
+
 def digest(obj, vfs_prefix=None, out_dir=None):
     """(hex, id, files) of a result (its "stages" and "time" left out), or None."""
     try:

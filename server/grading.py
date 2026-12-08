@@ -27,6 +27,7 @@ and the levels <= 0 tiles only (coarser tiles sink under the block and cover far
 """
 from runtimeprofiler import step as profile_step
 import itertools
+import jobtrace
 import logging
 import math
 import os
@@ -2637,6 +2638,7 @@ class _Planner:
             except Exception as e:
                 log.debug("grading: cell %s's plans not made elsewhere: %s: %s", key, type(e).__name__, e)
         shared, mine = (self.shared.claim(key) if self.shared is not None else (None, False))
+        pt = None                   # (BNGE_JOBTRACE: this cell planned here, its "plan" record)
         try:
             import revisit
             # (this cell's own faults, its scope's: the planning threads of a process plan cells side by side, and
@@ -2648,6 +2650,8 @@ class _Planner:
                     revisit.fault(here=True)
             else:
                 import stackdump    # (a slow plan holds every process waiting for it: say where it waits)
+                if jobtrace.ON:
+                    pt = jobtrace.begin()
                 watch = stackdump.watch(PLAN_SLOW_S, f"cell {key}'s plans still being made after {PLAN_SLOW_S:.0f} s")
                 try:
                     # (the corrected decks within reach of the cell first: its plans' own elevation reads them while
@@ -2698,8 +2702,12 @@ class _Planner:
                         self.short.add(key)
         finally:
             revisit.end(b)
-            if mine:
-                self.shared.release(key)
+            try:
+                if mine:
+                    self.shared.release(key)
+            finally:
+                if pt is not None:
+                    jobtrace.plan_end(pt, key, mine, b, locals().get("got"))
         plans, keeps, covers, opens = got[:4]
         # (plans kept without their corrected decks, a pinned bundle's: made here, from the map's road data)
         dg = got[4] if len(got) > 4 and got[4] is not None else self._cell_deck_patches(key)

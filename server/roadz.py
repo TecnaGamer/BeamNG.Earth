@@ -52,6 +52,7 @@ existing inference remains the fallback. This validation does not smooth or alte
 """
 import contextlib
 import gzip
+import jobtrace
 import json
 import logging
 import math
@@ -2005,12 +2006,16 @@ class RoadZ:
             else:
                 wait = LIDAR_GAPS_SLOW_WAIT_S if getattr(self, "_gaps_slow", False) else LIDAR_GAPS_WAIT_S
             end = t0 + wait
+            tj = time.monotonic() if jobtrace.ON else 0.0
             for t in threads:
                 t.join(max(0.0, end - time.monotonic()))
             if any(t.is_alive() for t in threads):
                 self._gaps_slow = True          # (LIDAR_GAPS_SLOW_WAIT_S from now on)
             for t in cdn:
                 t.join(max(0.0, t0 + max(wait, lidarz.WAIT_S) - time.monotonic()))
+            if jobtrace.ON:     # (BNGE_JOBTRACE: this thread's wait for the cells' reads, in its plan / job frames)
+                jobtrace.wait("lidar_join", time.monotonic() - tj, src=src, n=len(threads), cdn=len(cdn),
+                              late=sum(1 for t in threads + cdn if t.is_alive()))
             for key in todo:
                 if str(key) in short and done.get(str(key)) is None:
                     # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
