@@ -25,7 +25,9 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
               e exact_short, c content incomplete, s skin incomplete), digests
   invalidate  (parent) tiles dropped for rebuilding: cause, n
   net         a network request: host, kind, s, ok, status, bytes
-  files       (writer) the bytes of the files a digest named: dg, h, n, changed, missing, cut
+  files       (writer) the bytes of the files a digest named: dg, h, n, changed, missing, cut, odd. Digests (roadgeo's
+              dc / ds / de and these) compare builds within ONE session only: the session's folder and names are
+              hashed as they are (nothing masked or unpacked)
   lidar       a lidar cell resolved here (roadz.RoadZ.lines, a cell not in its memory): cell, outcome, cdn, kept, disk,
               err, cip, short, cdn_only, s. outcome: kept (a CDN cell kept on disk, still this server's measurement),
               cip (CIP's answer file), disk (this server's own measurement on disk), cdn (the CDN's product taken),

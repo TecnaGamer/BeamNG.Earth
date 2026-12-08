@@ -14,11 +14,15 @@
 //!     and every string is cut to STR_MAX printable characters; names are plain ([a-z0-9_], 1-24);
 //!   - digests: a canonical BLAKE2s of a job's result (dicts and sets in sorted order, floats by their bits), and the
 //!     bytes of the files it names hashed on the writer thread ("changed" when modified after the digest named them;
-//!     the caller's thread makes no file system call). Session naming is masked in both (the VFS prefix "@V@", the
-//!     session id "@S@", material names' "_<sid4>_<5 digits>" as "_xxxx_xxxxx"; tools/portcheck/session.py's
-//!     norm_bytes): the same content built in two sessions has one digest. A shape (.cdae) is hashed unpacked; a JSON
-//!     file's own references to files of the same session (prefix/name) are followed and hashed too (2 levels, 256
-//!     files). Only regular files are read (no link, pipe or device: opened non-blocking, checked again once open).
+//!     the caller's thread makes no file system call). They compare builds within ONE session only: nothing is
+//!     masked or unpacked (the session's folder and names are in the result and its files), so the same content
+//!     built in two sessions has two digests. A JSON file's own references to files of the same session
+//!     (prefix/name, one component) are followed and hashed too (2 levels, 256 files). Only regular files are read,
+//!     streamed through a fixed buffer: opened without following a link (O_NOFOLLOW; Windows: the reparse point
+//!     itself) and non-blocking, then checked to be a regular file on the open handle.
+//!   - bounded memory: the records waiting, the digests' file lists waiting and the chunk the writer holds count
+//!     together against BUF_MAX; past that, besides, the writer holds one "files" line, one read buffer and at most
+//!     JSON_SCAN_MAX bytes of one JSON file (its references).
 
 use blake2::{Blake2s256, Digest};
 use pyo3::prelude::*;
@@ -43,8 +47,10 @@ const MAX_FIELDS: usize = 40;
 const MAX_LIST: usize = 32;
 const MAX_MAP: usize = 48;
 const MAX_KINDS: usize = 48;
-const FILE_HASH_MAX: u64 = 32 << 20; // bytes of one named file hashed, read into memory to mask (a longer one: its
-                                      // first part, "cut" counted)
+const FILE_HASH_MAX: u64 = 32 << 20; // bytes of one named file hashed, streamed (a longer one: its first ones, "cut")
+const JSON_SCAN_MAX: usize = 4 << 20; // bytes of a JSON file kept to find its references (a longer one: not followed,
+                                      // "cut")
+const READ_BUF: usize = 64 << 10;
 const FILES_MAX: usize = 256; // files of one digest hashed, named and followed
 const FOLLOW_DEPTH: usize = 2; // JSON references followed this deep
 const LIST_MAX: usize = 64; // files listed by name in a "files" line
@@ -71,7 +77,8 @@ impl Pending {
 struct Shared {
     buf: Vec<u8>,
     pending: Vec<Pending>,
-    pend_bytes: usize, // (pending's cost)
+    pend_bytes: usize, // (pending's cost, the ones the writer took included until each is written)
+    held: usize,       // (bytes of records the writer took and has not written yet)
     dropped: u64,
     busy: bool, // (the writer holds a taken chunk not yet written)
 }
@@ -246,7 +253,7 @@ impl Writer {
         if !self.on.load(Ordering::Relaxed) {
             return false;
         }
-        if sh.buf.len() + sh.pend_bytes + line.len() > BUF_MAX {
+        if sh.buf.len() + sh.pend_bytes + sh.held + line.len() > BUF_MAX {
             sh.dropped += 1;
             return false;
         }
@@ -263,13 +270,14 @@ impl Writer {
             sh.buf = Vec::new();
             sh.pending = Vec::new();
             sh.pend_bytes = 0;
+            sh.held = 0;
         }
         self.drained.notify_all();
     }
 }
 
-/// dir and its ancestors as they are on disk: dir (when there) a plain directory, not a symbolic link; an ancestor a
-/// symbolic link only when root owns it (unix: macOS's /tmp, Silverblue's /home), never on Windows. A missing one is
+/// dir and its ancestors as they are on disk: dir (when there) a plain directory, and no symbolic link anywhere in
+/// the path (whoever owns it: a trace directory under a link, macOS's /tmp included, is refused). A missing one is
 /// passed (made after: checked again). What remains: another process swapping a folder for a link between this check
 /// and the file's creation (std has no openat; the directory is the user's own choice in a developer's variable).
 fn plain_dir_chain(dir: &Path) -> std::io::Result<()> {
@@ -283,17 +291,9 @@ fn plain_dir_chain(dir: &Path) -> std::io::Result<()> {
             Err(e) => return Err(e),
         };
         if m.file_type().is_symlink() {
-            #[cfg(unix)]
-            let root_link = {
-                use std::os::unix::fs::MetadataExt;
-                a != dir && m.uid() == 0
-            };
-            #[cfg(not(unix))]
-            let root_link = false;
-            if !root_link {
-                return Err(std::io::Error::other("a symbolic link in the trace directory's path"));
-            }
-        } else if a == dir && !m.is_dir() {
+            return Err(std::io::Error::other("a symbolic link in the trace directory's path"));
+        }
+        if a == dir && !m.is_dir() {
             return Err(std::io::Error::other("not a plain directory"));
         }
     }
@@ -328,23 +328,6 @@ fn open_file(dir: &Path, run: &str, dir_max: u64) -> std::io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(dir.join(name))
 }
 
-/// Session naming masked (the module's doc): the VFS prefix, the session id (prefix's last part, when it has the
-/// session id's form: "%Y%m%d-%H%M%S-" and 4 hex digits) and its material names' "_<sid4>_<5 digits>".
-struct Mask {
-    prefix: Vec<u8>,
-    sid: Option<Vec<u8>>,
-    mat: Option<Vec<u8>>, // "_<sid4>_"
-}
-
-fn is_sid(s: &[u8]) -> bool {
-    s.len() == 20
-        && s.iter().enumerate().all(|(i, c)| match i {
-            8 | 15 => *c == b'-',
-            16..=19 => c.is_ascii_digit() || (b'a'..=b'f').contains(c),
-            _ => c.is_ascii_digit(),
-        })
-}
-
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;
@@ -352,65 +335,18 @@ fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     (from..=hay.len() - needle.len()).find(|&i| hay[i] == needle[0] && &hay[i..i + needle.len()] == needle)
 }
 
-fn replace_all(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(hay.len());
-    let mut at = 0;
-    while let Some(i) = find(hay, needle, at) {
-        out.extend_from_slice(&hay[at..i]);
-        out.extend_from_slice(with);
-        at = i + needle.len();
-    }
-    out.extend_from_slice(&hay[at..]);
-    out
-}
-
-impl Mask {
-    fn new(prefix: &str) -> Mask {
-        let prefix = prefix.trim_end_matches('/');
-        let last = prefix.rsplit('/').next().unwrap_or("").as_bytes();
-        let sid = if is_sid(last) { Some(last.to_vec()) } else { None };
-        let mat = sid.as_ref().map(|s| {
-            let mut m = b"_".to_vec();
-            m.extend_from_slice(&s[16..20]);
-            m.push(b'_');
-            m
-        });
-        Mask { prefix: prefix.as_bytes().to_vec(), sid, mat }
-    }
-
-    fn apply(&self, data: &[u8]) -> Vec<u8> {
-        let mut out = if self.prefix.is_empty() { data.to_vec() } else { replace_all(data, &self.prefix, b"@V@") };
-        if let Some(sid) = &self.sid {
-            if find(&out, sid, 0).is_some() {
-                out = replace_all(&out, sid, b"@S@");
-            }
-        }
-        if let Some(m) = &self.mat {
-            let mut at = 0;
-            while let Some(i) = find(&out, m, at) {
-                let d = i + m.len();
-                if d + 5 <= out.len() && out[d..d + 5].iter().all(|c| c.is_ascii_digit()) {
-                    out[i..d + 5].copy_from_slice(b"_xxxx_xxxxx");
-                    at = d + 5;
-                } else {
-                    at = i + 1;
-                }
-            }
-        }
-        out
-    }
-}
-
-/// A name under the prefix as a file of out_dir is named: Normal components only, at most 300 bytes.
+/// A name under the prefix as a file of out_dir is named: ONE Normal component (no folder: nothing but out_dir
+/// itself is walked through), at most 300 bytes.
 fn under_name(rest: &str) -> Option<&str> {
     let rest = rest.trim_start_matches('/');
-    if rest.is_empty() || rest.len() > 300 {
+    if rest.is_empty() || rest.len() > 300 || rest.contains(['/', '\\']) {
         return None;
     }
-    if !Path::new(rest).components().all(|c| matches!(c, Component::Normal(_))) {
-        return None;
+    let mut c = Path::new(rest).components();
+    match (c.next(), c.next()) {
+        (Some(Component::Normal(_)), None) => Some(rest),
+        _ => None,
     }
-    Some(rest)
 }
 
 /// The names a JSON file refers to as "<prefix>/<name>" (a name with no separator, ended by '"').
@@ -437,71 +373,95 @@ fn json_refs(data: &[u8], prefix: &str) -> Vec<String> {
 enum FileRead {
     Missing,
     Odd,
-    Data(Vec<u8>, u64, i128, bool), // (bytes, size, mtime, cut)
+    Data { hash: [u8; 32], size: u64, mtime: i128, cut: bool, json: Option<Vec<u8>> },
 }
 
-/// A regular file's first FILE_HASH_MAX bytes; never a link, a pipe or a device (looked at before, opened
-/// non-blocking so a FIFO swapped in meanwhile cannot park the writer, checked again once open).
-fn read_regular(path: &Path) -> FileRead {
-    let Ok(m) = fs::symlink_metadata(path) else { return FileRead::Missing };
-    if !m.file_type().is_file() {
-        return FileRead::Odd;
-    }
+/// path opened for reading without following a link in its last component (unix O_NOFOLLOW: a link fails, ELOOP;
+/// Windows: the reparse point itself, not a regular file below) and non-blocking (a FIFO cannot park the writer).
+fn open_plain(path: &Path) -> std::io::Result<File> {
     let mut o = OpenOptions::new();
     o.read(true);
-    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(0o4000); // O_NONBLOCK
+        o.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(windows)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(0x4); // O_NONBLOCK
+        use std::os::windows::fs::OpenOptionsExt;
+        o.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
-    let Ok(f) = o.open(path) else { return FileRead::Missing };
+    o.open(path)
+}
+
+/// A regular file's BLAKE2s (its first FILE_HASH_MAX bytes, streamed through buf); keep: a JSON file's bytes kept too
+/// (up to JSON_SCAN_MAX, else None and cut) for its references. Never a link, a pipe or a device: only what
+/// open_plain opened and its handle says is a regular file is read.
+fn read_regular(path: &Path, keep: bool, buf: &mut [u8]) -> FileRead {
+    let f = match open_plain(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return FileRead::Missing,
+        Err(_) => return FileRead::Odd, // (a link: ELOOP; anything else that will not open plainly)
+    };
     let Ok(m) = f.metadata() else { return FileRead::Missing };
     if !m.is_file() {
         return FileRead::Odd;
     }
-    let mut v = Vec::with_capacity(m.len().min(FILE_HASH_MAX) as usize);
-    if f.take(FILE_HASH_MAX + 1).read_to_end(&mut v).is_err() {
-        return FileRead::Missing;
+    let mut h = Blake2s256::new();
+    let mut json = if keep { Some(Vec::new()) } else { None };
+    let mut cut = m.len() > FILE_HASH_MAX;
+    let mut r = f.take(FILE_HASH_MAX);
+    loop {
+        match r.read(buf) {
+            Ok(0) => break,
+            Ok(k) => {
+                h.update(&buf[..k]);
+                if let Some(v) = json.as_mut() {
+                    if v.len() + k <= JSON_SCAN_MAX {
+                        v.extend_from_slice(&buf[..k]);
+                    } else {
+                        json = None;
+                        cut = true;
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return FileRead::Missing,
+        }
     }
-    let cut = v.len() as u64 > FILE_HASH_MAX;
-    v.truncate(FILE_HASH_MAX as usize);
-    FileRead::Data(v, m.len(), mtime_of(&m), cut)
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&h.finalize());
+    FileRead::Data { hash, size: m.len(), mtime: mtime_of(&m), cut, json }
 }
 
 fn hash_files(p: &Pending) -> String {
-    let mask = Mask::new(&p.prefix);
     let (mut changed, mut missing, mut cut, mut odd, mut followed) = (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut seen: std::collections::BTreeSet<String> = p.names.iter().cloned().collect();
     let mut queue: Vec<(String, usize)> = seen.iter().map(|n| (n.clone(), 0)).collect();
-    let mut got: Vec<(Vec<u8>, u8, [u8; 32], u64)> = Vec::new(); // (masked name, status, hash, size)
+    let mut got: Vec<(String, u8, [u8; 32], u64)> = Vec::new(); // (name, status, hash, size)
+    let mut buf = vec![0u8; READ_BUF];
     let mut i = 0;
     while i < queue.len() {
         let (name, depth) = queue[i].clone();
         i += 1;
-        let mname = mask.apply(name.as_bytes());
-        match read_regular(&p.out_dir.join(&name)) {
+        let follow = depth < FOLLOW_DEPTH && name.to_ascii_lowercase().ends_with(".json");
+        match read_regular(&p.out_dir.join(&name), follow, &mut buf) {
             FileRead::Missing => {
                 missing += 1;
-                got.push((mname, b'-', [0; 32], 0));
+                got.push((name, b'-', [0; 32], 0));
             }
             FileRead::Odd => {
                 odd += 1;
-                got.push((mname, b'?', [0; 32], 0));
+                got.push((name, b'?', [0; 32], 0));
             }
-            FileRead::Data(data, size, mtime, c) => {
+            FileRead::Data { hash, size, mtime, cut: c, json } => {
                 if mtime > p.t_named {
                     changed += 1;
                 }
                 if c {
                     cut += 1;
                 }
-                let lower = name.to_ascii_lowercase();
-                if lower.ends_with(".json") && depth < FOLLOW_DEPTH {
+                if let Some(data) = json {
                     for r in json_refs(&data, &p.prefix) {
                         if seen.len() < FILES_MAX && seen.insert(r.clone()) {
                             followed += 1;
@@ -509,17 +469,7 @@ fn hash_files(p: &Pending) -> String {
                         }
                     }
                 }
-                let body = if lower.ends_with(".cdae") {
-                    match crate::cdaez::plain(&data) {
-                        Ok(b) => mask.apply(&b),
-                        Err(_) => mask.apply(&data),
-                    }
-                } else {
-                    mask.apply(&data)
-                };
-                let mut a = [0u8; 32];
-                a.copy_from_slice(&Blake2s256::digest(&body));
-                got.push((mname, b'f', a, size));
+                got.push((name, b'f', hash, size));
             }
         }
     }
@@ -527,7 +477,7 @@ fn hash_files(p: &Pending) -> String {
     let mut all = Blake2s256::new();
     for (n, st, h, _) in &got {
         all.update((n.len() as u64).to_le_bytes());
-        all.update(n);
+        all.update(n.as_bytes());
         all.update([*st]);
         all.update(h);
     }
@@ -549,7 +499,7 @@ fn hash_files(p: &Pending) -> String {
             line.push(',');
         }
         line.push('[');
-        json_str(&mut line, &clean_str(&String::from_utf8_lossy(n)));
+        json_str(&mut line, &clean_str(n));
         line.push(',');
         let h8 = if *st == b'f' { h.iter().take(4).map(|b| format!("{:02x}", b)).collect() } else { (*st as char).to_string() };
         json_str(&mut line, &h8);
@@ -571,6 +521,30 @@ fn hex16(d: &[u8]) -> String {
     d.iter().take(8).map(|b| format!("{:02x}", b)).collect()
 }
 
+/// data written unless it would take the file past file_max (then one "cap" line and the trace stops). False: stopped.
+fn put(w: &Writer, f: &mut File, data: &[u8], written: &mut u64, file_max: u64) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    if *written + data.len() as u64 > file_max {
+        let mut line = head(w, "cap");
+        let _ = writeln!(line, ",\"bytes\":{}}}", written);
+        let _ = f.write_all(line.as_bytes());
+        w.stop();
+        return false;
+    }
+    if f.write_all(data).is_err() {
+        w.stop();
+        return false;
+    }
+    *written += data.len() as u64;
+    w.written.store(*written, Ordering::Relaxed);
+    true
+}
+
+/// The writer: takes the waiting records (counted as held against BUF_MAX until written) and the digests' file lists
+/// (each counted until its "files" line is written), and writes each "files" line as it is made: its memory is
+/// BUF_MAX in all, one line, one read buffer and one JSON file's references (the module's doc).
 fn writer_loop(w: Arc<Writer>, dir: PathBuf, file_max: u64, dir_max: u64, header: Vec<u8>) {
     let mut f = match open_file(&dir, &w.run, dir_max) {
         Ok(f) => f,
@@ -578,12 +552,14 @@ fn writer_loop(w: Arc<Writer>, dir: PathBuf, file_max: u64, dir_max: u64, header
     };
     let mut written = 0u64;
     let mut reported_drops = 0u64;
-    let mut first = Some(header);
+    if !put(&w, &mut f, &header, &mut written, file_max) {
+        return;
+    }
     loop {
-        let (mut chunk, pending, dropped) = {
+        let (chunk, pending, dropped) = {
             let Ok(mut sh) = w.sh.lock() else { return w.stop() };
             sh.busy = false;
-            if sh.buf.is_empty() && sh.pending.is_empty() && first.is_none() {
+            if sh.buf.is_empty() && sh.pending.is_empty() {
                 w.drained.notify_all();
                 sh = match w.wake.wait_timeout(sh, TICK) {
                     Ok((g, _)) => g,
@@ -591,39 +567,38 @@ fn writer_loop(w: Arc<Writer>, dir: PathBuf, file_max: u64, dir_max: u64, header
                 };
             }
             sh.busy = !(sh.buf.is_empty() && sh.pending.is_empty());
-            sh.pend_bytes = 0;
+            sh.held = sh.buf.len();
             (std::mem::take(&mut sh.buf), std::mem::take(&mut sh.pending), sh.dropped)
         };
-        if let Some(h) = first.take() {
-            let mut c = h;
-            c.extend_from_slice(&chunk);
-            chunk = c;
+        if !w.on.load(Ordering::Relaxed) {
+            return;
         }
-        for p in &pending {
+        let ok = put(&w, &mut f, &chunk, &mut written, file_max);
+        drop(chunk);
+        if let Ok(mut sh) = w.sh.lock() {
+            sh.held = 0;
+        }
+        if !ok {
+            return;
+        }
+        for p in pending {
             let mut line = head(&w, "files");
-            line.push_str(&hash_files(p));
-            chunk.extend_from_slice(line.as_bytes());
+            line.push_str(&hash_files(&p));
+            if !put(&w, &mut f, line.as_bytes(), &mut written, file_max) {
+                return;
+            }
+            if let Ok(mut sh) = w.sh.lock() {
+                sh.pend_bytes = sh.pend_bytes.saturating_sub(p.cost());
+            }
         }
         if dropped > reported_drops {
             let mut line = head(&w, "dropped");
             let _ = writeln!(line, ",\"n\":{}}}", dropped);
-            chunk.extend_from_slice(line.as_bytes());
+            if !put(&w, &mut f, line.as_bytes(), &mut written, file_max) {
+                return;
+            }
             reported_drops = dropped;
         }
-        if chunk.is_empty() {
-            continue;
-        }
-        if written + chunk.len() as u64 > file_max {
-            let mut line = head(&w, "cap");
-            let _ = writeln!(line, ",\"bytes\":{}}}", written);
-            let _ = f.write_all(line.as_bytes());
-            return w.stop();
-        }
-        if f.write_all(&chunk).is_err() {
-            return w.stop();
-        }
-        written += chunk.len() as u64;
-        w.written.store(written, Ordering::Relaxed);
     }
 }
 
@@ -725,7 +700,6 @@ struct Walk<'a> {
     skip: &'a [String],
     prefix: Option<&'a str>,
     out_dir: Option<&'a Path>,
-    mask: Option<Mask>,
     files: std::collections::BTreeSet<String>,
     nodes: usize,
 }
@@ -758,17 +732,8 @@ impl Walk<'_> {
             let s = s.to_string_lossy();
             self.note_file(&s);
             h.update(b"S");
-            match &self.mask {
-                Some(m) => {
-                    let b = m.apply(s.as_bytes());
-                    h.update((b.len() as u64).to_le_bytes());
-                    h.update(&b);
-                }
-                None => {
-                    h.update((s.len() as u64).to_le_bytes());
-                    h.update(s.as_bytes());
-                }
-            }
+            h.update((s.len() as u64).to_le_bytes());
+            h.update(s.as_bytes());
         } else if let Ok(b) = v.cast::<PyBytes>() {
             h.update(b"Y");
             h.update(b.as_bytes());
@@ -856,8 +821,7 @@ pub fn jobtrace_digest(obj: &Bound<'_, PyAny>, skip: Vec<String>, vfs_prefix: Op
     let w = live()?;
     let dir = out_dir.as_deref().map(Path::new);
     let prefix = vfs_prefix.as_deref().map(|p| p.trim_end_matches('/')).filter(|p| !p.is_empty());
-    let mut walk = Walk { skip: &skip, prefix, out_dir: dir, mask: prefix.map(Mask::new),
-                          files: std::collections::BTreeSet::new(), nodes: 0 };
+    let mut walk = Walk { skip: &skip, prefix, out_dir: dir, files: std::collections::BTreeSet::new(), nodes: 0 };
     let d = walk.node(obj, 0);
     let id = w.digests.fetch_add(1, Ordering::Relaxed);
     let n = walk.files.len();
@@ -867,7 +831,7 @@ pub fn jobtrace_digest(obj: &Bound<'_, PyAny>, skip: Vec<String>, vfs_prefix: Op
                           prefix: pre.to_string(), out_dir: od.to_path_buf(), names: walk.files.into_iter().collect() };
         let cost = p.cost();
         if let Ok(mut sh) = w.sh.lock() {
-            if sh.buf.len() + sh.pend_bytes + cost <= BUF_MAX {
+            if sh.buf.len() + sh.pend_bytes + sh.held + cost <= BUF_MAX {
                 sh.pend_bytes += cost;
                 sh.pending.push(p);
             } else {
@@ -1087,24 +1051,82 @@ mod tests {
         fs::write(d.join("a.json"), b"x").unwrap();
         std::os::unix::fs::symlink(d.join("a.json"), d.join("l.json")).unwrap();
         let ok = std::process::Command::new("mkfifo").arg(d.join("p.json")).status().map(|s| s.success());
-        assert!(matches!(read_regular(&d.join("a.json")), FileRead::Data(..)));
-        assert!(matches!(read_regular(&d.join("l.json")), FileRead::Odd));
-        assert!(matches!(read_regular(&d.join("none.json")), FileRead::Missing));
+        let mut b = vec![0u8; READ_BUF];
+        assert!(matches!(read_regular(&d.join("a.json"), true, &mut b), FileRead::Data { .. }));
+        // (no look before the open: the open itself refuses a link, so one swapped in after any check is not read)
+        assert!(matches!(read_regular(&d.join("l.json"), true, &mut b), FileRead::Odd));
+        assert!(matches!(read_regular(&d.join("none.json"), true, &mut b), FileRead::Missing));
         if matches!(ok, Ok(true)) {
-            assert!(matches!(read_regular(&d.join("p.json")), FileRead::Odd), "a pipe is never opened");
+            assert!(matches!(read_regular(&d.join("p.json"), true, &mut b), FileRead::Odd), "a pipe is never read");
         }
         let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
-    fn session_naming_masked() {
-        let m = Mask::new("/temp/beamngEarth/20261207-214410-ab12");
-        let a = m.apply(b"{\"f\":\"/temp/beamngEarth/20261207-214410-ab12/t_1.cdae\",\"m\":\"bngEarthRoad_ab12_00042\"}");
-        let n = Mask::new("/temp/beamngEarth/20261208-090000-cd34");
-        let b = n.apply(b"{\"f\":\"/temp/beamngEarth/20261208-090000-cd34/t_1.cdae\",\"m\":\"bngEarthRoad_cd34_00077\"}");
-        assert_eq!(a, b);
-        assert_eq!(String::from_utf8(a).unwrap(), "{\"f\":\"@V@/t_1.cdae\",\"m\":\"bngEarthRoad_xxxx_xxxxx\"}");
-        assert_eq!(Mask::new("/x/notasid").apply(b"/x/notasid/a 20261207-214410-ab12"), b"@V@/a 20261207-214410-ab12");
+    fn names_are_one_component() {
+        assert_eq!(under_name("/a.cdae"), Some("a.cdae"));
+        assert_eq!(under_name("d/e.dae"), None, "no folder walked through");
+        assert_eq!(under_name("../x"), None);
+        assert_eq!(under_name(".."), None);
+        assert_eq!(under_name("a\\b"), None);
+        assert_eq!(under_name(""), None);
+    }
+
+    fn pend(d: &Path, pre: &str, names: &[&str]) -> Pending {
+        Pending { id: 7, t_named: i128::MAX, prefix: pre.into(), out_dir: d.to_path_buf(),
+                  names: names.iter().map(|n| n.to_string()).collect() }
+    }
+
+    #[test]
+    fn push_counts_what_the_writer_holds() {
+        let w = Writer { on: AtomicBool::new(true), sh: Mutex::new(Shared::default()), wake: Condvar::new(),
+                         drained: Condvar::new(), run: "r".into(), seq: AtomicU64::new(0), digests: AtomicU64::new(0),
+                         written: AtomicU64::new(0) };
+        w.sh.lock().unwrap().held = BUF_MAX - 10;
+        assert!(!w.push(&[b'x'; 20]), "a chunk the writer holds counts against BUF_MAX");
+        w.sh.lock().unwrap().held = 0;
+        w.sh.lock().unwrap().pend_bytes = BUF_MAX - 10;
+        assert!(!w.push(&[b'x'; 20]), "file lists taken but not written count too");
+        w.sh.lock().unwrap().pend_bytes = 0;
+        assert!(w.push(&[b'x'; 20]));
+    }
+
+    #[test]
+    fn writer_stops_at_the_file_cap_line_by_line() {
+        // (many digests' "files" lines in one batch: each checked against the cap before it is written)
+        let d = scratch("cap");
+        let out = scratch("capout");
+        let pre = "/temp/beamngEarth/s";
+        for k in 0..40 {
+            fs::write(out.join(format!("f{k}.cdae")), [k as u8; 100]).unwrap();
+        }
+        let w = Arc::new(Writer { on: AtomicBool::new(true), sh: Mutex::new(Shared::default()), wake: Condvar::new(),
+                                  drained: Condvar::new(), run: "r".into(), seq: AtomicU64::new(0),
+                                  digests: AtomicU64::new(0), written: AtomicU64::new(0) });
+        {
+            let mut sh = w.sh.lock().unwrap();
+            for k in 0..200 {
+                let names: Vec<String> = (0..40).map(|j| format!("f{}.cdae", (j + k) % 40)).collect();
+                let p = Pending { id: k, t_named: i128::MAX, prefix: pre.into(), out_dir: out.clone(), names };
+                sh.pend_bytes += p.cost();
+                sh.pending.push(p);
+            }
+        }
+        let cap = 8192u64;
+        let w2 = w.clone();
+        let d2 = d.clone();
+        std::thread::spawn(move || writer_loop(w2, d2, cap, 1 << 30, b"{\"ev\":\"open\"}\n".to_vec())).join().unwrap();
+        assert!(!w.on.load(Ordering::Relaxed), "stopped at the cap");
+        let f = fs::read_dir(&d).unwrap().flatten().next().unwrap().path();
+        let text = fs::read_to_string(f).unwrap();
+        let last = text.lines().last().unwrap();
+        assert!(last.contains("\"ev\":\"cap\""), "{}", last);
+        assert!(text.len() as u64 <= cap + last.len() as u64 + 1, "{} bytes", text.len());
+        let sh = w.sh.lock().unwrap();
+        assert_eq!((sh.pend_bytes, sh.held, sh.pending.len()), (0, 0, 0));
+        drop(sh);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]
@@ -1115,25 +1137,39 @@ mod tests {
     }
 
     #[test]
-    fn digests_hash_masked_files_and_follow() {
+    fn digests_hash_files_raw_and_follow() {
         let d = scratch("dg");
         let pre = "/temp/beamngEarth/20261207-214410-ab12";
         fs::write(d.join("c.json"), format!("{{\"mesh\":\"{}/m.cdae\"}}", pre)).unwrap();
         fs::write(d.join("m.cdae"), b"plain-not-a-shape bngEarthRoad_ab12_00001").unwrap();
-        let p = Pending { id: 7, t_named: i128::MAX, prefix: pre.into(), out_dir: d.clone(), names: vec!["c.json".into()] };
+        let p = pend(&d, pre, &["c.json"]);
         let one = hash_files(&p);
         assert!(one.contains("\"named\":1,\"followed\":1"), "{}", one);
         assert!(one.contains("\"odd\":0") && one.contains("\"missing\":0") && one.contains("\"changed\":0"), "{}", one);
-        // (the same content in another session: one hash)
+        assert_eq!(one, hash_files(&p), "the same files: one hash");
+        fs::write(d.join("m.cdae"), b"other geometry").unwrap();
+        assert_ne!(one, hash_files(&p), "a changed referenced mesh changes the hash");
+        // (within one session only: the session's own naming is hashed as it is, nothing masked)
         let pre2 = "/temp/beamngEarth/20261208-090000-cd34";
         let d2 = scratch("dg2");
         fs::write(d2.join("c.json"), format!("{{\"mesh\":\"{}/m.cdae\"}}", pre2)).unwrap();
-        fs::write(d2.join("m.cdae"), b"plain-not-a-shape bngEarthRoad_cd34_00009").unwrap();
-        let p2 = Pending { id: 7, t_named: i128::MAX, prefix: pre2.into(), out_dir: d2.clone(), names: vec!["c.json".into()] };
-        assert_eq!(one, hash_files(&p2));
         fs::write(d2.join("m.cdae"), b"other geometry").unwrap();
-        assert_ne!(one, hash_files(&p2), "a changed referenced mesh changes the hash");
+        assert_ne!(hash_files(&p), hash_files(&pend(&d2, pre2, &["c.json"])));
         let _ = fs::remove_dir_all(&d);
         let _ = fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn a_long_json_is_hashed_not_followed() {
+        let d = scratch("long");
+        let pre = "/s";
+        let mut j = format!("{{\"mesh\":\"{}/m.cdae\",\"pad\":\"", pre).into_bytes();
+        j.resize(JSON_SCAN_MAX + 10, b'x');
+        j.extend_from_slice(b"\"}");
+        fs::write(d.join("c.json"), &j).unwrap();
+        fs::write(d.join("m.cdae"), b"m").unwrap();
+        let got = hash_files(&pend(&d, pre, &["c.json"]));
+        assert!(got.contains("\"followed\":0") && got.contains("\"cut\":1"), "{}", got);
+        let _ = fs::remove_dir_all(&d);
     }
 }
