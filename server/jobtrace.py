@@ -70,36 +70,12 @@ _net_local = threading.local()
 
 
 def strip_server_env(text):
-    """BNGE_SERVER_ENV's text without this trace's items (blockcache.env_key, reportsend): text itself when it has
-    none (any other launch keys as before), None when nothing else is left (as if unset). Each trace item goes with
-    ONE whitespace run next to it (the one before it, else the one after), every other character kept verbatim:
-    "A=1  B=2 BNGE_JOBTRACE=/x" keys as "A=1  B=2" (Codex r384 P1 #1). (childenv.overlay splits the text on
-    whitespace, no quoting: an item is a whitespace-free token.)"""
-    import re
-    if not text:
-        return text
-    cuts = []
-    for m in re.finditer(r"\S+", text):
-        if m.group().partition("=")[0].upper() in NAMES:
-            a, b = m.start(), m.end()
-            pa = a
-            while pa > 0 and text[pa - 1].isspace():
-                pa -= 1
-            if pa < a and (not cuts or pa >= cuts[-1][1]):
-                a = pa              # (the run before it, not already taken by the item before)
-            else:
-                while b < len(text) and text[b].isspace():
-                    b += 1
-            cuts.append((a, b))
-    if not cuts:
-        return text
-    out, at = [], 0
-    for a, b in cuts:
-        out.append(text[at:a])
-        at = b
-    out.append(text[at:])
-    s = "".join(out)
-    return s if s.strip() else None
+    """BNGE_SERVER_ENV as keyed (blockcache.env_key, reportsend): its whitespace-split items without this trace's,
+    joined by one space; None when none are left (as if unset, an empty text too). childenv.overlay splits the text
+    on whitespace with no quoting, so two texts with the same items apply the same settings: the trace flag, wherever
+    it goes, keys as off (Codex r384 P1 #1, round 2)."""
+    keep = [t for t in (text or "").split() if t.partition("=")[0].upper() not in NAMES]
+    return " ".join(keep) or None
 
 
 def _start():

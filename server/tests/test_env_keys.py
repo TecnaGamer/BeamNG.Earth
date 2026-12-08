@@ -371,7 +371,7 @@ ENV_INVENTORY = {
     "BNGE_S2_FINE": (KEYED, "cdn: fine Sentinel-2 photos (photo source)"),
     "BNGE_S2_MAX_LAT": (KEYED, "imagery: Sentinel-2 latitude limits (photo source)"),
     "BNGE_S2_MAX_ZOOM": (KEYED, "cdn: Sentinel-2 max zoom (photo source)"),
-    "BNGE_SERVER_ENV": (KEYED, "launcher: hand-set server environment; keyed as in 1.11.0"),
+    "BNGE_SERVER_ENV": (KEYED, "launcher: hand-set server environment; keyed as its items (whitespace-split, the job trace's dropped, one space)"),
     "BNGE_SERVER_LIST_URL": (KEYED, "earthd: the server list's URL; keyed as in 1.11.0"),
     "BNGE_SHARP_PROBE_ALL": (KEYED, "imagery: sharp photo probes everywhere (photo source)"),
     "BNGE_SNOWPACK": (KEYED, "snowpack: the snow override (output)"),
@@ -486,6 +486,11 @@ class BlockEnvKeyTest(unittest.TestCase):
                 for v in ("1", "0", ""):
                     with self.subTest(name=name, value=v), mock.patch.dict(os.environ, {name: v}):
                         k = blockcache.env_key()
+                        if name == "BNGE_SERVER_ENV" and v == "":
+                            # (the launcher applies "" as unset, childenv.overlay(os.environ.get(.., "")), and the
+                            # trace flag alone must key as unset: "" keys as unset, Codex r384 P1 #1 round 2)
+                            self.assertEqual(k, base)
+                            continue
                         self.assertNotIn(k, seen)
                         seen.add(k)
 
@@ -511,7 +516,7 @@ class BlockEnvKeyTest(unittest.TestCase):
 
 class JobTraceKeyTest(unittest.TestCase):
     """BNGE_JOBTRACE (tq384 stage 0's opt-in trace) keys as unset: set directly, and set through the launcher's
-    BNGE_SERVER_ENV (keyed verbatim otherwise: Codex r366 P1 #2), whose other items still key as before. Only env_key is
+    BNGE_SERVER_ENV (keyed as its items otherwise: Codex r366 P1 #2), whose other items still key. Only env_key is
     called: the trace itself is not started (jobtrace._start reads the flag at import; this process's import was
     without it)."""
 
@@ -532,12 +537,13 @@ class JobTraceKeyTest(unittest.TestCase):
             for text in ("BNGE_JOBTRACE=/x/trace MALLOC_CONF=prof:true", "MALLOC_CONF=prof:true BNGE_JOBTRACE=/y"):
                 with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
                     self.assertEqual(blockcache.env_key(), other)
-            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": ""}):
-                self.assertNotEqual(blockcache.env_key(), unset, "an empty BNGE_SERVER_ENV keys as before (verbatim)")
+            for text in ("", "   ", "BNGE_JOBTRACE=/x", " \t"):
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset, "an empty BNGE_SERVER_ENV keys as unset")
 
     def test_other_text_keys_verbatim_with_the_trace_added(self):
-        """Codex r384 P1 #1: the text around a trace item keys exactly as without it (its whitespace runs included):
-        the item goes with one adjacent whitespace run, the one before it, else the one after."""
+        """Codex r384 P1 #1 (and round 2): the items around a trace item key exactly as without it, wherever it goes
+        and whatever whitespace is around it (childenv.overlay splits on whitespace: the same items, the same env)."""
         import blockcache
         base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
         with mock.patch.dict(os.environ, base, clear=True):
@@ -546,7 +552,10 @@ class JobTraceKeyTest(unittest.TestCase):
                                   ("A=1 B=2", "A=1 BNGE_JOBTRACE=/x B=2"),
                                   ("A=1  B=2", "A=1 BNGE_JOBTRACE=/x  B=2"),
                                   ("  A=1 ", "  A=1   BNGE_JOBTRACE=/x BNGE_JOBTRACE_RUN=1-2 "),
-                                  ("A=1  B=2", "A=1  B=2  BNGE_JOBTRACE=/x  BNGE_JOBTRACE_RUN=1-2")):
+                                  ("A=1  B=2", "A=1  B=2  BNGE_JOBTRACE=/x  BNGE_JOBTRACE_RUN=1-2"),
+                                  ("A=1  B=2", "A=1  BNGE_JOBTRACE=/tmp/trace B=2"),       # (round 2's case)
+                                  ("A=1\tB=2", "A=1\nBNGE_JOBTRACE=/x\tB=2"),
+                                  ("", "BNGE_JOBTRACE=/x"), ("", "  BNGE_JOBTRACE=/x  ")):
                 with self.subTest(traced=traced):
                     with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": plain}):
                         want = blockcache.env_key()

@@ -203,8 +203,9 @@ def warm():
 
 
 def env_key():
-    # (BNGE_SERVER_ENV, keyed verbatim, without the job trace's items: tracing on through the launcher's server-only
-    # variables keys as off; any other text keys as before, jobtrace.strip_server_env. Codex r366 P1 #2)
+    # (BNGE_SERVER_ENV keys as its whitespace-split items without the job trace's, joined by one space, empty as unset:
+    # tracing on through the launcher's server-only variables keys as off, jobtrace.strip_server_env. Codex r366 P1 #2,
+    # r384 P1 #1)
     import jobtrace
     out = []
     for k, v in os.environ.items():

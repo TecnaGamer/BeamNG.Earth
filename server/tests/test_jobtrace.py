@@ -48,13 +48,14 @@ class PureTest(unittest.TestCase):
         self.assertIsNone(s("BNGE_JOBTRACE=/x"))
         self.assertIsNone(s(" BNGE_JOBTRACE=/x  BNGE_JOBTRACE_RUN=1-2 "))
         self.assertEqual(s("A=1 BNGE_JOBTRACE=/x B=2"), "A=1 B=2")
-        self.assertEqual(s("A=1  B=2 BNGE_JOBTRACE=/x"), "A=1  B=2", "Codex r384 P1 #1: other runs kept verbatim")
+        self.assertEqual(s("A=1  B=2 BNGE_JOBTRACE=/x"), "A=1 B=2")
+        self.assertEqual(s("A=1  BNGE_JOBTRACE=/x B=2"), "A=1 B=2", "Codex r384 r2 P1: whitespace runs do not key")
         self.assertEqual(s("BNGE_JOBTRACE=/x A=1"), "A=1")
-        self.assertEqual(s("BNGE_JOBTRACE=/x BNGE_JOBTRACE_RUN=1 A=1\tB=2"), "A=1\tB=2")
-        t = "A=1  B=2"
-        self.assertIs(s(t), t)
-        self.assertEqual(s("A=1  B=2"), "A=1  B=2", "text without the trace's items: itself, verbatim")
-        self.assertEqual(s(""), "")
+        self.assertEqual(s("BNGE_JOBTRACE=/x BNGE_JOBTRACE_RUN=1 A=1\tB=2"), "A=1 B=2")
+        self.assertEqual(s("A=1  B=2"), "A=1 B=2", "the items joined by one space, trace or not")
+        self.assertIsNone(s(""), "empty keys as unset")
+        self.assertIsNone(s("   "))
+        self.assertIsNone(s(None))
 
     def test_lock_kind_deep_folders(self):
         """Codex r384 P2: plancache's live locks (plans/<run>/r10/<sig>/) and seacarve's are named by their folder."""
