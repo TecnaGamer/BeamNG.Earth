@@ -286,7 +286,7 @@ class BuildSoonTest(unittest.TestCase):
         gate = threading.Event()
         loaded = []
 
-        def load(x, y):
+        def load(x, y, folder=None):
             gate.wait(10)
             loaded.append((x, y))
             return items([], [], 1.0)
