@@ -68,12 +68,35 @@ _net_local = threading.local()
 
 def strip_server_env(text):
     """BNGE_SERVER_ENV's text without this trace's items (blockcache.env_key, reportsend): text itself when it has
-    none (any other launch keys as before), None when nothing else is left (as if unset)."""
-    items = (text or "").split()
-    keep = [kv for kv in items if kv.partition("=")[0].upper() not in NAMES]
-    if len(keep) == len(items):
+    none (any other launch keys as before), None when nothing else is left (as if unset). Each trace item goes with
+    ONE whitespace run next to it (the one before it, else the one after), every other character kept verbatim:
+    "A=1  B=2 BNGE_JOBTRACE=/x" keys as "A=1  B=2" (Codex r384 P1 #1). (childenv.overlay splits the text on
+    whitespace, no quoting: an item is a whitespace-free token.)"""
+    import re
+    if not text:
         return text
-    return " ".join(keep) if keep else None
+    cuts = []
+    for m in re.finditer(r"\S+", text):
+        if m.group().partition("=")[0].upper() in NAMES:
+            a, b = m.start(), m.end()
+            pa = a
+            while pa > 0 and text[pa - 1].isspace():
+                pa -= 1
+            if pa < a and (not cuts or pa >= cuts[-1][1]):
+                a = pa              # (the run before it, not already taken by the item before)
+            else:
+                while b < len(text) and text[b].isspace():
+                    b += 1
+            cuts.append((a, b))
+    if not cuts:
+        return text
+    out, at = [], 0
+    for a, b in cuts:
+        out.append(text[at:a])
+        at = b
+    out.append(text[at:])
+    s = "".join(out)
+    return s if s.strip() else None
 
 
 def _start():
@@ -362,9 +385,33 @@ LZ_BAD_MAX = 4096
 
 
 def lz_begin(key):
-    """(roadz.lines, a lidar cell not in its memory) this thread's cell record begins."""
+    """(roadz.lines, a lidar cell not in its memory) this thread's cell record begins (a record of this thread still
+    held back, lz_defer, written first)."""
     try:
+        if getattr(_lz, "ready", None) is not None:
+            lz_flush()
         _lz.d = {"key": key, "t": time.perf_counter()}
+    except Exception:
+        pass
+
+
+def lz_defer():
+    """(roadz gap_answers' cell threads, before their lines call) this thread's "lidar" record is held back at
+    lz_end and written by lz_flush, which the thread calls once it has published its answer (done / short): the
+    record's making never delays an answer the join waits for (Codex r384 P1 #2)."""
+    try:
+        _lz.defer = True
+    except Exception:
+        pass
+
+
+def lz_flush():
+    """This thread's held "lidar" record written, if any."""
+    try:
+        f = getattr(_lz, "ready", None)
+        _lz.ready = None
+        if f is not None:
+            emit("lidar", **f)
     except Exception:
         pass
 
@@ -403,9 +450,12 @@ def lz_end(src, key, outcome=None, got=None, cdn_only=False, err=None):
             return
         if outcome is None:
             outcome = d.get("src") or ("kept" if d.get("kept") == "kept" else "cip" if d.get("cip") else "disk")
-        emit("lidar", cell=cell_name(key), outcome=outcome, cdn=d.get("cdn"), kept=d.get("kept"), disk=d.get("disk"),
-             err=err, cip=bool(d.get("cip")), short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
-             s=round(time.perf_counter() - d["t"], 4))
+        _lz.ready = dict(cell=cell_name(key), outcome=outcome, cdn=d.get("cdn"), kept=d.get("kept"),
+                         disk=d.get("disk"), err=err, cip=bool(d.get("cip")),
+                         short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
+                         s=round(time.perf_counter() - d["t"], 4))
+        if not getattr(_lz, "defer", False):
+            lz_flush()
     except Exception:
         pass
 
@@ -446,20 +496,20 @@ def lz_block_why(what, vk, bx, by):
 
 
 def late_cells(threads):
-    """(roadz lidar_join) the cells of the read threads still running at the join's end ("z_x_y"), at most 32. A
-    thread's own args (target(key)): read, never changed; a thread ended meanwhile has none."""
-    out = []
+    """(roadz lidar_join, after the decisions) (n, cells): the read threads still running once the join's decisions
+    were made, one scan for both (cells "z_x_y", at most 32 named). A thread's own args (target(key)): read, never
+    changed; a thread ended meanwhile has none."""
+    n, out = 0, []
     try:
         for t in threads:
             if t.is_alive():
+                n += 1
                 a = getattr(t, "_args", None)
-                if a:
+                if a and len(out) < 32:
                     out.append(cell_name(a[0]))
-                if len(out) >= 32:
-                    break
     except Exception:
         pass
-    return out
+    return n, out
 
 
 # ---- the main process's memory census (slice 2): a "mem" record every CENSUS_S from its own daemon thread, started

@@ -535,6 +535,24 @@ class JobTraceKeyTest(unittest.TestCase):
             with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": ""}):
                 self.assertNotEqual(blockcache.env_key(), unset, "an empty BNGE_SERVER_ENV keys as before (verbatim)")
 
+    def test_other_text_keys_verbatim_with_the_trace_added(self):
+        """Codex r384 P1 #1: the text around a trace item keys exactly as without it (its whitespace runs included):
+        the item goes with one adjacent whitespace run, the one before it, else the one after."""
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            for plain, traced in (("A=1  B=2", "A=1  B=2 BNGE_JOBTRACE=/tmp/trace"),     # (the reviewer's case)
+                                  ("A=1  B=2", "BNGE_JOBTRACE=/tmp/trace A=1  B=2"),
+                                  ("A=1 B=2", "A=1 BNGE_JOBTRACE=/x B=2"),
+                                  ("A=1  B=2", "A=1 BNGE_JOBTRACE=/x  B=2"),
+                                  ("  A=1 ", "  A=1   BNGE_JOBTRACE=/x BNGE_JOBTRACE_RUN=1-2 "),
+                                  ("A=1  B=2", "A=1  B=2  BNGE_JOBTRACE=/x  BNGE_JOBTRACE_RUN=1-2")):
+                with self.subTest(traced=traced):
+                    with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": plain}):
+                        want = blockcache.env_key()
+                    with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": traced}):
+                        self.assertEqual(blockcache.env_key(), want)
+
     def test_report_names_only_that_it_is_set(self):
         import reportsend
         with mock.patch.dict(os.environ, {"BNGE_JOBTRACE": "/home/someone/trace", "BNGE_JOBTRACE_RUN": "1-2",

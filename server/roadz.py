@@ -1970,6 +1970,8 @@ class RoadZ:
             done, short = {}, set()
 
             def build(key):
+                if jobtrace.ON:     # (BNGE_JOBTRACE: this cell's "lidar" record written after its publish, below)
+                    jobtrace.lz_defer()
                 try:
                     ln = self.lines(src, key)
                     if getattr(ln, "short", False):
@@ -1983,7 +1985,12 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz %s gaps %s: %s: %s", src, key, type(e).__name__, e)
                     done[str(key)] = None
+                finally:
+                    if jobtrace.ON:     # (after done / short: the record's writing never pushes an answer past the
+                        jobtrace.lz_flush()     # join's deadline; Codex r384 P1 #2)
             def from_cdn(key):
+                if jobtrace.ON:
+                    jobtrace.lz_defer()
                 try:
                     ln = self.lines(src, key, cdn_only=True)
                     if getattr(ln, "short", False):
@@ -1992,6 +1999,9 @@ class RoadZ:
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
+                finally:
+                    if jobtrace.ON:
+                        jobtrace.lz_flush()
             threads, cdn = [], []
             t0 = time.monotonic()
             pre = prefetched()      # (the server's prefetch reads them: taken only when on disk, PREFETCHED_WAIT_S)
@@ -2039,10 +2049,9 @@ class RoadZ:
                 self._gaps_slow = True          # (LIDAR_GAPS_SLOW_WAIT_S from now on)
             for t in cdn:
                 t.join(max(0.0, t0 + max(wait, lidarz.WAIT_S) - time.monotonic()))
-            if jobtrace.ON:     # (BNGE_JOBTRACE: this thread's wait for the cells' reads, in its plan / job frames)
-                jobtrace.wait("lidar_join", time.monotonic() - tj, src=src, n=len(threads), cdn=len(cdn),
-                              late=sum(1 for t in threads + cdn if t.is_alive()),
-                              late_cells=jobtrace.late_cells(threads + cdn))
+            # (BNGE_JOBTRACE: the joins' end, one clock read (~50 ns); the record itself is made after the decisions
+            # below, so the trace adds no time between the joins and _decide's reads of done; Codex r384 P1 #2)
+            tje = time.monotonic() if jobtrace.ON else 0.0
             for key in todo:
                 if str(key) in short and done.get(str(key)) is None:
                     # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
@@ -2063,6 +2072,10 @@ class RoadZ:
                 with self._lock:
                     self._off[("gapans", src, str(key))] = got
                 out[key] = got
+            if jobtrace.ON:     # (this thread's wait for the cells' reads, in its plan / job frames; late: the read
+                late, cells = jobtrace.late_cells(threads + cdn)    # threads still running once decided, one scan)
+                jobtrace.wait("lidar_join", tje - tj, src=src, n=len(threads), cdn=len(cdn), late=late,
+                              late_cells=cells)
         return out
 
     def _lidar_skipped(self, keys, src="lidar"):

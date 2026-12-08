@@ -48,6 +48,11 @@ class PureTest(unittest.TestCase):
         self.assertIsNone(s("BNGE_JOBTRACE=/x"))
         self.assertIsNone(s(" BNGE_JOBTRACE=/x  BNGE_JOBTRACE_RUN=1-2 "))
         self.assertEqual(s("A=1 BNGE_JOBTRACE=/x B=2"), "A=1 B=2")
+        self.assertEqual(s("A=1  B=2 BNGE_JOBTRACE=/x"), "A=1  B=2", "Codex r384 P1 #1: other runs kept verbatim")
+        self.assertEqual(s("BNGE_JOBTRACE=/x A=1"), "A=1")
+        self.assertEqual(s("BNGE_JOBTRACE=/x BNGE_JOBTRACE_RUN=1 A=1\tB=2"), "A=1\tB=2")
+        t = "A=1  B=2"
+        self.assertIs(s(t), t)
         self.assertEqual(s("A=1  B=2"), "A=1  B=2", "text without the trace's items: itself, verbatim")
         self.assertEqual(s(""), "")
 
@@ -78,12 +83,48 @@ class LidarNotesTest(unittest.TestCase):
         self._emit = jobtrace.emit
         jobtrace.emit = lambda ev, **f: self.got.append(dict(f, ev=ev))
         jobtrace._lz.d = None
+        jobtrace._lz.ready = None
+        jobtrace._lz.defer = False
         jobtrace._lz_bad.clear()
 
     def tearDown(self):
         jobtrace.emit = self._emit
         jobtrace._lz.d = None
+        jobtrace._lz.ready = None
+        jobtrace._lz.defer = False
         jobtrace._lz_bad.clear()
+
+    def test_deferred_record_written_after_the_publish(self):
+        """Codex r384 P1 #2: a gap_answers cell thread's record is held at lz_end, written by its lz_flush (after the
+        thread published its answer), and a held record is never lost: the next lz_begin on the thread writes it."""
+        k = (14, 1, 2)
+        jobtrace.lz_defer()
+        jobtrace.lz_begin(k)
+        jobtrace.lz_end("lidar", k, "raw")
+        self.assertEqual(self.got, [], "held back until the answer is published")
+        jobtrace.lz_flush()
+        self.assertEqual([r["outcome"] for r in self.got], ["raw"])
+        jobtrace.lz_flush()
+        self.assertEqual(len(self.got), 1, "written once")
+        jobtrace.lz_begin(k)
+        jobtrace.lz_end("lidar", k, "cdn")
+        jobtrace.lz_begin((14, 1, 3))           # (no flush between: the held one written first)
+        self.assertEqual([r["outcome"] for r in self.got], ["raw", "cdn"])
+
+    def test_gap_answers_threads_publish_before_their_record(self):
+        """roadz gap_answers' build / from_cdn: held records (lz_defer), written after the cell's answer is in done."""
+        import roadz
+        with open(roadz.__file__, encoding="utf-8") as f:
+            src = f.read()
+        build = src[src.index("def build(key):"):src.index("def from_cdn(key):")]
+        cdn = src[src.index("def from_cdn(key):"):src.index("threads, cdn = [], []")]
+        for name, body in (("build", build), ("from_cdn", cdn)):
+            self.assertLess(body.index("jobtrace.lz_defer()"), body.index("self.lines("), name)
+            self.assertLess(body.rindex("done[str(key)]"), body.index("jobtrace.lz_flush()"), name)
+            self.assertIn("finally:", body[body.rindex("done[str(key)]"):], name)
+        join = src[src.index("tje = time.monotonic()"):]
+        self.assertLess(join.index("self._decide("), join.index('jobtrace.wait("lidar_join"'),
+                        "the join's record made after the decisions")
 
     def test_outcome_from_notes(self):
         k = (14, 1, 2)
@@ -150,7 +191,7 @@ class LidarNotesTest(unittest.TestCase):
         done.start()
         done.join()
         try:
-            self.assertEqual(jobtrace.late_cells([alive, done]), ["14_1_2"])
+            self.assertEqual(jobtrace.late_cells([alive, done]), (1, ["14_1_2"]))
         finally:
             ev.set()
             alive.join()
