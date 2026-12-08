@@ -139,11 +139,22 @@ def _fits(iv, j):
     one of them, started after the dispatch and, when the dispatch finished ok, ended before its finish (the worker's
     record is made before its result goes back), within FACT_TOL_US; a failed or left dispatch's job may run on past
     its finish. Without them (an open dispatch, an older trace): the same pool, kind and key within TOL_US."""
+    if iv["outcome"] == "ok" and j.get("outcome") not in (None, "ok", "none"):
+        return False    # (an ok finish is the job's own return, pools.SlotPool._run: a job that raised is not its own)
     if iv["pids"]:
         if j.get("pid") not in iv["pids"] or _start(j) < iv["t0"] - FACT_TOL_US:
             return False
         return iv["outcome"] != "ok" or j["t"] <= iv["t1"] + FACT_TOL_US
     return _start(j) >= iv["t0"] - TOL_US and j["t"] <= iv["t1"] + TOL_US
+
+
+def _nearest(iv, sk, slot_of):
+    """The order of an interval's candidates: its own slot's workers first; then, for an ok finish, the job that ended
+    nearest before it (the worker's record is made just before its result goes back: a same-worker earlier job of the
+    same key, a failed dispatch's, ended sooner); else the one that started nearest its dispatch."""
+    if iv["outcome"] == "ok":
+        return lambda j: (slot_of.get(j["pid"]) != sk, abs(iv["t1"] - j["t"]))
+    return lambda j: (slot_of.get(j["pid"]) != sk, abs(_start(j) - iv["t0"]))
 
 
 def _within(segs, a, b):
@@ -210,8 +221,13 @@ def slots(recs, extra=None):
             continue
         if len(cs) > 1:
             ambiguous += 1
-        cs.sort(key=lambda j: (slot_of.get(j["pid"]) != sk, abs(_start(j) - iv["t0"])))
+        cs.sort(key=_nearest(iv, sk, slot_of))
         place(iv, cs[0])
+    # (a job that another interval, left without one, could also be: which of the two it was is a guess (a lost
+    # record: a failed dispatch and its ok retry on one worker, the retry's own record gone), so counted ambiguous;
+    # Codex r384 r3 P2)
+    jobless = collections.Counter(id(c) for o in every if "job" not in o for c in o["cands"])
+    ambiguous += sum(1 for iv in every if "job" in iv and jobless[id(iv["job"])])
     for j in jobs:
         if id(j) not in used:
             fails.append(("job without a dispatch", (j["pid"], j.get("pool"), None), j["t"]))
@@ -244,10 +260,18 @@ def slots(recs, extra=None):
             # does not, wait records are missing and the union is no upper bound; Codex r384 r2 P2)
             if p > u + PARKED_SLACK_S + 1e-4 * len(j.get("waits") or ()):
                 row["waits_short"] += 1
-            row["lossy"] = row["lossy"] or j["pid"] in lossy or iv["parent"] in lossy
+        # (a process of the interval that lost records, matched or not: the cap may have taken its job record itself;
+        # Codex r384 r3 P2)
+        row["lossy"] = (row["lossy"] or iv["parent"] in lossy or bool(iv["pids"] & lossy)
+                        or (j is not None and j["pid"] in lossy))
     if extra is not None:
         extra["ambiguous"] = ambiguous
-        extra["parked_complete"] = all(r["waits_short"] == 0 and not r["lossy"] for r in rows.values())
+        # (and no lossy process among the slot pools' parents and workers at all: an unmatched job's, an open
+        # dispatch's; Codex r384 r3 P2)
+        involved = ({iv["parent"] for iv in every} | {p for iv in every for p in iv["pids"]}
+                    | {j["pid"] for j in jobs})
+        extra["parked_complete"] = (all(r["waits_short"] == 0 and not r["lossy"] for r in rows.values())
+                                    and not (involved & lossy))
         outside = 0.0
         for pid in {iv["job"]["pid"] for iv in every if "job" in iv}:
             cover = _merged([(_start(iv["job"]), iv["job"]["t"]) for iv in every

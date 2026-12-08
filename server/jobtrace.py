@@ -51,6 +51,7 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
               planning threads) and DuckDB's own memory (only a query on a connection gives it); both are in anon_mb
 """
 
+import collections
 import logging
 import os
 import sys
@@ -189,7 +190,7 @@ def wait(kind, secs, **fields):
     try:
         _ef.jobtrace_wait(kind, float(secs))
         fields["s"] = round(float(secs), 4)
-        _ef.jobtrace_emit("wait", dict(fields, kind=kind))
+        _out("wait", dict(fields, kind=kind))
     except Exception:
         pass
 
@@ -431,8 +432,8 @@ def net(get, url, kind, *a):
             s = time.perf_counter() - t0
             host = _ef.jobtrace_host(url)
             _ef.jobtrace_wait("net_" + "".join(c if c.isalnum() else "_" for c in host.lower())[:20], s)
-            _ef.jobtrace_emit("net", {"host": host, "kind": kind, "s": round(s, 4), "ok": ok,
-                                      "status": status if isinstance(status, (int, str)) else None, "bytes": size})
+            _out("net", {"host": host, "kind": kind, "s": round(s, 4), "ok": ok,
+                         "status": status if isinstance(status, (int, str)) else None, "bytes": size})
         except Exception:
             pass
 
@@ -446,29 +447,49 @@ LZ_BAD_MAX = 4096
 
 
 class LzSink:
-    """(roadz gap_answers, tracing on) its cell threads' "lidar" records: kept by put() until the parent, past its
-    joins and decisions, close()s it and writes them; a put() after that writes its own. A cell thread therefore only
-    appends (no record is written on it before it publishes its answer, and nothing after), so the trace cannot keep
-    it alive past the join's deadline nor change what is_alive() sees (Codex r384 P1 #2, round 2)."""
+    """(roadz gap_answers, tracing on) its cell threads' records ("lidar", and the "net", "wait" and "lzblock" records
+    made on them: _out): kept by put() until the parent, past its joins and decisions, close()s it and writes them; a
+    put() after that writes what is held itself. No lock: a put() is one deque append and one read of a flag (each
+    atomic), so a cell thread never waits on anything the trace or the parent holds before it publishes its answer,
+    and the trace cannot keep it alive past the join's deadline nor change what is_alive() sees (Codex r384 P1 #2,
+    rounds 2 and 3). Each record is written once: the drain pops (atomic), and an append before close()'s drain is
+    the parent's, one after it sees the flag down and drains itself. At most HELD_MAX held; past it, lost (counted)."""
+
+    HELD_MAX = 8192
 
     def __init__(self):
-        self._lock = threading.Lock()
-        self._held = []
+        self._held = collections.deque()
         self._open = True
+        self.lost = 0
 
-    def put(self, f):
-        with self._lock:
-            if self._open:
-                self._held.append(f)
-                return
-        emit("lidar", **f)
+    def put(self, ev, f):
+        if len(self._held) >= self.HELD_MAX:
+            self.lost += 1          # (approximate under races: a count for the join's record, nothing waits on it)
+        else:
+            self._held.append((ev, f))
+        if not self._open:
+            self._drain()
 
     def close(self):
-        with self._lock:
-            self._open = False
-            held, self._held = self._held, []
-        for f in held:
-            emit("lidar", **f)
+        self._open = False
+        self._drain()
+
+    def _drain(self):
+        while True:
+            try:
+                ev, f = self._held.popleft()
+            except IndexError:
+                return
+            emit(ev, **f)
+
+
+def _out(ev, f):
+    """A record made on this thread: into its gap_answers sink when it is a cell thread (lz_run), else written."""
+    sink = getattr(_lz, "sink", None)
+    if sink is not None:
+        sink.put(ev, f)
+    else:
+        emit(ev, **f)
 
 
 def lz_run(sink, fn, key):
@@ -524,11 +545,7 @@ def lz_end(src, key, outcome=None, got=None, cdn_only=False, err=None):
                  disk=d.get("disk"), err=err, cip=bool(d.get("cip")),
                  short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
                  s=round(time.perf_counter() - d["t"], 4))
-        sink = getattr(_lz, "sink", None)
-        if sink is not None:
-            sink.put(f)
-        else:
-            emit("lidar", **f)
+        _out("lidar", f)
     except Exception:
         pass
 
@@ -552,8 +569,8 @@ def lz_block(what, vk, bx, by, e, n=None, secs=None):
             if len(_lz_bad) >= LZ_BAD_MAX:
                 _lz_bad.clear()
             _lz_bad[k] = out
-        emit("lzblock", what=str(what), bx=int(bx), by=int(by), outcome=out, bytes=n,
-             s=round(float(secs), 4) if secs is not None else None)
+        _out("lzblock", dict(what=str(what), bx=int(bx), by=int(by), outcome=out, bytes=n,
+                             s=round(float(secs), 4) if secs is not None else None))
     except Exception:
         pass
 
@@ -570,8 +587,8 @@ def lz_block_why(what, vk, bx, by):
 
 def late_cells(threads):
     """(roadz lidar_join, after the decisions) (n, cells): the read threads still running once the join's decisions
-    were made, one scan for both (cells "z_x_y", at most 32 named). A thread's own args (target(key)): read, never
-    changed; a thread ended meanwhile has none."""
+    were made, one scan for both (cells "z_x_y", at most 32 named). A thread's own args, the cell key last in both
+    forms (target(key), lz_run(sink, fn, key)): read, never changed; a thread ended meanwhile has none."""
     n, out = 0, []
     try:
         for t in threads:
@@ -579,7 +596,7 @@ def late_cells(threads):
                 n += 1
                 a = getattr(t, "_args", None)
                 if a and len(out) < 32:
-                    out.append(cell_name(a[0]))
+                    out.append(cell_name(a[-1]))
     except Exception:
         pass
     return n, out

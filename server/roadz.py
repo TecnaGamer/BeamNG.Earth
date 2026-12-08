@@ -1992,8 +1992,8 @@ class RoadZ:
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
-            # (BNGE_JOBTRACE: the cell threads' "lidar" records kept in sink, written below once decided: a thread only
-            # appends, so nothing of the trace runs on it after its answer; Codex r384 P1 #2)
+            # (BNGE_JOBTRACE: the cell threads' records kept in sink, written below once decided: a thread only appends
+            # to a deque, no lock and no write, so nothing of the trace holds it up before its answer; Codex r384 P1 #2)
             sink = jobtrace.LzSink() if jobtrace.ON else None
 
             def start(fn, key, name):
@@ -2072,7 +2072,8 @@ class RoadZ:
                 if sink is not None:
                     sink.close()
                 jobtrace.wait("lidar_join", tje - tj, src=src, n=len(threads), cdn=len(cdn), late=late,
-                              late_cells=cells, ago=round(time.monotonic() - tje, 4))    # (ago: its end before t)
+                              late_cells=cells, lost=sink.lost if sink is not None else 0,
+                              ago=round(time.monotonic() - tje, 4))    # (ago: its end before t)
         return out
 
     def _lidar_skipped(self, keys, src="lidar"):

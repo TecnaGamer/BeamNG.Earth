@@ -282,3 +282,64 @@ class FactMatchTest(unittest.TestCase):
         recs = scenario() + [rec("dropped", 201, 9.0, 50, n=3)]
         a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
         self.assertFalse(a["parked_complete"])
+
+
+class RetryAndLossTest(unittest.TestCase):
+    """Codex r384 r3 P2: a failed dispatch and its ok retry on one worker; loss in a process with no matched job."""
+
+    def _retry(self, jf_outcome, with_ok_job):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 rec("finish", 100, 10.1, 31, pool="road tile", slot=0, kind="roads_geo", key="7,0,0",
+                     outcome="Abandoned", pids=[200]),
+                 rec("dispatch", 100, 10.2, 32, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 # (the failed dispatch's job, queued in the worker, ran after the retry's dispatch)
+                 rec("job", 200, 10.3, 33, pool="road tile", kind="roads_geo", key="7,0,0", outcome=jf_outcome,
+                     wall=0.09),
+                 rec("finish", 100, 10.5, 35, pool="road tile", slot=0, kind="roads_geo", key="7,0,0", outcome="ok",
+                     pids=[200])]
+        if with_ok_job:
+            recs.append(rec("job", 200, 10.45, 34, pool="road tile", kind="roads_geo", key="7,0,0", outcome="ok",
+                            wall=0.14))
+        return jt.analyse(sorted(recs, key=lambda r: r["t"]))
+
+    def test_failed_job_never_stands_in_for_the_ok_retry(self):
+        a = self._retry("RuntimeError", with_ok_job=False)
+        self.assertFalse(a["reconciled"])
+        self.assertEqual([f["what"] for f in a["failures"]], ["dispatch without a job"])
+        self.assertTrue(self._retry("RuntimeError", with_ok_job=True)["reconciled"])
+
+    def test_lost_retry_record_counted_ambiguous(self):
+        """Both ok: the retry's own record gone, the failed dispatch's job fits it, but which it was is a guess."""
+        a = self._retry("ok", with_ok_job=False)
+        self.assertTrue(a["reconciled"], a["failures"])
+        self.assertEqual(a["ambiguous"], 1)
+
+    def test_ok_retry_prefers_the_job_ending_nearest_its_finish(self):
+        iv = {"outcome": "ok", "t0": T0 + int(10.2 * S), "t1": T0 + int(10.5 * S)}
+        jf = rec("job", 200, 10.3, 33, wall=0.09)
+        jr = rec("job", 200, 10.45, 34, wall=0.14)
+        sk = (100, "road tile", 0)
+        self.assertEqual(sorted([jf, jr], key=jt._nearest(iv, sk, {}))[0], jr)
+        failed = dict(iv, outcome="Abandoned", t0=T0 + int(10.25 * S))
+        self.assertEqual(sorted([jr, jf], key=jt._nearest(failed, sk, {}))[0], jf)
+
+    def test_capped_worker_without_its_job_record_is_incomplete(self):
+        recs = [r for r in scenario(with_job=False)]
+        recs = [dict(r, pids=[200]) if r["ev"] == "finish" and r.get("slot") == 0 else r for r in recs]
+        recs.append(rec("cap", 200, 2.5, 60, bytes=1))
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertFalse(a["reconciled"])
+        self.assertFalse(a["parked_complete"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertFalse(rows[0]["parked_complete"])
+        self.assertTrue(rows[1]["parked_complete"])
+
+    def test_loss_in_an_unmatched_jobs_process_is_incomplete(self):
+        recs = scenario() + [
+            rec("job", 202, 9.5, 1, pool="road tile", kind="roads_geo", key="9,0,0", outcome="ok", wall=0.2),
+            rec("dropped", 202, 9.6, 2, n=1)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertIn("job without a dispatch", [f["what"] for f in a["failures"]])
+        self.assertFalse(a["parked_complete"])
+        self.assertTrue(jt.analyse(sorted(scenario(), key=lambda r: r["t"]))["parked_complete"])
