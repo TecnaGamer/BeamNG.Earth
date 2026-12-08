@@ -251,6 +251,31 @@ class PassageTest(unittest.TestCase):
             self.assertEqual(roads.road_specs(f, None, w, passages=False)[0].width, plain)
             self.assertEqual(roads.road_specs(f, None, w)[0].width, busstations.PASSAGE_W_TWOWAY_M)
 
+    def test_older_measured_widths_facts_not_read(self):
+        # (Codex r384-vegkey r4 P1: the measured widths' facts kept before round 3 hold widened lanes, under the same
+        # key; they are versioned now, roads.MEASURED_SPECS, and older ones are not asked for)
+        import json
+        import busstations
+        plain = roads.road_specs(crossing(cls="service"))
+        old = json.loads(json.dumps(roads._specs_json(
+            [s._replace(width=busstations.PASSAGE_W_TWOWAY_M) for s in plain])))
+        asked = []
+
+        def load(feats, kind, extra):
+            if kind != "specs":
+                return None
+            asked.append(extra)
+            measured_old = extra[0] and getattr(roads, "MEASURED_SPECS", None) not in extra
+            return old if measured_old else None        # (an older process's measured widths' facts)
+        with patch.object(roads, "_facts_load", load), \
+                patch.object(roads, "_measured_widths", lambda feats, specs, widths: specs):
+            got = roads.road_specs(crossing(cls="service"), None, object(), passages=False)
+        self.assertEqual(got[0].width, plain[0].width)
+        self.assertTrue(any(roads.MEASURED_SPECS in e for e in asked))
+        self.assertFalse(any(roads.MEASURED_SPECS in e for e in asked if e and e[0] is False),
+                         "only the measured widths' moved")
+
+
 class ApplyCutsTest(unittest.TestCase):
     def test_a_cut_left_behind_its_node_ends_the_line_there(self):
         # (the line leaves the cut where it starts behind the node, along -1 m, not across t: its end was extrapolated

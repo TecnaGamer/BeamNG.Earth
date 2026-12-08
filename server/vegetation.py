@@ -549,7 +549,7 @@ class Vegetation:
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
         return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
-                "natural": natural.veg_key(), "facts": roadsmod.FACTS_FORMAT, "widths": widths,
+                "natural": natural.veg_key(), "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS], "widths": widths,
                 "urban": self.surface is not None, "dem": dem_id,
                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
 

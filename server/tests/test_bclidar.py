@@ -425,6 +425,9 @@ class BCCanopyTest(unittest.TestCase):
             def _index(self):
                 return (None, None, None, None, (47.9, -130.1, 51.1, -121.9))
 
+            def index_ok(self):
+                return True
+
             def sample(self, lat, lon, files=None, max_strip_m=None, coarse_m=None):
                 lat = np.asarray(lat)
                 ok = np.broadcast_to(np.asarray(lon) < -123.37, lat.shape).copy()

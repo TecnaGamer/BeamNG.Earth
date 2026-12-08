@@ -1224,6 +1224,22 @@ class BcCanopyTest(unittest.TestCase):
                 self.assertTrue(md.has(key, "landcover"), "the other layers still from their CIP cells")
             self.assertEqual(md.path(key, "canopy"), plain)
 
+    def test_unreadable_index_gives_no_blend(self):
+        # (Codex r384-vegkey r4 P1: bc_ident hashed the indexes apart from the read; a failed read gave base canopy,
+        # kept under the healthy key. Now it raises, as a network failure does: nothing kept; read again next time)
+        key = mapcells.CellKey(14, 2620, 6300)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(maprasters, "BC_CANOPY", True):
+            r = maprasters.Rasters(d, None, lidar_dir=d)
+            dem, dsm = r._bc
+            real = dsm._index_path
+            dsm._index_path = os.path.join(d, "missing.json.gz")
+            with self.assertRaises(netfetch.FetchError):
+                r.bc_canopy(key, None)
+            self.assertFalse(dsm.index_ok())
+            dsm._index_path = real
+            self.assertTrue(dsm.index_ok(), "read again, kept")
+            self.assertEqual(r.bc_canopy(key, None), (None, []))
+
 
 class StoreLevelTest(unittest.TestCase):
     def test_a_cell_file_holds_the_same_arrays_as_savez_compressed(self):

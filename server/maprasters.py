@@ -29,6 +29,7 @@ import dnp
 
 import cog as cogmod
 import lidarbc
+import netfetch
 import rangeread
 
 WORLDCOVER_RELEASE = "v200-2021"
@@ -129,8 +130,9 @@ class Rasters:
         self._bc = None
         if lidar_dir is not None and BC_CANOPY:
             mb = 48 * 1024 * 1024           # (a cell's band of strips: ~15 MB a product)
-            self._bc = (lidarbc.LidarBC(lidar_dir, fetcher, tile_cache_bytes=mb),
-                        lidarbc.LidarBC(lidar_dir, fetcher, index_path=lidarbc.DSM_INDEX_PATH, tile_cache_bytes=mb))
+            self._bc = (lidarbc.LidarBC(lidar_dir, fetcher, tile_cache_bytes=mb, retry_index=True),
+                        lidarbc.LidarBC(lidar_dir, fetcher, index_path=lidarbc.DSM_INDEX_PATH, tile_cache_bytes=mb,
+                                        retry_index=True))
         self._cogs = OrderedDict()
         self._lock = threading.Lock()
 
@@ -199,10 +201,15 @@ class Rasters:
 
     def bc_canopy(self, cell, base):
         """base (the Meta / WRI canopy Raster of the cell, or None) with LidarBC's measured canopy heights put in
-        where lidar covers it; (raster, lidar files used). Network failures raise netfetch.FetchError."""
+        where lidar covers it; (raster, lidar files used). Network failures raise netfetch.FetchError, and so does an
+        index that cannot be read (the base canopy it would give is not the blend: never kept under bc_ident's key,
+        which hashed the files apart from this read; Codex r384-vegkey r4 P1)."""
         if self._bc is None:
             return base, []
         dem, dsm = self._bc
+        for r in (dem, dsm):
+            if not r.index_ok():        # (once read, kept for the process: no later read can fail)
+                raise netfetch.FetchError(f"LidarBC index unreadable ({r._index_path}): no canopy blend")
         s, w, n, e = dsm._index()[4]
         clat, clon = cell_center(cell)
         if not (s <= clat <= n and w <= clon <= e):
