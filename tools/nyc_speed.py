@@ -18,6 +18,11 @@ tool records what keeping up means:
 --cold restarts the dev session (.claude/devtools/session.sh) with the server on a new, empty cache folder (the
 user's own cache untouched), and --warm-first drives the route once slowly before the timed runs. Each run writes
 <out>/<label>/{drive/, watch.jsonl, log.txt, summary.json}; <out>/runs.json lists them all.
+
+--no-watch starts no watcher thread (no 1 Hz Lua poll, so no watch.jsonl: a frame or memory run has one MCP caller,
+the driver's own poll). summary.json then has "watch": false and null for every number that came from the watcher
+(polls_moving, guard_polls, guard_share, holds, road_lead_m, walk_lead_m, tree_lead_m); the numbers from the server
+log and drive.py stay. Without it "watch" is true. summary.json also has "drive_exit", drive.py's exit code.
 """
 import argparse
 import json
@@ -265,7 +270,7 @@ def log_lines(since_pos):
         return f.read().decode("utf-8", "replace").splitlines()
 
 
-def summarize(rows, lines, drive):
+def summarize(rows, lines, drive, watched=True):
     """The run's numbers (see the module doc)."""
     moving = [r for r in rows if r.get("mph", 0) > 20]
     modes = {}
@@ -313,6 +318,9 @@ def summarize(rows, lines, drive):
                           for k, v in geo.items()},
         "stand_in_photos": stand_ins,
     }
+    if not watched:     # (--no-watch: nothing was polled, so nothing from the watcher is reported)
+        for k in ("polls_moving", "guard_polls", "guard_share", "holds", "road_lead_m", "walk_lead_m", "tree_lead_m"):
+            out[k] = None
     if drive:
         out["drive"] = {k: drive.get(k) for k in ("reason", "error", "km", "wallS", "effectiveRatio", "fpsMean", "p50",
                                                   "p99", "maxMs", "over50", "rebases", "commitFrameMaxMs", "pathJumps")}
@@ -385,6 +393,8 @@ def main():
                     help="the driven vehicle: a jbeam model ('ball': a simple prop, the default) or 'car' (the session's)")
     ap.add_argument("--lua-setup", default=None, help="Lua run in the game before each timed drive (A/B switches)")
     ap.add_argument("--keepup", action="store_true", help="record the details' keep-up (tools/keepup.py) in each run")
+    ap.add_argument("--no-watch", action="store_true", help="no 1 Hz watcher thread (its numbers are null in "
+                    "summary.json): a run with one MCP caller, for frame / memory measurements")
     ap.add_argument("--accel", type=float, default=0.0, help="m/s^2: set off from a near standstill (0: at speed at once)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -426,14 +436,16 @@ def main():
             print(f"lua setup: {lua(a.lua_setup + ' return 1')}", flush=True)
         if a.keepup:        # (the detail keep-up recorder: tools/keepup.py)
             lua("return require('beamngEarth/keepup').start()")
-        w = Watch(os.path.join(d, "watch.jsonl"))
-        w.start()
+        w = None if a.no_watch else Watch(os.path.join(d, "watch.jsonl"))
+        if w:
+            w.start()
         t0 = time.time()
         r = subprocess.run([sys.executable, os.path.join(HERE, "drive.py"), "--out", os.path.join(d, "drive"),
                             "--profile", os.path.join(d, "profile.json"), "--max-s", "900",
                             "--label", label], capture_output=True, text=True)
-        w.stop.set()
-        w.join(5)
+        if w:
+            w.stop.set()
+            w.join(5)
         lua("be:setDynamicCollisionEnabled(true) return 1")
         if a.keepup:
             keepup_save(d)
@@ -445,16 +457,19 @@ def main():
         except (OSError, ValueError):
             drive = None
             print(r.stdout[-2000:], r.stderr[-2000:])
-        s = summarize(w.rows, lines, drive)
-        s.update(label=label, mph=mph, route=a.route, cold=a.cold, wall_s=round(time.time() - t0, 1))
+        s = summarize(w.rows if w else [], lines, drive, watched=bool(w))
+        s.update(watch=bool(w), drive_exit=r.returncode, label=label, mph=mph, route=a.route, cold=a.cold, wall_s=round(time.time() - t0, 1))
         with open(os.path.join(d, "summary.json"), "w") as f:
             json.dump(s, f, indent=1)
         runs.append(s)
         b = s["blocks"]
-        print(f"{label}: guard {s['guard_share'] * 100:.0f}% of moving polls ({s['guard_polls']}), holds {s['holds']}; "
+        guard = (f"guard {s['guard_share'] * 100:.0f}% of moving polls ({s['guard_polls']}), holds {s['holds']}; "
+                 if w else "no watcher; ")
+        lead = (f"road lead p10 {s['road_lead_m']['p10']} m, walk {s['walk_lead_m']['p10']}, "
+                f"trees {s['tree_lead_m']['p10']}; " if w else "")
+        print(f"{label}: {guard}"
               f"blocks {b['n']} (provisional {b['provisional']}) ready median {b['ready_ms_median']} ms p90 "
-              f"{b['ready_ms_p90']} max {b['ready_ms_max']}; road lead p10 {s['road_lead_m']['p10']} m, walk {s['walk_lead_m']['p10']}, "
-              f"trees {s['tree_lead_m']['p10']}; "
+              f"{b['ready_ms_p90']} max {b['ready_ms_max']}; {lead}"
               f"fps {(s.get('drive') or {}).get('fpsMean')}, drove {(s.get('drive') or {}).get('km')} km "
               f"({(s.get('drive') or {}).get('reason')})", flush=True)
     with open(os.path.join(a.out, "runs.json"), "w") as f:
