@@ -156,6 +156,54 @@ end
 -- the session
 
 local core = require('beamngEarth/core')
+
+do
+  local translations = require('beamngEarth/i18n')
+  local originalLanguage, originalCritical, originalRevision = translations.language, translations.critical, translations.revision
+  local originalFormat = string.format
+  local translateCalls, formatCalls, language, recovered = 0, 0, 'fallback', false
+  translations.language = function()
+    if recovered then
+      translations.revision = translations.revision + 1
+      language, recovered = 'recovered', false
+    end
+    return language
+  end
+  translations.critical = function(_, _, fallback)
+    translateCalls = translateCalls + 1
+    return language .. ' ' .. fallback
+  end
+  string.format = function(...)
+    formatCalls = formatCalls + 1
+    return originalFormat(...)
+  end
+  local info = { current = '1.0', latest = '2.0', status = { state = 'progress', text = 'Downloading', done = 0, total = 4 * 1048576 } }
+  local copy = core._updateNoticeCopy(info)
+  local initialTranslations, initialFormats = translateCalls, formatCalls
+  for _ = 1, 999 do assert(core._updateNoticeCopy(info) == copy) end
+  assert(translateCalls == initialTranslations and formatCalls == initialFormats)
+  info.status.done = 2 * 1048576 + 1
+  assert(core._updateNoticeCopy(info).statusLine == 'Downloading 2 of 4 MB')
+  assert(formatCalls == initialFormats + 1 and translateCalls == initialTranslations)
+  info.status.done = info.status.done + 1
+  core._updateNoticeCopy(info)
+  assert(formatCalls == initialFormats + 1, 'sub-MB changes do not reformat the displayed count')
+  info.status = nil
+  assert(core._updateNoticeCopy(info).statusLine == nil, 'completed or replaced statuses do not linger')
+  info.latest, info.current, info.dev = '3.0', '1.5', true
+  assert(core._updateNoticeCopy(info).release:find('development build 3.0', 1, true))
+  translations.revision, language = translations.revision + 1, 'changed'
+  info.status = { state = 'progress', checking = true, done = 0, total = 0 }
+  assert(core._updateNoticeCopy(info).statusLine == 'changed Asking GitHub...')
+  recovered = true
+  assert(core._updateNoticeCopy(info).statusLine == 'recovered Asking GitHub...')
+  translations.language, translations.critical, translations.revision = originalLanguage, originalCritical, originalRevision
+  string.format = originalFormat
+  core._updateNoticeCache = nil
+  print(('update notice: %d translations and %d formats over 1,000 unchanged frames'):format(initialTranslations, initialFormats))
+  T.check(initialTranslations == 5 and initialFormats == 2, 'update notice cache populated once')
+end
+
 T.check(not core.autodriveReady(), 'Autodrive waits for a connected session and committed block')
 local gps = require('beamngEarth/gps')
 local gpsUpdate, gpsFrames = gps.update, {}

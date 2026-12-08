@@ -2745,6 +2745,42 @@ function M.openPage(url)
   if openWebBrowser then pcall(openWebBrowser, url) end
   return false
 end
+-- One bounded cache for the ImGui notice. Retry missing catalogs before comparing their revision.
+function M._updateNoticeCopy(info)
+  local i18n = require('beamngEarth/i18n')
+  i18n.language()
+  local copy = M._updateNoticeCache
+  if not copy or copy.revision ~= i18n.revision or copy.latest ~= info.latest or copy.current ~= info.current
+    or copy.dev ~= info.dev then
+    local versions = { latest = tostring(info.latest), current = tostring(info.current) }
+    local fallback = string.format(info.dev and 'BeamNG.Earth development build %s is available (you have %s).'
+      or 'BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current)
+    copy = { revision = i18n.revision, latest = info.latest, current = info.current, dev = info.dev,
+      release = i18n.critical(info.dev and 'update.devAvailable' or 'update.available', versions, fallback),
+      update = i18n.critical('update.now', nil, 'Update now') .. '###bngeUpdateNow',
+      releases = i18n.critical('update.openReleases', nil, 'Open releases page') .. '###bngeReleasePage',
+      dismiss = i18n.critical('update.dismiss', nil, 'Dismiss') .. '###bngeUpdateDismiss',
+      checking = i18n.critical('update.checking', nil, 'Asking GitHub...') }
+    M._updateNoticeCache = copy
+  end
+  local status = info.status
+  local text = status and (status.checking and copy.checking or status.text)
+  if status and status.offerChanged then
+    if not copy.offerChanged then
+      copy.offerChanged = i18n.critical('launcher.update.offerChanged', nil, status.text)
+    end
+    text = copy.offerChanged
+  end
+  local progress = text and text ~= '' and status.state == 'progress' and status.total > 0
+  local done = progress and math.floor(status.done / 1048576) or nil
+  local total = progress and math.floor(status.total / 1048576) or nil
+  if copy.statusText ~= text or copy.done ~= done or copy.total ~= total then
+    copy.statusText, copy.done, copy.total = text, done, total
+    copy.statusLine = progress and string.format('%s %d of %d MB', text, done, total) or text
+  end
+  return copy
+end
+
 local function drawUpdateNotice()
   if updateHidden or not updateInfo or settings.get('updateDismissed') == tostring(updateInfo.latest) then return end
   local im = ui_imgui
@@ -2757,30 +2793,23 @@ local function drawUpdateNotice()
   local flags = im.WindowFlags_AlwaysAutoResize + im.WindowFlags_NoCollapse + im.WindowFlags_NoSavedSettings
     + im.WindowFlags_NoTitleBar
   if im.Begin('BeamNG.Earth update##beamngEarthUpdate', nil, flags) then
-    local i18n = require('beamngEarth/i18n')
-    local versions = { latest = tostring(updateInfo.latest), current = tostring(updateInfo.current) }
-    local fallback = string.format(updateInfo.dev and 'BeamNG.Earth development build %s is available (you have %s).'
-      or 'BeamNG.Earth %s is available (you have %s).', versions.latest, versions.current)
-    local release = i18n.critical(updateInfo.dev and 'update.devAvailable' or 'update.available', versions, fallback)
-    im.TextUnformatted(release)
+    local copy = M._updateNoticeCopy(updateInfo)
+    im.TextUnformatted(copy.release)
     local us = updateInfo.status
-    if us and us.text ~= '' then
-      if us.state == 'progress' and us.total > 0 then
-        im.Text(string.format('%s %d of %d MB', us.text, math.floor(us.done / 1048576), math.floor(us.total / 1048576)))
-      else
-        im.TextWrapped('%s', us.text)
-      end
+    if copy.statusLine and copy.statusLine ~= '' then
+      if copy.total then im.TextUnformatted(copy.statusLine)
+      else im.TextWrapped('%s', copy.statusLine) end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
     if updateInfo.checkedDownload and not (us and (us.state == 'progress' or us.state == 'ready'))
       and net.isConnected() then
-      if im.Button(i18n.critical('update.now', nil, 'Update now') .. '###bngeUpdateNow') then
-        updateInfo.status = { state = 'progress', text = i18n.t('update.checking', nil, 'Asking GitHub...'), done = 0, total = 0 }
+      if im.Button(copy.update) then
+        updateInfo.status = { state = 'progress', checking = true, text = copy.checking, done = 0, total = 0 }
         net.send({ type = 'update_now', version = updateInfo.latest })
       end
       im.SameLine()
     end
-    if im.Button(i18n.t('update.openReleases', nil, 'Open releases page') .. '###bngeReleasePage') then
+    if im.Button(copy.releases) then
       local url = (updateInfo.url ~= '' and updateInfo.url) or M.RELEASES_URL
       -- the server opens it (the game's openWebBrowser does nothing in the native Linux build); the game's own
       -- call only without a server
@@ -2788,7 +2817,7 @@ local function drawUpdateNotice()
       updateHidden = true
     end
     im.SameLine()
-    if im.Button(i18n.t('update.dismiss', nil, 'Dismiss') .. '###bngeUpdateDismiss') then settings.set('updateDismissed', tostring(updateInfo.latest)) end
+    if im.Button(copy.dismiss) then settings.set('updateDismissed', tostring(updateInfo.latest)) end
   end
   im.End()
 end
