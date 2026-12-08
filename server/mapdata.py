@@ -233,7 +233,8 @@ def _source(layer, release):
         return "worldcover", maprasters.WORLDCOVER_RELEASE
     # (LidarBC's canopy blended in, BNE_BC_CANOPY: a folder of its own, so a cell built in one mode is never read in
     # the other; nor is the canopy then taken from a CIP cell, _cip_layer. Codex r384-vegkey P1)
-    return "chm", maprasters.CHM_RELEASE + ("-bc" if maprasters.BC_CANOPY else "")
+    # (its indexes' identity too, maprasters.bc_ident: Codex r384-vegkey r3 P1)
+    return "chm", maprasters.CHM_RELEASE + (f"-bc{maprasters.bc_ident()}" if maprasters.BC_CANOPY else "")
 
 
 def _mode_ok(layer, arrays):

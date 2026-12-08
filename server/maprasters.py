@@ -52,6 +52,24 @@ COG_CACHE = 16                      # parsed COG headers kept in memory
 # (DEM) model, the canopy height is measured (DSM - DEM) instead of the Meta / WRI model's estimate (it saturates in
 # tall coastal forest). Same grid, same uint8 metres; the Meta raster stays where lidar has nothing.
 BC_CANOPY = os.environ.get("BNE_BC_CANOPY", "0") == "1"     # opt-in: ~36 MB of DSM + DEM a map cell (2026-10-28)
+_BC_IDENT = []
+
+
+def bc_ident():
+    """A short digest of LidarBC's DEM and DSM indexes (the files BNE_BC_CANOPY's blend reads: another index, another
+    blend; one unreadable, "x" in its place: the base canopy the blend then gives is not kept as the repaired one's), made
+    once a process. Codex r384-vegkey r3 P1."""
+    if not _BC_IDENT:
+        import hashlib
+        parts = []
+        for p in (lidarbc.INDEX_PATH, lidarbc.DSM_INDEX_PATH):
+            try:
+                with open(p, "rb") as fh:
+                    parts.append(hashlib.sha256(fh.read()).hexdigest()[:10])
+            except OSError:
+                parts.append("x")
+        _BC_IDENT.append("".join(parts))
+    return _BC_IDENT[0]
 BC_BAND = 512               # rows of the cell's canopy grid built at once
 
 

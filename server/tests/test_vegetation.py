@@ -549,6 +549,23 @@ class CellKeyTest(unittest.TestCase):
         self.assertEqual(self.path(), base)
         self.assertIsNone(veg.Vegetation(None, self.tmp.name)._path(KEY.x, KEY.y), "no map data identity: not kept")
 
+    def test_live_verdicts_not_kept_and_bc_indexes_keyed(self):
+        # (Codex r384-vegkey r3 P1: BNE_ROADSURF_NOW's live verdicts; LidarBC's indexes, a repaired one, the same key)
+        from unittest import mock
+        import maprasters
+        import roadsurf
+        base = self.path()
+        with mock.patch.object(roadsurf, "ON", True), mock.patch.object(roadsurf, "NOW", True):
+            self.assertIsNone(self.path(), "live verdicts: not kept")
+        with mock.patch.object(maprasters, "BC_CANOPY", True):
+            with mock.patch.object(maprasters, "_BC_IDENT", ["aaaa"]):
+                a = self.path()
+            with mock.patch.object(maprasters, "_BC_IDENT", ["xbbbb"]):
+                b = self.path()
+        self.assertEqual(len({base, a, b}), 3)
+        self.assertEqual(maprasters.bc_ident(), maprasters.bc_ident())
+        self.assertNotIn("x", maprasters.bc_ident(), "both indexes read")
+
     def test_old_inputs_cell_not_found(self):
         import os
         v = veg.Vegetation(self.md(), self.tmp.name)

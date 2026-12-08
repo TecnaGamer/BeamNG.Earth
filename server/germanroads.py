@@ -50,6 +50,8 @@ ZOOM = 10
 BOX = (47.2, 5.8, 55.1, 15.1)   # south, west, north, east: Germany, so nowhere else asks for a shard
 RETRY_S = 3600                  # unreachable: asked again after this long
 MISS_TTL_S = 7 * 86400          # a shard the site did not have (404) asked again after this
+MISS_MARK = b"bnge-deroads-404\n"     # the disk copy of a 404 (an empty file is ambiguous: an older build's empty answer
+                                    # or a cut-short write, fetched again; Codex r384-vegkey r3 P1)
 MATCH_M = 7.0                   # m from a road's line to the axis: the axes' own +-3 m and the map's
 PAIRED_SLACK_M = 3.0            # m past half a divided road's median its halves still find its single axis
 REACH_MAX_M = 15.0              # m at most a road's samples look for an axis
@@ -175,7 +177,7 @@ def _cache_path(x, y):
 
 
 def _fetched(x, y):
-    """The shard's arrays from the disk cache or the site, {} none there (a 404: an empty file on the disk), None
+    """The shard's arrays from the disk cache or the site, {} none there (a 404: MISS_MARK on the disk), None
     unreachable; _Unreadable: the copy on the disk and the site's answer cannot be read. A damaged copy on the disk is
     fetched again and written over (atomically, never removed: another process may have just written a good one)."""
     import netfetch
@@ -185,13 +187,14 @@ def _fetched(x, y):
     stale_miss = damaged = False
     if path and os.path.exists(path):
         try:
-            if os.path.getsize(path) == 0:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            if data == MISS_MARK:
                 stale_miss = time.time() - os.path.getmtime(path) > MISS_TTL_S
                 if not stale_miss:
                     return {}
             else:
-                with open(path, "rb") as fh:
-                    return _decoded(fh.read())
+                return _decoded(data)       # (empty: _Unreadable, fetched again)
         except _Unreadable:
             damaged = True
         except OSError:
@@ -212,7 +215,7 @@ def _fetched(x, y):
             body = fetcher.get(f"{railtags.PAGES}/deroads/{x}/{y}.npz", kind="demand").body
         got = _decoded(body)            # (an empty or unreadable answer: not kept, _Unreadable)
     except netfetch.NotFound:
-        body, got = b"", {}
+        body, got = MISS_MARK, {}
     except _Unreadable:
         raise
     except Exception as e:

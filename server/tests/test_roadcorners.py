@@ -240,6 +240,17 @@ class PassageTest(unittest.TestCase):
             busstations.PASSAGE_IDS.add("elsewhere")
             self.assertIs(roadcorners._entry([f], frame=FRAME, passages=False), trees, "not keyed by them")
 
+    def test_measured_widths_memo_holds_no_widened_lane(self):
+        # (Codex r384-vegkey r3 P1: the measured widths' specs were made from widened ones and remembered so)
+        import busstations
+        f = crossing(cls="service")
+        plain = roads.road_specs(crossing(cls="service"))[0].width
+        with patch.object(busstations, "PASSAGE_IDS", {str(f.ids[0])}), \
+                patch.object(roads, "_measured_widths", lambda feats, specs, widths: specs):
+            w = object()
+            self.assertEqual(roads.road_specs(f, None, w, passages=False)[0].width, plain)
+            self.assertEqual(roads.road_specs(f, None, w)[0].width, busstations.PASSAGE_W_TWOWAY_M)
+
 class ApplyCutsTest(unittest.TestCase):
     def test_a_cut_left_behind_its_node_ends_the_line_there(self):
         # (the line leaves the cut where it starts behind the node, along -1 m, not across t: its end was extrapolated

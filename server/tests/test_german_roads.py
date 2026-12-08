@@ -146,6 +146,38 @@ class GermanRoadsTest(unittest.TestCase):
             with open(path, "rb") as fh:
                 self.assertEqual(fh.read(), ok, "fetched again, written over")
 
+    def test_an_empty_disk_copy_is_fetched_again_and_a_404_keeps_its_mark(self):
+        # (Codex r384-vegkey r3 P1: an older build's empty answer, or a cut-short write, read as a confirmed 404)
+        import netfetch
+        x, y = germanroads.tile_of(LAT, LON)
+        good = os.path.join(self.tmp.name, "good")
+        write_shard(good, [(EAST, 6.5, 2, 1, 4, 0)])
+        with open(os.path.join(good, str(x), f"{y}.npz"), "rb") as fh:
+            ok = fh.read()
+        answers = []
+
+        def get(url, kind):
+            a = answers.pop(0)
+            if a is None:
+                raise netfetch.NotFound(url)
+            return mock.Mock(body=a)
+        cache = os.path.join(self.tmp.name, "cache")
+        path = os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").close()
+        with mock.patch.object(germanroads, "LOCAL", None), mock.patch.dict(os.environ, {"BNE_DE_ROADS_DIR": ""}), \
+                mock.patch.dict(germanroads._state, {"cache": cache, "fetcher": mock.Mock(get=get), "down_at": 0.0}):
+            answers.append(ok)
+            self.assertTrue(germanroads._fetched(x, y), "an empty copy: asked again")
+            self.assertEqual(answers, [])
+            answers.append(None)
+            os.remove(path)
+            self.assertEqual(germanroads._fetched(x, y), {})
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), germanroads.MISS_MARK)
+            self.assertEqual(germanroads._fetched(x, y), {}, "the 404 kept: not asked again")
+            self.assertEqual(answers, [])
+
     def test_surveyed_width_and_lanes_replace_the_class_guess(self):
         write_shard(self.tmp.name, [(EAST, 6.5, 2, 1, 4, 0)])          # a Kreisstraße, 6.5 m, two lanes
         before = roads.carriageway("secondary", "paved", False)

@@ -2354,7 +2354,9 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, passage
             f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
             towns = [] if widths is None and urban_fn is not None else None
             got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
-                   _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
+                   _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand, passages=False), widths))
+            # (passages False: the remembered specs never hold a bus station's widened lanes, _passage_widths widens
+            # them on the way out, for the callers that ask; Codex r384-vegkey r3 P1)
             clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
                      and not feats.__dict__.get("_lidar_rule"))
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:

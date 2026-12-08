@@ -528,10 +528,14 @@ class Vegetation:
         natural features' and the raceway digs' too), the natural features' version (natural.veg_key), the roads'
         facts format (roads.road_specs' widths and sidewalks: the masks), and the server's settings: the measured
         widths (and their walls' version), the land cover's built-up rule, the DEM (slope rocks, cliffs, vineyard
-        rows) and its provenance. None: no key (no MapData.versions): built, never kept."""
+        rows) and its provenance, the canopy's source (LidarBC's indexes). None: no key (no MapData.versions, or the
+        aerial's verdicts live, BNE_ROADSURF_NOW): built, never kept."""
         versions = getattr(self.md, "versions", None)
         if versions is None:
             return None
+        import roadsurf
+        if roadsurf.ON and roadsurf.NOW:
+            return None                 # (BNE_ROADSURF_NOW, a test switch: verdicts live, not fixed for the run)
         import roads as roadsmod
         widths = None
         if self.widths is not None:
@@ -546,7 +550,8 @@ class Vegetation:
         # r384-vegkey P1)
         return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
                 "natural": natural.veg_key(), "facts": roadsmod.FACTS_FORMAT, "widths": widths,
-                "urban": self.surface is not None, "dem": dem_id}
+                "urban": self.surface is not None, "dem": dem_id,
+                "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
 
     def _folder(self):
         """The cells' folder name for the inputs now (_ident: a hash of them; "-ep-<token>" in an elevation endpoint
