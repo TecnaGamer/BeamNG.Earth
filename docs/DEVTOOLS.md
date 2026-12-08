@@ -28,6 +28,18 @@ BeamNG.Earth uses that:
 - The existing imgui window becomes a compact HUD (status line + quick toggles), hidden by default
   once the settings page exists.
 
+### Settings not on the page: `propDistance` (opt-in, tq383 stage 1, 2026-12-08)
+- `propDistance` (`normal` | `far` | `farther`, default `normal`) should draw the small props farther out: shrubs and
+  hedges, doors, street furniture, the signs and signals registered at module load, lamps and poles
+  (`trees.PROP_CLASS`, factors `trees.PROP_SCALE`, each cap snapped down to `trees.PROP_LADDER`, never below its base).
+  Ground plants, rocks, talus, town signs, the round speed signs, lamp glow and caps of 1000 m or more keep their caps.
+- Opt-in only: in no quality preset, not on the settings page, the settings file's version stays 5. Set it with
+  `beamngEarth_settings.set('propDistance', 'far')` in the console or a prepared settings file; `normal` is the old
+  code path (`trees.capsNow` is `trees.GROUP_MAX_M` itself, no added work).
+- A lowering asks no collision rebuild of its own: a removed solid item's collider goes at the next rebuild, as any
+  removal does today. Unit-tested only (mod/tests/test_propdistance.lua, test_settings.lua); not yet tested in game:
+  its frame-time and memory cost are unmeasured.
+
 ## Data credits overlay (user, 2026-10-10)
 Small, unobtrusive text in a screen corner (default bottom-left, semi-transparent, ~11 px, no
 window chrome; corner, size and on/off in the settings page; on by default because CC BY and

@@ -47,6 +47,12 @@ M.GROUP_MAX_M = { tuft = 200, fern = 200, shrub = 250, desert_shrub = 250, rock 
   stop = 300, giveway = 300, signal = 500, signal_left = 500, fence = 150, wallsign_logistics = 800, wallsign_rentabox = 800, wallsign_lemon = 800, wallsign_turboburger = 500,
   speed30 = 300, speed40 = 300, speed50 = 300, speed60 = 300, speed70 = 300, guardrail = 4000, guardrail_start = 4000, guardrail_end = 4000,
   guardrail_back = 4000, guardrail_back_start = 4000, guardrail_back_end = 4000 }
+-- The caps the readers use (the row pass, addTile's quick-reject radius, the band list, keepupMissing): the setting
+-- propDistance (tq383 stage 1, opt-in, not in a preset). At 'normal' this IS GROUP_MAX_M (the same table: no added
+-- work); at 'far' / 'farther' a table setPropDistance fills once, reading through to GROUP_MAX_M (__index) for every
+-- group it does not scale. Writers (townsigns.lua, the Vienna signs, the cliff talus) keep writing GROUP_MAX_M.
+M.capsNow = M.GROUP_MAX_M
+M.propDistance = 'normal'
 -- The caps above are for a car at rest. At speed (PROP_LEAD_MIN_MS and over) the furniture and guard-rail tiles ahead
 -- of the car count PROP_LEAD_S seconds of driving nearer (PROP_LEAD_MAX_M at most) for them: a door's 120 m is 2.4 s at
 -- 110 mph (keep-up measure, 2026-11-13, tools/keepup.py). 0: off.
@@ -684,6 +690,49 @@ for group, a in pairs(require('beamngEarth/europeStopAssets')) do
   M.GROUP_MAX_M[group] = a[3]
   M.ONE_SPELLING[group] = true
 end
+-- The prop draw distance (settings propDistance; tq383 stage 1, opt-in): the class of each capped group it scales,
+-- by what the object is (never a place). Only groups GROUP_MAX_M holds here, at module load, with a cap under 1000 m;
+-- every other group (rocks, talus, town signs, the round speed signs, lamp glow, caps of 1000 m or more, anything
+-- registered later) keeps its base cap at every level. Factors and the ladder are proposals (fable-r4 Part 2).
+M.PROP_CLASS = {
+  tuft = 'ground', fern = 'ground',
+  shrub = 'shrub', desert_shrub = 'shrub', creosote = 'shrub', fr_hedge = 'shrub', fr_fence_hedge = 'shrub',
+  door = 'door',
+  fence = 'furniture', hydrant = 'furniture', bin = 'furniture', bench = 'furniture', bench_metal = 'furniture',
+  hydrant_eu = 'furniture', postbox_eu = 'furniture', postbox_us = 'furniture', bikestand = 'furniture',
+  recyclebin = 'furniture', picnictable = 'furniture', picnicgrill = 'furniture', busshelter = 'furniture',
+  busshelter_it = 'furniture', busshelter_jri = 'furniture', busshelter_wcu = 'furniture',
+  stop = 'sign', giveway = 'sign', giveway_b1 = 'sign', signal = 'sign', signal_left = 'sign', speed30 = 'sign',
+  speed40 = 'sign', speed50 = 'sign', speed60 = 'sign', speed70 = 'sign', fr_signpost = 'sign', rrcross = 'sign',
+  rrcross_eu = 'sign', rrflash = 'sign', rrflash_eu = 'sign', rrgate = 'sign', rrgate_l = 'sign', rrgate_eu = 'sign',
+  rrgate_eu_l = 'sign',
+  lamplens = 'lamp', lamplens_white = 'lamp', lamplens_yellow = 'lamp', high_mast_light = 'lamp', polelamp = 'lamp',
+  fr_lantern_light = 'lamp', fr_lantern = 'lamp', fr_wood_pole = 'lamp', eu_wood_pole = 'lamp', fr_j1 = 'lamp',
+  fr_j3 = 'lamp', fr_j4_l = 'lamp', fr_j4_r = 'lamp', fr_j6 = 'lamp', catmast = 'lamp', catmast_eu = 'lamp',
+  catpost = 'lamp', catpost_eu = 'lamp',
+}
+-- (the junction and lane signs of the tables above, and the mapped fences' panels: the same classes)
+for g in pairs(SE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
+for g in pairs(DE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
+for g in pairs(require('beamngEarth/frFenceAssets')) do M.PROP_CLASS[g] = 'furniture' end
+-- each level's factor by class (a class not named: 1.0); 'normal' scales nothing
+M.PROP_SCALE = {
+  far = { ground = 1.0, shrub = 1.25, door = 1.25, furniture = 1.5, sign = 1.5, lamp = 1.25 },
+  farther = { ground = 1.25, shrub = 1.5, door = 1.5, furniture = 2.0, sign = 2.0, lamp = 1.5 },
+}
+M.PROP_RANK = { normal = 0, far = 1, farther = 2 }
+-- a scaled cap snaps down to one of these (every one a base cap already in GROUP_MAX_M, so the band list's distinct
+-- edges do not grow), never below the group's own base
+M.PROP_LADDER = { 120, 150, 200, 250, 300, 350, 400, 500, 600, 700, 800, 1000, 1200, 1500 }
+-- Pure: a base cap times a factor, snapped down to the ladder, never below the base (nil stays nil).
+function M.propCap(base, factor)
+  if base == nil or factor == nil or factor == 1.0 then return base end
+  local want, best = base * factor, base
+  for _, v in ipairs(M.PROP_LADDER) do
+    if v <= want and v > best then best = v end
+  end
+  return best
+end
 local MATERIALS = {
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_radars',
   '/levels/beamng_earth/art/shapes/beamngEarth/fr_fences',
@@ -1272,6 +1321,18 @@ local function allow(shape)
 end
 
 -- A tile's items as a flat array (STRIDE numbers each, or more: stride), shown from the next update on.
+-- The largest effective cap (M.capsNow) among a tile's groups: addTile's t.maxCap, and again for every tile at a
+-- propDistance change (setPropDistance), so the quick reject measures against the caps in force.
+function M.tileMaxCap(t)
+  local mc, caps = 0, M.capsNow
+  local names = t.groups or GROUPS
+  for i = 1, #names do
+    local c = caps[names[i]]
+    if c and c > mc then mc = c end
+  end
+  return mc
+end
+
 local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   local key = geo and ('g:' .. tostring(tileKey)) or (anchorId .. ':' .. tostring(tileKey))
   local old = tiles[key]
@@ -1293,16 +1354,10 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   end
   t.id = key
   t.furn = tostring(tileKey):match('^[pg]g%d') ~= nil or tostring(tileKey):match('^p') ~= nil  -- (street furniture, rails)
-  -- the largest GROUP_MAX_M cap among its groups (the pass's quick reject: beyond it, band cannot change);
+  -- the largest cap among its groups (the pass's quick reject: beyond it, band cannot change);
   -- every cap is registered at module load, before any tile arrives (town signs' 400 m comes with road tiles,
   -- always under the rings' largest finite boundary)
-  local mc = 0
-  local names = t.groups or GROUPS
-  for i = 1, #names do
-    local c = M.GROUP_MAX_M[names[i]]
-    if c and c > mc then mc = c end
-  end
-  t.maxCap = mc
+  t.maxCap = M.tileMaxCap(t)
   -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
   -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
   -- scanned again and the new rows applied, not skipped with the previous payload's flag)
@@ -1516,6 +1571,48 @@ bandCapsUpdate = function()
   for _, cap in pairs(M.GROUP_MAX_M) do n = n + 1; bandCaps[n] = cap end
   for i = n + 1, #bandCaps do bandCaps[i] = nil end
   table.sort(bandCaps, function(a, b) return a > b end)
+end
+-- (propDistance far / farther: the same list from the effective caps, swapped in by setPropDistance; 'normal' keeps
+-- the function above. Sorted after, so pairs' order does not matter)
+M._bandCapsBase = bandCapsUpdate
+M._bandCapsScaled = function()
+  local caps, n = M.capsNow, 0
+  for g in pairs(M.GROUP_MAX_M) do n = n + 1; bandCaps[n] = caps[g] end
+  for i = n + 1, #bandCaps do bandCaps[i] = nil end
+  table.sort(bandCaps, function(a, b) return a > b end)
+end
+-- (tests: the band function in use, and its list made now)
+function M.bandCapsFn() return bandCapsUpdate end
+function M.bandCapsNow()
+  bandCapsUpdate()
+  local out = {}
+  for i = 1, #bandCaps do out[i] = bandCaps[i] end
+  return out
+end
+
+-- The prop draw distance (settings propDistance: 'normal', 'far', 'farther'). An unknown or unchanged level: false.
+-- Otherwise the effective caps (M.capsNow) are made once: at 'normal' GROUP_MAX_M itself; else a table holding
+-- each M.PROP_CLASS group's scaled cap (M.propCap) and reading every other group through to GROUP_MAX_M, an uncapped
+-- one nil as before. The band list's function follows, every tile's quick-reject radius (t.maxCap) is made again,
+-- and every tile's rows are looked at again (M.refresh: the pass then sets t.farScan from the new radius). No
+-- collision rebuild is asked: a lowering's removals go as any removal does today (fable-r4 addendum A2's fallback).
+function M.setPropDistance(level)
+  if M.PROP_RANK[level] == nil or level == M.propDistance then return false end
+  local caps = M.GROUP_MAX_M
+  if level ~= 'normal' then
+    caps = setmetatable({}, { __index = M.GROUP_MAX_M })
+    local scale = M.PROP_SCALE[level] or {}
+    for g, class in pairs(M.PROP_CLASS) do
+      local f, base = scale[class] or 1.0, M.GROUP_MAX_M[g]
+      if base and f ~= 1.0 then caps[g] = M.propCap(base, f) end
+    end
+  end
+  M.capsNow, M.propDistance = caps, level
+  bandCapsUpdate = level == 'normal' and M._bandCapsBase or M._bandCapsScaled
+  bandCapsUpdate()
+  for _, t in pairs(tiles) do t.maxCap = M.tileMaxCap(t) end
+  M.refresh()
+  return true
 end
 groupBand = function(t, d)
   if bandCaps[1] == nil then bandCapsUpdate() end
@@ -2125,7 +2222,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
         local b = (i - 1) * s
         local r = f[b + F_RANK]
         local g = names[f[b + F_GROUP] + 1]
-        local cap = g and (M.GROUP_MAX_M[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
+        local cap = g and (M.capsNow[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
         local isGuardrail = M.isBarrier(g)
         if isGuardrail then
           -- Preserve continuous 3 m runs until a tile cap actually requires thinning.
@@ -2331,7 +2428,7 @@ function M.keepupMissing(px, py, r)
         if (x - lx) * (x - lx) + (y - ly) * (y - ly) <= r2 and not t.made[i] then
           local g = names[f[b + F_GROUP] + 1]
           local rk = f[b + F_RANK]
-          local cap = g and (M.GROUP_MAX_M[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
+          local cap = g and (M.capsNow[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
           if M.isBarrier(g) then
             local rowCap
             for _, lim in ipairs(M.TILE_CAP) do if dist <= lim[1] then rowCap = lim[2]; break end end
