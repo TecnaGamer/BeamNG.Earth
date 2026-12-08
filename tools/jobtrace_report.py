@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read back tq384 stage 0's job trace (BNGE_JOBTRACE=<dir>, server/jobtrace.py) and reconcile it.
 
-    python3 tools/jobtrace.py DIR [--run RUN] [--json OUT] [--top N]
+    python3 tools/jobtrace_report.py DIR [--run RUN] [--json OUT] [--top N]
 
 Every jt-*.jsonl file under DIR (each one process's; never appended across runs) is grouped by its run id. Per run:
 
