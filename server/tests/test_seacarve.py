@@ -414,7 +414,7 @@ class GatedBathy(FakeBathy):
         self.gate = threading.Event()
 
     def get(self, url, kind="demand"):
-        self.gate.wait(10)
+        self.gate.wait(60)    # longer than the joins below: a loaded machine must not open it early
         return super().get(url, kind)
 
 
@@ -437,14 +437,15 @@ class LandLookupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as d2:
             sc = seacarve.SeaCarver(md, d)
             t, out = self.run_bg(lambda: sc.water(*land))
-            t.join(5)
+            t.join(20)
             self.assertFalse(t.is_alive(), "land: answered with the bathymetry still out")
             calls = md.calls
             ts, outs = self.run_bg(lambda: sc.water(*sea))
             ts.join(0.5)
             self.assertTrue(ts.is_alive(), "by the sea: waits for it")
             md.fetcher.gate.set()
-            ts.join(10)
+            ts.join(20)
+            self.assertFalse(ts.is_alive(), "by the sea: answered once the bathymetry is in")
             self.assertAlmostEqual(float(outs["r"][0][0]), -FakeBathy.BATHY, places=1)
             rsc = seacarve.SeaCarver(BathyMapData(), d2)
             ref = rsc.water(*land)

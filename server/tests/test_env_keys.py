@@ -89,6 +89,8 @@ NO_OUTPUT = {
     "BNGE_BDTOPO_WAIT": "a wait (when a tile is built, not what)",
     "BNGE_DEM_STATS": "statistics",
     "BNGE_FARTRACE": "a trace",
+    "BNGE_JOBTRACE": "tq384's opt-in job trace (jobtrace.py): records only; no argument, order, lock or output "
+                     "reads it",
     "BNGE_MEMATTR_S": "memory attribution",
     "BNGE_SAMPLE": "a sampling profiler",
     "BNGE_STACK_DUMP_S": "stack dumps",
@@ -267,6 +269,8 @@ ENV_INVENTORY = {
     "BNGE_LATE_PROCS": (ROUTE, "latework.processes: the late pool's process count (which process runs a job)"),
     "BNGE_ROAD_SLOTS": (ROUTE, "earthd: the road pool as n 1-process pools or one n-process executor (same jobs)"),
     "BNGE_BRIDGE_LANE": (ROUTE, "deckspans.LANE_ON (set by no start): earthd Connection.bridge_lane's pose deckWait (deck_first rank) and warm_roads' first= order of the same cells; no job argument or key reads it (argued, not proven, for block bytes)"),
+    "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
+    "BNGE_JOBTRACE_RUN": (ROUTE, "jobtrace.py: the trace's run id, made by its first process and inherited by its workers; records only"),
     # --- keyed ---
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
     "BNGE_3DMR_NO_REPOSITION": (KEYED, "threedmr: skips the model's repositioning (model placement)"),
@@ -367,7 +371,7 @@ ENV_INVENTORY = {
     "BNGE_S2_FINE": (KEYED, "cdn: fine Sentinel-2 photos (photo source)"),
     "BNGE_S2_MAX_LAT": (KEYED, "imagery: Sentinel-2 latitude limits (photo source)"),
     "BNGE_S2_MAX_ZOOM": (KEYED, "cdn: Sentinel-2 max zoom (photo source)"),
-    "BNGE_SERVER_ENV": (KEYED, "launcher: hand-set server environment; keyed as in 1.11.0"),
+    "BNGE_SERVER_ENV": (KEYED, "launcher: hand-set server environment; keyed as its items (whitespace-split, the job trace's dropped, one space)"),
     "BNGE_SERVER_LIST_URL": (KEYED, "earthd: the server list's URL; keyed as in 1.11.0"),
     "BNGE_SHARP_PROBE_ALL": (KEYED, "imagery: sharp photo probes everywhere (photo source)"),
     "BNGE_SNOWPACK": (KEYED, "snowpack: the snow override (output)"),
@@ -391,7 +395,8 @@ IGNORED_UNREAD = {
     "BNGE_MCP_URL": "read by tools/mcp.py only (a dev tool, not the server)",
 }
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one).
-NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE"})
+NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
+                       "BNGE_JOBTRACE_RUN"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
@@ -481,6 +486,11 @@ class BlockEnvKeyTest(unittest.TestCase):
                 for v in ("1", "0", ""):
                     with self.subTest(name=name, value=v), mock.patch.dict(os.environ, {name: v}):
                         k = blockcache.env_key()
+                        if name == "BNGE_SERVER_ENV" and v == "":
+                            # (the launcher applies "" as unset, childenv.overlay(os.environ.get(.., "")), and the
+                            # trace flag alone must key as unset: "" keys as unset, Codex r384 P1 #1 round 2)
+                            self.assertEqual(k, base)
+                            continue
                         self.assertNotIn(k, seen)
                         seen.add(k)
 
@@ -502,6 +512,65 @@ class BlockEnvKeyTest(unittest.TestCase):
                 lz = blockcache.env_key()
             with mock.patch.dict(os.environ, {"BNGE_LIDARZ": "off", **{n: "1" for n in NEW_ROUTE}}):
                 self.assertEqual(blockcache.env_key(), lz)
+
+
+class JobTraceKeyTest(unittest.TestCase):
+    """BNGE_JOBTRACE (tq384 stage 0's opt-in trace) keys as unset: set directly, and set through the launcher's
+    BNGE_SERVER_ENV (keyed as its items otherwise: Codex r366 P1 #2), whose other items still key. Only env_key is
+    called: the trace itself is not started (jobtrace._start reads the flag at import; this process's import was
+    without it)."""
+
+    def test_trace_flag_keys_as_unset(self):
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+            for env in ({"BNGE_JOBTRACE": "/x/trace"}, {"BNGE_JOBTRACE": "/x/trace", "BNGE_JOBTRACE_RUN": "1-2"},
+                        {"BNGE_SERVER_ENV": "BNGE_JOBTRACE=/x/trace"},
+                        {"BNGE_SERVER_ENV": "BNGE_JOBTRACE=/x/trace BNGE_JOBTRACE_RUN=1-2"},
+                        {"BNGE_SERVER_ENV": "  bnge_jobtrace=/x  "}):
+                with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                    self.assertEqual(blockcache.env_key(), unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "MALLOC_CONF=prof:true"}):
+                other = blockcache.env_key()
+            self.assertNotEqual(other, unset, "another item of BNGE_SERVER_ENV still keys")
+            for text in ("BNGE_JOBTRACE=/x/trace MALLOC_CONF=prof:true", "MALLOC_CONF=prof:true BNGE_JOBTRACE=/y"):
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), other)
+            for text in ("", "   ", "BNGE_JOBTRACE=/x", " \t"):
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset, "an empty BNGE_SERVER_ENV keys as unset")
+
+    def test_other_text_keys_verbatim_with_the_trace_added(self):
+        """Codex r384 P1 #1 (and round 2): the items around a trace item key exactly as without it, wherever it goes
+        and whatever whitespace is around it (childenv.overlay splits on whitespace: the same items, the same env)."""
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            for plain, traced in (("A=1  B=2", "A=1  B=2 BNGE_JOBTRACE=/tmp/trace"),     # (the reviewer's case)
+                                  ("A=1  B=2", "BNGE_JOBTRACE=/tmp/trace A=1  B=2"),
+                                  ("A=1 B=2", "A=1 BNGE_JOBTRACE=/x B=2"),
+                                  ("A=1  B=2", "A=1 BNGE_JOBTRACE=/x  B=2"),
+                                  ("  A=1 ", "  A=1   BNGE_JOBTRACE=/x BNGE_JOBTRACE_RUN=1-2 "),
+                                  ("A=1  B=2", "A=1  B=2  BNGE_JOBTRACE=/x  BNGE_JOBTRACE_RUN=1-2"),
+                                  ("A=1  B=2", "A=1  BNGE_JOBTRACE=/tmp/trace B=2"),       # (round 2's case)
+                                  ("A=1\tB=2", "A=1\nBNGE_JOBTRACE=/x\tB=2"),
+                                  ("", "BNGE_JOBTRACE=/x"), ("", "  BNGE_JOBTRACE=/x  ")):
+                with self.subTest(traced=traced):
+                    with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": plain}):
+                        want = blockcache.env_key()
+                    with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": traced}):
+                        self.assertEqual(blockcache.env_key(), want)
+
+    def test_report_names_only_that_it_is_set(self):
+        import reportsend
+        with mock.patch.dict(os.environ, {"BNGE_JOBTRACE": "/home/someone/trace", "BNGE_JOBTRACE_RUN": "1-2",
+                                          "BNGE_SERVER_ENV": "BNGE_JOBTRACE=/home/someone/trace A=1"}):
+            got = reportsend.env_overrides()
+        self.assertEqual(got["BNGE_JOBTRACE"], "<set>")
+        self.assertEqual(got["BNGE_JOBTRACE_RUN"], "<set>")
+        self.assertEqual(got["BNGE_SERVER_ENV"], "A=1")
+        self.assertNotIn("someone", repr(got))
 
 
 def _md():

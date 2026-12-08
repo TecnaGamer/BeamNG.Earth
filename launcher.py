@@ -2501,6 +2501,121 @@ def game_launcher_running():
     return '"BeamNG.drive.exe"' in (r.stdout or b"").decode("utf-8", errors="replace")
 
 
+# The world server's stop line names what its log shows of a crash with a label from these tables, never the log's own
+# text (it can hold player names, paths, places, addresses, ids). Only lines that start the way a crash report starts
+# count (never a log record: those start with their time), from the log's last 64 KB.
+_LOG_TAIL = 64 * 1024
+_WIN_FATAL = ("access violation", "stack overflow", "int divide by zero", "float divide by zero", "float overflow",
+              "page error", "in page error", "illegal instruction")     # (Python's faulthandler on Windows)
+_PY_FATAL = ("Segmentation fault", "Aborted", "Bus error", "Floating-point exception", "Floating point exception",
+             "Illegal instruction")                                    # (Python's faulthandler on Linux)
+_NTSTATUS = {0xC0000005: "access violation (Windows)", 0xC00000FD: "stack overflow (Windows)",
+             0xC0000409: "fast fail (Windows)", 0xC0000017: "out of memory (Windows)",
+             0xC0000374: "heap corruption (Windows)", 0xC000013A: "stopped by Ctrl+C (Windows)"}
+_KNOWN_EXCEPTIONS = frozenset(
+    {n for n, v in vars(__import__("builtins")).items() if isinstance(v, type) and issubclass(v, BaseException)} | {
+        "sqlite3.OperationalError", "sqlite3.DatabaseError", "sqlite3.IntegrityError", "sqlite3.ProgrammingError",
+        "urllib.error.URLError", "urllib.error.HTTPError", "http.client.HTTPException", "ssl.SSLError",
+        "json.decoder.JSONDecodeError", "struct.error", "zlib.error", "duckdb.IOException", "duckdb.OutOfMemoryException",
+        "duckdb.InvalidInputException", "duckdb.InternalException", "numpy.core._exceptions._ArrayMemoryError",
+        "numpy._core._exceptions._ArrayMemoryError", "pyarrow.lib.ArrowInvalid", "pyarrow.lib.ArrowMemoryError"})
+_OOM_EXCEPTIONS = ("MemoryError", "_ArrayMemoryError", "OutOfMemoryException", "ArrowMemoryError")
+_TRACEBACK = "Traceback (most recent call last):"
+_TRACEBACK_OWN = ("Traceback (", "During handling of the above exception", "The above exception was the direct cause")
+
+
+def _exception_label(lines, i):
+    """The label of the traceback whose header is lines[i]: its exception's class name when that is a known one."""
+    for line in lines[i + 1:]:
+        if not line or line[0].isspace() or line.startswith(_TRACEBACK_OWN):
+            continue
+        name = line.split(":", 1)[0].rstrip()
+        if name not in _KNOWN_EXCEPTIONS:         # (a fixed set: only its names are ever shown)
+            break
+        if name.endswith(_OOM_EXCEPTIONS):
+            return f"out of memory (Python {name.rsplit('.', 1)[-1]})"
+        return f"Python traceback ({name})"
+    return "Python traceback (exception not named)"
+
+
+def _crash_label(lines, i):
+    """The label of lines[i] when it starts a crash report, else None."""
+    line = lines[i].rstrip()
+    if line.startswith(_TRACEBACK):
+        return _exception_label(lines, i)
+    if line.startswith("Windows fatal exception:"):
+        kind = line.split(":", 1)[1].strip()
+        if kind in _WIN_FATAL:
+            return f"{kind} (Windows)"
+        m = re.fullmatch(r"code 0x([0-9a-fA-F]{8})", kind)
+        return _NTSTATUS.get(int(m.group(1), 16) if m else None, "unrecognised Windows exception")
+    if line.startswith("Fatal Python error:"):
+        kind = line.split(":", 1)[1].strip()
+        return f"Python fatal error: {kind}" if kind in _PY_FATAL else "Python fatal error"
+    if re.match(r"thread '.*' (?:\(\d+\) )?panicked at", line):
+        return "Rust panic"
+    if re.match(r"memory allocation of \d+ bytes failed", line):
+        return "out of memory (Rust allocation failed)"
+    if line.startswith("fatal runtime error:"):
+        return "Rust fatal runtime error"
+    if re.match(r"(?i)fatal error\b", line):
+        return "fatal error"
+    return None
+
+
+def log_crash_sign(path):
+    """(readable, label): the label of the last crash report in a server log's last 64 KB (None when none is
+    recognised); readable False when the log cannot be read. Never any of the log's text."""
+    if not path:
+        return False, None
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            start = max(0, f.tell() - _LOG_TAIL)
+            f.seek(max(0, start - 1))
+            data = f.read(_LOG_TAIL + (1 if start else 0))
+    except (OSError, TypeError, ValueError):
+        return False, None
+    if start:               # (the tail's first line from its start only: a clipped one could look like a header)
+        cut = data.find(b"\n")
+        data = data[cut + 1:] if cut >= 0 else b""
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        label = _crash_label(lines, i)
+        if label:
+            return True, label
+    return True, None
+
+
+def exit_code_label(code):
+    """What a world server exit code says by itself (killed by a signal, a Windows crash status), or None."""
+    if not isinstance(code, int):
+        return None
+    if code < 0:
+        try:
+            return f"killed by signal {-code} ({signal.Signals(-code).name})"
+        except ValueError:
+            return f"killed by signal {-code}"
+    return _NTSTATUS.get(code)
+
+
+def server_stopped_text(server, code):
+    """The console line for a world server that exited by itself: its exit code and the kind of its log's last crash
+    report (a fixed label: log_crash_sign)."""
+    text = "The world server stopped"
+    if code is not None:
+        why = exit_code_label(code)
+        text += f" (exit code {code}{': ' + why if why else ''})"
+    readable, label = log_crash_sign(getattr(server, "log_path", None))
+    if not readable:
+        text += ". Its log could not be read."
+    elif label:
+        text += f". Its log's last crash sign: {label}."
+    else:
+        text += ". No crash sign recognised in its log."
+    return text + " See its log for details; restart BeamNG.Earth to reconnect."
+
+
 def wait_for_game(proc, server=None):
     """Follow the actual game, with bounded failed startup and cleanup when our server exits."""
     deadline = time.monotonic() + GAME_START_S
@@ -2508,8 +2623,9 @@ def wait_for_game(proc, server=None):
     started, dialog_seen, said = False, False, False
     gone_since = dialog_closed_since = first_seen = None
     while True:
-        if server is not None and server.poll() is not None:
-            say(t("launcher.server.stopped"))
+        code = server.poll() if server is not None else None
+        if server is not None and code is not None:
+            say(server_stopped_text(server, code))
             return False
         now = time.monotonic()
         direct_alive = proc is not None and proc.poll() is None
