@@ -17,9 +17,10 @@
 //! - a piece's rows whose main point lies inside an earlier piece's outline, or on a structure (a bridge / tunnel of
 //!   the same direction), are trimmed (the longest run of rows outside kept; under 3 rows: the piece is dropped);
 //! - a road is cut where it crosses a piece's end row (carried END_EXT m past the piece's edges; a road of the piece's
-//!   direction) and where it enters the piece's final outline widened by ROAD_CLEAR x its half width; its stretches
-//!   inside left out; the cut is a row of the road's own (its point, the segment's normal); two roads meeting end to
-//!   end share a mitred row;
+//!   direction) and, if its line enters the piece's final outline anywhere (a road the piece carries), where it
+//!   enters that outline widened by ROAD_CLEAR x its half width; its stretches inside left out (a road the piece does
+//!   not carry, a parallel carriageway, is trimmed at the piece by the partition instead); the cut is a row of the
+//!   road's own (its point, the segment's normal); two roads meeting end to end share a mitred row;
 //! - each piece END is welded to what goes on: the cut rows of the roads crossing it (each road's edges to the strips
 //!   it holds there; strips no road holds narrow to its nearest edge: the lane fans out of a point), an earlier
 //!   piece's end row (each boundary to its nearest point on that row), or a structure's end (its edges, recorded: a
@@ -137,6 +138,19 @@ fn seg_cross(p0: P2, p1: P2, q0: P2, q1: P2) -> Option<(f64, f64)> {
     let u = cross(qp, s) / den;
     let v = cross(qp, r) / den;
     if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) { Some((u, v)) } else { None }
+}
+
+/// Whether polyline `line` enters polygon `poly`: a vertex inside it or a segment crossing one of its edges.
+fn enters(line: &[P2], poly: &[P2]) -> bool {
+    let n = poly.len();
+    if n < 3 { return false; }
+    if line.iter().any(|&q| inside(poly, q)) { return true; }
+    for k in 0..line.len().saturating_sub(1) {
+        for e in 0..n {
+            if seg_cross(line[k], line[k + 1], poly[e], poly[(e + 1) % n]).is_some() { return true; }
+        }
+    }
+    false
 }
 
 /// A polyline with its arc lengths.
@@ -971,14 +985,18 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         }
         let mut cuts: Vec<f64> = crossings.iter().filter(|c| c.0 == ri).map(|c| c.1).collect();
         // the kept pieces' outlines widened by most of this road's half width: a road running beside a piece's edge
-        // (a ramp's mapped line outside the lane S1 gives it) is cut where its strip would lie on the piece
+        // (a ramp's mapped line outside the lane S1 gives it) is cut where its strip would lie on the piece. Only a
+        // road the piece carries: one whose line enters the piece's own outline (its main line, the ramp leaving or
+        // joining it). A road that never does (a parallel carriageway, tq391: I-270's local lanes beside an express
+        // lane event) keeps its strip; the partition trims it at the piece (event lanes win), no lanes left bare.
         let mut rb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for q in &rd.p { rb[0] = minf(rb[0], q[0]); rb[1] = minf(rb[1], q[1]); rb[2] = maxf(rb[2], q[0]); rb[3] = maxf(rb[3], q[1]); }
         let wids: Vec<Vec<P2>> = kept.iter().filter_map(|kp| {
             let w = widened(&kp.pts, prm[P_ROAD_CLEAR] * rd.hw);
             let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
             for q in &w { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
-            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] { None } else { Some(w) }
+            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] || !enters(&rd.p, &outline(&kp.pts)) { None }
+            else { Some(w) }
         }).collect();
         for w in &wids {
             for k in 0..rd.p.len() - 1 {

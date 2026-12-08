@@ -366,6 +366,38 @@ class SurfacePartition(unittest.TestCase):
             self.assertAlmostEqual(areas(g)[inside].sum(), 20.*expected, places=7)
         self.assertAlmostEqual(mesh["v"][mesh["tri"][mesh["owner"] == -1], 1].max(), 4.8)
 
+    def test_parallel_carriageway_beside_an_event_keeps_its_lanes(self):
+        # tq391 (I-270 local / express at study-express): a lane event on the express carriageway (outline y -3 .. 6,
+        # x 0 .. 100), its main line through it; the local carriageway (half width 5) runs beside it, its line 3 m
+        # outside the piece's edge (within ROAD_CLEAR x its half width) but never on the piece. Its lanes stay
+        # (trimmed at the piece's edge: no double surface); a ramp that leaves the main line inside the piece and
+        # runs beside it is still left out there (the piece's lanes are its own: no doubled band).
+        rows, bounds = piece(kinds=(1, 1))
+        roads = [(np.array([[-100., 1.5], [200., 1.5]]), 4.5),                 # the express main line
+                 (np.array([[-100., -6.], [200., -6.]]), 5.0),                  # the local carriageway
+                 (np.array([[30., 3.], [40., 8.5], [200., 8.5]]), 3.0)]         # a ramp leaving the main line
+        g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))], roads=roads))
+        self.assertEqual(g["kept"], [0])
+        v, tri, owner = g["mesh"]["v"], g["mesh"]["tri"], g["mesh"]["owner"]
+        a, b, c = v[tri[:, 0]], v[tri[:, 1]], v[tri[:, 2]]
+
+        def cover(x, y):
+            d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+            u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+            w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
+            return owner[(u >= 0) & (w >= 0) & (1 - u - w >= 0)]
+
+        for x in np.arange(5.37, 95., 7.3):
+            for y in np.arange(-10.83, 11., 0.71):
+                who = cover(x, y)
+                self.assertLessEqual(len(who), 1, (x, y, who))            # one surface
+                if y < -3.:
+                    self.assertEqual(list(who), [-2], (x, y))            # the local lanes are there
+                elif y < 6.:
+                    self.assertEqual(list(who), [0], (x, y))             # the event's own
+                elif x > 45.:
+                    self.assertEqual(len(who), 0, (x, y, who))           # the ramp's mapped line: left out
+
     def test_ramp_preserves_the_nose_and_rejoins_its_mapped_line(self):
         kinds = (1, 2, 3)
         rows, bounds = piece(kinds=kinds, widths=(None, lambda s: 4.*quintic(s/100.), None))
