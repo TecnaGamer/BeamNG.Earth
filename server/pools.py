@@ -1986,6 +1986,8 @@ class SlotPool:
         try:
             slot = self.slots[i]
             fut = slot.submit(fn, *args, **kwargs)
+            if jt is not None:
+                jobtrace.dispatched(jt, slot)   # (BNGE_JOBTRACE: the slot's worker pid, read only)
             if self.sched is None:          # (no place to leave: the job's own result, waited for)
                 return fut.result()
             while True:
@@ -2013,7 +2015,8 @@ class SlotPool:
             raise
         finally:
             if jt is not None:              # (jex: the exception leaving this call, if any; not sys.exc_info, which a
-                jobtrace.finish(jt, jex)    # call made inside the caller's own except would inherit; Codex r384 P3)
+                jobtrace.finish(jt, jex, self.slots[i])     # call made inside the caller's own except would
+                # inherit; Codex r384 P3. self.slots[i]: its worker pids for the finish line, read only)
             where.clear()
             self._give(i)
 

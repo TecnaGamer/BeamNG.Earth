@@ -220,3 +220,65 @@ class ReconcileFixesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FactMatchTest(unittest.TestCase):
+    """Codex r384 r2 P2: dispatches matched by the slot's worker pids (the finish line's pids), and the parked union
+    marked incomplete when wait records are missing."""
+
+    def test_failed_dispatch_never_takes_its_ok_retrys_job(self):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 rec("finish", 100, 10.1, 31, pool="road tile", slot=0, kind="roads_geo", key="7,0,0",
+                     outcome="BrokenProcessPool", pids=[200]),
+                 rec("dispatch", 100, 10.2, 32, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 rec("job", 200, 10.4, 33, pool="road tile", kind="roads_geo", key="7,0,0", outcome="ok", wall=0.15),
+                 rec("finish", 100, 10.5, 34, pool="road tile", slot=0, kind="roads_geo", key="7,0,0", outcome="ok",
+                     pids=[200])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+
+    def test_two_fresh_slots_same_key_matched_by_pid(self):
+        recs = [rec("open", 100, 0.0, 0, root=True),
+                # (201's job, slot 1's, starts nearer slot 0's dispatch: only the pids tell them apart)
+                rec("dispatch", 100, 1.1, 1, pool="road tile", slot=0, kind="roads_geo", key="5,0,0"),
+                rec("dispatch", 100, 1.0, 2, pool="road tile", slot=1, kind="roads_geo", key="5,0,0"),
+                rec("job", 201, 2.0, 3, pool="road tile", kind="roads_geo", key="5,0,0", outcome="ok", wall=0.85),
+                rec("job", 200, 3.0, 4, pool="road tile", kind="roads_geo", key="5,0,0", outcome="ok", wall=1.8),
+                rec("finish", 100, 3.1, 5, pool="road tile", slot=0, kind="roads_geo", key="5,0,0", outcome="ok",
+                    pids=[200]),
+                rec("finish", 100, 2.1, 6, pool="road tile", slot=1, kind="roads_geo", key="5,0,0", outcome="ok",
+                    pids=[201])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertEqual((rows[0]["workers"], rows[1]["workers"]), ([200], [201]))
+        self.assertEqual(a["ambiguous"], 0)
+
+    def test_job_outside_its_pids_is_no_match(self):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="8,0,0"),
+                 rec("job", 201, 10.5, 31, pool="road tile", kind="roads_geo", key="8,0,0", outcome="ok", wall=0.4),
+                 rec("finish", 100, 10.6, 32, pool="road tile", slot=0, kind="roads_geo", key="8,0,0", outcome="ok",
+                     pids=[200])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertIn("dispatch without a job", [f["what"] for f in a["failures"]])
+
+    def test_missing_wait_record_marks_parked_incomplete(self):
+        recs = [r for r in scenario() if not (r["ev"] == "wait" and r["pid"] == 201)]     # (its wait record dropped)
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        self.assertFalse(a["parked_complete"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertFalse(rows[1]["parked_complete"])
+        self.assertTrue(rows[0]["parked_complete"])
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("INCOMPLETE", buf.getvalue())
+        self.assertTrue(jt.analyse(sorted(scenario(), key=lambda r: r["t"]))["parked_complete"])
+
+    def test_lost_records_mark_parked_incomplete(self):
+        recs = scenario() + [rec("dropped", 201, 9.0, 50, n=3)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertFalse(a["parked_complete"])

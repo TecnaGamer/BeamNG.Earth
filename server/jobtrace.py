@@ -15,7 +15,8 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
   proc        a pool worker started: pool
   queue       (parent) a job queued on a slot pool: pool, kind, key, low
   dispatch    (parent) a job handed to slot i's process: pool, slot, kind, key, take (s waiting for a free slot)
-  finish      (parent) its result back: pool, slot, kind, key, outcome; wall
+  finish      (parent) its result back: pool, slot, kind, key, outcome, pids (the slot's worker pids after the
+              submit and at the finish); wall
   job         (worker) a job's real run in its process: pool, kind, key, outcome, cpu (thread CPU s); wall, waits
   wait        a wait for another process's work (xproc.once): kind (w_plans / w_<folder> / lidar_join ...), lock (its
               file name), ld (its folder's salted id: lock_dir_id), cls, outcome, s; ago (s between the wait's end and
@@ -225,17 +226,42 @@ def dispatch(pool, slot, fn, args):
     try:
         f = {"pool": pool, "slot": int(slot), "kind": kind_of(fn), "key": key(args)}
         _ef.jobtrace_emit("dispatch", f)
-        return f, time.perf_counter()
+        return f, time.perf_counter(), set()
     except Exception:
         return None
 
 
-def finish(tok, exc_type):
+def slot_pids(slot):
+    """A slot's (a one-process RespawningPool's) worker pids as its executor lists them now: read only, no lock taken
+    (a dict changed while read gives none this time); nothing of the pool is called or changed."""
+    try:
+        c = slot._cell
+        d = getattr(c.ex, "_processes", None)
+        if not isinstance(d, dict):
+            d = c.procs
+        return [int(p) for p in tuple(d)]
+    except Exception:
+        return []
+
+
+def dispatched(tok, slot):
+    """(SlotPool._run, right after the submit) the slot's worker pid(s) now, for the finish line: the process the job
+    went to (tools/jobtrace_report.py matches the worker's job record by it)."""
+    if tok is not None:
+        tok[2].update(slot_pids(slot))
+
+
+def finish(tok, exc_type, slot=None):
+    """The dispatch's "finish" line: its outcome, wall and pids (the slot's worker pids after the submit and now: a
+    process restarted meanwhile adds its successor)."""
     if tok is None:
         return
     try:
+        pids = set(tok[2])
+        if slot is not None:
+            pids.update(slot_pids(slot))
         f = dict(tok[0], outcome=exc_type.__name__ if exc_type is not None else "ok",
-                 wall=round(time.perf_counter() - tok[1], 4))
+                 wall=round(time.perf_counter() - tok[1], 4), pids=sorted(pids))
         _ef.jobtrace_emit("finish", f)
     except Exception:
         pass
