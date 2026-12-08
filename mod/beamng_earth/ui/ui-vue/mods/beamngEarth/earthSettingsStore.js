@@ -74,6 +74,16 @@ export const settingsSchema = [
       { id: "realGravity", type: "bool", default: true, name: "Real gravity", desc: "Gravity as it really is where you are (it varies a little with latitude, height and the ground below). Off: the usual 9.81 m/s2." },
       { id: "lowFuelPrompt", type: "bool", default: true, name: "Low fuel prompt", desc: "When the fuel or charge drops below 15 %, a message names the nearest gas station (an EV charger for an electric car) and the key that routes the GPS there (Ctrl+Shift+Q, or Nearest station in the radial menu)." },
       { id: "roads", type: "bool", default: true, name: "Roads", desc: "Real roads, bridges and buildings near you from OpenStreetMap and Overture. Off: bare terrain only." },
+      { id: "roadAppearance", type: "select", default: "original", name: "Road appearance",
+        desc: "Tint generated paved road surfaces in BeamNG.Earth.", note: RESTART_NOTE,
+        options: [{ label: "Original", value: "original" }, { label: "Dark Gray (#555555)", value: "darkGray" },
+          { label: "Charcoal (#303030)", value: "charcoal" }, { label: "Almost Black (#181818)", value: "almostBlack" },
+          { label: "Custom", value: "custom" }] },
+      { id: "roadColor", type: "hex", default: "#555555", name: "Custom road color",
+        desc: "Enter six hex digits, for example #555555.", note: RESTART_NOTE, showIf: c => c.roadAppearance === "custom" },
+      { id: "roadStrength", type: "float", min: 0, max: 100, step: 1, default: 100, name: "Road color strength (%)",
+        desc: "0% uses the original pavement color. 100% uses the selected color.", note: RESTART_NOTE,
+        showIf: c => c.roadAppearance !== "original" },
       { id: "highwaySigns", type: "bool", default: true, name: "Highway signs", desc: "Exit and overhead destination signs, merge warnings and Interstate mile markers along US highways, and the German Autobahn signs at every exit and interchange, from the signs mapped in OpenStreetMap. Needs Roads." },
       { id: "models3dmr", type: "bool", default: true, name: "3D models from 3dmr.eu", desc: "Landmarks such as the Eiffel Tower or the Dragon Bridge in Da Nang as real 3D models from the open library 3dmr.eu, downloaded when you first drive near them. Off: the usual generated buildings and bridges there. Your own models (local_models.json) stay.",
         note: RESTART_NOTE },
@@ -599,6 +609,14 @@ export function onNumberEnter(item, text) {
   const n = Number(String(text).trim())
   if (String(text).trim() === "" || !Number.isFinite(n)) return false
   config.value[item.id] = Math.max(item.min ?? -Infinity, Math.min(item.max ?? Infinity, n))
+  updateSetting(item.id)
+  return true
+}
+
+export function onHexEnter(item, text) {
+  const hex = String(text).trim().replace(/^#/, "")
+  if (!/^[0-9a-f]{6}$/i.test(hex)) return false
+  config.value[item.id] = "#" + hex.toUpperCase()
   updateSetting(item.id)
   return true
 }

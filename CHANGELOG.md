@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- **Road appearance** in Settings → World lets you choose a paved-road color and strength. Restart the world server to apply the change.
+
 ### Fixed
 - Roads next to places with incomplete map data should stop re-sending and reloading the same road surface every couple of minutes, which could cause small hitches there.
 - **Trees should no longer stay standing on roads that were widened by a later update.** Saved tree cells did not change when the road data or road width rules changed, so trees kept against an older, narrower road could stand in its new lanes or sidewalks. The saved tree cells are now tied to the road data, width rules and settings they were built from, and a cell built while some map data or terrain could not be read is no longer saved. All saved tree cells are rebuilt once after this update, so the first visit to a place you already know may load trees a little more slowly.

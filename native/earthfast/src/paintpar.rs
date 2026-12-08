@@ -67,6 +67,18 @@ pub struct Cover {
     pub rows: (usize, usize),
 }
 
+#[derive(Clone, Copy)]
+pub struct RoadTint {
+    pub rgb: [f32; 3],
+    pub strength: f32,
+}
+
+impl RoadTint {
+    pub fn blend(self, color: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|ch| color[ch] + (self.rgb[ch] - color[ch]) * self.strength)
+    }
+}
+
 /// A segment line_cover would draw: its ends, half width, kind, and the pixel box it may touch.
 struct Seg {
     a: [f64; 2],
@@ -174,7 +186,7 @@ pub fn line_cover_sparse(h: usize, w: usize, k: usize, segs: &[[f64; 4]], hw: &[
 
 /// roadtone::tone_paint of img in place from sparse planes: the gather per row of tone cells, the blend per pixel
 /// row, over cover.rows alone (a row no plane covers has no sample and no paint).
-pub fn tone_paint_sparse(img: &mut Array3<u8>, cover: &Cover, st: &Tone) {
+pub fn tone_paint_sparse(img: &mut Array3<u8>, cover: &Cover, st: &Tone, road_tint: Option<RoadTint>) {
     const ROBUST_LUMA: f32 = 22.0;
     const LIGHT_RAMP: f32 = 20.0;
     let (h, w) = (img.shape()[0], img.shape()[1]);
@@ -314,6 +326,8 @@ pub fn tone_paint_sparse(img: &mut Array3<u8>, cover: &Cover, st: &Tone) {
         for &q in &used {
             let pl = planes[q].as_ref().unwrap();
             let flat = [col[[q, 0]], col[[q, 1]], col[[q, 2]]];
+            // Carriageway color planes 3 and 4 are concrete and asphalt.
+            let tint = road_tint.filter(|_| q == 3 || q == 4);
             let alpha = col[[q, 3]];
             let (lmin, lmax, smax, share) = (tn[[q, 0]], tn[[q, 1]], tn[[q, 2]], tn[[q, 3]]);
             for i in 0..w {
@@ -347,6 +361,9 @@ pub fn tone_paint_sparse(img: &mut Array3<u8>, cover: &Cover, st: &Tone) {
                         crate::roadtone::green_cast(&mut t, want, crate::roadtone::cast_margin(&tn, q));
                         for ch in 0..3 { c[ch] = flat[ch] + (t[ch] - flat[ch]) * share * cover; }
                     }
+                }
+                if let Some(tint) = tint {
+                    c = tint.blend(c);
                 }
                 for ch in 0..3 {
                     let v = row[i * 3 + ch] as f32 * (1.0 - a) + c[ch] * a;

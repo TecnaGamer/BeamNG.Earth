@@ -449,6 +449,7 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_FIRST_FANOUT", "BNE_STAGE_SHARE",
                 # (an older version shown while this one is built: what is kept is this version's either way)
                 "BNE_STALE_REVISIT", "BNE_STALE_DAYS",
+                "BNE_ROAD_APPEARANCE",  # Explicitly keyed by the photo and textured far-tile builders.
                 # (where the home cells' lane graphs and the decoded roads layers are kept and when they are written:
                 # the same graphs and layers either way, roadsurf3.LANES_DISK, roadlayercache.ASYNC)
                 "BNE_LANES_DISK", "BNE_ROADS_DEC_ASYNC",

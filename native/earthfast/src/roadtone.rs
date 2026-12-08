@@ -413,7 +413,7 @@ mod tests {
         let mut d = img.clone();
         let cover = crate::paintpar::Cover { planes: vec![Some(cov.clone())], rows: (0, 24) };
         crate::paintpar::tone_paint_sparse(&mut d, &cover, &crate::paintpar::Tone {
-            colors: col.view(), tone: t.view(), radius: 6, luma: (40.0, 185.0), sat: 0.30, green: 10.0 });
+            colors: col.view(), tone: t.view(), radius: 6, luma: (40.0, 185.0), sat: 0.30, green: 10.0 }, None);
         assert_eq!(out, d, "paintpar == roadtone: {px:?}");
         [out[[12, 12, 0]], out[[12, 12, 1]], out[[12, 12, 2]]]
     }
@@ -489,7 +489,7 @@ mod tests {
         let mut d = img.clone();
         let cover = crate::paintpar::Cover { planes: vec![Some(cov.clone())], rows: (0, 24) };
         crate::paintpar::tone_paint_sparse(&mut d, &cover, &crate::paintpar::Tone {
-            colors: col.view(), tone: t10.view(), radius: 6, luma: (40.0, 185.0), sat: 0.30, green: 10.0 });
+            colors: col.view(), tone: t10.view(), radius: 6, luma: (40.0, 185.0), sat: 0.30, green: 10.0 }, None);
         assert_eq!(a, d);
     }
 }

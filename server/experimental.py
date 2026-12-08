@@ -362,6 +362,10 @@ def apply(environ, user_dir, d=None):
     read_settings read it (a supervisor's one read of a start, shared with its other settings), else read now."""
     if d is None:
         d = read_settings(user_dir)
+    import roadappearance
+    tint = roadappearance.cache_value(d)
+    if tint is not None:
+        environ.setdefault(roadappearance.ENV, tint)
     return _apply(environ, d)
 
 

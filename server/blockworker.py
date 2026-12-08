@@ -5021,6 +5021,7 @@ def far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
 def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
     """far_tile's revisit key: what the tile and its texture are built from (farrestore's items are keyed on it)."""
     import revisit
+    import roadappearance
     import surface as surfacemod
     mask = tex.get("mask") if tex.get("mask") and tex["mask"][1] else None
     surf = ()           # (a near far tile has the roads painted into its photo: the photo's road surfaces in its key)
@@ -5041,7 +5042,8 @@ def _far_tile_key(lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex):
                        *((tuple(sorted(tex["fin"].items())),) if tex.get("fin") else ()), *surf,
                        # (the gas station / bus yard / runway pads painted: the server's snapshot handed in with the
                        # job, earthd.Server.tile_pads; a render before a station's road tile is another texture, tq276)
-                       ("pads", surfacemod.pads_key(tex.get("pads"))))
+                       ("pads", surfacemod.pads_key(tex.get("pads"))),
+                       *roadappearance.photo_key(surfacemod.far_photo_roads(tile.size, int(tex["px"]))))
 
 
 def _keep_fin(k, built, tex, mask_here, got, lat, lon, faults=None):
