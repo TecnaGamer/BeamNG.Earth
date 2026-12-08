@@ -1,0 +1,4 @@
+{
+  "passed": false,
+  "reason": "The automated impulse attempt did not produce observed motion; subsequent manual activity is not attributed to this test."
+}

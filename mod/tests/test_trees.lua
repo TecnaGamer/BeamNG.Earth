@@ -47,6 +47,19 @@ jsonDecode = function(s)
   return d
 end
 local trees = require('beamngEarth/trees')
+do -- Regional catalogue metadata is cheap; normal picks cannot request the new art.
+  local loads = 0
+  local original = loadJsonMaterialsFile
+  loadJsonMaterialsFile = function() loads = loads + 1 end
+  local stock = trees.pick('oak',18,.5)
+  T.check(not stock:find('/trees_europe/',1,true), 'global oak catalogue stays stock')
+  local shape = trees.pick('east_oak',18,.5)
+  T.check(shape:find('/trees_europe/',1,true) ~= nil, 'explicit eastern group uses new shape')
+  T.check(loads == 0, 'picking loads neither shapes nor materials')
+  local eastern = require('beamngEarth/easterntrees')
+  T.check(eastern.ensure() and eastern.ensure() and loads == 1, 'materials load only once on demand')
+  loadJsonMaterialsFile = original
+end
 -- The detail keep-up defaults (2026-11-13: PROP_LEAD_S 4, NEAR_URGENT_MS 8, POOL_SPARE_DRIVE 2, NEW_SHAPES_PER_FRAME 2)
 -- checked once here; the tests below exercise the base behaviour with them off and turn each on where they test it.
 T.check(trees.PROP_LEAD_S == 4 and trees.NEAR_URGENT_MS == 8 and trees.POOL_SPARE_DRIVE == 2
@@ -1282,5 +1295,16 @@ do
   T.check(not trees.cliffGroundReady(tile, 1, pass), 'cached support never bypasses per-rock ground checks')
   T.check(calls == 2, 'present support is shared within the pass too')
   ground.groundReady, ground.ENABLED, roads.cliffPiecesReady = ready, enabled, pieces
+end
+do -- The wire groups are zero-based; an eastern row must actually create a custom Forest type.
+  trees.clear()
+  trees.onRows(1,'0_0',{{0,30,30,0,0,1,18,.2}},{'east_oak'})
+  for _ = 1,20 do trees.update(1,{x=30,y=30}) end
+  local found = false
+  for it in pairs(items) do
+    if it.d.fields.shapeFile:find('/trees_europe/',1,true) then found = true end
+  end
+  T.check(found, 'zero-based eastern wire group creates the new Forest mesh')
+  trees.clear()
 end
 T.done('test_trees')

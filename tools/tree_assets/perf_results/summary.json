@@ -1,0 +1,82 @@
+[
+  {
+    "run": 0,
+    "variant": "stock",
+    "frames": 14743,
+    "duration_s": 30.19639959999995,
+    "fps": 488.2370148525927,
+    "one_percent_low_fps": 298.19113605528986,
+    "p99_frame_ms": 2.9678999999305,
+    "worst_frame_ms": 9.3914000001405,
+    "status": {
+      "errors": 0,
+      "geoFlushed": 0,
+      "geoMoved": 0,
+      "items": 3968,
+      "made": 3968,
+      "pending": 0,
+      "removed": 0,
+      "tiles": 4
+    }
+  },
+  {
+    "run": 1,
+    "variant": "east",
+    "frames": 11155,
+    "duration_s": 30.19449370000007,
+    "fps": 369.4382197903843,
+    "one_percent_low_fps": 232.10419178146137,
+    "p99_frame_ms": 3.7876999999753,
+    "worst_frame_ms": 9.226500000068,
+    "status": {
+      "errors": 0,
+      "geoFlushed": 0,
+      "geoMoved": 0,
+      "items": 3968,
+      "made": 7936,
+      "pending": 0,
+      "removed": 3968,
+      "tiles": 4
+    }
+  },
+  {
+    "run": 2,
+    "variant": "east",
+    "frames": 11247,
+    "duration_s": 30.196921299999982,
+    "fps": 372.45518800620266,
+    "one_percent_low_fps": 243.3165082870413,
+    "p99_frame_ms": 3.5737000000609,
+    "worst_frame_ms": 14.597099999946,
+    "status": {
+      "errors": 0,
+      "geoFlushed": 0,
+      "geoMoved": 0,
+      "items": 3968,
+      "made": 11904,
+      "pending": 0,
+      "removed": 7936,
+      "tiles": 4
+    }
+  },
+  {
+    "run": 3,
+    "variant": "stock",
+    "frames": 12697,
+    "duration_s": 30.194249200000062,
+    "fps": 420.510538808164,
+    "one_percent_low_fps": 157.02822831675746,
+    "p99_frame_ms": 5.599299999858,
+    "worst_frame_ms": 27.63240000013,
+    "status": {
+      "errors": 0,
+      "geoFlushed": 0,
+      "geoMoved": 0,
+      "items": 3968,
+      "made": 15872,
+      "pending": 0,
+      "removed": 11904,
+      "tiles": 4
+    }
+  }
+]

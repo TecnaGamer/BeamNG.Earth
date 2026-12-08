@@ -1,0 +1,146 @@
+[
+  {
+    "clear": 10,
+    "height": 17.160449981689,
+    "name": "oak_a",
+    "trunk": 4.4723706245422
+  },
+  {
+    "clear": 10,
+    "height": 17.21967124939,
+    "name": "oak_b",
+    "trunk": 4.4613451957703
+  },
+  {
+    "clear": 10,
+    "height": 33.145130157471,
+    "name": "oak_tall_a",
+    "trunk": 4.1366639137268
+  },
+  {
+    "clear": 10,
+    "height": 33.255393981934,
+    "name": "oak_tall_b",
+    "trunk": 4.1370158195496
+  },
+  {
+    "clear": 10,
+    "height": 16.322603225708,
+    "name": "maple_a",
+    "trunk": 4.630711555481
+  },
+  {
+    "clear": 10,
+    "height": 15.787680625916,
+    "name": "maple_b",
+    "trunk": 4.6407799720764
+  },
+  {
+    "clear": 10,
+    "height": 29.849731445312,
+    "name": "maple_tall_a",
+    "trunk": 4.4025402069092
+  },
+  {
+    "clear": 10,
+    "height": 29.901760101318,
+    "name": "maple_tall_b",
+    "trunk": 4.4090700149536
+  },
+  {
+    "clear": 10,
+    "height": 15.293989181519,
+    "name": "birch_a",
+    "trunk": 4.7429542541504
+  },
+  {
+    "clear": 10,
+    "height": 15.230338096619,
+    "name": "birch_b",
+    "trunk": 4.7412285804749
+  },
+  {
+    "clear": 10,
+    "height": 27.861303329468,
+    "name": "birch_tall_a",
+    "trunk": 4.6473250389099
+  },
+  {
+    "clear": 10,
+    "height": 28.324600219727,
+    "name": "birch_tall_b",
+    "trunk": 4.6577768325806
+  },
+  {
+    "clear": 10,
+    "height": 20.019895553589,
+    "name": "beech_a",
+    "trunk": 4.5168099403381
+  },
+  {
+    "clear": 10,
+    "height": 20.705600738525,
+    "name": "beech_b",
+    "trunk": 4.5263743400574
+  },
+  {
+    "clear": 10,
+    "height": 37.015655517578,
+    "name": "beech_tall_a",
+    "trunk": 4.2692818641663
+  },
+  {
+    "clear": 10,
+    "height": 36.169166564941,
+    "name": "beech_tall_b",
+    "trunk": 4.2785267829895
+  },
+  {
+    "clear": 10,
+    "height": 5.3163738250732,
+    "name": "apple_a",
+    "trunk": 4.9165210723877
+  },
+  {
+    "clear": 10,
+    "height": 5.1566982269287,
+    "name": "apple_b",
+    "trunk": 4.9151954650879
+  },
+  {
+    "clear": 10,
+    "height": 6.7644772529602,
+    "name": "pear_a",
+    "trunk": 4.8316550254822
+  },
+  {
+    "clear": 10,
+    "height": 7.1865739822388,
+    "name": "pear_b",
+    "trunk": 4.8332915306091
+  },
+  {
+    "clear": 10,
+    "height": 6.8290147781372,
+    "name": "cherry_a",
+    "trunk": 4.8597755432129
+  },
+  {
+    "clear": 10,
+    "height": 7.2555780410767,
+    "name": "cherry_b",
+    "trunk": 4.8673949241638
+  },
+  {
+    "clear": 10,
+    "height": 5.3633117675781,
+    "name": "plum_a",
+    "trunk": 4.9227895736694
+  },
+  {
+    "clear": 10,
+    "height": 5.2514843940735,
+    "name": "plum_b",
+    "trunk": 4.8621673583984
+  }
+]

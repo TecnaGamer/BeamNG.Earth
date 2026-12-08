@@ -1504,6 +1504,91 @@
    "source": "levels/beamng_earth/art/weather/bngEarth_snowflake.color.webp",
    "format": "BC7_SRGB",
    "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage_opacity.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage_opacity.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/beech_bark.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/birch_bark.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/maple_bark.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/oak_bark.normal.webp",
+   "format": "BC5",
+   "role": "normal"
   }
  }
 }

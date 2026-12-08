@@ -1,0 +1,20 @@
+{
+  "eastern": 0,
+  "items": 3968,
+  "shapes": {
+    "/levels/east_coast_usa/art/shapes/trees/trees_aspen/tree_aspen_forest_b": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_aspen/tree_aspen_small_a": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_aspen/tree_aspen_small_c": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_forest_a": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_large_b": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_large_c": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_beech/tree_beech_small_c": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_forest_a": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_forest_b": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_large_a": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_large_b": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_large_c": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_sml_a": true,
+    "/levels/east_coast_usa/art/shapes/trees/trees_oak/tree_oak_sml_b": true
+  }
+}

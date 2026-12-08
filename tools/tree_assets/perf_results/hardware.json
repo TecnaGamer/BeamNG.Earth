@@ -1,0 +1,22 @@
+{
+  "CPU": "AMD Ryzen 7 7700 8-Core Processor              ",
+  "GPU": [
+    {
+      "Name": "NVIDIA GeForce RTX 4070 SUPER",
+      "DriverVersion": "32.0.16.1742"
+    },
+    {
+      "Name": "AMD Radeon(TM) Graphics",
+      "DriverVersion": "32.0.21042.62"
+    }
+  ],
+  "RAMBytes": 67877683200,
+  "other_BeamNG_games_during_final_run": 0,
+  "renderer": "Direct3D 12",
+  "bindless": true,
+  "gpu_driven_multi_draw": true,
+  "resolution": "1600x900",
+  "foreground_fps_limit": false,
+  "background_fps_limit": false,
+  "vsync": false
+}

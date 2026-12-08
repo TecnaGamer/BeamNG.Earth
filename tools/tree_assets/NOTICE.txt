@@ -1,0 +1,15 @@
+Eastern European tree prototype assets
+
+The original procedural tree geometry (24 DAE models), generated summer foliage atlas,
+generated oak/maple/birch/beech bark artwork and their derived texture maps are contributed
+under the MIT License in the repository root LICENSE. Original geometry is authored by
+tools/build_tree_models.py; foliage and forest bark artwork was generated with OpenAI image_gen.
+These are artistic approximations, not botanical reconstructions or measured material scans.
+
+Exception: the orchard bark (bark.color.dds, bark.normal.dds, bark.data.dds) is derived from
+Poly Haven bark_willow, CC0 1.0, https://polyhaven.com/a/bark_willow .
+Photography: Dimitrios Savva. Processing: Dario Barresi.
+CC0 text: https://creativecommons.org/publicdomain/zero/1.0/ .
+
+Source PNG/WebP images are offline authoring inputs. Installed materials reference DDS only.
+See CREDITS.md, tools/tree_assets/MODELS.md and sources.json for source provenance.
