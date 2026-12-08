@@ -124,6 +124,11 @@ T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 300 and trees.cap
   and trees.capsNow.signal == 700, 'far: door 150, hydrant 300, tuft 200 (ground plants 1.0), signal 700')
 T.check(trees.PROP_CLASS.stop_arret == 'sign' and trees.PROP_CLASS.stop_dur == 'sign' and trees.PROP_CLASS.eu_stop_de == 'sign',
   'regional stop signs classed as signs')
+T.check(trees.PROP_CLASS.eu_pole_wood_a == 'lamp' and trees.PROP_CLASS.eu_chevron_white_red_l == 'sign'
+  and trees.PROP_CLASS.eu_marker_de == 'sign' and trees.PROP_CLASS.fr_speed_warning_sr3a == 'sign'
+  and trees.PROP_CLASS.dp_rsignal == 'sign' and trees.PROP_CLASS.dp_rsignal_dwarf == 'sign', 'regional poles, chevrons, markers, radar warnings, railway signals classed')
+T.check(trees.capsNow.eu_pole_wood_a == trees.capsNow.fr_wood_pole and trees.capsNow.eu_pole_wood_a > 800,
+  'far: eu poles scale like the French wood pole')
 T.check(trees.capsNow.stop == 400 and trees.capsNow.stop_arret == 400 and trees.capsNow.stop_dur == 400
   and trees.capsNow.eu_stop_de == 700, 'far: regional stops scale with the stock stop (300 -> 400, 500 -> 700)')
 -- a group registered after the switch (town signs, round speed signs, the talus): its own base cap

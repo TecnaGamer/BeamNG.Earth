@@ -719,6 +719,17 @@ for g in pairs(require('beamngEarth/frFenceAssets')) do M.PROP_CLASS[g] = 'furni
 for g in pairs(require('beamngEarth/europeStopAssets')) do M.PROP_CLASS[g] = 'sign' end
 M.PROP_CLASS.stop_arret = 'sign'
 M.PROP_CLASS.stop_dur = 'sign'
+-- (the regional substitutes of classed groups, by name prefix over what is registered here: the server swaps them in
+-- for the French and neutral groups above, so they scale with the same class: poles, chevrons and roadside markers,
+-- the radar warning signs, the mapped railway signals)
+for g in pairs(M.GROUP_MAX_M) do
+  if not M.PROP_CLASS[g] then
+    if g:find('^eu_pole_') then M.PROP_CLASS[g] = 'lamp'
+    elseif g:find('^eu_chevron_') or g:find('^eu_marker_') or g:find('^fr_speed_warning_') or g:find('^dp_rsignal') then
+      M.PROP_CLASS[g] = 'sign'
+    end
+  end
+end
 -- each level's factor by class (a class not named: 1.0); 'normal' scales nothing
 M.PROP_SCALE = {
   far = { ground = 1.0, shrub = 1.25, door = 1.25, furniture = 1.5, sign = 1.5, lamp = 1.25 },
