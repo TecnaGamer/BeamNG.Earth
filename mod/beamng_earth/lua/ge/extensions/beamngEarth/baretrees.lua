@@ -708,8 +708,13 @@ function M.setClimate(k) inputs.koppen = tonumber(k) end
 function M.setState(state) if type(state) == 'table' then inputs.state = state end end
 -- The anchor's leaf calendar (seasonlook.lua, anchor_ready.leaf; nil without BNE_LEAF_CYCLE): taken for the trees placed
 -- from then on when there was none or its beech dates moved RELEAF_DAYS or more (a teleport; not a rebase nearby).
+-- None (nil, or no usable calendar: the server's Leaf cycle off after a restart): the calendar and its day dropped, the
+-- trees placed from then on by the season's amount.
 function M.setLeaf(l)
-  if type(l) ~= 'table' or type(l.cal) ~= 'table' or type(l.cal[2]) ~= 'table' then return end
+  if type(l) ~= 'table' or type(l.cal) ~= 'table' or type(l.cal[2]) ~= 'table' then
+    if leaf ~= nil then leaf, leafD, latched, latchedAt, reported = nil, nil, nil, nil, false end
+    return
+  end
   local function off(a, b, i) return math.abs((tonumber(a.cal[2][i]) or 0) - (tonumber(b.cal[2][i]) or 0)) end
   if leaf == nil or off(l, leaf, 1) >= M.RELEAF_DAYS or off(l, leaf, 6) >= M.RELEAF_DAYS then
     leaf, leafD = l, nil

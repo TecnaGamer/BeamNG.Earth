@@ -790,7 +790,9 @@ ROADSYS_STRUCTURES_VERSION = 2
 # Surface 17 scopes the terrain ceiling and the drawn deck inputs to their contributing geometry.
 # Surface 18 uses canonical end-cell skews and discovers wide decks across cell boundaries.
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
-ROADSYS_SURFACE_VERSION = 24
+# 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
+# a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
+ROADSYS_SURFACE_VERSION = 25
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1}
@@ -886,7 +888,15 @@ _formats = {}               # kind -> its current format marker (format_marker),
 
 
 def switches_key():
-    """A hash of the build switches (BNE_*) alone, once per process: code_key's without the code."""
+    """A hash of the build switches (BNE_*) alone, once per process: code_key's without the code.
+
+    Its one consumer (tq279 audit): generation()["switches"], written to this computer's <cache>/revisit/generations.json
+    and matched by older() (the stale fallback: an older generation's items shown only under the same switches). Nothing
+    shared reads it: the decision archives' vkey_doc and earthd's plans "sw" take plans_switches_key, the baked packs and
+    BeamMP shares bakepack.switches (both without PLAN_NEUTRAL). A PLAN_NEUTRAL switch whose default changes moves it (and
+    code_key, which every release moves anyway) for the local cache only: the first start after such an update finds no
+    older generation of the same switches to show while it rebuilds. Kept: its items (catenary, wear strips, signs in the
+    tiles) are other output, never a stand-in."""
     return _switch_keys()[0]
 
 
@@ -1434,19 +1444,46 @@ def _decode(raw):
     return blobs, meta
 
 
-def _write_sides(path, kind, blobs):
-    """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side): their names."""
+def _write_sides(path, kind, blobs, put):
+    """The SIDE_NAMES blobs of a SIDE_KINDS item as files beside its key (linked in when a Side), then put(side) (the
+    record's append, which declares them): their names. The side files the record does not declare are removed
+    first (a record of before that declared one is then a miss); its own are written before the record, as on dev:
+    a record there means its files are (a record appended before its texture replaced the one of before let a
+    failure or a stop between serve the old texture under the new record: a pending photo as corrected, Codex r276f
+    P1). A failure after some of its own were written removes those (the key a miss, never an earlier record beside
+    files that are not its own: a masked store that failed before its record left its mask beside an earlier
+    maskless one, Codex r276c P2). A stop in that gap still leaves the record of before beside the new files: an
+    inherited residual (the mask then is placed by the bulk restore, which checks sides by existence)."""
     side = [n for n in SIDE_NAMES if n in blobs] if kind in SIDE_KINDS else []
-    for n in side:          # (before the record: a record there means its files are)
-        b = blobs[n]
-        if isinstance(b, Side):
-            if os.path.abspath(b.path) != os.path.abspath(_side(path, n)):
-                _link_or_copy(b.path, _side(path, n))
-        else:
-            st = f"{_side(path, n)}.{os.getpid()}.{threading.get_ident()}.tmp"
-            with open(st, "wb") as f:
-                f.write(b)
-            os.replace(st, _side(path, n))
+    if kind in SIDE_KINDS:
+        for n in SIDE_NAMES:
+            if n not in blobs:
+                try:
+                    os.remove(_side(path, n))
+                except FileNotFoundError:
+                    pass
+    wrote = []
+    try:
+        for n in side:
+            b = blobs[n]
+            if isinstance(b, Side):
+                if os.path.abspath(b.path) != os.path.abspath(_side(path, n)):
+                    _link_or_copy(b.path, _side(path, n))
+                    wrote.append(n)
+            else:
+                st = f"{_side(path, n)}.{os.getpid()}.{threading.get_ident()}.tmp"
+                with open(st, "wb") as f:
+                    f.write(b)
+                os.replace(st, _side(path, n))
+                wrote.append(n)
+        put(side)
+    except BaseException:
+        for n in wrote:
+            try:
+                os.remove(_side(path, n))
+            except OSError:
+                pass
+        raise
     return side
 
 
@@ -1468,9 +1505,10 @@ def store(cache_dir, kind, k, blobs, extra=None, where=None, code=None, until=No
     try:
         if kind in SIDE_KINDS and any(n in blobs for n in SIDE_NAMES):
             os.makedirs(os.path.dirname(path), exist_ok=True)
-        side = _write_sides(path, kind, blobs)
-        inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
-        revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+        def put(side):
+            inside = {n: (b.read() if isinstance(b, Side) else b) for n, b in blobs.items() if n not in side}
+            revisitpack.store_for(cache_dir).put(kind, k, _encode(inside, side, extra))
+        _write_sides(path, kind, blobs, put)
         if where is not None:
             _note(cache_dir, kind, k, where, code)
         return True

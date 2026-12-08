@@ -91,6 +91,9 @@ GATED_WRITES_OK = {
         "the count of base photos made in a block process (the photo pipeline's own bookkeeping)",
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_stale.add"):
         "the block's photo marked to be made again with the imagery analyses (base_refresh: the photo pipeline's)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_photo"), "self.base_stale.add"):
+        "the block's photo marked to be made again when its snow changed after the job's snapshot (base_refresh: the "
+        "photo pipeline's, tq279)",
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "photo.append"):
         "the base photo handed back to its caller (Server._base_photo's photo list: the block's ground texture)",
     ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "canopy_out.append"):
@@ -524,7 +527,8 @@ def _switch_env(var):
         return dict(PAGE_SWITCHES[var])
     for sid, env, needs in experimental.FEATURES:
         if var in env:
-            return experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})})
+            return experimental.env_for({"version": 5, **{d: False for d in experimental.DEFAULT_ON}, sid: True,
+                                          **({needs: True} if needs else {})})
     return {var: "on"}
 
 
@@ -879,7 +883,8 @@ class KeysTest(unittest.TestCase):
         base = self.keys({})
         seen = 0
         for sid, _env, needs in experimental.FEATURES:
-            env = experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})})
+            env = experimental.env_for({"version": 5, **{d: False for d in experimental.DEFAULT_ON}, sid: True,
+                                          **({needs: True} if needs else {})})
             if not set(env) <= set(revisit.PLAN_NEUTRAL):
                 continue
             seen += 1

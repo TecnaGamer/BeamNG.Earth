@@ -141,6 +141,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_WARM_READ", "BNGE_RANGE_PAR_BLOCKS", "BNGE_HELPER_RADIUS_M", "BNGE_FIN_WORKER", "BNGE_PROVISIONAL_FOLLOW_S",
     "BNGE_TELEPORT_FULL", "BNGE_PROV_HERE", "BNGE_FAST_BASE_V", "BNGE_PHOTO_PNG", "BNGE_NO_BASE_PACK",
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
+    # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
+    "BNGE_BRIDGE_LANE",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
@@ -151,10 +153,17 @@ _ENV_IGNORED = frozenset({
     "BNGE_NETLOG_STACK", "BNGE_IMG_HOST_POOLS", "BNGE_CACHE_WALK_DELAY_S", "BNGE_SMALL_COMPACT", "BNGE_AHEAD_BATCH",
     "BNGE_PREFETCH_SPARE", "BNGE_FULL_PIN_GAME", "BNGE_PHOTO_PROCESS", "BNGE_IGN_RATE", "BNGE_CATCHUP_LEND_NORMAL",
     "BNGE_LIDAR_THREADS", "BNGE_LIDAR_CLAIMS",
+    # (which process pool runs a road job, and the pools' shape, never what the job builds: the same job and arguments
+    # in any process, and which process gets a job is timing's in every setting. No server start sets one, so a
+    # default install's keys and place notes stay 1.11.0's. tests/test_env_keys.py ENV_INVENTORY classifies every
+    # BNGE_* read, each with its reason; Codex r294-livelate)
+    "BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS",
     "BNGE_ROADSURF_T0",     # (the run's start for the road surface verdicts: their digests are in the keys)
     "BNGE_SIM_BUMP",        # (revisit.SIM_BUMP: in the code id, and an older generation's blocks must still be found)
     "BNGE_BLOCK_NOTE_LOG",
     "BNGE_STALE_ANY_SWITCHES",
+    # (tq384 stage 0's opt-in job trace and its run id: records only, jobtrace.py; through BNGE_SERVER_ENV too, env_key)
+    "BNGE_JOBTRACE", "BNGE_JOBTRACE_RUN",
 })
 
 _code = []
@@ -194,7 +203,19 @@ def warm():
 
 
 def env_key():
-    return tuple(sorted((k, v) for k, v in os.environ.items() if k.startswith("BNGE_") and k not in _ENV_IGNORED))
+    # (BNGE_SERVER_ENV keys as its whitespace-split items without the job trace's, joined by one space, empty as unset:
+    # tracing on through the launcher's server-only variables keys as off, jobtrace.strip_server_env. Codex r366 P1 #2,
+    # r384 P1 #1)
+    import jobtrace
+    out = []
+    for k, v in os.environ.items():
+        if k.startswith("BNGE_") and k not in _ENV_IGNORED:
+            if k == "BNGE_SERVER_ENV":
+                v = jobtrace.strip_server_env(v)
+                if v is None:
+                    continue
+            out.append((k, v))
+    return tuple(sorted(out))
 
 
 def settings(grading, md, widths, surface, sea, airports, lids):

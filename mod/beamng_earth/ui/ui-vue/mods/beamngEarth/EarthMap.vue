@@ -186,7 +186,7 @@
         <span class="odo-label">DRIVEN</span>
         <span class="odo-val">{{ fmtMiles((state.roadsDriven.totalKm || 0) * 1000) }}</span>
       </div>
-      <div class="search" @mousedown.stop @focusin="searchFocused = true" @focusout="searchFocusOut">
+      <div class="search" @mousedown.stop @focusin="searchFocused = true; searchPicked = false" @focusout="searchFocusOut">
         <div class="search-field">
           <input ref="searchEl" v-model="query" class="search-input" role="combobox" aria-autocomplete="list" aria-label="Search places, categories or addresses"
                  aria-controls="earth-search-results" :aria-expanded="!!(searching || results.length || searchMsg)"
@@ -2442,7 +2442,10 @@ function goTo(lat, lon, name) {
 const MAP_WAIT_TRIES = 100      // x 150 ms: longer than the server's own limit (geocode.py ENTER_DEADLINE_S)
 const searching = ref(false), searchWide = ref(false), categoriesOpen = ref(false)
 const searchFocused = ref(false)
-const searchToolsVisible = computed(() => searchFocused.value || !!query.value.trim())
+// A picked result keeps its name in the box but closes the chips panel (it covered the GPS bar, user report 2026-12-04);
+// focusing or editing the field, or clearing it, brings the chips back.
+const searchPicked = ref(false)
+const searchToolsVisible = computed(() => (searchFocused.value || !!query.value.trim()) && !searchPicked.value)
 // Before category chips, search attribution was shown whenever results were visible. Preserve that case.
 const searchPanelVisible = computed(() => searchToolsVisible.value || !!results.value.length || searching.value || !!searchMsg.value)
 function searchFocusOut(event) {
@@ -2527,6 +2530,7 @@ function liveSearch(full = false) {
 }
 watch(query, () => {
   if (skipSearchWatch) { skipSearchWatch = false; return }
+  searchPicked.value = false     // the user edited the text
   // Invalidate as soon as text changes, not 300 ms later: a stale answer must never replace this query.
   searchSeq++
   clearTimeout(searchTimer)
@@ -2552,7 +2556,7 @@ function dismissSearch() {
   searchMsg.value = moreFor.value = ''
   fullText = ''
 }
-function clearSearch() { dismissSearch(); query.value = '' }
+function clearSearch() { dismissSearch(); searchPicked.value = false; query.value = '' }
 
 async function searchCategory(category) {
   if (query.value !== category.query) {
@@ -2651,6 +2655,15 @@ function pickResult(r, asStop) {
   fullText = ''
   const name = r.name || ""
   if (query.value !== name) { skipSearchWatch = true; query.value = name }
+  searchPicked.value = true       // the chips panel closes, the name stays in the box
+  searchFocused.value = false
+  categoriesOpen.value = false
+  // the input or a row/chip of the search held the focus (or it was nowhere): it goes to the map root, whose keys
+  // (Esc, the pad) stay reachable; the list's rows go with this pick, so a focused row would drop it to the body
+  const act = document.activeElement
+  const lost = !act || act === document.body || (searchEl.value && act === searchEl.value) || !!(act.closest && act.closest(".search"))
+  if (searchEl.value && searchEl.value.blur) searchEl.value.blur()
+  if (lost && rootEl.value && rootEl.value.focus) rootEl.value.focus({ preventScroll: true })
   const label = r.detail ? `${name}, ${r.detail}` : name
   follow.value = false
   view.value = { lat: r.lat, lon: r.lon, z: Math.max(view.value.z, 13) }

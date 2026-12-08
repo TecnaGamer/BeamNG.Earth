@@ -17,9 +17,11 @@
 //! - a piece's rows whose main point lies inside an earlier piece's outline, or on a structure (a bridge / tunnel of
 //!   the same direction), are trimmed (the longest run of rows outside kept; under 3 rows: the piece is dropped);
 //! - a road is cut where it crosses a piece's end row (carried END_EXT m past the piece's edges; a road of the piece's
-//!   direction) and where it enters the piece's final outline widened by ROAD_CLEAR x its half width; its stretches
-//!   inside left out; the cut is a row of the road's own (its point, the segment's normal); two roads meeting end to
-//!   end share a mitred row;
+//!   direction) and, if the piece carries it (its line enters the piece's final outline, a run takes it at an end
+//!   weld, or it meets such a part end to end at the piece), where it enters that outline widened by ROAD_CLEAR x
+//!   its half width; its stretches inside left out (a road the piece does
+//!   not carry, a parallel carriageway, is trimmed at the piece by the partition instead); the cut is a row of the
+//!   road's own (its point, the segment's normal); two roads meeting end to end share a mitred row;
 //! - each piece END is welded to what goes on: the cut rows of the roads crossing it (each road's edges to the strips
 //!   it holds there; strips no road holds narrow to its nearest edge: the lane fans out of a point), an earlier
 //!   piece's end row (each boundary to its nearest point on that row), or a structure's end (its edges, recorded: a
@@ -139,6 +141,19 @@ fn seg_cross(p0: P2, p1: P2, q0: P2, q1: P2) -> Option<(f64, f64)> {
     if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) { Some((u, v)) } else { None }
 }
 
+/// Whether polyline `line` enters polygon `poly`: a vertex inside it or a segment crossing one of its edges.
+fn enters(line: &[P2], poly: &[P2]) -> bool {
+    let n = poly.len();
+    if n < 3 { return false; }
+    if line.iter().any(|&q| inside(poly, q)) { return true; }
+    for k in 0..line.len().saturating_sub(1) {
+        for e in 0..n {
+            if seg_cross(line[k], line[k + 1], poly[e], poly[(e + 1) % n]).is_some() { return true; }
+        }
+    }
+    false
+}
+
 /// A polyline with its arc lengths.
 struct Line { p: Vec<P2>, s: Vec<f64>, section: Vec<P2>, hw: f64, ends: [Option<P2>; 2], oneway: bool }
 
@@ -229,6 +244,7 @@ struct Kept {
     pts: Vec<Vec<P2>>,      // [row - a][boundary]
     raw_outline: Vec<P2>,
     flags: Vec<String>,
+    carried: Vec<usize>,    // roads a run of the piece takes at an end weld (sorted)
 }
 
 impl Kept {
@@ -274,7 +290,8 @@ struct Hold { left: P2, right: P2, centre: f64 }
 /// edges, its inner ones move with them (the move interpolated by t). Between two runs' targets (a gore) the move is
 /// interpolated; a run under RUN_MIN_M wide collapses onto the nearest target (a lane fanning out of a point); a run
 /// with no hold left keeps its place.
-fn targets_from_holds(row: &[P2], tau: &[f64], kinds: &[i64], holds: &[(Hold, f64, f64)]) -> Option<Vec<P2>> {
+fn targets_from_holds(row: &[P2], tau: &[f64], kinds: &[i64], holds: &[(Hold, f64, f64)], taken: &mut Vec<bool>)
+                      -> Option<Vec<P2>> {
     const RUN_GORE_M: f64 = 0.5;
     const RUN_MIN_M: f64 = 0.5;
     const HOLD_REACH_M: f64 = 20.0;     // (a road further from a run's middle is another road: a loop ramp crossing)
@@ -310,6 +327,7 @@ fn targets_from_holds(row: &[P2], tau: &[f64], kinds: &[i64], holds: &[(Hold, f6
         run_hold[ri] = h as i64;
         used[h] = true;
     }
+    *taken = used.clone();
     let mut tgt: Vec<Option<P2>> = vec![None; nb];
     let mut keep: Vec<bool> = vec![false; nb];       // a live run with no hold: its boundaries stay
     for (ri, &(a, b)) in runs.iter().enumerate() {
@@ -575,6 +593,34 @@ fn joints(roads: &mut [Line]) {
     for (i, e, nn) in set { roads[i].ends[e] = Some(nn); }
 }
 
+/// Road parts meeting end to end: (i, j, the meeting point) for i < j with an end of each within JOINT_M of the
+/// other's (any angle, any number of parts there: a fork too), in index order.
+fn end_joints(roads: &[Line]) -> Vec<(usize, usize, P2)> {
+    const JOINT_M: f64 = 0.01;
+    let mut ends: Vec<(P2, usize)> = Vec::new();
+    for (i, r) in roads.iter().enumerate() {
+        if r.p.len() < 2 { continue; }
+        ends.push((r.p[0], i));
+        ends.push((r.p[r.p.len() - 1], i));
+    }
+    // (a sweep along x, sorted by x, y, road: no hashing)
+    ends.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])).then(a.1.cmp(&b.1)));
+    let mut out: Vec<(usize, usize, P2)> = Vec::new();
+    for k in 0..ends.len() {
+        let (p, i) = ends[k];
+        for &(q, j) in &ends[k + 1..] {
+            if q[0] - p[0] > JOINT_M { break; }
+            if i != j && norm(sub(p, q)) <= JOINT_M {
+                let (lo, hi) = if i < j { (i, j) } else { (j, i) };
+                out.push((lo, hi, if i < j { p } else { q }));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2[0].total_cmp(&b.2[0])).then(a.2[1].total_cmp(&b.2[1])));
+    out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    out
+}
+
 #[allow(clippy::type_complexity)]
 fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], prm: &[f64], outlines_only: bool)
          -> (Mesh, Lines, Vec<Vec<P2>>, Vec<Vec<P2>>, Vec<Vec<P2>>, String) {
@@ -688,6 +734,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
             if any { flags.push("shrunk".to_string()); }
         }
         let raw_outline = outline(&pts);
+        let mut carried: Vec<usize> = Vec::new();
         // the welds of both ends
         let mut targets: [Option<Vec<P2>>; 2] = [None, None];
         for (e, hi) in [(0usize, false), (1usize, true)] {
@@ -718,6 +765,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
                 continue;
             }
             let mut holds: Vec<(Hold, f64, f64)> = Vec::new();
+            let mut hold_road: Vec<usize> = Vec::new();     // (the road of each road hold: holds[..hold_road.len()])
             for (ri, rd) in roads.iter().enumerate() {
                 for k in 0..rd.p.len().saturating_sub(1) {
                     if let Some((u, _v)) = seg_cross(rd.p[k], rd.p[k + 1], e0, e1) {
@@ -730,6 +778,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
                         if dot(nn, n) < 0.0 { std::mem::swap(&mut l, &mut r); }     // (a road drawn against travel)
                         let (tl, tr) = (dot(sub(l, pc.p[i]), n), dot(sub(r, pc.p[i]), n));
                         holds.push((Hold { left: l, right: r, centre: dot(sub(q, pc.p[i]), n) }, tl, tr));
+                        hold_road.push(ri);
                         crossings.push((ri, st));
                     }
                 }
@@ -755,7 +804,10 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
                     }
                 }
             }
-            targets[e] = targets_from_holds(row, &tau, &pc.kinds, &holds);
+            let mut taken = Vec::new();
+            targets[e] = targets_from_holds(row, &tau, &pc.kinds, &holds, &mut taken);
+            // (a road whose edges a run of this piece takes at its end: one the piece carries, tq391)
+            for (h, &ri) in hold_road.iter().enumerate() { if taken.get(h) == Some(&true) { carried.push(ri); } }
             if targets[e].is_none() { flags.push(format!("{}", if hi { "free_hi" } else { "free_lo" })); }
             else if !holds.is_empty() && !flags.iter().any(|f| f.starts_with(if hi { "deck_hi" } else { "deck_lo" })) {
                 flags.push(format!("{}:road{}", if hi { "weld_hi" } else { "weld_lo" }, holds.len()));
@@ -847,7 +899,9 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
             }
         }
         if reordered { flags.push("reordered".to_string()); }
-        kept.push(Kept { idx: pi, a, b, pts, raw_outline, flags });
+        carried.sort_unstable();
+        carried.dedup();
+        kept.push(Kept { idx: pi, a, b, pts, raw_outline, flags, carried });
     }
     // Partition complete faces across the crop line. A face in the seam band
     // can meet the next face beyond the requested box near a diagonal edge.
@@ -951,6 +1005,44 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
     // the cuts)
     let spans = junction::build(roads, &kept, &crossings, &mut mesh, boxm);
     let step = prm[P_ROAD_STEP];
+    // the roads each kept piece carries (tq391): a road part whose hold a run of the piece takes at an end weld or
+    // whose line enters the piece's outline, and, going on from those, a part meeting a carried part end to end
+    // where that meeting point lies on the piece's outline widened by ROAD_CLEAR x the larger half width (a ramp
+    // mapped as several ways beside the piece, a fork there). Only meetings at the piece: a connector far away never
+    // makes a parallel carriageway the piece's, and every tile that builds the piece has the parts meeting there.
+    let joints_all = end_joints(roads);
+    let bbox = |pts: &[P2]| {
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for q in pts { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
+        b
+    };
+    let road_box: Vec<[f64; 4]> = roads.iter().map(|rd| bbox(&rd.p)).collect();
+    let owned: Vec<Vec<bool>> = kept.iter().map(|kp| {
+        let o = outline(&kp.pts);
+        let ob = bbox(&o);
+        let mut own = vec![false; roads.len()];
+        for &rj in &kp.carried { own[rj] = true; }
+        for (rj, rd) in roads.iter().enumerate() {
+            let rb = road_box[rj];
+            if own[rj] || ob[2] < rb[0] || ob[0] > rb[2] || ob[3] < rb[1] || ob[1] > rb[3] { continue; }
+            if enters(&rd.p, &o) { own[rj] = true; }
+        }
+        // (the meetings near the piece, each with its widened outline, once; then spread to a fixed point: the
+        // result does not depend on the order)
+        let near: Vec<(usize, usize)> = joints_all.iter().filter(|&&(i, j, q)| {
+            let m = prm[P_ROAD_CLEAR] * maxf(roads[i].hw, roads[j].hw);
+            if q[0] < ob[0] - m || q[0] > ob[2] + m || q[1] < ob[1] - m || q[1] > ob[3] + m { return false; }
+            inside(&widened(&kp.pts, m), q)
+        }).map(|&(i, j, _)| (i, j)).collect();
+        loop {
+            let mut more = false;
+            for &(i, j) in &near {
+                if own[i] != own[j] { own[i] = true; own[j] = true; more = true; }
+            }
+            if !more { break; }
+        }
+        own
+    }).collect();
     for (ri, rd) in roads.iter().enumerate() {
         if rd.p.len() < 2 { continue; }
         // Structural cross-sections carry pavement under a lane event all
@@ -971,14 +1063,18 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         }
         let mut cuts: Vec<f64> = crossings.iter().filter(|c| c.0 == ri).map(|c| c.1).collect();
         // the kept pieces' outlines widened by most of this road's half width: a road running beside a piece's edge
-        // (a ramp's mapped line outside the lane S1 gives it) is cut where its strip would lie on the piece
+        // (a ramp's mapped line outside the lane S1 gives it) is cut where its strip would lie on the piece. Only a
+        // road the piece carries (`owned`: its main line, the ramp leaving or joining it, their parts going on at it). Any
+        // other (a parallel carriageway, tq391: I-270's local lanes beside an express lane event) keeps its strip;
+        // the partition trims it at the piece (event lanes win), no lanes left bare.
         let mut rb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for q in &rd.p { rb[0] = minf(rb[0], q[0]); rb[1] = minf(rb[1], q[1]); rb[2] = maxf(rb[2], q[0]); rb[3] = maxf(rb[3], q[1]); }
-        let wids: Vec<Vec<P2>> = kept.iter().filter_map(|kp| {
+        let wids: Vec<Vec<P2>> = kept.iter().enumerate().filter_map(|(k, kp)| {
             let w = widened(&kp.pts, prm[P_ROAD_CLEAR] * rd.hw);
             let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
             for q in &w { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
-            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] { None } else { Some(w) }
+            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] || !owned[k][ri] { None }
+            else { Some(w) }
         }).collect();
         for w in &wids {
             for k in 0..rd.p.len() - 1 {

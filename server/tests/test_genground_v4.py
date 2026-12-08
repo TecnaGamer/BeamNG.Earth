@@ -6,6 +6,7 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -224,6 +225,28 @@ class TreeFloorTest(unittest.TestCase):
         veg4 = _Veg(items=items(la, lo, 1.5, kind=vegetation.KIND_ROCK))
         self.assertEqual(int(gg.tree_floor(frame, -64.0, -64.0, 128.0, 128, veg4, [])[0].sum()), 0, "(rocks not)")
 
+    def test_short_cell_drawn_and_the_photo_pending(self):
+        # (Codex r384-vegkey r2 P2: a cell built short of an input was drawn as final, so the photo stopped refreshing
+        # before its whole trees came)
+        frame = geodesy.EnuFrame(40.877, -77.566)
+        la, lo, _ = frame.enu_to_geodetic(np.array([10.0]), np.array([-20.0]), 0.0)
+        veg = _Veg(items=items(la, lo, 3.0))
+        veg.is_short = lambda key: True
+        missing = []
+        floor, mode = gg.tree_floor(frame, -64.0, -64.0, 128.0, 128, veg, missing)
+        self.assertEqual(mode, 2, "drawn meanwhile")
+        self.assertEqual(int(floor[int(64.0 + 20.0), int(10.0 + 64.0)]), 255)
+        self.assertTrue(missing and all(layer == gg.TREES_LAYER for _k, layer in missing), "pending")
+        veg.is_short = lambda key: False
+        missing = []
+        gg.tree_floor(frame, -64.0, -64.0, 128.0, 128, veg, missing)
+        self.assertEqual(missing, [], "whole: final")
+        veg.is_short = lambda key: True
+        with mock.patch.object(gg, "gave_up", lambda k, layer: True):
+            missing = []
+            gg.tree_floor(frame, -64.0, -64.0, 128.0, 128, veg, missing)
+            self.assertEqual(missing, [], "given up: final as it is")
+
     def test_not_built_and_no_trees(self):
         frame = geodesy.EnuFrame(40.877, -77.566)
         missing = []
@@ -286,7 +309,7 @@ class BuildSoonTest(unittest.TestCase):
         gate = threading.Event()
         loaded = []
 
-        def load(x, y):
+        def load(x, y, folder=None):
             gate.wait(10)
             loaded.append((x, y))
             return items([], [], 1.0)

@@ -521,18 +521,18 @@ class BaseRoutingTest(unittest.TestCase):
         self.assertEqual((S._base_process(p, earthd.LANE_REQUEST), S._base_process(p, earthd.LANE_PREFETCH)),
                          ("prefetch", "photo"))
         calls = []
-        s.base_revisit_key = lambda anchor, cx, cy: None     # (revisit off here: no kept base photo)
+        s.base_revisit_key = lambda anchor, cx, cy, snow=None: None     # (revisit off here: no kept base photo)
 
-        def write_base(anchor, cx, cy, photo=None, quick=False):
+        def write_base(anchor, cx, cy, photo=None, quick=False, snow=None):
             calls.append((cx, cy))
             photo.append("here")
             return "here.png"
         s.write_base = write_base
-        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False: None         # a tile not on disk
-        name, photo, _ = S._base_photo(s, None, 1, 2, "pool")
+        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False, snow=None: None         # a tile not on disk
+        name, photo, _, _ = S._base_photo(s, None, 1, 2, "pool")
         self.assertEqual((name, photo, calls), ("here.png", ["here"], [(1, 2)]))
-        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False: photo.append("there") or "there.png"
-        name, photo, _ = S._base_photo(s, None, 3, 4, "pool")
+        s._base_elsewhere = lambda anchor, cx, cy, pool, photo, plain=False, snow=None: photo.append("there") or "there.png"
+        name, photo, _, _ = S._base_photo(s, None, 3, 4, "pool")
         self.assertEqual((name, photo, calls), ("there.png", ["there"], [(1, 2)]))
 
     def test_analyses_on_finished_first(self):
@@ -543,7 +543,7 @@ class BaseRoutingTest(unittest.TestCase):
         im = SimpleNamespace(chain=[SimpleNamespace(name="eox")], _fin_sigs={}, _fin_sig=lambda src: "sig1")
         tries = []
 
-        def base_in(anchor, cx, cy, pool, photo, fin, rev=0):
+        def base_in(anchor, cx, cy, pool, photo, fin, rev=0, snow=None):
             tries.append(fin)
             return None if fin and fail[0] else "p.png"
         s = SimpleNamespace(imagery=im, deshadow=object(), colormatch=None, _base_in=base_in)

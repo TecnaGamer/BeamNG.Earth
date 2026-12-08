@@ -176,7 +176,7 @@ class PlayerSettingsTest(unittest.TestCase):
         for v in ("1", None, 2, "4"):
             with self.subTest(v=v):
                 self.assertEqual(cpupin.player_settings(self.write({"groundGrid": v})).get("ground_square"),
-                                 "2" if v == 2 else None)
+                                 None)      # (the number 2 is not the choice "2": one grammar, r279-flip3 #1)
         # a file from before the setting: its quality preset's value (settings.lua PRESETS: Low and Medium 2 m)
         for q, want in (("low", "2"), ("medium", "2"), ("high", None), ("custom", None), ("auto", None)):
             with self.subTest(q=q):
@@ -537,6 +537,9 @@ class HybridSplitTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(cpupin.FAST.clear)
+        w = mock.patch.object(cpupin, "WIN", False)     # (these machines are /sys files: the Linux detection, on Windows too)
+        w.start()
+        self.addCleanup(w.stop)
 
     def split(self, machine, mode="", want="", share=cpupin.SERVER_SHARE):
         cores, files = machine
@@ -1160,6 +1163,9 @@ class DetectionTableTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.addCleanup(cpupin.FAST.clear)
+        w = mock.patch.object(cpupin, "WIN", False)     # (these machines are /sys files: the Linux detection, on Windows too)
+        w.start()
+        self.addCleanup(w.stop)
 
     def split(self, cores, files, want=""):
         os.environ["BNGE_SERVER_CORES"] = want
@@ -1976,6 +1982,11 @@ class Round6ClassEvidenceTest(unittest.TestCase):
     cpu list the kernel would not write, a numeric-only fast tier without the machine's top capacity; Windows: the two
     queries grouping the CPUs differently, a core record of two groups, a legacy query of an undocumented status), and
     auto's worth reaches its share exactly (math.fsum)."""
+
+    def setUp(self):
+        w = mock.patch.object(cpupin, "WIN", False)     # (the /sys detection of these Linux files, on Windows too)
+        w.start()
+        self.addCleanup(w.stop)
 
     def test_malformed_pmu_list_is_no_class_plan(self):
         cores, files = hybrid(6, 8)

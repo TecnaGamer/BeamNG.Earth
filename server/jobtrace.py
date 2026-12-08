@@ -1,0 +1,713 @@
+"""Stage 0's opt-in job trace (tq384, ~/bnge-aiops/handoffs/tq384/FINAL.md section 3): BNGE_JOBTRACE=<absolute
+directory> writes one JSON line per event, each process its own new file there (earthfast jobtrace.rs: the record
+format, the buffered writer thread, the size caps, the digests). tools/jobtrace_report.py reads the files back and
+reconciles the road slots' timelines with the dispatches, claims and finishes (not tools/jobtrace.py: a tool run from
+tools/ would import that in place of this module).
+
+Off (unset, the default): ON is False, every hook is one test of it, nothing is imported, opened or started.
+On: nothing here may fail, block or reorder a job: every call below swallows its own errors, the records go to a
+memory buffer the writer thread empties (a full buffer drops records, counted), and no hook changes a job's
+arguments, order, locks or output. The flag names no output: blockcache._ENV_IGNORED (and its BNGE_SERVER_ENV item:
+blockcache.env_key, strip_server_env).
+
+Events (ev; every line also has t (unix us), pid, tid, run, seq):
+  open        a process's first line: ppid, root (this process made the run id), argv0 (its file name only)
+  proc        a pool worker started: pool
+  queue       (parent) a job queued on a slot pool: pool, kind, key, low
+  dispatch    (parent) a job handed to slot i's process: pool, slot, kind, key, take (s waiting for a free slot)
+  finish      (parent) its result back: pool, slot, kind, key, outcome, pids (the slot's worker pids after the
+              submit and at the finish); wall
+  job         (worker) a job's real run in its process: pool, kind, key, outcome, cpu (thread CPU s); wall, waits
+  wait        a wait for another process's work (xproc.once): kind (w_plans / w_<folder> / lidar_join ...), lock (its
+              file name), ld (its folder's salted id: lock_dir_id), cls, outcome, s; ago (s between the wait's end and
+              the record: the lidar join's, made after its decisions)
+  plan        a cell planned here: cell, mine, ok, whole, short, cpu, thread; wall, waits (claim, net:<host>, ...)
+  roadgeo     (parent) a road geotile result: aid, gx, gy, stale, swap, content/skin/exact asked, short (short_parts:
+              e exact_short, c content incomplete, s skin incomplete), digests
+  invalidate  (parent) tiles dropped for rebuilding: cause, n
+  net         a network request: host, kind, s, ok, status, bytes
+  files       (writer) the bytes of the files a digest named: dg, h, n, changed, missing, cut, odd. Digests (roadgeo's
+              dc / ds / de and these) compare builds within ONE session only: the session's folder and names are
+              hashed as they are (nothing masked or unpacked)
+  lidar       a lidar cell resolved here (roadz.RoadZ.lines, a cell not in its memory): cell, outcome, cdn, kept, disk,
+              err, cip, short, cdn_only, s. outcome: kept (a CDN cell kept on disk, still this server's measurement),
+              cip (CIP's answer file), disk (this server's own measurement on disk), cdn (the CDN's product taken),
+              raw (the point clouds read here: the raw fallback), came (another process read them), dedom, no_lidar,
+              short_fit, no_product (left to the prefetch), none, error. cdn: why the CDN's product was or was not
+              taken (lidarz.cell, lidarz.Store.record): accepted, block_absent, block_unavailable,
+              block_refused_signature / _hash / _size, item_absent (the block has no section for the cell),
+              item_other_inputs (built from other inputs), item_damaged, refused_dem, other_z, error. kept: why a
+              kept CDN cell was or was not taken again (lidarz.kept_ok): kept, off, refused_lkey, no_inputs,
+              refused_inputs, refused_lines, refused_dem, error. disk: a kept file's read fault: gaps_absent (the
+              .gaps.json companion missing), kept_refused, or the exception's name
+  lzblock     a product block's download (decisions.Store._fetch, lidarz and decisions): what, bx, by, outcome
+              (fetched, unavailable, refused_signature, refused_hash, refused_size), bytes, s
+  mem         (the server's own process, every CENSUS_S, census_start) rss_mb, anon_mb, file_mb, shmem_mb, swap_mb,
+              hwm_mb (Linux /proc/self/status; Windows: private_mb), threads, py_blocks (the interpreter's live
+              allocated blocks: its live objects, without walking them), gc (generation counts), gc_runs,
+              plan_planners, plan_cells, plan_short (the plan store's), server_mb, processes, limit_mb (memwatch's last
+              check, the whole server), trace_bytes, trace_dropped, duckdb (loaded in this process). Not observed:
+              native allocations apart (glibc's mallinfo2 walks the heap under its arena locks: it could stall the
+              planning threads) and DuckDB's own memory (only a query on a connection gives it); both are in anon_mb
+"""
+
+import collections
+import logging
+import os
+import sys
+import threading
+import time
+
+log = logging.getLogger("earthd.jobtrace")
+
+ENV = "BNGE_JOBTRACE"
+RUN_ENV = "BNGE_JOBTRACE_RUN"       # (the run id, made by the first traced process and inherited by its workers)
+NAMES = (ENV, RUN_ENV)
+NATIVE = 700                        # earthfast: jobtrace_*
+ABI = 1                             # earthfast JOBTRACE_ABI
+FILE_MB = 64                        # MB a process's file holds at most
+DIR_MB = 1024                       # MB of files in the directory past which a new process writes none
+
+ON = False
+_ef = None
+_net_local = threading.local()
+
+
+def strip_server_env(text):
+    """BNGE_SERVER_ENV as keyed (blockcache.env_key, reportsend): its whitespace-split items without this trace's,
+    joined by one space; None when none are left (as if unset, an empty text too). childenv.overlay splits the text
+    on whitespace with no quoting, so two texts with the same items apply the same settings: the trace flag, wherever
+    it goes, keys as off (Codex r384 P1 #1, round 2)."""
+    keep = [t for t in (text or "").split() if t.partition("=")[0].upper() not in NAMES]
+    return " ".join(keep) or None
+
+
+def _start():
+    global ON, _ef, _salt
+    d = os.environ.get(ENV, "")
+    if not d:
+        return
+    try:
+        import fast
+        fast.require(NATIVE, "the job trace (BNGE_JOBTRACE)")
+        ef = fast._ef
+        if getattr(ef, "JOBTRACE_ABI", None) != ABI:
+            raise RuntimeError(f"earthfast's job trace interface is {getattr(ef, 'JOBTRACE_ABI', None)}, not {ABI}")
+        run, _, salt = os.environ.get(RUN_ENV, "").partition(":")
+        root = not run
+        if root:
+            run = f"{os.getpid()}-{int(time.time())}"
+        if not salt:
+            import secrets
+            salt = secrets.token_hex(8)
+            os.environ[RUN_ENV] = f"{run}:{salt}"   # (its workers, spawned after this, inherit both; the salt keys
+                                                    # lock_dir_id and is never written: run alone goes to the file)
+        _salt = salt.encode("ascii", "replace")[:32]
+        argv0 = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+        if not ef.jobtrace_open(d, run, {"ppid": os.getppid(), "root": root, "argv0": argv0}, FILE_MB, DIR_MB):
+            raise RuntimeError("not an absolute directory, or the writer could not start")
+        _ef = ef
+        ON = True
+        import atexit
+        atexit.register(flush)
+    except Exception as e:      # (a diagnostic: never the server's failure)
+        log.warning("job trace off: %s: %s", type(e).__name__, e)
+
+
+def flush(timeout_ms=300):
+    try:
+        return bool(_ef.jobtrace_flush(int(timeout_ms))) if ON else False
+    except Exception:
+        return False
+
+
+def emit(ev, **fields):
+    try:
+        _ef.jobtrace_emit(ev, fields)
+    except Exception:
+        pass
+
+
+def key(args):
+    try:
+        return _ef.jobtrace_key(tuple(args))
+    except Exception:
+        return "~"
+
+
+def kind_of(fn):
+    """A job's kind: its function's name (a functools.partial's or a StaleJob's inner one); "job" when it has none or
+    asking raises (it runs outside the callers' guards: pools' queue record, job's finally; Codex r384 P3)."""
+    try:
+        for _ in range(4):
+            n = getattr(fn, "__name__", None)
+            if n and isinstance(n, str):
+                return n
+            fn = getattr(fn, "func", None) or getattr(fn, "fn", None)
+            if fn is None:
+                break
+    except Exception:
+        pass
+    return "job"
+
+
+_PROFILER_RUNS = ("_run", "_essential_run")
+
+
+def unwrap(fn, args):
+    """(fn, args) of the job itself: the in-game runtime profiler (runtimeprofiler.collector.submit) hands the worker
+    _run(channel, session, job_id, fn, args, kwargs, ...) or _essential_run(channel, session, config, fn, args,
+    kwargs), the job's function and arguments 4th and 5th in both: those, so a job record's kind and key are the
+    dispatch's and never hold the profiler's session or job ids (Codex r384 P2). Anything else as it is."""
+    try:
+        if (getattr(fn, "__module__", None) == "runtimeprofiler" and getattr(fn, "__name__", None) in _PROFILER_RUNS
+                and isinstance(args, (tuple, list)) and len(args) >= 5 and callable(args[3])
+                and isinstance(args[4], (tuple, list))):
+            return args[3], args[4]
+    except Exception:
+        pass
+    return fn, args
+
+
+def begin():
+    """A frame on this thread (frame_end ends it): (token, thread CPU s)."""
+    try:
+        return _ef.jobtrace_frame_begin(), time.thread_time()
+    except Exception:
+        return -1, 0.0
+
+
+def end(tok, ev, **fields):
+    try:
+        fields["cpu"] = round(time.thread_time() - tok[1], 4)
+        _ef.jobtrace_frame_end(tok[0], ev, fields)
+    except Exception:
+        pass
+
+
+def wait(kind, secs, **fields):
+    """A wait of this thread, kind summed into its open frames, and its own record."""
+    try:
+        _ef.jobtrace_wait(kind, float(secs))
+        fields["s"] = round(float(secs), 4)
+        _out("wait", dict(fields, kind=kind))
+    except Exception:
+        pass
+
+
+_pool = ""
+
+
+def proc(pool):
+    """(a pool worker's start, pools._named_init) the pool this process serves, in its job records."""
+    global _pool
+    _pool = str(pool)
+    emit("proc", pool=_pool)
+
+
+def job(fn, args, kwargs):
+    """(pools._call, in the worker) fn(*args, **kwargs) as it is, its run recorded: a "job" line."""
+    tok = begin()
+    out = "ok"
+    try:
+        r = fn(*args, **kwargs)
+        if r is None:
+            out = "none"
+        return r
+    except BaseException as e:
+        out = type(e).__name__
+        raise
+    finally:
+        jf, ja = unwrap(fn, args)
+        end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out)
+
+
+def dispatch(pool, slot, fn, args):
+    """(SlotPool._run, the parent) a job handed to slot's process: its "dispatch" line; the token for finish()."""
+    try:
+        f = {"pool": pool, "slot": int(slot), "kind": kind_of(fn), "key": key(args)}
+        _ef.jobtrace_emit("dispatch", f)
+        return f, time.perf_counter(), set()
+    except Exception:
+        return None
+
+
+def slot_pids(slot):
+    """A slot's (a one-process RespawningPool's) worker pids as its executor lists them now: read only, no lock taken
+    (a dict changed while read gives none this time); nothing of the pool is called or changed."""
+    try:
+        c = slot._cell
+        d = getattr(c.ex, "_processes", None)
+        if not isinstance(d, dict):
+            d = c.procs
+        return [int(p) for p in tuple(d)]
+    except Exception:
+        return []
+
+
+def dispatched(tok, slot):
+    """(SlotPool._run, right after the submit) the slot's worker pid(s) now, for the finish line: the process the job
+    went to (tools/jobtrace_report.py matches the worker's job record by it)."""
+    if tok is not None:
+        tok[2].update(slot_pids(slot))
+
+
+def finish(tok, exc_type, slot=None):
+    """The dispatch's "finish" line: its outcome, wall and pids (the slot's worker pids after the submit and now: a
+    process restarted meanwhile adds its successor)."""
+    if tok is None:
+        return
+    try:
+        pids = set(tok[2])
+        if slot is not None:
+            pids.update(slot_pids(slot))
+        f = dict(tok[0], outcome=exc_type.__name__ if exc_type is not None else "ok",
+                 wall=round(time.perf_counter() - tok[1], 4), pids=sorted(pids))
+        _ef.jobtrace_emit("finish", f)
+    except Exception:
+        pass
+
+
+def wait_kind(lock):
+    """A lock's wait kind from its file name: a plan claim ("plans" in its folder), a DEM tile, else "claim"."""
+    p = lock.replace("\\", "/").lower()
+    if "/plans" in p:
+        return "plan"
+    if "/dem" in p or "mapterhorn" in p:
+        return "dem"
+    return "claim"
+
+
+def roadgeo(res, aid, gx, gy, stale, swap, late, content, skin, exact, queue, wall, vfs_dir, out_dir):
+    """(earthd.build_roads_geo, the parent) a road geotile's result: what was asked, whether it came back short, the
+    queue and wall seconds, and a digest of each pass (content, skin, exact; their files hashed on the writer thread).
+    Nothing of res is changed."""
+    try:
+        f = {"aid": aid, "gx": int(gx), "gy": int(gy), "stale": bool(stale), "swap": bool(swap), "late": bool(late),
+             "ask_content": bool(content), "ask_skin": bool(skin), "ask_exact": bool(exact),
+             "queue": round(float(queue), 4), "wall": round(float(wall), 4), "got": res is not None}
+        if res is not None:
+            try:            # (earthd's own test of a short result, the same three parts; short_parts names them)
+                parts = (("e" if res.get("exact_short") else "")
+                         + ("c" if res.get("content") and (res["content"][2] or {}).get("complete") is False else "")
+                         + ("s" if res.get("skin") and res["skin"][1].get("complete") is False else ""))
+                f["short"] = bool(parts)
+                f["short_parts"] = parts
+            except Exception:
+                f["short"] = None
+            for part, name in (("content", "dc"), ("skin", "ds"), ("exact", "de")):
+                if res.get(part):
+                    f[name] = digest(res[part], vfs_dir, out_dir)
+        _ef.jobtrace_emit("roadgeo", f)
+    except Exception:
+        pass
+
+
+def cell_name(key):
+    """A cell key as the plan locks name it: "z_x_y" (a tuple's parts joined), else its text."""
+    try:
+        return "_".join(str(int(v)) for v in key) if isinstance(key, (tuple, list)) else str(key)
+    except Exception:
+        return "?"
+
+
+def plan_end(tok, key, mine, b, got):
+    """(grading._Planner._plan_cell, after its claim's release) a cell planned on this thread: its "plan" record with
+    thread CPU, wall and the waits inside it (end); b: its revisit scope (whole when nothing it read was missing)."""
+    try:
+        whole = b.n == 0 and b.lidar == 0
+        short = ""
+        if not whole:
+            try:
+                short = b.why_not()
+            except Exception:
+                short = "?"
+        end(tok, "plan", cell=cell_name(key), mine=bool(mine), ok=got is not None, whole=whole, short=short,
+            thread=threading.current_thread().name)
+    except Exception:
+        pass
+
+
+_home = []
+
+
+def _home_parts():
+    """The home folder's names (a user name among them: never a wait's kind), lower case."""
+    if not _home:
+        try:
+            _home.append(frozenset(p.lower() for p in os.path.expanduser("~").replace("\\", "/").split("/") if p))
+        except Exception:
+            _home.append(frozenset())
+    return _home[0]
+
+
+_LOCK_DEPTH = 5     # folders looked at: <cache>/plans/<run>/r10/<sig>/z_x_y.npz.lock (plancache),
+                    # <cache>/seacarve/v21/<date>/<lakes-hex>/<x>/<y>.npz.lock (Codex r384 P2)
+
+
+def _lock_kind(lock):
+    """A wait's kind from its lock's folders: "w_plans" when one of its 5 nearest folders is "plans" (a plan claim,
+    whatever its run, format and signature folders: plancache), else "w_" and the nearest of those 5 named in letters
+    only (format numbers, dates, run ids and signatures skipped; home folder names never), at most 24 characters;
+    "w_lock" when there is none."""
+    try:
+        home = _home_parts()
+        near = str(lock).replace("\\", "/").split("/")[:-1][-_LOCK_DEPTH:]
+        if any(d.lower() == "plans" for d in near):
+            return "w_plans"
+        for d in reversed(near):
+            if d and d.lower() not in home and all(c.isascii() and (c.isalpha() or c in "_-") for c in d):
+                return "w_" + d.lower().replace("-", "_")[:22]
+    except Exception:
+        pass
+    return "w_lock"
+
+
+_salt = b""
+
+
+def lock_dir_id(lock):
+    """A lock's folder as a 12-hex id keyed by this run's secret salt (BNGE_JOBTRACE_RUN's part after ":", never
+    written): the analysis tells two folders' same-named locks apart (another version's plan of the same cell) without
+    the folder's path in the trace, and ids from another run do not match. None when it cannot be made."""
+    try:
+        import hashlib
+        d = os.path.normcase(os.path.dirname(os.path.abspath(str(lock))))
+        return hashlib.blake2s(d.encode("utf-8", "surrogatepass"), key=_salt, digest_size=6).hexdigest()
+    except Exception:
+        return None
+
+
+def once_wait(wait_fn, lock, *a):
+    """(xproc.once, past its first look) wait_fn(lock, *a) as it is, timed: a "wait" record with the lock's file name,
+    its folder's kind and the outcome: came (another process's result), mine (this process took the claim: the
+    holder; the analysis joins its later "plan" record by cell), local (built here without the lock), or the
+    exception's name. The lock file itself is never opened here (on Windows a reader blocks its holder's release)."""
+    t0 = time.monotonic()
+    out = "?"
+    try:
+        r = wait_fn(lock, *a)
+        try:
+            out = "came" if r[0] is not None else ("mine" if r[1] else "local")
+        except Exception:
+            pass
+        return r
+    except BaseException as e:
+        out = type(e).__name__
+        raise
+    finally:
+        try:
+            wait(_lock_kind(lock), time.monotonic() - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
+                 cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
+                 outcome=out)     # (a: ready, wait_s, kind, ...)
+        except Exception:
+            pass
+
+
+def digest(obj, vfs_prefix=None, out_dir=None):
+    """(hex, id, files) of a result (its "stages" and "time" left out), or None."""
+    try:
+        return _ef.jobtrace_digest(obj, ["stages", "time"], vfs_prefix, out_dir)
+    except Exception:
+        return None
+
+
+def net(get, url, kind, *a):
+    """get(url, kind, *a) timed: a "net" record with its host and a net:<host> wait in this thread's frames. The
+    request's own result or exception, unchanged."""
+    t0 = time.perf_counter()
+    ok, status, size = False, None, None
+    try:
+        r = get(url, kind, *a)
+        ok = True
+        status = getattr(r, "status", None)
+        body = getattr(r, "body", None)
+        size = len(body) if isinstance(body, (bytes, bytearray, memoryview)) else None
+        return r
+    except BaseException as e:
+        status = type(e).__name__
+        raise
+    finally:
+        try:
+            s = time.perf_counter() - t0
+            host = _ef.jobtrace_host(url)
+            _ef.jobtrace_wait("net_" + "".join(c if c.isalnum() else "_" for c in host.lower())[:20], s)
+            _out("net", {"host": host, "kind": kind, "s": round(s, 4), "ok": ok,
+                         "status": status if isinstance(status, (int, str)) else None, "bytes": size})
+        except Exception:
+            pass
+
+
+# ---- lidar cells by outcome (slice 2): one "lidar" record per cell roadz.RoadZ.lines resolves, its reasons noted on
+# this thread by the code it passes through (lz_note), written at its exit (lz_end). Nothing here changes a decision.
+
+_lz = threading.local()
+_lz_bad = {}                    # (what, version key, bx, by) -> the last refusal of that block's download (lz_block)
+LZ_BAD_MAX = 4096
+
+
+class LzSink:
+    """(roadz gap_answers, tracing on) its cell threads' records ("lidar", and the "net", "wait" and "lzblock" records
+    made on them: _out): put() only appends, open or closed, so a cell thread never calls the writer while its cell's
+    work runs (its answer, a block's save, a shared download's release: others wait on those; Codex r384 P1 #2,
+    rounds 2 to 4). The parent, past its joins, decisions and late_cells, close()s it and writes what is held; what a
+    thread holds after that it writes itself at the very end of lz_run, its fn returned (ended()). No lock: a put() is
+    one deque append (atomic), so nothing the trace or the parent holds delays a cell thread, keeps it alive past the
+    join's deadline or changes what is_alive() sees there (ended() of a thread ending before close() reads the flag
+    only). Each record is written once: the drains pop (atomic), and a thread's last append is either before close()
+    lowered the flag (close()'s drain writes it) or seen by its ended() with the flag down (its own drain writes it).
+    At most HELD_MAX held; past it, lost (counted)."""
+
+    HELD_MAX = 8192
+
+    def __init__(self):
+        self._held = collections.deque()
+        self._open = True
+        self.lost = 0
+
+    def put(self, ev, f):
+        if len(self._held) >= self.HELD_MAX:
+            self.lost += 1          # (approximate under races: a count for the join's record, nothing waits on it)
+        else:
+            self._held.append((ev, f))
+
+    def close(self):
+        self._open = False
+        self._drain()
+
+    def ended(self):
+        """(lz_run, its fn returned: nothing of the cell's work left) what close() did not write: written here."""
+        if not self._open:
+            self._drain()
+
+    def _drain(self):
+        while True:
+            try:
+                ev, f = self._held.popleft()
+            except IndexError:
+                return
+            emit(ev, **f)
+
+
+def _out(ev, f):
+    """A record made on this thread: into its gap_answers sink when it is a cell thread (lz_run), else written."""
+    sink = getattr(_lz, "sink", None)
+    if sink is not None:
+        sink.put(ev, f)
+    else:
+        emit(ev, **f)
+
+
+def lz_run(sink, fn, key):
+    """(a gap_answers cell thread's target) fn(key) with this thread's records going to sink (appended only); once fn
+    has returned (its answer published, its claims released), what the parent's close() left (the sink closed while
+    it ran) written here. The thread-local dies with the thread; the parent's inline reads keep none (their records
+    are written at once)."""
+    _lz.sink = sink
+    try:
+        fn(key)
+    finally:
+        sink.ended()
+
+
+def lz_begin(key):
+    """(roadz.lines, a lidar cell not in its memory) this thread's cell record begins."""
+    try:
+        _lz.d = {"key": key, "t": time.perf_counter()}
+    except Exception:
+        pass
+
+
+def lz_note(**kw):
+    """A reason for the cell this thread is resolving (none open: nothing)."""
+    try:
+        d = getattr(_lz, "d", None)
+        if d is not None:
+            d.update(kw)
+    except Exception:
+        pass
+
+
+def lz_fault(e):
+    """A cell read's exception as its record names it: gaps_absent (the .gaps.json companion missing), kept_refused
+    (a kept CDN cell refused: lidarz.kept_ok), else the exception's name."""
+    try:
+        if isinstance(e, FileNotFoundError) and str(getattr(e, "filename", "") or "").endswith(".gaps.json"):
+            return "gaps_absent"
+        d = getattr(_lz, "d", None)
+        if isinstance(e, ValueError) and d is not None and d.get("kept") not in (None, "kept"):
+            return "kept_refused"
+        return type(e).__name__
+    except Exception:
+        return "?"
+
+
+def lz_end(src, key, outcome=None, got=None, cdn_only=False, err=None):
+    """(roadz.lines, each exit past lz_begin) the cell's "lidar" record. outcome None: from the notes (the source the
+    read path named, else the kept file's kind)."""
+    try:
+        d = getattr(_lz, "d", None)
+        _lz.d = None
+        if d is None or src != "lidar" or d.get("key") != key:
+            return
+        if outcome is None:
+            outcome = d.get("src") or ("kept" if d.get("kept") == "kept" else "cip" if d.get("cip") else "disk")
+        f = dict(cell=cell_name(key), outcome=outcome, cdn=d.get("cdn"), kept=d.get("kept"),
+                 disk=d.get("disk"), err=err, cip=bool(d.get("cip")),
+                 short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
+                 s=round(time.perf_counter() - d["t"], 4))
+        _out("lidar", f)
+    except Exception:
+        pass
+
+
+def lz_block(what, vk, bx, by, e, n=None, secs=None):
+    """(decisions.Store._fetch) a product block's download: its "lzblock" record, and a refusal kept for the cells
+    that then find no block (lz_block_why). e: the exception that refused it, None when it was taken."""
+    try:
+        if e is None:
+            out = "fetched"
+        elif not isinstance(e, ValueError):
+            out = "unavailable"
+        else:
+            m = str(e)
+            out = ("refused_size" if m.endswith(" bytes") else "refused_hash" if "not the file its name holds" in m
+                   else "refused_signature")    # (dec_verify_block: the signature, or a block it cannot read)
+        k = (str(what), str(vk), int(bx), int(by))
+        if e is None:
+            _lz_bad.pop(k, None)
+        else:
+            if len(_lz_bad) >= LZ_BAD_MAX:
+                _lz_bad.clear()
+            _lz_bad[k] = out
+        _out("lzblock", dict(what=str(what), bx=int(bx), by=int(by), outcome=out, bytes=n,
+                             s=round(float(secs), 4) if secs is not None else None))
+    except Exception:
+        pass
+
+
+def lz_block_why(what, vk, bx, by):
+    """Why a cell found no block: its last download's refusal (block_unavailable, block_refused_*), else
+    block_absent (not in the manifest, no manifest, not on disk, or another thread's download not yet in)."""
+    try:
+        got = _lz_bad.get((str(what), str(vk), int(bx), int(by)))
+        return "block_" + got if got else "block_absent"
+    except Exception:
+        return "block_absent"
+
+
+def late_cells(threads):
+    """(roadz lidar_join, after the decisions) (n, cells): the read threads still running once the join's decisions
+    were made, one scan for both (cells "z_x_y", at most 32 named). A thread's own args, the cell key last in both
+    forms (target(key), lz_run(sink, fn, key)): read, never changed; a thread ended meanwhile has none."""
+    n, out = 0, []
+    try:
+        for t in threads:
+            if t.is_alive():
+                n += 1
+                a = getattr(t, "_args", None)
+                if a and len(out) < 32:
+                    out.append(cell_name(a[-1]))
+    except Exception:
+        pass
+    return n, out
+
+
+# ---- the main process's memory census (slice 2): a "mem" record every CENSUS_S from its own daemon thread, started
+# by earthd's main only when the trace is on. Reads only: /proc/self/status, the interpreter's counters, lengths of the
+# plan store's dicts, memwatch's last check (a copy of its state dict, no lock taken). No walk of all objects (gc's
+# get_objects holds the interpreter for the whole walk), no heap walk, no query: nothing it does waits on planning.
+
+CENSUS_S = 30.0
+_STATUS_KEYS = {b"VmRSS": "rss_mb", b"RssAnon": "anon_mb", b"RssFile": "file_mb", b"RssShmem": "shmem_mb",
+                b"VmSwap": "swap_mb", b"VmHWM": "hwm_mb"}
+
+
+def _status_mb():
+    out = {}
+    try:
+        with open("/proc/self/status", "rb") as f:
+            for line in f:
+                k, _, v = line.partition(b":")
+                name = _STATUS_KEYS.get(k)
+                if name:
+                    out[name] = round(int(v.split()[0]) / 1024.0, 1)
+                elif k == b"Threads":
+                    out["threads"] = int(v.split()[0])
+    except Exception:
+        pass
+    if not out:
+        try:
+            budget = sys.modules.get("budget")
+            win = budget._win_memory() if budget is not None else None
+            if win:
+                out["rss_mb"], out["private_mb"] = round(win[0] / 2 ** 20, 1), round(win[1] / 2 ** 20, 1)
+        except Exception:
+            pass
+    return out
+
+
+def census(server=None):
+    """One "mem" record (fields: the module docstring). Never raises."""
+    try:
+        import gc
+        f = _status_mb()
+        f["py_threads"] = threading.active_count()
+        f["py_blocks"] = sys.getallocatedblocks()
+        f["gc"] = list(gc.get_count())
+        f["gc_runs"] = sum(int(s.get("collections", 0)) for s in gc.get_stats())
+        ps = getattr(server, "plan_store", None)
+        planners = getattr(ps, "planners", None)
+        if planners is not None:
+            try:
+                pl = list(planners.values())        # (one C-level copy: no Python code runs between its steps)
+                f["plan_planners"] = len(pl)
+                f["plan_cells"] = sum(len(getattr(p, "cells", ()) or ()) for p in pl)
+                f["plan_short"] = sum(len(getattr(p, "short", ()) or ()) for p in pl)
+            except Exception:
+                pass
+        mw = sys.modules.get("memwatch")
+        st = dict(getattr(mw, "_state", None) or {}) if mw is not None else {}
+        if st:
+            f["server_mb"] = st.get("total")
+            f["processes"] = st.get("processes")
+            f["limit_mb"] = st.get("limit")
+        on, written, dropped = _ef.jobtrace_stats()
+        f["trace_bytes"], f["trace_dropped"] = int(written), int(dropped)
+        f["duckdb"] = "duckdb" in sys.modules
+        _ef.jobtrace_emit("mem", f)
+        return bool(on)
+    except Exception:
+        return True
+
+
+def _census_loop(ref, every):
+    while True:
+        try:
+            if not census(ref()):
+                return              # (the writer is off: its cap reached)
+        except Exception:
+            pass
+        time.sleep(every)
+
+
+def census_start(server, every=None):
+    """(earthd main, the server's own process; the trace on) the census thread: a record at its start and every CENSUS_S
+    after (none on the caller's thread)."""
+    if not ON:
+        return None
+    try:
+        import weakref
+        try:
+            ref = weakref.ref(server)
+        except TypeError:
+            ref = (lambda s: (lambda: s))(server)
+        t = threading.Thread(target=_census_loop, args=(ref, float(every or CENSUS_S)), name="jobtrace-mem",
+                             daemon=True)
+        t.start()
+        return t
+    except Exception:
+        return None
+
+
+_start()

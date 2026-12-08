@@ -4,6 +4,125 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Fixed
+- Revamped roads (preview): should reduce missing motorway surface beside some exits and lane changes. Not a full fix; some gaps remain.
+- Roads next to places with incomplete map data should stop re-sending and reloading the same road surface every couple of minutes, which could cause small hitches there.
+- **Trees should no longer stay standing on roads that were widened by a later update.** Saved tree cells did not change when the road data or road width rules changed, so trees kept against an older, narrower road could stand in its new lanes or sidewalks. The saved tree cells are now tied to the road data, width rules and settings they were built from, and a cell built while some map data or terrain could not be read is no longer saved. All saved tree cells are rebuilt once after this update, so the first visit to a place you already know may load trees a little more slowly.
+
+### Behind the scenes
+- **Job trace (internal diagnostic tool, off by default).** Setting `BNGE_JOBTRACE` to an absolute folder makes the world server write a trace of its build jobs there, used to measure where world generation time goes. Nothing is traced or written unless it is set, and it does not change what is built.
+
+## 1.11.2 beta (2026-12-06)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.2-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-1.11.2-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.2-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-1.11.2-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.2-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-BeamMP-Server-1.11.2-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.2-beta).
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
+
+### Improved
+- **Wet roads should no longer turn green, yellow or red on pale roads.** The wet-weather darkening of the ground used a strength that the game adds to the road colour in a way that shifted pale roads' hue; it is now much weaker, so wet roads should darken without changing colour. Pale concrete now looks only slightly darker when wet (the rest of the wet look comes from its shine). Not confirmed in the game yet; the dry roads are unchanged (some dry roads may still look greenish: a separate issue).
+- **The Live air traffic switch should be easier to turn on.** The first click used to replace the switch with the consent box, so it looked like the switch did nothing. The switch now stays visible with the consent text below it, and a "Starting..." note shows after you turn it on until the first aircraft data arrives (up to 10 seconds). The consent text and what is sent are unchanged. Not confirmed in the game yet: please report any layout or controller problem on the Add-ons/Settings page.
+- **GPS route requests have a size limit (16 MiB).** A route answer from the routing service that is larger than that is now treated as a failed route instead of being read in full. Typical routes, including a New York to Los Angeles drive (about 2 MB), are far below it. If a very long multi-stop trip now fails to route, please report it.
+- **Dry roads on grass-green or gray-green aerial photos should look less green.** The road colour taken from the aerial photo is now held to a margin around a neutral gray-green cast on paved and concrete roads, so roads in photos with a green cast should show less of it. Not confirmed in the game yet; some roads may still look greenish, so please report examples with the place.
+- **Guardrails should stand across a bridge deck's lanes less often.** On stacked decks a rail belonging to one deck could take another deck's height and stand across its lanes; each deck and median rail is now tested against every deck at its own level. Not confirmed in the game yet; very shallow crossings (under about 14 degrees), ground-level crossings and shoulder flares are not covered.
+- **Overcast and thunderstorm weather may look brighter by day.** The Overcast, Rain and Thunderstorm presets (and a real overcast sky) could make the daytime world look almost as dark as dusk, or close to night in a storm, because several of our own dimming steps stacked on top of the game's own cloud shading. By day the camera's exposure now makes up for part of the light the clouds take (the "Storm light" setting), and the extra dimming of the sun and the dark haze are milder. How much of this applies follows the sun's height above the horizon (the sun the sky is actually drawing, with the place's own time zone), so it fades out around dusk and does not apply at night. Overcast days may look closer to the brightness of a clear day, only greyer and with softer shadows; a thunderstorm should still look darker and stormy, but no longer near black. Not confirmed in the game yet, nor in every place or time of day, and a dark overcast winter sun (low in the sky) may still look dim. Please report a sky that is still too dark or now too bright, with the place and time.
+- **The map's day/night badge and the air traffic night fallback may now follow the local sun more closely** when no time zone is set (they used the clock as if it were UTC). Not confirmed in the game yet.
+
+### Fixed
+- **Reloading the mod (Ctrl+L), turning weather off, or opening the 3D map in a storm should no longer dim the sky a second time or overwrite a lighting value you changed yourself.** The weather lighting is only put back when it is still the value the mod wrote. Covered by mod unit tests; not confirmed in the game yet.
+
+### Known issues
+- The first visit to a place after updating may take longer than usual: as with every release, saved places are re-checked once after updating, so some terrain tiles may be rebuilt (the server log may say "built by other code" until they are). Places you visit again afterwards should load as before.
+
+## 1.11.1 beta (2026-12-05)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.1-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.1-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.1-beta).
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
+
+### Improved
+- **Loading may get stuck less often at 94-97 %.** When the first road tiles around you came back incomplete, their rebuilds could wait behind long background jobs and hold up the tiles the game was still missing. Those rebuilds now run in the same pool as the first build, so this should happen less often. The rebuilt tiles are the same as before; a rebuild after an incomplete result may use a little more CPU on slow PCs. For bug reports, `BNGE_LIVE_LATE=1` restores the 1.11.0 behaviour.
+- **Bridges ahead of you may appear sooner.** The road tile of a bridge on the path you are predicted to drive within about 30 seconds is now started before older queued road tiles, so a bridge may be ready sooner when you reach it at speed. It only changes the order tiles are built in, not what is built, and it stays off while a world swap or teleport is being prepared. Not confirmed in the game yet: please report a bridge that still pops in late or stops you at its end. `BNGE_BRIDGE_LANE=0` turns it off.
+- **Reduced the chance of the GPS arrows jumping to the wrong stretch of a new route** (for example the way back on a hairpin): the route progress is now reset when a new route arrives. Covered by mod unit tests; not confirmed in the game yet.
+- **Linux launcher:** a source checkout whose built engine-patch library is older than its C sources now prints a "Problem:" line telling you to run `sh tools/gcpatch/build.sh`, so a stale build is not mistaken for a broken patch.
+
+### Behind the scenes
+- **Deck guard diagnostics.** The bridge-deck guard in the mod now writes info lines to the game log when it brakes, when a deck tile arrives, when you leave a deck, when it cannot hold you and when it sees a silent fall (a few per second at most, no coordinates), so reports of cars falling through bridges can say what the guard did. They are logged only and do not change what the guard does.
+- **Reduced the chance of a "[NO-MATERIAL]" line in compat_check on BeamNG 0.40.6:** the prewarm no longer asks for the road mesh's draw-order prefixes as if they were materials. No visual change in the game.
+- **Docs:** the README no longer lists the retired "Road surface from aerial photos" setting, TELEMETRY.md lists the ground setting the setup report carries (`groundSource`), and the contributor docs (CONTRIBUTING.md, docs/AI_AGENT_GUIDE.md) have exact CI and test commands.
+- **For people building from source:** `BNGE_LIVE_LATE`, `BNGE_LATE_PROCS`, `BNGE_ROAD_SLOTS` and `BNGE_BRIDGE_LANE` only choose where or when a build runs, so setting them no longer discards saved terrain.
+
+### Known issues
+- First visits can be much slower than in 1.10.1, and Pre-cache can look stuck. Our prebuilt tiles are being rebuilt for this version; until then the world server builds places from the original sources (the server log says "built by other code"). Restarting the world server after the rebuild may help. In some regions the elevation data is not yet set up for reuse, so each start of the world server builds the area again. We are working on both and cannot give a date yet.
+
+## 1.11.0 beta (2026-12-04)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.0-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.0-beta).
+
+> **Join the TGForever Discord, [discord.gg/tgf](https://discord.gg/tgf), to chat, get help, report bugs or help
+> develop the mod.** For help, that includes multiplayer:
+> BeamNG.Earth isn't like a normal BeamNG mod (it runs its own app next to the game), so if something isn't working
+> with BeamMP, it's almost certainly a BeamNG.Earth problem, not a BeamMP one. Please don't contact the BeamMP team or
+> open BeamMP support tickets about it. BeamNG.Earth servers are hidden from players who don't run BeamNG.Earth
+> (BeamMP can't install it for them: it needs its own app), so they only show in the BeamNG.Earth tab of BeamMP's
+> server browser.
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
+
+> **BeamMP server hosts: please update your server's BeamNG.Earth files** (the Host package or the Docker image of this
+> release). The BeamMP server program itself is no longer inside our host bundles: get it from BeamMP's own releases.
+> `G.WEATHER` now also takes the new presets and `real-host` (everyone gets the live weather where the longest-joined
+> player is); `real` stays the default.
+
+> **New defaults: several Experimental features are now ON.** Road signs, Guard rails at drops, Rock faces in deep road
+> cuts, Winter, Wet roads (server), the new puddle look, Leaf cycle, Local snow and Local road state
+> are on for everyone, including players who had them off before (the update turns them on once; an "off" you choose
+> afterwards is kept). They are still being tested and may look wrong in places. Turn any of them off under Settings,
+> Experimental or Weather (Experimental ones apply after Restart world server).
+
+### Known issues
+- On a first visit at high speed, a bridge deck can still be missing when you reach it; the bridge guard may not catch it.
+- First visits, and cold NYC-scale areas, load slowly. The prebuilt tile server may be unreachable at times, so areas then
+  build from the original sources (slower). The first visit to each place after this update builds it again (see Changed).
+- **Widened entrances**, **Grouped level crossings** and **Rounded railway curves** stay Experimental (off); turning them on
+  by default is planned for 1.11.1. **Traffic through tunnels**, **New puddles (server)** and **Show the older world while
+  rebuilding** stay off too (not proven yet).
+- Loading can stall at 94-97 % for some players while the server rebuilds cells from the original sources. Restarting the
+  world server may help; a fix is planned for 1.11.1.
+- Windows Smart App Control or SmartScreen may block or warn about the .exe. We aim to sign the release .exe (Azure Artifact
+  Signing), which should stop that, but that is not confirmed for every PC; if it is blocked, please tell us in Discord.
+- **Revamped roads** stays an opt-in Preview (Experimental, off): not ready, and some places look worse with it on.
+- **Dynamic cliffs** (by Austint30) are included but hidden and off unless the world server is started with `BNE_CLIFFS=on`.
+
 ### Added
 - **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (once a destination is set;
   or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
@@ -13,6 +132,18 @@ What changed in each release of BeamNG.Earth, newest first.
   stop as a numbered amber pin. A destination you set on either map keeps the stops; the radial menu's **Nearest station** replaces the destination and empties the stops, and **Clear stops** drops the stops but keeps the destination. Stops are new and have
   only been tested by unit tests so far: Autodrive should stop at each one, but that is not confirmed in the game, so
   please report it if the car drives past a stop or the GPS takes a wrong way after one.
+- **Autodrive** brakes for red and yellow lights (on); opt-in switches on the World page brake it for obstacles and let
+  it pass, and a separate one lets it pass through a clear opposing lane (it may cross solid lines). It also recovers into a
+  legal lane better. GPS **Avoid highways** (routes via FOSSGIS's Valhalla; off by default), and a route set before joining
+  BeamMP now survives the join.
+- **Road signs and markings**: new signs for Sweden and Bulgaria (thanks Mob1K7105), Polish markings (Vivnix) and Hong Kong
+  markings, more manholes that match the stock decal (S-moreo), Germany's bridge decks from measured heights (Henner4746,
+  zolaski333), swissTLM3D as a Swiss road source (Rayenajlani001) and vineyard rows that follow slopes (Tachy).
+- **Main menu tile** for BeamNG.Earth (Settings, Interface; on by default).
+- **New settings**: **Ground shadows** (Graphics; on, off in the Low and Medium presets), **Buses at bus stations** (on),
+  and **Wind sound** (Weather page; Generated or Recorded). The Low and Medium presets now also set the plume detail,
+  ground shadows and cliff detail.
+- New community guide: running on macOS with CrossOver (docs only; not tested by us; thanks Deniall).
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
   (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
   where it would stop every car on your screen, and a game you had paused yourself stays paused.
@@ -56,7 +187,23 @@ What changed in each release of BeamNG.Earth, newest first.
   or off, and a limit on how thick fog can get.
 - **Traffic in bad weather**: AI traffic turns its headlights on in rain, snow and fog and drives a little slower
   (slow enough to stop within the visible distance in thick fog); street lamps come on earlier under a dark stormy sky.
-- **Winter (Experimental, off by default; Experimental page, then Restart world server): snowy streets.** Winter is still
+- **Revamped roads (Preview; Experimental, off by default; Experimental page, then Restart world server)**: one switch for the
+  road revamp, which is still in progress, so some places may look worse than with it off. It builds lane and width changes
+  by the road's speed, wide rounded cut and fill slopes, bridge decks that aim to follow the road's curve and bank, and highways as
+  one continuous road surface, and it changes how footbridges, abandoned railways, level crossings and racetracks are
+  built. Road surface overlay and New sidewalks have their own switches and are not part of it. Places you visited before are built again once. Please report places that look wrong.
+- **Road surface overlay (Experimental, off by default)**: a second surface layer on roads with patches, wear and blended
+  edges, and markings just above the asphalt. It is still being worked on and in some places the roads may sit below the ground.
+- **New sidewalks (Experimental, off by default)**: town sidewalks built as one joined surface per block, with kerbs that
+  should meet at corners and sidewalks that aim to reach the buildings. It is still being worked on, and some kerbs may have small steps.
+- **Roads follow the land (Experimental, off by default)**: paved and cobbled roads below motorway and trunk class keep more of the real hills and dips of the ground under
+  them instead of being smoothed flat (dirt roads and tracks keep their profiles), which should work best where the elevation comes from lidar; on the coarser global
+  elevation roads may get bumpier. Motorways and trunk roads should be unchanged.
+- **New puddles (server) (Experimental, off by default)**: the world server sends the last day of real rain. This only sends the rain history: the mod uses it only when
+  **New puddle look** on the Weather page is also on (New puddle look is on by default, New puddles (server) stays off
+  by default because it changes the key of the prebuilt shared world data), and then you should arrive after a
+  wet morning to puddles (see New puddle look below).
+- **Winter (Experimental, on by default, can be switched off; Experimental page, then Restart world server): snowy streets.** Winter is still
   being tested: with it on, the snow, the bare trees and the roads' grip should follow the real weather, but some places
   may show too little or too much snow, and the world server downloads more weather data while it is on. Turn it off on
   the Experimental page if it costs you frame rate. With Winter on, streets look like their real winter state by road class:
@@ -64,12 +211,12 @@ What changed in each release of BeamNG.Earth, newest first.
   wheel tracks, road markings fading under the snow, snowbanks along plowed roads that grow with each storm and go
   grey with dirt over the days after (never across junctions, crossings or bridges), sidewalks shovelled on main
   streets and some residential frontages and trampled or covered elsewhere, and white bridge decks.
-- **Local road state (Experimental, needs Winter).** The snow on road markings, bridge decks, sidewalks and
+- **Local road state (Experimental, on by default, needs Winter).** The snow on road markings, bridge decks, sidewalks and
   snowbanks is worked out for every stretch of road round you (about 250 m) by its own height and slope, so a mountain
   road can be white above the snowline and bare below it in the same view. A change rolls through the area a few
   stretches at a time instead of switching the whole map at once, and wet sidewalks and markings darken stretch by
   stretch as well.
-- **Local snow (Experimental, needs Winter).** The snow on the ground is worked out for every area round you by
+- **Local snow (Experimental, on by default, needs Winter).** The snow on the ground is worked out for every area round you by
   height and slope, from that area's own weather and NOAA's daily satellite snow map: mountains are white above
   their real snowline (lower on slopes facing away from the sun once the snow starts melting), valleys and mild
   places stay bare unless it really snowed there, and high peaks keep their old snow through dry spells.
@@ -80,7 +227,7 @@ What changed in each release of BeamNG.Earth, newest first.
   keep most of their trees green through the winter. Reduced the bare trees' popping between their detail levels:
   their twigs keep the same density from near to far, so a crown no longer thins out and then turns into a dark solid
   mass at a distance.
-- **Leaf cycle (Experimental, with Winter).** Broadleaf trees follow the real date at the place: in autumn they colour
+- **Leaf cycle (Experimental, on by default, with Winter).** Broadleaf trees follow the real date at the place: in autumn they colour
   and lose their leaves over several weeks, one tree at a time, and in spring they leaf out the same way. The dates
   follow the latitude, the height and the climate (maritime places keep their leaves longer, the far north loses them
   sooner).
@@ -103,7 +250,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - **Puddles**: in rain, water collects in the low points of roads, along the kerbs and in the wheel ruts of worn
   roads: mirror-like water that reflects the sky and the street. They grow as it keeps raining and shrink as the road
   dries.
-- **New puddle look (Experimental, Weather page, off by default)**: puddles that look like still water mirroring the grey
+- **New puddle look (Experimental, Weather page, on by default, can be switched off)**: puddles that look like still water mirroring the grey
   sky (dark at night), wet streets that reflect an overcast sky rather than a sunny one, and puddles that fill by how much it has rained: a drizzle only
   wets the road, an hour of heavy rain fills them, and the deep ones stay for hours after. The roads' wetness and grip
   follow the same water, the same on every computer; in multiplayer with the host's real weather everyone sees the
@@ -128,6 +275,13 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- The terrain prefill should no longer stop when a mod zip in your mods folder has an odd file name or is damaged.
+  While a zip like that is in your mods folder, the ground textures a mod could replace should be left to the game.
+- The Add-ons page should no longer go blank when an installed mod's zip is damaged, and a damaged download should
+  be rejected and deleted like any other bad download.
+- Far terrain photos should no longer depend on when gas-station and bus-yard pads were published: a far tile
+  painted before a station's roads finished should no longer be kept and shown again on later visits (its winter snow
+  plowing included). Some near far tiles may be painted once more on the next visit.
 - The developer tool `tools/tunnelscan.py` should no longer stop with an error when a tunnel section was built in two map
   cells (it now orders them the same way every time). Not something a player sees in the game.
 - **World server memory while the far field loads** (the server could pass its own Max RAM by several GB while a
@@ -247,8 +401,37 @@ What changed in each release of BeamNG.Earth, newest first.
 - "Build the world too" in France should now keep its world tiles: France's measured building heights (IGN BD TOPO)
   are now downloaded ahead with the area (they were refused), and one that cannot be had is tried again later
   without holding back the rest of the area.
+- **Engine patches** should now apply on BeamNG.drive 0.40.6 too (on 0.40.6 they were off without a word), and the app now
+  says when one is not applied. This should reduce the chance of Steam Deck GPU crashes and of collision-rebuild hitches
+  on Windows (a grid-collider reload that took about 1.2 s now takes a few ms). Anonymous telemetry (if on) now also reports
+  which patches applied (an `enginePatches` field in the setup report; the consent text is unchanged).
+- Reduced the chance of brown or missing ground, of holes where the near and far ground meet, and of the world rebuilding
+  the same failing piece over and over (road tiles and blocks that keep failing now back off instead of retrying every 3 s).
+  A late piece of ground now shows "Next ground is still building" instead of a red warning.
+- Reduced the chance of game controls staying blocked after closing the big map (thanks Madderose).
+- Reduced the chance that one railway vertex lying on a road fails the whole road tile (only for players with **Grouped level
+  crossings** on, an Experimental switch, off by default): the tile could fail and its roads be missing. Should happen less
+  often; please report it if road tiles still go missing near railways.
+- Reduced the chance of a **Pre-cache** stalling for minutes: a Mapterhorn elevation tile that cannot be read is now tried
+  once per pass instead of being retried for minutes, so an area should finish sooner. An area that ends with unavailable
+  tiles cannot be resumed from the map: delete it and Pre-cache it again to retry.
+- On the big map, after you pick a search result the chips panel should no longer cover the GPS bar's buttons.
 
 ### Changed
+- **Road signs**, **Guard rails at drops** and **Rock faces in deep road cuts** are now on by default (they were
+  Experimental switches, off by default). They should add ordinary road signs where the road data implies them (Ukraine,
+  Czechia, Poland and Germany so far), steel guard rails where the ground falls away beside paved country roads, and rock
+  faces in deep road cuts. They are still being tested: you can switch each off again under Settings > Experimental, from
+  the next world server restart. Settings saved by an earlier version had them off as the old default, so the update
+  turns them on once for existing players too; an off you choose from now on is kept. Places you visited before may be
+  built again once. They change no road plans, so the prebuilt shared world data should still be used.
+- **Winter**, **Wet roads**, **Leaf cycle**, **Local snow**, **Local road state** (Experimental page) and **New puddle
+  look** (Weather page) are now on by default too. They are still being tested: some places may show too little or too
+  much snow, and the world server downloads more weather data with them on. Each can be switched off again (the
+  Experimental ones from the next world server restart). As with the switches above, settings saved by an earlier
+  version had them off as the old default, so the update turns them on once; an off you choose from now on is kept.
+  They change no road plans and no shared world data keys. **New puddles (server)** stays off by default: it changes
+  the key of the prebuilt shared world data, so turning it on makes the server build places itself.
 - With the weather set to Off, the mod should do much less weather work each frame: the per-frame level lookups stop once the
   active effects have finished winding down (the fog work, 4 times a second, can still run with a fixed view distance or
   in the high 3D map), and a wet look, aquaplaning or storm effect that fails should no longer
@@ -283,6 +466,26 @@ What changed in each release of BeamNG.Earth, newest first.
   with the same ground as before.
 - Finish fading cirrus to zero when real weather reports no high cloud, so the renderer does not keep an invisible
   cirrus layer active.
+- **The first visit to each place after updating builds it again**: its road data downloads once more and its ground photos
+  are made again, so that visit may load slower. After that it is kept again. Go online for that first visit (see also the Mapterhorn line above).
+- Map data (Overture) can now update without an app update. When a new release is published, every place downloads its map
+  data again once (about 50 MB each).
+- Buildings: mapped OpenStreetMap outlines are now preferred over machine-learned ones where both exist (fewer stray or
+  demolished buildings), small sheds are kept, hipped roofs get eaves, and buildings should no longer stand on racetracks or
+  cranes on bridge decks.
+- Distant ground colours now come from our own Sentinel-2 packs (ESA WorldCover) and EOX's 2016 imagery instead of EOX's 2023
+  cloudless mosaic (removed for its licence), so far terrain may look a little different.
+- Fewer and smaller downloads: Canada's lidar is asked for only in Canada, and the JSON hosts now use gzip (thanks anschl).
+- Removed settings: the Experimental "Road surface from aerial photos" and "Generated ground" switches are gone (Ground on
+  the Graphics page replaces the second); old values are ignored and not carried over.
+
+### Thanks
+Thanks to this release's contributors: glki6, crunchdomo, S-moreo (roads follow the land, manholes),
+Mob1K7105 (Swedish and Bulgarian signs), Henner4746 (German bridge decks, deck and memory fixes), Rayenajlani001
+(swissTLM3D), Madlykeanu (Autodrive), hertsoen-marvin (Avoid highways), jonathonbarton (main menu tile), Iliyarne (BeamMP GPS
+and buildings), Tachy (vineyards, surfaces and tunnel cases), Austint30 (cliffs), Vivnix (Polish markings, building parts),
+zolaski333 (bridge deck end step), Madderose (map controls), anschl (gzip), MihneaTeodorStoica (cirrus, rain above the cloud
+base), teddante (two merged fixes), Deniall (the macOS CrossOver guide) and Icoolhed (tests).
 
 ## 1.10.1 beta (2026-11-15)
 
