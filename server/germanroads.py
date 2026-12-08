@@ -74,7 +74,7 @@ UNPAVED_CLASSES = {"track", "unclassified", "residential"}  # the only ones the 
 DIVIDED_AXIS, CARRIAGEWAY = 1, 2      # flags: a divided road's centre axis / one of its carriageways
 
 _lock = threading.Lock()
-_state = {"cache": None, "fetcher": None, "shards": {}, "down_at": 0.0}
+_state = {"cache": None, "fetcher": None, "shards": {}, "bad": {}, "down_at": 0.0}   # (bad: (x, y) -> when unreadable)
 LOCAL = None                    # (tests: a folder of <x>/<y>.npz read instead; else BNE_DE_ROADS_DIR)
 
 
@@ -106,7 +106,8 @@ def tiles_over(south, west, north, east):
 
 
 def decode(body):
-    """The arrays of a shard's bytes ({} empty or unreadable): lat, lon (degrees), off, and the attributes."""
+    """The arrays of a shard's bytes ({} empty: none there; None unreadable): lat, lon (degrees), off, and the
+    attributes."""
     if not body:
         return {}
     try:
@@ -117,16 +118,23 @@ def decode(body):
             return d
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
         log.warning("de roads shard unreadable: %s", e)
-        return {}
+        return None
 
 
 def shard(x, y):
-    """The shard of tile (x, y): {} none there, None while unreachable (the caller's build is then not kept)."""
+    """The shard of tile (x, y): {} none there, None while unreachable or unreadable (the caller's build is then not
+    kept). An unreadable one (a damaged copy on the disk, a bad answer) is not remembered as none there: its disk copy
+    is removed and it is asked again after RETRY_S (Codex r384-vegkey P1: decoded as none there, cells built on the
+    class widths were kept as if Germany had no survey there)."""
     with _lock:
         got = _state["shards"].get((x, y))
+        bad = _state["bad"].get((x, y))
     if got is not None:
         return got
+    if bad is not None and time.time() - bad < RETRY_S:
+        return None
     local = _local()
+    path = None
     if local:
         p = os.path.join(local, str(x), f"{y}.npz")
         body = b""
@@ -137,7 +145,19 @@ def shard(x, y):
         body = _fetched(x, y)
         if body is None:
             return None
+        path = _cache_path(x, y)
     got = decode(body)
+    if got is None:
+        with _lock:
+            _state["bad"][(x, y)] = time.time()
+        if path:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return None
+    with _lock:
+        _state["bad"].pop((x, y), None)
     with _lock:
         _state["shards"][(x, y)] = got
         while len(_state["shards"]) > 32:      # (a drive's few tiles; a long one forgets the oldest)
@@ -145,12 +165,17 @@ def shard(x, y):
     return got
 
 
+def _cache_path(x, y):
+    cache = _state["cache"]
+    return os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz") if cache else None
+
+
 def _fetched(x, y):
     """The shard's bytes from the disk cache or the site, b"" none there, None unreachable."""
     import netfetch
     import railtags
-    cache, fetcher = _state["cache"], _state["fetcher"]
-    path = os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz") if cache else None
+    fetcher = _state["fetcher"]
+    path = _cache_path(x, y)
     stale_miss = False
     if path and os.path.exists(path):
         try:

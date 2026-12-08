@@ -854,7 +854,14 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
         return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
     tkey = geotiles.key(gx, gy)
     name = f"veg_{tkey}.flat.json" if flat else f"veg_{tkey}.json"
-    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()))
+    # (its cell's key, Vegetation.cell_ident: every input of its trees beyond the map data's versions and the rules,
+    # the build switches, the widths, the DEM, the aerial's road surface verdicts round it; none: its cell is not kept,
+    # nor is the geotile. Codex r384-vegkey P1)
+    vid = _veg().cell_ident(geotiles.tile_cell(gx, gy))
+    if vid is None:
+        return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
+    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()),
+                    ("veg",) + tuple(vid))
     got = revisit.load(_s.cache_dir, "vegg", k)
     if got is not None:
         blobs, extra = got
@@ -873,15 +880,22 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
     return res
 
 
-def _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
-    """veg_geo's build."""
-    import geotiles
+def _veg():
+    """This process's Vegetation (made at its first ask, with the server's settings)."""
     import vegetation as vegetationmod
     if getattr(_s, "veg", None) is None:
         v = vegetationmod.Vegetation(_s.md, _s.cache_dir)
         v.dem = _s.dem
         v.surface, v.widths = _s.surface, _s.widths
         _s.veg = v
+    return _s.veg
+
+
+def _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
+    """veg_geo's build."""
+    import geotiles
+    import vegetation as vegetationmod
+    _veg()
     g, _ = _s.anchor(aid, lat, lon)
 
     def raw(la, lo):

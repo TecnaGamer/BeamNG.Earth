@@ -98,7 +98,7 @@ class GroundRulesTest(unittest.TestCase):
         keys = []
         with mock.patch.object(revisit, "ON", True):
             for grading in (False, True):
-                state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", grading=grading))
+                state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", grading=grading, dem=None))
                 server.grading = grading
                 base = earthd.Server.base_revisit_key(server, anchor, 0., 0.)
                 self.assertIsNotNone(base)
@@ -113,6 +113,34 @@ class GroundRulesTest(unittest.TestCase):
                 keys.append(stored)
         for kind, a, b in zip(("photo", "vegetation", "signs"), *keys):
             self.assertNotEqual(a, b, kind)
+
+
+    def test_the_trees_geotiles_hold_their_cells_key(self):
+        # (Codex r384-vegkey P1: the vegg key had the map data's versions and the rules, not what else moves the cell's
+        # trees: the build switches, the DEM, the aerial's road surface verdicts round it; none: not kept)
+        import revisit
+        import vegetation
+        md = types.SimpleNamespace(versions=lambda: {})
+        state = types.SimpleNamespace(**dict(BASE, md=md, cache_dir="fixture", dem=None))
+        args = (1, 0., 0., 15, 0, 0, "", "")
+
+        class CacheRead(Exception):
+            pass
+        keys = []
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(blockworker, "_s", state), \
+                mock.patch.object(revisit, "load", side_effect=CacheRead) as load:
+            for ident in (("f1", ""), ("f1", "-rsabc"), ("f2", "")):
+                with mock.patch.object(vegetation.Vegetation, "cell_ident", lambda self, k, i=ident: i):
+                    with self.assertRaises(CacheRead):
+                        blockworker.veg_geo(*args)
+                keys.append(load.call_args.args[2])
+            self.assertEqual(len(set(keys)), 3)
+            built = []
+            with mock.patch.object(vegetation.Vegetation, "cell_ident", lambda self, k: None), \
+                    mock.patch.object(blockworker, "_veg_geo", lambda *a: built.append(a)):
+                blockworker.veg_geo(*args)
+            self.assertEqual(len(built), 1, "its cell not kept: built, not looked up")
+            self.assertEqual(load.call_count, 3)
 
 
 if __name__ == "__main__":

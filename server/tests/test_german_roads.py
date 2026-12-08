@@ -91,9 +91,29 @@ class GermanRoadsTest(unittest.TestCase):
         self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(germanroads._state["shards"].clear)
+        germanroads._state["bad"].clear()
+        self.addCleanup(germanroads._state["bad"].clear)
 
     def specs(self, feats):
         return roads._road_specs(feats, None, False)
+
+    def test_an_unreadable_shard_faults_the_build_and_is_not_remembered_as_none(self):
+        # (Codex r384-vegkey P1: decoded as {}, "none there", the build on the class widths was kept)
+        import revisit
+        x, y = germanroads.tile_of(LAT, LON)
+        os.makedirs(os.path.join(self.tmp.name, str(x)), exist_ok=True)
+        with open(os.path.join(self.tmp.name, str(x), f"{y}.npz"), "wb") as fh:
+            fh.write(b"PK\x03\x04 damaged")
+        f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["secondary"])
+        with revisit.scope() as b:
+            self.assertIs(germanroads.axes_for(f), False)
+            germanroads.adjust_specs(f, roads._road_specs(f, None, False))
+        self.assertFalse(b.complete)
+        self.assertNotIn((x, y), germanroads._state["shards"])
+        write_shard(self.tmp.name, [(EAST, 6.5, 2, 1, 4, 0)])
+        self.assertIsNone(germanroads.shard(x, y), "asked again only after RETRY_S")
+        germanroads._state["bad"][(x, y)] -= germanroads.RETRY_S + 1
+        self.assertTrue(germanroads.shard(x, y))
 
     def test_surveyed_width_and_lanes_replace_the_class_guess(self):
         write_shard(self.tmp.name, [(EAST, 6.5, 2, 1, 4, 0)])          # a Kreisstraße, 6.5 m, two lanes

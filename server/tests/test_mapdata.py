@@ -1163,6 +1163,47 @@ class ShedTest(unittest.TestCase):
         self.assertEqual(sorted(cleared), ["lanes", "rail", "stations"])
 
 
+class BcCanopyTest(unittest.TestCase):
+    """BNE_BC_CANOPY (LidarBC's canopy blended into Meta / WRI's) keeps its canopy cells apart: a cell built in one mode
+    is never read in the other, nor is a CIP cell's (Meta / WRI's alone) taken for it (Codex r384-vegkey P1: the
+    vegetation's key moved with the switch, its canopy did not)."""
+
+    class Cip:
+        build = "b1"
+
+        def has_section(self, key, name):
+            return True
+
+    class NoSource(Exception):
+        pass
+
+    def md(self, d):
+        md = object.__new__(mapdata.MapData)
+        md.cache_dir, md.release, md.pmtiles = d, mf.RELEASE, None
+        md.cip = self.Cip()
+        md.rasters = mock.Mock(canopy=mock.Mock(side_effect=self.NoSource))
+        return md
+
+    def test_canopy_apart_in_bc_mode(self):
+        key = mapcells.CellKey(14, 2620, 6300)
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(mapdata.cip, "layer_arrays", lambda r, k, name, kind: {"cip": np.array(True)}):
+            md = self.md(d)
+            plain = md.path(key, "canopy")
+            self.assertTrue(md.has(key, "canopy"))
+            self.assertIn("cip", mapdata.MapData._build(md, key, "canopy", "demand"))
+            self.assertEqual(md.layer_stamp(key, "canopy"), f"cip b1 {key}")
+            with mock.patch.object(maprasters, "BC_CANOPY", True):
+                self.assertNotEqual(md.path(key, "canopy"), plain, "a folder of its own")
+                self.assertEqual(md.path(key, "landcover"), mapdata.MapData.path(md, key, "landcover"))
+                self.assertFalse(md.has(key, "canopy"), "no CIP cell for it")
+                self.assertIsNone(md.layer_stamp(key, "canopy"))
+                with self.assertRaises(self.NoSource):
+                    mapdata.MapData._build(md, key, "canopy", "demand")       # (from the sources, not the CIP cell)
+                self.assertTrue(md.has(key, "landcover"), "the other layers still from their CIP cells")
+            self.assertEqual(md.path(key, "canopy"), plain)
+
+
 class StoreLevelTest(unittest.TestCase):
     def test_a_cell_file_holds_the_same_arrays_as_savez_compressed(self):
         # MapData._store writes at STORE_LEVEL (cheaper than numpy's level 6): the same members and arrays

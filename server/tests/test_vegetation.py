@@ -622,6 +622,62 @@ class CellKeyTest(unittest.TestCase):
         self.assertTrue(os.path.exists(v._path(KEY.x, KEY.y)), "whole this time: kept")
 
 
+    def test_key_moves_with_the_layer_versions(self):
+        # (Codex r384-vegkey P1: MapData.path reads roads.<n> by LAYER_VERSIONS, not in MapData.versions)
+        from unittest import mock
+        import mapdata
+        base = self.path()
+        with mock.patch.dict(mapdata.LAYER_VERSIONS, {"roads": mapdata.LAYER_VERSIONS["roads"] + 1}):
+            self.assertNotEqual(self.path(), base)
+        self.assertEqual(self.path(), base)
+
+    def test_file_moves_with_the_aerials_road_surface_verdicts(self):
+        # (Codex r384-vegkey P1: a verdict learned on one drive changes a road's width and sidewalks on the next start)
+        import json
+        import os
+        from unittest import mock
+        import roadsurf
+        store = os.path.join(self.tmp.name, "rs")
+        with mock.patch.object(roadsurf, "ON", True), mock.patch.object(roadsurf, "cache_dir", lambda: store), \
+                mock.patch.object(roadsurf, "t0", lambda: float("inf")), \
+                mock.patch.object(roadsurf, "_entries", {}), mock.patch.object(roadsurf, "_digests", {}):
+            v = veg.Vegetation(self.md(), self.tmp.name)
+            base = v._path(KEY.x, KEY.y)
+            self.assertEqual(base, self.path(), "no verdicts: the plain name")
+
+            def verdict(dx, dy, kind):
+                cell = mapcells.CellKey(KEY.z, KEY.x + dx, KEY.y + dy)
+                p = roadsurf._path(cell)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as fh:
+                    json.dump({"v": {"w1": [kind, 1.0]}}, fh)
+                roadsurf._entries.clear()
+                roadsurf._digests.clear()
+            verdict(3, 0, roadsurf.UNPAVED)
+            self.assertEqual(v._path(KEY.x, KEY.y), base, "three cells away: no road of the cell's has its home there")
+            verdict(-2, 2, roadsurf.UNPAVED)       # (a neighbour's road whose first point is one ring further)
+            got = v._path(KEY.x, KEY.y)
+            self.assertNotEqual(got, base)
+            self.assertEqual(os.path.dirname(got), os.path.dirname(base), "the file's name, the folder the same")
+            verdict(-2, 2, roadsurf.PAVED)
+            self.assertNotIn(v._path(KEY.x, KEY.y), (base, got))
+            self.assertEqual(v.cell_ident(KEY), (os.path.basename(os.path.dirname(os.path.dirname(got))),
+                                                 os.path.basename(v._path(KEY.x, KEY.y))[len(str(KEY.y)):-4]))
+
+    def test_short_cell_not_ready_past_its_retry(self):
+        # (Codex r384-vegkey P2: the warm thread and genground's build_soon skipped a short cell kept in memory)
+        from unittest import mock
+        v = veg.Vegetation(self.short_md("water"), self.tmp.name)
+        v.cell(KEY)
+        self.assertTrue(v.ready(KEY), "served meanwhile")
+        with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
+            self.assertFalse(v.ready(KEY), "to be built again")
+        w = veg.Vegetation(self.md(), self.tmp.name)
+        w.cell(KEY)
+        with mock.patch.object(veg, "SHORT_RETRY_S", -1.0):
+            self.assertTrue(w.ready(KEY), "a whole cell stays ready")
+
+
 class ClumpTest(unittest.TestCase):
     """GitHub #1074: a forest square's trees get one far clump item; they are flagged (negative scale)."""
 

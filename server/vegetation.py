@@ -331,6 +331,22 @@ def _plain(o):
     raise TypeError(f"not a plain value in the cell key: {type(o).__name__}")
 
 
+def rs_tag(x, y):
+    """"" or "-rs<hash>": the aerial's road surface verdicts (roadsurf: an untagged road's paved or unpaved, so its
+    width and sidewalks, the masks) of the cells the roads of cell (x, y) and its eight neighbours can have their home
+    in (their first point's cell: one ring further). A verdict is used from the run after the one that made it
+    (roadsurf.t0), so it is fixed for a process (BNE_ROADSURF_NOW aside, a test switch): in the cell's file name only,
+    not its memory key (Codex r384-vegkey P1)."""
+    import roadsurf
+    if not roadsurf.ON:
+        return ""
+    n = 1 << mapcells.ZOOM
+    cells = [mapcells.CellKey(mapcells.ZOOM, (x + dx) % n, y + dy)
+             for dy in range(-2, 3) for dx in range(-2, 3) if 0 <= y + dy < n]
+    t = roadsurf.cells_tags(cells)
+    return f"-{t[0]}" if t else ""
+
+
 class Vegetation:
     _AUTO = object()                    # (a folder argument not given: _folder's now)
 
@@ -475,8 +491,12 @@ class Vegetation:
         if folder is Vegetation._AUTO:
             folder = self._folder()
         with self._lock:
-            if (folder,) + k in self._mem:
-                return True
+            mk = (folder,) + k
+            if mk in self._mem:
+                # (a cell built short is not ready past SHORT_RETRY_S: the warm thread and genground's build_soon then
+                # build it again, which cell() alone did; Codex r384-vegkey P2)
+                at = self._short_at.get(mk)
+                return at is None or time.monotonic() - at <= SHORT_RETRY_S
         p = self._path(*k, folder=folder)
         if p is None:
             return False
@@ -508,8 +528,12 @@ class Vegetation:
         if self.dem is not None:
             import dem as demmod
             dem_id = demmod.provenance_id().split("-ep")[0]     # (the session's token: the folder's suffix, _folder)
-        return {"md": versions(), "switches": revisit.switches_key(), "natural": natural.veg_key(),
-                "facts": roadsmod.FACTS_FORMAT, "widths": widths, "urban": self.surface is not None, "dem": dem_id}
+        import mapdata
+        # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
+        # r384-vegkey P1)
+        return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+                "natural": natural.veg_key(), "facts": roadsmod.FACTS_FORMAT, "widths": widths,
+                "urban": self.surface is not None, "dem": dem_id}
 
     def _folder(self):
         """The cells' folder name for the inputs now (_ident: a hash of them; "-ep-<token>" in an elevation endpoint
@@ -531,12 +555,21 @@ class Vegetation:
         return hashlib.sha256(text.encode()).hexdigest()[:24] + ep
 
     def _path(self, x, y, folder=_AUTO):
-        """The cell's file under folder (_folder, now by default), or None (not kept)."""
+        """The cell's file under folder (_folder, now by default), its name with the aerial's road surface verdicts
+        round it (rs_tag), or None (not kept)."""
         if folder is Vegetation._AUTO:
             folder = self._folder()
         if not self.dir or folder is None:
             return None
-        return os.path.join(self.dir, folder, str(x), f"{y}.npz")
+        return os.path.join(self.dir, folder, str(x), f"{y}{rs_tag(x, y)}.npz")
+
+    def cell_ident(self, key):
+        """(folder, rs_tag) of cell key: what its file is kept under (the trees geotiles' key, blockworker.veg_geo),
+        or None: not kept."""
+        folder = self._folder()
+        if folder is None:
+            return None
+        return folder, rs_tag(int(key[1]), int(key[2]))
 
     def _short(self):
         """The cell being built read something short (a failed read, a layer not at hand, the DEM offline): it serves

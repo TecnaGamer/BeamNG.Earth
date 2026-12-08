@@ -231,7 +231,15 @@ def _source(layer, release):
         return "overture", release
     if layer == "landcover":
         return "worldcover", maprasters.WORLDCOVER_RELEASE
-    return "chm", maprasters.CHM_RELEASE
+    # (LidarBC's canopy blended in, BNE_BC_CANOPY: a folder of its own, so a cell built in one mode is never read in
+    # the other; nor is the canopy then taken from a CIP cell, _cip_layer. Codex r384-vegkey P1)
+    return "chm", maprasters.CHM_RELEASE + ("-bc" if maprasters.BC_CANOPY else "")
+
+
+def _cip_layer(layer):
+    """Is the layer taken from its CIP cell (cip.py) when it has one? Not the canopy with LidarBC's blended in: the
+    CIP cells hold Meta / WRI's alone."""
+    return not (layer == "canopy" and maprasters.BC_CANOPY)
 
 
 def _key(key):
@@ -725,7 +733,7 @@ class MapData:
         except OSError:
             pass
         r = getattr(self, "cip", None)
-        if r is not None and r.has_section(key, f"m:{self.layer_name(layer)}"):
+        if r is not None and _cip_layer(layer) and r.has_section(key, f"m:{self.layer_name(layer)}"):
             return f"cip {r.build} {key}"
         return None
 
@@ -754,7 +762,7 @@ class MapData:
             pass
         try:
             r = getattr(self, "cip", None)
-            if r is not None and r.has_section(key, f"m:{self.layer_name(layer)}"):
+            if r is not None and _cip_layer(layer) and r.has_section(key, f"m:{self.layer_name(layer)}"):
                 return f"cip {r.build} {key}"
         except (OSError, ValueError):
             pass
@@ -1130,7 +1138,7 @@ class MapData:
         if os.path.exists(self.path(key, layer)):
             return True
         r = getattr(self, "cip", None)
-        return r is not None and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
+        return r is not None and _cip_layer(layer) and r.has_section(_key(key), f"m:{self.layer_name(layer)}")
 
     def layer_provenance(self, key, layer, wait=False):
         """The provenance dict of a cached layer file, None when it is not cached (or has none, or, wait false, not
@@ -1162,7 +1170,8 @@ class MapData:
         except FileNotFoundError:
             kl = self.__dict__.get("_prov_keys", {}).get(path)
             r = getattr(self, "cip", None)
-            if kl is not None and r is not None and r.has_section(kl[0], f"m:{self.layer_name(kl[1])}"):
+            if kl is not None and r is not None and _cip_layer(kl[1]) and \
+                    r.has_section(kl[0], f"m:{self.layer_name(kl[1])}"):
                 got = cip.layer_arrays(r, kl[0], self.layer_name(kl[1]), "background")    # (on disk: no fetch)
                 if got is not None and "provenance" in got:
                     p = json.loads(str(got["provenance"]))
@@ -1232,7 +1241,7 @@ class MapData:
     def _build(self, key, layer, kind):
         """(content arrays, provenance record or None) of one layer, from the sources (or their CIP cell: the same
         arrays)."""
-        if getattr(self, "cip", None) is not None:
+        if getattr(self, "cip", None) is not None and _cip_layer(layer):
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
             if got is not None:
                 return got
@@ -1687,7 +1696,7 @@ class MapData:
         arrays = self._load(path)
         if arrays is not None:
             return self._mirrored(key, layer, path, arrays), True
-        if getattr(self, "cip", None) is not None:
+        if getattr(self, "cip", None) is not None and _cip_layer(layer):
             # (CIP on: the cell's arrays from its CIP cell as they are, ~ms; no cell file, no mirror: the CIP cell is
             # the copy on disk)
             got = cip.layer_arrays(self.cip, key, self.layer_name(layer), kind)
