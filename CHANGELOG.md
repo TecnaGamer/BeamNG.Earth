@@ -2,118 +2,237 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
-## 1.11.2 beta (2026-12-06)
-
-**TLDR: which file do I need?**
-
-| Your system | Download (direct) | Then |
-|---|---|---|
-| Windows PC | [BeamNG.Earth-1.11.2-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-1.11.2-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
-| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.2-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-1.11.2-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
-| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.2-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.2-beta/BeamNG.Earth-BeamMP-Server-1.11.2-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
-
-Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
-level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
-Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.2-beta).
-
-Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
-
-### Improved
-- **Wet roads should no longer turn green, yellow or red on pale roads.** The wet-weather darkening of the ground used a strength that the game adds to the road colour in a way that shifted pale roads' hue; it is now much weaker, so wet roads should darken without changing colour. Pale concrete now looks only slightly darker when wet (the rest of the wet look comes from its shine). Not confirmed in the game yet; the dry roads are unchanged (some dry roads may still look greenish: a separate issue).
-- **The Live air traffic switch should be easier to turn on.** The first click used to replace the switch with the consent box, so it looked like the switch did nothing. The switch now stays visible with the consent text below it, and a "Starting..." note shows after you turn it on until the first aircraft data arrives (up to 10 seconds). The consent text and what is sent are unchanged. Not confirmed in the game yet: please report any layout or controller problem on the Add-ons/Settings page.
-- **GPS route requests have a size limit (16 MiB).** A route answer from the routing service that is larger than that is now treated as a failed route instead of being read in full. Typical routes, including a New York to Los Angeles drive (about 2 MB), are far below it. If a very long multi-stop trip now fails to route, please report it.
-- **Dry roads on grass-green or gray-green aerial photos should look less green.** The road colour taken from the aerial photo is now held to a margin around a neutral gray-green cast on paved and concrete roads, so roads in photos with a green cast should show less of it. Not confirmed in the game yet; some roads may still look greenish, so please report examples with the place.
-- **Guardrails should stand across a bridge deck's lanes less often.** On stacked decks a rail belonging to one deck could take another deck's height and stand across its lanes; each deck and median rail is now tested against every deck at its own level. Not confirmed in the game yet; very shallow crossings (under about 14 degrees), ground-level crossings and shoulder flares are not covered.
-- **Overcast and thunderstorm weather may look brighter by day.** The Overcast, Rain and Thunderstorm presets (and a real overcast sky) could make the daytime world look almost as dark as dusk, or close to night in a storm, because several of our own dimming steps stacked on top of the game's own cloud shading. By day the camera's exposure now makes up for part of the light the clouds take (the "Storm light" setting), and the extra dimming of the sun and the dark haze are milder. How much of this applies follows the sun's height above the horizon (the sun the sky is actually drawing, with the place's own time zone), so it fades out around dusk and does not apply at night. Overcast days may look closer to the brightness of a clear day, only greyer and with softer shadows; a thunderstorm should still look darker and stormy, but no longer near black. Not confirmed in the game yet, nor in every place or time of day, and a dark overcast winter sun (low in the sky) may still look dim. Please report a sky that is still too dark or now too bright, with the place and time.
-- **The map's day/night badge and the air traffic night fallback may now follow the local sun more closely** when no time zone is set (they used the clock as if it were UTC). Not confirmed in the game yet.
+## Unreleased
 
 ### Fixed
-- **Reloading the mod (Ctrl+L), turning weather off, or opening the 3D map in a storm should no longer dim the sky a second time or overwrite a lighting value you changed yourself.** The weather lighting is only put back when it is still the value the mod wrote. Covered by mod unit tests; not confirmed in the game yet.
-
-### Known issues
-- The first visit to a place after updating may take longer than usual: as with every release, saved places are re-checked once after updating, so some terrain tiles may be rebuilt (the server log may say "built by other code" until they are). Places you visit again afterwards should load as before.
-
-## 1.11.1 beta (2026-12-05)
-
-**TLDR: which file do I need?**
-
-| Your system | Download (direct) | Then |
-|---|---|---|
-| Windows PC | [BeamNG.Earth-1.11.1-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
-| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.1-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-1.11.1-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
-| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.1-beta/BeamNG.Earth-BeamMP-Server-1.11.1-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
-
-Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
-level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
-Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.1-beta).
-
-Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
-
-### Improved
-- **Loading may get stuck less often at 94-97 %.** When the first road tiles around you came back incomplete, their rebuilds could wait behind long background jobs and hold up the tiles the game was still missing. Those rebuilds now run in the same pool as the first build, so this should happen less often. The rebuilt tiles are the same as before; a rebuild after an incomplete result may use a little more CPU on slow PCs. For bug reports, `BNGE_LIVE_LATE=1` restores the 1.11.0 behaviour.
-- **Bridges ahead of you may appear sooner.** The road tile of a bridge on the path you are predicted to drive within about 30 seconds is now started before older queued road tiles, so a bridge may be ready sooner when you reach it at speed. It only changes the order tiles are built in, not what is built, and it stays off while a world swap or teleport is being prepared. Not confirmed in the game yet: please report a bridge that still pops in late or stops you at its end. `BNGE_BRIDGE_LANE=0` turns it off.
-- **Reduced the chance of the GPS arrows jumping to the wrong stretch of a new route** (for example the way back on a hairpin): the route progress is now reset when a new route arrives. Covered by mod unit tests; not confirmed in the game yet.
-- **Linux launcher:** a source checkout whose built engine-patch library is older than its C sources now prints a "Problem:" line telling you to run `sh tools/gcpatch/build.sh`, so a stale build is not mistaken for a broken patch.
-
-### Behind the scenes
-- **Deck guard diagnostics.** The bridge-deck guard in the mod now writes info lines to the game log when it brakes, when a deck tile arrives, when you leave a deck, when it cannot hold you and when it sees a silent fall (a few per second at most, no coordinates), so reports of cars falling through bridges can say what the guard did. They are logged only and do not change what the guard does.
-- **Reduced the chance of a "[NO-MATERIAL]" line in compat_check on BeamNG 0.40.6:** the prewarm no longer asks for the road mesh's draw-order prefixes as if they were materials. No visual change in the game.
-- **Docs:** the README no longer lists the retired "Road surface from aerial photos" setting, TELEMETRY.md lists the ground setting the setup report carries (`groundSource`), and the contributor docs (CONTRIBUTING.md, docs/AI_AGENT_GUIDE.md) have exact CI and test commands.
-- **For people building from source:** `BNGE_LIVE_LATE`, `BNGE_LATE_PROCS`, `BNGE_ROAD_SLOTS` and `BNGE_BRIDGE_LANE` only choose where or when a build runs, so setting them no longer discards saved terrain.
-
-### Known issues
-- First visits can be much slower than in 1.10.1, and Pre-cache can look stuck. Our prebuilt tiles are being rebuilt for this version; until then the world server builds places from the original sources (the server log says "built by other code"). Restarting the world server after the rebuild may help. In some regions the elevation data is not yet set up for reuse, so each start of the world server builds the area again. We are working on both and cannot give a date yet.
-
-## 1.11.0 beta (2026-12-04)
-
-**TLDR: which file do I need?**
-
-| Your system | Download (direct) | Then |
-|---|---|---|
-| Windows PC | [BeamNG.Earth-1.11.0-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
-| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.0-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-1.11.0-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
-| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.0-beta/BeamNG.Earth-BeamMP-Server-1.11.0-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
-
-Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
-level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
-Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.0-beta).
-
-> **Join the TGForever Discord, [discord.gg/tgf](https://discord.gg/tgf), to chat, get help, report bugs or help
-> develop the mod.** For help, that includes multiplayer:
-> BeamNG.Earth isn't like a normal BeamNG mod (it runs its own app next to the game), so if something isn't working
-> with BeamMP, it's almost certainly a BeamNG.Earth problem, not a BeamMP one. Please don't contact the BeamMP team or
-> open BeamMP support tickets about it. BeamNG.Earth servers are hidden from players who don't run BeamNG.Earth
-> (BeamMP can't install it for them: it needs its own app), so they only show in the BeamNG.Earth tab of BeamMP's
-> server browser.
-
-Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
-
-> **BeamMP server hosts: please update your server's BeamNG.Earth files** (the Host package or the Docker image of this
-> release). The BeamMP server program itself is no longer inside our host bundles: get it from BeamMP's own releases.
-> `G.WEATHER` now also takes the new presets and `real-host` (everyone gets the live weather where the longest-joined
-> player is); `real` stays the default.
-
-> **New defaults: several Experimental features are now ON.** Road signs, Guard rails at drops, Rock faces in deep road
-> cuts, Winter, Wet roads (server), the new puddle look, Leaf cycle, Local snow and Local road state
-> are on for everyone, including players who had them off before (the update turns them on once; an "off" you choose
-> afterwards is kept). They are still being tested and may look wrong in places. Turn any of them off under Settings,
-> Experimental or Weather (Experimental ones apply after Restart world server).
-
-### Known issues
-- On a first visit at high speed, a bridge deck can still be missing when you reach it; the bridge guard may not catch it.
-- First visits, and cold NYC-scale areas, load slowly. The prebuilt tile server may be unreachable at times, so areas then
-  build from the original sources (slower). The first visit to each place after this update builds it again (see Changed).
-- **Widened entrances**, **Grouped level crossings** and **Rounded railway curves** stay Experimental (off); turning them on
-  by default is planned for 1.11.1. **Traffic through tunnels**, **New puddles (server)** and **Show the older world while
-  rebuilding** stay off too (not proven yet).
-- Loading can stall at 94-97 % for some players while the server rebuilds cells from the original sources. Restarting the
-  world server may help; a fix is planned for 1.11.1.
-- Windows Smart App Control or SmartScreen may block or warn about the .exe. We aim to sign the release .exe (Azure Artifact
-  Signing), which should stop that, but that is not confirmed for every PC; if it is blocked, please tell us in Discord.
-- **Revamped roads** stays an opt-in Preview (Experimental, off): not ready, and some places look worse with it on.
-- **Dynamic cliffs** (by Austint30) are included but hidden and off unless the world server is started with `BNE_CLIFFS=on`.
+- **Satellites in daylight:** they showed in the game's daytime when the real Sun was down. They now follow the
+  game's own clock. They are also only a little brighter at night than before, not much.
+- **Ship wakes:** they were solid white wedges and discs with dark trails beside them. The foam now has its lace and
+  soft edges (the game takes transparency from an opacity map, which was missing). Wakes cast no shadows. The Kelvin
+  arms are thin faint lines, and a bright churned wash trails straight behind the stern, fading into lace.
+- **Trains no longer float above the track** between the track's data points. The ground is now measured under every
+  bogie near the camera, not only at those points.
 
 ### Added
+- **Satellites by size:** the night sky's satellites are easier to see, and shine by their size and distance. The
+  ISS and Tiangong are the brightest, with a soft halo; Starlink and debris are fainter. About a third blink very
+  slightly as they turn, and tumbling rocket bodies give a brief glint.
+- **Satellite size (%)** (Settings, Traffic, Satellites): make the satellites' dots bigger and easier to
+  spot, or smaller.
+- **Boats: better wakes, hulls and handling.**
+  - **Wakes:** textured, lacy foam that fades softly. A proper Kelvin wake with a churned centre and transverse waves,
+    in three strengths by speed. A bow wave that grows with speed, and a foam trail that follows the boat's turns.
+  - **Hulls:** rounded bilges, flared bows, a waterline stripe, bulbous bows on big ships and deep-V hulls on
+    speedboats. Rudders, propellers, anchors, lifeboats, radar and railings.
+  - **Handling:**
+    - Ships turn at a rate their size allows and turn round before heading back.
+    - They heel in turns; planing boats bank into them and trim as they get on the plane.
+    - The sea gets rougher with the real wind.
+    - Boats follow the give-way rules with each other. They slow or stop for you in the water, sounding the danger
+      signal (five short blasts).
+- **Satellites** (Settings, Traffic, Satellites; on by default): the brightest satellites and the space stations,
+  from CelesTrak's current orbits, cross the sky as faint dots. You only see them at night while they are still in
+  sunlight. From the upper atmosphere (fly the free camera up) they show by day too, plainer the higher you go. Labels
+  (an option) give each one's number, name, height and speed. See docs/SATELLITES.md.
+- **Trains** (Settings, Trains; on by default): trains run on the railways around you. Nobody publishes where the
+  world's trains are, so the traffic is estimated from the map: only lines in use get trains (not disused or
+  abandoned ones), a main line is busy and a branch quiet, sidings and yards have no through trains, passenger trains
+  peak morning and evening, freight runs round the clock, and on double track each track runs one way. The rolling
+  stock is chosen by where you are: long diesel freights (boxcars, hoppers, tank cars, gondolas, double-stack
+  containers, autoracks, two to four locomotives) and bilevel commuter trains in North America; electric and diesel
+  multiple units, locomotive-hauled trains and shorter freights in Europe; high-speed sets on electrified main lines
+  where the country has them; long electric freights in Russia, India and China; light rail vehicles on light rail.
+  Many railways carry freight only: passenger trains run only where there is passenger service where you are (a
+  station or halt along the line; in the Americas, Africa and Australia a line without one is freight only, and so
+  are freight-tagged and industrial lines; elsewhere unless the area has no station at all), with a switch for it.
+  Real lines see a train past one spot every 20 to 40 minutes, so with no train near you for a minute or so one is
+  sent along the nearest line towards you (Keep trains coming, on by default); a short message says how much
+  railway in use was found when the tracks arrive (or that there is none).
+  Level crossings work: as a train comes their red lamps flash in turn and the bell rings, the gates come down a few
+  seconds later and rise once it has passed (Crossing gates and lights; the gates are drawn without their arm while
+  the trains run, the arm moved by the trains). Trains sit on the drawn rails (their heights from the track mesh's own
+  bed profile) and run at the line's OSM maxspeed where tagged, else at typical speeds (US freight main lines ~50 mph,
+  branches ~25, industrial tracks ~15, yards 10; Europe's main lines 140 km/h passenger, 90 freight). Wheels on rails
+  and the North American horn are recordings; every train sound is quiet far off and loud close by. The rolling stock
+  is more detailed (bogies with springs and flanged wheels, window frames, ladders, handrails, roof gear).
+  Every train's length differs. Trains follow the track through the switches, slow for curves, stop at stations,
+  wait and run back at a buffer stop, run hidden through tunnels, and come from and leave to beyond the edge of
+  sight. They are heard as they come near (wheels on rails, the diesel or electric locomotive), sound the horn
+  before every level crossing (long, long, short, long in North America) and at a car on the track, ring the
+  crossing's bell, carry lit head lamps day and night and a real head light beam and lit windows at night, and hit,
+  crush and carry away a car on the track. AI traffic waits at a level crossing while a train is near. Settings:
+  the traffic (%), passenger / freight / light rail, the longest train, sounds and their volume, horns, lights,
+  collision. Nothing is downloaded for them (models: tools/build_train_models.py; sounds synthesised:
+  tools/build_train_sounds.py; docs/TRAINS.md).
+- **Boats** (Settings, Traffic, Boats; on by default): ships, ferries and small boats on the sea, lakes and rivers
+  around you. Where a free AIS feed has the real vessels they are shown where they are and move along their heading
+  between updates: every ship Finland's stations hear (Fintraffic Digitraffic), Norway's coast (the Norwegian Coastal
+  Administration's open stream), and anywhere with your own free AISStream.io key. Everywhere else the traffic is
+  random, worked out from the map as the trains' is. Heavy freight (container ships, bulk carriers, tankers) runs on
+  lanes planned through the middle of the water from where it leaves the map round you to another exit or a berth,
+  where it waits a while and leaves with one long blast of its whistle. Tugs work the harbours. Towboats push rafts of
+  barges on North America's rivers and long inland cargo ships run on rivers elsewhere. Car ferries and catamarans
+  shuttle on the map's ferry routes and wait at their terminals. Motorboats, sailboats, yachts and fishing boats go
+  round the water near the shore, more by day. Every boat floats on the water the world draws, bobbing and rolling by
+  its size, and is hidden wherever no water is drawn, so it is never on land. Navigation lights and lit windows at
+  night; engines, the bow wash and whistles. Settings: traffic (%), ships and barges, small boats, ferries, live
+  vessels and your AISStream key, sounds and volume, lights.
+- **Harbours** (Settings, Traffic, Boats, Harbours; on by default): docks at the real ports and marinas round you,
+  where the ships and boats tie up: a sea port's concrete quay with bollards, fenders, crane rails, lamp masts and,
+  at a named port, two container cranes; a river's or a lake's small wharf; a marina's wooden jetty; each with a
+  causeway or walkway to the shore. A ship eases over on its way in and lies with its side against the fenders. You
+  can drive and walk on them.
+- **Real ship horns**: the bigger vessels sound a recorded foghorn in three voices by size (the biggest deepest),
+  each ship's horn at a pitch of its own, its blasts as long as the signal needs: one prolonged blast (4 to 6 s)
+  leaving a berth, one or two short ones passing close, and in fog (under 1 km visibility) one prolonged blast every
+  two minutes or so while under way. Up close the horn is dry (no echo); a few hundred metres off it is the recording
+  as it is; kilometres off it sounds distant, dull and echoing off the land, and big ships' horns carry that far.
+- **Level crossing bell**: the crossings' bell is now a real crossing's recording.
+- **Ships with somewhere to go**: ships now sail to the real ports, quays, harbours and shipyards round you
+  (OpenStreetMap's), not to random spots of shore: in from the open sea to a named port, alongside for 15 to 45
+  minutes while they are worked, then out again; some are already alongside when you arrive. Small boats make trips
+  from a real marina or slipway and back, tying up between them. The boat labels say where each one is bound ("bound
+  for Port of Dover", "bound for the open sea") or where it is; a live vessel shows the destination its crew set.
+  The real ferry routes now come straight from OpenStreetMap too (kept two weeks per area) while the weekly ferry
+  data is not published.
+- **Real ferry routes**: ferries run the world's real routes, whole from terminal to terminal (OpenStreetMap's, built
+  weekly), on timetables from what is known of each: its crossing time, how often it runs, its hours (none overnight
+  where it stops; they wait at the first terminal) and whether it takes cars (a passenger ferry where it does not).
+  Long crossings get a new 180 m ro-pax that sails bow first both ways and turns round leaving; the far terminal can be
+  out of sight, the ferry coming and going over the horizon on time. The label and the ramp's notice name the route
+  and its operator.
+- **The boat mix**: fewer boats overall; small boats and lighter ships keep near the shore (within about 700 m and
+  2 km) instead of the open sea, where only the big ships sail; smaller rivers get tugs, small river freighters (new)
+  and trip boats instead of barge tows and big freighters, and rivers too narrow for ships before (down to about 60 m
+  wide) get their own tugs and small freighters; fewer pleasure boats in the cold, and in warm weather jet skis (new, with their
+  riders) make up more of the boats on lakes and smaller rivers.
+- **Ferries you can ride** (Settings, Traffic, Boats, Ferries you can ride; on by default): ferries run to a
+  timetable on the game's clock (BeamNG.Earth's manual time, or the real time where the world follows it). Each waits
+  at its terminal docked with its end at the quay, leaves at whole minutes (shown when you come near its ramp, and on
+  the labels), crosses and waits at the other end; a long route has two, half a period apart. Drive onto a docked
+  ferry over its ramp (it is solid while docked near you), or walk aboard, and ride across: what is on its deck is
+  carried while it sails. Car ferries now have an open car deck level with the linkspan, a passenger deck on the side
+  casings and a wheelhouse at each end.
+- **Boarding on foot**: in walk mode the key "Boats: board / leave" puts you on the deck of the nearest boat within
+  600 m (a ship out at sea too), carried with it, and back ashore when pressed again.
+- **Big ships keep to deep water**: container ships, tankers, bulk carriers, cruise ships and warships run on lanes
+  at least 350 m from the shore and preferably 1.5 km out; nearer the shore run coasters, tugs, fishing boats and the
+  coast guard, with a big ship calling at a berth now and then.
+- **Rarer ships**: destroyers, submarines (surfaced), aircraft carriers (about one in 150 ships on a deep lane),
+  cruise ships, a coast guard cutter and a three-masted tall ship.
+- **Wakes**: a V of foam behind each moving boat at the Kelvin angle, longer for bigger and faster boats, and a trail of
+  foam patches that spread and fade behind it.
+- **Boat labels (debug)** (Settings, or the key "Boats: labels"): over each boat within 3 km its number, model number
+  and name (B01 to B20), kind, speed in knots and what it is doing; a ferry's next departure.
+- **One Traffic settings page**: trains, air traffic and boats are now in one page (Settings, Traffic), each with
+  its own section, in place of the separate Trains and Air traffic pages. Your settings are kept.
+- **Trains after a teleport**: the train information now updates when you teleport, whichever way you teleport.
+  Before, a request still out for the old place held the new one back (up to 90 s) and was laid out first, the old
+  figures stayed on the Trains page, and the "railway in use near here" note was only ever shown once a session. Now
+  the old place's trains and figures are dropped at once and the new place's tracks are asked for as soon as you are
+  set down there.
+- **Subways, monorails and the Morgantown PRT** (with the trains; no setting of their own): the map's subway
+  and monorail lines get their own structures and trains. WVU's Personal Rapid Transit in Morgantown, WV has its
+  concrete U-channel guideway on short-span viaducts through the city (single concrete columns every ~10 m), with its
+  blue-and-gold rubber-tyred cars running alone between the stations, quietly and with no horn, about every couple of
+  minutes while it runs (~6:30 to 22:15). The whole system is modelled whenever you are in or near Morgantown, from
+  Walnut to Health Sciences, wherever you are in town; its five stations (Walnut, Beechurst, Engineering, Towers,
+  Health Sciences) are built where the map has them: a hall over the guideways with a platform either side at the
+  cars' floor, glass walls, a concrete roof with a gold fascia, columns and stairs down to the street, none of it on a
+  road. The cars stop at them, and they have their own limit, so they never take the place of other trains. Subways run 4 to 8 car trains (stainless in North America) every
+  few minutes, on concrete track slab at grade, box-girder viaducts where they are up, and hidden through their tunnels
+  (they stop at their underground stations unseen); other monorails get a beam on piers. **No road is touched**: the
+  guideways are their own geometry added to the track mesh, nothing is graded, cut or lowered for them, no pier stands
+  on a street (the span runs on over it), and where the guideway crosses a street it is lifted to clear it (at least
+  4.6 m under the girder) with ramps no steeper than the line's grade, even where the map has that stretch on the
+  ground. Trains never switch between a guideway and the railways.
+- **Train traffic (%) now matters**: the setting sets how many estimated trains run at once (14 at the default 150 %,
+  up to 32 at 400 %, as few as 4 when low) and how soon "Keep trains coming" sends the next one (35 to 90 s at 150 %, a
+  quarter of that at 400 %, up to six times longer when low). 0 % means no estimated trains at all, "Keep trains
+  coming" included. Before, "Keep trains coming" ignored it and a fixed cap of 14 held any setting above the default
+  back. Yard engines and a train you spawn by hand are not limited by it.
+- **Finer railway track** (`server/raildetail.py`; `BNE_RAIL_DETAIL=off` for the old look): the drawn rails have a real
+  rail's section (the head with its wheel-polished running band, the web, the foot) instead of a 7 cm bar; every
+  sleeper carries its fastenings where the rails cross it (concrete sleepers: the pads and clips; in the Americas
+  wooden ties, dark with creosote, on steel tie plates). Only the drawn track changes: the collider is as before. On a
+  tile with very many tracks the fastenings thin out (every second sleeper, ...) to stay inside the track's vertex
+  budget.
+- **Better train models**: the North American road diesel has its flared radiator section with flat roof fans, the
+  dynamic brake blister, hood door seams, exhaust stacks, the cab's air conditioner and antennae, number boards, a
+  wedge plough, anticlimber and hoses; the freight cars their reporting-mark panels and end platforms (boxcar: door
+  tracks, latch bars, corrugated ends, roof seams; hopper: outlet gates, running board; tank car: head shields, valve
+  housing, side ladders; gondola: top chord, coal in mounds); the electrics, multiple units, light rail and
+  high-speed trains real single-arm pantographs.
+- **Train model labels (debug)** (Settings, Trains, Train model labels; or bind "Trains: model labels"): a label over
+  each train within 1.5 km with its number, kind, cars, speed, what it is doing, and its car models by model number
+  (M01 to M33, e.g. `M24 na_loco_a x2 + M23 na_hopper x40`; the subway and PRT cars are M31 to M33); close up each car is labelled with its own.
+- **Trains no longer stop for no reason on the tracks**: a switch whose way on starts with a small kink (where map
+  segments meet), or whose only way on is a little sharper than usual or against a double track's direction, was
+  taken as the end of the line, and the train stood there for a minute or more and backed away. Small gaps in the
+  map's track (under 25 m) are now joined, track parts whose ground height could not be laid are kept on the ground
+  instead of being left out, and a train that still stands for no reason is sent on, turned back, or (out of sight)
+  removed.
+- **Train horn up close**: North America's horn no longer echoes beside the track. The recording (a horn heard far
+  off, the land's echo in it) is now heard only at a distance; near the train a dry horn made from the same recording's
+  chord takes over, blended by distance, with a short clean release.
+- **Train yards** (Settings, Trains, Rail yards at work; on by default): the yards, sidings and industry spurs near you
+  are filled with standing cuts of cars and worked. A switcher couples onto cars and moves them: delivering them to
+  an industry's spur, fetching them back, or sorting them onto another track, taking a block off a long cut and
+  leaving the rest. Road locomotives couple onto a long cut, test the brakes and leave with it as a train. Through
+  freights call at a yard on their way and set out cars, backing them onto a free track and going on shorter. You
+  hear the couplers clank and the air hoses hiss; yard moves creep at 10 mph, stop short of standing cars and give
+  up rather than jam the yard.
+- **Train head lights** (Settings, Trains, Head lights): on at night by the game's time (`auto`), by the real sun
+  where you are (`realtime`), always or never; a binding (Trains: head lights on / off / auto, unbound by default)
+  switches them by hand. Leading cars carry lamp flares and a real light beam close by; North American ditch lights
+  blink while the horn sounds.
+- **Road works** (Settings, Road work; on by default): random road works appear
+  by themselves on the roads around you, the kind chosen by the kind of road. Motorways and expressways get right
+  and left lane closures (signs at the US manual's distances, a merging taper of drums with flashing lamps, a
+  flashing arrow board, a reduced limit), shoulder work and moving operations (a work truck with a light bar
+  creeping along the right lane, an arrow-board trailer behind it). Two-lane rural roads get one-lane stretches
+  with flaggers or temporary traffic signals taking turns, and shoulder work. Town streets get utility work
+  (a manhole or a gas job coned off in the lane, a utility truck, workers), pothole patching, temporary signals and
+  road closures. The same place has the same works all day and new ones the next day; day jobs only show by day.
+  Each kind of works has its own switch, and the **Spawn rate** is a percentage (0 to 100 %, 10 % by default: the
+  daily chance for a stretch of about 1 km of motorway, other roads less). Works never land on top of each other (two
+  directions of one street, a closure running into the next works, random works on a live zone). Also resurfacing
+  (a road roller and a truck), lane shifts, excavation by the road (an excavator), tree trimming (a bucket truck),
+  sidewalk and curb work, and overnight full closures lit by light towers. Traffic slows down in them,
+  waits at red lights and STOP paddles and follows the work truck. Nothing is downloaded for them. The real live
+  works from the road operators' feeds are still there as a **Source** (Live data, or Both), with a separate test
+  companion (tools/workzones_companion). Crews keep real working hours by the game's clock and date (weekdays 7:00
+  to 17:00, Saturday mornings, night crews on motorway lane closures); the workers are animated (digging, resting,
+  a flagger waving traffic on), signs, barricades, trucks and workers are solid, and cones and drums are knocked
+  over when a car hits them. Everything is set onto the road surface under it, trailers (arrow boards, signals) on
+  round wheels with their arrow panel, retried until the road's colliders are there. Solid things are set down before they get their colliders
+  (they used to stand on their own collision box, in the air).
+  Cones keep to the road as it is drawn: the signs, flaggers and kerb cones by the paved edge (past a motorway's
+  shoulder, along a street's kerb instead of in its parking lane), the closed lanes followed where the road gains or
+  loses a lane, and the cone line no longer follows an exit ramp off the motorway. The AI graph now carries each road's
+  paved width beyond its lanes (`paved`).
+  All the road work props rebuilt in much higher detail: smooth shading, rounded edges, textures with reflective
+  sheeting, wear and road dirt, and three detail levels each. Cones, drums and lamps; barricades with sandbags; signs
+  on proper roll-up stands with flags (German ones on rubber foot plates); arrow boards with 15 hooded lamps and solar
+  panels; portable signals; light towers; a proper shadow truck with its crash cushion; the roller; the excavator with
+  its tracks, rams and toothed bucket; and the workers (boots, belts, textured vests, safety glasses, hard hats,
+  gloves). The barricade's lamp now sits on a bracket over its ROAD CLOSED sign.
+  Placement: exit ramps and side streets are kept open (no drums across their mouths, no signs on their corners);
+  signs that would land on another road, in a junction or on top of something move back along the road; arrow boards
+  stand on a wide shoulder at the start of the taper or in the closed lane behind it (not in the live lane at the
+  taper's start); machines and the utility truck keep clear of the cone and drum lines; workers never stand inside
+  a machine or on a cone and face along the road or the work; shoulder and sidewalk work no longer puts cones out on
+  the verge.
+  New: **Road closed, detour**: a street closed from one junction to the next, barricaded across at both ends, ROAD
+  CLOSED and DETOUR AHEAD signs on both approaches, a DETOUR arrow at the turn, DETOUR markers at every junction of
+  the way round (found over the road network), END DETOUR where it rejoins (the yellow Umleitung signs in Germany).
+  AI traffic now keeps off closed roads and takes the detour. Road closures fixed: barricades across the whole road
+  (one side used to stay open), warning signs from both ends, no pointless cones down the middle, the crew and an
+  excavator at work inside, and barricades that would stand in a junction step back out of it.
+  Signs no longer float: past the terrain block they stand on the land as drawn, they are not set on top of
+  guardrails, fences or tree trunks, on a slope they rest on their lowest foot, beside a bridge or a wall they step
+  in towards the road, they are set down from further away (360 m), and a sign whose ground was slow to load is never
+  left hanging at road height.
 - **Stops on a GPS route** (GitHub #935, #886): on the 2D and 3D maps, right-click **Add stop here** (once a destination is set;
   or **+ Stop** on a search result on the 2D map) to add up to 10 stops on the way, such as a charging stop. The GPS box lists them in
   order, and you can reorder, remove or clear them. The GPS takes you to each stop in turn, the same way it takes you
@@ -122,18 +241,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
   stop as a numbered amber pin. A destination you set on either map keeps the stops; the radial menu's **Nearest station** replaces the destination and empties the stops, and **Clear stops** drops the stops but keeps the destination. Stops are new and have
   only been tested by unit tests so far: Autodrive should stop at each one, but that is not confirmed in the game, so
   please report it if the car drives past a stop or the GPS takes a wrong way after one.
-- **Autodrive** brakes for red and yellow lights (on); opt-in switches on the World page brake it for obstacles and let
-  it pass, and a separate one lets it pass through a clear opposing lane (it may cross solid lines). It also recovers into a
-  legal lane better. GPS **Avoid highways** (routes via FOSSGIS's Valhalla; off by default), and a route set before joining
-  BeamMP now survives the join.
-- **Road signs and markings**: new signs for Sweden and Bulgaria (thanks Mob1K7105), Polish markings (Vivnix) and Hong Kong
-  markings, more manholes that match the stock decal (S-moreo), Germany's bridge decks from measured heights (Henner4746,
-  zolaski333), swissTLM3D as a Swiss road source (Rayenajlani001) and vineyard rows that follow slopes (Tachy).
-- **Main menu tile** for BeamNG.Earth (Settings, Interface; on by default).
-- **New settings**: **Ground shadows** (Graphics; on, off in the Low and Medium presets), **Buses at bus stations** (on),
-  and **Wind sound** (Weather page; Generated or Recorded). The Low and Medium presets now also set the plume detail,
-  ground shadows and cliff detail.
-- New community guide: running on macOS with CrossOver (docs only; not tested by us; thanks Deniall).
 - **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
   (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
   where it would stop every car on your screen, and a game you had paused yourself stays paused.
@@ -391,21 +498,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 - "Build the world too" in France should now keep its world tiles: France's measured building heights (IGN BD TOPO)
   are now downloaded ahead with the area (they were refused), and one that cannot be had is tried again later
   without holding back the rest of the area.
-- **Engine patches** should now apply on BeamNG.drive 0.40.6 too (on 0.40.6 they were off without a word), and the app now
-  says when one is not applied. This should reduce the chance of Steam Deck GPU crashes and of collision-rebuild hitches
-  on Windows (a grid-collider reload that took about 1.2 s now takes a few ms). Anonymous telemetry (if on) now also reports
-  which patches applied (an `enginePatches` field in the setup report; the consent text is unchanged).
-- Reduced the chance of brown or missing ground, of holes where the near and far ground meet, and of the world rebuilding
-  the same failing piece over and over (road tiles and blocks that keep failing now back off instead of retrying every 3 s).
-  A late piece of ground now shows "Next ground is still building" instead of a red warning.
-- Reduced the chance of game controls staying blocked after closing the big map (thanks Madderose).
-- Reduced the chance that one railway vertex lying on a road fails the whole road tile (only for players with **Grouped level
-  crossings** on, an Experimental switch, off by default): the tile could fail and its roads be missing. Should happen less
-  often; please report it if road tiles still go missing near railways.
-- Reduced the chance of a **Pre-cache** stalling for minutes: a Mapterhorn elevation tile that cannot be read is now tried
-  once per pass instead of being retried for minutes, so an area should finish sooner. An area that ends with unavailable
-  tiles cannot be resumed from the map: delete it and Pre-cache it again to retry.
-- On the big map, after you pick a search result the chips panel should no longer cover the GPS bar's buttons.
 
 ### Changed
 - **Road signs**, **Guard rails at drops** and **Rock faces in deep road cuts** are now on by default (they were
@@ -456,26 +548,6 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
   with the same ground as before.
 - Finish fading cirrus to zero when real weather reports no high cloud, so the renderer does not keep an invisible
   cirrus layer active.
-- **The first visit to each place after updating builds it again**: its road data downloads once more and its ground photos
-  are made again, so that visit may load slower. After that it is kept again. Go online for that first visit (see also the Mapterhorn line above).
-- Map data (Overture) can now update without an app update. When a new release is published, every place downloads its map
-  data again once (about 50 MB each).
-- Buildings: mapped OpenStreetMap outlines are now preferred over machine-learned ones where both exist (fewer stray or
-  demolished buildings), small sheds are kept, hipped roofs get eaves, and buildings should no longer stand on racetracks or
-  cranes on bridge decks.
-- Distant ground colours now come from our own Sentinel-2 packs (ESA WorldCover) and EOX's 2016 imagery instead of EOX's 2023
-  cloudless mosaic (removed for its licence), so far terrain may look a little different.
-- Fewer and smaller downloads: Canada's lidar is asked for only in Canada, and the JSON hosts now use gzip (thanks anschl).
-- Removed settings: the Experimental "Road surface from aerial photos" and "Generated ground" switches are gone (Ground on
-  the Graphics page replaces the second); old values are ignored and not carried over.
-
-### Thanks
-Thanks to this release's contributors: glki6, crunchdomo, S-moreo (roads follow the land, manholes),
-Mob1K7105 (Swedish and Bulgarian signs), Henner4746 (German bridge decks, deck and memory fixes), Rayenajlani001
-(swissTLM3D), Madlykeanu (Autodrive), hertsoen-marvin (Avoid highways), jonathonbarton (main menu tile), Iliyarne (BeamMP GPS
-and buildings), Tachy (vineyards, surfaces and tunnel cases), Austint30 (cliffs), Vivnix (Polish markings, building parts),
-zolaski333 (bridge deck end step), Madderose (map controls), anschl (gzip), MihneaTeodorStoica (cirrus, rain above the cloud
-base), teddante (two merged fixes), Deniall (the macOS CrossOver guide) and Icoolhed (tests).
 
 ## 1.10.1 beta (2026-11-15)
 
