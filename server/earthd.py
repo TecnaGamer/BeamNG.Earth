@@ -13886,6 +13886,8 @@ async def main_async(args, restart=None):
     memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool]
                            for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p])])
     memwatchmod.start()
+    if jobtrace.ON:     # (BNGE_JOBTRACE: this process's memory census, a "mem" record every jobtrace.CENSUS_S)
+        jobtrace.census_start(server)
     server.boost_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus)
                          if getattr(args, "load_boost", "on") == "on" else None)
     # (a driving player's catch-up lends less: half the game's cores for the whole of a 150 mph drive took its frame

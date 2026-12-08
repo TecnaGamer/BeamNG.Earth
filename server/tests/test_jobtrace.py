@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -67,6 +68,132 @@ class PureTest(unittest.TestCase):
         if os.environ.get("BNGE_JOBTRACE"):
             self.skipTest("the test run itself is traced")
         self.assertFalse(jobtrace.ON)
+
+
+class LidarNotesTest(unittest.TestCase):
+    """(slice 2) the lidar cell record's reasons and outcome, with emit captured (no native module needed)."""
+
+    def setUp(self):
+        self.got = []
+        self._emit = jobtrace.emit
+        jobtrace.emit = lambda ev, **f: self.got.append(dict(f, ev=ev))
+        jobtrace._lz.d = None
+        jobtrace._lz_bad.clear()
+
+    def tearDown(self):
+        jobtrace.emit = self._emit
+        jobtrace._lz.d = None
+        jobtrace._lz_bad.clear()
+
+    def test_outcome_from_notes(self):
+        k = (14, 1, 2)
+        jobtrace.lz_begin(k)
+        jobtrace.lz_note(cdn="block_absent")
+        jobtrace.lz_note(src="raw")
+        jobtrace.lz_end("lidar", k, None, None, False)
+        jobtrace.lz_begin(k)
+        jobtrace.lz_note(kept="kept")
+        jobtrace.lz_end("lidar", k)
+        jobtrace.lz_begin(k)
+        jobtrace.lz_note(cip=True)
+        jobtrace.lz_end("lidar", k)
+        jobtrace.lz_begin(k)
+        jobtrace.lz_end("lidar", k, "no_product", None, True)
+        self.assertEqual([(r["outcome"], r["cdn"], r["cip"], r["cdn_only"]) for r in self.got],
+                         [("raw", "block_absent", False, False), ("kept", None, False, False),
+                          ("cip", None, True, False), ("no_product", None, False, True)])
+        self.assertTrue(all(r["ev"] == "lidar" and r["cell"] == "14_1_2" for r in self.got))
+
+    def test_no_record_without_its_frame(self):
+        jobtrace.lz_note(cdn="accepted")        # (no frame: nothing)
+        jobtrace.lz_end("lidar", (14, 1, 2))
+        jobtrace.lz_begin((14, 1, 2))
+        jobtrace.lz_end("ign", (14, 1, 2))      # (another source: no record, the frame closed)
+        jobtrace.lz_begin((14, 1, 2))
+        jobtrace.lz_end("lidar", (14, 1, 3))    # (another cell: a frame left by an escaped exception)
+        self.assertEqual(self.got, [])
+        self.assertIsNone(jobtrace._lz.d)
+
+    def test_faults(self):
+        f = jobtrace.lz_fault
+        self.assertEqual(f(FileNotFoundError(2, "No such file", "/c/roadz/lidar/14/1/2.npz.gaps.json")), "gaps_absent")
+        self.assertEqual(f(FileNotFoundError(2, "No such file", "/c/roadz/lidar/14/1/2.npz")), "FileNotFoundError")
+        jobtrace.lz_begin((14, 1, 2))
+        jobtrace.lz_note(kept="refused_lkey")
+        self.assertEqual(f(ValueError("a CDN cell no longer this server's measurement")), "kept_refused")
+        jobtrace._lz.d = None
+        self.assertEqual(f(ValueError("x")), "ValueError")
+
+    def test_block_refusals_named_for_their_cells(self):
+        class FetchError(Exception):
+            pass
+        jobtrace.lz_block("lidarz", "vk", 1, 2, ValueError("not the file its name holds"))
+        jobtrace.lz_block("lidarz", "vk", 1, 3, ValueError("9999999 bytes"))
+        jobtrace.lz_block("lidarz", "vk", 1, 4, ValueError("bad signature"))
+        jobtrace.lz_block("lidarz", "vk", 1, 5, FetchError("404"))
+        self.assertEqual([r["outcome"] for r in self.got],
+                         ["refused_hash", "refused_size", "refused_signature", "unavailable"])
+        why = jobtrace.lz_block_why
+        self.assertEqual([why("lidarz", "vk", 1, y) for y in (2, 3, 4, 5, 6)],
+                         ["block_refused_hash", "block_refused_size", "block_refused_signature", "block_unavailable",
+                          "block_absent"])
+        jobtrace.lz_block("lidarz", "vk", 1, 4, None, 100, 0.5)    # (fetched later: no refusal kept)
+        self.assertEqual(why("lidarz", "vk", 1, 4), "block_absent")
+        self.assertEqual((self.got[-1]["outcome"], self.got[-1]["bytes"]), ("fetched", 100))
+
+    def test_late_cells(self):
+        import threading
+        ev = threading.Event()
+        alive = threading.Thread(target=lambda key: ev.wait(10), args=((14, 1, 2),), daemon=True)
+        done = threading.Thread(target=lambda key: None, args=((14, 1, 3),), daemon=True)
+        alive.start()
+        done.start()
+        done.join()
+        try:
+            self.assertEqual(jobtrace.late_cells([alive, done]), ["14_1_2"])
+        finally:
+            ev.set()
+            alive.join()
+
+    def test_kept_ok_reasons(self):
+        """lidarz.kept_ok's answer as before (False), its reason noted in the cell's frame."""
+        import lidarz
+        saved = (lidarz.enabled, lidarz.lkey)
+
+        class L:
+            lidarz = ("old", "ik", b"")
+
+        class RZ:
+            def lidar_inputs(self, key):
+                return [], [], []
+        try:
+            for en, lk, want in ((False, "new", "off"), (True, "new", "refused_lkey"), (True, "old", "no_inputs")):
+                lidarz.enabled = (lambda v: (lambda: v))(en)
+                lidarz.lkey = (lambda v: (lambda: (v, b"")))(lk)
+                jobtrace.lz_begin((14, 1, 2))
+                with unittest.mock.patch.object(jobtrace, "ON", True):
+                    self.assertIs(lidarz.kept_ok(RZ(), (14, 1, 2), L()), False)
+                self.assertEqual(jobtrace._lz.d.get("kept"), want)
+                jobtrace._lz.d = None
+        finally:
+            lidarz.enabled, lidarz.lkey = saved
+
+
+class CensusTest(unittest.TestCase):
+    def test_census_off_starts_nothing(self):
+        if jobtrace.ON:
+            self.skipTest("the test run itself is traced")
+        import threading
+        n = threading.active_count()
+        self.assertIsNone(jobtrace.census_start(object()))
+        self.assertEqual(threading.active_count(), n)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "/proc/self/status")
+    def test_status(self):
+        st = jobtrace._status_mb()
+        self.assertGreater(st.get("rss_mb", 0), 0)
+        self.assertIn("anon_mb", st)
+        self.assertGreater(st.get("threads", 0), 0)
 
 
 @unittest.skipUnless(NATIVE, f"earthfast {jobtrace.NATIVE} with JOBTRACE_ABI {jobtrace.ABI}")
@@ -153,6 +280,49 @@ print(os.environ["BNGE_JOBTRACE_RUN"])
         job = by["job"][0]
         self.assertEqual((job["kind"], job["key"], job["outcome"]), ("work", "14,tile.a", "ok"))
         self.assertIn("child", by)
+
+    def test_lidar_and_mem_records(self):
+        """(slice 2) a lidar cell's record and the census's, written: no path, no user name, the plan store counted."""
+        code = r'''
+import jobtrace
+assert jobtrace.ON
+jobtrace.lz_begin((14, 1, 2))
+jobtrace.lz_note(cdn="item_absent", src="raw")
+jobtrace.lz_end("lidar", (14, 1, 2), None, None, True)
+jobtrace.lz_block("lidarz", "vk", 3, 4, ValueError("bad signature"))
+class P:
+    cells = {1: 1, 2: 2}
+    short = {1}
+class S:
+    pass
+srv = S()
+srv.plan_store = S()
+srv.plan_store.planners = {"a": P(), "b": P()}
+jobtrace.census(srv)
+t = jobtrace.census_start(srv, every=60)
+assert t is not None and t.daemon and t.name == "jobtrace-mem"
+assert jobtrace.flush(2000)
+'''
+        _run(code, {"BNGE_JOBTRACE": self.dir})
+        _files, recs = _lines(self.dir)
+        by = {}
+        for r in recs:
+            by.setdefault(r["ev"], []).append(r)
+        li = by["lidar"][0]
+        self.assertEqual((li["cell"], li["outcome"], li["cdn"], li["cdn_only"]), ("14_1_2", "raw", "item_absent", True))
+        self.assertEqual(by["lzblock"][0]["outcome"], "refused_signature")
+        self.assertNotIn("vk", by["lzblock"][0].values(), "the version key is no field")
+        m = by["mem"][0]
+        self.assertEqual((m["plan_planners"], m["plan_cells"], m["plan_short"]), (2, 4, 2))
+        self.assertGreater(m["py_blocks"], 0)
+        if sys.platform.startswith("linux"):
+            self.assertGreater(m["rss_mb"], 0)
+        self.assertEqual(m["trace_dropped"], 0)
+        home = os.path.basename(os.path.expanduser("~"))
+        text = json.dumps(recs)
+        self.assertNotIn(self.dir, text)
+        if len(home) > 3:
+            self.assertNotIn(home, text)
 
     def test_digest_stable(self):
         code = r'''

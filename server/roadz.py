@@ -835,6 +835,8 @@ class RoadZ:
         with open(tmp, "wb") as fh:
             fh.write(npz)
         os.replace(tmp, p)
+        if jobtrace.ON:     # (BNGE_JOBTRACE: this cell's file is CIP's, in its "lidar" record)
+            jobtrace.lz_note(cip=True)
         return True
 
     def lidar_root(self):
@@ -886,6 +888,8 @@ class RoadZ:
                 got = self._mem.get(mk)
             if got is not None:
                 return got
+            if jobtrace.ON and src == "lidar":      # (BNGE_JOBTRACE: this cell's "lidar" record, at each exit below)
+                jobtrace.lz_begin(key)
             p = self._path(src, key)
             if p and (os.path.exists(p) or self._cip_fill(src, key, p)):
                 try:
@@ -919,10 +923,14 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz read %s: %s", p, e)
                     got = None
+                    if jobtrace.ON:     # (BNGE_JOBTRACE: why the kept file was not taken: gaps_absent, kept_refused)
+                        jobtrace.lz_note(disk=jobtrace.lz_fault(e))
             short = False
             if got is None and src == "lidar":
                 got = self._short_fit(mk)
                 if got is not None:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "short_fit", got, cdn_only)
                     return got
             if got is None:
                 t0 = time.monotonic()
@@ -939,15 +947,23 @@ class RoadZ:
                         with open(p + ".gaps.json", encoding="utf-8") as fh:
                             got.gaps = [(str(f), tuple(a), tuple(b)) for f, a, b in json.load(fh)]
                         p = None
+                        if jobtrace.ON:
+                            jobtrace.lz_note(src="came")
                 except _NoProduct:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "no_product", None, cdn_only)
                     return None             # (left to the server's prefetch: gap_answers)
                 except Exception as e:      # (a FetchError is a revisit fault already)
                     log.debug("roadz %s %s: %s: %s", src, key, type(e).__name__, e)
                     _tl.failed = e          # (the prefetch's: a 404 ends a want, _pf_loop)
                     import revisit
                     revisit.fault()
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "error", None, cdn_only, jobtrace.lz_fault(e))
                     return None
                 if got is None:
+                    if jobtrace.ON:
+                        jobtrace.lz_end(src, key, "none", None, cdn_only)
                     return None
                 with self._lock:
                     self.stats["cells"] += 1
@@ -985,12 +1001,16 @@ class RoadZ:
                     memo.move_to_end(mk)
                     while len(memo) > MEM_CELLS:
                         memo.popitem(last=False)
+                if jobtrace.ON:
+                    jobtrace.lz_end(src, key, None, got, cdn_only)
                 return got
             with self._lock:
                 self.__dict__.get("_shortfits", {}).pop(mk, None)
                 self._mem[mk] = got
                 while len(self._mem) > MEM_CELLS:
                     self._mem.popitem(last=False)
+            if jobtrace.ON:
+                jobtrace.lz_end(src, key, None, got, cdn_only)
             return got
 
     def _short_fit(self, mk):
@@ -1457,9 +1477,13 @@ class RoadZ:
         lat_c, lon_c = key.center()
         svc = dedom.service_at(lat_c, lon_c) if DE_ON else None
         if svc is not None:     # (Germany: the dedom shards, small files like the CDN's product, read here too)
+            if jobtrace.ON:     # (BNGE_JOBTRACE: the source, in this cell's "lidar" record; also below)
+                jobtrace.lz_note(src="dedom")
             return self._dedom(key, svc)
         parts, cands, names = self.lidar_inputs(key)
         if not names:
+            if jobtrace.ON:
+                jobtrace.lz_note(src="no_lidar")
             return Lines.build([], corrected=True)
         if parts and lidarz.enabled():
             # (a read would follow: the builder's answer for exactly these inputs first, lidarz.py; a miss reads here)
@@ -1468,6 +1492,8 @@ class RoadZ:
                 return got
         if parts and cdn_only:
             raise _NoProduct(str(key))
+        if jobtrace.ON:     # (the raw fallback: the point clouds read here)
+            jobtrace.lz_note(src="raw")
         lat_c, lon_c = key.center()
         frame = geodesy.EnuFrame(lat_c, lon_c)
         nb = len(parts)
@@ -2015,7 +2041,8 @@ class RoadZ:
                 t.join(max(0.0, t0 + max(wait, lidarz.WAIT_S) - time.monotonic()))
             if jobtrace.ON:     # (BNGE_JOBTRACE: this thread's wait for the cells' reads, in its plan / job frames)
                 jobtrace.wait("lidar_join", time.monotonic() - tj, src=src, n=len(threads), cdn=len(cdn),
-                              late=sum(1 for t in threads + cdn if t.is_alive()))
+                              late=sum(1 for t in threads + cdn if t.is_alive()),
+                              late_cells=jobtrace.late_cells(threads + cdn))
             for key in todo:
                 if str(key) in short and done.get(str(key)) is None:
                     # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a

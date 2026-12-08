@@ -100,6 +100,38 @@ class JobTraceToolTest(unittest.TestCase):
             self.assertEqual(got["unreadable"], 1)
             self.assertEqual(jt.main([d, "--run", "nope"]), 2)
 
+    def test_lidar_outcomes_blocks_and_memory(self):
+        """(slice 2) lidar cells by outcome and reason, late cells, product blocks, the memory census; the slot
+        timelines still reconcile with these records among them."""
+        recs = scenario() + [
+            rec("lidar", 300, 2.0, 10, cell="14_1_2", outcome="cdn", cdn="accepted", s=0.2),
+            rec("lidar", 300, 2.1, 11, cell="14_1_3", outcome="raw", cdn="block_refused_signature", s=3.0),
+            rec("lidar", 300, 2.2, 12, cell="14_1_4", outcome="disk", kept="refused_dem", disk="kept_refused"),
+            rec("lidar", 300, 2.3, 13, cell="14_1_5", outcome="disk", disk="gaps_absent"),
+            rec("wait", 300, 2.4, 14, kind="lidar_join", s=2.0, late=1, late_cells=["14_1_3"]),
+            rec("lzblock", 300, 1.5, 15, what="lidarz", bx=1, by=2, outcome="refused_signature"),
+            rec("mem", 100, 0.5, 20, rss_mb=900.0, anon_mb=700.0, plan_cells=0, py_blocks=10, trace_dropped=0),
+            rec("mem", 100, 30.5, 21, rss_mb=1500.0, anon_mb=1200.0, plan_cells=40, py_blocks=20, trace_dropped=0),
+            rec("mem", 100, 60.5, 22, rss_mb=1400.0, anon_mb=1100.0, plan_cells=35, py_blocks=18, trace_dropped=2),
+        ]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        li = a["totals"]["lidar"]
+        self.assertEqual(li["outcome"], {"disk": 2, "cdn": 1, "raw": 1})
+        self.assertEqual(li["cdn"], {"accepted": 1, "block_refused_signature": 1})
+        self.assertEqual(li["kept"], {"refused_dem": 1})
+        self.assertEqual(li["disk"], {"kept_refused": 1, "gaps_absent": 1})
+        self.assertEqual(a["totals"]["lidar_late"]["top"], {"14_1_3": 1})
+        self.assertEqual(a["totals"]["lzblock"], {"lidarz:refused_signature": 1})
+        m = a["totals"]["mem"]
+        self.assertEqual((m["n"], m["rss_first"], m["rss_last"], m["rss_peak"]), (3, 900.0, 1400.0, 1500.0))
+        self.assertEqual((m["plan_cells_peak"], m["py_blocks_last"], m["trace_dropped"]), (40.0, 18, 2))
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("lidar cells:", buf.getvalue())
+        self.assertIn("memory census: 3 records", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

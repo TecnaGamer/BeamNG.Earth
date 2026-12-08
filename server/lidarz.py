@@ -53,6 +53,7 @@ import numpy as np
 
 import decisions
 import fast
+import jobtrace
 import mapcells
 
 log = logging.getLogger("earthd.lidarz")
@@ -233,23 +234,34 @@ def kept_ok(rz, key, lines):
     """May a CDN cell kept on disk (its lines as loaded, with their identity lines.lidarz) stand for cell key now? The
     product on, the same lkey, the same inputs from this server's map, the same DEM heights where the builder read
     them, and the record's lines those on disk. Never raises."""
+    why = _kept_why(rz, key, lines)
+    if jobtrace.ON:         # (BNGE_JOBTRACE: why, in this cell's "lidar" record)
+        jobtrace.lz_note(kept=why)
+    return why == "kept"
+
+
+def _kept_why(rz, key, lines):
+    """kept_ok's checks in their order: "kept", or the first that failed (off, refused_lkey, no_inputs,
+    refused_inputs, refused_lines, refused_dem, error). The DEM replay runs only past the lines, as before."""
     try:
         if not enabled():
-            return False
+            return "off"
         vk, ikey, rec = lines.lidarz
         if vk != lkey()[0]:
-            return False
+            return "refused_lkey"
         parts, cands, names = rz.lidar_inputs(key)
         if not parts or not names:
-            return False
+            return "no_inputs"
         k = (int(key[0]), int(key[1]), int(key[2]))
         if ikey != item_key(k, inputs_digest(key, parts, cands, names)):
-            return False
+            return "refused_inputs"
         got, dem, calls, samples = decode(rec)
-        return same_lines(got, lines) and dem_replay(rz, calls, samples) == dem
+        if not same_lines(got, lines):
+            return "refused_lines"
+        return "kept" if dem_replay(rz, calls, samples) == dem else "refused_dem"
     except Exception as e:
         log.info("lidarz: kept cell %s: %s: %s", key, type(e).__name__, e)
-        return False
+        return "error"
 
 
 class Store(decisions.Store):
@@ -278,18 +290,25 @@ class Store(decisions.Store):
         got = self.block(vk, vkb, bx, by, fetch)
         if got is None:
             self._count("misses")
+            if jobtrace.ON:     # (BNGE_JOBTRACE: why there is no block, its last download's refusal if any)
+                jobtrace.lz_note(cdn=jobtrace.lz_block_why(self.WHAT, vk, bx, by))
             return None
         ks = self.keys(vk, bx, by, got)
         if ikey not in ks:
             if any(base_key(k) == base_key(ikey) for k in ks):
                 self._count("stale")        # (built from other inputs: another map's bridges or candidates)
             self._count("misses")
+            if jobtrace.ON:     # (BNGE_JOBTRACE: the block has no section for this cell, or one of other inputs)
+                jobtrace.lz_note(cdn="item_other_inputs" if any(base_key(k) == base_key(ikey) for k in ks)
+                                 else "item_absent")
             return None
         try:
             return fast._ef.dec_block_item(got[1], ikey, domain=self.DOMAIN)
         except ValueError as e:         # (a damaged file on disk: dropped, read here)
             log.warning("lidarz: block %s/%s: %s", bx, by, e)
             self._drop(vk, bx, by, got[0])
+            if jobtrace.ON:
+                jobtrace.lz_note(cdn="item_damaged")
             return None
 
 
@@ -313,6 +332,8 @@ def cell(rz, key, parts, cands, names, fetch=True):
         cache_dir = os.path.dirname(os.path.dirname(rz.dir))     # (<cache>/roadz/v<VERSION>)
         k = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
         if k.z != CELL_Z:
+            if jobtrace.ON:
+                jobtrace.lz_note(cdn="other_z")
             return None
         s = store_for(cache_dir)
         ikey = item_key((k.z, k.x, k.y), inputs_digest(k, parts, cands, names))
@@ -323,13 +344,19 @@ def cell(rz, key, parts, cands, names, fetch=True):
         if dem != dem_replay(rz, calls, samples):
             s._count("dem")             # (our DEM is not the builder's there: measured here)
             log.info("lidarz: cell %s: the DEM differs from the builder's: the lidar read here", k)
+            if jobtrace.ON:
+                jobtrace.lz_note(cdn="refused_dem")
             return None
         s._count("hits")
         got.lidarz = (lkey()[0], ikey, bytes(data))     # (its identity, kept with it on disk: keep)
         log.debug("lidarz: cell %s from the CDN: %d lines, %d stretches", k, len(got), len(got.gaps))
+        if jobtrace.ON:
+            jobtrace.lz_note(cdn="accepted", src="cdn")
         return got
     except Exception as e:              # (never in the way: the lidar read here)
         log.info("lidarz: cell %s: %s: %s", key, type(e).__name__, e)
+        if jobtrace.ON:
+            jobtrace.lz_note(cdn="error")
         return None
 
 

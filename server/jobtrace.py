@@ -22,6 +22,26 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
   invalidate  (parent) tiles dropped for rebuilding: cause, n
   net         a network request: host, kind, s, ok, status, bytes
   files       (writer) the bytes of the files a digest named: dg, h, n, changed, missing, cut
+  lidar       a lidar cell resolved here (roadz.RoadZ.lines, a cell not in its memory): cell, outcome, cdn, kept, disk,
+              err, cip, short, cdn_only, s. outcome: kept (a CDN cell kept on disk, still this server's measurement),
+              cip (CIP's answer file), disk (this server's own measurement on disk), cdn (the CDN's product taken),
+              raw (the point clouds read here: the raw fallback), came (another process read them), dedom, no_lidar,
+              short_fit, no_product (left to the prefetch), none, error. cdn: why the CDN's product was or was not
+              taken (lidarz.cell, lidarz.Store.record): accepted, block_absent, block_unavailable,
+              block_refused_signature / _hash / _size, item_absent (the block has no section for the cell),
+              item_other_inputs (built from other inputs), item_damaged, refused_dem, other_z, error. kept: why a
+              kept CDN cell was or was not taken again (lidarz.kept_ok): kept, off, refused_lkey, no_inputs,
+              refused_inputs, refused_lines, refused_dem, error. disk: a kept file's read fault: gaps_absent (the
+              .gaps.json companion missing), kept_refused, or the exception's name
+  lzblock     a product block's download (decisions.Store._fetch, lidarz and decisions): what, bx, by, outcome
+              (fetched, unavailable, refused_signature, refused_hash, refused_size), bytes, s
+  mem         (the server's own process, every CENSUS_S, census_start) rss_mb, anon_mb, file_mb, shmem_mb, swap_mb,
+              hwm_mb (Linux /proc/self/status; Windows: private_mb), threads, py_blocks (the interpreter's live
+              allocated blocks: its live objects, without walking them), gc (generation counts), gc_runs,
+              plan_planners, plan_cells, plan_short (the plan store's), server_mb, processes, limit_mb (memwatch's last
+              check, the whole server), trace_bytes, trace_dropped, duckdb (loaded in this process). Not observed:
+              native allocations apart (glibc's mallinfo2 walks the heap under its arena locks: it could stall the
+              planning threads) and DuckDB's own memory (only a query on a connection gives it); both are in anon_mb
 """
 
 import logging
@@ -330,6 +350,212 @@ def net(get, url, kind, *a):
                                       "status": status if isinstance(status, (int, str)) else None, "bytes": size})
         except Exception:
             pass
+
+
+# ---- lidar cells by outcome (slice 2): one "lidar" record per cell roadz.RoadZ.lines resolves, its reasons noted on
+# this thread by the code it passes through (lz_note), written at its exit (lz_end). Nothing here changes a decision.
+
+_lz = threading.local()
+_lz_bad = {}                    # (what, version key, bx, by) -> the last refusal of that block's download (lz_block)
+LZ_BAD_MAX = 4096
+
+
+def lz_begin(key):
+    """(roadz.lines, a lidar cell not in its memory) this thread's cell record begins."""
+    try:
+        _lz.d = {"key": key, "t": time.perf_counter()}
+    except Exception:
+        pass
+
+
+def lz_note(**kw):
+    """A reason for the cell this thread is resolving (none open: nothing)."""
+    try:
+        d = getattr(_lz, "d", None)
+        if d is not None:
+            d.update(kw)
+    except Exception:
+        pass
+
+
+def lz_fault(e):
+    """A cell read's exception as its record names it: gaps_absent (the .gaps.json companion missing), kept_refused
+    (a kept CDN cell refused: lidarz.kept_ok), else the exception's name."""
+    try:
+        if isinstance(e, FileNotFoundError) and str(getattr(e, "filename", "") or "").endswith(".gaps.json"):
+            return "gaps_absent"
+        d = getattr(_lz, "d", None)
+        if isinstance(e, ValueError) and d is not None and d.get("kept") not in (None, "kept"):
+            return "kept_refused"
+        return type(e).__name__
+    except Exception:
+        return "?"
+
+
+def lz_end(src, key, outcome=None, got=None, cdn_only=False, err=None):
+    """(roadz.lines, each exit past lz_begin) the cell's "lidar" record. outcome None: from the notes (the source the
+    read path named, else the kept file's kind)."""
+    try:
+        d = getattr(_lz, "d", None)
+        _lz.d = None
+        if d is None or src != "lidar" or d.get("key") != key:
+            return
+        if outcome is None:
+            outcome = d.get("src") or ("kept" if d.get("kept") == "kept" else "cip" if d.get("cip") else "disk")
+        emit("lidar", cell=cell_name(key), outcome=outcome, cdn=d.get("cdn"), kept=d.get("kept"), disk=d.get("disk"),
+             err=err, cip=bool(d.get("cip")), short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
+             s=round(time.perf_counter() - d["t"], 4))
+    except Exception:
+        pass
+
+
+def lz_block(what, vk, bx, by, e, n=None, secs=None):
+    """(decisions.Store._fetch) a product block's download: its "lzblock" record, and a refusal kept for the cells
+    that then find no block (lz_block_why). e: the exception that refused it, None when it was taken."""
+    try:
+        if e is None:
+            out = "fetched"
+        elif not isinstance(e, ValueError):
+            out = "unavailable"
+        else:
+            m = str(e)
+            out = ("refused_size" if m.endswith(" bytes") else "refused_hash" if "not the file its name holds" in m
+                   else "refused_signature")    # (dec_verify_block: the signature, or a block it cannot read)
+        k = (str(what), str(vk), int(bx), int(by))
+        if e is None:
+            _lz_bad.pop(k, None)
+        else:
+            if len(_lz_bad) >= LZ_BAD_MAX:
+                _lz_bad.clear()
+            _lz_bad[k] = out
+        emit("lzblock", what=str(what), bx=int(bx), by=int(by), outcome=out, bytes=n,
+             s=round(float(secs), 4) if secs is not None else None)
+    except Exception:
+        pass
+
+
+def lz_block_why(what, vk, bx, by):
+    """Why a cell found no block: its last download's refusal (block_unavailable, block_refused_*), else
+    block_absent (not in the manifest, no manifest, not on disk, or another thread's download not yet in)."""
+    try:
+        got = _lz_bad.get((str(what), str(vk), int(bx), int(by)))
+        return "block_" + got if got else "block_absent"
+    except Exception:
+        return "block_absent"
+
+
+def late_cells(threads):
+    """(roadz lidar_join) the cells of the read threads still running at the join's end ("z_x_y"), at most 32. A
+    thread's own args (target(key)): read, never changed; a thread ended meanwhile has none."""
+    out = []
+    try:
+        for t in threads:
+            if t.is_alive():
+                a = getattr(t, "_args", None)
+                if a:
+                    out.append(cell_name(a[0]))
+                if len(out) >= 32:
+                    break
+    except Exception:
+        pass
+    return out
+
+
+# ---- the main process's memory census (slice 2): a "mem" record every CENSUS_S from its own daemon thread, started
+# by earthd's main only when the trace is on. Reads only: /proc/self/status, the interpreter's counters, lengths of the
+# plan store's dicts, memwatch's last check (a copy of its state dict, no lock taken). No walk of all objects (gc's
+# get_objects holds the interpreter for the whole walk), no heap walk, no query: nothing it does waits on planning.
+
+CENSUS_S = 30.0
+_STATUS_KEYS = {b"VmRSS": "rss_mb", b"RssAnon": "anon_mb", b"RssFile": "file_mb", b"RssShmem": "shmem_mb",
+                b"VmSwap": "swap_mb", b"VmHWM": "hwm_mb"}
+
+
+def _status_mb():
+    out = {}
+    try:
+        with open("/proc/self/status", "rb") as f:
+            for line in f:
+                k, _, v = line.partition(b":")
+                name = _STATUS_KEYS.get(k)
+                if name:
+                    out[name] = round(int(v.split()[0]) / 1024.0, 1)
+                elif k == b"Threads":
+                    out["threads"] = int(v.split()[0])
+    except Exception:
+        pass
+    if not out:
+        try:
+            budget = sys.modules.get("budget")
+            win = budget._win_memory() if budget is not None else None
+            if win:
+                out["rss_mb"], out["private_mb"] = round(win[0] / 2 ** 20, 1), round(win[1] / 2 ** 20, 1)
+        except Exception:
+            pass
+    return out
+
+
+def census(server=None):
+    """One "mem" record (fields: the module docstring). Never raises."""
+    try:
+        import gc
+        f = _status_mb()
+        f["py_threads"] = threading.active_count()
+        f["py_blocks"] = sys.getallocatedblocks()
+        f["gc"] = list(gc.get_count())
+        f["gc_runs"] = sum(int(s.get("collections", 0)) for s in gc.get_stats())
+        ps = getattr(server, "plan_store", None)
+        planners = getattr(ps, "planners", None)
+        if planners is not None:
+            try:
+                pl = list(planners.values())        # (one C-level copy: no Python code runs between its steps)
+                f["plan_planners"] = len(pl)
+                f["plan_cells"] = sum(len(getattr(p, "cells", ()) or ()) for p in pl)
+                f["plan_short"] = sum(len(getattr(p, "short", ()) or ()) for p in pl)
+            except Exception:
+                pass
+        mw = sys.modules.get("memwatch")
+        st = dict(getattr(mw, "_state", None) or {}) if mw is not None else {}
+        if st:
+            f["server_mb"] = st.get("total")
+            f["processes"] = st.get("processes")
+            f["limit_mb"] = st.get("limit")
+        on, written, dropped = _ef.jobtrace_stats()
+        f["trace_bytes"], f["trace_dropped"] = int(written), int(dropped)
+        f["duckdb"] = "duckdb" in sys.modules
+        _ef.jobtrace_emit("mem", f)
+        return bool(on)
+    except Exception:
+        return True
+
+
+def _census_loop(ref, every):
+    while True:
+        try:
+            if not census(ref()):
+                return              # (the writer is off: its cap reached)
+        except Exception:
+            pass
+        time.sleep(every)
+
+
+def census_start(server, every=None):
+    """(earthd main, the server's own process; the trace on) the census thread: a record at its start and every CENSUS_S
+    after (none on the caller's thread)."""
+    if not ON:
+        return None
+    try:
+        import weakref
+        try:
+            ref = weakref.ref(server)
+        except TypeError:
+            ref = (lambda s: (lambda: s))(server)
+        t = threading.Thread(target=_census_loop, args=(ref, float(every or CENSUS_S)), name="jobtrace-mem",
+                             daemon=True)
+        t.start()
+        return t
+    except Exception:
+        return None
 
 
 _start()

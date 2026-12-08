@@ -14,7 +14,12 @@ Every jt-*.jsonl file under DIR (each one process's; never appended across runs)
   - claims: each wait on a lock by outcome (mine = took the claim: the holder; came = another process's result; local
     = built without it), the holder of each waited lock joined from its "mine" record and its "plan" record by cell;
   - per run totals: jobs by kind, plans (whole / short and why), road geotiles, invalidations by cause, requests per
-    host, dropped / capped records.
+    host, dropped / capped records;
+  - lidar cells by outcome (kept, cip, disk, cdn, raw, came, ...) and why the CDN's product or a kept cell was or was
+    not taken (cdn / kept / disk reasons), the cells still being read past a lidar join ("late"), the product blocks'
+    downloads by outcome (lzblock: fetched, unavailable, refused_*);
+  - the server process's memory census (mem): records, first / last / peak RSS and anonymous MB, peak plan-store
+    cells, the last live-block count and the trace's own dropped records.
 
 Exit status: 0 when every slot pool's timeline reconciles, 1 when one does not, 2 when there is nothing to read.
 """
@@ -187,6 +192,10 @@ def totals(recs, slot_rows):
     geo = {"n": 0, "short": 0, "none": 0, "queue_s": 0.0, "wall_s": 0.0, "stale": 0, "swap": 0, "late": 0}
     inval = collections.Counter()
     lost = collections.Counter()
+    lidar = {k: collections.Counter() for k in ("outcome", "cdn", "kept", "disk")}
+    late = collections.Counter()
+    blocks = collections.Counter()
+    mem = []
     for r in recs:
         ev, pid = r.get("ev"), r.get("pid")
         p = procs.setdefault(pid, {"pool": None, "argv0": None, "root": None})
@@ -226,6 +235,17 @@ def totals(recs, slot_rows):
             inval[str(r.get("cause"))] += int(r.get("n") or 0)
         elif ev in ("dropped", "cap"):
             lost[f"{ev}:{pid}"] += int(r.get("n") or 1)
+        elif ev == "lidar":
+            for k, c in lidar.items():
+                if r.get(k) is not None:
+                    c[str(r.get(k))] += 1
+        elif ev == "wait" and r.get("kind") == "lidar_join":
+            for c in r.get("late_cells") or ():
+                late[str(c)] += 1
+        elif ev == "lzblock":
+            blocks[f"{r.get('what')}:{r.get('outcome')}"] += 1
+        elif ev == "mem":
+            mem.append(r)
     ts = [r["t"] for r in recs if "t" in r]
     plans["short"] = dict(plans["short"].most_common(10))
     rnd = lambda d: {k: (round(v, 3) if isinstance(v, float) else v) for k, v in d.items()}     # noqa: E731
@@ -241,7 +261,23 @@ def totals(recs, slot_rows):
         "invalidate": dict(inval),
         "hosts": {k: rnd(v) for k, v in sorted(hosts.items(), key=lambda kv: -kv[1]["s"])},
         "lost": dict(lost),
+        "lidar": {k: dict(c.most_common()) for k, c in lidar.items()},
+        "lidar_late": {"joins_cells": sum(late.values()), "cells": len(late), "top": dict(late.most_common(10))},
+        "lzblock": dict(sorted(blocks.items())),
+        "mem": _mem(mem),
     }
+
+
+def _mem(recs):
+    """The memory census's summary (the server process's "mem" records, in time order)."""
+    recs = sorted(recs, key=lambda r: r.get("t", 0))
+    if not recs:
+        return {"n": 0}
+    peak = lambda k: max((float(r[k]) for r in recs if isinstance(r.get(k), (int, float))), default=None)  # noqa: E731
+    return {"n": len(recs), "rss_first": recs[0].get("rss_mb"), "rss_last": recs[-1].get("rss_mb"),
+            "rss_peak": peak("rss_mb"), "anon_peak": peak("anon_mb"), "plan_cells_peak": peak("plan_cells"),
+            "py_blocks_last": recs[-1].get("py_blocks"), "server_mb_peak": peak("server_mb"),
+            "trace_dropped": recs[-1].get("trace_dropped")}
 
 
 def analyse(recs, top=20):
@@ -283,6 +319,19 @@ def _print(run, a, out=sys.stdout):
       f"{g['late']} late), queue {g['queue_s']:.1f} s, wall {g['wall_s']:.1f} s; invalidated {t['invalidate']}\n")
     for h, v in list(t["hosts"].items())[:15]:
         w(f"  host {h}: {v['n']} requests, {v['s']:.1f} s, {v['bytes'] / 1e6:.1f} MB, {v['fail']} failed\n")
+    li = t["lidar"]
+    if li["outcome"]:
+        w(f"  lidar cells: {li['outcome']}; cdn {li['cdn']}; kept {li['kept']}; disk {li['disk']}\n")
+    if t["lidar_late"]["cells"]:
+        w(f"  lidar late: {t['lidar_late']['cells']} cells ({t['lidar_late']['joins_cells']} join-cells), "
+          f"most: {t['lidar_late']['top']}\n")
+    if t["lzblock"]:
+        w(f"  product blocks: {t['lzblock']}\n")
+    m = t["mem"]
+    if m["n"]:
+        w(f"  memory census: {m['n']} records, RSS {m['rss_first']} -> {m['rss_last']} MB (peak {m['rss_peak']}, anon "
+          f"peak {m['anon_peak']}), plan cells peak {m['plan_cells_peak']}, live blocks {m['py_blocks_last']}, server "
+          f"peak {m['server_mb_peak']} MB, trace dropped {m['trace_dropped']}\n")
     if t["lost"]:
         w(f"  records lost: {t['lost']}\n")
 
