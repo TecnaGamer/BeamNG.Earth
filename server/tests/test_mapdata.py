@@ -1239,6 +1239,14 @@ class BcCanopyTest(unittest.TestCase):
             dsm._index_path = real
             self.assertTrue(dsm.index_ok(), "read again, kept")
             self.assertEqual(r.bc_canopy(key, None), (None, []))
+            dem._index_path = os.path.join(d, "cut.json.gz")
+            with open(real, "rb") as src, open(dem._index_path, "wb") as dst:
+                dst.write(src.read()[:200])                         # (a cut-short gzip: EOFError)
+            self.assertEqual(r.bc_canopy(key, None), (None, []), "outside the DSM's bounds: no DEM index needed")
+            inside = mapcells.CellKey(14, int((-123.37 + 180) / 360 * 16384), 5665)     # (Victoria, BC)
+            with self.assertRaises(netfetch.FetchError):
+                r.bc_canopy(inside, None)
+            self.assertFalse(dem.index_ok())
 
 
 class StoreLevelTest(unittest.TestCase):

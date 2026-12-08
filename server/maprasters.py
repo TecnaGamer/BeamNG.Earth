@@ -207,13 +207,14 @@ class Rasters:
         if self._bc is None:
             return base, []
         dem, dsm = self._bc
-        for r in (dem, dsm):
+        for r in (dsm, dem):            # (the DSM's bounds first: a cell outside them needs no DEM index)
             if not r.index_ok():        # (once read, kept for the process: no later read can fail)
                 raise netfetch.FetchError(f"LidarBC index unreadable ({r._index_path}): no canopy blend")
-        s, w, n, e = dsm._index()[4]
-        clat, clon = cell_center(cell)
-        if not (s <= clat <= n and w <= clon <= e):
-            return base, []
+            if r is dsm:
+                s, w, n, e = dsm._index()[4]
+                clat, clon = cell_center(cell)
+                if not (s <= clat <= n and w <= clon <= e):
+                    return base, []
         nz = 1 << cell.z
         size = 2 * MERC_HALF / nz
         px = 2 * MERC_HALF / (1 << (CHM_FILE_Z + 15))       # the CHM files' pixel (z17 Web Mercator, 1.194 m)

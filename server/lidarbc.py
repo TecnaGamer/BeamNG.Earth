@@ -94,7 +94,7 @@ class LidarBC:
                         with gzip.open(self._index_path, "rt", encoding="utf-8") as f:
                             doc = json.load(f)
                         files, sheets = doc["files"], doc.get("sheets", [])
-                    except (OSError, ValueError, KeyError) as e:
+                    except (OSError, EOFError, ValueError, KeyError) as e:      # (EOFError: a cut-short gzip)
                         log.warning("LidarBC index unavailable (%s): BC lidar off", e)
                         files = []
                         failed = True
