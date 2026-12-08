@@ -1993,7 +1993,8 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
             # (BNGE_JOBTRACE: the cell threads' records kept in sink, written below once decided: a thread only appends
-            # to a deque, no lock and no write, so nothing of the trace holds it up before its answer; Codex r384 P1 #2)
+            # to a deque, no lock and no write, so nothing of the trace holds it up before its answer; a thread still
+            # running at the close writes its own once its fn has returned, lz_run; Codex r384 P1 #2, round 4)
             sink = jobtrace.LzSink() if jobtrace.ON else None
 
             def start(fn, key, name):

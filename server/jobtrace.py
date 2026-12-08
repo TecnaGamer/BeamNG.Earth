@@ -448,12 +448,15 @@ LZ_BAD_MAX = 4096
 
 class LzSink:
     """(roadz gap_answers, tracing on) its cell threads' records ("lidar", and the "net", "wait" and "lzblock" records
-    made on them: _out): kept by put() until the parent, past its joins and decisions, close()s it and writes them; a
-    put() after that writes what is held itself. No lock: a put() is one deque append and one read of a flag (each
-    atomic), so a cell thread never waits on anything the trace or the parent holds before it publishes its answer,
-    and the trace cannot keep it alive past the join's deadline nor change what is_alive() sees (Codex r384 P1 #2,
-    rounds 2 and 3). Each record is written once: the drain pops (atomic), and an append before close()'s drain is
-    the parent's, one after it sees the flag down and drains itself. At most HELD_MAX held; past it, lost (counted)."""
+    made on them: _out): put() only appends, open or closed, so a cell thread never calls the writer while its cell's
+    work runs (its answer, a block's save, a shared download's release: others wait on those; Codex r384 P1 #2,
+    rounds 2 to 4). The parent, past its joins, decisions and late_cells, close()s it and writes what is held; what a
+    thread holds after that it writes itself at the very end of lz_run, its fn returned (ended()). No lock: a put() is
+    one deque append (atomic), so nothing the trace or the parent holds delays a cell thread, keeps it alive past the
+    join's deadline or changes what is_alive() sees there (ended() of a thread ending before close() reads the flag
+    only). Each record is written once: the drains pop (atomic), and a thread's last append is either before close()
+    lowered the flag (close()'s drain writes it) or seen by its ended() with the flag down (its own drain writes it).
+    At most HELD_MAX held; past it, lost (counted)."""
 
     HELD_MAX = 8192
 
@@ -467,12 +470,15 @@ class LzSink:
             self.lost += 1          # (approximate under races: a count for the join's record, nothing waits on it)
         else:
             self._held.append((ev, f))
-        if not self._open:
-            self._drain()
 
     def close(self):
         self._open = False
         self._drain()
+
+    def ended(self):
+        """(lz_run, its fn returned: nothing of the cell's work left) what close() did not write: written here."""
+        if not self._open:
+            self._drain()
 
     def _drain(self):
         while True:
@@ -493,10 +499,15 @@ def _out(ev, f):
 
 
 def lz_run(sink, fn, key):
-    """(a gap_answers cell thread's target) fn(key) with this thread's "lidar" records going to sink. The thread-local
-    dies with the thread; the parent's inline reads keep none (their records are written at once)."""
+    """(a gap_answers cell thread's target) fn(key) with this thread's records going to sink (appended only); once fn
+    has returned (its answer published, its claims released), what the parent's close() left (the sink closed while
+    it ran) written here. The thread-local dies with the thread; the parent's inline reads keep none (their records
+    are written at once)."""
     _lz.sink = sink
-    fn(key)
+    try:
+        fn(key)
+    finally:
+        sink.ended()
 
 
 def lz_begin(key):

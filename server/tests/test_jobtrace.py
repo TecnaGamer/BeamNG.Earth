@@ -145,7 +145,8 @@ class LidarNotesTest(unittest.TestCase):
 
     def test_cell_thread_records_go_to_the_sink(self):
         """Codex r384 P1 #2 (round 2): a gap_answers cell thread (lz_run) writes nothing itself while the sink is open:
-        its record is appended and written by the parent's close(); a thread putting after close() writes its own."""
+        its record is appended and written by the parent's close(); a thread running after close() writes its own once
+        its fn has returned (round 4: test_late_cell_writes_only_after_its_work)."""
         import threading
         main = threading.get_ident()
         on = []
@@ -338,6 +339,88 @@ class LidarNotesTest(unittest.TestCase):
         for t in ts:
             t.join(10)
         sink.close()
+        cells = [r["cell"] for r in self.got]
+        self.assertEqual(len(cells), 4000)
+        self.assertEqual(len(set(cells)), 4000)
+
+    def test_late_cell_writes_only_after_its_work(self):
+        """Codex r384 r4 P1: a cell thread still running when the parent close()s the sink calls the writer only once
+        its fn has returned: with the writer held (emit blocked), its records made after the close (net, lzblock,
+        wait, lidar) are appended, and its answer and its shared claim's release (what another cell waits on) come
+        through; then it writes each of its records once itself, the ones held before the close by the parent."""
+        import threading
+        import time
+        gate = threading.Event()
+        real = jobtrace.emit
+        jobtrace.emit = lambda ev, **f: (gate.wait(30), self.got.append(dict(f, ev=ev)))
+
+        class EF:
+            def jobtrace_host(self, url):
+                return "h.example"
+
+            def jobtrace_wait(self, kind, secs):
+                pass
+
+            def jobtrace_emit(self, ev, f):
+                raise AssertionError("a cell thread wrote a record itself")
+        ef, jobtrace._ef = jobtrace._ef, EF()
+        closed, answer, released, returned = threading.Event(), {}, threading.Event(), threading.Event()
+        sink = jobtrace.LzSink()
+
+        def cell(k):
+            jobtrace.lz_begin(k)
+            jobtrace.wait("w_lidarz", 0.1, lock="b.lock")       # (held before the close: the parent writes it)
+            closed.wait(10)
+            jobtrace.net(lambda url, kind: type("R", (), {"status": 200, "body": b"xx"})(), "https://h/x", "lidar")
+            jobtrace.lz_block("lidarz", "vk", 1, 2, None, 10, 0.1)
+            released.set()                  # (decisions.Store._download's ev.set(): another cell's wait ends)
+            jobtrace.lz_end("lidar", k, "cdn")
+            answer[str(k)] = [1]            # (gap_answers' done[key])
+            returned.set()
+        try:
+            t = threading.Thread(target=jobtrace.lz_run, args=(sink, cell, (14, 1, 2)), daemon=True)
+            t.start()
+            closer = threading.Thread(target=sink.close, daemon=True)   # (the parent: its drain held by the gate)
+            closer.start()
+            for _ in range(200):
+                if not sink._open:
+                    break
+                time.sleep(0.01)
+            self.assertFalse(sink._open)
+            closed.set()
+            self.assertTrue(released.wait(5), "the claim's release waited on the trace")
+            self.assertTrue(returned.wait(5), "the answer waited on the trace")
+            self.assertEqual(answer, {str((14, 1, 2)): [1]})
+            self.assertEqual(self.got, [], "nothing written while the writer is held")
+            gate.set()
+            t.join(5)
+            closer.join(5)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(sorted(r["ev"] for r in self.got), ["lidar", "lzblock", "net", "wait"], "each once")
+            self.assertEqual(len(sink._held), 0)
+        finally:
+            gate.set()
+            jobtrace._ef = ef
+            jobtrace.emit = real
+
+    def test_sink_threads_racing_close_write_each_record_once(self):
+        """Round 4: lz_run threads ending while the parent close()s: every record written exactly once, with no
+        second close() (a thread's own ended() writes what close() left)."""
+        import threading
+        sink = jobtrace.LzSink()
+        go = threading.Barrier(9)
+
+        def cell(i):
+            go.wait()
+            for n in range(500):
+                sink.put("lidar", {"cell": f"{i}_{n}"})
+        ts = [threading.Thread(target=jobtrace.lz_run, args=(sink, cell, i)) for i in range(8)]
+        for t in ts:
+            t.start()
+        go.wait()
+        sink.close()
+        for t in ts:
+            t.join(10)
         cells = [r["cell"] for r in self.got]
         self.assertEqual(len(cells), 4000)
         self.assertEqual(len(set(cells)), 4000)
