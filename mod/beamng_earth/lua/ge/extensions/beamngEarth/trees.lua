@@ -715,6 +715,10 @@ M.PROP_CLASS = {
 for g in pairs(SE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
 for g in pairs(DE_SIGNS) do M.PROP_CLASS[g] = 'sign' end
 for g in pairs(require('beamngEarth/frFenceAssets')) do M.PROP_CLASS[g] = 'furniture' end
+-- (the regional stop signs the server swaps in for 'stop': the same class, so they scale with it)
+for g in pairs(require('beamngEarth/europeStopAssets')) do M.PROP_CLASS[g] = 'sign' end
+M.PROP_CLASS.stop_arret = 'sign'
+M.PROP_CLASS.stop_dur = 'sign'
 -- each level's factor by class (a class not named: 1.0); 'normal' scales nothing
 M.PROP_SCALE = {
   far = { ground = 1.0, shrub = 1.25, door = 1.25, furniture = 1.5, sign = 1.5, lamp = 1.25 },

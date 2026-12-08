@@ -32,7 +32,7 @@ BeamNG.Earth uses that:
 - `propDistance` (`normal` | `far` | `farther`, default `normal`) should draw the small props farther out: shrubs and
   hedges, doors, street furniture, the signs and signals registered at module load, lamps and poles
   (`trees.PROP_CLASS`, factors `trees.PROP_SCALE`, each cap snapped down to `trees.PROP_LADDER`, never below its base).
-  Ground plants, rocks, talus, town signs, the round speed signs, lamp glow and caps of 1000 m or more keep their caps.
+  Ground plants scale only at `farther` (tufts and ferns 200 m to 250 m). Rocks, talus, town signs, the round speed signs, lamp glow and caps of 1000 m or more keep their caps.
 - Opt-in only: in no quality preset, not on the settings page, the settings file's version stays 5. Set it with
   `beamngEarth_settings.set('propDistance', 'far')` in the console or a prepared settings file; `normal` is the old
   code path (`trees.capsNow` is `trees.GROUP_MAX_M` itself, no added work).

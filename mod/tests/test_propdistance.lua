@@ -122,6 +122,10 @@ T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 400 and trees.cap
 trees.setPropDistance('far')
 T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 300 and trees.capsNow.tuft == 200
   and trees.capsNow.signal == 700, 'far: door 150, hydrant 300, tuft 200 (ground plants 1.0), signal 700')
+T.check(trees.PROP_CLASS.stop_arret == 'sign' and trees.PROP_CLASS.stop_dur == 'sign' and trees.PROP_CLASS.eu_stop_de == 'sign',
+  'regional stop signs classed as signs')
+T.check(trees.capsNow.stop == 400 and trees.capsNow.stop_arret == 400 and trees.capsNow.stop_dur == 400
+  and trees.capsNow.eu_stop_de == 700, 'far: regional stops scale with the stock stop (300 -> 400, 500 -> 700)')
 -- a group registered after the switch (town signs, round speed signs, the talus): its own base cap
 trees.GROUP_MAX_M.test_late = 333
 T.check(trees.capsNow.test_late == 333, 'registered later: its base cap through the registry')
