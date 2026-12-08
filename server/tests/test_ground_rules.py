@@ -176,7 +176,8 @@ class GroundRulesTest(unittest.TestCase):
     def test_a_kept_trees_geotile_is_rebuilt_when_its_verdicts_moved(self):
         # (Codex r384-vegkey r2 P1: the aerial's road surface verdicts of its roads' home cells, any distance away, are
         # checked on the stored geotile as on the cell's file)
-        stored = ({"veg.json": b"[]"}, {"n": 3, "frame": [0, 0, 1, 1], "pivot": [0.0, 0.0], "rs": [["15/1/2"], "rsold"]})
+        stored = ({"veg.json": b"[]"},
+                  {"n": 3, "frame": [0, 0, 1, 1], "pivot": [0.0, 0.0], "rs": [["15/1/2"], "rsold"]})
         built, _ = self._veg_geo_run(stored, "rsold")
         self.assertEqual(built, [], "the same verdicts: the kept one")
         built, kept = self._veg_geo_run(stored, "rsnew")

@@ -213,6 +213,33 @@ class PavementCornerTest(unittest.TestCase):
         self.assertFalse(road[44, 84], "(10, 10) stays free")
 
 
+class PassageTest(unittest.TestCase):
+    """A bus station's drive lanes (busstations.PASSAGE_IDS: found by this process's road jobs, widened after the specs
+    memo): vegetation's specs and corners leave them as the map has them; the road tiles' corners are keyed by them
+    (Codex r384-vegkey r2 P1: the trees followed job order under one key, and a corner from before a lane was found
+    was taken after)."""
+
+    def test_lanes_widened_for_the_roads_not_the_trees(self):
+        import busstations
+        f = crossing(cls="service")
+        with patch.object(busstations, "PASSAGE_IDS", set()), \
+                patch.object(roadcorners, "_CACHE", type(roadcorners._CACHE)()):
+            before = roadcorners._entry([f], frame=FRAME)
+            plain = roads.road_specs(f)[0].width
+            busstations.PASSAGE_IDS.add(str(f.ids[0]))
+            self.assertEqual(roads.road_specs(f)[0].width, busstations.PASSAGE_W_TWOWAY_M)
+            self.assertEqual(roads.road_specs(f, passages=False)[0].width, plain, "vegetation's: as the map has it")
+            self.assertEqual(vegetation.Vegetation(None, None)._specs(f)[0].width, plain)
+            after = roadcorners._entry([f], frame=FRAME)
+            self.assertIsNot(after, before, "a lane found since: not the corner from before")
+            widths = lambda e: sorted(sp.width for _, sp, *_ in e[1])       # noqa: E731
+            self.assertIn(busstations.PASSAGE_W_TWOWAY_M, widths(after))
+            trees = roadcorners._entry([f], frame=FRAME, passages=False)
+            self.assertEqual(set(widths(trees)), {plain})
+            self.assertIs(roadcorners._entry([f], frame=FRAME, passages=False), trees, "kept")
+            busstations.PASSAGE_IDS.add("elsewhere")
+            self.assertIs(roadcorners._entry([f], frame=FRAME, passages=False), trees, "not keyed by them")
+
 class ApplyCutsTest(unittest.TestCase):
     def test_a_cut_left_behind_its_node_ends_the_line_there(self):
         # (the line leaves the cut where it starts behind the node, along -1 m, not across t: its end was extrapolated

@@ -2311,16 +2311,19 @@ def dual_cap(gap, w, lanes=None, other=None):
 
 
 
-def road_specs(feats, urban_fn=None, widths=None, left_hand=False):
+def road_specs(feats, urban_fn=None, widths=None, left_hand=False, passages=True):
     """Per feature: None (left out) or (width m, surface kind). urban_fn(lat, lon) -> bool array (built-up
     land cover), None = rural everywhere; called once for every candidate's points (its cost is per
     call: 2026-10-11, one call per road made 4.4 of a physics block's 6 s). Pure given urban_fn.
-    Remembered on feats (mapdata keeps decoded cells in memory: every tile of a cell asked again)."""
-    return list(_road_specs_kept(feats, urban_fn, widths, left_hand))
+    Remembered on feats (mapdata keeps decoded cells in memory: every tile of a cell asked again). passages False: a
+    bus station's drive lanes not widened (_passage_widths: what this process's road jobs found so far, so not for a
+    product kept by a key without them: vegetation's; Codex r384-vegkey r2 P1)."""
+    return list(_road_specs_kept(feats, urban_fn, widths, left_hand, passages))
 
 
-def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
-    """road_specs' list itself, the one remembered on feats when it was (callers must not change it)."""
+def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False, passages=True):
+    """road_specs' list itself, the one remembered on feats when it was (callers must not change it; passages True:
+    a copy, _passage_widths)."""
     memo = feats.__dict__.setdefault("_road_specs", {})
     import europewalks
     import franceroads
@@ -2368,7 +2371,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             got = memo.setdefault(k, got)
             if towns is not None and len(towns) == len(feats):
                 memo.setdefault(tk, towns)
-    return _passage_widths(feats, list(got))
+    return _passage_widths(feats, list(got)) if passages else got
 
 
 def _passage_widths(feats, specs):

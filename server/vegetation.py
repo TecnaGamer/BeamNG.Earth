@@ -645,7 +645,9 @@ class Vegetation:
         """roads.road_specs of features f as the roads are drawn (the server's land cover and measured widths)."""
         import roads as roadsmod
         try:
-            return roadsmod.road_specs(f, getattr(self.surface, "urban", None), self.widths)
+            # (passages False: a bus station's drive lanes as the map has them; widened by what this process's road
+            # jobs found so far, the trees would follow job order under one key: Codex r384-vegkey r2 P1)
+            return roadsmod.road_specs(f, getattr(self.surface, "urban", None), self.widths, passages=False)
         except Exception as e:          # (the class widths alone; the cell not kept)
             log.debug("vegetation: road specs: %s: %s", type(e).__name__, e)
             self._short()
@@ -1994,7 +1996,7 @@ def _mask_corners(road_cells, masks, chm, bounds, urban=None, widths=None, grow=
     if not cells:
         return
     try:
-        pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow)
+        pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow, passages=False)
     except Exception as e:      # (the roads' masks alone; the cell not kept: the build's scope, Vegetation._load)
         log.debug("vegetation: road corners: %s: %s", type(e).__name__, e)
         revisit.fault(here=True)
@@ -2026,7 +2028,7 @@ def _mask_decks(f, mask, chm, specs):
         return
     if not any(b is not None for b in bspecs):
         return
-    ground = specs(f) if specs is not None else roadsmod.road_specs(f)
+    ground = specs(f) if specs is not None else roadsmod.road_specs(f, passages=False)
     n_r, n_c = mask.shape
     segs, hws = [], []
     for i, b in enumerate(bspecs):
