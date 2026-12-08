@@ -1,7 +1,8 @@
 """Stage 0's opt-in job trace (tq384, ~/bnge-aiops/handoffs/tq384/FINAL.md section 3): BNGE_JOBTRACE=<absolute
 directory> writes one JSON line per event, each process its own new file there (earthfast jobtrace.rs: the record
-format, the buffered writer thread, the size caps, the digests). tools/jobtrace.py reads the files back and reconciles
-the road slots' timelines with the dispatches, claims and finishes.
+format, the buffered writer thread, the size caps, the digests). tools/jobtrace_report.py reads the files back and
+reconciles the road slots' timelines with the dispatches, claims and finishes (not tools/jobtrace.py: a tool run from
+tools/ would import that in place of this module).
 
 Off (unset, the default): ON is False, every hook is one test of it, nothing is imported, opened or started.
 On: nothing here may fail, block or reorder a job: every call below swallows its own errors, the records go to a

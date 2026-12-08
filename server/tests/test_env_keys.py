@@ -89,6 +89,8 @@ NO_OUTPUT = {
     "BNGE_BDTOPO_WAIT": "a wait (when a tile is built, not what)",
     "BNGE_DEM_STATS": "statistics",
     "BNGE_FARTRACE": "a trace",
+    "BNGE_JOBTRACE": "tq384's opt-in job trace (jobtrace.py): records only; no argument, order, lock or output "
+                     "reads it",
     "BNGE_MEMATTR_S": "memory attribution",
     "BNGE_SAMPLE": "a sampling profiler",
     "BNGE_STACK_DUMP_S": "stack dumps",

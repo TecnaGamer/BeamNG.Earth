@@ -1,5 +1,5 @@
-"""tools/jobtrace.py (tq384 stage 0's trace analysis) on synthetic records: both road slots' timelines reconcile with
-their dispatches, jobs and finishes, the slot-seconds parked in plan waits are summed, a waited plan lock is joined
+"""tools/jobtrace_report.py (tq384 stage 0's trace analysis) on synthetic records: both road slots' timelines
+reconcile with their dispatches, jobs and finishes, the slot-seconds parked in plan waits are summed, a waited plan lock is joined
 with its holder's claim and plan, and a dispatch with no job fails the reconciliation."""
 import importlib.util
 import json
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 _spec = importlib.util.spec_from_file_location(
-    "jobtrace_tool", str(Path(__file__).resolve().parents[2] / "tools" / "jobtrace.py"))
+    "jobtrace_tool", str(Path(__file__).resolve().parents[2] / "tools" / "jobtrace_report.py"))
 jt = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(jt)
 

@@ -237,7 +237,7 @@ jobtrace.wait("lidar_join", 0.25, src="lidar")
 jobtrace.once_wait(lambda lock, ready, wait_s, kind, *a: (None, True), "/c/plans/1-2/abc9/14_1_2.npz.lock",
                    None, 1.0, "demand", None, None, None, False)
 jobtrace.end(tok, "plan", cell=jobtrace.cell_name((14, 1, 2)), mine=True)
-def work(a, b):
+def work(a, name, b):
     return a + b
 assert jobtrace.job(work, (14, "tile.a"), {"b": 1}) == 15
 subprocess.run([sys.executable, "-c", "import jobtrace; assert jobtrace.ON; jobtrace.emit('child'); jobtrace.flush(2000)"],
