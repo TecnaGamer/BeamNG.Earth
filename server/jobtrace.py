@@ -417,34 +417,43 @@ _lz_bad = {}                    # (what, version key, bx, by) -> the last refusa
 LZ_BAD_MAX = 4096
 
 
-def lz_begin(key):
-    """(roadz.lines, a lidar cell not in its memory) this thread's cell record begins (a record of this thread still
-    held back, lz_defer, written first)."""
-    try:
-        if getattr(_lz, "ready", None) is not None:
-            lz_flush()
-        _lz.d = {"key": key, "t": time.perf_counter()}
-    except Exception:
-        pass
+class LzSink:
+    """(roadz gap_answers, tracing on) its cell threads' "lidar" records: kept by put() until the parent, past its
+    joins and decisions, close()s it and writes them; a put() after that writes its own. A cell thread therefore only
+    appends (no record is written on it before it publishes its answer, and nothing after), so the trace cannot keep
+    it alive past the join's deadline nor change what is_alive() sees (Codex r384 P1 #2, round 2)."""
 
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._held = []
+        self._open = True
 
-def lz_defer():
-    """(roadz gap_answers' cell threads, before their lines call) this thread's "lidar" record is held back at
-    lz_end and written by lz_flush, which the thread calls once it has published its answer (done / short): the
-    record's making never delays an answer the join waits for (Codex r384 P1 #2)."""
-    try:
-        _lz.defer = True
-    except Exception:
-        pass
+    def put(self, f):
+        with self._lock:
+            if self._open:
+                self._held.append(f)
+                return
+        emit("lidar", **f)
 
-
-def lz_flush():
-    """This thread's held "lidar" record written, if any."""
-    try:
-        f = getattr(_lz, "ready", None)
-        _lz.ready = None
-        if f is not None:
+    def close(self):
+        with self._lock:
+            self._open = False
+            held, self._held = self._held, []
+        for f in held:
             emit("lidar", **f)
+
+
+def lz_run(sink, fn, key):
+    """(a gap_answers cell thread's target) fn(key) with this thread's "lidar" records going to sink. The thread-local
+    dies with the thread; the parent's inline reads keep none (their records are written at once)."""
+    _lz.sink = sink
+    fn(key)
+
+
+def lz_begin(key):
+    """(roadz.lines, a lidar cell not in its memory) this thread's cell record begins."""
+    try:
+        _lz.d = {"key": key, "t": time.perf_counter()}
     except Exception:
         pass
 
@@ -483,12 +492,15 @@ def lz_end(src, key, outcome=None, got=None, cdn_only=False, err=None):
             return
         if outcome is None:
             outcome = d.get("src") or ("kept" if d.get("kept") == "kept" else "cip" if d.get("cip") else "disk")
-        _lz.ready = dict(cell=cell_name(key), outcome=outcome, cdn=d.get("cdn"), kept=d.get("kept"),
-                         disk=d.get("disk"), err=err, cip=bool(d.get("cip")),
-                         short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
-                         s=round(time.perf_counter() - d["t"], 4))
-        if not getattr(_lz, "defer", False):
-            lz_flush()
+        f = dict(cell=cell_name(key), outcome=outcome, cdn=d.get("cdn"), kept=d.get("kept"),
+                 disk=d.get("disk"), err=err, cip=bool(d.get("cip")),
+                 short=bool(getattr(got, "short", False)), cdn_only=bool(cdn_only),
+                 s=round(time.perf_counter() - d["t"], 4))
+        sink = getattr(_lz, "sink", None)
+        if sink is not None:
+            sink.put(f)
+        else:
+            emit("lidar", **f)
     except Exception:
         pass
 

@@ -134,46 +134,64 @@ class LidarNotesTest(unittest.TestCase):
         self._emit = jobtrace.emit
         jobtrace.emit = lambda ev, **f: self.got.append(dict(f, ev=ev))
         jobtrace._lz.d = None
-        jobtrace._lz.ready = None
-        jobtrace._lz.defer = False
+        jobtrace._lz.sink = None
         jobtrace._lz_bad.clear()
 
     def tearDown(self):
         jobtrace.emit = self._emit
         jobtrace._lz.d = None
-        jobtrace._lz.ready = None
-        jobtrace._lz.defer = False
+        jobtrace._lz.sink = None
         jobtrace._lz_bad.clear()
 
-    def test_deferred_record_written_after_the_publish(self):
-        """Codex r384 P1 #2: a gap_answers cell thread's record is held at lz_end, written by its lz_flush (after the
-        thread published its answer), and a held record is never lost: the next lz_begin on the thread writes it."""
+    def test_cell_thread_records_go_to_the_sink(self):
+        """Codex r384 P1 #2 (round 2): a gap_answers cell thread (lz_run) writes nothing itself while the sink is open:
+        its record is appended and written by the parent's close(); a thread putting after close() writes its own."""
+        import threading
+        main = threading.get_ident()
+        on = []
+        real = jobtrace.emit
+        jobtrace.emit = lambda ev, **f: (on.append(threading.get_ident()), real(ev, **f))
+        sink = jobtrace.LzSink()
+
+        def cell(k):
+            jobtrace.lz_begin(k)
+            jobtrace.lz_end("lidar", k, "raw")
+        t = threading.Thread(target=jobtrace.lz_run, args=(sink, cell, (14, 1, 2)))
+        t.start()
+        t.join(5)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(self.got, [], "held in the sink while it is open")
+        sink.close()
+        self.assertEqual([r["outcome"] for r in self.got], ["raw"])
+        self.assertEqual(on, [main], "written on the parent")
+        t = threading.Thread(target=jobtrace.lz_run, args=(sink, cell, (14, 1, 3)))
+        t.start()
+        t.join(5)
+        self.assertEqual(len(self.got), 2, "a late thread (sink closed) writes its own")
+        sink.close()
+        self.assertEqual(len(self.got), 2, "written once")
+
+    def test_no_held_state_on_the_parent(self):
+        """Codex r384 P2 (round 2): an inline read on the parent thread (gap_answers' prefetched build) leaves no
+        state behind: this thread's next record is written at once."""
         k = (14, 1, 2)
-        jobtrace.lz_defer()
         jobtrace.lz_begin(k)
         jobtrace.lz_end("lidar", k, "raw")
-        self.assertEqual(self.got, [], "held back until the answer is published")
-        jobtrace.lz_flush()
-        self.assertEqual([r["outcome"] for r in self.got], ["raw"])
-        jobtrace.lz_flush()
-        self.assertEqual(len(self.got), 1, "written once")
-        jobtrace.lz_begin(k)
-        jobtrace.lz_end("lidar", k, "cdn")
-        jobtrace.lz_begin((14, 1, 3))           # (no flush between: the held one written first)
-        self.assertEqual([r["outcome"] for r in self.got], ["raw", "cdn"])
+        self.assertEqual(len(self.got), 1)
+        self.assertIsNone(getattr(jobtrace._lz, "sink", None))
+        self.assertFalse(hasattr(jobtrace, "lz_defer"))
 
-    def test_gap_answers_threads_publish_before_their_record(self):
-        """roadz gap_answers' build / from_cdn: held records (lz_defer), written after the cell's answer is in done."""
+    def test_gap_answers_threads_do_no_trace_work(self):
+        """roadz gap_answers' build / from_cdn: no trace call in them (no work after the answer is published); the
+        threads start through lz_run with the sink, closed after the decisions."""
         import roadz
         with open(roadz.__file__, encoding="utf-8") as f:
             src = f.read()
-        build = src[src.index("def build(key):"):src.index("def from_cdn(key):")]
-        cdn = src[src.index("def from_cdn(key):"):src.index("threads, cdn = [], []")]
-        for name, body in (("build", build), ("from_cdn", cdn)):
-            self.assertLess(body.index("jobtrace.lz_defer()"), body.index("self.lines("), name)
-            self.assertLess(body.rindex("done[str(key)]"), body.index("jobtrace.lz_flush()"), name)
-            self.assertIn("finally:", body[body.rindex("done[str(key)]"):], name)
+        body = src[src.index("def build(key):"):src.index("sink = jobtrace.LzSink()")]
+        self.assertNotIn("jobtrace", body)
+        self.assertIn("target=jobtrace.lz_run, args=(sink, fn, key)", src)
         join = src[src.index("tje = time.monotonic()"):]
+        self.assertLess(join.index("self._decide("), join.index("sink.close()"), "the sink closed after the decisions")
         self.assertLess(join.index("self._decide("), join.index('jobtrace.wait("lidar_join"'),
                         "the join's record made after the decisions")
 

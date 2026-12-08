@@ -1970,8 +1970,6 @@ class RoadZ:
             done, short = {}, set()
 
             def build(key):
-                if jobtrace.ON:     # (BNGE_JOBTRACE: this cell's "lidar" record written after its publish, below)
-                    jobtrace.lz_defer()
                 try:
                     ln = self.lines(src, key)
                     if getattr(ln, "short", False):
@@ -1985,12 +1983,7 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz %s gaps %s: %s: %s", src, key, type(e).__name__, e)
                     done[str(key)] = None
-                finally:
-                    if jobtrace.ON:     # (after done / short: the record's writing never pushes an answer past the
-                        jobtrace.lz_flush()     # join's deadline; Codex r384 P1 #2)
             def from_cdn(key):
-                if jobtrace.ON:
-                    jobtrace.lz_defer()
                 try:
                     ln = self.lines(src, key, cdn_only=True)
                     if getattr(ln, "short", False):
@@ -1999,9 +1992,17 @@ class RoadZ:
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
-                finally:
-                    if jobtrace.ON:
-                        jobtrace.lz_flush()
+            # (BNGE_JOBTRACE: the cell threads' "lidar" records kept in sink, written below once decided: a thread only
+            # appends, so nothing of the trace runs on it after its answer; Codex r384 P1 #2)
+            sink = jobtrace.LzSink() if jobtrace.ON else None
+
+            def start(fn, key, name):
+                if sink is None:
+                    t = threading.Thread(target=fn, args=(key,), name=name, daemon=True)
+                else:
+                    t = threading.Thread(target=jobtrace.lz_run, args=(sink, fn, key), name=name, daemon=True)
+                t.start()
+                return t
             threads, cdn = [], []
             t0 = time.monotonic()
             pre = prefetched()      # (the server's prefetch reads them: taken only when on disk, PREFETCHED_WAIT_S)
@@ -2016,9 +2017,7 @@ class RoadZ:
                             # (a kept CDN cell is checked first, lidarz.kept_ok: its DEM reads may download tiles and a
                             # dropped one asks the CDN again, so on a thread with the same wait as a CDN read, the rule
                             # past it; Codex review of 1b5ba25e)
-                            t = threading.Thread(target=from_cdn, args=(key,), name="roadz-lidarz", daemon=True)
-                            t.start()
-                            cdn.append(t)
+                            cdn.append(start(from_cdn, key, "roadz-lidarz"))
                         else:
                             # (a read of the files on disk, at once; with the product off a kept CDN cell fails its
                             # check at once and, in this planning process, is no point-cloud read: lines)
@@ -2028,15 +2027,11 @@ class RoadZ:
                     if src == "lidar" and lidarz.enabled():
                         # (the builder's answer from the CDN: a block read, not the point clouds; lidarz.WAIT_S at
                         # most, then the rule as before while the prefetch reads it)
-                        t = threading.Thread(target=from_cdn, args=(key,), name="roadz-lidarz", daemon=True)
-                        t.start()
-                        cdn.append(t)
+                        cdn.append(start(from_cdn, key, "roadz-lidarz"))
                         continue
                     if PREFETCHED_WAIT_S <= 0:
                         continue            # (the rule for the run: planned again once the lidar is in, LateWork)
-                t = threading.Thread(target=build, args=(key,), name="roadz-gaps", daemon=True)
-                t.start()
-                threads.append(t)
+                threads.append(start(build, key, "roadz-gaps"))
             if pre:
                 wait = PREFETCHED_WAIT_S
             else:
@@ -2074,6 +2069,8 @@ class RoadZ:
                 out[key] = got
             if jobtrace.ON:     # (this thread's wait for the cells' reads, in its plan / job frames; late: the read
                 late, cells = jobtrace.late_cells(threads + cdn)    # threads still running once decided, one scan)
+                if sink is not None:
+                    sink.close()
                 jobtrace.wait("lidar_join", tje - tj, src=src, n=len(threads), cdn=len(cdn), late=late,
                               late_cells=cells, ago=round(time.monotonic() - tje, 4))    # (ago: its end before t)
         return out
