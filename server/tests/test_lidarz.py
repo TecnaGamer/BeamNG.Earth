@@ -654,12 +654,14 @@ class BuilderLkeyTest(unittest.TestCase):
             key = os.path.join(d, "seed")
             with open(key, "w") as f:
                 f.write(SEED.hex() + "\n")
-            # (the release unset, as on the builder; no job trace files; HOME a temp folder, the runner's user
-            # site-packages kept)
-            import site
-            env = {k: v for k, v in os.environ.items() if k != "BNGE_DEM_CDN" and not k.startswith("BNGE_JOBTRACE")}
-            env.update(HOME=d, TMPDIR=d, PYTHONUSERBASE=site.getuserbase())
-            p = subprocess.run([sys.executable, "-B", "-c", BUILDER_LKEYS, str(here.parents[1]),
+            # (the release unset, as on the builder; no job trace, TLS key log or bytecode written; temporary files in
+            # d; HOME and this interpreter's flags as the runner's, so the same packages are imported)
+            drop = ("BNGE_DEM_CDN", "SSLKEYLOGFILE")
+            env = {k: v for k, v in os.environ.items() if k not in drop and not k.startswith("BNGE_JOBTRACE")}
+            env.update(TMPDIR=d, PYTHONDONTWRITEBYTECODE="1")
+            flags = ["-I"] if sys.flags.isolated else ((["-E"] if sys.flags.ignore_environment else [])
+                                                       + (["-s"] if sys.flags.no_user_site else []))
+            p = subprocess.run([sys.executable, "-B", *flags, "-c", BUILDER_LKEYS, str(here.parents[1]),
                                 str(here.parents[2] / "tools"), cache, os.path.join(d, "out"), key],
                                env=env, cwd=d, capture_output=True, text=True, timeout=300)
             self.assertEqual(p.returncode, 0, p.stderr[-3000:])
