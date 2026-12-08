@@ -373,10 +373,25 @@ class SurfacePartition(unittest.TestCase):
         # (trimmed at the piece's edge: no double surface); a ramp that leaves the main line inside the piece and
         # runs beside it is still left out there (the piece's lanes are its own: no doubled band).
         rows, bounds = piece(kinds=(1, 1))
-        roads = [(np.array([[-100., 1.5], [200., 1.5]]), 4.5),                 # the express main line
-                 (np.array([[-100., -6.], [200., -6.]]), 5.0),                  # the local carriageway
-                 (np.array([[30., 3.], [40., 8.5]]), 3.0),                      # a ramp leaving the main line,
-                 (np.array([[40., 8.5], [200., 8.5]]), 3.0)]                    # mapped as two ways
+        base = [(np.array([[-100., 1.5], [200., 1.5]]), 4.5),                  # the express main line
+                (np.array([[-100., -6.], [200., -6.]]), 5.0)]                   # the local carriageway
+        on = (np.array([[40., 8.5], [200., 8.5]]), 3.0)                         # the ramp's part beside the piece
+        cases = {
+            "one way": base + [(np.array([[30., 3.], [40., 8.5], [200., 8.5]]), 3.0)],
+            "two ways": base + [(np.array([[30., 3.], [40., 8.5]]), 3.0), on],
+            # (a third way where the two meet: a fork; and a bend over 45 degrees there: Codex r2)
+            "fork": base + [(np.array([[30., 3.], [40., 8.5]]), 3.0), on, (np.array([[40., 8.5], [40., 60.]]), 3.0)],
+            "bend": base + [(np.array([[36., 1.], [40., 8.5]]), 3.0), on],
+            # (a connector far past the piece joining the ramp's end to the local carriageway's: the local lanes
+            # stay the local road's, in every tile, whether it holds the connector or not; Codex r2)
+            "far connector": base + [(np.array([[30., 3.], [40., 8.5]]), 3.0), on,
+                                     (np.array([[200., 8.5], [230., 8.5], [245., 1.], [230., -6.], [200., -6.]]), 3.0)],
+        }
+        for name, roads in cases.items():
+            with self.subTest(name):
+                self._parallel_case(rows, bounds, roads)
+
+    def _parallel_case(self, rows, bounds, roads):
         g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))], roads=roads))
         self.assertEqual(g["kept"], [0])
         v, tri, owner = g["mesh"]["v"], g["mesh"]["tri"], g["mesh"]["owner"]
@@ -409,11 +424,14 @@ class SurfacePartition(unittest.TestCase):
         m = g["mesh"]
         tri = m["tri"][m["owner"] == -2]
         a, b, c = (m["v"][tri[:, k]] for k in range(3))
-        x, y = 99.27, -10.17
         d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
-        u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
-        w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
-        self.assertFalse(((u >= 0) & (w >= 0) & (1 - u - w >= 0)).any())
+
+        def on_ramp(x, y):
+            u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+            w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
+            return ((u >= 0) & (w >= 0) & (1 - u - w >= 0)).any()
+        self.assertFalse(on_ramp(99.27, -10.17))        # beside the branch lane: the piece's
+        self.assertTrue(on_ramp(200.13, -10.21))        # past the piece: the ramp is there
 
     def test_ramp_preserves_the_nose_and_rejoins_its_mapped_line(self):
         kinds = (1, 2, 3)

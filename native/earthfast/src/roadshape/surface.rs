@@ -17,8 +17,9 @@
 //! - a piece's rows whose main point lies inside an earlier piece's outline, or on a structure (a bridge / tunnel of
 //!   the same direction), are trimmed (the longest run of rows outside kept; under 3 rows: the piece is dropped);
 //! - a road is cut where it crosses a piece's end row (carried END_EXT m past the piece's edges; a road of the piece's
-//!   direction) and, if the piece carries it (a part of its chain enters the piece's final outline or is taken by
-//!   a run at an end weld), where it enters that outline widened by ROAD_CLEAR x its half width; its stretches inside left out (a road the piece does
+//!   direction) and, if the piece carries it (its line enters the piece's final outline, a run takes it at an end
+//!   weld, or it meets such a part end to end at the piece), where it enters that outline widened by ROAD_CLEAR x
+//!   its half width; its stretches inside left out (a road the piece does
 //!   not carry, a parallel carriageway, is trimmed at the piece by the partition instead); the cut is a row of the
 //!   road's own (its point, the segment's normal); two roads meeting end to end share a mitred row;
 //! - each piece END is welded to what goes on: the cut rows of the roads crossing it (each road's edges to the strips
@@ -592,27 +593,32 @@ fn joints(roads: &mut [Line]) {
     for (i, e, nn) in set { roads[i].ends[e] = Some(nn); }
 }
 
-/// Each road's chain: the smallest index of the roads joined to it end to end by joints()'s rule (one point within
-/// JOINT_M, going on within 45 degrees, no third road there), transitively.
-fn chain_ids(roads: &[Line]) -> Vec<usize> {
+/// Road parts meeting end to end: (i, j, the meeting point) for i < j with an end of each within JOINT_M of the
+/// other's (any angle, any number of parts there: a fork too), in index order.
+fn end_joints(roads: &[Line]) -> Vec<(usize, usize, P2)> {
     const JOINT_M: f64 = 0.01;
-    let mut ends: Vec<(usize, P2, P2)> = Vec::new();     // (road, point, direction into the road)
+    let mut ends: Vec<(P2, usize)> = Vec::new();
     for (i, r) in roads.iter().enumerate() {
-        let m = r.p.len();
-        if m < 2 { continue; }
-        ends.push((i, r.p[0], r.dir(0)));
-        ends.push((i, r.p[m - 1], mul(r.dir(m - 2), -1.0)));
+        if r.p.len() < 2 { continue; }
+        ends.push((r.p[0], i));
+        ends.push((r.p[r.p.len() - 1], i));
     }
-    let mut id: Vec<usize> = (0..roads.len()).collect();
-    fn root(id: &mut [usize], mut i: usize) -> usize { while id[i] != i { id[i] = id[id[i]]; i = id[i]; } i }
-    for a in 0..ends.len() {
-        let (i, p, d) = ends[a];
-        let near: Vec<usize> = (0..ends.len()).filter(|&b| b != a && ends[b].0 != i && norm(sub(p, ends[b].1)) <= JOINT_M).collect();
-        if near.len() != 1 || dot(d, ends[near[0]].2) >= -0.7 { continue; }
-        let (x, y) = (root(&mut id, i), root(&mut id, ends[near[0]].0));
-        if x != y { let (lo, hi) = if x < y { (x, y) } else { (y, x) }; id[hi] = lo; }
+    // (a sweep along x, sorted by x, y, road: no hashing)
+    ends.sort_by(|a, b| a.0[0].total_cmp(&b.0[0]).then(a.0[1].total_cmp(&b.0[1])).then(a.1.cmp(&b.1)));
+    let mut out: Vec<(usize, usize, P2)> = Vec::new();
+    for k in 0..ends.len() {
+        let (p, i) = ends[k];
+        for &(q, j) in &ends[k + 1..] {
+            if q[0] - p[0] > JOINT_M { break; }
+            if i != j && norm(sub(p, q)) <= JOINT_M {
+                let (lo, hi) = if i < j { (i, j) } else { (j, i) };
+                out.push((lo, hi, if i < j { p } else { q }));
+            }
+        }
     }
-    (0..roads.len()).map(|i| root(&mut id, i)).collect()
+    out.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2[0].total_cmp(&b.2[0])).then(a.2[1].total_cmp(&b.2[1])));
+    out.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
+    out
 }
 
 #[allow(clippy::type_complexity)]
@@ -999,10 +1005,12 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
     // the cuts)
     let spans = junction::build(roads, &kept, &crossings, &mut mesh, boxm);
     let step = prm[P_ROAD_STEP];
-    // the roads each kept piece carries (tq391), by chain (road parts going on end to end, unambiguously: a ramp split
-    // into several ways is one): a chain with a part whose line enters the piece's outline, or that a run of the piece
-    // takes at an end weld
-    let chain = chain_ids(roads);
+    // the roads each kept piece carries (tq391): a road part whose hold a run of the piece takes at an end weld or
+    // whose line enters the piece's outline, and, going on from those, a part meeting a carried part end to end
+    // where that meeting point lies on the piece's outline widened by ROAD_CLEAR x the larger half width (a ramp
+    // mapped as several ways beside the piece, a fork there). Only meetings at the piece: a connector far away never
+    // makes a parallel carriageway the piece's, and every tile that builds the piece has the parts meeting there.
+    let joints_all = end_joints(roads);
     let bbox = |pts: &[P2]| {
         let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for q in pts { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
@@ -1013,11 +1021,25 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         let o = outline(&kp.pts);
         let ob = bbox(&o);
         let mut own = vec![false; roads.len()];
-        for &rj in &kp.carried { own[chain[rj]] = true; }
+        for &rj in &kp.carried { own[rj] = true; }
         for (rj, rd) in roads.iter().enumerate() {
             let rb = road_box[rj];
-            if own[chain[rj]] || ob[2] < rb[0] || ob[0] > rb[2] || ob[3] < rb[1] || ob[1] > rb[3] { continue; }
-            if enters(&rd.p, &o) { own[chain[rj]] = true; }
+            if own[rj] || ob[2] < rb[0] || ob[0] > rb[2] || ob[3] < rb[1] || ob[1] > rb[3] { continue; }
+            if enters(&rd.p, &o) { own[rj] = true; }
+        }
+        // (the meetings near the piece, each with its widened outline, once; then spread to a fixed point: the
+        // result does not depend on the order)
+        let near: Vec<(usize, usize)> = joints_all.iter().filter(|&&(i, j, q)| {
+            let m = prm[P_ROAD_CLEAR] * maxf(roads[i].hw, roads[j].hw);
+            if q[0] < ob[0] - m || q[0] > ob[2] + m || q[1] < ob[1] - m || q[1] > ob[3] + m { return false; }
+            inside(&widened(&kp.pts, m), q)
+        }).map(|&(i, j, _)| (i, j)).collect();
+        loop {
+            let mut more = false;
+            for &(i, j) in &near {
+                if own[i] != own[j] { own[i] = true; own[j] = true; more = true; }
+            }
+            if !more { break; }
         }
         own
     }).collect();
@@ -1042,7 +1064,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         let mut cuts: Vec<f64> = crossings.iter().filter(|c| c.0 == ri).map(|c| c.1).collect();
         // the kept pieces' outlines widened by most of this road's half width: a road running beside a piece's edge
         // (a ramp's mapped line outside the lane S1 gives it) is cut where its strip would lie on the piece. Only a
-        // road the piece carries (`owned`: its main line, the ramp leaving or joining it, their parts going on). Any
+        // road the piece carries (`owned`: its main line, the ramp leaving or joining it, their parts going on at it). Any
         // other (a parallel carriageway, tq391: I-270's local lanes beside an express lane event) keeps its strip;
         // the partition trims it at the piece (event lanes win), no lanes left bare.
         let mut rb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
@@ -1051,7 +1073,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
             let w = widened(&kp.pts, prm[P_ROAD_CLEAR] * rd.hw);
             let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
             for q in &w { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
-            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] || !owned[k][chain[ri]] { None }
+            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] || !owned[k][ri] { None }
             else { Some(w) }
         }).collect();
         for w in &wids {
