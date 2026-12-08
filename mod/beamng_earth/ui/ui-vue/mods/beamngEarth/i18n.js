@@ -149,11 +149,13 @@ export function criticalText(key, fallback, params) {
 }
 
 // Match the current copy, including the action labels, to the rendered dialog.
-export function confirmationShown(root, copy) {
-  return root?.isConnected === true && root.getClientRects().length > 0 && copy &&
+export function confirmationShown(root, copy, attribute = "data-confirmation") {
+  const visible = element => element?.getClientRects().length > 0 &&
+    (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) ?? true)
+  return root?.isConnected === true && visible(root) && copy &&
     Object.entries(copy).every(([field, text]) => {
-      const shown = root.querySelector(`[data-confirmation="${field}"]`)
-      return text.trim() && shown?.getClientRects().length > 0 && shown.textContent.trim() === text.trim()
+      const shown = root.querySelector(`[${attribute}="${field}"]`)
+      return text.trim() && visible(shown) && shown.textContent.trim() === text.trim()
     })
 }
 

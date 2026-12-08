@@ -41,7 +41,7 @@ import time
 
 import apppaths
 import gameinstall
-from localization import configure as configure_locale, prompt as localized_prompt, t
+from localization import configure as configure_locale, english_disclosure, prompt as localized_prompt, t
 
 FROZEN = getattr(sys, "frozen", False)
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
@@ -2602,18 +2602,22 @@ def exit_code_label(code):
 def server_stopped_text(server, code):
     """The console line for a world server that exited by itself: its exit code and the kind of its log's last crash
     report (a fixed label: log_crash_sign)."""
-    text = "The world server stopped"
+    status = ""
     if code is not None:
         why = exit_code_label(code)
-        text += f" (exit code {code}{': ' + why if why else ''})"
+        exit_text = localized_prompt("launcher.server.exitCode", ("code",), code=str(code)) or f"exit code {code}"
+        status = f" ({exit_text}{': ' + why if why else ''})"
     readable, label = log_crash_sign(getattr(server, "log_path", None))
     if not readable:
-        text += ". Its log could not be read."
+        detail = localized_prompt("launcher.server.logUnreadable") or "Its log could not be read."
     elif label:
-        text += f". Its log's last crash sign: {label}."
+        detail = (localized_prompt("launcher.server.crashSign", ("sign",), sign=label)
+                  or f"Its log's last crash sign: {label}.")
     else:
-        text += ". No crash sign recognised in its log."
-    return text + " See its log for details; restart BeamNG.Earth to reconnect."
+        detail = localized_prompt("launcher.server.noCrashSign") or "No crash sign recognised in its log."
+    text = t("launcher.server.stopped", status=status, detail=detail)
+    return (text if text != "—" else
+            f"The world server stopped{status}. {detail} See its log for details; restart BeamNG.Earth to reconnect.")
 
 
 def wait_for_game(proc, server=None):
@@ -3100,10 +3104,16 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
             _out("\r  " + t("launcher.update.progress", percent=done * 100 // total, done=done >> 20, total=total >> 20))
 
     try:
-        version, new_path = (download or selfupdate.download)(net, current, None, progress)
+        if download is None:
+            version, new_path = selfupdate.download(net, current, None, progress, expected_version=versions["latest"])
+        else:
+            version, new_path = download(net, current, None, progress)
     except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
         say()
-        problem(t("launcher.update.failure", error=str(e)), t("launcher.update.current"))
+        detail = str(e)
+        if isinstance(e, selfupdate.UpdateOfferChanged):
+            detail = localized_prompt("launcher.update.offerChanged") or detail
+        problem(t("launcher.update.failure", error=detail), t("launcher.update.current"))
         return False
     say()
     row(t("launcher.label.update"), t("launcher.update.downloaded", version=version))
@@ -3385,6 +3395,28 @@ def ask_game_dir(ask=None, searched=True):
     return d
 
 
+_BEAMMP_NOTICE = "BeamMP (multiplayer: play on BeamNG.Earth servers with other players) is not installed."
+_BEAMMP_QUESTIONS = {
+    True: ("launcher.multiplayer.installWindows", "Install the official BeamMP launcher now (a few MB from GitHub)?"),
+    False: ("launcher.multiplayer.buildLinux", "Build BeamMP's launcher from its source now (a few minutes, once)?"),
+}
+_BEAMMP_CHOICES = "[Y]es / [N]o / [D]on't ask again / [H]ave it already: "
+_BEAMMP_REFUSAL = "BeamMP setup skipped because its English installation notice is unavailable or invalid."
+
+
+def beammp_disclosure(windows):
+    key, expected = _BEAMMP_QUESTIONS[windows]
+    keys = ("launcher.multiplayer.install", key, "launcher.multiplayer.installChoices")
+    english = [english_disclosure(k, text) for k, text in zip(keys, (_BEAMMP_NOTICE, expected, _BEAMMP_CHOICES))]
+    if not all(english):
+        return None
+    local = [localized_prompt(k) or text for k, text in zip(keys, english)]
+    disclosure = "\n".join(line.strip() for line in local[:2])
+    if local[:2] != english[:2]:
+        disclosure += "\n" + "\n".join(line.strip() for line in english[:2])
+    return disclosure, local[2]
+
+
 def beammp_install(user_dir, dd, ask=None):
     """BeamMP isn't installed: the player is asked (the user, 2026-10-24: "Yes/No/No and dont ask again", on both
     systems). Yes: the official launcher downloaded (bmplaunch.download). No: not this time. Don't ask again: the
@@ -3392,11 +3424,14 @@ def beammp_install(user_dir, dd, ask=None):
     launcher's path, or None."""
     import bmplaunch
     ask = ask or input
-    say(t("launcher.multiplayer.install"))
-    question = (t("launcher.multiplayer.installWindows") if IS_WIN else
-                t("launcher.multiplayer.buildLinux"))
+    disclosure = beammp_disclosure(IS_WIN)
+    if disclosure is None:
+        say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)
+        return None
+    notice, choices = disclosure
+    say(notice)
     try:
-        answer = ask(question + t("launcher.multiplayer.installChoices"))
+        answer = ask(choices)
     except (EOFError, OSError):
         return None                         # (no console to ask in: asked next time)
     answer = (answer or "").strip().casefold()
@@ -3463,8 +3498,11 @@ def beammp_up(user_dir, build, args, launch=None):
             say(f"  --beammp-launcher: no {bmplaunch.EXE} at {args.beammp_launcher}")
     exe = bmplaunch.find(dd)
     if exe and not IS_WIN and bmplaunch.rebuild_due(dd) and exe == os.path.join(dd, "beammp", bmplaunch.EXE):
-        import install          # (the one built here was too old for BeamMP's mod: built again from BeamMP's source)
-        exe = bmplaunch.build_linux(dd, f"BeamNG.Earth/{install.version()}", say=lambda m: say("  " + m)) or exe
+        if beammp_disclosure(False) is None:
+            say(localized_prompt("launcher.multiplayer.noticeUnavailable") or _BEAMMP_REFUSAL)
+        else:
+            import install      # (the previously approved system build is too old for BeamMP's mod)
+            exe = bmplaunch.build_linux(dd, f"BeamNG.Earth/{install.version()}", say=lambda m: say("  " + m)) or exe
     if not exe:
         exe = beammp_install(user_dir, dd)
     if exe and not IS_WIN:

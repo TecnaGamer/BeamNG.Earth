@@ -9675,32 +9675,44 @@ class Connection:
                 log.info("update %s not offered: Windows blocked it (%s)", r["latest"], b["by"] or "?")
                 return
             log.info("update available: %s -> %s (%s)", r["current"], r["latest"], r["url"])
-            self.send({"type": "update", **r})
+            self.send({"type": "update", **r, "checkedDownload": True})
 
-    async def update_now(self):
+    async def update_now(self, expected_version):
         """The update notice's "Update now": the latest release's file for this packaged app downloaded beside it and
         checked (selfupdate.download), with update_status {state: progress | ready | error, text, done, total}."""
         import selfupdate
+        if not isinstance(expected_version, str) or not updatesmod.parse(expected_version):
+            self.send({"type": "update_status", "state": "error", "text": selfupdate.OFFER_CHANGED})
+            return
         loop = asyncio.get_running_loop()
         last = [0.0]
+
+        def status(state, text, **fields):
+            self.send({"type": "update_status", "state": state, "text": text, "offerVersion": expected_version, **fields})
 
         def progress(done, total):
             now = time.monotonic()
             if now - last[0] >= 0.5:
                 last[0] = now
                 loop.call_soon_threadsafe(self.send, {"type": "update_status", "state": "progress", "done": done,
-                                                      "total": total, "text": "Downloading the update..."})
-        self.send({"type": "update_status", "state": "progress", "done": 0, "total": 0, "text": "Asking GitHub..."})
+                                                      "total": total, "text": "Downloading the update...",
+                                                      "offerVersion": expected_version})
+        status("progress", "Asking GitHub...", done=0, total=0)
         try:
-            version, path = await loop.run_in_executor(self.s.ui_pool, selfupdate.download, self.s.net,
-                                                       updatesmod.local_version(), None, progress)
+            version, path = await loop.run_in_executor(
+                self.s.ui_pool, lambda: selfupdate.download(self.s.net, updatesmod.local_version(), None, progress,
+                                                            expected_version=expected_version))
+        except selfupdate.UpdateOfferChanged as e:
+            status("error", str(e), reason="offer_changed")
+            await self.check_update()
+            return
         except selfupdate.UpdateError as e:
             log.info("update now: %s", e)
-            self.send({"type": "update_status", "state": "error", "text": str(e)})
+            status("error", str(e))
             return
         except Exception as e:          # never a reason to drop the connection
-            log.warning("update now: %s: %s", type(e).__name__, e)
-            self.send({"type": "update_status", "state": "error", "text": f"{type(e).__name__}: {e}"[:200]})
+            log.warning("update now: %s", type(e).__name__, e)
+            status("error", f"{type(e).__name__}: {e}"[:200])
             return
         log.info("update now: %s downloaded to %s", version, path)
         mine = selfupdate.packaged_path()
@@ -9710,7 +9722,7 @@ class Connection:
         else:
             text = (f"BeamNG.Earth {version} is downloaded. Close the game: the next time you start "
                     f"BeamNG.Earth it starts {os.path.basename(path)}.")
-        self.send({"type": "update_status", "state": "ready", "version": version, "text": text})
+        status("ready", text, version=version)
 
     async def addons_list(self, refresh=False):
         """The Add-ons page's list: 'addons' {addons: [card...], error?} (addons.Addons.cards)."""
@@ -9733,11 +9745,16 @@ class Connection:
             d = {"id": aid, "readme": "", "readmeLinks": [], "releases": [], "error": str(e)[:200]}
         self.send({"type": "addon_detail", **d})
 
-    async def addon_install(self, aid, consent, mp):
+    async def addon_install(self, aid, offer, mp):
         """Install / Update: the release downloaded into the mods folder and checked (addons.Addons.stage), with
         addon_status {id, state: progress | ready | error, text, done, total}; then addon_apply for the mod, which hands
         it to the game's mod manager."""
         if not isinstance(aid, str):
+            return
+        import addons as addonsmod
+        if not isinstance(offer, str) or not re.fullmatch(r"[a-f0-9]{32}", offer):
+            self.send({"type": "addon_status", "id": aid, "state": "error", "text": addonsmod.OFFER_CHANGED})
+            await self.addons_list()
             return
         loop = asyncio.get_running_loop()
         last = [0.0]
@@ -9746,26 +9763,32 @@ class Connection:
             now = time.monotonic()
             if now - last[0] >= 0.5:
                 last[0] = now
-                loop.call_soon_threadsafe(self.send, {"type": "addon_status", "id": aid, "state": "progress",
+                loop.call_soon_threadsafe(self.send, {"type": "addon_status", "id": aid, "offer": offer, "state": "progress",
                                                       "done": done, "total": total, "text": "Downloading..."})
-        self.send({"type": "addon_status", "id": aid, "state": "progress", "done": 0, "total": 0,
+        self.send({"type": "addon_status", "id": aid, "offer": offer, "state": "progress", "done": 0, "total": 0,
                    "text": "Asking GitHub..."})
-        import addons as addonsmod
         try:
-            apply = await loop.run_in_executor(None, lambda: self.s.addons().stage(aid, consent, mp, progress))
+            apply = await loop.run_in_executor(None, lambda: self.s.addons().stage(aid, offer, mp, progress))
+        except addonsmod.OfferError as e:
+            log.info("add-ons: install %s: %s", aid, e)
+            self.send({"type": "addon_status", "id": aid, "offer": offer, "state": "error", "text": str(e)})
+            await self.addons_list()
+            return
         except addonsmod.AddonError as e:
             log.info("add-ons: install %s: %s", aid, e)
-            self.send({"type": "addon_status", "id": aid, "state": "error", "text": str(e)})
+            self.send({"type": "addon_status", "id": aid, "offer": offer, "state": "error", "text": str(e)})
+            await self.addons_list()
             return
         except Exception as e:
             log.warning("add-ons: install %s: %s: %s", aid, type(e).__name__, e)
-            self.send({"type": "addon_status", "id": aid, "state": "error", "text": f"{type(e).__name__}: {e}"[:200]})
-            return
-        if apply is None:               # (a program beside the game: installed by the server itself)
-            self.send({"type": "addon_status", "id": aid, "state": "done", "text": "Installed. Press Start to run it."})
+            self.send({"type": "addon_status", "id": aid, "offer": offer, "state": "error", "text": f"{type(e).__name__}: {e}"[:200]})
             await self.addons_list()
             return
-        self.send({"type": "addon_status", "id": aid, "state": "ready", "text": "Downloaded and checked: installing..."})
+        if apply is None:               # (a program beside the game: installed by the server itself)
+            self.send({"type": "addon_status", "id": aid, "offer": offer, "state": "done", "text": "Installed. Press Start to run it."})
+            await self.addons_list()
+            return
+        self.send({"type": "addon_status", "id": aid, "offer": offer, "state": "ready", "text": "Downloaded and checked: installing..."})
         self.send(apply)
 
     async def addon_add(self, text):
@@ -9810,14 +9833,14 @@ class Connection:
             self.send({"type": "addon_status", "id": aid, "state": "error", "text": str(e)})
         await self.addons_list()
 
-    async def addon_run(self, aid, op):
+    async def addon_run(self, aid, op, removal_target=None):
         """A program beside the game (kind companion): Start / Stop / Remove / autostart_on / autostart_off
         (addons.Addons.run_op), with addon_status, then the list again."""
         if not isinstance(aid, str) or op not in ("start", "stop", "uninstall", "autostart_on", "autostart_off"):
             return
         import addons as addonsmod
         try:
-            await asyncio.get_running_loop().run_in_executor(None, self.s.addons().run_op, aid, op)
+            await asyncio.get_running_loop().run_in_executor(None, self.s.addons().run_op, aid, op, removal_target)
             text = {"start": "Running.", "stop": "Stopped.", "uninstall": "Removed.", "autostart_on":
                     "Starts with BeamNG.Earth.", "autostart_off": "Starts only when you press Start."}[op]
             self.send({"type": "addon_status", "id": aid, "state": "done", "text": text})
@@ -9828,13 +9851,13 @@ class Connection:
             self.send({"type": "addon_status", "id": aid, "state": "error", "text": f"{type(e).__name__}: {e}"[:200]})
         await self.addons_list()
 
-    async def addon_applied(self, aid, op, ok, error):
+    async def addon_applied(self, aid, op, ok, error, offer=None):
         """The mod's answer after the game's mod manager installed / updated / enabled / disabled / removed the add-on:
         logged (addons.Addons.applied), then the list again."""
         if not isinstance(aid, str) or op not in ("install", "update", "uninstall", "enable", "disable"):
             return
         try:
-            self.s.addons().applied(aid, op, ok, error if isinstance(error, str) else "")
+            self.s.addons().applied(aid, op, ok, error if isinstance(error, str) else "", offer)
         except Exception as e:
             log.info("add-ons: applied %r: %s", aid, e)
         await self.addons_list()
@@ -11102,7 +11125,7 @@ class Connection:
         elif kind == "place_previews":          # the level select's place pictures (placepreview.py)
             self.spawn(self.place_previews(msg))
         elif kind == "update_now":              # the update notice's "Update now" (selfupdate.py)
-            self.spawn(self.update_now())
+            self.spawn(self.update_now(msg.get("version")))
         elif kind == "open_page":               # the update notice's button: the releases page (updates.open_page)
             # (and the Add-ons page's links: an add-on's own text or repo, addons.Addons.openable)
             allow = self.s._addons.openable if getattr(self.s, "_addons", None) is not None else None
@@ -11117,7 +11140,7 @@ class Connection:
         elif kind == "addon_detail":            # ... one add-on's README and changelog
             self.spawn(self.addon_detail(msg.get("id"), msg.get("refresh") is True))
         elif kind == "addon_install":           # ... Install / Update: downloaded and checked, then addon_apply
-            self.spawn(self.addon_install(msg.get("id"), msg.get("consent") is True, msg.get("mp") is True))
+            self.spawn(self.addon_install(msg.get("id"), msg.get("offer"), msg.get("mp") is True))
         elif kind == "addon_add":               # ... Add from GitHub: a pasted repository put on the local list
             self.spawn(self.addon_add(msg.get("repo")))
         elif kind == "addon_options":           # ... its Options tab saved
@@ -11125,9 +11148,10 @@ class Connection:
         elif kind == "addon_forget":            # ... one the player added taken off the list
             self.spawn(self.addon_forget(msg.get("id")))
         elif kind == "addon_run":               # ... a program beside the game: start / stop / remove / autostart
-            self.spawn(self.addon_run(msg.get("id"), msg.get("op")))
+            self.spawn(self.addon_run(msg.get("id"), msg.get("op"), msg.get("removalTarget")))
         elif kind == "addon_applied":           # ... the game's mod manager did it (or not): logged, the list again
-            self.spawn(self.addon_applied(msg.get("id"), msg.get("op"), msg.get("ok") is True, msg.get("error")))
+            self.spawn(self.addon_applied(msg.get("id"), msg.get("op"), msg.get("ok") is True,
+                                          msg.get("error"), msg.get("offer")))
         elif kind == "terrain_patch":           # ground under another vehicle's collision island (terrainpatch.lua)
             self.spawn(self.terrain_patch(msg))
         elif kind == "cache":

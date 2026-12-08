@@ -77,7 +77,7 @@
 </template>
 
 <script setup>
-import { t, direction } from "./i18n.js"
+import { t, direction, confirmationShown } from "./i18n.js"
 import { ref, reactive, computed, onMounted, onUnmounted, nextTick, watchPostEffect } from "vue"
 import { openLink } from "./earthSettingsStore.js"
 
@@ -87,7 +87,9 @@ const connected = ref(null)
 const privacy = reactive({ needed: false, telemetry: false, perf: false, net: false })
 const privacyLoaded = ref(false)
 const disclosureReady = ref(false)
+const REPLY_TIMEOUT_MS = 4000
 let timer = null
+let closed = false
 
 // Keep this disclosure usable even when every catalog request fails.
 function translated(key) {
@@ -115,11 +117,9 @@ const consentCopy = computed(() => ({
 }))
 
 function disclosureIsRendered() {
-  const root = rootEl.value
-  return privacyLoaded.value && root?.isConnected === true && Object.entries(consentCopy.value).every(([field, text]) =>
-    root.querySelector(`[data-consent-text="${field}"]`)?.textContent.trim() === text.trim())
+  return !closed && privacyLoaded.value && confirmationShown(rootEl.value, consentCopy.value, "data-consent-text")
 }
-watchPostEffect(() => { disclosureReady.value = disclosureIsRendered() })
+const stopDisclosure = watchPostEffect(() => { disclosureReady.value = disclosureIsRendered() })
 
 function engineLua(script, cb) {
   if (window.bngApi && window.bngApi.engineLua) window.bngApi.engineLua(script, cb)
@@ -127,10 +127,16 @@ function engineLua(script, cb) {
 // the boxes as settings.uiPrivacy says; asked again each second until the server's hello named the region, unless
 // the player already clicked one
 let privacyKnown = false, privacyTouched = false
+let privacyRequest = 0, privacyDeadline = 0
 function touch() { privacyTouched = true }
 function loadPrivacy() {
-  if (privacyKnown || privacyTouched) return
+  const now = Date.now()
+  if (closed || privacyKnown || privacyTouched || now < privacyDeadline) return
+  const request = ++privacyRequest
+  privacyDeadline = now + REPLY_TIMEOUT_MS
   engineLua("beamngEarth_settings and beamngEarth_settings.uiPrivacy and beamngEarth_settings.uiPrivacy() or nil", p => {
+    if (closed || request !== privacyRequest || Date.now() >= privacyDeadline) return
+    privacyDeadline = 0
     if (!p || privacyKnown || privacyTouched) return
     privacyKnown = !!p.known
     privacy.needed = !!p.needed
@@ -140,32 +146,59 @@ function loadPrivacy() {
     privacyLoaded.value = true
   })
 }
+let mapRequest = 0, mapDeadline = 0
 function poll() {
+  const now = Date.now()
+  if (closed || now < mapDeadline) return
+  const request = ++mapRequest
+  mapDeadline = now + REPLY_TIMEOUT_MS
   engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", s => {
+    if (closed || request !== mapRequest || Date.now() >= mapDeadline) return
+    mapDeadline = 0
     connected.value = s ? !!s.connected : false
   })
 }
-// Only an explicit button action records the choice. Escape closes without changing consent.
-function finish(state, saveChoice) {
-  // The current copy may have changed since the previous render, including while a retry completes.
-  if (!disclosureReady.value || !disclosureIsRendered()) return
-  const enabled = privacy.telemetry === true
-  const choice = saveChoice ? `{telemetry = ${enabled}, perf = ${enabled && privacy.perf === true}, net = ${enabled && privacy.net === true}}` : ""
+
+function stopWaiting() {
+  if (timer !== null) clearInterval(timer)
+  timer = null
+  window.removeEventListener?.("keydown", onKeyDown, true)
+  stopDisclosure?.()
+}
+
+function close(state, choice = "") {
+  if (closed) return
+  closed = true
+  stopWaiting()
   engineLua(`if beamngEarth_settings and beamngEarth_settings.uiWelcomeDone then beamngEarth_settings.uiWelcomeDone(${choice}) end; ` +
             `if beamngEarth_settings and beamngEarth_settings.navigate then beamngEarth_settings.navigate('${state}') ` +
             `else guihooks.trigger('ChangeState', {state = '${state}'}) end`)
 }
-function dismiss() { finish("play", false) }
-function done() { finish("play", true) }
-function openMap() { finish("beamngEarthMap", true) }
+// Only the buttons record consent, and only while the current disclosure is visible.
+function confirm(state) {
+  if (!disclosureReady.value || !disclosureIsRendered()) return
+  const enabled = privacy.telemetry === true
+  close(state, `{telemetry = ${enabled}, perf = ${enabled && privacy.perf === true}, net = ${enabled && privacy.net === true}}`)
+}
+function dismiss() { close("play") }
+function done() { confirm("play") }
+function openMap() { confirm("beamngEarthMap") }
+
+function onKeyDown(event) {
+  if (event.key !== "Escape" || closed) return
+  event.preventDefault()
+  event.stopPropagation()
+  dismiss()
+}
 
 onMounted(() => {
+  window.addEventListener?.("keydown", onKeyDown, true)
   poll()
   loadPrivacy()
   timer = setInterval(() => { poll(); loadPrivacy() }, 1000)
-  nextTick(() => rootEl.value && rootEl.value.focus())
+  nextTick(() => { if (!closed) rootEl.value?.focus() })
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { closed = true; stopWaiting() })
 </script>
 
 <style scoped>

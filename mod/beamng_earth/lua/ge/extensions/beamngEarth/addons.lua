@@ -3,7 +3,7 @@
 --
 -- The server lists the add-ons (addons_list -> addons), sends one add-on's README and changelog as safe HTML
 -- (addon_detail), and downloads a release (addon_install -> addon_status ... addon_apply): the file is checked against
--- GitHub's SHA-256 and left in the mods folder as <modFile>.bnge-tmp, a name the game's mod manager ignores. The
+-- GitHub's SHA-256 and staged as <modFile>.<offer>.bnge-tmp, a name the game's mod manager ignores. The
 -- hand-over is ours, through the game's own mod manager (replacing mod files under the running game broke its UI
 -- apps, 2026-10-24; the mod manager does it the way its own downloads do):
 --   - a new add-on: the file renamed to its name (FS:renameFile); the mod manager's file watcher mounts and turns it on
@@ -41,7 +41,8 @@ local status = {}             -- id -> { state, text, done, total }
 local queue = {}              -- hand-overs waiting for the mod manager: { op, id, file, tmp, old, active, tag, since }
 local checks = {}             -- after a rename: { name, file, at, active, id }
 local installTicket, nextTicket = nil, 0
-local consent = nil           -- id -> the author the player agreed to
+local pendingInstalls = {}    -- id -> the offer sent to the server and its consent scope
+local consent = nil           -- id -> notice scope (older files store the author)
 local clock, serial = 0, 0
 local reloadAt = nil          -- clock at which the UI is reloaded (a mod with UI files changed)
 local adding = nil            -- Add from GitHub: { state = 'progress' | 'done' | 'error', text, id }
@@ -87,14 +88,31 @@ local function saveConsent()
   if jsonWriteFile then pcall(jsonWriteFile, M.CONSENT_FILE, { consent = consent }, true) end
 end
 
--- Has the player agreed to this add-on's notice (for its author as the list names them now)?
-function M.consented(id)
-  local a = entry(id)
-  return a ~= nil and type(a.author) == 'string' and a.author:find('%S') ~= nil and loadConsent()[id] == a.author
+local function consentScope(a)
+  local fields = {a.author, a.repo or '', a.kind, a.trust or '', a.added == true, a['local'] == true, a.reviewed == true}
+  for i, value in ipairs(fields) do fields[i] = string.format('%q', tostring(value)) end
+  return 'offer:' .. table.concat(fields, '|')
 end
 
-local function applied(id, op, ok, err)
-  net.send({ type = 'addon_applied', id = id, op = op, ok = ok == true, error = err })
+-- Existing author-only agreements remain valid and are migrated after a successful install.
+function M.consented(id)
+  local a = entry(id)
+  if not a or type(a.author) ~= 'string' or not a.author:find('%S') then return false end
+  local agreement = loadConsent()[id]
+  return agreement == a.author or agreement == consentScope(a)
+end
+
+local function finishInstall(id, ok)
+  local pending = pendingInstalls[id]
+  if pending and ok and loadConsent()[id] ~= pending.scope then
+    consent[id] = pending.scope
+    saveConsent()
+  end
+  pendingInstalls[id] = nil
+end
+
+local function applied(id, op, ok, err, offer)
+  net.send({ type = 'addon_applied', id = id, op = op, ok = ok == true, error = err, offer = offer })
 end
 
 ------------------------------------------------------------------------------------------
@@ -115,8 +133,7 @@ end
 
 -- Tie the notice to the release and the facts the player was shown.
 local function noticeKey(a)
-  local fields = {a.id, a.name or '', a.author or '', a.repo or '', a.kind, a.latest or '', a.file or '',
-    a.reviewed == true, a.added == true, a['local'] == true}
+  local fields = {a.id, a.name or '', consentScope(a), a.latest or '', a.file or '', a.assetName or '', a.offer}
   for _, file in ipairs(type(a.oldFiles) == 'table' and a.oldFiles or {}) do fields[#fields + 1] = file end
   for i, value in ipairs(fields) do fields[i] = string.format('%q', tostring(value)) end
   return table.concat(fields, '|')
@@ -127,7 +144,10 @@ local function canInstall(a)
   if a.kind ~= 'beamng-mod' and a.kind ~= 'companion' then return 'this add-on is not installed from here' end
   if M.inMp() then return 'not while a BeamMP server is joined: leave it first' end
   if not net.isConnected() then return 'the BeamNG.Earth app is not connected' end
-  if a.canInstall == false or a.busy then return 'this add-on cannot be installed now' end
+  if a.canInstall ~= true or a.busy or pendingInstalls[a.id]
+    or type(a.offer) ~= 'string' or #a.offer ~= 32 or not a.offer:match('^[0-9a-f]+$') then
+    return 'this add-on cannot be installed now'
+  end
 end
 
 -- The Vue dialog requests this only after checking that its complete notice was displayed.
@@ -145,7 +165,7 @@ function M.prepareInstall(id, shown)
 end
 
 -- A saved, author-matched agreement allows normal updates. New agreements consume a matching ticket.
-function M.install(id, ticket)
+function M.install(id, ticket, offer)
   local a = entry(id)
   local pending = installTicket
   if pending and ticket == pending.value then installTicket = nil end
@@ -154,15 +174,17 @@ function M.install(id, ticket)
   if ticket ~= nil and ticket ~= false then
     if not pending or pending.value ~= ticket or pending.id ~= id or pending.key ~= noticeKey(a)
       or os.time() > pending.expires then return false, 'needs your agreement first' end
-    if not M.consented(id) then
-      loadConsent()[id] = a.author
-      saveConsent()
-    end
+    offer = a.offer
   elseif not M.consented(id) then
     return false, 'needs your agreement first'
+  elseif offer ~= a.offer then
+    return false, 'the add-on notice changed: open it again'
   end
+  if not net.send({ type = 'addon_install', id = id, offer = offer, mp = M.inMp() }) then
+    return false, 'the BeamNG.Earth app is not connected'
+  end
+  pendingInstalls[id] = { offer = offer, file = a.file, kind = a.kind, scope = consentScope(a), seen = clock }
   setStatus(id, 'progress', 'Asking GitHub...')
-  net.send({ type = 'addon_install', id = id, consent = true, mp = M.inMp() })
   return true
 end
 
@@ -172,13 +194,16 @@ end
 local COMPANION_OPS = { start = 'Starting...', stop = 'Stopping...', uninstall = 'Removing...',
   autostart_on = 'Saving...', autostart_off = 'Saving...' }
 
-function M.manage(id, op)
+function M.manage(id, op, removalTarget)
   local a = entry(id)
+  if op == 'uninstall' and (not a or not a.installed or type(removalTarget) ~= 'string'
+    or a.removalTarget ~= removalTarget) then return false, 'the add-on notice changed: open it again' end
+  if pendingInstalls[id] then return false, 'this add-on cannot be changed while it is being installed' end
   if a and a.kind == 'companion' then
     if not COMPANION_OPS[op] then return false, 'unknown action' end
     if not net.isConnected() then return false, 'the BeamNG.Earth app is not connected' end
     setStatus(id, 'progress', COMPANION_OPS[op])
-    net.send({ type = 'addon_run', id = id, op = op })
+    net.send({ type = 'addon_run', id = id, op = op, removalTarget = removalTarget })
     return true
   end
   if not a or a.kind ~= 'beamng-mod' or type(a.file) ~= 'string' or not a.file:match(M.FILE) then
@@ -186,7 +211,8 @@ function M.manage(id, op)
   end
   if op ~= 'uninstall' and op ~= 'enable' and op ~= 'disable' then return false, 'unknown action' end
   if M.inMp() then return false, 'not while a BeamMP server is joined: leave it first' end
-  queue[#queue + 1] = { op = op, id = id, file = a.file, since = clock, oldCode = a.code, code = a.code }
+  queue[#queue + 1] = { op = op, id = id, file = a.file, since = clock, oldCode = a.code, code = a.code,
+    removalTarget = removalTarget }
   setStatus(id, 'progress', op == 'uninstall' and 'Removing...' or (op == 'enable' and 'Turning on...' or 'Turning off...'))
   return true
 end
@@ -263,27 +289,46 @@ function M.onMessage(msg)
     end
   elseif t == 'addon_status' then
     if type(msg.id) == 'string' then
+      local pending = pendingInstalls[msg.id]
+      if pending then
+        if msg.offer ~= pending.offer or pending.applying then return end
+        pending.seen = clock
+        if msg.state == 'error' or (msg.state == 'done' and pending.kind == 'companion') then
+          finishInstall(msg.id, msg.state == 'done')
+        end
+      elseif msg.offer ~= nil then
+        return
+      end
       setStatus(msg.id, tostring(msg.state or ''), tostring(msg.text or ''), tonumber(msg.done), tonumber(msg.total))
     end
-  elseif t == 'addon_added' then
+  elseif t == 'addon_added'then
     adding = msg.ok == true and { state = 'done', text = 'Added to your list.', id = tostring(msg.id or '') }
       or { state = 'error', text = tostring(msg.error or 'could not add it') }
     serial = serial + 1
   elseif t == 'addon_apply' then
-    local a = type(msg.id) == 'string' and entry(msg.id) or nil
-    local file, tmp = msg.file, msg.tmp
-    -- only the file the list names for this add-on, and its download beside it
-    if not a or a.file ~= file or type(file) ~= 'string' or not file:match(M.FILE) or tmp ~= file .. M.TMP_SUFFIX then
+    local pending = type(msg.id) == 'string' and pendingInstalls[msg.id] or nil
+    local file, tmp, offer = msg.file, msg.tmp, msg.offer
+    local matches = pending and pending.offer == offer
+    if matches and pending.applying then return end
+    -- Only the file and staging name from the install which this game requested.
+    if not matches or pending.kind ~= 'beamng-mod' or pending.file ~= file or type(file) ~= 'string'
+      or not file:match(M.FILE) or tmp ~= file .. '.' .. offer .. M.TMP_SUFFIX then
       logI('refused a hand-over for ' .. tostring(msg.id) .. ' (' .. tostring(file) .. ')')
-      if type(msg.id) == 'string' then applied(msg.id, 'install', false, 'refused by the mod') end
+      if matches then
+        finishInstall(msg.id, false)
+        setStatus(msg.id, 'error', 'Could not finish: refused by the mod')
+      end
+      if type(msg.id) == 'string' then applied(msg.id, 'install', false, 'refused by the mod', offer) end
       return
     end
+    pending.applying = true
     local old = {}
     for _, o in ipairs(type(msg.old) == 'table' and msg.old or {}) do
       if type(o) == 'string' and o:match(M.FILE) and o:lower() ~= file:lower() then old[#old + 1] = o end
     end
     queue[#queue + 1] = { op = msg.op == 'update' and 'update' or 'install', id = msg.id, file = file, tmp = tmp,
       old = old, active = msg.active ~= false, tag = tostring(msg.tag or ''), apps = msg.uiApps, since = clock,
+      offer = offer,
       code = type(msg.code) == 'table' and msg.code or nil, oldCode = type(msg.oldCode) == 'table' and msg.oldCode or nil }
   end
 end
@@ -386,6 +431,10 @@ local function run(job, mm, f)
     checks[#checks + 1] = { id = job.id, name = name, file = job.file, at = clock + M.MOUNT_CHECK_S, active = job.active }
     return true
   elseif job.op == 'uninstall' then
+    local current = entry(job.id)
+    if not current or current.removalTarget ~= job.removalTarget then
+      return false, 'the add-on notice changed: open it again'
+    end
     job.unloaded = M.unloadCode(job.oldCode)
     if dbEntry(mm, name) then pcall(mm.deleteMod, name)
     elseif exists(f, dst) then pcall(f.removeFile, f, dst) end
@@ -412,6 +461,13 @@ local DONE_TEXT = {
 
 function M.tick(dt)
   clock = clock + (tonumber(dt) or 0)
+  for id, pending in pairs(pendingInstalls) do
+    if not pending.applying and clock - pending.seen >= 180 then
+      finishInstall(id, false)
+      setStatus(id, 'error', 'The add-on install timed out. Refresh the list and try again.')
+      M.request(false)
+    end
+  end
   if reloadAt and clock >= reloadAt and #queue == 0 and #checks == 0 then
     reloadAt = nil
     logI('reloading the UI (an add-on with UI files changed)')
@@ -429,12 +485,14 @@ function M.tick(dt)
       logI(job.op .. ' ' .. job.id .. ': ' .. (done and 'done' or ('failed: ' .. tostring(why))))
       if done then setStatus(job.id, 'done', DONE_TEXT[job.op](job) .. afterCode(job))
       else setStatus(job.id, 'error', 'Could not finish: ' .. tostring(why)) end
-      applied(job.id, job.op, done, not done and tostring(why) or nil)
+      if job.offer then finishInstall(job.id, done) end
+      applied(job.id, job.op, done, not done and tostring(why) or nil, job.offer)
     elseif clock - job.since > M.APPLY_WAIT_S then
       table.remove(queue, 1)
       local why = M.inMp() and 'a BeamMP server was joined' or 'the game\'s mod manager stayed busy'
       setStatus(job.id, 'error', 'Could not finish: ' .. why)
-      applied(job.id, job.op, false, why)
+      if job.offer then finishInstall(job.id, false) end
+      applied(job.id, job.op, false, why, job.offer)
     end
   end
   -- mounted yet? The file watcher normally has; otherwise the mod manager is asked to look at the file
@@ -469,7 +527,8 @@ function M.uiState()
       if e then c.active = e.active ~= false end
     end
     c.consented = M.consented(a.id)
-    if c.canInstall and not c.consented then c.noticeKey = noticeKey(a) end
+    if c.canInstall and not c.consented and type(c.offer) == 'string' then c.noticeKey = noticeKey(a) end
+    if pendingInstalls[c.id] then c.busy = true end
     c.status = status[a.id]
     c.detailSerial = details[a.id] and details[a.id].serial or 0
     out[#out + 1] = c
@@ -481,7 +540,7 @@ end
 function M.uiDetail(id) return details[id] end
 
 function M.reset()
-  installTicket = nil
+  installTicket, pendingInstalls = nil, {}
   list, listError, listAsked, details, status, queue, checks, consent, serial = nil, nil, false, {}, {}, {}, {}, nil, 0
   reloadAt, adding, optKnown = nil, nil, {}
 end

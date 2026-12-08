@@ -76,8 +76,9 @@ class Translator:
             chain.append("en")
         self.language = chain[0]
         catalogs = [_read(root / (tag + ".json")) for tag in chain]
+        self.english = catalogs[-1]
         self.messages = {}
-        for key, text in catalogs[-1].items():
+        for key, text in self.english.items():
             signature = _parameters(text)
             if not key.startswith("launcher.") or signature is None:
                 continue
@@ -96,6 +97,12 @@ class Translator:
             return None
         text = self.t(key, **params)
         return text if text.strip() != key and any(c.isalnum() for c in text) else None
+
+    def english_disclosure(self, key, expected):
+        """Check the actual English source, even when a regional translation can be rendered."""
+        text = self.english.get(key)
+        if _parameters(text) == set() and " ".join(text.split()) == " ".join(expected.split()):
+            return text
 
     def t(self, key, **params):
         value = self.messages.get(key, "—") if isinstance(key, str) else "—"
@@ -130,3 +137,7 @@ def t(key, **params):
 
 def prompt(key, required=(), **params):
     return _current().prompt(key, required, **params)
+
+
+def english_disclosure(key, expected):
+    return _current().english_disclosure(key, expected)

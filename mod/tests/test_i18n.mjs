@@ -385,7 +385,7 @@ function confirmationStores(ui, engineLua) {
   const values = ["ref", "computed", "t", "criticalText", "confirmationShown"]
   const runtime = [ref, computed, ui.t, ui.criticalText, ui.confirmationShown]
   const addons = new Function(...values, "engineLua", "setTimeout", withoutImports("earthAddonsStore.js") +
-    "\nreturn { cards, connected, open, install, confirmInstall, cancelConsent, installCopy, confirmRemove, removeCopy }")
+    "\nreturn { cards, detail, connected, open, poll, install, confirmInstall, cancelConsent, installCopy, confirmRemove, removeCopy }")
     (...runtime, engineLua, () => {})
   const cache = new Function(...values, "window", withoutImports("earthSettingsStore.js") +
     "\nreturn { cacheCopy, cacheConfirm, askClearCache, confirmClearCache, cancelClearCache }")
@@ -414,7 +414,7 @@ for (const [label, failure] of [
       if (script.includes("uiCacheClear")) cb({ ok: true })
     })
     const card = { id: "car", name: "Car", author: "Someone", repo: "someone/car", canInstall: true,
-      added: true, kind: "companion", noticeKey: "car-notice" }
+      added: true, kind: "companion", noticeKey: "car-notice", offer: "a".repeat(32), latest: "v2", assetName: "tool.py" }
     addons.cards.value = [card]
     addons.connected.value = true
     addons.open(card.id)
@@ -464,8 +464,8 @@ test("a stale add-on ticket or an unreadable removal cannot call the operation",
     if (script.includes("uiAddonPrepareInstall")) callback = cb
   })
   const card = { id: "a", name: "A", author: "Author", local: true, kind: "beamng-mod",
-    canInstall: true, noticeKey: "v1", installed: true }
-  const other = { ...card, id: "b" }
+    canInstall: true, noticeKey: "v1", installed: true, offer: "a".repeat(32), latest: "v1", assetName: "a.zip" }
+  const other = { ...card, id: "b", removalTarget: "installed-b" }
   addons.cards.value = [card, other]
   addons.connected.value = true
   addons.open(card.id)
@@ -476,8 +476,40 @@ test("a stale add-on ticket or an unreadable removal cannot call the operation",
   assert.ok(!calls.some(script => script.includes("uiAddonInstall")))
   addons.confirmRemove(other, dialog({ warning: "—", accept: "Remove", cancel: "Cancel" }))
   assert.ok(!calls.some(script => script.includes("uiAddonManage")))
-  addons.confirmRemove(other, dialog(addons.removeCopy(other)))
-  assert.ok(calls.some(script => script.includes('uiAddonManage("b", "uninstall")')))
+  addons.confirmRemove(other, dialog(addons.removeCopy(other)), "old-install")
+  assert.ok(!calls.some(script => script.includes("uiAddonManage")))
+  addons.confirmRemove(other, dialog(addons.removeCopy(other)), other.removalTarget)
+  assert.ok(calls.some(script => script.includes('uiAddonManage("b", "uninstall", "installed-b")')))
+})
+
+test("add-on callbacks preserve the current list and selected detail", async t => {
+  const ui = await runtime(t).copy()
+  const pending = [], details = [], commands = []
+  const { addons } = confirmationStores(ui, (script, cb) => {
+    commands.push(script)
+    if (script.includes("uiAddons()")) pending.push(cb)
+    if (script.includes("uiAddonDetail(")) details.push(cb)
+  })
+  const a = { id: "a", detailSerial: 1, offer: "1".repeat(32), canInstall: true, consented: true }
+  const b = { id: "b", detailSerial: 2 }
+  const list = cards => ({ addons: cards, loaded: true, connected: true })
+  addons.poll()
+  addons.poll()
+  pending[1](list([a, b]))
+  pending[0](list([]))
+  assert.equal(addons.cards.value.length, 2, "an older poll cannot overwrite the current list")
+  addons.open("a")
+  addons.poll()
+  pending[2](list([a, b]))
+  addons.open("b")
+  addons.poll()
+  pending[3](list([a, b]))
+  details[1]({ id: "b", serial: 2 })
+  details[0]({ id: "a", serial: 1 })
+  assert.equal(addons.detail.value.id, "b", "the previous add-on cannot replace the current detail")
+  addons.open("a")
+  addons.install(a)
+  assert.ok(commands.some(script => script.includes('uiAddonInstall("a", false, "' + a.offer + '")')))
 })
 
 test("a temporarily unavailable selected language recovers without changing the preference again", async t => {
@@ -513,13 +545,15 @@ test("English startup retries are bounded and unmount cancels the next retry", a
   assert.deepEqual(host.requested, ["en", "en", "en", "en"])
 })
 
-test("the welcome screen requires visible disclosure before recording telemetry, even without English", async t => {
+test("welcome Escape closes without consent before or after a privacy reply and during catalog recovery", async t => {
   let recover = false
-  let replyPrivacy
+  let now = 0
+  const replies = []
   const host = runtime(t, {
     fetchCatalog: locale => locale === "en" && !recover ? { ok: false, status: 503 } : response(locale === "en" ? en : pl),
     bridge(command, callback) {
-      if (command.includes("uiPrivacy")) replyPrivacy = callback
+      if (command.includes("uiPrivacy")) replies.push(callback)
+      else if (command.includes("uiSetLanguage")) callback?.(true)
       else callback?.(null)
     },
   })
@@ -528,69 +562,118 @@ test("the welcome screen requires visible disclosure before recording telemetry,
   await ui.setGameLocale("pl_PL")
   await settle()
 
-  // Run the real setup and event handlers with a small stand-in for the DOM and Vue's post-render effect.
   const raw = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthWelcome.vue", import.meta.url), "utf-8")
   const script = raw.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "")
   const template = raw.slice(0, raw.indexOf("<script setup>"))
   const escape = template.match(/@keydown\.esc(?:\.\w+)*="(\w+)"/)[1]
   const drive = template.match(/<button[^>]*@click="(done)"/)[1]
   const map = template.match(/<button[^>]*@click="(openMap)"/)[1]
-  let mount, postRender
-  const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
-                           "watchPostEffect", "setInterval", `${script}\nreturn { rootEl, privacy, escape: ${escape}, drive: ${drive}, map: ${map},
-    get copy() { return consentCopy.value }, get ready() { return disclosureReady.value } }`)
-  const view = run(ui.t, value => ({ value }), value => value, get => ({ get value() { return get() } }),
-                   fn => { mount = fn }, () => {}, fn => fn(), fn => { postRender = fn }, () => 1)
-  const nodes = new Map()
-  view.rootEl.value = {
-    isConnected: true, focus() {},
-    querySelector(selector) { return nodes.get(selector.match(/="([^"]+)"/)[1]) },
-  }
-  mount()
-  const choices = () => host.writes.filter(command => command.includes("uiWelcomeDone({"))
-  view.escape()
-  view.drive()
-  view.map()
-  assert.equal(choices().length, 0, "no input can save before disclosure or the privacy settings are rendered")
-  replyPrivacy({ known: true, needed: true, telemetry: true, perf: true, net: true })
-  view.drive()
-  assert.equal(choices().length, 0, "reading preselected values does not imply consent")
-
   const slots = [...template.matchAll(/data-consent-text="(\w+)"[^>]*>\s*\{\{ consentCopy\.(\w+) \}\}/g)]
-  function render() {
-    for (const [, marker, field] of slots) nodes.set(marker, { textContent: view.copy[field] })
-    postRender()
+  const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
+                           "watchPostEffect", "setInterval", "clearInterval", "confirmationShown", "window", "Date",
+                           `${script}
+return { rootEl, privacy, escape: ${escape}, drive: ${drive}, map: ${map},
+    get copy() { return consentCopy.value }, get ready() { return disclosureReady.value } }`)
+  function mountWelcome() {
+    let mount, unmount, postRender, tick, keydown
+    const win = { bngApi: window.bngApi, addEventListener: (_, fn) => { keydown = fn },
+      removeEventListener: () => { keydown = null } }
+    const view = run(ui.t, ref, value => value, computed, fn => { mount = fn }, fn => { unmount = fn },
+                     fn => fn(), fn => { postRender = fn; return () => { postRender = null } },
+                     fn => { tick = fn; return 1 }, () => { tick = null }, ui.confirmationShown, win, { now: () => now })
+    const nodes = new Map()
+    view.rootEl.value = { isConnected: true, focus() {}, getClientRects: () => [{}],
+      querySelector: selector => nodes.get(selector.match(/="([^"]+)"/)[1]) }
+    mount()
+    return { view, nodes, unmount, tick: () => tick?.(), active: () => Boolean(tick || keydown || postRender),
+      globalEscape: () => keydown?.({ key: "Escape", preventDefault() {}, stopPropagation() {} }),
+      render() {
+        for (const [, marker, field] of slots) nodes.set(marker, { textContent: view.copy[field], getClientRects: () => [{}] })
+        postRender?.()
+      } }
   }
-  render()
-  assert.equal(view.ready, true)
-  assert.equal(slots.length, Object.keys(view.copy).length)
+  const disclosed = { known: true, needed: true, telemetry: true, perf: true, net: true }
+  const choices = () => host.writes.filter(command => command.includes("uiWelcomeDone({"))
+  const navigations = () => host.writes.filter(command => command.includes("navigate("))
+
+  const first = mountWelcome()
+  first.view.drive()
+  first.view.map()
+  first.globalEscape()
+  first.view.escape()
+  replies[0](disclosed)
+  assert.equal(choices().length, 0)
+  assert.equal(navigations().length, 1)
+  assert.match(navigations()[0], /uiWelcomeDone\(\).*navigate\('play'\)/)
+  assert.equal(first.view.privacy.telemetry, false, "late privacy reply cannot mutate a closed instance")
+  assert.equal(first.active(), false, "Escape stops polling, keyboard handling and the disclosure watcher")
+  first.unmount()
+
+  const timed = mountWelcome()
+  now = 1000
+  timed.tick()
+  assert.equal(replies.length, 2, "only one privacy request while waiting")
+  now = 4000
+  timed.tick()
+  assert.equal(replies.length, 3, "a timed-out reply permits a new request")
+  replies[1](disclosed)
+  assert.equal(timed.view.privacy.telemetry, false)
+  timed.view.escape()
+  replies[2](disclosed)
+  assert.equal(navigations().length, 2)
+  assert.equal(choices().length, 0)
+  assert.equal(timed.active(), false)
+  timed.unmount()
+
+  const englishFallback = mountWelcome()
+  replies[3](disclosed)
+  englishFallback.view.drive()
+  assert.equal(choices().length, 0, "preselected values cannot be saved before rendering")
+  englishFallback.render()
+  assert.equal(englishFallback.view.ready, true)
+  assert.equal(slots.length, Object.keys(englishFallback.view.copy).length)
+  assert.equal(englishFallback.nodes.get("heading").textContent, en["welcome.anonymousStatistics"])
   for (const label of template.matchAll(/<label class="tick[^"]*"[^>]*>([\s\S]*?)<\/label>/g)) {
-    const fields = [...label[1].matchAll(/data-consent-text="(\w+)"/g)].map(match => nodes.get(match[1])?.textContent)
+    const fields = [...label[1].matchAll(/data-consent-text="(\w+)"/g)]
+      .map(match => englishFallback.nodes.get(match[1])?.textContent)
     assert.equal(fields.length, 2)
     assert.ok(fields.every(text => text?.trim() && text !== "—"))
   }
-  assert.equal(nodes.get("heading").textContent, en["welcome.anonymousStatistics"])
-  assert.ok(nodes.get("summary").textContent.startsWith(en["welcome.beamNGEarthCanSendSmall"].split("Choose what to send")[0]))
-  assert.match(nodes.get("summary").textContent, /Choose whether and what to send/)
+  assert.match(englishFallback.nodes.get("summary").textContent, /Choose whether and what to send/)
+  englishFallback.nodes.get("heading").checkVisibility = () => false
+  englishFallback.view.map()
+  assert.equal(choices().length, 0, "hidden disclosure is not sufficient")
+  englishFallback.render()
+  englishFallback.view.privacy.perf = false
+  englishFallback.view.map()
+  assert.equal(choices().length, 1)
+  assert.match(choices()[0], /telemetry = true, perf = false, net = true/)
+  assert.match(choices()[0], /navigate\('beamngEarthMap'\)/)
+  englishFallback.unmount()
 
-  view.escape()
-  assert.equal(choices().length, 0, "Escape is not an affirmative choice")
-  view.privacy.perf = false
-  view.map()
-  assert.match(choices().at(-1), /telemetry = true, perf = false, net = true/)
-  assert.match(choices().at(-1), /navigate\('beamngEarthMap'\)/)
-
+  const reloading = mountWelcome()
   recover = true
   host.advance()
+  reloading.view.escape()
   await settle()
+  replies[4](disclosed)
   assert.deepEqual(host.requested, ["en", "en", "pl-PL"])
-  view.drive()
+  assert.equal(reloading.view.privacy.telemetry, false)
+  assert.equal(choices().length, 1)
+  reloading.unmount()
+
+  const localized = mountWelcome()
+  replies[5](disclosed)
+  localized.render()
+  assert.equal(localized.nodes.get("heading").textContent, pl["welcome.anonymousStatistics"])
+  await ui.chooseLanguage("en")
+  assert.equal(localized.view.copy.heading, en["welcome.anonymousStatistics"])
+  localized.view.drive()
   assert.equal(choices().length, 1, "stale DOM cannot count as a newly rendered disclosure")
-  render()
-  assert.equal(nodes.get("heading").textContent, pl["welcome.anonymousStatistics"])
-  view.drive()
-  assert.equal(choices().length, 2)
-  assert.match(choices().at(-1), /navigate\('play'\)/)
+  localized.view.escape()
+  assert.equal(choices().length, 1)
+  assert.equal(navigations().length, 5)
+  localized.unmount()
 })
 
 test("an English selection overtakes a pending Polish fetch without reordering persistence", async t => {

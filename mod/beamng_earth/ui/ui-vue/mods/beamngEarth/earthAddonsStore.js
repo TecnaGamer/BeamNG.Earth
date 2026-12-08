@@ -17,6 +17,8 @@ export const consentFor = ref("")      // the add-on whose notice is showing (In
 export const actionMsg = ref({})       // id -> the last refusal from Lua ("needs your agreement first", ...)
 export const adding = ref(null)        // Add from GitHub: { state, text, id } (addons.lua)
 let detailSerial = -1
+let openGeneration = 0
+let viewGeneration = 0, pollSequence = 0, lastPoll = 0
 let consentAttempt = 0
 let consentKey = ""
 let confirming = false
@@ -35,7 +37,10 @@ function call(script, cb) {
 }
 
 export function poll() {
+  const view = viewGeneration, sequence = ++pollSequence
   call("uiAddons()", res => {
+    if (view !== viewGeneration || sequence <= lastPoll) return
+    lastPoll = sequence
     if (!res || res.ok === false) {
       listError.value = (res && res.error) || notice("addons.modUnavailable")
       return
@@ -47,17 +52,21 @@ export function poll() {
     inMp.value = res.mp === true
     adding.value = res.adding || null
     const c = openCard.value
+    if (consentFor.value && c?.noticeKey !== consentKey) {
+      actionMsg.value = { ...actionMsg.value, [consentFor.value]: "the add-on notice changed: open it again" }
+      cancelConsent()
+    }
     if (c && c.detailSerial !== detailSerial) fetchDetail()
   })
 }
 
 function fetchDetail() {
-  const id = openId.value
+  const id = openId.value, opened = openGeneration, view = viewGeneration
   if (!id) return
   call(`uiAddonDetail(${luaStr(id)})`, res => {
-    if (res && res.id === id) {
+    if (view === viewGeneration && opened === openGeneration && res?.id === id && res.serial >= detailSerial) {
       detail.value = res
-      detailSerial = (openCard.value && openCard.value.detailSerial) || 0
+      detailSerial = res.serial
     }
   })
 }
@@ -68,6 +77,7 @@ export function refresh() {
 }
 
 export function open(id) {
+  openGeneration++
   cancelConsent()
   openId.value = id
   detail.value = null
@@ -76,9 +86,14 @@ export function open(id) {
 }
 
 export function back() {
+  openGeneration++
   openId.value = ""
   detail.value = null
   cancelConsent()
+}
+
+export function offerRelease(card) {
+  return criticalText("addons.offerRelease", "Version {version} · {file}", { version: card.latest, file: card.assetName })
 }
 
 export function installCopy(card) {
@@ -88,7 +103,7 @@ export function installCopy(card) {
   const review = card.reviewed ? criticalText("addons.beamNGEarthHasLookedThrough", "BeamNG.Earth has looked through this version's files.") : criticalText("addons.beamNGEarthHasNotReviewed", "BeamNG.Earth has not reviewed this version.")
   const source = card.local ? criticalText("addons.itIsAFileOn", "It is a file on this computer (the local list).") : criticalText("addons.itIsDownloadedFromGithub", "It is downloaded from github.com/{repo}", { repo: card.repo })
   const access = card.kind === "companion" ? criticalText("addons.itIsAProgramThat", "It is a program that runs on this computer beside the game (with BeamNG.Earth's own Python), with the same access as any program you run.") : criticalText("addons.itRunsInsideYourGame", "It runs inside your game like any other mod you install, with the same access.")
-  const details = [attribution, review, access, source]
+  const details = [offerRelease(card), attribution, review, access, source]
   if (card.added) details.push(criticalText("addons.youAddedItYourselfIt", "You added it yourself: it is not on BeamNG.Earth's list and nobody has checked it."), criticalText("addons.installItOnlyIfYou", "Install it only if you trust its author."))
   const older = lines(card.oldFiles)
   if (older.length) details.push(criticalText("addons.theOlderCopiesInYour", "; the older copies {lines} in your mods folder are removed", { lines: older.join(", ") }))
@@ -110,19 +125,21 @@ export function removeCopy(card) {
   }
 }
 
-export function confirmRemove(card, root) {
-  if (card === openCard.value && card?.installed && confirmationShown(root, removeCopy(card))) manage(card, "uninstall")
+export function confirmRemove(card, root, target) {
+  if (card === openCard.value && card?.installed && target && target === card.removalTarget &&
+      confirmationShown(root, removeCopy(card))) manage(card, "uninstall", target)
 }
 
 function canInstall(card) {
   return card === openCard.value && card?.canInstall === true && connected.value && !inMp.value &&
+    typeof card.offer === "string" && /^[a-f0-9]{32}$/.test(card.offer) &&
     !card.busy && card.status?.state !== "progress"
 }
 
 export function install(card) {
   if (!canInstall(card)) return
   if (card.consented) {
-    call(`uiAddonInstall(${luaStr(card.id)}, false)`, res => answer(card.id, res))
+    call(`uiAddonInstall(${luaStr(card.id)}, false, ${luaStr(card.offer)})`, res => answer(card.id, res))
   } else if (typeof card.noticeKey === "string" && card.noticeKey) {
     cancelConsent()
     consentFor.value = card.id
@@ -178,8 +195,9 @@ export function forget(card) {
   })
 }
 
-export function manage(card, op) {
-  call(`uiAddonManage(${luaStr(card.id)}, ${luaStr(op)})`, res => answer(card.id, res))
+export function manage(card, op, target) {
+  const identity = target ? `, ${luaStr(target)}` : ""
+  call(`uiAddonManage(${luaStr(card.id)}, ${luaStr(op)}${identity})`, res => answer(card.id, res))
 }
 
 function answer(id, res) {
@@ -233,14 +251,26 @@ export function day(iso) {
   return typeof iso === "string" && iso ? date(iso.slice(0, 10)) : ""
 }
 
+const offerErrors = {
+  "The add-on offer changed or expired. Review the current offer and try again.": "addons.offerChanged",
+  "Could not verify the current add-on offer. Refresh the list and try again.": "addons.offerUnavailable",
+  "The add-on install timed out. Refresh the list and try again.": "addons.offerTimeout",
+  "the add-on notice changed: open it again": "addons.offerChanged",
+}
+export function actionText(text) {
+  const key = Object.hasOwn(offerErrors, text) ? offerErrors[text] : null
+  return key ? criticalText(key, text) : text || ""
+}
+
 export function progressText(st) {
   if (!st) return ""
   if (st.state === "progress" && st.total > 0) return `${st.text} ${Math.floor((100 * st.done) / st.total)} %`
-  return st.text || ""
+  return actionText(st.text)
 }
 
 export function start() {
   if (users++ === 0) {
+    viewGeneration++
     poll()
     timer = setInterval(poll, 1500)
   }
@@ -250,6 +280,7 @@ export function stop() {
   if (--users <= 0) {
     cancelConsent()
     users = 0
+    viewGeneration++
     if (timer) clearInterval(timer)
     timer = null
   }

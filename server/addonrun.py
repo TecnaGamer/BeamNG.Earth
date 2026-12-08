@@ -146,7 +146,13 @@ class Runner:
         """Stop it and delete its files (its data folder too: the add-on's own records live beside it)."""
         self.stop(aid)
         import shutil
-        shutil.rmtree(self.dir(aid), ignore_errors=True)
+        try:
+            shutil.rmtree(self.dir(aid))
+        except FileNotFoundError:
+            if os.path.exists(self.dir(aid)):
+                raise RuntimeError("could not finish removing the companion's directory")
+        except OSError as err:
+            raise RuntimeError(f"could not remove the companion's files ({err})") from err
 
     # --- running ---
     def running(self, aid):
@@ -234,13 +240,13 @@ class Runner:
             self.stop(aid)
 
     def info(self, aid):
-        """{installed, version, sha256, running, autostart, exit, log} for the page."""
+        """{installed, file, version, sha256, running, autostart, exit, log} for the page."""
         st = self.installed(aid)
         if st is None:
             return {"installed": False, "running": False, "autostart": False}
         run = self.running(aid)
-        return {"installed": True, "version": str(st.get("tag", "")), "sha256": str(st.get("sha256", "")),
-                "running": run, "autostart": st.get("autostart") is True,
+        return {"installed": True, "file": st["file"], "version": str(st.get("tag", "")),
+                "sha256": str(st.get("sha256", "")), "running": run, "autostart": st.get("autostart") is True,
                 "exit": None if run else self.exits.get(aid), "log": os.path.join(self.dir(aid), LOG)}
 
     def log_tail(self, aid, n=20):

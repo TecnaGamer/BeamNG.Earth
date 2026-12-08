@@ -49,6 +49,15 @@ class UpdateAtStart(unittest.TestCase):
             self.assertEqual(len(asked), 1)
             self.assertEqual(self.started, [1])
 
+    def test_startup_preserves_the_approved_update_version(self):
+        import selfupdate
+        with mock.patch.object(selfupdate, "download", side_effect=selfupdate.UpdateOfferChanged(selfupdate.OFFER_CHANGED)) as download:
+            handover = mock.Mock()
+            self.assertFalse(launcher.update_at_start(argparse.Namespace(no_update_check=False), packaged=True,
+                                                       check=lambda current, net: NEWER, popup=lambda _: True, start=handover))
+        self.assertEqual(download.call_args.kwargs["expected_version"], NEWER["latest"])
+        handover.assert_not_called()
+
     def test_unavailable_or_invalid_question_never_reaches_popup_console_or_download(self):
         for english in (None, "{", "{}", json.dumps({
             "launcher.update.question": "Install {latest} now?",

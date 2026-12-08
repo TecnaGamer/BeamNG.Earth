@@ -1911,7 +1911,7 @@ local function onMessage(msg)
     -- the sea's water tiles near the player (server seatiles.py, --sea on): sea.lua
     sea.onMessage(msg)
   elseif t == 'addons' or t == 'addon_detail' or t == 'addon_status' or t == 'addon_apply' or t == 'addon_added' then
-    M._addons.onMessage(msg)          -- the Add-ons page (addons.lua; server addons.py)
+    if net.isCurrent(msg) then M._addons.onMessage(msg) end  -- only the current transport's Add-ons messages
   elseif t == 'credits' then
     -- the sources around the player (server credits.py): msg.near, msg.far, drawn by credits.lua
     credits.onMessage(msg)
@@ -1919,13 +1919,13 @@ local function onMessage(msg)
     -- a newer version on GitHub (server updates.py): said once a session in game, and on the settings page
     if type(msg.latest) == 'string' then
       updateInfo = { current = tostring(msg.current or ''), latest = msg.latest, url = tostring(msg.url or ''),
-        dev = msg.dev == true }     -- (a development build: devbuild.lua)
+        dev = msg.dev == true, checkedDownload = msg.checkedDownload == true }
     end
   elseif t == 'update_status' then
     -- the "Update now" download (server selfupdate.py): progress, ready, error; shown in the update notice
-    if updateInfo then
+    if updateInfo and net.isCurrent(msg) and msg.offerVersion == updateInfo.latest then
       updateInfo.status = { state = tostring(msg.state or ''), text = tostring(msg.text or ''),
-        done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
+        offerChanged = msg.reason == 'offer_changed', done = tonumber(msg.done) or 0, total = tonumber(msg.total) or 0 }
       if msg.state == 'ready' or msg.state == 'error' then updateHidden = false end
     end
   elseif t == 'app_paths' then
@@ -2772,10 +2772,11 @@ local function drawUpdateNotice()
       end
     end
     -- the packaged app downloads and checks the new version itself (GitHub #140); a git copy pulls
-    if not (us and (us.state == 'progress' or us.state == 'ready')) and net.isConnected() then
+    if updateInfo.checkedDownload and not (us and (us.state == 'progress' or us.state == 'ready'))
+      and net.isConnected() then
       if im.Button(i18n.critical('update.now', nil, 'Update now') .. '###bngeUpdateNow') then
         updateInfo.status = { state = 'progress', text = i18n.t('update.checking', nil, 'Asking GitHub...'), done = 0, total = 0 }
-        net.send({ type = 'update_now' })
+        net.send({ type = 'update_now', version = updateInfo.latest })
       end
       im.SameLine()
     end

@@ -593,11 +593,13 @@
    }
   },
   "update_now": {
-   "doc": "the update notice's \"Update now\" (selfupdate.py)",
-   "fields": {}
+   "doc": "download the version shown in the update notice (selfupdate.py)",
+   "fields": {
+    "version": {"type": "str", "doc": "the version the player chose"}
+   }
   },
   "addons_list": {
-   "doc": "the Add-ons page (addons.lua <-> addons.py; additive): the list, one add-on's page, Install / Update (consent: the player agreed to its notice; mp: a BeamMP session, refused), and the mod's answer after the game's mod manager took the file or enabled / disabled / removed the mod",
+   "doc": "the Add-ons page (addons.lua <-> addons.py; additive): the list, one add-on's page, Install / Update (offer: the server's one-use ID for the displayed release; mp: a BeamMP session, refused), and the mod's answer after the game's mod manager took the file or enabled / disabled / removed the mod",
    "fields": {
     "refresh": {"type": "bool", "optional": true}
    }
@@ -611,13 +613,14 @@
   "addon_install": {
    "fields": {
     "id": {"type": "str"},
-    "consent": {"type": "bool"},
+    "offer": {"type": "str", "doc": "server-issued, short-lived, and verified again at install"},
     "mp": {"type": "bool", "optional": true}
    }
   },
   "addon_applied": {
    "fields": {
     "id": {"type": "str"},
+    "offer": {"type": "str", "optional": true, "doc": "matching staged offer, for install/update"},
     "op": {"type": "str"},
     "ok": {"type": "bool"},
     "error": {"type": "str", "optional": true}
@@ -626,7 +629,8 @@
   "addon_run": {
    "fields": {
     "id": {"type": "str"},
-    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall / autostart"}
+    "op": {"type": "str", "doc": "a program beside the game: start / stop / uninstall / autostart"},
+    "removalTarget": {"type": "str", "optional": true, "doc": "installed identity on the card, required for uninstall"}
    }
   },
   "addon_add": {
@@ -834,12 +838,15 @@
     "current": {"type": "str"},
     "latest": {"type": "str"},
     "url": {"type": "str", "doc": "a newer version on GitHub (updates.py)"},
-    "dev": {"type": "bool", "optional": true, "doc": "(a development build's check: whether the newer one is one too)"}
+    "dev": {"type": "bool", "optional": true, "doc": "(a development build's check: whether the newer one is one too)"},
+    "checkedDownload": {"type": "bool", "optional": true, "doc": "the server checks the approved version"}
    }
   },
   "update_status": {
    "fields": {
     "state": {"type": "str"},
+    "offerVersion": {"type": "str", "optional": true, "doc": "approved version, for matching status to the notice"},
+    "reason": {"type": "str", "optional": true, "doc": "offer_changed when the release changed"},
     "text": {"type": "str"},
     "done": {"type": "int", "optional": true},
     "total": {"type": "int", "optional": true},
@@ -866,6 +873,7 @@
   "addon_status": {
    "fields": {
     "id": {"type": "str"},
+    "offer": {"type": "str", "optional": true, "doc": "matching install offer"},
     "state": {"type": "str"},
     "text": {"type": "str"},
     "done": {"type": "int", "optional": true},
@@ -882,6 +890,7 @@
   "addon_apply": {
    "fields": {
     "id": {"type": "str"},
+    "offer": {"type": "str", "doc": "offer whose checked file is staged for hand-over"},
     "op": {"type": "str"},
     "file": {"type": "str"},
     "tmp": {"type": "str"},

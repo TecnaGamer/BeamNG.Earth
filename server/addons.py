@@ -60,6 +60,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 import urllib.request
@@ -83,6 +84,9 @@ LANE = "addons"
 RETRIES = 2                 # a GitHub request that failed (5xx, 429, a timeout, no answer) asked again this often ...
 RETRY_S = 2.0               # ... after this many seconds times its attempt
 TTL_S = 3600.0              # a page from GitHub kept this long before it is asked again (conditionally)
+OFFER_TTL_S = 5 * 60       # a displayed offer is single-use and short-lived
+OFFERS_MAX = 512
+HANDOVER_TTL_S = 120       # longer than the game's APPLY_WAIT_S
 RELEASES_N = 8              # the releases asked for (the changelog; Trucking's bodies are ~66 KB each)
 README_MAX = 512 * 1024     # bytes of a README / a release's notes rendered at most
 HTML_MAX = 256 * 1024
@@ -111,6 +115,14 @@ _TEXT_MAX = {"name": 80, "author": 40, "summary": 400, "licence": 300, "note": 6
 
 class AddonError(RuntimeError):
     """An add-on action could not be done (the message says why, for the player)."""
+
+
+class OfferError(AddonError):
+    """The displayed offer expired, changed, or could not be verified."""
+
+
+OFFER_CHANGED = "The add-on offer changed or expired. Review the current offer and try again."
+OFFER_UNAVAILABLE = "Could not verify the current add-on offer. Refresh the list and try again."
 
 
 # --- the registry -----------------------------------------------------------------------------------------------
@@ -352,6 +364,8 @@ class GitHubCache:
         if have and not fresh and 0 <= now - have.get("at", 0) < TTL_S:
             return have["body"], now - have["at"], False
         headers = {"Accept": accept, "X-GitHub-Api-Version": "2022-11-28"}
+        if fresh:
+            headers["Cache-Control"] = "no-cache"
         if have and have.get("etag"):
             headers["If-None-Match"] = have["etag"]
         try:
@@ -406,8 +420,11 @@ def _asset(release, pattern, repo):
         if not digest.startswith("sha256:") or not _SHA.fullmatch(digest[7:].lower()):
             continue
         size = a.get("size")
-        return {"name": name, "url": url, "size": int(size) if isinstance(size, int) and size > 0 else 0,
-                "sha256": digest[7:].lower()}
+        asset = {"name": name, "url": url, "size": int(size) if isinstance(size, int) and size > 0 else 0,
+                 "sha256": digest[7:].lower()}
+        if type(a.get("id")) is int:
+            asset["id"] = a["id"]
+        return asset
     return None
 
 
@@ -495,6 +512,9 @@ class Addons:
         self._links = set()             # every URL an add-on's text showed (openable)
         self._hashes = {}               # path -> ((size, mtime_ns), sha256)
         self._busy = set()              # ids being downloaded
+        self._offers = {}               # id -> (one-use token, offer identity, issued at)
+        self._handover = {}             # token -> (id, verified local path, staged at)
+        self._clock = clock
         self.lock = threading.Lock()
         self.clean_stale()
 
@@ -515,8 +535,8 @@ class Addons:
         out = [by.pop(e["id"], e) for e in entries]
         return out + list(by.values())
 
-    def entry(self, aid):
-        for e in self.entries:
+    def entry(self, aid, entries=None):
+        for e in self.entries if entries is None else entries:
             if e["id"] == aid:
                 return e
         raise AddonError(f"no add-on {aid!r} in the list")
@@ -552,10 +572,11 @@ class Addons:
             p = e["local"]["file"]
             if os.path.isfile(p):
                 st = os.stat(p)
+                digest = sha256_file(p) if fresh else self._hash(p)
                 lo = {"tag": e["local"]["tag"], "name": f"{e['local']['tag']} (local file)",
                       "date": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)), "prerelease": False,
                       "body": f"A file on this computer: `{p}`", "links": [], "local": True,
-                      "asset": {"name": os.path.basename(p), "url": "", "size": st.st_size, "sha256": self._hash(p),
+                      "asset": {"name": os.path.basename(p), "url": "", "size": st.st_size, "sha256": digest,
                                 "path": p}}
         try:
             body, age, stale = self.github.get(f"{API}{e['repo']}/releases?per_page={RELEASES_N}", fresh=fresh)
@@ -613,12 +634,14 @@ class Addons:
         best = offered(e, rels)
         if best:
             c.update(latest=best["tag"], latestDate=best["date"], size=best["asset"]["size"],
-                     reviewed=best["asset"]["sha256"] in e["reviewed"])
+                     reviewed=best["asset"]["sha256"] in e["reviewed"], local=bool(best.get("local")),
+                     assetName=best["asset"]["name"])
         if e["kind"] == "companion":
             inst = self.runner.info(e["id"])
             c.update(installed=inst["installed"], running=inst["running"], autostart=inst["autostart"],
                      version=inst.get("version", ""), canInstall=bool(best) and e["run"] is not None)
             if inst["installed"]:
+                c["removalTarget"] = self._removal_target(e, inst)
                 c["update"] = bool(best) and best["asset"]["sha256"] != inst.get("sha256")
                 if inst.get("exit") not in (None, 0) and not inst["running"]:
                     c["exitCode"] = inst["exit"]
@@ -632,7 +655,7 @@ class Addons:
             c.update(installed=inst["installed"], oldFiles=inst.get("oldFiles", []))
             if inst["installed"]:
                 c.update(version=inst["version"] or "unknown", active=inst["active"],
-                         installedReviewed=inst["sha256"] in e["reviewed"])
+                         installedReviewed=inst["sha256"] in e["reviewed"], removalTarget=self._removal_target(e, inst))
                 c["update"] = bool(best) and best["asset"]["sha256"] != inst["sha256"]
                 c["code"] = self.code(os.path.join(self.mods, e["modFile"]), inst["sha256"])
             if e["minEarth"] and self.version:
@@ -641,28 +664,39 @@ class Addons:
             c["canInstall"] = bool(best) and not c["tooNew"]
         vals = self.values(e)
         c["options"] = [dict(o, value=vals[o["key"]]) for o in self.options_of(e)]
+        if c["canInstall"] and (not c["stale"] or c["local"]):
+            c["offer"] = self._publish_offer(e, best, c["oldFiles"])
+        c["canInstall"] = bool(c.get("offer"))
         return c
 
-    def refresh_registry(self, fresh=False):
+    def refresh_registry(self, fresh=False, required=False):
         """The Pages copy of the registry instead of the bundled one, when REGISTRY_URL is set and it answers with a
         valid one (kept on disk like GitHub's pages); else the entries stay as they are."""
         if not REGISTRY_URL:
-            return
+            return self.bundled
         try:
-            body, _, _ = self.github.get(REGISTRY_URL, accept="application/json", fresh=fresh)
+            body, _, stale = self.github.get(REGISTRY_URL, accept="application/json", fresh=fresh)
+            if required and stale:
+                raise OfferError(OFFER_UNAVAILABLE)
             doc = json.loads(body)
             got = parse_registry(doc)
         except (AddonError, ValueError) as e:
+            if required:
+                raise OfferError(OFFER_UNAVAILABLE) from e
             log.info("add-ons: the registry on %s: %s; the bundled one stays", REGISTRY_URL, e)
-            return
+            return self.bundled
         # (an empty list is an answer: every add-on taken off; entries that are all invalid are not, a newer format's)
         if got or not doc["addons"]:
             self.bundled = got
+            return got
+        if required:
+            raise OfferError(OFFER_UNAVAILABLE)
+        return self.bundled
 
     def cards(self, fresh=False):
-        self.refresh_registry(fresh)
-        self.entries = self._merge(self.bundled)       # (the local list read again: a file just added shows)
-        return [self.card(e, fresh) for e in self.entries]
+        entries = self._merge(self.refresh_registry(fresh))    # (the local list read again: a file just added shows)
+        self.entries = entries
+        return [self.card(e, fresh) for e in entries]
 
     def code(self, path, sha):
         """addonrun.mod_code of a mod zip, kept by its SHA-256."""
@@ -718,27 +752,75 @@ class Addons:
                 except OSError:
                     pass
 
-    def stage(self, aid, consent=False, mp=False, progress=None):
+    @staticmethod
+    def _offer_identity(e, release, old_files):
+        a = release["asset"]
+        return (e["id"], e["name"], e["author"], e["repo"], e["kind"], e["trust"],
+                e["added"], a["sha256"] in e["reviewed"], release["tag"], bool(release.get("local")),
+                a["name"], a.get("id"), a["url"], a.get("path"), a["size"], a["sha256"], e["modFile"],
+                tuple(old_files), tuple(e["uiApps"]), e["minEarth"], json.dumps(e["run"], sort_keys=True))
+
+    def _publish_offer(self, e, release, old_files):
+        aid = e["id"]
+        identity = self._offer_identity(e, release, old_files)
+        with self.lock:
+            now = self._clock()
+            if aid in self._busy:
+                return None
+            for token, (owner, path, staged) in tuple(self._handover.items()):
+                if now - staged >= HANDOVER_TTL_S:
+                    del self._handover[token]
+                    _remove(path)
+                elif owner == aid:
+                    return None
+            offer = self._offers.get(aid)
+            if offer and offer[1] == identity and 0 <= now - offer[2] < OFFER_TTL_S:
+                return offer[0]
+            if len(self._offers) >= OFFERS_MAX and aid not in self._offers:
+                self._offers.pop(next(iter(self._offers)))
+            token = secrets.token_hex(16)
+            self._offers[aid] = (token, identity, now)
+            return token
+
+    def _verified_offer(self, aid, identity):
+        registry = self.refresh_registry(fresh=True, required=True)
+        try:
+            e = self.entry(aid, self._merge(registry))
+        except AddonError as err:
+            raise OfferError(OFFER_CHANGED) from err
+        try:
+            rels, _, stale = self._releases(e, fresh=True)
+        except (AddonError, OSError) as err:
+            raise OfferError(OFFER_UNAVAILABLE) from err
+        best = offered(e, rels)
+        if stale and not (best and best.get("local")):
+            raise OfferError(OFFER_UNAVAILABLE)
+        inst = self.installed(e, rels)
+        if not best or self._offer_identity(e, best, inst.get("oldFiles", ())) != identity:
+            raise OfferError(OFFER_CHANGED)
+        return e, best, inst
+
+    def stage(self, aid, offer=None, mp=False, progress=None):
         """Download the release the page offers for add-on aid into the mods folder and check it. Returns the
         addon_apply message for the mod ({id, op, file, tmp, old, tag, active, uiApps}). Raises AddonError."""
-        e = self.entry(aid)
-        if e["kind"] == "companion":
-            return self.install_companion(aid, consent, progress)
-        if e["kind"] != "beamng-mod":
-            raise AddonError("this add-on is not installed from here: see its page")
         if mp:
             raise AddonError("not while a BeamMP server is joined (it turns mods off): leave the server first")
-        if not consent:
-            raise AddonError("the add-on's notice was not agreed to")
         with self.lock:
+            issued = self._offers.get(aid)
+            if not isinstance(offer, str) or not issued or offer != issued[0]:
+                raise OfferError(OFFER_CHANGED)
+            del self._offers[aid]
+            if not 0 <= self._clock() - issued[2] < OFFER_TTL_S:
+                raise OfferError(OFFER_CHANGED)
             if aid in self._busy:
                 raise AddonError("already downloading")
             self._busy.add(aid)
         try:
-            rels, _, _ = self._releases(e, fresh=True)
-            best = offered(e, rels)
-            if best is None:
-                raise AddonError("no release with the add-on's file was found")
+            e, best, inst = self._verified_offer(aid, issued[1])
+            if e["kind"] == "companion":
+                return self._install_companion(e, best, progress)
+            if e["kind"] != "beamng-mod":
+                raise AddonError("this add-on is not installed from here: see its page")
             if e["minEarth"] and self.version:
                 import updates
                 if updates.newer(e["minEarth"], self.version):
@@ -746,12 +828,12 @@ class Addons:
             a = best["asset"]
             if a["size"] > DL_MAX:
                 raise AddonError("the file is too large")
-            inst = self.installed(e, rels)
             if inst["installed"] and inst.get("sha256") == a["sha256"]:
                 raise AddonError("already up to date")
             os.makedirs(self.mods, exist_ok=True)
-            part = os.path.join(self.mods, e["modFile"] + PART)
-            tmp = os.path.join(self.mods, e["modFile"] + TMP)
+            staged_name = e["modFile"] + "." + offer
+            part = os.path.join(self.mods, staged_name + PART)
+            tmp = os.path.join(self.mods, staged_name + TMP)
             self._fetch(a, part, progress)
             try:
                 why = check_mod_zip(part)
@@ -761,17 +843,29 @@ class Addons:
             if why:
                 _remove(part)
                 raise AddonError(why)
-            os.replace(part, tmp)
             op = "update" if inst["installed"] else "install"
+            try:
+                code = addonrun.mod_code(part, self.game_dir)
+                old_code = self.code(os.path.join(self.mods, e["modFile"]), inst["sha256"]) if inst["installed"] else None
+                os.replace(part, tmp)
+            except BaseException:
+                _remove(part)
+                raise
             log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) staged as %s", op, aid, best["tag"], a["name"],
                      a["size"], a["sha256"][:12], os.path.basename(tmp))
-            old_code = self.code(os.path.join(self.mods, e["modFile"]), inst["sha256"]) if inst["installed"] else None
-            msg = {"type": "addon_apply", "id": aid, "op": op, "file": e["modFile"], "tmp": e["modFile"] + TMP,
+            msg = {"type": "addon_apply", "id": aid, "offer": offer, "op": op, "file": e["modFile"],
+                   "tmp": staged_name + TMP,
                    "old": inst.get("oldFiles", []), "tag": best["tag"],
                    "active": inst.get("active") is not False, "uiApps": list(e["uiApps"]),
-                   "code": addonrun.mod_code(tmp, self.game_dir)}
+                   "code": code}
             if old_code is not None:        # (the installed copy's code: unloaded before the update)
                 msg["oldCode"] = old_code
+            with self.lock:
+                if len(self._handover) >= OFFERS_MAX:
+                    oldest = next(iter(self._handover))
+                    _, path, _ = self._handover.pop(oldest)
+                    _remove(path)
+                self._handover[offer] = (aid, tmp, self._clock())
             return msg
         finally:
             with self.lock:
@@ -793,52 +887,44 @@ class Addons:
             raise AddonError("the file did not match its checksum (deleted)")
 
     # --- companions (a program beside the game: addonrun.Runner) ---
-    def install_companion(self, aid, consent=False, progress=None):
-        """Install / update a companion: its release's Python file into <data>/addons/<id>/ (a running copy is
-        stopped first and started again after). Returns None (no hand-over to the mod). Raises AddonError."""
-        e = self.entry(aid)
+    def _install_companion(self, e, best, progress):
+        """Install the verified offer under <data>/addons/<id>/, restarting a running copy."""
+        aid = e["id"]
         if e["run"] is None:
             raise AddonError("this program is not installed from here yet: see its page")
-        if not consent:
-            raise AddonError("the add-on's notice was not agreed to")
-        with self.lock:
-            if aid in self._busy:
-                raise AddonError("already downloading")
-            self._busy.add(aid)
-        try:
-            rels, _, _ = self._releases(e, fresh=True)
-            best = offered(e, rels)
-            if best is None:
-                raise AddonError("no release with the add-on's file was found")
-            a = best["asset"]
-            if not addonrun._SAFE.fullmatch(a["name"]):
-                raise AddonError(f"not a Python file: {a['name']}")
-            if a["size"] > DL_MAX:
-                raise AddonError("the file is too large")
-            inst = self.runner.installed(aid)
-            if inst and inst.get("sha256") == a["sha256"]:
-                raise AddonError("already up to date")
-            d = self.runner.dir(aid)
-            os.makedirs(d, exist_ok=True)
-            part = os.path.join(d, a["name"] + PART)
-            self._fetch(a, part, progress)
-            was = self.runner.running(aid)
-            self.runner.stop(aid)
-            if inst and inst["file"] != a["name"]:
-                _remove(os.path.join(d, inst["file"]))
-            os.replace(part, os.path.join(d, a["name"]))
-            self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
-                                   local=bool(best.get("local")))
-            log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
-                     best["tag"], a["name"], a["size"], a["sha256"][:12], d)
-            if was:
-                self.runner.start(aid, *self.run_args(e))
-            return None
-        finally:
-            with self.lock:
-                self._busy.discard(aid)
+        a = best["asset"]
+        if not addonrun._SAFE.fullmatch(a["name"]):
+            raise AddonError(f"not a Python file: {a['name']}")
+        if a["size"] > DL_MAX:
+            raise AddonError("the file is too large")
+        inst = self.runner.installed(aid)
+        if inst and inst.get("sha256") == a["sha256"]:
+            raise AddonError("already up to date")
+        d = self.runner.dir(aid)
+        os.makedirs(d, exist_ok=True)
+        part = os.path.join(d, a["name"] + PART)
+        self._fetch(a, part, progress)
+        was = self.runner.running(aid)
+        self.runner.stop(aid)
+        if inst and inst["file"] != a["name"]:
+            _remove(os.path.join(d, inst["file"]))
+        os.replace(part, os.path.join(d, a["name"]))
+        self.runner.save_state(aid, file=a["name"], tag=best["tag"], sha256=a["sha256"],
+                               local=bool(best.get("local")))
+        log.info("add-ons: %s %s %s (%s, %d bytes, sha256 %s) in %s", "update" if inst else "install", aid,
+                 best["tag"], a["name"], a["size"], a["sha256"][:12], d)
+        if was:
+            self.runner.start(aid, *self.run_args(e))
+        return None
 
-    def run_op(self, aid, op):
+    @staticmethod
+    def _removal_target(e, installed):
+        if not installed:
+            return None
+        identity = [e["id"], e["repo"], e["author"], e["kind"], installed["file"], installed["sha256"]]
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    def run_op(self, aid, op, removal_target=None):
         """A companion's Start / Stop / Remove / autostart on / off. Raises AddonError."""
         e = self.entry(aid)
         if e["kind"] != "companion":
@@ -849,14 +935,27 @@ class Addons:
             elif op == "stop":
                 self.runner.stop(aid)
             elif op == "uninstall":
-                self.runner.remove(aid)
-                log.info("add-ons: %s removed", aid)
+                with self.lock:
+                    if aid in self._busy:
+                        raise AddonError("already downloading")
+                    current = self._removal_target(e, self.runner.installed(aid))
+                    if current is None or removal_target != current:
+                        raise OfferError(OFFER_CHANGED)
+                    self._busy.add(aid)
+                try:
+                    self.runner.remove(aid)
+                    log.info("add-ons: %s removed", aid)
+                finally:
+                    with self.lock:
+                        self._busy.discard(aid)
             elif op in ("autostart_on", "autostart_off"):
                 if not self.runner.installed(aid):
                     raise AddonError("not installed")
                 self.runner.save_state(aid, autostart=op == "autostart_on")
             else:
                 raise AddonError("unknown action")
+        except AddonError:
+            raise
         except RuntimeError as err:
             raise AddonError(str(err)) from err
 
@@ -1096,13 +1195,16 @@ class Addons:
             _remove(dest)
             raise
 
-    def applied(self, aid, op, ok, error=""):
-        """The mod's answer after it handed the file to the game's mod manager (or enabled / disabled / removed the
-        mod): logged; a leftover .bnge-tmp removed."""
-        e = self.entry(aid)
+    def applied(self, aid, op, ok, error="", offer=None):
+        """Clean up only the hand-over associated with this acknowledgement."""
+        if isinstance(offer, str):
+            with self.lock:
+                pending = self._handover.get(offer)
+                if not pending or pending[0] != aid:
+                    return
+                del self._handover[offer]
+            _remove(pending[1])
         log.info("add-ons: %s %s in the game: %s%s", op, aid, "done" if ok else "failed", f" ({error})" if error else "")
-        if e["kind"] == "beamng-mod" and (op == "uninstall" or not ok):
-            _remove(os.path.join(self.mods, e["modFile"] + TMP))
 
 
 def _urlopen(req):

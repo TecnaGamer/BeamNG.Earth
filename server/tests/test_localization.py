@@ -2,6 +2,7 @@ import ctypes
 import importlib.util
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,76 @@ class BeamMPConsentTests(unittest.TestCase):
         question = Mock(side_effect=answer) if isinstance(answer, Exception) else Mock(return_value=answer)
         with patch.object(launcher, "IS_WIN", windows):
             return launcher.beammp_install("profile", "launcher-data", ask=question)
+
+    def test_missing_or_damaged_english_never_prompts_or_installs(self):
+        en_path = check_locales.CATALOGS / "en.json"
+        files = ("catalogs.json", "pt-BR.json")
+        for windows, key in ((True, "launcher.multiplayer.installWindows"),
+                             (False, "launcher.multiplayer.buildLinux")):
+            good = json.loads(en_path.read_text(encoding="utf-8"))
+            for problem, changed in (
+                ("no English file", None), ("malformed JSON", "{"), ("wrong root", "[]"),
+                ("missing platform question", {k: v for k, v in good.items() if k != key}),
+                ("blank", dict(good, **{key: "   "})),
+                ("dash", dict(good, **{key: "—"})),
+                ("unresolved placeholder", dict(good, **{key: "Install {program}?"})),
+                ("incomplete", dict(good, **{key: "Install now?"})),
+                ("missing introduction", dict(good, **{"launcher.multiplayer.install": ""})),
+                ("invalid choices", dict(good, **{"launcher.multiplayer.installChoices": "Yes"})),
+            ):
+                with self.subTest(windows=windows, problem=problem), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    for name in files:
+                        (root / name).write_bytes((check_locales.CATALOGS / name).read_bytes())
+                    if changed is not None:
+                        data = json.dumps(changed) if isinstance(changed, dict) else changed
+                        (root / "en.json").write_text(data, encoding="utf-8")
+                    translator = Translator("pt-BR", root)
+                    for answer in ("yes", "  SIM  ", "tak", "はい"):
+                        ask = Mock(return_value=answer)
+                        with patch("localization._translator", translator), \
+                                patch.object(launcher, "IS_WIN", windows), patch.object(bmplaunch, "start") as start:
+                            self.assertIsNone(launcher.beammp_install("profile", "launcher-data", ask=ask))
+                        ask.assert_not_called()
+                        start.assert_not_called()
+                    self.download.assert_not_called()
+                    self.build_linux.assert_not_called()
+                    self.set_on_launch.assert_not_called()
+                    expected = translator.prompt("launcher.multiplayer.noticeUnavailable") or launcher._BEAMMP_REFUSAL
+                    self.say.assert_called_with(expected)
+
+    def test_damaged_regional_catalog_uses_verified_english(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("catalogs.json", "en.json"):
+                (root / name).write_bytes((check_locales.CATALOGS / name).read_bytes())
+            (root / "pt-BR.json").write_text('{"launcher.multiplayer.installWindows":"—"}', encoding="utf-8")
+            for windows in (True, False):
+                sign = self.download if windows else self.build_linux
+                answer = Mock(return_value=" yes ")
+                with patch("localization._translator", Translator("pt-BR", root)), patch.object(launcher, "IS_WIN", windows):
+                    self.assertIs(launcher.beammp_install("profile", "data", ask=answer), sign.return_value)
+                answer.assert_called_once()
+                self.assertIn("[Y]es", answer.call_args.args[0])
+                self.assertIn("GitHub" if windows else "from its source",
+                              next(c.args[0] for c in self.say.call_args_list if c.args and "is not installed." in c.args[0]
+                                   and ("GitHub" if windows else "from its source") in c.args[0]))
+
+    def test_missing_english_skips_linux_managed_rebuild(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe = str(root / "beammp" / bmplaunch.EXE)
+            with patch("localization._translator", Translator("en", root)), patch.object(launcher, "IS_WIN", False), \
+                    patch.object(launcher, "under_wine", return_value=False), patch.object(launcher, "data_dir", return_value=tmp), \
+                    patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                    patch.object(bmplaunch, "running", return_value=False), patch.object(bmplaunch, "on_launch", return_value=True), \
+                    patch.object(bmplaunch, "find", return_value=exe), patch.object(bmplaunch, "rebuild_due", return_value=True), \
+                    patch.object(bmplaunch, "system_too_old", return_value="existing test binary"), \
+                    patch.object(bmplaunch, "start") as start:
+                self.assertIsNone(launcher.beammp_up("profile", "linux", SimpleNamespace()))
+            self.download.assert_not_called()
+            self.build_linux.assert_not_called()
+            start.assert_not_called()
 
     def test_explicit_affirmatives_on_windows_and_linux(self):
         manifest = json.loads((check_locales.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
