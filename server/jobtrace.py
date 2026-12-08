@@ -17,9 +17,12 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
   dispatch    (parent) a job handed to slot i's process: pool, slot, kind, key, take (s waiting for a free slot)
   finish      (parent) its result back: pool, slot, kind, key, outcome; wall
   job         (worker) a job's real run in its process: pool, kind, key, outcome, cpu (thread CPU s); wall, waits
-  wait        a wait for another process's work (xproc.once): kind (claim / plan / dem / ...), lock, holder, outcome, s
+  wait        a wait for another process's work (xproc.once): kind (w_plans / w_<folder> / lidar_join ...), lock (its
+              file name), ld (its folder's salted id: lock_dir_id), cls, outcome, s; ago (s between the wait's end and
+              the record: the lidar join's, made after its decisions)
   plan        a cell planned here: cell, mine, ok, whole, short, cpu, thread; wall, waits (claim, net:<host>, ...)
-  roadgeo     (parent) a road geotile result: aid, gx, gy, stale, swap, content/skin/exact asked, short, digests
+  roadgeo     (parent) a road geotile result: aid, gx, gy, stale, swap, content/skin/exact asked, short (short_parts:
+              e exact_short, c content incomplete, s skin incomplete), digests
   invalidate  (parent) tiles dropped for rebuilding: cause, n
   net         a network request: host, kind, s, ok, status, bytes
   files       (writer) the bytes of the files a digest named: dg, h, n, changed, missing, cut
@@ -100,7 +103,7 @@ def strip_server_env(text):
 
 
 def _start():
-    global ON, _ef
+    global ON, _ef, _salt
     d = os.environ.get(ENV, "")
     if not d:
         return
@@ -110,11 +113,16 @@ def _start():
         ef = fast._ef
         if getattr(ef, "JOBTRACE_ABI", None) != ABI:
             raise RuntimeError(f"earthfast's job trace interface is {getattr(ef, 'JOBTRACE_ABI', None)}, not {ABI}")
-        run = os.environ.get(RUN_ENV, "")
+        run, _, salt = os.environ.get(RUN_ENV, "").partition(":")
         root = not run
         if root:
             run = f"{os.getpid()}-{int(time.time())}"
-            os.environ[RUN_ENV] = run       # (its workers, spawned after this, inherit it)
+        if not salt:
+            import secrets
+            salt = secrets.token_hex(8)
+            os.environ[RUN_ENV] = f"{run}:{salt}"   # (its workers, spawned after this, inherit both; the salt keys
+                                                    # lock_dir_id and is never written: run alone goes to the file)
+        _salt = salt.encode("ascii", "replace")[:32]
         argv0 = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else ""
         if not ef.jobtrace_open(d, run, {"ppid": os.getppid(), "root": root, "argv0": argv0}, FILE_MB, DIR_MB):
             raise RuntimeError("not an absolute directory, or the writer could not start")
@@ -148,15 +156,37 @@ def key(args):
 
 
 def kind_of(fn):
-    """A job's kind: its function's name (a functools.partial's or a StaleJob's inner one)."""
-    for _ in range(4):
-        n = getattr(fn, "__name__", None)
-        if n:
-            return n
-        fn = getattr(fn, "func", None) or getattr(fn, "fn", None)
-        if fn is None:
-            break
+    """A job's kind: its function's name (a functools.partial's or a StaleJob's inner one); "job" when it has none or
+    asking raises (it runs outside the callers' guards: pools' queue record, job's finally; Codex r384 P3)."""
+    try:
+        for _ in range(4):
+            n = getattr(fn, "__name__", None)
+            if n and isinstance(n, str):
+                return n
+            fn = getattr(fn, "func", None) or getattr(fn, "fn", None)
+            if fn is None:
+                break
+    except Exception:
+        pass
     return "job"
+
+
+_PROFILER_RUNS = ("_run", "_essential_run")
+
+
+def unwrap(fn, args):
+    """(fn, args) of the job itself: the in-game runtime profiler (runtimeprofiler.collector.submit) hands the worker
+    _run(channel, session, job_id, fn, args, kwargs, ...) or _essential_run(channel, session, config, fn, args,
+    kwargs), the job's function and arguments 4th and 5th in both: those, so a job record's kind and key are the
+    dispatch's and never hold the profiler's session or job ids (Codex r384 P2). Anything else as it is."""
+    try:
+        if (getattr(fn, "__module__", None) == "runtimeprofiler" and getattr(fn, "__name__", None) in _PROFILER_RUNS
+                and isinstance(args, (tuple, list)) and len(args) >= 5 and callable(args[3])
+                and isinstance(args[4], (tuple, list))):
+            return args[3], args[4]
+    except Exception:
+        pass
+    return fn, args
 
 
 def begin():
@@ -208,7 +238,8 @@ def job(fn, args, kwargs):
         out = type(e).__name__
         raise
     finally:
-        end(tok, "job", pool=_pool, kind=kind_of(fn), key=key(args), outcome=out)
+        jf, ja = unwrap(fn, args)
+        end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out)
 
 
 def dispatch(pool, slot, fn, args):
@@ -251,10 +282,12 @@ def roadgeo(res, aid, gx, gy, stale, swap, late, content, skin, exact, queue, wa
              "ask_content": bool(content), "ask_skin": bool(skin), "ask_exact": bool(exact),
              "queue": round(float(queue), 4), "wall": round(float(wall), 4), "got": res is not None}
         if res is not None:
-            try:
-                f["short"] = bool(res.get("exact_short")
-                                  or (res.get("content") and (res["content"][2] or {}).get("complete") is False)
-                                  or (res.get("skin") and res["skin"][1].get("complete") is False))
+            try:            # (earthd's own test of a short result, the same three parts; short_parts names them)
+                parts = (("e" if res.get("exact_short") else "")
+                         + ("c" if res.get("content") and (res["content"][2] or {}).get("complete") is False else "")
+                         + ("s" if res.get("skin") and res["skin"][1].get("complete") is False else ""))
+                f["short"] = bool(parts)
+                f["short_parts"] = parts
             except Exception:
                 f["short"] = None
             for part, name in (("content", "dc"), ("skin", "ds"), ("exact", "de")):
@@ -303,18 +336,41 @@ def _home_parts():
     return _home[0]
 
 
+_LOCK_DEPTH = 5     # folders looked at: <cache>/plans/<run>/r10/<sig>/z_x_y.npz.lock (plancache),
+                    # <cache>/seacarve/v21/<date>/<lakes-hex>/<x>/<y>.npz.lock (Codex r384 P2)
+
+
 def _lock_kind(lock):
-    """A wait's kind from its lock's folders: "w_" and the nearest of its 3 nearest folders named in letters only
-    (format numbers, run ids and signatures skipped: <cache>/plans/<run>/<signature>/z_x_y.npz.lock is "w_plans"), at
-    most 24 characters; "w_lock" when there is none."""
+    """A wait's kind from its lock's folders: "w_plans" when one of its 5 nearest folders is "plans" (a plan claim,
+    whatever its run, format and signature folders: plancache), else "w_" and the nearest of those 5 named in letters
+    only (format numbers, dates, run ids and signatures skipped; home folder names never), at most 24 characters;
+    "w_lock" when there is none."""
     try:
         home = _home_parts()
-        for d in reversed(str(lock).replace("\\", "/").split("/")[:-1][-3:]):
+        near = str(lock).replace("\\", "/").split("/")[:-1][-_LOCK_DEPTH:]
+        if any(d.lower() == "plans" for d in near):
+            return "w_plans"
+        for d in reversed(near):
             if d and d.lower() not in home and all(c.isascii() and (c.isalpha() or c in "_-") for c in d):
                 return "w_" + d.lower().replace("-", "_")[:22]
     except Exception:
         pass
     return "w_lock"
+
+
+_salt = b""
+
+
+def lock_dir_id(lock):
+    """A lock's folder as a 12-hex id keyed by this run's secret salt (BNGE_JOBTRACE_RUN's part after ":", never
+    written): the analysis tells two folders' same-named locks apart (another version's plan of the same cell) without
+    the folder's path in the trace, and ids from another run do not match. None when it cannot be made."""
+    try:
+        import hashlib
+        d = os.path.normcase(os.path.dirname(os.path.abspath(str(lock))))
+        return hashlib.blake2s(d.encode("utf-8", "surrogatepass"), key=_salt, digest_size=6).hexdigest()
+    except Exception:
+        return None
 
 
 def once_wait(wait_fn, lock, *a):
@@ -336,8 +392,9 @@ def once_wait(wait_fn, lock, *a):
         raise
     finally:
         try:
-            wait(_lock_kind(lock), time.monotonic() - t0, lock=os.path.basename(str(lock)), cls=wait_kind(str(lock)),
-                 rank=str(a[2]) if len(a) > 2 else None, outcome=out)     # (a: ready, wait_s, kind, ...)
+            wait(_lock_kind(lock), time.monotonic() - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
+                 cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
+                 outcome=out)     # (a: ready, wait_s, kind, ...)
         except Exception:
             pass
 

@@ -56,6 +56,56 @@ class PureTest(unittest.TestCase):
         self.assertEqual(s("A=1  B=2"), "A=1  B=2", "text without the trace's items: itself, verbatim")
         self.assertEqual(s(""), "")
 
+    def test_lock_kind_deep_folders(self):
+        """Codex r384 P2: plancache's live locks (plans/<run>/r10/<sig>/) and seacarve's are named by their folder."""
+        k = jobtrace._lock_kind
+        self.assertEqual(k("/c/plans/helper/r10/0a1b2c3d.vTAG/14_1_2.npz.lock"), "w_plans")
+        self.assertEqual(k("/c/plans/12-34/r10/0a1b2c3d/14_1_2.npz.lock"), "w_plans")
+        self.assertEqual(k("/c/seacarve/v21/2026-11-01/lakes-0a1b2c/12/34.npz.lock"), "w_seacarve")
+
+    def test_lock_dir_id(self):
+        d = jobtrace.lock_dir_id
+        a, b = d("/c/plans/r1/r10/sigA/14_1_2.npz.lock"), d("/c/plans/r1/r10/sigB/14_1_2.npz.lock")
+        self.assertRegex(a, r"^[0-9a-f]{12}$")
+        self.assertNotEqual(a, b, "the same lock name in two folders: two ids")
+        self.assertEqual(a, d("/c/plans/r1/r10/sigA/14_1_3.npz.lock"), "one folder: one id")
+        saved = jobtrace._salt
+        try:
+            jobtrace._salt = b"0123456789abcdef"
+            self.assertNotEqual(d("/c/plans/r1/r10/sigA/14_1_2.npz.lock"), a, "keyed by the run's salt")
+        finally:
+            jobtrace._salt = saved
+
+    def test_profiler_wrapped_job_unwrapped(self):
+        """Codex r384 P2: a job the in-game runtime profiler wrapped (runtimeprofiler._run / _essential_run) is
+        recorded with its own kind and key, never the profiler's session or job ids."""
+        import runtimeprofiler
+
+        def roads_geo(aid, gx, gy):
+            return 1
+        u = jobtrace.unwrap
+        args = (14, 3, 4)
+        full = ("chan", "sess" * 8, "f" * 32, roads_geo, args, {}, "r" * 32, {"mode": "full"})
+        ess = ("chan", "sess" * 8, {"mode": "essential"}, roads_geo, args, {})
+        self.assertEqual(u(runtimeprofiler._run, full), (roads_geo, args))
+        self.assertEqual(u(runtimeprofiler._essential_run, ess), (roads_geo, args))
+        self.assertEqual(u(roads_geo, args), (roads_geo, args))
+        got = []
+        saved = jobtrace.end
+        try:
+            jobtrace.end = lambda tok, ev, **f: got.append(f)
+            jobtrace.job(lambda *a: None, full, {})
+        finally:
+            jobtrace.end = saved
+        self.assertEqual(got[0]["kind"], "<lambda>", "a callable not the profiler's: as it is")
+
+    def test_kind_of_never_raises(self):
+        class Bad:
+            @property
+            def __name__(self):
+                raise RuntimeError("no")
+        self.assertEqual(jobtrace.kind_of(Bad()), "job")
+
     def test_lock_kind(self):
         k = jobtrace._lock_kind
         self.assertEqual(k("/c/plans/123-456/ab12cd9f/1_2_3.npz.lock"), "w_plans")
@@ -286,11 +336,12 @@ subprocess.run([sys.executable, "-c", "import jobtrace; assert jobtrace.ON; jobt
 assert jobtrace.flush(2000)
 print(os.environ["BNGE_JOBTRACE_RUN"])
 '''
-        run = _run(code, {"BNGE_JOBTRACE": self.dir}).strip()
+        run, _, salt = _run(code, {"BNGE_JOBTRACE": self.dir}).strip().partition(":")
+        self.assertEqual(len(salt), 16, "the run's lock-folder salt, inherited by its workers in the variable")
         files, recs = _lines(self.dir)
         self.assertEqual(len(files), 2, "one file per process")
         text = "".join(f.read_text(encoding="utf-8") for f in files)
-        for bad in ("SECRET", "someone", "private", "token", "user:pw", "/a/b"):
+        for bad in ("SECRET", "someone", "private", "token", "user:pw", "/a/b", salt):
             self.assertNotIn(bad, text)
         self.assertTrue(all(r["run"] == run for r in recs), "every line carries the run id, the child's too")
         self.assertTrue(all({"t", "pid", "tid", "seq", "ev"} <= set(r) for r in recs))
@@ -314,6 +365,7 @@ print(os.environ["BNGE_JOBTRACE_RUN"])
         self.assertNotEqual(p2["pid"], 1)
         w = [r for r in by["wait"] if r["kind"] == "w_plans"][0]
         self.assertEqual((w["lock"], w["outcome"], w["cls"], w["rank"]), ("14_1_2.npz.lock", "mine", "plan", "demand"))
+        self.assertRegex(w["ld"], r"^[0-9a-f]{12}$", "the lock's folder as a salted id, no path")
         plan = by["plan"][0]
         self.assertEqual(plan["cell"], "14_1_2")
         self.assertEqual(plan["waits"]["lidar_join"], [0.25, 1])
@@ -360,10 +412,21 @@ assert jobtrace.flush(2000)
             self.assertGreater(m["rss_mb"], 0)
         self.assertEqual(m["trace_dropped"], 0)
         home = os.path.basename(os.path.expanduser("~"))
-        text = json.dumps(recs)
-        self.assertNotIn(self.dir, text)
+        vals = []
+
+        def walk(v):            # (the values only: a field's name such as "root" is no user's; Codex r384 P2)
+            if isinstance(v, dict):
+                for x in v.values():
+                    walk(x)
+            elif isinstance(v, (list, tuple)):
+                for x in v:
+                    walk(x)
+            else:
+                vals.append(str(v))
+        walk(recs)
+        self.assertNotIn(self.dir, json.dumps(recs))
         if len(home) > 3:
-            self.assertNotIn(home, text)
+            self.assertFalse([v for v in vals if home in v], "the home folder's name in no value")
 
     def test_digest_stable(self):
         code = r'''

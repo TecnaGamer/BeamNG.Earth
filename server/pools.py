@@ -1982,6 +1982,7 @@ class SlotPool:
         i = self._take()
         where.append(i)
         jt = jobtrace.dispatch(self.name, i, fn, args) if jobtrace.ON else None
+        jex = None
         try:
             slot = self.slots[i]
             fut = slot.submit(fn, *args, **kwargs)
@@ -2007,9 +2008,12 @@ class SlotPool:
                 except Exception:
                     pass
                 raise Abandoned()
+        except BaseException as e:          # (the job's own exception, as raised: jex for its trace's finish)
+            jex = type(e)
+            raise
         finally:
-            if jt is not None:              # (sys.exc_info: the exception leaving this finally, if any)
-                jobtrace.finish(jt, sys.exc_info()[0])
+            if jt is not None:              # (jex: the exception leaving this call, if any; not sys.exc_info, which a
+                jobtrace.finish(jt, jex)    # call made inside the caller's own except would inherit; Codex r384 P3)
             where.clear()
             self._give(i)
 

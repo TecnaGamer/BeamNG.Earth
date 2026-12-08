@@ -2075,7 +2075,7 @@ class RoadZ:
             if jobtrace.ON:     # (this thread's wait for the cells' reads, in its plan / job frames; late: the read
                 late, cells = jobtrace.late_cells(threads + cdn)    # threads still running once decided, one scan)
                 jobtrace.wait("lidar_join", tje - tj, src=src, n=len(threads), cdn=len(cdn), late=late,
-                              late_cells=cells)
+                              late_cells=cells, ago=round(time.monotonic() - tje, 4))    # (ago: its end before t)
         return out
 
     def _lidar_skipped(self, keys, src="lidar"):

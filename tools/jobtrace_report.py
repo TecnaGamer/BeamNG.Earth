@@ -6,11 +6,21 @@
 Every jt-*.jsonl file under DIR (each one process's; never appended across runs) is grouped by its run id. Per run:
 
   - slot timelines: each slot pool's (pool, slot) dispatch -> finish intervals in the parent, and the worker "job" record
-    that ran each one (same pool, kind and key, its interval inside the dispatch's). Reconciliation failures: a
-    dispatch with no job, a slot pool's job with no dispatch, a slot dispatched again before its finish, a finish with
-    no dispatch. Dispatches still open at the trace's end are counted apart (the run was cut, not a failure);
-  - per slot: busy s (dispatch to finish), job s, and the slot-seconds parked in waits inside its jobs: "parked"
-    (claims and plan waits: w_*, lidar_join), "net" (net_*), and the jobs' own CPU;
+    that ran each one (same pool, kind and key, its interval inside the dispatch's). A slot is one process at a time
+    and a worker process serves one slot for life, so the match is by slot first: intervals with one candidate job
+    fix their worker's slot, then every other interval takes a candidate of its own slot's workers or an unplaced one
+    (never another slot's worker); "ambiguous" counts the matches that still had several to choose from.
+    Reconciliation failures: a dispatch with no job, a slot pool's job with no dispatch (dispatches still open at the
+    trace's end take part: a job of one is not a failure), a slot dispatched again before its finish, a finish with
+    no dispatch, a worker in two slots, and a run with no slot dispatch at all. Dispatches still open at the end are
+    counted apart (the run was cut, not a failure);
+  - per slot: busy s (dispatch to finish), job s, the jobs' own CPU, and the slot-seconds parked: "parked" = the
+    seconds of the job in which some thread of its worker process was in a wait (claims and plan waits: w_*,
+    lidar_join; the union of those waits' intervals from every thread of the job's process, clipped to the job: an
+    upper bound, as a sub-thread's wait may not hold the job up), "parked_thread" = the job thread's own frame waits
+    (a lower bound: plans run on planner threads, so a job thread's frame rarely sees them; nested waits in one frame
+    can overlap); "net" / "net_thread" the same for requests (net_*). Per run, "worker waits outside jobs": the
+    union of the worker processes' waits outside their jobs (a background check: should be small);
   - claims: each wait on a lock by outcome (mine = took the claim: the holder; came = another process's result; local
     = built without it), the holder of each waited lock joined from its "mine" record and its "plan" record by cell;
   - per run totals: jobs by kind, plans (whole / short and why), road geotiles, invalidations by cause, requests per
@@ -75,8 +85,58 @@ def _waits(r):
     return parked, net, other
 
 
-def slots(recs):
-    """The slot pools' timelines: (per-slot rows, failures, open dispatches)."""
+def _union(segs):
+    """Seconds covered by the (a, b) us segments."""
+    tot, cur = 0, None
+    for a, b in sorted(segs):
+        if cur is None or a > cur[1]:
+            if cur is not None:
+                tot += cur[1] - cur[0]
+            cur = [a, b]
+        elif b > cur[1]:
+            cur[1] = b
+    if cur is not None:
+        tot += cur[1] - cur[0]
+    return tot / 1e6
+
+
+def _merged(segs):
+    out = []
+    for a, b in sorted(segs):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _proc_waits(recs):
+    """{pid: {"parked": [(a, b)], "net": [(a, b)]}}: every thread's wait intervals in us (a wait record's end is its t,
+    less its "ago": the lidar join's record is made after its decisions)."""
+    out = collections.defaultdict(lambda: {"parked": [], "net": []})
+    for r in recs:
+        ev = r.get("ev")
+        if ev == "wait" and str(r.get("kind") or "").startswith(PARKED):
+            what = "parked"
+        elif ev == "net":
+            what = "net"
+        else:
+            continue
+        try:
+            b = r["t"] - int(float(r.get("ago") or 0.0) * 1e6)
+            out[r["pid"]][what].append((b - int(float(r.get("s") or 0.0) * 1e6), b))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return out
+
+
+def _within(segs, a, b):
+    return _union([(max(x, a), min(y, b)) for x, y in segs if y > a and x < b])
+
+
+def slots(recs, extra=None):
+    """The slot pools' timelines: (per-slot rows, failures, open dispatches); extra (a dict) gets "ambiguous" and
+    "outside_jobs_s"."""
     open_, intervals, fails = {}, [], []
     for r in recs:
         ev = r.get("ev")
@@ -94,37 +154,56 @@ def slots(recs):
                 continue
             intervals.append({"parent": k[0], "pool": k[1], "slot": k[2], "kind": d.get("kind"), "key": d.get("key"),
                               "t0": d["t"], "t1": r["t"], "outcome": r.get("outcome")})
+    if not intervals and not open_:
+        fails.append(("no slot dispatches recorded", (None, None, None), recs[0]["t"] if recs else 0))
+    opened = [{"parent": k[0], "pool": k[1], "slot": k[2], "kind": d.get("kind"), "key": d.get("key"), "t0": d["t"],
+               "t1": float("inf"), "outcome": None, "open": True} for k, d in open_.items()]
     slot_pools = {iv["pool"] for iv in intervals} | {k[1] for k in open_}
     jobs = [r for r in recs if r.get("ev") == "job" and r.get("pool") in slot_pools
             and r.get("kind") not in HOUSEKEEPING]
     by = collections.defaultdict(list)
     for j in jobs:
         by[(j.get("pool"), j.get("kind"), j.get("key"))].append(j)
-    used = set()
-    for iv in sorted(intervals, key=lambda iv: iv["t0"]):
-        best = None
-        for j in by.get((iv["pool"], iv["kind"], iv["key"]), ()):
-            if id(j) in used:
-                continue
-            s = _start(j)
-            if s >= iv["t0"] - TOL_US and j["t"] <= iv["t1"] + TOL_US:
-                if best is None or abs(s - iv["t0"]) < abs(_start(best) - iv["t0"]):
-                    best = j
-        if best is None:
+    every = sorted(intervals + opened, key=lambda iv: iv["t0"])
+    for iv in every:
+        iv["cands"] = [j for j in by.get((iv["pool"], iv["kind"], iv["key"]), ())
+                       if _start(j) >= iv["t0"] - TOL_US and j["t"] <= iv["t1"] + TOL_US]
+    used, slot_of, ambiguous = set(), {}, 0
+
+    def place(iv, j):
+        sk = (iv["parent"], iv["pool"], iv["slot"])
+        was = slot_of.setdefault(j["pid"], sk)
+        if was != sk:
+            fails.append(("worker in two slots", sk, j["t"]))
+        used.add(id(j))
+        iv["job"] = j
+    for iv in every:            # (first: the intervals with one candidate fix their worker's slot)
+        if len(iv["cands"]) == 1 and id(iv["cands"][0]) not in used:
+            place(iv, iv["cands"][0])
+    for iv in every:
+        if "job" in iv:
+            continue
+        sk = (iv["parent"], iv["pool"], iv["slot"])
+        cs = [j for j in iv["cands"] if id(j) not in used and slot_of.get(j["pid"], sk) == sk]
+        if not cs:
             # (a job cancelled before it started in its process has no job record: only an ok finish is a failure)
             if iv["outcome"] == "ok":
-                fails.append(("dispatch without a job", (iv["parent"], iv["pool"], iv["slot"]), iv["t0"]))
+                fails.append(("dispatch without a job", sk, iv["t0"]))
             continue
-        used.add(id(best))
-        iv["job"] = best
+        if len(cs) > 1:
+            ambiguous += 1
+        cs.sort(key=lambda j: (slot_of.get(j["pid"]) != sk, abs(_start(j) - iv["t0"])))
+        place(iv, cs[0])
     for j in jobs:
         if id(j) not in used:
             fails.append(("job without a dispatch", (j["pid"], j.get("pool"), None), j["t"]))
+    pw = _proc_waits(recs)
     rows = {}
     for iv in intervals:
         k = (iv["parent"], iv["pool"], iv["slot"])
         row = rows.setdefault(k, {"parent": k[0], "pool": k[1], "slot": k[2], "n": 0, "busy_s": 0.0, "job_s": 0.0,
-                                  "parked_s": 0.0, "net_s": 0.0, "other_wait_s": 0.0, "cpu_s": 0.0, "workers": set()})
+                                  "parked_s": 0.0, "parked_thread_s": 0.0, "net_s": 0.0, "net_thread_s": 0.0,
+                                  "other_wait_s": 0.0, "cpu_s": 0.0, "workers": set()})
         row["n"] += 1
         row["busy_s"] += (iv["t1"] - iv["t0"]) / 1e6
         j = iv.get("job")
@@ -133,16 +212,30 @@ def slots(recs):
             row["job_s"] += float(j.get("wall") or 0.0)
             row["cpu_s"] += float(j.get("cpu") or 0.0)
             p, n, o = _waits(j)
-            row["parked_s"] += p
-            row["net_s"] += n
+            row["parked_thread_s"] += p
+            row["net_thread_s"] += n
             row["other_wait_s"] += o
+            w = pw.get(j["pid"])
+            if w is not None:
+                row["parked_s"] += _within(w["parked"], _start(j), j["t"])
+                row["net_s"] += _within(w["net"], _start(j), j["t"])
+    if extra is not None:
+        extra["ambiguous"] = ambiguous
+        outside = 0.0
+        for pid in {iv["job"]["pid"] for iv in every if "job" in iv}:
+            cover = _merged([(_start(iv["job"]), iv["job"]["t"]) for iv in every
+                             if "job" in iv and iv["job"]["pid"] == pid])
+            segs = _merged(pw[pid]["parked"]) if pid in pw else []
+            outside += _union(segs) - sum(_within(segs, a, b) for a, b in cover)
+        extra["outside_jobs_s"] = round(outside, 3)
     out = []
     for k in sorted(rows, key=lambda k: (str(k[1]), k[2] if k[2] is not None else -1, k[0])):
         row = rows[k]
         row["workers"] = sorted(row["workers"])
         out.append({a: (round(b, 3) if isinstance(b, float) else b) for a, b in row.items()})
-    return out, fails, [{"parent": k[0], "pool": k[1], "slot": k[2], "kind": d.get("kind"), "key": d.get("key"),
-                         "t": d["t"]} for k, d in sorted(open_.items(), key=lambda kv: kv[1]["t"])]
+    return out, fails, [{"parent": iv["parent"], "pool": iv["pool"], "slot": iv["slot"], "kind": iv["kind"],
+                         "key": iv["key"], "t": iv["t0"], "job": iv["job"]["pid"] if "job" in iv else None}
+                        for iv in sorted(opened, key=lambda iv: iv["t0"])]
 
 
 def claims(recs, top=20):
@@ -150,9 +243,9 @@ def claims(recs, top=20):
     before the wait ended; its "plan" record of that cell)."""
     waits = [r for r in recs if r.get("ev") == "wait" and r.get("lock")]
     mine = collections.defaultdict(list)
-    for w in waits:
+    for w in waits:     # (by the lock's folder id too, when recorded: two folders' same-named locks apart)
         if w.get("outcome") == "mine":
-            mine[w["lock"]].append(w)
+            mine[(w.get("ld"), w["lock"])].append(w)
     plans = collections.defaultdict(list)
     for p in recs:
         if p.get("ev") == "plan":
@@ -165,7 +258,7 @@ def claims(recs, top=20):
     longest = []
     for w in sorted((w for w in waits if w.get("outcome") != "mine"), key=lambda w: -float(w.get("s") or 0.0))[:top]:
         end = w["t"]
-        hold = [m for m in mine.get(w["lock"], ()) if m["t"] <= end and m["pid"] != w["pid"]]
+        hold = [m for m in mine.get((w.get("ld"), w["lock"]), ()) if m["t"] <= end and m["pid"] != w["pid"]]
         h = hold[-1] if hold else None
         cell = w["lock"].split(".")[0]
         plan = None
@@ -179,7 +272,7 @@ def claims(recs, top=20):
                             "short": plan.get("short"), "thread": plan.get("thread"), "waits": plan.get("waits")}})
     # (each plan claim taken should be planned by its holder: a claim with no plan record was answered otherwise)
     unplanned = sum(1 for lk, ms in mine.items() for m in ms if m.get("cls") == "plan"
-                    and not any(p["t"] >= m["t"] for p in plans.get((m["pid"], lk.split(".")[0]), ())))
+                    and not any(p["t"] >= m["t"] for p in plans.get((m["pid"], lk[1].split(".")[0]), ())))
     return ({f"{k[0]}/{k[1]}": {"n": v["n"], "s": round(v["s"], 3)} for k, v in sorted(by.items(), key=str)},
             longest, unplanned)
 
@@ -189,7 +282,8 @@ def totals(recs, slot_rows):
     jobs = collections.defaultdict(lambda: {"n": 0, "wall": 0.0, "cpu": 0.0, "parked": 0.0, "fail": 0})
     plans = {"n": 0, "whole": 0, "short": collections.Counter(), "wall": 0.0, "cpu": 0.0}
     hosts = collections.defaultdict(lambda: {"n": 0, "s": 0.0, "bytes": 0, "fail": 0})
-    geo = {"n": 0, "short": 0, "none": 0, "queue_s": 0.0, "wall_s": 0.0, "stale": 0, "swap": 0, "late": 0}
+    geo = {"n": 0, "short": 0, "none": 0, "queue_s": 0.0, "wall_s": 0.0, "stale": 0, "swap": 0, "late": 0,
+           "short_parts": collections.Counter()}
     inval = collections.Counter()
     lost = collections.Counter()
     lidar = {k: collections.Counter() for k in ("outcome", "cdn", "kept", "disk")}
@@ -226,6 +320,8 @@ def totals(recs, slot_rows):
         elif ev == "roadgeo":
             geo["n"] += 1
             geo["short"] += bool(r.get("short"))
+            if r.get("short"):
+                geo["short_parts"][str(r.get("short_parts") or "?")] += 1
             geo["none"] += not r.get("got")
             geo["queue_s"] += float(r.get("queue") or 0.0)
             geo["wall_s"] += float(r.get("wall") or 0.0)
@@ -248,12 +344,14 @@ def totals(recs, slot_rows):
             mem.append(r)
     ts = [r["t"] for r in recs if "t" in r]
     plans["short"] = dict(plans["short"].most_common(10))
+    geo["short_parts"] = dict(geo["short_parts"].most_common())
     rnd = lambda d: {k: (round(v, 3) if isinstance(v, float) else v) for k, v in d.items()}     # noqa: E731
     return {
         "span_s": round((max(ts) - min(ts)) / 1e6, 3) if ts else 0.0,
         "processes": len(procs),
         "slot_busy_s": round(sum(r["busy_s"] for r in slot_rows), 3),
         "slot_parked_s": round(sum(r["parked_s"] for r in slot_rows), 3),
+        "slot_parked_thread_s": round(sum(r["parked_thread_s"] for r in slot_rows), 3),
         "slot_net_s": round(sum(r["net_s"] for r in slot_rows), 3),
         "jobs": {k: rnd(v) for k, v in sorted(jobs.items())},
         "plans": rnd(plans),
@@ -281,11 +379,13 @@ def _mem(recs):
 
 
 def analyse(recs, top=20):
-    rows, fails, open_ = slots(recs)
+    extra = {}
+    rows, fails, open_ = slots(recs, extra)
     by_kind, longest, unplanned = claims(recs, top)
     return {"slots": rows, "failures": [{"what": f[0], "slot": list(f[1]), "t": f[2]} for f in fails],
-            "open_at_end": open_, "reconciled": not fails, "waits": by_kind, "longest_waits": longest,
-            "plan_claims_unplanned": unplanned, "totals": totals(recs, rows)}
+            "open_at_end": open_, "reconciled": not fails, "ambiguous": extra.get("ambiguous", 0),
+            "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
+            "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows)}
 
 
 def _print(run, a, out=sys.stdout):
@@ -293,13 +393,14 @@ def _print(run, a, out=sys.stdout):
     w = out.write
     w(f"run {run}: {t['processes']} processes, {t['span_s']:.1f} s; slot timelines "
       f"{'reconcile' if a['reconciled'] else 'DO NOT reconcile'} ({len(a['failures'])} failures, "
-      f"{len(a['open_at_end'])} open at the end)\n")
-    w(f"  slots: busy {t['slot_busy_s']:.1f} slot-s, parked in plan / claim waits {t['slot_parked_s']:.1f}, "
-      f"in requests {t['slot_net_s']:.1f}\n")
+      f"{len(a['open_at_end'])} open at the end, {a['ambiguous']} ambiguous matches)\n")
+    w(f"  slots: busy {t['slot_busy_s']:.1f} slot-s; parked in plan / claim waits (any thread of the job's process, "
+      f"union) {t['slot_parked_s']:.1f}, (job thread) {t['slot_parked_thread_s']:.1f}; in requests (union) "
+      f"{t['slot_net_s']:.1f}; worker waits outside any job {a['worker_waits_outside_jobs_s']:.1f}\n")
     for r in a["slots"]:
         w(f"    {r['pool']}[{r['slot']}] parent {r['parent']} workers {r['workers']}: {r['n']} jobs, busy "
-          f"{r['busy_s']:.1f} s, job {r['job_s']:.1f} s, cpu {r['cpu_s']:.1f} s, parked {r['parked_s']:.1f} s, "
-          f"net {r['net_s']:.1f} s\n")
+          f"{r['busy_s']:.1f} s, job {r['job_s']:.1f} s, cpu {r['cpu_s']:.1f} s, parked {r['parked_s']:.1f} s "
+          f"(job thread {r['parked_thread_s']:.1f}), net {r['net_s']:.1f} s (job thread {r['net_thread_s']:.1f})\n")
     for f in a["failures"][:20]:
         w(f"    FAIL {f['what']}: {f['slot']} at {f['t']}\n")
     for k, v in t["jobs"].items():
@@ -312,11 +413,14 @@ def _print(run, a, out=sys.stdout):
         w(f"  wait {k}: {v['n']}, {v['s']:.1f} s\n")
     for lw in a["longest_waits"][:10]:
         hp = lw["holder_plan"] or {}
+        r3 = lambda v: round(float(v), 3) if isinstance(v, (int, float)) else v     # noqa: E731
         w(f"    {lw['s']} s pid {lw['waiter']} on {lw['lock']} ({lw['outcome']}); holder {lw['holder']}"
-          f"{'' if not hp else ' plan wall %s cpu %s waits %s' % (hp.get('wall'), hp.get('cpu'), hp.get('waits'))}\n")
+          f"{'' if not hp else ' plan wall %s cpu %s waits %s' % (r3(hp.get('wall')), r3(hp.get('cpu')), hp.get('waits'))}\n")
     g = t["roadgeo"]
     w(f"  road geotiles: {g['n']} ({g['short']} short, {g['none']} none, {g['stale']} stale, {g['swap']} in a swap, "
       f"{g['late']} late), queue {g['queue_s']:.1f} s, wall {g['wall_s']:.1f} s; invalidated {t['invalidate']}\n")
+    if g["short_parts"]:
+        w(f"    short geotiles by part (e exact, c content, s skin): {g['short_parts']}\n")
     for h, v in list(t["hosts"].items())[:15]:
         w(f"  host {h}: {v['n']} requests, {v['s']:.1f} s, {v['bytes'] / 1e6:.1f} MB, {v['fail']} failed\n")
     li = t["lidar"]
