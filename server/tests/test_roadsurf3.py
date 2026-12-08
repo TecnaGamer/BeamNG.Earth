@@ -375,7 +375,8 @@ class SurfacePartition(unittest.TestCase):
         rows, bounds = piece(kinds=(1, 1))
         roads = [(np.array([[-100., 1.5], [200., 1.5]]), 4.5),                 # the express main line
                  (np.array([[-100., -6.], [200., -6.]]), 5.0),                  # the local carriageway
-                 (np.array([[30., 3.], [40., 8.5], [200., 8.5]]), 3.0)]         # a ramp leaving the main line
+                 (np.array([[30., 3.], [40., 8.5]]), 3.0),                      # a ramp leaving the main line,
+                 (np.array([[40., 8.5], [200., 8.5]]), 3.0)]                    # mapped as two ways
         g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))], roads=roads))
         self.assertEqual(g["kept"], [0])
         v, tri, owner = g["mesh"]["v"], g["mesh"]["tri"], g["mesh"]["owner"]
@@ -397,6 +398,22 @@ class SurfacePartition(unittest.TestCase):
                     self.assertEqual(list(who), [0], (x, y))             # the event's own
                 elif x > 45.:
                     self.assertEqual(len(who), 0, (x, y, who))           # the ramp's mapped line: left out
+
+    def test_ramp_taken_at_the_end_weld_stays_out_beside_the_piece(self):
+        # a ramp that never enters the piece's outline but whose edges the branch run takes at the end weld is one
+        # the piece carries: its mapped line beside the branch lane is left out (no doubled band)
+        kinds = (1, 2, 3)
+        rows, bounds = piece(kinds=kinds, widths=(None, lambda s: 4.*quintic(s/100.), None))
+        roads = [(np.array([[80., 3.25], [250., 3.25]]), 2.75), (np.array([[80., -10.25], [250., -10.25]]), 2.75)]
+        g = roadsurf3.run_kernel(inputs([(rows, bounds, kinds)], roads))
+        m = g["mesh"]
+        tri = m["tri"][m["owner"] == -2]
+        a, b, c = (m["v"][tri[:, k]] for k in range(3))
+        x, y = 99.27, -10.17
+        d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+        u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+        w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
+        self.assertFalse(((u >= 0) & (w >= 0) & (1 - u - w >= 0)).any())
 
     def test_ramp_preserves_the_nose_and_rejoins_its_mapped_line(self):
         kinds = (1, 2, 3)
