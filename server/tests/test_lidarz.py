@@ -654,11 +654,14 @@ class BuilderLkeyTest(unittest.TestCase):
             key = os.path.join(d, "seed")
             with open(key, "w") as f:
                 f.write(SEED.hex() + "\n")
-            env = {k: v for k, v in os.environ.items() if k != "BNGE_DEM_CDN"}
-            env.update(HOME=d, TMPDIR=d)
-            p = subprocess.run([sys.executable, "-c", BUILDER_LKEYS, str(here.parents[1]), str(here.parents[2] / "tools"),
-                                cache, os.path.join(d, "out"), key], env=env, cwd=d, capture_output=True, text=True,
-                               timeout=300)
+            # (the release unset, as on the builder; no job trace files; HOME a temp folder, the runner's user
+            # site-packages kept)
+            import site
+            env = {k: v for k, v in os.environ.items() if k != "BNGE_DEM_CDN" and not k.startswith("BNGE_JOBTRACE")}
+            env.update(HOME=d, TMPDIR=d, PYTHONUSERBASE=site.getuserbase())
+            p = subprocess.run([sys.executable, "-B", "-c", BUILDER_LKEYS, str(here.parents[1]),
+                                str(here.parents[2] / "tools"), cache, os.path.join(d, "out"), key],
+                               env=env, cwd=d, capture_output=True, text=True, timeout=300)
             self.assertEqual(p.returncode, 0, p.stderr[-3000:])
             got = [json.loads(ln[6:]) for ln in p.stdout.splitlines() if ln.startswith("LKEYS ")]
             self.assertEqual(len(got), 1, p.stdout[-3000:])
