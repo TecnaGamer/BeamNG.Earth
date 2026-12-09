@@ -143,6 +143,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_CDAE_PLAIN", "BNGE_BAKE_FETCH", "BNGE_PRECACHE_LIDAR_WAIT", "BNGE_MCP_URL",
     # (the bridge-ahead lane's kill switch, deckspans.LANE_ON: only which road tile starts first, Codex r304 P1)
     "BNGE_BRIDGE_LANE",
+    # (where the lock and claim files are: xproc.local_locks, the switch and its decision for the workers)
+    "BNGE_LOCKS_LOCAL", "BNGE_XPROC_LOCAL", "BNGE_XPROC_ROOT",
     # (the run's snapshot of Mapterhorn's binding and file list: which copy of the files on disk, keyed as those are)
     "BNGE_MT_START_BINDINGS", "BNGE_MT_START_LIST",
     # (a run's shared memory names and paths, set by earthd for its workers; memory budgets and process scheduling)
@@ -169,7 +171,8 @@ _ENV_IGNORED = frozenset({
     "BNGE_SHORT_CLIMB",
 })
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
-_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB"})
+_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB",
+                               "BNGE_LOCKS_LOCAL"})   # (xproc: where lock files go, never what is made)
 
 _code = []
 _lock = threading.Lock()

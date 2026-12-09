@@ -1792,14 +1792,14 @@ class Dem:
             self._local.partial = prev or partial
             if claim:
                 try:
-                    os.remove(self._mirror_path(key) + ".claim")
+                    os.remove(xproc.where(self._mirror_path(key) + ".claim"))
                 except OSError:
                     pass
 
     def _mirror_claim(self, key):
         """True: this process makes key's tile (its claim file made); None: another one is (a claim younger than
         CLAIM_STALE_S); False: no claims here (the folder cannot be written: made and not written, as before)."""
-        path = self._mirror_path(key) + ".claim"
+        path = xproc.where(self._mirror_path(key) + ".claim")     # (off a hard disk's cache with the locks)
         for _ in range(2):
             try:
                 os.makedirs(os.path.dirname(path), exist_ok=True)
