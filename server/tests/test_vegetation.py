@@ -898,6 +898,30 @@ class DataKeyTest(unittest.TestCase):
         with mock.patch.object(veg, "data_key", lambda: "0" * 12):
             self.assertNotEqual(v._folder(), f0, "another species map, another cells' folder")
 
+    def test_the_kept_geotiles_key_holds_it(self):
+        # (the finished vegetation geotiles, revisit kind "vegg", built from the cells: another map, another key, else
+        # a replaced species map kept serving the old geotiles; the owner's review, 2026-12-01)
+        import types
+        from unittest import mock
+        import blockworker
+        import revisit
+
+        class CacheRead(Exception):
+            pass
+        md = types.SimpleNamespace(versions=lambda: {})
+        keys = []
+        for digest in ("aaaaaaaaaaaa", "bbbbbbbbbbbb"):
+            # (through the cell's folder, Vegetation.cell_ident: _ident holds the digest)
+            state = types.SimpleNamespace(md=md, cache_dir="fixture", grading=False, widths=None, surface=None,
+                                          sea=None, airports=None, lids=None, dem=None, veg=None)
+            with mock.patch.object(revisit, "ON", True), mock.patch.object(blockworker, "_s", state), \
+                    mock.patch.object(veg, "data_key", lambda: digest), \
+                    mock.patch.object(revisit, "load", side_effect=CacheRead) as load:
+                with self.assertRaises(CacheRead):
+                    blockworker.veg_geo(1, 0., 0., 15, 0, 0, "", "")
+                keys.append(load.call_args.args[2])
+        self.assertNotEqual(keys[0], keys[1])
+
     def test_sources_md_lists_each_file_hash(self):
         import hashlib
         import re
