@@ -162,11 +162,9 @@ def ring_ids(feats):
     return {str(feats.ids[i]) for i in range(len(feats)) if roads.is_ring(feats, i)}
 
 
-def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None, lonlat_bounds=None,
-           passages=True):
-    """[frame, rows, corners] of road Features cells (kept: _CACHE; one build for concurrent askers). passages: a bus
-    station's drive lanes widened (roads.road_specs): then keyed by the lanes this process has found (a set that only
-    grows: its size), as they are widened after the specs memo the key holds (Codex r384-vegkey r2 P1)."""
+def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=None, lonlat_bounds=None):
+    """[frame, rows, corners] of road Features cells (kept: _CACHE; one build for concurrent askers). Pure in the
+    cells' specs (a bus station's drive lanes are the map's roads there too since tq410: no station state in the key)."""
     import roads
     import geodesy
     cells = tuple(f for f in cells if f is not None and len(f))
@@ -186,9 +184,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
                   math.ceil(bounds[2] / g) * g, math.ceil(bounds[3] / g) * g)
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
-    import busstations
-    found = len(busstations.PASSAGE_IDS) if passages else -1      # (before the specs: a lane found meanwhile, a miss)
-    specs = [roads.road_specs(f, urban, widths, left_hand, passages=passages) for f in cells]
+    specs = [roads.road_specs(f, urban, widths, left_hand) for f in cells]
     if revisit.thread_faults() != f0 or revisit.thread_lidar_faults() != l0:
         # (specs made short of an input, the land cover still loading: their corners neither kept nor taken from the
         # cache, whose key (the specs memo's identity) stays the same when whole specs fill that memo later; the
@@ -197,7 +193,7 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         return _with_ends([frame, rows, find(rows, bounds, rings)], rows, frame)
     memos = tuple(f.__dict__.get("_road_specs") for f in cells)
     key = (tuple((id(f), id(m)) for f, m in zip(cells, memos)), frame.lat0, frame.lon0, frame.h0, urban, widths,
-           bool(left_hand), bounds, found)
+           bool(left_hand), bounds)
     with _LOCK:
         saved = _CACHE.get(key)
         if saved is not None:
@@ -295,12 +291,11 @@ def source(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
     return tuple(_entry(cells, urban, widths, frame, left_hand, bounds=bounds)[:3])
 
 
-def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0, passages=True):
+def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0):
     """The corners' fills as (lat (k,), lon (k,)) pads (surface.paint_pads / photo_pads / pads_mask), their arcs grown
     outward by grow m (the roads' own paint reaches past their edges). bounds (x0, y0, x1, y1) in frame or lonlat_bounds
     (lon0, lat0, lon1, lat1): the corners that may reach it (more may come)."""
-    frame, _rows_, corners = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds,
-                                    passages=passages)[:3]
+    frame, _rows_, corners = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds)[:3]
     out = []
     for c in corners:
         for poly in polygons(c, grow):

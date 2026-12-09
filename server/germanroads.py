@@ -484,8 +484,7 @@ def adjust_specs(feats, specs):
         if (lanes and sp.cls in LANE_CLASSES and not sp.link
                 and roads._osm(feats, "lanes", i, *roads.OSM_LANES) is None):
             new = new._replace(lanes=int(lanes))
-        # (the map's own value, kept on feats: not _map_surface_value, whose bus-station lanes are this process's
-        # busstations.PASSAGE_IDS, keyed by nothing of the remembered specs; tq396)
+        # (the map's own value, kept on feats: _map_surface_values, the vector form; tq396)
         if surf and roads._map_surface_values(feats)[i] is None:
             kind = roads.surface_kind(sp.cls, surf)
             unpaved = kind not in roads.BUILT

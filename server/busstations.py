@@ -205,11 +205,13 @@ class Station:
 
 
 def find(items):
-    return _native.bus_find(items, Station, PASSAGE_IDS)
+    # (the native fills a set of the lanes' road ids; it is thrown away: a station's lanes are st.passages, and the
+    # road facts read no station state since tq410, so they do not follow which station tile was built first)
+    return _native.bus_find(items, Station, set())
 
 
 def assemble(items, seeds):
-    return _native.bus_assemble(items, seeds, Station, PASSAGE_IDS)
+    return _native.bus_assemble(items, seeds, Station, set())
 
 
 def pad_ring(ring, pad):
@@ -281,10 +283,8 @@ def bs_lane_blocked(st, pts):
     return np.asarray(lane_blocked(st, pts, pad=0.3, mouths=True), bool) if (st.lanes or st.mouths) else np.zeros(len(pts), bool)
 
 
-PASSAGE_W_ONEWAY_M, PASSAGE_W_TWOWAY_M = 6.5, 7.5     # a yard lane's drawn width (roads.py: a plain service road is 4 m)
 LANE_CORE_M = 3.25          # (kept for callers: the one-way lane's drawn half width; a lane's own is its "core")
 MOUTH_R_M = 12.0            # round the point where a lane meets a street nothing stands
-PASSAGE_IDS = set()         # road ids (this process) that the road mesh draws as asphalt in a station (roads._map_surface_value)
 
 
 def path_dist(path, pts):
