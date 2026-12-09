@@ -133,6 +133,7 @@ import roadmesh as roadmeshmod  # noqa: E402
 import roadwear  # noqa: E402
 import roadwidth as roadwidthmod  # noqa: E402
 import revisit as revisitmod  # noqa: E402
+import staticmaps  # noqa: E402
 import latework  # noqa: E402
 import farrestore as farrestoremod  # noqa: E402
 import farowner  # noqa: E402
@@ -161,6 +162,7 @@ import airports as airportsmod  # noqa: E402
 import seacarve as seacarvemod  # noqa: E402
 import seatiles as seatilesmod  # noqa: E402
 import vegetation as vegetationmod
+import vegfar as vegfarmod
 import buildings as buildingsmod  # noqa: E402
 import bldhz as bldhzmod  # noqa: E402
 import rockface as rockfacemod  # noqa: E402
@@ -1313,6 +1315,24 @@ class _SentLog(deque):
         super().append(key)
 
 
+def season_job(fn):
+    """A texture job (a block's base photo, a far tile's texture): one season spec for all of it (Server.season_spec,
+    pinned for its thread: imagery.season_pinned), its revisit lookup, its render here or in a process (its tex's
+    season_mode) and the key it is kept under, whatever set_season_day does meanwhile. A job called inside another
+    keeps the outer one's."""
+    @functools.wraps(fn)
+    def job(self, *args, **kw):
+        with imagerymod.season_pinned(Server.season_spec(self)):
+            return fn(self, *args, **kw)
+    return job
+
+
+def in_season(season, fn, *args, **kw):
+    """fn(*args, **kw) with season pinned for this thread (a job's steps on other threads: base_refresh)."""
+    with imagerymod.season_pinned(season):
+        return fn(*args, **kw)
+
+
 class Server:
     FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -1530,6 +1550,7 @@ class Server:
         self.cache_dir = cache_dir
         self.picking = None          # the settings page's file window open (apppaths.pick): for which path
         revisitmod.CACHE_DIR = cache_dir
+        staticmaps.CACHE_DIR = cache_dir    # (the species maps decoded once, in <cache>/staticmaps)
         self.refetched = 0              # far textures whose missing photo tiles were fetched here (make_tile)
         try:                            # (BeamMP sharing v2: a session's mark left by an earlier run; share_hub sets it)
             os.remove(os.path.join(cache_dir, "share", "active"))
@@ -2626,6 +2647,25 @@ class Server:
                     md.cache_dir if md is not None else self.cache_dir, self.net,
                     reader=md.overture if md is not None else None)
             return pn
+
+    def build_vegfar_geo(self, gx, gy):
+        """vegfar.far_rows: geotile (gx, gy)'s far forest clumps (zoom vegfar.Z) in its own frame, written to the session
+        folder as a vegetation geotile: (vfs path, n, frame (lat, lon), pivot), or None without the map data. Their
+        ground the DEM's at ~30 m pixels (the far field's own coarseness there)."""
+        if self.veg is None or getattr(self, "mapdata", None) is None:
+            return None
+        import geotiles
+        import vegfar
+        clat, clon = geotiles.centre(gx, gy, vegfar.Z)
+        zoom = demmod.zoom_for(clat, 30.0)
+
+        def elev(la, lo):
+            return self.ground(None, la, lo, self.dem.sample(la, lo, zoom))
+        rows, pivot = vegfar.far_rows(gx, gy, self.mapdata.rasters, elev)
+        frame = (clat, clon)
+        path, n = vegetationmod.write_tile(self.out_dir, self.vfs_dir, None, gx, gy, rows,
+                                           geo={"key": geotiles.key(gx, gy, vegfar.Z), "frame": frame, "pivot": pivot})
+        return path, n, frame, pivot
 
     def build_turbines_geo(self, gx, gy):
         """Mapped wind turbines through the existing geotile tracker, without building distant roads.
@@ -4040,6 +4080,41 @@ class Server:
                                        anchor.frame, drawn, np.c_[x, y], self.anchor_q(anchor)),
                                    speed_traps=speed_traps)
 
+    _season_base = None         # (set_season_day: --season as started)
+
+    def season_spec(self):
+        """The season grade a texture job takes, captured once for its lookup, render and kept key (imagery.season_now:
+        the thread's job pin, season_jobs, else the live season_mode, which set_season_day rewrites meanwhile; the
+        owner's review of 2026-12-01: the old grade was kept under the new date's key). Called as
+        Server.season_spec(self) (the tests' servers are namespaces)."""
+        im = getattr(self, "imagery", None)
+        if im is None:
+            return None
+        now = getattr(im, "season_now", None)
+        return now() if now is not None else getattr(im, "season_mode", None)
+
+    def set_season_day(self, doy):
+        """The ground photo's season date (message season_date; the mod's settings seasonDate 'game': its environment
+        date, a week's first day): only under --season auto, whose date it replaces ("doy:<n>", season.amounts_for;
+        the imagery's keys hold the mode, so newly built ground takes it); None: the server's own date again. True
+        when it changed."""
+        im = self.imagery
+        if im is None:
+            return False
+        if self._season_base is None:
+            self._season_base = im.season_mode
+        if self._season_base != "auto":
+            return False
+        try:
+            want = f"doy:{int(doy)}" if doy is not None and 1 <= int(doy) <= 366 else "auto"
+        except (TypeError, ValueError):
+            want = "auto"
+        if im.season_mode == want:
+            return False
+        im.season_mode = want
+        log.info("season date: %s", want)
+        return True
+
     def set_dej(self, on):
         """The settings page's German junction signs switch (message german_junctions): True when it changed (the road
         tiles and the sign tiles are then sent again, as the gas stations' and the direction signs' are)."""
@@ -4985,6 +5060,7 @@ class Server:
         finally:
             self.hm_stage.pop(key, None)
 
+    @season_job
     def _base_kept_photo(self, anchor, cx, cy):
         """_base_photo's result for a block whose final photo base_kept found: taken from the revisit cache, never
         painted here (a load that fails is (None, [], s): _finish_heightmap_now then marks it skipped, as the fast
@@ -5324,6 +5400,7 @@ class Server:
             return photo
         return self.block_pools[LANE_PREFETCH if lane == LANE_REQUEST else LANE_REQUEST][0]
 
+    @season_job
     def _base_photo(self, anchor, cx, cy, pool=None, urgent=False, quick=False):
         """base_pool: the block's base photo (write_base; in the block process pool when given and its imagery
         tiles are on disk) while its heights are built: (file name or None, [rgb] or [], seconds). urgent: the
@@ -5391,7 +5468,7 @@ class Server:
                                   float(cy), ("v", BASE_PHOTO_VERSION, BASE_SHIFT_M), self.layout.block,
                                   heightmap.SQUARE, BASE_RENDER_PX, self.base_px,
                                   BASE_AO, [s.name for s in im.chain], self.tone, im.leaf_on,
-                                  seasonmod.season_key(im.season_mode, float(anchor.lat)),
+                                  seasonmod.season_key(Server.season_spec(self), float(anchor.lat)),
                                   *snowcovermod.key_parts(Server.base_snow(self, anchor, cx, cy)
                                                           if snow is SNOW_LIVE else snow),
                                   self.tex_modes, roadsmod.ROADS_IN_GROUND, bool(self.buildings),
@@ -5806,7 +5883,7 @@ class Server:
         name = self.base_name(key, rev)
         im = self.imagery
         tex = {"chain": [s.name for s in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "snow": snow}
+               "season_mode": Server.season_spec(self), "snow": snow}
         if fin:
             tex["fin"] = fin
         Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
@@ -6168,6 +6245,7 @@ class Server:
         fast.require(578, "shared stand-in photo")
         return fast._ef.standin_once(self, (anchor.id, cx, cy), make, QUICK_SHARE_WAIT_S, QUICK_MADE_KEPT)
 
+    @season_job
     def _quick_elsewhere(self, anchor, cx, cy, lane, pool=None):
         """write_quick_base in the block's own lane process (idle once its heights are built: blockworker.base_photo
         quick), at FAST_BASE_V and over or when no recent full photo overlaps it (those pasted in need this process;
@@ -6185,7 +6263,7 @@ class Server:
         name = self.quick_base_name(key)
         im = self.imagery
         tex = {"chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode}
+               "season_mode": Server.season_spec(self)}
         t0 = time.perf_counter()
         Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
         pack_here = bc7.gpu_ok()        # (this process's GPU, the server's one device: _base_in)
@@ -6362,6 +6440,7 @@ class Server:
         self.base_stale.add(key)
         return True
 
+    @season_job
     def write_base(self, anchor, cx, cy, pool=None, rev=0, photo=None, quick=False, canopy_out=None, snow=SNOW_LIVE):
         """Detail mode: the block footprint's aerial photo (base_px² PNG, row 0 = north, the same imagery
         chain and corrections as the far tiles), the drawn block's base colour. The game would pack it into
@@ -7345,6 +7424,7 @@ class Server:
             self._coarse_im = im
         return im or None
 
+    @season_job
     def coarse_texture(self, anchor, tile, ck, zoom, gref, px):
         """Worker thread: a coarse cover's global tile (FIRST_RAMP) with its texture from the coarse imagery alone
         (coarse_imagery: its few satellite tiles fetched here while the far-tile process builds the geometry, then
@@ -7360,7 +7440,7 @@ class Server:
         sq = imagerymod.gutter_square(x0q, y0q, size_q, px)
         tex = {"path": os.path.join(self.out_dir, texture), "px": px, "mask": None,
                "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-               "season_mode": im.season_mode, "quick": False, "snow": self.far_snow(anchor, tile)}
+               "season_mode": Server.season_spec(self), "quick": False, "snow": self.far_snow(anchor, tile)}
         args = (blockworker.far_global_tile, tile.z, tile.x, tile.y, zoom, gref, self.layout, tex)
         fut = self.far_pool.submit(*args)           # (its geometry meanwhile: kept, a second call reads it back)
         try:
@@ -7377,6 +7457,7 @@ class Server:
         done.revisit_faults = getattr(got, "revisit_faults", None)     # (the worker's record: rule K)
         return built, done
 
+    @season_job
     def _make_tile(self, anchor, tile, prev=None):
         """Worker thread: build and write one far tile (and its texture). Returns its TileInfo.
         prev: the tile's stale TileInfo (--colormatch): only its texture is rendered again.
@@ -7435,7 +7516,7 @@ class Server:
                     later = [im.done_token()]
                 tex = {"path": os.path.join(self.out_dir, texture), "px": px, "mask": None,
                        "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                       "season_mode": im.season_mode, "quick": quick and bool(later), "snow": snow}
+                       "season_mode": Server.season_spec(self), "quick": quick and bool(later), "snow": snow}
                 fin_n = self.fin_name_len()
                 if fin_n:                   # (its shape kept for the bulk restore: farrestore.py)
                     tex["keep_fin"] = fin_n
@@ -7493,7 +7574,7 @@ class Server:
                        "mask": (os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
                                 self.road_mask_px(lvl)) if self.road_masks else None,
                        "chain": [s.name for s in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                       "season_mode": im.season_mode, "pads": tile_pads(), **self.gen_far_tex(),
+                       "season_mode": Server.season_spec(self), "pads": tile_pads(), **self.gen_far_tex(),
                        "snow": snow}
                 if analyses and not raw_quick:
                     tex["fin"] = {s.name: im._fin_sigs.setdefault(s.name, im._fin_sig(s)) for s in im.chain}
@@ -7728,7 +7809,7 @@ class Server:
         if isinstance(tile, farfield.GTile):
             # (the season's week, season_key, as the far and base photo keys: "auto" alone served October's fall
             # colours in late November; a global tile's grade is its own latitude's)
-            sk = seasonmod.season_key(im.season_mode, farfield.global_frame_ll(tile.z, tile.x, tile.y)[0])
+            sk = seasonmod.season_key(Server.season_spec(self), farfield.global_frame_ll(tile.z, tile.x, tile.y)[0])
             return revisitmod.key("fartex", "m", farfield.GLOBAL_GEO_VERSION, tile.key, px, [s.name for s in im.chain],
                                   self.tone, im.leaf_on, sk, self.tex_modes, self.layout.cells,
                                   farfield.global_dem_zoom(tile.z, self.layout.cells), *sn)
@@ -7741,7 +7822,7 @@ class Server:
             if genground.far_strength(tile.level) is not None and genground.far_texel(gsize, px) is not None else ()
         return revisitmod.key("fartex", *revisitmod.frame_parts(anchor.lat, anchor.lon), tile.key, px,
                               self.road_mask_px(tile.level) if self.road_masks else 0, [s.name for s in im.chain],
-                              self.tone, im.leaf_on, seasonmod.season_key(im.season_mode, float(anchor.lat)),
+                              self.tone, im.leaf_on, seasonmod.season_key(Server.season_spec(self), float(anchor.lat)),
                               self.tex_modes, roadsmod.ROADS_IN_GROUND,
                               self.mapdata.versions() if self.mapdata is not None else None,
                               self.road_widths is not None, self.surface is not None, self.layout.cells,
@@ -8100,6 +8181,7 @@ class Server:
         return replace(info, shape=name, mesh_rev=info.rev, bytes=size,
                        cliff_colors=bool(getattr(built, "cliff_colors", False)))
 
+    @season_job
     def _retexture(self, anchor, tile, prev):
         """Worker thread: render a stale tile's texture again (its colour-match regions are ready now)
         under the next revision's file name; the shape and its material name stay. Network trouble:
@@ -8124,7 +8206,7 @@ class Server:
             im = self.imagery
             tex = {"path": os.path.join(self.out_dir, texture), "px": px, "mask": None,
                    "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                   "season_mode": im.season_mode, "snow": snow}
+                   "season_mode": Server.season_spec(self), "snow": snow}
             args = (blockworker.far_global_tile, tile.z, tile.x, tile.y,
                     farfield.global_dem_zoom(tile.z, self.layout.cells),
                     farfield.global_dem_zoom(tile.z + 1, self.layout.cells), self.layout, tex)
@@ -8150,7 +8232,7 @@ class Server:
                    "mask": (os.path.join(self.out_dir, surfacemod.road_mask_name(texture)),
                             self.road_mask_px(tile.level)) if self.road_masks else None,
                    "chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
-                   "season_mode": im.season_mode, "pads": pads, **self.gen_far_tex(),
+                   "season_mode": Server.season_spec(self), "pads": pads, **self.gen_far_tex(),
                    "snow": snow}
             lvl = tile.level
             got = self.far_pool.submit(blockworker.far_tile, anchor.id, anchor.lat, anchor.lon, tile,
@@ -9383,6 +9465,13 @@ class Connection:
         self.far_pack = False                   # far building packs past PACK_INNER_M (hello.farPack, buildings.PACK_*)
         self.make_far_trackers(False)
         self.turbine_geo = False               # separate capability; no road/building radius increase
+        # the far forest ring (vegfar.py, hello.vegFar): the stock far clumps from the vegetation tiles' reach to past
+        # the skyline, flat pictures (their imposters) at that distance
+        self.veg_far = False
+        self.vegfar = vegetationmod.Tracker(vegfarmod.send_m(buildingsmod.SKY_SEND_M),
+                                            vegfarmod.send_m(buildingsmod.SKY_SEND_M) + vegfarmod.FAR_DROP_M - vegfarmod.FAR_SEND_M,
+                                            vegfarmod.PER_POSE, "vegfar", geo=True, z=vegfarmod.Z,
+                                            inner=(vegfarmod.ring_inner_m(), 1), rebuild_history=False)
         self.turbines = vegetationmod.Tracker(TURBINE_SEND_M, TURBINE_DROP_M, TURBINE_PER_POSE, "turbines",
                                               geo=True, z=TURBINE_Z)
         self.plant_geo = False                  # the power plants' geotiles (hello.plantGeo: the setting on)
@@ -10583,7 +10672,7 @@ class Connection:
             self.slot_holds = {}
             for tr in (self.roads, self.signs, self.veg, self.bldfar, self.bldsky, self.brfar, getattr(self, "bldpack", None),
                        getattr(self, "bldhz", None), getattr(self, "turbines", None), getattr(self, "plants", None),
-                       self.nav, self.distant_traffic, self.distant_traffic_far):
+                       getattr(self, "vegfar", None), self.nav, self.distant_traffic, self.distant_traffic_far):
                 if tr is not None:
                     tr.close()
             self.s.drop_claims(self)
@@ -10675,7 +10764,7 @@ class Connection:
         self.signs.close()
         self.signs = signstream.Tracker()
         for tr in (self.veg, self.bldfar, self.bldsky, self.brfar, getattr(self, "bldpack", None), getattr(self, "bldhz", None),
-                   getattr(self, "turbines", None), getattr(self, "plants", None),
+                   getattr(self, "turbines", None), getattr(self, "plants", None), getattr(self, "vegfar", None),
                    self.distant_traffic, self.distant_traffic_far):
             if tr is not None:
                 tr.forget()
@@ -10874,7 +10963,8 @@ class Connection:
                 m["colormatch"] = self.s.colormatch.mode
             season_mode = getattr(self.s.imagery, "season_mode", "off") if self.s.imagery is not None else "off"
             if season_mode not in (None, "off"):    # --season: the mod tints the trees' leaves to match (seasonlook.lua)
-                m["season"] = season_mode
+                # (a game date, "doy:<n>": the mod's own day, seasondate.lua, so its leaves go as 'auto')
+                m["season"] = "auto" if str(season_mode).startswith("doy:") else season_mode
             if snowcovermod.ON:                 # BNE_WINTER: the snow layer's look, the grass under snow (winterlook.lua)
                 m["snow"] = snowcovermod.hello()
             if self.s.map_port:                 # the world map's tiles (maptiles.py; --map-tiles on)
@@ -10958,6 +11048,9 @@ class Connection:
             self.turbine_geo = msg.get("turbineGeo") == TURBINE_GEO
             if self.turbine_geo:
                 m["turbineGeo"] = TURBINE_GEO
+            self.veg_far = geo and msg.get("vegFar") == vegfarmod.PROTO
+            if self.veg_far:
+                m["vegFar"] = vegfarmod.PROTO
             import powerplants
             self.plant_geo = msg.get("plantGeo") == PLANT_GEO and powerplants.available()
             if self.plant_geo:
@@ -11214,6 +11307,8 @@ class Connection:
                 self.roads = road_tracker(self)
         elif kind == "graphics":                # the settings page's graphics knobs (set_graphics)
             self.set_graphics(msg)
+        elif kind == "season_date":             # the settings page's Season date: the game's day, or none (the PC's)
+            self.s.set_season_day(msg.get("doy"))
         elif kind == "german_junctions":        # the settings page's switch: the road and sign tiles again, with or without
             if self.s.set_dej(msg.get("on")):   # (and the AI's graph: its stops, give-ways and zone speeds)
                 self.roads.close()
@@ -11251,9 +11346,12 @@ class Connection:
             self.tree_scale = tree
             self.veg.send_m = vegetationmod.SEND_M * tree
             self.veg.drop_m = self.veg.send_m + (vegetationmod.DROP_M - vegetationmod.SEND_M)
+            self.vegfar.inner = (vegfarmod.ring_inner_m(tree), 1)
         if bld != self.building_scale:
             self.building_scale = bld
             self.set_far_reach(buildingsmod.FAR_SEND_M * bld)
+            self.vegfar.send_m = vegfarmod.send_m(buildingsmod.SKY_SEND_M * bld)
+            self.vegfar.drop_m = self.vegfar.send_m + vegfarmod.FAR_DROP_M - vegfarmod.FAR_SEND_M
             if self.bldsky is not None:
                 self.bldsky.send_m = buildingsmod.SKY_SEND_M * bld
                 self.bldsky.drop_m = self.bldsky.send_m + (buildingsmod.SKY_DROP_M - buildingsmod.SKY_SEND_M)
@@ -12244,6 +12342,20 @@ class Connection:
     def on_pose(self, msg):
         fast.require(557, "connection_pose")
         fast._ef.connection_pose(self, msg, globals())
+        self._pose_vegfar()
+
+    def _pose_vegfar(self):
+        """The far forest ring's geotiles (vegfar.py) round the active anchor's focus, after the native pose's
+        trackers (earthfast connection_pose: the trees' among them): not in the 3D map's view from high up, as the
+        trees."""
+        if not self.veg_far or self.s.veg is None or self.active is None:
+            return
+        if self.map_view and self.eye_clearance() > MAP_DETAIL_EYE_M:
+            return
+        anchor = self.s.anchors.get(self.active)
+        if anchor is not None:
+            self.vegfar.on_pose(self, self.active, *self.focus, asyncio.get_running_loop(), self.s.build_vegfar_geo,
+                                view=self.view_at, frame=anchor.frame)
 
     def wet_packs_due(self):
         """(event loop) The wet packs' readiness to this connection when it changed since what it was sent (hello,
@@ -12412,23 +12524,26 @@ class Connection:
                 # (one snow snapshot for the refresh: its key, its render and its store, as _base_photo's; the
                 # generation first)
                 gen0, snow = getattr(s, "snow_gen", 0), Server.base_snow(s, anchor, key[1], key[2])
+                season = Server.season_spec(s)  # (and one season spec: each step pinned to it, season_job)
                 # (its final photo kept in the revisit cache, this version's: taken, not painted again; a block built
                 # again whose photo was skipped (a fast player's prefetch) had it painted again every time)
                 name, _bk = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                    s._base_from_revisit, anchor, key[1], key[2], [], rev, False, snow=snow))
+                    in_season, season, s._base_from_revisit, anchor, key[1], key[2], [], rev, False, snow=snow))
                 kept = name is not None
                 # (each step's own faults, in the thread it runs in: revisit.scoped_call)
-                bk, f0 = (s.base_revisit_key(anchor, key[1], key[2], snow=snow) if not kept else None), []
+                bk, f0 = (in_season(season, s.base_revisit_key, anchor, key[1], key[2], snow=snow)
+                          if not kept else None), []
                 if pool is not None and not kept:
                     # (in the block process: from the finished tiles with the analyses on; they were all rendered
                     # here, 121 of a warm 8 min drive at 150 mph, beside the event loop, 2026-11-04)
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool, [], False, rev,
-                        snow=snow))
+                        in_season, season, revisitmod.scoped_call, s._base_elsewhere, anchor, key[1], key[2], pool,
+                        [], False, rev, snow=snow))
                     f0.append(b)
                 if name is None and not kept:
                     name, b = await self.loop.run_in_executor(s.hm_pool, functools.partial(
-                        revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev, snow=snow))
+                        in_season, season, revisitmod.scoped_call, s.write_base, anchor, key[1], key[2], pool, rev,
+                        snow=snow))
                     f0.append(b)
                 if name is not None and not kept and Server._snow_block_since(s, gen0, key):
                     s.base_stale.add(key)       # (its snow changed since the snapshot: not kept, painted again)

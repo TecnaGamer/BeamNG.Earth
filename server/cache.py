@@ -86,7 +86,7 @@ CLEAR_KEEP_S = 600.0        # "Clear cache" keeps the files used this recently (
 KEEP_SHARE = 0.25
 MIRRORED = ("mapdata-mirror",)      # counted and cleared, never evicted file by file (a cell's files and its "ok" go
                                     # together: mapdata prunes it whole, MIRROR_MB)
-KEPT = ("gravity", "airports")                              # counted only
+KEPT = ("gravity", "airports", "staticmaps")                # counted only (staticmaps: mapped by the processes)
 # never evicted nor cleared: the server runs' decided builds of the weekly datasets (pagesdata's session: a few hundred
 # bytes a dataset; a worker started later reads them, and one gone would decide again, maybe on a newer pin). Its own
 # prune removes old runs' (pagesdata.start_session). The start's metadata snapshots (mtarchive.write_snapshot: the

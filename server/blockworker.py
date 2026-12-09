@@ -142,7 +142,9 @@ class _State:
                  gas_stations=False):
         self.cache_dir = cache_dir
         import revisit
+        import staticmaps
         revisit.CACHE_DIR = cache_dir
+        staticmaps.CACHE_DIR = cache_dir    # (the species maps shared with the server: staticmaps.py)
         self.imagery = None         # (its settings, imagery.Imagery from the disk alone): far_tile's textures
         net = netfetch.Fetcher(offline=offline)
         self.dem = demmod.Dem(os.path.join(cache_dir, "dem"), fetcher=net)

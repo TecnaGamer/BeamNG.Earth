@@ -117,11 +117,12 @@ for _, level in ipairs({ 'far', 'farther' }) do
     level .. ': band edges ' .. n1 .. ' (normal ' .. n0 .. '), new values ' .. extra)
   T.check(trees.setPropDistance(level) == false and rawequal(trees.capsNow, caps), level .. ' again: idempotent, same table')
 end
-T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 400 and trees.capsNow.tuft == 250
-  and trees.capsNow.signal == 1000 and trees.capsNow.shrub == 350, 'farther: door 150, hydrant 400, tuft 250, signal 1000, shrub 350')
+-- (tuft: this branch's base 80 m, the roundabouts' tufts, is under the ladder's first step: it stays 80)
+T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 400 and trees.capsNow.tuft == 80
+  and trees.capsNow.signal == 1000 and trees.capsNow.shrub == 350, 'farther: door 150, hydrant 400, tuft 80, signal 1000, shrub 350')
 trees.setPropDistance('far')
-T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 300 and trees.capsNow.tuft == 200
-  and trees.capsNow.signal == 700, 'far: door 150, hydrant 300, tuft 200 (ground plants 1.0), signal 700')
+T.check(trees.capsNow.door == 150 and trees.capsNow.hydrant == 300 and trees.capsNow.tuft == 80
+  and trees.capsNow.signal == 700, 'far: door 150, hydrant 300, tuft 80 (ground plants 1.0), signal 700')
 T.check(trees.PROP_CLASS.stop_arret == 'sign' and trees.PROP_CLASS.stop_dur == 'sign' and trees.PROP_CLASS.eu_stop_de == 'sign',
   'regional stop signs classed as signs')
 T.check(trees.PROP_CLASS.eu_pole_wood_a == 'lamp' and trees.PROP_CLASS.eu_chevron_white_red_l == 'sign'
@@ -169,6 +170,8 @@ trees.clear()
 -- the quick reject follows the caps: with the nearest tree distance (rings out to 900 m) a bus shelter tile 1,500 m
 -- out is settled far at normal (900 + 512 < 1500) and skipped; at farther (1200 m) its radius is 1200 + 512, so it
 -- is scanned again (setPropDistance's refresh) and no longer flagged far, so not skipped after
+-- (on dev's ring ladder, whose radii these are: this branch's 2.5 and 4 km rings would keep a 1.5 km tile scanned)
+trees.RINGS = { { 300, 1.0 }, { 700, 0.6 }, { 1500, 0.35 }, { 1e9, 0.2 } }
 trees.setDistance('nearest')
 files['/t/b'] = '{ groups = { "busshelter" }, items = { {0, 128, 128, 0, 0, 1, 2.9, 0.0} } }'
 trees.onTile({ anchorId = 3, key = '0_0', path = '/t/b', n = 1 }, 3)

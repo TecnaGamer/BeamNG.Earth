@@ -4,8 +4,13 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Changed
+- **Trees should look more like the real place.** Trees are now chosen by species from open maps (climate, ecoregions, leaf type, Europe's tree genus map) instead of two generic groups: birches, oaks, beeches, Scots pines and spruces in Europe, palms by warm coasts and in warm towns, acacias in the savannas, laurel forests, eucalypt plantations in Portugal and Galicia, maritime pines, dead trees and rare veteran oaks. More of the game's unused stock trees and bushes are used (the game's own files: nothing new to download), and the bushes follow the climate. Rows, grids and touching trunks in forests should be rarer. Checked in a few places (Croatia, Finland, Poland, Portugal, the Mojave, Provence, Bali, Baden-Württemberg) against Street View; other regions not checked. Saved places rebuild their trees once.
+- **Grass and ground cover should follow the climate and the season.** Grass has a profile per climate (temperate, boreal, Mediterranean, steppe, desert, savanna, tropical, tundra and others), dry grass is darker, and crop fields go from young crop to ripe grain, stubble and bare soil over the year. Not checked everywhere.
+
 ### Added
 - Off-by-default setting `propDistance` (`normal`, `far`, `farther`) that should draw small props such as shrubs, doors, street furniture, signs and lamps from farther away. It is not on the settings page or in any quality preset, and the default (`normal`) is meant to leave drawing as before. Frame-rate and memory effects have not been measured in game.
+- **Season date setting** (Settings, "Season date"): the leaves' autumn colours, the grass and the ground photo can follow the game's date (Time & Weather) instead of your PC's clock, so a place keeps its season whatever day you play it. Default: the PC clock, as before. Not checked with every weather preset.
 
 ### Fixed
 - Revamped roads (preview): should reduce missing motorway surface beside some exits and lane changes. Not a full fix; some gaps remain.

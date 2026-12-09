@@ -204,6 +204,23 @@ SOURCES["md6in"] = Source(
 BASE_CHAIN = ("md6in", "naipusda", "naip", "usgs", "eox2016")     # the chain before the regional sources
 # Regional aerial imagery (imagery_regional.py: state and national orthophoto services, each within its box)
 import bcortho as bcorthomod  # noqa: E402
+
+# A texture job's season spec, pinned for its thread (season_pinned): its lookup, render and kept key take the one
+# value even when the season date changes meanwhile (earthd.Server.set_season_day rewrites season_mode; the owner's
+# review of 2026-12-01: the old grade was kept under the new date's key)
+_SEASON_PIN = threading.local()
+
+
+@contextlib.contextmanager
+def season_pinned(mode):
+    """Within: this thread's renders graded by mode (a season_mode value, captured once a job), whatever
+    Imagery.season_mode becomes meanwhile; None: unpinned (the live value). Nests (the outer pin back after)."""
+    before = getattr(_SEASON_PIN, "mode", None)
+    _SEASON_PIN.mode = mode
+    try:
+        yield
+    finally:
+        _SEASON_PIN.mode = before
 import imagery_regional
 import tilepack as tilepackmod  # noqa: E402
 import aerialpacks as aerialpacksmod  # noqa: E402
@@ -2208,11 +2225,17 @@ class Imagery:
         out = fast._ef.season_img(np.asarray(rgb, np.uint8), *args)
         return rgb if out is None else out
 
+    def season_now(self):
+        """The season grade this thread renders with: its job's pinned spec (season_pinned), else season_mode."""
+        pinned = getattr(_SEASON_PIN, "mode", None)
+        return self.season_mode if pinned is None else pinned
+
     def _season_inputs(self, where):
-        if self.season_mode in (None, "off", "summer"):
+        mode = self.season_now()
+        if mode in (None, "off", "summer"):
             return None
         lat, east, north = _photo_grid(where, self.SEASON_GRID - 1).season_grid()
-        amounts = season.amounts_for(self.season_mode, lat)
+        amounts = season.amounts_for(mode, lat)
         if not any(v > 0 for v in amounts.values()):
             return None
         return (east, north, season._PAL32, season.grade_params(amounts))
