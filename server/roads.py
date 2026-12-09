@@ -9874,9 +9874,6 @@ class TunnelProfiles(BridgeProfiles):
                     # zoom (grading.PROFILE_ZOOM) in every process: the terrain blocks and the road tiles are built in
                     # different processes at different zooms, and cut 97th Street's arch 15 m apart: its west mouth
                     # filled with ground behind the portal face (2026-10-17)
-    flat = None     # flat(lat, lon) -> (--grading off) the profiles' own ground (elev, its zoom) without the bus stations'
-                    # yards: the ground the solve reads under the roads crossing over a tube (_bore_crossings, _bore_fit,
-                    # _road_caps); None: elev (tq410 A2b: a yard streamed in under a crossing road lowered a tube)
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -9913,12 +9910,6 @@ class TunnelProfiles(BridgeProfiles):
     def _raw_ground(self, xy):
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         return self.frame.geodetic_to_enu(la, lo, np.asarray(self.raw(la, lo), np.float64))[2]
-
-    def _flat_ground(self, xy):
-        if self.flat is None:
-            return self._ground(xy)
-        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
-        return self.frame.geodetic_to_enu(la, lo, np.asarray(self.flat(la, lo), np.float64))[2]
 
     def _resolve(self, start, pool, ground, loaded):
         """BridgeProfiles._resolve, and the same network whichever of its parts, from whichever cell, it was asked for:
@@ -11005,7 +10996,7 @@ class TunnelProfiles(BridgeProfiles):
                     arcs.append(at)
         if not pts:
             return None
-        return np.asarray(arcs, np.float64), np.asarray(self._flat_ground(np.asarray(pts, np.float64)), np.float64)
+        return np.asarray(arcs, np.float64), np.asarray(self._ground(np.asarray(pts, np.float64)), np.float64)
 
     def _dip_for(self, s, floor, cover, a, b, kd, need, room_cover, pinned, xy, ground):
         """(t1k, MAPPED_RANGES) The part's floor (along arc s) with covered section a..b's tube need tall: lowered
@@ -11059,7 +11050,7 @@ class TunnelProfiles(BridgeProfiles):
                     arcs.append(arc)
         if not pts:
             return None
-        zr = np.asarray(self._flat_ground(np.asarray(pts, np.float64)), np.float64)
+        zr = np.asarray(self._ground(np.asarray(pts, np.float64)), np.float64)
         room = zr - dnp.interp(np.asarray(arcs), s, floor) - BORE_FIT_M
         room = room[np.isfinite(room)]
         return float(room.min()) if len(room) else None
@@ -11104,7 +11095,7 @@ class TunnelProfiles(BridgeProfiles):
             if got is not None:
                 i, hx, hy = got
                 depth = max(0.0, float(ds[i // 3]) - ROAD_CAP_GAP_M)
-                road_z = float(self._flat_ground(np.array([[hx, hy]]))[0])
+                road_z = float(self._ground(np.array([[hx, hy]]))[0])
                 top = road_z + ROAD_CAP_OVER_M - float(floor[at]) - th
                 ups[e] = float(max(roadmesh.LOW_PORTAL_UP, min(ups[e], top)))
             if depth is not None:

@@ -1,17 +1,14 @@
-"""tq410 slice A2: a tunnel's solve reads no bus station yard. The tunnels' raw ground (grading's tunnel_raw, the chain
-stores' raw) went through blockworker.ground / earthd.Server.ground, whose last terms level the yards of the bus
-stations this process's road tiles had streamed in (_level_yards_of); with --grading off the chain stores' portals
-(TunnelProfiles._ends_ground) fell back to the store's own yard-levelled ground. So a tunnel under a yard was solved on
-one ground or another by whether a station tile had come first, and its plans, kept and shared under one key, differed
-by job order (Codex's probe: 142.57 m covered without the pad, 308.91 m with it). Every callback here is the one the
-production setup makes (blockworker._State.anchor, _frame_grader, tunnel_profiles; earthd.Server.grader_for,
-chain_view), never one assigned by the test; each pad state is tried in both arrival orders (before the setup, and
-streamed in after it, before the solve).
+"""tq410 slice A2 (A2c): a tunnel's saved plans read no bus station yard. Grading's tunnels' raw ground (tunnel_raw)
+went through blockworker.ground / earthd.Server.ground, whose last terms level the yards of the bus stations this
+process's road tiles had streamed in (_level_yards_of). So a tunnel under a yard was planned on one ground or another by
+whether a station tile had come first, and its plans (plans.npz, kept and shared under one key: BeamMP, baked packs,
+decisions archives) differed by job order (Codex's probe: 142.57 m covered without the pad, 308.91 m with it). Every
+callback here is the one the production setup makes (blockworker._State.anchor, _frame_grader; earthd.Server.grader_for),
+never one assigned by the test; each pad state is tried in both arrival orders (before the setup, and streamed in after
+it, before the solve). --grading on (earthargs' default) only.
 
-Slice A2b (Codex r1): with --grading off a portal stands on the store's own ground at its own DEM zoom (the zoom the
-approach road is built at), yards left out, not on raw at PROFILE_ZOOM (a floor 4 m off its approaches where the two
-zooms differ); and the solve's reads of the roads crossing over a tube (_bore_crossings, _bore_fit, _road_caps) leave
-the yards out too (a yard under a crossing road lowered a trunk tube from 6.8 m to 5 m under one key)."""
+NOT covered (tq410 FINAL.md, pads family backlog row "tunnel mesh and ungraded portals"): the tunnel chain stores'
+own mesh (graded crossing reads, portals.fit, --grading off floors and portals) still read the yard-levelled ground."""
 import hashlib
 import io
 import os
@@ -28,12 +25,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import blockworker as bw  # noqa: E402
 import grading  # noqa: E402
 import mapcells  # noqa: E402
-import roadsys  # noqa: E402
 import surface  # noqa: E402
 from test_grading import FakeMD  # noqa: E402
 from test_roads import FRAME, LAT, LON, features  # noqa: E402
 
-BOX = (-260.0, -60.0, 260.0, 60.0)
 ORDERS = ("never", "before", "after")       # the pad: never streamed, in before the setup, streamed in after it
 
 
@@ -43,41 +38,18 @@ def dem(la, lo, zoom=None):
     return 20.0 + 14.0 * np.exp(-(np.asarray(x) / 65.0) ** 2) + 0.0 * np.asarray(y)
 
 
-TERRAIN_Z = grading.PROFILE_ZOOM - 1       # the stores' own ground's zoom here (the blocks' / physics zoom)
-ZOOM_STEP_M = 4.0                           # the DEM at TERRAIN_Z this much over PROFILE_ZOOM's (Codex r1's probe)
-
-
-def dem_z(la, lo, zoom=None):
-    """dem with zoom TERRAIN_Z ZOOM_STEP_M higher than every other zoom."""
-    return dem(la, lo) + (ZOOM_STEP_M if zoom == TERRAIN_Z else 0.0)
-
-
-def ridge(la, lo, zoom=None):
-    """A ridge over x = 0 (20 m + 12 m) under a road crossing over the tube; a yard 200 m wide over it levels the
-    crossing road's ground ~5 m down (the crossing fixture)."""
-    x, y, _ = FRAME.geodetic_to_enu(la, lo, 0.0)
-    return 20.0 + 12.0 * np.exp(-(np.asarray(x) / 40.0) ** 2) + 0.0 * np.asarray(y)
-
-
 def tunnel():
     return features([[(-220.0, 0.0), (220.0, 0.0)]], ["secondary"], flags=[(0, "is_tunnel", 0.1, 0.9)],
                     ids=["tunnel"])
 
 
-def crossed():
-    """A trunk tunnel under a secondary road crossing over its middle (x = 0)."""
-    return features([[(-220.0, 0.0), (220.0, 0.0)], [(0.0, -200.0), (0.0, 200.0)]], ["trunk", "secondary"],
-                    flags=[(0, "is_tunnel", 0.1, 0.9)], ids=["tunnel", "over"])
-
-
 PADS = {"middle": (-150.0, 150.0), "portal": (110.0, 260.0)}     # x span of a yard 90 m deep: over the tube's middle
                                                                 # (Codex's probe), over its east portal (x 176 m)
-CROSSING_PADS = {"crossing": (-100.0, 100.0)}                   # ... under the road crossing over the tube (crossed)
 
 
 def pad_items(where):
-    """A bus station's yard over the tunnel (PADS, CROSSING_PADS)."""
-    x0, x1 = {**PADS, **CROSSING_PADS}[where]
+    """A bus station's yard over the tunnel (PADS)."""
+    x0, x1 = PADS[where]
     la, lo, _ = FRAME.enu_to_geodetic(np.array([x0, x1, x1, x0]), np.array([-45.0, -45.0, 45.0, 45.0]), 0.0)
     return [("bus:fixture", [(la, lo)])]
 
@@ -187,82 +159,7 @@ class GradedTunnelPlansTest(_Base):
         self.assert_order_free(run)
 
 
-class UngradedTunnelPortalsTest(_Base):
-    """--grading off: the tunnel chain stores' floors (raw ground and portals) and tubes the same with or without a
-    yard, their portals on the stores' own ground (its zoom, TERRAIN_Z, PROFILE_ZOOM's ground ZOOM_STEP_M under it)."""
-
-    @staticmethod
-    def floors(view, feats=None):
-        feats = tunnel() if feats is None else feats
-        parts = view.parts([feats], BOX)
-        assert parts, "the fixture's tunnel is covered"
-        return tuple((str(fid), len(z), hashlib.sha256(np.asarray(xy, np.float64).tobytes()).hexdigest()[:16],
-                      hashlib.sha256(np.asarray(z, np.float64).tobytes()).hexdigest()[:16], round(float(np.min(z)), 3),
-                      round(float(view.height(fid)), 3), tuple(round(float(u), 3) for u in view.portal_ups(fid)),
-                      view.cap_m(fid))
-                     for fid, _sp, xy, z, _lo in sorted(parts, key=lambda p: str(p[0])))
-
-    @staticmethod
-    def worker_view(surf, feats, sample):                       # blockworker.tunnel_profiles
-        bw._s = SimpleNamespace(md=FakeMD(feats), dem=SimpleNamespace(sample=sample), grading=False, widths=None,
-                                surface=surf, airports=None, sea=None, lids=None, lock=threading.RLock())
-
-        def elev(la, lo):           # (the block's physics ground with no grader: yards levelled, as it stays)
-            return bw.ground(FRAME, la, lo, sample(la, lo, TERRAIN_Z))
-        return bw.tunnel_profiles(None, FRAME, elev, None), elev
-
-    @staticmethod
-    def server_view(surf, feats, sample):                       # earthd.Server.chain_view
-        import earthd
-        s = earthd.Server.__new__(earthd.Server)
-        s.mapdata, s.dem, s.surface = FakeMD(feats), SimpleNamespace(sample=sample), surf
-        s.sea, s.airports, s.lids = None, None, None
-        bw._s = None
-
-        def elev(la, lo):           # (Server's physics ground with no grader: yards levelled, as it stays)
-            return s.ground(FRAME, la, lo, sample(la, lo, TERRAIN_Z))
-        return s.chain_view(SimpleNamespace(frame=FRAME), "tunnels", elev, None), elev
-
-    def order_run(self, make, feats, sample, place=PADS):
-        def run(order, pad):
-            surf = bare_surface(pad if order == "before" else None)
-            view, _elev = make(surf, feats, sample)
-            if order == "after":
-                surf.add_fuel_pads(pad_items(pad))
-            return self.floors(view, feats)
-        return self.assert_order_free(run, place)
-
-    def test_a_workers_tunnel_store_solves_the_same_under_a_yard(self):
-        self.order_run(self.worker_view, tunnel(), dem_z)
-
-    def test_the_servers_tunnel_store_solves_the_same_under_a_yard(self):
-        self.order_run(self.server_view, tunnel(), dem_z)
-
-    def test_a_tube_under_a_crossing_road_is_the_same_over_a_yard(self):
-        """(BNE_ROADSYS=surface) the yard under the road crossing over the tube: the tube's height, floor and faces as
-        without it, in both stores (_bore_crossings, _bore_fit, _road_caps read the crossing road's ground)."""
-        for name, make in (("worker", self.worker_view), ("server", self.server_view)):
-            with self.subTest(store=name), patch.object(roadsys, "SURFACE", True):
-                never = self.order_run(make, crossed(), ridge, CROSSING_PADS)
-                self.assertEqual({h for _f, _n, _x, _z, _m, h, _u, _c in never}, {6.8}, "a full tube without the yard")
-
-    def test_the_portals_meet_their_approaches_at_the_stores_zoom(self):
-        """No yard: the tunnel's floor at its two portals (the open parts' ends at x = +-176 m) on the store's own
-        ground (TERRAIN_Z), where its approach road is built, not PROFILE_ZOOM's ZOOM_STEP_M under it."""
-        for name, make in (("worker", self.worker_view), ("server", self.server_view)):
-            with self.subTest(store=name):
-                view, elev = make(bare_surface(None), tunnel(), dem_z)
-                view.parts([tunnel()], BOX)
-                mouths = 0
-                for fid, _sp, xy, z, _lo in view.open_parts([tunnel()], BOX):
-                    xy, z = np.asarray(xy, np.float64), np.asarray(z, np.float64)
-                    at = [i for i in (0, -1) if abs(xy[i, 0]) > 150.0]
-                    la, lo, _ = FRAME.enu_to_geodetic(xy[at, 0], xy[at, 1], 0.0)
-                    ground = FRAME.geodetic_to_enu(la, lo, np.asarray(elev(la, lo), np.float64))[2]
-                    np.testing.assert_allclose(z[at], ground, atol=0.01, err_msg=f"{fid}: a portal off its approach")
-                    mouths += len(at)
-                self.assertEqual(mouths, 2, "both portals checked")
-
+class PhysicsGroundTest(_Base):
     def test_the_physics_ground_keeps_the_yard(self):
         """Only the tunnels' ground leaves the yards out: the terrain under a yard stays levelled."""
         bw._s = SimpleNamespace(dem=SimpleNamespace(sample=dem), surface=bare_surface("middle"), airports=None, sea=None,
