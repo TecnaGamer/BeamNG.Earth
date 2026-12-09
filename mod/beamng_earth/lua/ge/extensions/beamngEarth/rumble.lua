@@ -1,124 +1,357 @@
 -- Approximate longitudinal audio-tactile line markings on selected Australasian and US highway corridors.
--- OSM generally does not map these installations; server/navgraph.py marks only the road classes documented in
--- docs/RUMBLE_STRIPS.md. Internal lane separators on divided carriageways are never candidates.
+-- The player vehicle's wheel contact points are sampled in its own VM and checked against the streamed road graph.
+-- This is an audio cue only; it never changes tire, suspension or road physics.
 local M = {}
 
 M.ON = true
 M.SAMPLE_S = 0.08
+M.SENSOR_STALE_S = 0.35
+M.SENSOR_START_TIMEOUT_S = 0.45
+M.SENSOR_RETRY_DELAY_S = 0.5
+M.SENSOR_MAX_ATTEMPTS = 4
 M.MIN_SPEED_MS = 2.5
-M.CENTRE_HIT_M = 0.95
-M.CENTRE_RESET_M = 1.45
-M.EDGE_HIT_M = 0.95
-M.EDGE_RESET_M = 1.55
-M.COOLDOWN_S = 0.45
-M.SOUND_LENGTH_S = 0.65
-M.SOUND_FILE = '/levels/beamng_earth/art/sound/rumble_strip.wav'
--- This is a driver cue, not a world-space sound. A positional emitter at the vehicle becomes inaudible from
--- exterior cameras because BeamNG attenuates from the camera/listener position.
-M.VOLUME = 0.7
+M.LINE_ENTER_M = 0.34
+M.LINE_EXIT_M = 0.58
+-- Road half-widths are inferred from OSM, not painted-line geometry; allow a little more room for outer strips.
+M.EDGE_LINE_ENTER_M = 0.75
+M.EDGE_LINE_EXIT_M = 0.95
+M.FADE_IN_S = 0.14
+M.FADE_OUT_S = 0.22
+M.CONTACT_HOLD_S = 0.12
+M.SWEPT_HOLD_S = 0.18
+M.SOUND_FILE = '/levels/beamng_earth/art/sound/rumble_strip.ogg'
+M.VOLUME = 1.35
+M.REFERENCE_DISTANCE_M = 1.8
+M.MAX_DISTANCE_M = 8.0
+M.SENSOR_ENABLE_COMMAND = 'if not beamngEarth_rumbleSensor then extensions.load("beamngEarth_rumbleSensor") end; if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(true) end'
+M.SENSOR_DISABLE_COMMAND = 'if beamngEarth_rumbleSensor then beamngEarth_rumbleSensor.setEnabled(false); extensions.unload("beamngEarth_rumbleSensor") end'
 
 local sample = 0
-local lastHit = -math.huge
-local centreActive, edgeActive = false, false
+local sensorVehicleId, sensorVehicle = nil, nil
+local wheelPositions, wheelPositionsAt = nil, nil
+local lastProcessedAt, previousRoads, activeLines = nil, {}, {}
 local emitters = {}
-local warnedMissingSound, warnedEmitter = false, false
+local warnedMissingSound, warnedEmitter, warnedSensor = false, false, false
+local sensorStart = { started = false, inFlight = false, attempts = 0, retryAt = 0, deadline = 0 }
 
+local function finite(n)
+  return type(n) == 'number' and n == n and n ~= math.huge and n ~= -math.huge
+end
+
+-- Existing tests and callers may still want the broad vehicle-centre zones.
 function M.hitZones(lateral, halfWidth, oneWay)
   local d = math.abs(tonumber(lateral) or math.huge)
   local w = tonumber(halfWidth) or 0
-  return { centre = not oneWay and d <= M.CENTRE_HIT_M,
-    edge = w >= 2 and d >= math.max(1.2, w - M.EDGE_HIT_M) }
+  return { centre = not oneWay and d <= 0.95,
+    edge = w >= 2 and d >= math.max(1.2, w - 0.95) }
 end
 
-local function clearState()
-  centreActive, edgeActive = false, false
+-- A wheel contact point is considered on a marking only when it is within the narrow painted/rumble band.
+-- The caller uses a wider exit threshold than the enter threshold to avoid toggling on graph jitter.
+function M.wheelLineAt(lateral, halfWidth, oneWay, tolerance, edgeTolerance)
+  local signed, width = tonumber(lateral), tonumber(halfWidth)
+  local tol = tonumber(tolerance) or M.LINE_ENTER_M
+  local edgeTol = tonumber(edgeTolerance) or tol
+  if not (finite(signed) and finite(width) and finite(tol) and finite(edgeTol)) or width < 2 or tol < 0 or edgeTol < 0 then return nil end
+  local d = math.abs(signed)
+  if not oneWay and d <= tol then return 'centre' end
+  if math.abs(d - width) <= edgeTol then return 'edge' end
+  return nil
 end
 
-local function play(pos, now)
+function M.fadeGain(gain, touching, dt)
+  local g, step = math.max(0, tonumber(gain) or 0), math.max(0, tonumber(dt) or 0)
+  if touching then
+    return M.FADE_IN_S <= 0 and 1 or math.min(1, g + step / M.FADE_IN_S)
+  end
+  return M.FADE_OUT_S <= 0 and 0 or math.max(0, g - step / M.FADE_OUT_S)
+end
+
+-- Shared retry state machine: the first accepted report, not a queued command, confirms startup.
+function M.advanceSensorStart(state, now, send)
+  if state.started then return false end
+  if state.inFlight then
+    if now < state.deadline then return false end
+    state.inFlight = false
+    state.retryAt = now + M.SENSOR_RETRY_DELAY_S
+  end
+  if state.attempts >= M.SENSOR_MAX_ATTEMPTS or now < state.retryAt then return false end
+  state.attempts = state.attempts + 1
+  local ok, queued = pcall(send)
+  if ok and queued ~= false then
+    state.inFlight = true
+    state.deadline = now + M.SENSOR_START_TIMEOUT_S
+  else
+    state.retryAt = now + M.SENSOR_RETRY_DELAY_S
+  end
+  return ok and queued ~= false
+end
+
+function M.confirmSensorStart(state)
+  state.started, state.inFlight, state.attempts, state.retryAt = true, false, 0, 0
+end
+
+-- Invoked by the vehicle-VM sensor. Reject messages from a replaced/old player vehicle.
+function M.receiveWheelPositions(id, positions)
+  if tonumber(id) ~= tonumber(sensorVehicleId) or type(positions) ~= 'table' then return false end
+  local result = {}
+  for _, p in ipairs(positions) do
+    if type(p) == 'table' then
+      local index, x, y, z = tonumber(p.index), tonumber(p.x), tonumber(p.y), tonumber(p.z)
+      if finite(index) and index >= 1 and index % 1 == 0 and finite(x) and finite(y) and finite(z) then
+        result[index] = { x = x, y = y, z = z }
+      end
+    end
+  end
+  wheelPositions, wheelPositionsAt = result, os.clockhp()
+  M.confirmSensorStart(sensorStart)
+  return true
+end
+
+local function queueSensor(vehicle, command)
+  local ok, result = pcall(function() return vehicle:queueLuaCommand(command) end)
+  if (not ok or result == false) and not warnedSensor then
+    log('W', 'beamngEarth', 'could not start the player-vehicle rumble sensor')
+    warnedSensor = true
+  end
+  return ok and result ~= false
+end
+
+local function disarmSensor()
+  if sensorVehicle and sensorVehicleId then queueSensor(sensorVehicle, M.SENSOR_DISABLE_COMMAND) end
+  sensorVehicleId, sensorVehicle = nil, nil
+  wheelPositions, wheelPositionsAt, lastProcessedAt = nil, nil, nil
+  previousRoads, activeLines = {}, {}
+  sensorStart.started, sensorStart.inFlight, sensorStart.attempts, sensorStart.retryAt = false, false, 0, 0
+end
+
+local function ensureSensor(vehicle, now)
+  local ok, id = pcall(function() return vehicle:getID() end)
+  id = ok and tonumber(id) or nil
+  if not id then return false end
+  if id ~= sensorVehicleId then
+    disarmSensor()
+    sensorVehicleId, sensorVehicle = id, vehicle
+  end
+  if sensorStart.started and wheelPositionsAt and now - wheelPositionsAt > M.SENSOR_STALE_S then
+    sensorStart.started, sensorStart.inFlight, sensorStart.attempts = false, false, 0
+    sensorStart.retryAt = now + M.SENSOR_RETRY_DELAY_S
+    wheelPositions, wheelPositionsAt, lastProcessedAt = nil, nil, nil
+    previousRoads, activeLines = {}, {}
+  end
+  M.advanceSensorStart(sensorStart, now, function() return queueSensor(vehicle, M.SENSOR_ENABLE_COMMAND) end)
+  return true
+end
+
+local function emitterPosition(object, pos)
+  if object and object.setPosition then pcall(object.setPosition, object, vec3(pos.x, pos.y, pos.z)) end
+end
+
+local function setGain(state, gain)
+  state.gain = gain
+  if state.object and state.object.setVolumePitchCT then
+    pcall(state.object.setVolumePitchCT, state.object, M.VOLUME * gain, 1, 0, 0)
+  end
+end
+
+local function deleteEmitter(index)
+  local state = emitters[index]
+  if not state then return end
+  if state.object then
+    if state.object.stop then pcall(state.object.stop, state.object) end
+    if simObjectExists(state.object) then pcall(state.object.delete, state.object) end
+  end
+  emitters[index] = nil
+end
+
+local function newEmitter(index, pos)
   if not (FS and FS.fileExists and FS:fileExists(M.SOUND_FILE)) then
     if not warnedMissingSound then
-      log('W', 'beamngEarth', 'rumble sound file is not available: ' .. M.SOUND_FILE)
+      log('W', 'beamngEarth', 'rumble-strip field recording is not available: ' .. M.SOUND_FILE)
       warnedMissingSound = true
     end
-    return false
+    return nil
   end
-  local ok, emitter = pcall(function()
+  local ok, object = pcall(function()
     local e = Sim.upcast(createObject('SFXEmitter'))
     if not e then return nil end
-    e:setTransform(MatrixF(true))
     e:setField('fileName', 0, M.SOUND_FILE)
-    e:setField('playOnAdd', 0, '1')
-    e:setField('is3D', 0, '0')
-    e:setField('isLooping', 0, '0')
-    e:setField('volume', 0, tostring(M.VOLUME))
+    e:setField('playOnAdd', 0, '0')
+    e:setField('is3D', 0, '1')
+    e:setField('isLooping', 0, '1')
+    e:setField('isStreaming', 0, '0')
+    e:setField('volume', 0, '0')
+    -- Put file-based audio on BeamNG's Environment channel; without a description SFXEmitter falls back to Master.
+    e:setField('description', 0, 'AudioEnvironment')
+    e:setField('sourceGroup', 0, 'AudioChannelEnvironment')
+    e:setField('referenceDistance', 0, tostring(M.REFERENCE_DISTANCE_M))
+    e:setField('maxDistance', 0, tostring(M.MAX_DISTANCE_M))
+    e:setField('fadeInTime', 0, tostring(M.FADE_IN_S))
+    e:setField('fadeOutTime', 0, tostring(M.FADE_OUT_S))
     e.canSave = false
-    e:registerObject('bngEarthRumble_' .. (Engine and Engine.generateUUID and Engine.generateUUID() or tostring(now)))
+    e:registerObject('bngEarthRumbleTyre' .. tostring(index) .. '_' .. tostring(os.clockhp()))
+    emitterPosition(e, pos)
     e:play()
     return e
   end)
-  if ok and emitter then
-    emitters[#emitters + 1] = { object = emitter, expires = now + M.SOUND_LENGTH_S }
-    return true
-  end
+  if ok and object then return { object = object, gain = 0 } end
   if not warnedEmitter then
-    log('W', 'beamngEarth', 'could not create rumble sound emitter: ' .. tostring(emitter))
+    log('W', 'beamngEarth', 'could not create positional rumble emitter: ' .. tostring(object))
     warnedEmitter = true
   end
-  return false
+  return nil
 end
 
-local function prune(now)
-  for i = #emitters, 1, -1 do
-    local e = emitters[i]
-    if now >= e.expires then
-      if e.object and simObjectExists(e.object) then pcall(e.object.delete, e.object) end
-      table.remove(emitters, i)
+local function advanceEmitters(dt, contacts, now)
+  for index, contact in pairs(contacts) do
+    local state = emitters[index]
+    if not state then
+      state = newEmitter(index, contact.pos)
+      if state then emitters[index] = state end
+    end
+    if state then
+      emitterPosition(state.object, contact.pos)
+      local hold = contact.swept and M.SWEPT_HOLD_S or M.CONTACT_HOLD_S
+      state.holdUntil = math.max(state.holdUntil or 0, now + hold)
+      setGain(state, M.fadeGain(state.gain, true, dt))
     end
   end
+  for index, state in pairs(emitters) do
+    if not contacts[index] then
+      if now < (state.holdUntil or 0) then
+        setGain(state, M.fadeGain(state.gain, true, dt))
+      else
+        setGain(state, M.fadeGain(state.gain, false, dt))
+        if state.gain <= 0 then deleteEmitter(index) end
+      end
+    end
+  end
+end
+
+local function lerpPosition(a, b, t)
+  return { x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t }
+end
+
+-- Find a line crossed between two off-strip sensor samples. Returning the interpolated contact position
+-- keeps the short swept cue anchored to the crossing instead of the later, already-off-line sample.
+function M.sweptWheelContact(previousPos, previousRoad, currentPos, currentRoad)
+  if type(previousPos) ~= 'table' or type(currentPos) ~= 'table'
+      or type(previousRoad) ~= 'table' or type(currentRoad) ~= 'table' then return nil end
+  local a, b = tonumber(previousRoad.lateral), tonumber(currentRoad.lateral)
+  local wa, wb = tonumber(previousRoad.halfWidth), tonumber(currentRoad.halfWidth)
+  if not (finite(a) and finite(b) and finite(wa) and finite(wb) and wa >= 2 and wb >= 2) then return nil end
+
+  if not previousRoad.oneWay and not currentRoad.oneWay
+      and math.abs(a) > M.LINE_ENTER_M and math.abs(b) > M.LINE_ENTER_M and a * b < 0 then
+    local t = -a / (b - a)
+    return { line = 'centre', pos = lerpPosition(previousPos, currentPos, t), swept = true }
+  end
+
+  -- Only detect a single carriageway-edge crossing, not a diagonal traversal across a divided road.
+  if previousRoad.oneWay == currentRoad.oneWay and a * b > 0 then
+    local da, db = math.abs(a) - wa, math.abs(b) - wb
+    if math.abs(da) > M.EDGE_LINE_ENTER_M and math.abs(db) > M.EDGE_LINE_ENTER_M and da * db < 0 then
+      local t = -da / (db - da)
+      return { line = 'edge', pos = lerpPosition(previousPos, currentPos, t), swept = true }
+    end
+  end
+  return nil
+end
+
+-- The exact per-sample decision used by update(): prefer measured contact, then recover a fast swept crossing.
+function M.contactForSample(previousPos, previousRoad, currentPos, currentRoad, activeLine)
+  if type(currentRoad) ~= 'table' then return nil end
+  local tolerance = activeLine and M.LINE_EXIT_M or M.LINE_ENTER_M
+  local edgeTolerance = activeLine == 'edge' and M.EDGE_LINE_EXIT_M or M.EDGE_LINE_ENTER_M
+  local line = M.wheelLineAt(currentRoad.lateral, currentRoad.halfWidth, currentRoad.oneWay,
+    tolerance, edgeTolerance)
+  if line then return { line = line, pos = currentPos, swept = false } end
+  return M.sweptWheelContact(previousPos, previousRoad, currentPos, currentRoad)
 end
 
 function M.setEnabled(on)
   M.ON = on == true
-  if not M.ON then clearState() end
+  if not M.ON then
+    disarmSensor()
+    activeLines = {}
+  end
 end
 
--- Called after the navigation graph updates; a short sample interval is enough to catch line approaches without
--- putting graph lookup on every renderer callback.
+-- The player-vehicle VM reports each wheel's ground contact point; this side maps each tyre independently.
 function M.update(dtReal, graph, running)
   local dt = math.max(0, tonumber(dtReal) or 0)
-  local now = os.clockhp()
-  prune(now)
-  if not M.ON or running == false then clearState(); sample = 0; return end
   sample = sample + dt
   if sample < M.SAMPLE_S then return end
-  sample = 0
-  local veh = getPlayerVehicle and getPlayerVehicle(0)
-  if not veh or not graph then clearState(); return end
-  local ok, pos, speed = pcall(function()
-    local p, v = veh:getPosition(), veh:getVelocity()
-    return p, v:length()
-  end)
-  if not ok or not pos or not speed or speed < M.MIN_SPEED_MS then clearState(); return end
-  local okRoad, road = pcall(require('beamngEarth/navgraph').rumbleLineAt, pos.x, pos.y, pos.z)
-  if not okRoad or not road then clearState(); return end
-  local zones = M.hitZones(road.lateral, road.halfWidth, road.oneWay)
-  local atCentre = zones.centre
-  local atEdge = zones.edge
-  local candidate = (atCentre and not centreActive) or (atEdge and not edgeActive)
-  if candidate and now - lastHit >= M.COOLDOWN_S then
-    if play(pos, now) then lastHit = now end
+  sample = sample % M.SAMPLE_S
+
+  local now = os.clockhp()
+  if not M.ON or running == false or not graph then
+    disarmSensor()
+    advanceEmitters(dt, {}, now)
+    return
   end
-  local d, w = math.abs(road.lateral), road.halfWidth
-  if d > M.CENTRE_RESET_M then centreActive = false elseif atCentre then centreActive = true end
-  if d < math.max(1.2, w - M.EDGE_RESET_M) then edgeActive = false elseif atEdge then edgeActive = true end
+
+  local vehicle = getPlayerVehicle and getPlayerVehicle(0)
+  if not vehicle then
+    disarmSensor()
+    advanceEmitters(dt, {}, now)
+    return
+  end
+  if not ensureSensor(vehicle, now) then
+    advanceEmitters(dt, {}, now)
+    return
+  end
+
+  local speed = 0
+  local okSpeed = pcall(function() speed = vehicle:getVelocity():length() end)
+  if not okSpeed or not finite(speed) or speed < M.MIN_SPEED_MS then
+    activeLines = {}
+    previousRoads = {}
+    advanceEmitters(dt, {}, now)
+    return
+  end
+
+  if not wheelPositions or not wheelPositionsAt or now - wheelPositionsAt > M.SENSOR_STALE_S then
+    activeLines = {}
+    previousRoads = {}
+    advanceEmitters(dt, {}, now)
+    return
+  end
+
+  if lastProcessedAt == wheelPositionsAt then
+    advanceEmitters(dt, {}, now)
+    return
+  end
+
+  local nav
+  local okNav, result = pcall(require, 'beamngEarth/navgraph')
+  if okNav then nav = result end
+  local contacts = {}
+  if nav and nav.rumbleLineAt then
+    for index, pos in pairs(wheelPositions) do
+      local okRoad, road = pcall(nav.rumbleLineAt, pos.x, pos.y, pos.z)
+      local previous = previousRoads[index]
+      local contact = okRoad and road and M.contactForSample(previous and previous.pos, previous and previous.road,
+        pos, road, activeLines[index])
+      if contact and not contact.swept then
+        contacts[index] = contact
+        activeLines[index] = contact.line
+      else
+        if contact then contacts[index] = contact end
+        activeLines[index] = nil
+      end
+      if okRoad and road then previousRoads[index] = { pos = pos, road = road }
+      else previousRoads[index] = nil end
+    end
+  end
+  lastProcessedAt = wheelPositionsAt
+  advanceEmitters(dt, contacts, now)
 end
 
 function M.reset()
-  clearState()
-  sample, lastHit = 0, -math.huge
-  for _, e in ipairs(emitters) do
-    if e.object and simObjectExists(e.object) then pcall(e.object.delete, e.object) end
-  end
+  disarmSensor()
+  sample = 0
+  for index in pairs(emitters) do deleteEmitter(index) end
   emitters = {}
 end
 

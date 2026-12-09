@@ -17,4 +17,40 @@ T.check(not innerLaneDivider.centre and not innerLaneDivider.edge, 'same-directi
 local freewayOuterEdge = R.hitZones(5.4, 6.0, true)
 T.check(freewayOuterEdge.edge, 'outer freeway line: candidate')
 
+-- Exercise the per-sample decision used by update(): both endpoints are off-strip, but the tyre crosses the
+-- center line between samples. The returned cue is tagged swept and positioned at the interpolated crossing.
+local beforePos, afterPos = { x = 0, y = 0, z = 0 }, { x = 10, y = 0, z = 0 }
+local beforeRoad = { lateral = -0.8, halfWidth = 3.4, oneWay = false }
+local afterRoad = { lateral = 0.9, halfWidth = 3.4, oneWay = false }
+T.check(R.wheelLineAt(beforeRoad.lateral, beforeRoad.halfWidth, beforeRoad.oneWay) == nil
+  and R.wheelLineAt(afterRoad.lateral, afterRoad.halfWidth, afterRoad.oneWay) == nil,
+  'fast crossing fixture has off-strip endpoints')
+local swept = R.contactForSample(beforePos, beforeRoad, afterPos, afterRoad, nil)
+T.check(swept and swept.swept and swept.line == 'centre', 'update sample detects a swept center-line crossing')
+if swept then T.near(swept.pos.x, 4.705882, 0.001, 'swept cue is placed at crossing point') end
+
+local dividedSweep = R.contactForSample(beforePos,
+  { lateral = -0.8, halfWidth = 6, oneWay = true }, afterPos,
+  { lateral = 0.9, halfWidth = 6, oneWay = true }, nil)
+T.check(dividedSweep == nil, 'divided carriageway center is not treated as a rumble strip')
+
+local state = { started = false, inFlight = false, attempts = 0, retryAt = 0, deadline = 0 }
+local attempts = 0
+local failedQueue = R.advanceSensorStart(state, 0, function() attempts = attempts + 1; return false end)
+T.check(not failedQueue and attempts == 1 and state.retryAt == R.SENSOR_RETRY_DELAY_S,
+  'failed sensor command is retried after bounded delay')
+R.advanceSensorStart(state, R.SENSOR_RETRY_DELAY_S - 0.01, function() attempts = attempts + 1; return true end)
+T.check(attempts == 1, 'sensor retry is not busy-looped before delay')
+R.advanceSensorStart(state, R.SENSOR_RETRY_DELAY_S, function() attempts = attempts + 1; return true end)
+T.check(state.inFlight and attempts == 2, 'sensor startup command is retried')
+R.advanceSensorStart(state, state.deadline, function() attempts = attempts + 1; return true end)
+T.check(attempts == 2 and state.retryAt == state.deadline + R.SENSOR_RETRY_DELAY_S,
+  'missing first report schedules a bounded retry')
+R.advanceSensorStart(state, state.retryAt, function() attempts = attempts + 1; return true end)
+R.confirmSensorStart(state)
+T.check(state.started and not state.inFlight and state.attempts == 0,
+  'first valid sensor report confirms startup and resets retries')
+T.check(not R.advanceSensorStart(state, state.retryAt + 1, function() attempts = attempts + 1; return true end),
+  'confirmed sensor is not started repeatedly')
+
 T.done('test_rumble')

@@ -4,7 +4,11 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- Rumble-strip playback uses the supplied recording, loops with per-tyre positional audio and fades, catches fast swept crossings between samples, and unloads its wheel sensor when disabled. See `docs/RUMBLE_STRIPS.md`.
+
 ### Fixed
+- Rumble-strip wheel samples retain stable tyre indices when a node cannot be read; sensor startup retries after queue failures or a missing first report.
 - Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
 - Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.
 - In Germany, a drive lane inside a bus station should now get the same road surface every time, instead of sometimes taking the surveyed surface (for example cobbles) and sometimes not, depending on what else was built first. German road details are worked out again once. Not seen in a game yet; found in a code review.
@@ -573,6 +577,7 @@ Works with BeamNG.drive 0.40.5.
   30 s to 2 s, tunnel sides 3.9 s to 0.75 s, stations 55.6 s to 44.4 s) (PR #1283, #1315 and #1314, crunchdomo).
 
 ### New
+- **Rumble-strip audio** now uses a recording supplied by ProxyFirewall202, fades in, loops while a tyre remains on the marking, and fades out after leaving it. Detection uses each tyre's road-contact point and positional audio comes from the touching tyre(s), improving line alignment and cabin audibility.
 - **Epic Games and no-Steam launch** (new; please tell us how it goes): on Windows the app now finds BeamNG.drive
   installed from the Epic Games Store, and it can start the game without Steam on Windows and Linux (`--launch direct`, kept for later
   starts; it uses the same user folder, so your mods and settings stay put). With several copies installed it asks
