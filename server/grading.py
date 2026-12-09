@@ -2405,6 +2405,9 @@ def _twin_trimmed(secs):
 _UNSET = object()
 
 
+# .n: the cells this thread read as nothing (their fetch failed a moment ago, RETRY_S): a plan set made over one is not
+# kept, whichever thread planned the cell before the set was put in (_plan_set, tq390)
+_GAPS = threading.local()
 _MAKING = threading.local()     # .stack: the fault scopes of the kept answers this thread is making now (_marked)
 
 
@@ -2625,6 +2628,7 @@ class _Planner:
             return got
         if failed is not None and time.monotonic() - failed < RETRY_S:
             _note_plans(key, False)
+            _GAPS.n = getattr(_GAPS, "n", 0) + 1
             return []               # offline: no block waits on the same failing fetch again
         import xproc
         xproc.check_cancel()        # (a block / road tile of a place a teleport left: not planned for it)
@@ -2773,15 +2777,17 @@ class _Planner:
         with self.lock:
             memo = self.__dict__.setdefault("_road_stages", OrderedDict())
             got = memo.get(key)
+            short = key in self.stage_short     # (with the stage itself: its cell planned whole a moment later clears it)
             kl = self.__dict__.setdefault("_road_stage_locks", {}).setdefault(key, threading.Lock())
         if got is not None:
-            self._stage_read(key)
+            self._stage_read(key, short)
             return got
         with kl:
             with self.lock:
                 got = memo.get(key)
+                short = key in self.stage_short
             if got is not None:
-                self._stage_read(key)
+                self._stage_read(key, short)
                 return got
             # (one process of the run makes a cell's road stage, the others wait for it and read it: the shared plan
             # cache's stage_*, earthfast's stageshare. Each made its neighbours' stages again for its own cell's
@@ -2867,13 +2873,16 @@ class _Planner:
             got = memo.setdefault(key, got)
             while len(memo) > self.ROAD_STAGES_KEPT:
                 memo.popitem(last=False)
-        self._stage_read(key)
+            short = key in self.stage_short
+        self._stage_read(key, short)
         return got
 
-    def _stage_read(self, key):
-        """Cell key's road stage read from memory: made short of something, the reader is short too (_short_read)."""
-        with self.lock:
-            short = key in self.stage_short
+    def _stage_read(self, key, short=None):
+        """Cell key's road stage read from memory: made short of something, the reader is short too (_short_read).
+        short: its mark as read in the same hold of the lock as the stage (tq390)."""
+        if short is None:
+            with self.lock:
+                short = key in self.stage_short
         if short:
             import revisit
             revisit.fault(here=True)
@@ -2903,6 +2912,7 @@ class _Planner:
                 self._short_read((key,))
                 return got
             if staged is None and failed is not None and time.monotonic() - failed < RETRY_S:
+                _GAPS.n = getattr(_GAPS, "n", 0) + 1
                 return []
             if staged is None and self.shared is not None:
                 try:
@@ -7651,6 +7661,7 @@ class _Planner:
             return hit
         got = {}
         import revisit
+        gaps = getattr(_GAPS, "n", 0)
         # (roads_only: made short of something (a cell's road stage made short), never kept: the stage's short mark
         # is cleared when it is made again complete or its cell planned whole, and a set kept from it was read again as
         # complete, a tunnel portal graded on it kept and shared (tq390). Made again at each read while short: one
@@ -7674,7 +7685,7 @@ class _Planner:
             # (not while a cell's fetch failed: it is asked again; the roads' plans alone: a cell's road stage is its
             # plans' roads already)
             read = self.__dict__.get("_road_kept", {})
-            if (not (roads_only and (b.n or b.lidar))
+            if (not (roads_only and (b.n or b.lidar)) and getattr(_GAPS, "n", 0) == gaps
                     and all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys)):
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))

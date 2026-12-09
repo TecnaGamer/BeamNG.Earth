@@ -219,6 +219,27 @@ class ShortPlansTest(unittest.TestCase):
                 self.assertIs(g._plan_set([key], True)[0][0], again[0])
             self.assertTrue(b.complete)
 
+    def test_a_set_made_over_a_cell_read_as_nothing_is_not_kept(self):
+        # (tq390, Codex r1: the cell's fetch failed a moment ago (RETRY_S: read as nothing), and another thread made its
+        # stage before the set was put in: the set without its roads was kept)
+        from unittest import mock
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.stages, g.short, g.stage_short, g._road_stages = {}, {}, set(), set(), {}
+        g.failed = {key: grading.time.monotonic()}
+        g.shared = None
+
+        g._foreign = lambda k: None
+
+        def merge(plans):
+            g._road_stages[key] = "made by another thread"  # (after this read's look, before the set is put in)
+            return tuple(plans)
+        with mock.patch.object(grading, "merge_plan_set", merge):
+            self.assertEqual(g._plan_set([key], True)[0], [])
+        self.assertFalse(g.__dict__.get("_plan_sets"), "a set made over a cell read as nothing was kept")
+
 
 class LidarRuleMemoTest(unittest.TestCase):
     def test_a_cell_product_made_on_the_rule_stays_short(self):
