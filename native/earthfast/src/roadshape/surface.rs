@@ -1057,6 +1057,160 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         }
         own
     }).collect();
+    // the row of road ri at a station as drawn (a ramp's eased rows near the nose included)
+    let row_of = |ri: usize, x: f64| -> (P2, P2) {
+        let (mut p, nn) = roads[ri].row(x);
+        for &(road, nose, sign, length, delta) in &ramp_blends {
+            let dist = (x - nose) * sign;
+            if road == ri && dist >= 0.0 && dist < length {
+                p = add(p, mul(delta, quintic(1.0 - dist / length)));
+            }
+        }
+        (p, nn)
+    };
+    // each road's removal outlines: the kept pieces' outlines widened by most of its half width, only of the pieces
+    // carrying it (below), and the stations where its line crosses them
+    let mut wids_all: Vec<Vec<Vec<P2>>> = Vec::with_capacity(roads.len());
+    let mut wcuts_all: Vec<Vec<f64>> = Vec::with_capacity(roads.len());
+    for (ri, rd) in roads.iter().enumerate() {
+        let (mut wids, mut wcuts): (Vec<Vec<P2>>, Vec<f64>) = (Vec::new(), Vec::new());
+        if rd.p.len() >= 2 && rd.section.is_empty() {
+            let mut rb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+            for q in &rd.p { rb[0] = minf(rb[0], q[0]); rb[1] = minf(rb[1], q[1]); rb[2] = maxf(rb[2], q[0]); rb[3] = maxf(rb[3], q[1]); }
+            wids = kept.iter().enumerate().filter_map(|(k, kp)| {
+                let w = widened(&kp.pts, prm[P_ROAD_CLEAR] * rd.hw);
+                let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                for q in &w { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
+                if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] || !owned[k][ri] { None }
+                else { Some(w) }
+            }).collect();
+            for w in &wids {
+                for k in 0..rd.p.len() - 1 {
+                    for e in 0..w.len() {
+                        if let Some((u, _v)) = seg_cross(rd.p[k], rd.p[k + 1], w[e], w[(e + 1) % w.len()]) {
+                            wcuts.push(rd.s[k] + (rd.s[k + 1] - rd.s[k]) * u);
+                        }
+                    }
+                }
+            }
+        }
+        wids_all.push(wids);
+        wcuts_all.push(wcuts);
+    }
+    // The road's approach to a piece (tq391, study-express B / D): where a carried road's line crosses its widened
+    // outline at an angle, the cut there is square across a strip still partly off the piece, and the wedge of the
+    // road's own lanes between that cut and the piece's edge was left bare. From each such crossing a walk follows
+    // the road (every SAMPLE_M m; through the one other part going on from a part's end, at any split point, as one
+    // line) while the width its row has off the pieces carrying it shrinks by at least APPROACH_RATE per m. Only a
+    // walk that gets the row under COVER_M off them (the piece holds it) restores the stretches it walked (drawn where
+    // they were left out; the partition trims them at the piece: one surface). Anything else (a band beside the
+    // piece: the mapped line offset from S1's lane, closing in slower or not at all) is left out as before. The walk
+    // never stops at other cuts (an end row of a piece that does not carry the road: the same in every tile).
+    const SAMPLE_M: f64 = 1.0;
+    const COVER_M: f64 = 0.25;
+    const APPROACH_RATE: f64 = 0.05;     // (1:20; a slower side merge keeps its wedge: documented)
+    const CHAIN_MAX: usize = 16;
+    const PART_JOINT_M: f64 = 0.01;
+    let kept_out: Vec<Vec<P2>> = kept.iter().map(|kp| outline(&kp.pts)).collect();
+    let kept_box: Vec<[f64; 4]> = kept_out.iter().map(|o| bbox(o)).collect();
+    let off_by = |ri: usize, x: f64| -> f64 {
+        let rd = &roads[ri];
+        let (p, nn) = row_of(ri, x);
+        let mut m = 0.0f64;
+        for q in [add(p, mul(nn, rd.hw)), sub(p, mul(nn, rd.hw))] {
+            let mut best = f64::INFINITY;
+            for k in 0..kept.len() {
+                if !owned[k][ri] { continue; }
+                // (a carrier whose box lies further than the best so far: skipped, the same minimum)
+                let b = &kept_box[k];
+                let (dx, dy) = (maxf(maxf(b[0] - q[0], q[0] - b[2]), 0.0), maxf(maxf(b[1] - q[1], q[1] - b[3]), 0.0));
+                if dx * dx + dy * dy >= best * best { continue; }
+                best = minf(best, outside_by(&kept_out[k], q));
+            }
+            m = maxf(m, best);
+        }
+        m
+    };
+    // the one other part going on from road ri's end (hi: its last point): (that part, whether it is its last point)
+    let next_part = |ri: usize, hi: bool| -> Option<(usize, bool)> {
+        let rd = &roads[ri];
+        let q = if hi { rd.p[rd.p.len() - 1] } else { rd.p[0] };
+        let (mut hit, mut n) = (None, 0);
+        for (j, r) in roads.iter().enumerate() {
+            if j == ri || r.p.len() < 2 || !r.section.is_empty() { continue; }
+            for (e, p) in [(false, r.p[0]), (true, r.p[r.p.len() - 1])] {
+                if norm(sub(p, q)) <= PART_JOINT_M { hit = Some((j, e)); n += 1; }
+            }
+        }
+        if n == 1 { hit } else { None }
+    };
+    // (the stretches a walk from road r0's station s0 in direction dir restores: (road, from, to); none if it fails)
+    let walk = |r0: usize, s0: f64, dir: f64| -> Vec<(usize, f64, f64)> {
+        let m0 = off_by(r0, s0);
+        if m0 <= COVER_M { return Vec::new(); }
+        // legs (road, start, direction, length) along the line, and the point at distance d along them
+        let first = if dir > 0.0 { spans[r0][1] - s0 } else { s0 - spans[r0][0] };
+        let mut legs: Vec<(usize, f64, f64, f64)> = vec![(r0, s0, dir, maxf(first, 0.0))];
+        let mut total = legs[0].3;
+        let at = |legs: &Vec<(usize, f64, f64, f64)>, d: f64| -> (usize, f64) {
+            let mut c = 0.0;
+            for (k, &(r, s, dr, l)) in legs.iter().enumerate() {
+                if d <= c + l || k + 1 == legs.len() { return (r, s + dr * minf(maxf(d - c, 0.0), l)); }
+                c += l;
+            }
+            (r0, s0)
+        };
+        let (mut d_prev, mut m_prev) = (0.0, m0);
+        let mut d = SAMPLE_M;
+        loop {
+            while total < d {
+                if legs.len() >= CHAIN_MAX { return Vec::new(); }
+                let (r, _s, dr, _l) = *legs.last().unwrap();
+                let hi = dr > 0.0;
+                let len = roads[r].len();
+                if (hi && spans[r][1] < len - 1e-9) || (!hi && spans[r][0] > 1e-9) { return Vec::new(); }
+                let (j, je) = match next_part(r, hi) { Some(x) => x, None => return Vec::new() };
+                if legs.iter().any(|lg| lg.0 == j) { return Vec::new(); }
+                let lj = roads[j].len();
+                if (je && spans[j][1] < lj - 1e-9) || (!je && spans[j][0] > 1e-9) { return Vec::new(); }
+                let l = maxf(spans[j][1] - spans[j][0], 0.0);
+                legs.push(if je { (j, spans[j][1], -1.0, l) } else { (j, spans[j][0], 1.0, l) });
+                total += l;
+            }
+            let (r, x) = at(&legs, d);
+            let m = off_by(r, x);
+            if m <= COVER_M {
+                let (mut lo, mut hi) = (d_prev, d);       // (off at lo, held at hi)
+                for _ in 0..12 {
+                    let mid = 0.5 * (lo + hi);
+                    let (rr, xx) = at(&legs, mid);
+                    if off_by(rr, xx) <= COVER_M { hi = mid; } else { lo = mid; }
+                }
+                let mut out = Vec::new();
+                let mut c = 0.0;
+                for &(r, s, dr, l) in &legs {
+                    let take = minf(l, hi - c);
+                    if take > 0.0 { let e = s + dr * take; out.push((r, minf(s, e), maxf(s, e))); }
+                    c += l;
+                    if c >= hi { break; }
+                }
+                return out;
+            }
+            if m > m_prev - APPROACH_RATE * (d - d_prev) { return Vec::new(); }      // (not closing in: a band)
+            d_prev = d;
+            m_prev = m;
+            d += SAMPLE_M;
+        }
+    };
+    let mut restore: Vec<Vec<(f64, f64)>> = vec![Vec::new(); roads.len()];
+    for ri in 0..roads.len() {
+        for &c in &wcuts_all[ri] {
+            if c < spans[ri][0] || c > spans[ri][1] { continue; }
+            for dir in [1.0, -1.0] {
+                for (r, a, b) in walk(ri, c, dir) { restore[r].push((a, b)); }
+            }
+        }
+    }
     for (ri, rd) in roads.iter().enumerate() {
         if rd.p.len() < 2 { continue; }
         // Structural cross-sections carry pavement under a lane event all
@@ -1081,112 +1235,13 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
         // road the piece carries (`owned`: its main line, the ramp leaving or joining it, their parts going on at it). Any
         // other (a parallel carriageway, tq391: I-270's local lanes beside an express lane event) keeps its strip;
         // the partition trims it at the piece (event lanes win), no lanes left bare.
-        let mut rb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-        for q in &rd.p { rb[0] = minf(rb[0], q[0]); rb[1] = minf(rb[1], q[1]); rb[2] = maxf(rb[2], q[0]); rb[3] = maxf(rb[3], q[1]); }
-        let wids: Vec<Vec<P2>> = kept.iter().enumerate().filter_map(|(k, kp)| {
-            let w = widened(&kp.pts, prm[P_ROAD_CLEAR] * rd.hw);
-            let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
-            for q in &w { b[0] = minf(b[0], q[0]); b[1] = minf(b[1], q[1]); b[2] = maxf(b[2], q[0]); b[3] = maxf(b[3], q[1]); }
-            if b[2] < rb[0] || b[0] > rb[2] || b[3] < rb[1] || b[1] > rb[3] || !owned[k][ri] { None }
-            else { Some(w) }
-        }).collect();
-        let mut wcuts: Vec<f64> = Vec::new();       // (the cuts where the line crosses a widened outline)
-        for w in &wids {
-            for k in 0..rd.p.len() - 1 {
-                for e in 0..w.len() {
-                    if let Some((u, _v)) = seg_cross(rd.p[k], rd.p[k + 1], w[e], w[(e + 1) % w.len()]) {
-                        wcuts.push(rd.s[k] + (rd.s[k + 1] - rd.s[k]) * u);
-                    }
-                }
-            }
-        }
-        cuts.extend_from_slice(&wcuts);
+        let (wids, wcuts) = (&wids_all[ri], &wcuts_all[ri]);
+        cuts.extend_from_slice(wcuts);
         cuts.retain(|s| *s > spans[ri][0] && *s < spans[ri][1]);
         cuts.extend(spans[ri]);
         cuts.sort_by(|a, b| a.partial_cmp(b).unwrap());
         cuts.dedup();
-        // the row at a station as drawn (a ramp's eased rows near the nose included)
-        let row_at = |x: f64| -> (P2, P2) {
-            let (mut p, nn) = rd.row(x);
-            for &(road, nose, sign, length, delta) in &ramp_blends {
-                let dist = (x - nose) * sign;
-                if road == ri && dist >= 0.0 && dist < length {
-                    p = add(p, mul(delta, quintic(1.0 - dist / length)));
-                }
-            }
-            (p, nn)
-        };
-        // the stretches drawn: those outside every widened outline, and, of one inside, the road's approach to the
-        // piece (tq391, study-express B / D): where the line crosses a widened outline at an angle, the cut there is
-        // square across a strip still partly off the piece, and the wedge of the road's own lanes between that cut
-        // and the piece's edge was left bare. From such a cut (or from the end of a part lying inside a widened
-        // outline: a ramp mapped as several ways) the strip goes on while the width it has off the carrying pieces'
-        // outlines shrinks steadily (by at least APPROACH_RATE per m of road) until under COVER_M, where the piece
-        // holds the whole row, or to the part's other end (the next part goes on from there); the partition trims it
-        // at the piece: one surface. The walk follows the road alone (other cuts, end rows of pieces that do not
-        // carry it, do not stop it: the same in every tile). A band beside the piece (the mapped line offset from
-        // S1's lane: its width off the piece stays) is left out as before.
-        let carriers: Vec<Vec<P2>> = kept.iter().enumerate().filter(|&(k, _)| owned[k][ri]).map(|(_, kp)| outline(&kp.pts)).collect();
-        let carrier_box: Vec<[f64; 4]> = carriers.iter().map(|o| bbox(o)).collect();
-        let off_by = |x: f64| -> f64 {
-            let (p, nn) = row_at(x);
-            let mut m = 0.0f64;
-            for q in [add(p, mul(nn, rd.hw)), sub(p, mul(nn, rd.hw))] {
-                let mut best = f64::INFINITY;
-                for (o, b) in carriers.iter().zip(&carrier_box) {
-                    // (a carrier whose box lies further than the best so far: skipped)
-                    let (dx, dy) = (maxf(maxf(b[0] - q[0], q[0] - b[2]), 0.0), maxf(maxf(b[1] - q[1], q[1] - b[3]), 0.0));
-                    if dx * dx + dy * dy >= best * best { continue; }
-                    best = minf(best, outside_by(o, q));
-                }
-                m = maxf(m, best);
-            }
-            m
-        };
-        // (from station `from` toward `to`, the part's end: the station where the piece holds the row, `to` if the
-        // walk gets there still closing in, or None)
-        let approach = |from: f64, to: f64| -> Option<f64> {
-            const SAMPLE_M: f64 = 1.0;
-            const COVER_M: f64 = 0.25;
-            const APPROACH_RATE: f64 = 0.02;     // (1:50; a 1:25 side merge closes in at 0.04 m per m)
-            let dir = if to > from { 1.0 } else { -1.0 };
-            let span = absf(to - from);
-            let m0 = off_by(from);
-            if m0 <= COVER_M { return None; }
-            let (mut prev, mut m_prev) = (from, m0);
-            let mut j = 1.0;
-            loop {
-                let last = j * SAMPLE_M >= span;
-                let x = if last { to } else { from + dir * j * SAMPLE_M };
-                let m = off_by(x);
-                if m <= COVER_M {
-                    let (mut lo, mut hi) = (prev, x);       // (off at lo, held at hi)
-                    for _ in 0..12 {
-                        let mid = 0.5 * (lo + hi);
-                        if off_by(mid) <= COVER_M { hi = mid; } else { lo = mid; }
-                    }
-                    return Some(hi);
-                }
-                let need = APPROACH_RATE * absf(x - prev);
-                if m > m_prev - need { return None; }      // (not closing in: a band)
-                if last { return Some(to); }
-                prev = x;
-                m_prev = m;
-                j += 1.0;
-            }
-        };
-        let (sa, sb) = (spans[ri][0], spans[ri][1]);
-        let mut walks: Vec<(f64, f64)> = Vec::new();
-        if !carriers.is_empty() && sb > sa {
-            let mut starts: Vec<f64> = wcuts.iter().copied().filter(|&s| s > sa && s < sb).collect();
-            for s in [sa, sb] { if wids.iter().any(|w| inside(w, rd.row(s).0)) { starts.push(s); } }
-            for &s in &starts {
-                for to in [sb, sa] {
-                    if to == s { continue; }
-                    if let Some(e) = approach(s, to) { walks.push(if e > s { (s, e) } else { (e, s) }); }
-                }
-            }
-        }
+        let row_at = |x: f64| row_of(ri, x);
         let mut draw: Vec<(f64, f64)> = Vec::new();
         for w in cuts.windows(2) {
             let (s0, s1) = (w[0], w[1]);
@@ -1194,7 +1249,7 @@ fn build(pieces: &[Piece], roads: &[Line], structs: &[Line], boxm: &[f64; 4], pr
             let (mid, _) = rd.row(0.5 * (s0 + s1));
             if !wids.iter().any(|w| inside(w, mid)) { draw.push((s0, s1)); continue; }
             // (of a stretch left out: the walks' parts in it, joined where they overlap)
-            let mut part: Vec<(f64, f64)> = walks.iter().map(|&(a, b)| (maxf(a, s0), minf(b, s1))).filter(|&(a, b)| b - a >= 1e-6).collect();
+            let mut part: Vec<(f64, f64)> = restore[ri].iter().map(|&(a, b)| (maxf(a, s0), minf(b, s1))).filter(|&(a, b)| b - a >= 1e-6).collect();
             part.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
             let mut merged: Vec<(f64, f64)> = Vec::new();
             for (a, b) in part {
