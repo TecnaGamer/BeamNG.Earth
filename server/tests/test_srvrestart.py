@@ -163,7 +163,8 @@ class ViewTest(unittest.TestCase):
             self.assertEqual(env[srvrestart.ENV], "1")
             self.assertEqual(env[srvrestart.TIMES_ENV], "100.000,200.500")
             part = json.loads(env[srvrestart.START_ENV])
-            self.assertEqual(set(part["values"]), set(experimental.IDS), "only what the supervisor applies")
+            self.assertEqual(set(part["values"]), set(experimental.IDS) | {"roadAppearance", "roadColor", "roadStrength"},
+                             "only what the supervisor applies")
             self.assertTrue(part["values"]["expAiTunnels"])
             self.assertEqual(part["fixed"], [], "nothing set by hand")
             self.assertTrue(srvrestart.restartable(env))

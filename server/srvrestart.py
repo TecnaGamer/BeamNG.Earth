@@ -37,7 +37,9 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
-SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
+import roadappearance
+
+SUPERVISOR_KEYS = ("groundGrid", "groundSource", *roadappearance.KEYS)     # (+ every experimental.IDS)
 SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
@@ -75,6 +77,7 @@ def view(settings, environ=None):
     import cliffsettings
     if cliffsettings.available(environ):
         out.update(cliffsettings.choices(d))
+    out.update(roadappearance.settings(d))
     return out
 
 
@@ -151,6 +154,9 @@ def supervisor_part(settings, env, base_env):
     values = {sid: experimental.env_effective(env, sid) for sid in experimental.IDS}
     if cliffsettings.available(env):
         values.update(cliffsettings.choices(d))
+    values.update(roadappearance.settings(d))
+    if base_env.get(roadappearance.ENV) or env.get(roadappearance.ENV) != roadappearance.cache_value(d):
+        fixed.extend(roadappearance.KEYS)
     return {"values": values, "fixed": fixed}
 
 
@@ -199,7 +205,7 @@ def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
         values = given.get("values")
         if isinstance(values, dict):
             for k, v in values.items():
-                if k in out and (k in experimental.IDS or k in cliffsettings.KEYS) and type(v) is type(out[k]):
+                if k in out and (k in experimental.IDS or k in cliffsettings.KEYS or k in roadappearance.KEYS) and type(v) is type(out[k]):
                     out[k] = v
         if isinstance(given.get("fixed"), list):
             fixed |= {k for k in given["fixed"] if isinstance(k, str) and (k in experimental.IDS or k in SUPERVISOR_KEYS)}

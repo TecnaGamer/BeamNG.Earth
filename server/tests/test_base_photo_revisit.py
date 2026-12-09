@@ -89,6 +89,24 @@ class BasePhotoRevisitTest(unittest.TestCase):
         srv2.base_px = 128
         self.assertNotEqual(srv2.base_revisit_key(a3, 0.0, 384.0), bk)
 
+    def test_road_tint_cannot_reuse_an_original_photo(self):
+        import roadappearance
+
+        srv = fake_server(self.tmp.name)
+        anchor = SimpleNamespace(id=1, lat=39.28, lon=-76.59, zooms=[17])
+        name = painted(srv, anchor, 0.0, 0.0, np.full((64, 64, 3), 100, np.uint8))
+        with mock.patch.object(earthd.roadsmod, "ROADS_IN_GROUND", True), mock.patch.dict(os.environ):
+            os.environ.pop(roadappearance.ENV, None)
+            stock = srv.base_revisit_key(anchor, 0.0, 0.0)
+            self.assertIsNotNone(stock)
+            srv._base_keep(anchor, 0.0, 0.0, stock, name, (revisit.Build(),))
+            self.assertTrue(revisit.has(srv.cache_dir, "basephoto", stock))
+            os.environ[roadappearance.ENV] = "303030:100.0"
+            tinted = srv.base_revisit_key(anchor, 0.0, 0.0)
+            self.assertIsNotNone(tinted)
+            self.assertNotEqual(stock, tinted)
+            self.assertFalse(revisit.has(srv.cache_dir, "basephoto", tinted))
+
     def test_not_kept_unless_final(self):
         srv = fake_server(self.tmp.name)
         a1 = SimpleNamespace(id=1, lat=40.0, lon=-75.0, zooms=[17])

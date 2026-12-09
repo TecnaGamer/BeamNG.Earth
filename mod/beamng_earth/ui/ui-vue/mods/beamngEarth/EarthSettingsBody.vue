@@ -51,7 +51,7 @@
       @mouseenter="setHelp(item)"
       @focusin="setHelp(item)"
     >
-      <template #label>{{ item.name }}</template>
+      <template #label>{{ item.name }}<span v-if="item.type === 'hex' && hexError"> · Enter a six-digit hex color</span></template>
 
       <BngSelect
         v-if="item.type === 'select'"
@@ -76,6 +76,15 @@
         :modelValue="config[item.id]"
         @update:modelValue="val => onSliderChange(item, val)"
         :with-input="true"
+      />
+      <BngInput
+        v-else-if="item.type === 'hex'"
+        class="earth-number-input"
+        :modelValue="hexText ?? config[item.id]"
+        @update:modelValue="val => { hexText = val; hexError = false }"
+        @focus="typing(true)"
+        @blur="typing(false); applyHex(item)"
+        @keydown.enter.stop.prevent="applyHex(item)"
       />
       <div v-else-if="item.type === 'number'" class="earth-inline">
         <BngInput
@@ -163,12 +172,12 @@
 </template>
 
 <script setup>
-import { computed, reactive, watch, nextTick } from "vue"
+import { computed, reactive, ref, watch, nextTick } from "vue"
 import { BngButton, BngSwitch, BngSlider, BngInput, BngSelect, BngRow, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   config, dev, help, restart, restartServer, saveError, qualityPresets, devPresets, presetLine, detectedPick, optionConfig, categoryNamed, visibleItems,
   cacheConfirm, cacheBusy, cacheResult, pathText, pathBusy, pathPick, pathMsg,
-  setQuality, presetName, valueOf, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
+  setQuality, presetName, valueOf, onHexEnter, selectOption, onSwitchChange, onSliderChange, onNumberEnter, onDevChange, infoValue,
   openFeedback, openLink,
   confirmClearCache, askClearCache, usePath, sendPath, pathNote, typing, applyDevPreset,
   consentAsk, acceptConsent, cancelConsent, airPending,
@@ -186,6 +195,13 @@ const rows = computed(() => visibleItems(category.value))
 function setHelp(item) { help.value = item }
 function cancelClearCache() { cacheConfirm.value = false }
 // typed numbers (type "number"): the text being typed per setting, until Enter or leaving the box applies it
+const hexText = ref(null)
+const hexError = ref(false)
+function applyHex(item) {
+  if (hexText.value === null) return
+  hexError.value = !onHexEnter(item, hexText.value)
+  if (!hexError.value) hexText.value = null
+}
 const numberText = reactive({})
 // the consent box below the air traffic row: scrolled into view when it opens (null again once it closes)
 let consentBox = null

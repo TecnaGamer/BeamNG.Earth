@@ -475,6 +475,7 @@ pub struct PaintStyle {
     colors: Array2<f32>,
     tone: Array2<f32>,
     c: Vec<f64>,
+    road_tint: Option<crate::paintpar::RoadTint>,
 }
 
 // PaintStyle.c's slots (paintlist.STYLE_KEYS)
@@ -497,15 +498,27 @@ const S_LEN: usize = 36;
 
 #[pymethods]
 impl PaintStyle {
+    #[classattr]
+    const SUPPORTS_ROAD_TINT: bool = true;
+
     #[new]
-    fn new(colors: PyReadonlyArray2<'_, f32>, tone: PyReadonlyArray2<'_, f32>, c: Vec<f64>) -> PyResult<Self> {
+    #[pyo3(signature = (colors, tone, c, road_tint=None))]
+    fn new(colors: PyReadonlyArray2<'_, f32>, tone: PyReadonlyArray2<'_, f32>, c: Vec<f64>,
+           road_tint: Option<(f32, f32, f32, f32)>) -> PyResult<Self> {
         let (colors, tone) = (colors.as_array().to_owned(), tone.as_array().to_owned());
         if colors.ncols() != 4 || tone.nrows() != colors.nrows()
             || (tone.ncols() != 9 && tone.ncols() != crate::roadtone::TONE_COLS_CAST) || colors.nrows() <= PAVED_KIND as usize
             || c.len() != S_LEN {
             return Err(pyo3::exceptions::PyValueError::new_err("PaintStyle: colors (5, 4), tone (5, 9 or 10), 36 scalars"));
         }
-        Ok(PaintStyle { colors, tone, c })
+        let road_tint = road_tint.map(|(r, g, b, strength)| crate::paintpar::RoadTint {
+            rgb: [r, g, b], strength,
+        });
+        if road_tint.is_some_and(|t| !(0.0..=1.0).contains(&t.strength)
+            || t.rgb.iter().any(|v| !(0.0..=255.0).contains(v))) {
+            return Err(pyo3::exceptions::PyValueError::new_err("invalid road tint"));
+        }
+        Ok(PaintStyle { colors, tone, c, road_tint })
     }
 }
 
@@ -744,7 +757,7 @@ fn step_pads(img: &mut Array3<u8>, sq: &Sq, polys: &PaintPolys, st: &PaintStyle)
     // (652, paintpar.rs: roadtone::tone_paint's numbers on several threads, over the pads' rows alone)
     let cover = crate::paintpar::Cover { planes: vec![Some(cov)], rows: (r0, r0 + nr) };
     crate::paintpar::tone_paint_sparse(img, &cover, &crate::paintpar::Tone {
-        colors: col, tone: tn, radius: st.radius(w, sq.size), luma, sat, green });
+        colors: col, tone: tn, radius: st.radius(w, sq.size), luma, sat, green }, None);
 }
 
 /// _fill_island_photos: each roundabout footprint the photo shows green filled with its greens' median pulled toward a
@@ -839,7 +852,10 @@ fn step_corners(img: &mut Array3<u8>, before: &Array3<u8>, sq: &Sq, polys: &Pain
     let k = 2i64;
     let px_m = (w * k) as f64 / sq.size;
     let pk = PAVED_KIND as usize;
-    let flat = [st.colors[[pk, 0]], st.colors[[pk, 1]], st.colors[[pk, 2]]];
+    let mut flat = [st.colors[[pk, 0]], st.colors[[pk, 1]], st.colors[[pk, 2]]];
+    if let Some(tint) = st.road_tint {
+        flat = tint.blend(flat);
+    }
     let op = st.colors[[pk, 3]];
     let top = sq.top();
     let floor_div = |a: i64, b: i64| a.div_euclid(b);
@@ -937,7 +953,7 @@ fn step_roads(img: &mut Array3<u8>, sq: &Sq, rd: &PaintRoads, st: &PaintStyle,
     let cover = crate::paintpar::line_cover_sparse(sq.h, sq.w, st.colors.nrows(), &s.segs, &s.hw, &s.kind, pavement);
     let (luma, sat, green) = st.tone_args();
     crate::paintpar::tone_paint_sparse(img, &cover, &crate::paintpar::Tone {
-        colors: st.colors.view(), tone: st.tone.view(), radius: st.radius(sq.w, sq.size), luma, sat, green });
+        colors: st.colors.view(), tone: st.tone.view(), radius: st.radius(sq.w, sq.size), luma, sat, green }, st.road_tint);
 }
 
 /// surface.paint_square's paint of the photo rgb (h, w, 3, row 0 north) over [x0, x0 + size]² of the anchor frame in
