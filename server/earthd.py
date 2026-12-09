@@ -4391,16 +4391,18 @@ class Server:
             z = emb.apply(la, lo, z)
         return self.lids.apply(la, lo, z) if getattr(self, "lids", None) is not None else z
 
-    def ground(self, frame, la, lo, z, grader=None):
+    def ground(self, frame, la, lo, z, grader=None, yards=True):
         """blockworker.ground here: runways graded in, the sea floor carved, the land off the roads roughened (off the
-        built roads' sides with grader, the Grader that grades it after this)."""
+        built roads' sides with grader, the Grader that grades it after this); yards=False: the bus stations' yards
+        left out (the tunnels' raw ground, as blockworker.ground's)."""
         z = np.asarray(z, np.float64) + gradingmod.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
                                                                  grader)
         if self.airports is not None:
             z = self.airports.apply(la, lo, z)
         if getattr(self, "lids", None) is not None:
             z = self.lids.apply(la, lo, z)
-        z = blockworker._level_yards_of(self, z, la, lo)
+        if yards:
+            z = blockworker._level_yards_of(self, z, la, lo)
         if self.sea is not None:
             z = self.sea.carve(la, lo, z)
         return z
@@ -4425,7 +4427,7 @@ class Server:
                 grader.wet = self.sea.depth if self.sea is not None else None    # (no dams: underwater tunnels)
                 grader.water = self.sea.water if self.sea is not None else None
                 grader.tunnel_raw = lambda la, lo: self.ground(None, la, lo,
-                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+                    self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
                 grader.dem = self.dem                # (its urgent lane: _plan_missing)
                 grader.shared = plancachemod.for_grader(self.cache_dir, grader, self.road_widths, grader.wet)
                 anchor.grader = grader       # publish only after a pinned bundle passed compatibility checks
@@ -5272,11 +5274,14 @@ class Server:
                 def setup(t):
                     t.wet = self.sea.depth if self.sea is not None else None
                     t.water = self.sea.water if self.sea is not None else None
-                    t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+                    t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),
+                                                       yards=False)
                     if g is not None:
                         t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
                         t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731
                             g, la, lo, t.raw(la, lo))   # (the safety net's road stage, as the grading's store reads it)
+                    else:   # (no grading: the portals on the same raw ground, not the yard-levelled elev; tq410 A2)
+                        t.ends = t.raw
                 cls = roadsmod.TunnelProfiles
             cs = stores[kind] = roadsmod.ChainStore(cls, cell_fn, elev, setup)
         return roadsmod.ChainView(cs, anchor.frame)
