@@ -6,6 +6,7 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Fixed
 - Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.
+- In Germany, a drive lane inside a bus station should now get the same road surface every time, instead of sometimes taking the surveyed surface (for example cobbles) and sometimes not, depending on what else was built first. German road details are worked out again once. Not seen in a game yet; found in a code review.
 
 ## 1.11.3 beta (2026-12-09)
 

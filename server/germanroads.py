@@ -45,7 +45,8 @@ import dnp
 log = logging.getLogger("earthd.germanroads")
 
 ON = os.environ.get("BNE_DE_ROADS", "on").lower() not in ("off", "0", "false")
-VERSION = "de-roads-v3"     # (v2: parking only where it fits, the survey over the buildings' width)
+VERSION = "de-roads-v4"     # (v2: parking only where it fits, the survey over the buildings' width; v4: a bus
+# station's lane takes the survey whatever this process found, tq396: the v3 specs kept may hold either)
 ZOOM = 10
 BOX = (47.2, 5.8, 55.1, 15.1)   # south, west, north, east: Germany, so nowhere else asks for a shard
 RETRY_S = 3600                  # unreachable: asked again after this long
@@ -483,7 +484,9 @@ def adjust_specs(feats, specs):
         if (lanes and sp.cls in LANE_CLASSES and not sp.link
                 and roads._osm(feats, "lanes", i, *roads.OSM_LANES) is None):
             new = new._replace(lanes=int(lanes))
-        if surf and roads._map_surface_value(feats, i) is None:
+        # (the map's own value, kept on feats: not _map_surface_value, whose bus-station lanes are this process's
+        # busstations.PASSAGE_IDS, keyed by nothing of the remembered specs; tq396)
+        if surf and roads._map_surface_values(feats)[i] is None:
             kind = roads.surface_kind(sp.cls, surf)
             unpaved = kind not in roads.BUILT
             if kind != sp.kind and not (unpaved and (sp.urban or sp.cls not in UNPAVED_CLASSES)):
