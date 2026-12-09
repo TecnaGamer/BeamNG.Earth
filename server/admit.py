@@ -11,7 +11,8 @@ identity, are the rows handed to range_snapshot; the store said True. Not assert
 stand-in. Anything else is never a claim: the report says "no positive seen; coverage not established".
 
 Hooks never emit: an event is one deque append (oldest dropped past QUEUE's maxlen; the per-process `admit_seq` gap
-shows it). jobtrace.job's finally drains at most DRAIN_MAX events through jobtrace.emit. State: SIDE (the shared memo's
+shows it). pools._call drains at most DRAIN_MAX events through jobtrace.emit once the job lock is released
+(jobtrace.drain_admit). State: SIDE (the shared memo's
 key -> record; only set inside roads._FACTS_LOCK holds; a soft cap), QUEUE, and per thread a weak note of the last span
 making and the active publishing captures (their row list only while the capture runs)."""
 import collections
@@ -105,18 +106,30 @@ def reused(feats, rec):
 
 
 def kept(feats):
-    """#5: the record of a put into the shared memo (this thread's note for this layer); None for none or past the
-    soft cap (the put then removes its key from SIDE)."""
+    """#5 (inside the shared memo's put hold, after the put): the put's record, this thread's note for this layer, or
+    None for none or past the soft cap (the put then removes its key from SIDE). No event, no mark: put_done."""
     try:
+        _tl.put = NONE
         sp = getattr(_tl, "span", None)
         _tl.span = None
         state = sp[1] if sp is not None and sp[0]() is feats else NONE
-        if state == SHORT:
-            _event("kept_spans", cell=_cell(feats))
-        _mark(feats, state)
+        _tl.put = state
         return None if state == NONE or len(SIDE) >= SIDE_CAP else state
     except Exception:
         return None
+
+
+def put_done(feats):
+    """#6 (after the hold, the put done): event kept_spans when short (queued only once the entry is in the memo,
+    outside its lock: Codex impl-r1 P2b); this thread's captures of the layer marked."""
+    try:
+        state = getattr(_tl, "put", NONE)
+        _tl.put = None
+        if state == SHORT:
+            _event("kept_spans", cell=_cell(feats))
+        _mark(feats, state)
+    except Exception:
+        pass
 
 
 def offered(feats, rows, full):
@@ -179,8 +192,8 @@ def stored(prov, ok):
 
 
 def drain():
-    """(jobtrace.job's finally) at most DRAIN_MAX queued events through jobtrace.emit, the native bounded enqueue,
-    each with its admit_seq; no flush."""
+    """(jobtrace.drain_admit: pools._call, the job lock released) at most DRAIN_MAX queued events through
+    jobtrace.emit, the native bounded enqueue, each with its admit_seq; no flush."""
     try:
         for _ in range(DRAIN_MAX):
             try:

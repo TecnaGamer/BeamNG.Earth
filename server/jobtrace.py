@@ -218,14 +218,19 @@ def job(fn, args, kwargs):
         out = type(e).__name__
         raise
     finally:
-        try:            # (tq411: admit.py's queued events, when a hook imported it; bounded, no flush, never raises)
-            a = sys.modules.get("admit")
-            if a is not None:
-                a.drain()
-        except Exception:
-            pass
         jf, ja = unwrap(fn, args)
         end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out)
+
+
+def drain_admit():
+    """(pools._call, after the job lock is released) tq411's admit.py queued events, when a hook imported it: bounded,
+    no flush, never raises (the native enqueue takes the writer's mutex: never under budget.job_lock)."""
+    try:
+        a = sys.modules.get("admit")
+        if a is not None:
+            a.drain()
+    except Exception:
+        pass
 
 
 def dispatch(pool, slot, fn, args):

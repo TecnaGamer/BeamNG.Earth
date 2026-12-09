@@ -114,17 +114,18 @@ def _spans_kept(md, key, feats):
     f0 = revisit.thread_faults()
     spans = _spans(md, key, feats)
     if mk is not None and revisit.thread_faults() == f0:
-        if adm is not None:
-            rec = adm.kept(feats)
         with roads._FACTS_LOCK:
             roads._FACTS_MEM[mk] = (spans, feats.__dict__.get("_gradesep_why"))
-            if adm is not None:
+            if adm is not None:         # (the put done: its record beside it, no event under the lock)
+                rec = adm.kept(feats)
                 if rec is None:
                     adm.SIDE.pop(mk, None)
                 else:
                     adm.SIDE[mk] = rec
             while len(roads._FACTS_MEM) > roads.FACTS_MEM_KEPT:
                 roads._FACTS_MEM.popitem(last=False)
+        if adm is not None:
+            adm.put_done(feats)
     return spans
 
 

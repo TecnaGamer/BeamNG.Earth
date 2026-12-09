@@ -173,8 +173,12 @@ class Base(unittest.TestCase):
         return ef
 
     def in_job(self, fn, *a):
-        """fn(*a) as a pool worker's job with the trace on (pools._call -> jobtrace.job): its finally drains."""
-        return jobtrace.job(fn, a, {})
+        """fn(*a) as a pool worker's job with the trace on (pools._call -> jobtrace.job; the drain after the job lock
+        is released). The memory shed between jobs left out (it may drop the process caches the chain reads)."""
+        import budget
+        import pools
+        with mock.patch.object(budget, "maybe_shed", lambda *x, **k: False):
+            return pools._call(fn, a, {})
 
     def admit_events(self, ef):
         return [r for r in ef.recs if r.get("ev") in ("kept_spans", "reused_spans", "stored_short", "stored_other")]
@@ -442,12 +446,50 @@ class Fixtures(Base):
         self.trace_on()
         admit._event("kept_spans", cell="c")
         with mock.patch.object(admit, "drain", side_effect=RuntimeError("drain")):
-            self.assertEqual(jobtrace.job(lambda: 42, (), {}), 42)
+            self.assertEqual(self.in_job(lambda: 42), 42)
 
             def boom():
                 raise KeyError("job's own")
             with self.assertRaises(KeyError):
-                jobtrace.job(boom, (), {})
+                self.in_job(boom)
+
+    def test_drain_runs_outside_the_job_lock(self):
+        """Codex impl-r1 P2a: the native enqueue takes a blocking mutex; the drain runs after budget.job_lock() is
+        released (pools._call), never under it, on success and on failure."""
+        import admit
+        import budget
+        self.trace_on()
+        seen = []
+        real = admit.drain
+
+        def spy():
+            seen.append(budget.job_lock().locked())
+            real()
+
+        def boom():
+            raise KeyError("job's own")
+        with mock.patch.object(admit, "drain", spy):
+            self.assertEqual(self.in_job(lambda: 42), 42)
+            with self.assertRaises(KeyError):
+                self.in_job(boom)
+        self.assertEqual(seen, [False, False])
+
+    def test_no_kept_event_when_the_put_does_not_happen(self):
+        """Codex impl-r1 P2b: kept_spans is queued only after the shared memo's put, outside its lock."""
+        import admit
+
+        class Refusing(collections.OrderedDict):
+            def __setitem__(self, k, v):
+                if isinstance(k, tuple) and len(k) > 1 and k[1] == "gradesep":
+                    raise RuntimeError("put refused")
+                super().__setitem__(k, v)
+        self.trace_on()
+        a = hooked(Md(standin=True))
+        with mock.patch.object(roads, "_FACTS_MEM", Refusing()):
+            with self.assertRaises(RuntimeError):
+                roads.raw_level_ranges(a, 0)
+        self.assertNotIn("kept_spans", [e[1] for e in admit.QUEUE])
+        self.assertNotIn(mem_key(), admit.SIDE)
 
     def test_fill_outside_capture_retains_nothing(self):
         import admit

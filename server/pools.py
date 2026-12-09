@@ -296,23 +296,27 @@ def _call(fn, args, kwargs):
     after HUNG_DUMP_S writes the worker's stacks (_arm_dump)."""
     import budget
     armed = _arm_dump()
-    with budget.job_lock():
-        try:
-            if not jobtrace.ON:
-                return fn(*args, **kwargs)
-            return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)
-        finally:
-            if armed:
+    try:
+        with budget.job_lock():
+            try:
+                if not jobtrace.ON:
+                    return fn(*args, **kwargs)
+                return jobtrace.job(fn, args, kwargs)       # (BNGE_JOBTRACE: the same call, its run recorded)
+            finally:
+                if armed:
+                    try:
+                        import faulthandler
+                        faulthandler.cancel_dump_traceback_later()
+                    except Exception:
+                        pass
                 try:
-                    import faulthandler
-                    faulthandler.cancel_dump_traceback_later()
+                    budget.job_ended()
+                    budget.maybe_shed()
                 except Exception:
                     pass
-            try:
-                budget.job_ended()
-                budget.maybe_shed()
-            except Exception:
-                pass
+    finally:
+        if jobtrace.ON:             # (tq411: admit.py's events after the job lock is released, never under it)
+            jobtrace.drain_admit()
 
 
 def _procs(executor):
