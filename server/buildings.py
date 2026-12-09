@@ -5842,7 +5842,7 @@ DRIVEWAY_W = 3.2            # m
 DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile chunk's look (roads.LOOK)
 
 
-def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
+def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None, drive_rings=()):
     """Prop rows (trees.lua rows, group "door") of a front door per house: on the wall whose middle is
     nearest a road and faces it, a row house's to one side, others' in the middle. lines: [(centreline
     (k, 2) in the anchor frame, half width[, class, urban])]. A building close to an urban main street gets
@@ -5850,6 +5850,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     tile chunk dicts, draped by roadmesh) from each detached house's front to the road's edge."""
     if not lines:
         return []
+    import standalonepaths
+    infer_drives = drives is not None and standalonepaths.enabled()
+    local_streets, service_lines = [], []
     segs, smain, shalf, sminor = [], [], [], []
     for ln in lines:
         pts, half = ln[0], ln[1]
@@ -5857,6 +5860,11 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         p = np.asarray(pts, np.float64)
         if len(p) >= 2:
             segs.append(np.concatenate([p[:-1], p[1:]], 1))
+            if infer_drives:
+                cls = ln[2] if len(ln) > 2 else None
+                local_streets.extend([cls in {"residential", "living_street", "unclassified", "tertiary"}] * (len(p) - 1))
+                if cls == "service":
+                    service_lines.append(p)
             smain.append(np.full(len(p) - 1, bool(main)))
             shalf.append(np.full(len(p) - 1, float(half)))
             sminor.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in BACK_ROAD_CLASSES))
@@ -5871,6 +5879,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
+    if infer_drives:
+        footprints = _DriveIndex(others + [(None, ring) for ring in drive_rings])
+        services = _DriveIndex((None, line[j:j+2]) for line in service_lines for j in range(len(line)-1))
     for spec, gmin, gmax in items:
         if (spec.min_h or 0.0) > 0.5:
             continue            # (off the ground: a bridge's building over the street, a passage's part over its way; its
@@ -5951,7 +5962,11 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         # brick row houses (an eastern city's): white marble steps up to the door
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
             spec.stoop = (edge, Le * f)
-        if drives is not None and spec.wall and Le >= 7.0:
+        stock_drive = drives is not None and spec.wall and Le >= 7.0
+        house_drive = (infer_drives and not stock_drive and spec.cls in {"house", "detached", "bungalow"}
+                       and Le >= 7.0 and local_streets[kseg] and DK[edge] - SHALF[kseg] <= 14.)
+        made_drive = False
+        if stock_drive or house_drive:
             # the driveway beside the door, straight out to the road's edge
             g = 0.82 if f <= 0.5 else 0.18
             p0 = a + d * (Le * g) + out * 0.2
@@ -5963,11 +5978,13 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 p1 = q + v / dl * (SHALF[kseg] + 0.1)
                 n = max(2, int(dl // 4.0) + 1)
                 pts = [p0 + (p1 - p0) * (j / (n - 1)) for j in range(n)]
-                drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
-                               "n": [[round(float(pp[0]), 3), round(float(pp[1]), 3), 0.0] for pp in pts]})
+                if stock_drive or _free_house_drive(spec, ring, p0, p1, services, footprints):
+                    drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
+                                   "n": [[round(float(pp[0]), 3), round(float(pp[1]), 3), 0.0] for pp in pts]})
+                    made_drive = True
         if infer_fences and spec.roof != "flat" and not narrow and _hash01(spec.seed, "fence") < FENCE_SHARE:
             fence = _front_fence(spec, a, d, Le, f, A[kseg], D[kseg], L2[kseg], SHALF[kseg], gmin,
-                                     drives is not None and spec.wall and Le >= 7.0, (A, B, SHALF))
+                                 stock_drive or made_drive, (A, B, SHALF))
             if not bands or not bands.intersects([r[1:3] for r in fence], FENCE_SEG_M / 2):
                 rows.extend(fence)
         p = a + d * (Le * f) + out * DOOR_OUT_M
@@ -5988,6 +6005,81 @@ WALL_SIGNS = {"logistics": ("wallsign_logistics", 10.8, 5.8, True), "rentabox": 
               "lemon": ("wallsign_lemon", 11.5, 3.6, True), "burger": ("wallsign_turboburger", 5.8, 2.4, False)}
 WALL_SIGN_SHARE = 0.6
 RESTAURANT_CLASSES = {"restaurant", "fast_food", "cafe"}
+
+
+class _DriveIndex:
+    """Tile-local bounds of footprints or service segments used by inferred driveways."""
+    def __init__(self, shapes):
+        self.entries = []
+        self.bins = {}
+        self.large = []
+        for owner, shape in shapes:
+            lo, hi = shape.min(axis=0), shape.max(axis=0)
+            idx = len(self.entries)
+            self.entries.append((lo, hi, owner, shape))
+            keys = self._bins(lo, hi)
+            if keys is None:
+                self.large.append(idx)
+            else:
+                for key in keys:
+                    self.bins.setdefault(key, []).append(idx)
+
+    @staticmethod
+    def _bins(lo, hi):
+        x0, y0 = (math.floor(q / 32.) for q in lo)
+        x1, y1 = (math.floor(q / 32.) for q in hi)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 64:
+            return None
+        return ((x, y) for x in range(x0, x1+1) for y in range(y0, y1+1))
+
+    def near(self, lo, hi):
+        keys = self._bins(lo, hi)
+        if keys is None:
+            candidates = range(len(self.entries))
+        else:
+            candidates = set(self.large)
+            for key in keys:
+                candidates.update(self.bins.get(key, ()))
+        for idx in candidates:
+            low, high, owner, shape = self.entries[idx]
+            if high[0] >= lo[0] and high[1] >= lo[1] and low[0] <= hi[0] and low[1] <= hi[1]:
+                yield owner, shape
+
+
+def _service_near_house(segment, ring):
+    """Segment enters a footprint or comes within five metres of one of its walls."""
+    a, b = segment
+    if _inside(ring, a) or _inside(ring, b):
+        return True
+    closed = np.vstack((ring, ring[0]))
+    walls = np.diff(closed, axis=0)
+    direction = b - a
+    # A proper crossing can be far from all four endpoints. Touches and collinear
+    # overlaps are covered by the endpoint distances below.
+    def cross(u, v):
+        return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+    across = cross(direction, closed - a)
+    if np.any((across[:-1] * across[1:] < 0) & (cross(walls, a - ring) * cross(walls, b - ring) < 0)):
+        return True
+    return np.any(_edge_dist(segment, closed) <= 5.) or np.any(_edge_dist(ring, segment) <= 5.)
+
+
+def _free_house_drive(spec, ring, start, end, services, footprints):
+    """Prefer a mapped service way near the actual house. Keep the strip clear of other buildings."""
+    low, high = ring.min(axis=0) - 5., ring.max(axis=0) + 5.
+    if any(_service_near_house(segment, ring) for _, segment in services.near(low, high)):
+        return False
+    direction = end - start
+    side = np.array([-direction[1], direction[0]]) * (DRIVEWAY_W / (2 * dnp.norm(direction)))
+    strip = np.array([start - side, end - side, end + side, start + side])
+    edges = [np.vstack((strip, strip[0]))]
+    low, high = strip.min(axis=0), strip.max(axis=0)
+    for other, footprint in footprints.near(low, high):
+        if other is spec:
+            continue
+        if any(_inside(strip, p) for p in footprint) or _inside(footprint, start) or road_through(footprint, edges, .25):
+            return False
+    return True
 
 
 def _sign_in_open(rows, spec, d, out, others):
@@ -6635,7 +6727,11 @@ def road_tile_items(
     return items, custom
 
 
-def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=None):
+def neighbour_drive_rings(frame, tx, ty, md, skip):
+    return near_rings(frame, tx, ty, md, margin=DOOR_ROAD_M + DRIVEWAY_W, skip=skip, neighbours=True)
+
+
+def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=None, neighbours=False):
     """The outer rings (k, 2) in the anchor frame of every building of the map within margin m of road tile (tx, ty):
     its own and its neighbours' (road_tile_items has only the ones whose centre is in it). skip: ids left out.
     city_classes selects mapped urban facades on both sides of a geotile boundary."""
@@ -6659,6 +6755,18 @@ def near_rings(frame, tx, ty, md, margin=2.0, skip=frozenset(), city_classes=Non
             min_height = f.attrs.get("min_height")
             if min_height is not None:
                 eligible &= ~(min_height > .5)
+        if neighbours:
+            cx, cy = f.outer_centres(frame)
+            ml = ml_box_centres(f, frame)
+            if ml is not None:
+                cx, cy = np.where(np.isnan(ml[0]), cx, ml[0]), np.where(np.isnan(ml[1]), cy, ml[1])
+            eligible = ~roads.box_owns(roads.tile_bbox(tx, ty), cx, cy)
+            if "min_height" in f.attrs:
+                eligible &= ~(f.attrs["min_height"] > .5)
+            if "level" in f.attrs:
+                eligible &= ~(f.attrs["level"] < 0)
+            if "is_underground" in f.attrs:
+                eligible &= ~f.attrs["is_underground"].astype(bool)
         bx = f.boxes(frame)
         rings = []          # (the cell's outer rings converted in one call)
         for i in range(len(f)):

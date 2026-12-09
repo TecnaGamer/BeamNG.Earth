@@ -324,6 +324,12 @@ def _conifer_share(lat, lon):
     return np.where(_north_america(lat, lon), share, other)
 
 
+@dataclass
+class _PathClearance:
+    frame: object = None
+    blockers: tuple = ()
+
+
 def _plain(o):
     """json.dumps's default for the cell key (Vegetation._folder): a set as its sorted list; anything else not plain
     raises (no key rather than one that differs from run to run, such as an object's repr)."""
@@ -368,6 +374,8 @@ class Vegetation:
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
+        import standalonepaths
+        self._standalone_paths = standalonepaths.enabled()
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
         self._lock = threading.Lock()
@@ -548,10 +556,13 @@ class Vegetation:
         import mapdata
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
-        return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
+        ident = {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
                 "natural": natural.veg_key(), "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS], "widths": widths,
                 "urban": self.surface is not None, "dem": dem_id,
                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
+        if self._standalone_paths:
+            ident["standalone-paths-v7"] = getattr(self.surface, "urban", None) is not None
+        return ident
 
     def _folder(self):
         """The cells' folder name for the inputs now (_ident: a hash of them; "-ep-<token>" in an elevation endpoint
@@ -627,6 +638,8 @@ class Vegetation:
         self._tl.rs = []
         with revisit.scope() as b:
             items = self._build(x, y)
+            if self._standalone_paths and self._folder() != folder:
+                self._short()  # A first road read can pin a new revision during the build.
         cells = list(getattr(self._tl, "rs", []))
         items.rs = (cells, rs_tag(cells))
         # (a cell built short of an input: offline, a layer or the DEM not at hand, a failed read (_short, or any fault
@@ -660,6 +673,11 @@ class Vegetation:
             return [None] * len(f.kind)
 
     def _build(self, x, y):
+        paths = _PathClearance()
+        items = self._build_items(x, y, paths)
+        return items.take(_off_paths(items, paths.frame, paths.blockers)) if paths.blockers else items
+
+    def _build_items(self, x, y, paths):
         key = (mapcells.ZOOM, x, y)
         cd = self.md.cell(key, layers=("canopy", "landcover", "buildings", "roads", "water"))
         chm = cd.layers.get("canopy")
@@ -728,6 +746,15 @@ class Vegetation:
         # smoothed heights (3 x 3 mean), then the local maxima by height band
         p = np.pad(h, 1, mode="edge")
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
+        if self._standalone_paths:
+            import pathlayout
+            path_frame, path_box, path_parts = pathlayout.cell_parts(
+                cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
+            paths.frame = path_frame
+            import pedestrianlighting
+            sites = pedestrianlighting.path_sites(path_parts, road_cells, path_box, path_frame, self.md)
+            paths.blockers = tuple(pathlayout.blockers(path_parts)) + tuple(
+                (np.array([[x - .15, y], [x + .15, y]]), .35) for _, x, y, _, _ in sites)
         tops = np.zeros(h.shape, bool)
         k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
         for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
@@ -840,6 +867,9 @@ class Vegetation:
         except Exception as e:                  # not at hand: scattered as before (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
             self._short()
+        if paths.blockers:
+            keep = _off_paths(tree, paths.frame, paths.blockers)
+            tree, lcls = tree.take(keep), lcls[keep]
         if orchard.any():
             keep = _keep_off_mask(tree, orchard, chm)
             tree, lcls = tree.take(keep), lcls[keep]
@@ -1259,6 +1289,21 @@ FARM_BUSH_ALONG = 6.0
 FARM_BUSH_POLY = 500
 FARM_BUSH_CELL = 2000
 FARM_MIN_M2 = 800.0
+
+
+def _off_paths(items, frame, blockers):
+    """Keep trunks and low vegetation off paths, allowing individual tree crowns to overhang."""
+    import pathlayout
+    e, n, _ = frame.geodetic_to_enu(items.lat, items.lon, 0.)
+    # A far clump represents several trunks spread over its footprint, not one
+    # trunk at its centre. Its individual near trees are tested separately.
+    single_tree = (items.kind == KIND_TREE) & ~np.isin(items.group, CLUMP_GROUPS)
+    radius = np.where(single_tree, 0.0, items.radius)
+    import pathfootprints
+    for group in np.unique(items.group[~single_tree]):
+        sel = (~single_tree) & (items.group == group)
+        radius[sel] = pathfootprints.radii(GROUPS[int(group)], items.height[sel], radius[sel])
+    return pathlayout.keep_outside(np.column_stack((e, n)), blockers, radius)
 
 
 def _keep_off_mask(items, mask, chm):

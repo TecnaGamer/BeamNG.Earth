@@ -75,7 +75,8 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
         return [], set()
     x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
     keys = roads.cells_of_tile(frame, tx, ty)
-    infra = _layer(md, keys, "infrastructure")
+    infra_keys = roads.cells_of_tile(frame, tx, ty, margin=LAMP_NEAR_M) if lamps is not None else keys
+    infra = _layer(md, infra_keys, "infrastructure")
     land = _layer(md, keys, "land_use")
     blds = _layer(md, keys, "buildings")
     # (made only when a billboard or a yard asks for them: every building ring and road line of a Manhattan tile was

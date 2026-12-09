@@ -467,8 +467,8 @@ class MapDataUseTest(unittest.TestCase):
     def test_off(self):
         md = self.md()
         with mock.patch.object(osmtagshards, "ON", False), \
-                mock.patch.object(osmtags.OsmTags, "cell", return_value=({1: {}}, [])) as lc:
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({1: {}}, []))
+                mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({1: {}}, []), "etag", None)) as lc:
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({1: {}}, []))
         lc.assert_called_once()
 
     def test_layercake_when_the_shards_fail(self):
@@ -476,8 +476,8 @@ class MapDataUseTest(unittest.TestCase):
         sh = mock.Mock()
         sh.tile.side_effect = osmtagshards.ShardError("boom")
         md.osm_shards = sh
-        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({2: {}}, [])) as lc:
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({2: {}}, []))
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({2: {}}, []), "etag", None)) as lc:
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({2: {}}, []))
         lc.assert_called_once()
         sh.down.assert_called_once()
 
@@ -487,9 +487,9 @@ class MapDataUseTest(unittest.TestCase):
         sh.tile.side_effect = netfetch.Deferred("busy")
         md.osm_shards = sh
         with self.assertRaises(netfetch.Deferred):
-            md._osm_cell(mapcells.cell_of(LAT0, LON0), "prefetch")
-        with mock.patch.object(osmtags.OsmTags, "cell", return_value=({3: {}}, [])):
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({3: {}}, []))
+            md._osm_read(mapcells.cell_of(LAT0, LON0), "prefetch")
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", return_value=(({3: {}}, []), "etag", None)):
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({3: {}}, []))
 
     def test_a_closed_pool_is_raised_not_taken_for_no_tags(self):
         # A process exiting with a roads build on a pool thread (gate 293): the shards' and the Layercake file's reads
@@ -504,22 +504,22 @@ class MapDataUseTest(unittest.TestCase):
         sh = mock.Mock()
         sh.tile.side_effect = read
         md.osm_shards = sh
-        with mock.patch.object(osmtags.OsmTags, "cell", side_effect=read):
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", side_effect=read):
             with self.assertRaisesRegex(RuntimeError, "cannot schedule new futures"):
-                md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand")
+                md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2]
         sh.down.assert_not_called()
         sh.tile.side_effect = osmtagshards.ShardError("boom")      # (a source's own failure: still optional)
-        with mock.patch.object(osmtags.OsmTags, "cell", side_effect=OSError("down")):
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({}, []))
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell", side_effect=OSError("down")):
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({}, []))
 
     def test_the_shards_answer(self):
         md = self.md()
         sh = mock.Mock()
         sh.tile.return_value = None            # (a tile without rows)
         md.osm_shards = sh
-        with mock.patch.object(osmtags.OsmTags, "cell") as lc:
-            self.assertEqual(md._osm_cell(mapcells.cell_of(LAT0, LON0), "demand"), ({}, []))
-            self.assertEqual(md._osm_geometry(mapcells.cell_of(LAT0, LON0), "demand", None), {})
+        with mock.patch.object(osmtags.OsmTags, "versioned_cell") as lc:
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[:2], ({}, []))
+            self.assertEqual(md._osm_read(mapcells.cell_of(LAT0, LON0), "demand")[2](None), {})
         lc.assert_not_called()
 
 
