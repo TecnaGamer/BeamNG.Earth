@@ -2,7 +2,21 @@
 
 What changed in each release of BeamNG.Earth, newest first.
 
-## Unreleased
+## 1.11.3 beta (2026-12-09)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.3-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.3-beta/BeamNG.Earth-1.11.3-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.3-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.3-beta/BeamNG.Earth-1.11.3-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.3-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.3-beta/BeamNG.Earth-BeamMP-Server-1.11.3-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.3-beta).
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
 
 ### Added
 - Off-by-default internal server switch `BNGE_SHORT_CLIMB` that should cut road-tile CPU where map data stays incomplete: a road tile that keeps coming back incomplete in the very same way is retried every 2 minutes instead of after shorter waits. Not tested in game yet; it changes when such a tile is retried, never what it builds.
