@@ -2689,11 +2689,9 @@ class _Planner:
                 _note_plans(key, whole and known is not None and known(key))
             else:
                 _note_plans(key, whole)
-            with self.lock:
-                if whole:
-                    self.stage_short.discard(key)       # (its plans hold its roads' now: _road_stages dropped below)
-                else:
-                    self.short.add(key)
+            if not whole:
+                with self.lock:
+                    self.short.add(key)     # (whole: its stage's short mark is dropped with the stage, below)
             if not whole and revisit.SITES:
                 log.info("revisit: cell %s's plans made short: %s", key, b.why_not())
             if mine:        # (kept for later visits too when complete: nothing it read failed or was missing)
@@ -2725,6 +2723,10 @@ class _Planner:
             self.opens.setdefault(key, opens)
             self.dgcells.setdefault(key, dg)
             self.__dict__.get("_road_stages", {}).pop(key, None)    # (its road stage: the plans hold it now)
+            if whole:
+                # (its stage's short mark with it, in this hold: cleared in an earlier one, a reader between them read
+                # the old short stage as complete, tq390)
+                self.stage_short.discard(key)
             self.__dict__.get("_road_kept", {}).pop(key, None)
             return self.cells[key]
 
@@ -2912,6 +2914,10 @@ class _Planner:
                 self._short_read((key,))
                 return got
             if staged is None and failed is not None and time.monotonic() - failed < RETRY_S:
+                # (read as nothing: the reader is short, as the one whose fetch failed (_caught); asked again after
+                # RETRY_S. A tunnel's portals graded without the cell's roads were kept as complete, tq390)
+                import revisit
+                revisit.fault(here=True)
                 _GAPS.n = getattr(_GAPS, "n", 0) + 1
                 return []
             if staged is None and self.shared is not None:

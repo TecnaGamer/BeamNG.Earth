@@ -240,6 +240,52 @@ class ShortPlansTest(unittest.TestCase):
             self.assertEqual(g._plan_set([key], True)[0], [])
         self.assertFalse(g.__dict__.get("_plan_sets"), "a set made over a cell read as nothing was kept")
 
+    def test_a_cell_read_as_nothing_makes_the_reader_short(self):
+        # (tq390, Codex r2: a tunnel's portals graded without the roads of a cell whose fetch failed a moment ago were
+        # kept as complete)
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.stages, g.short, g.stage_short, g._road_stages = {}, {}, set(), set(), {}
+        g.failed = {key: grading.time.monotonic()}
+        g.shared = None
+        g._foreign = lambda k: None
+        with revisit.scope() as b:
+            self.assertEqual(g._cell_road_plans(key), [])
+        self.assertFalse(b.complete)
+
+    def test_a_cell_planned_whole_drops_its_short_stage_in_one_hold(self):
+        # (tq390, Codex r2: its stage's short mark cleared in one hold of the lock, the stage dropped in a later one: a
+        # reader between them read the old short stage as complete)
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        seen = []
+
+        class Spy:
+            def __init__(self):
+                self.lk = threading.Lock()
+
+            def __enter__(self):
+                self.lk.acquire()
+
+            def __exit__(self, *a):
+                seen.append(key in g._road_stages and key not in g.stage_short)
+                self.lk.release()
+        g.lock = Spy()
+        g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
+        g.failed, g.short, g.stage_short, g._road_stages = {}, set(), {key}, {key: "stage"}
+        g.key_locks, g.store, g.shared = {}, None, None
+        g._dg_local = threading.local()
+        g._cell_deck_patches = lambda k: []
+        g._stack_entry = lambda k, dg: None
+        g._make_cell = lambda k: ([], [], [], [], None)
+        g._plan_cell(key)
+        self.assertNotIn(key, g._road_stages)
+        self.assertNotIn(key, g.stage_short)
+        self.assertFalse(any(seen), "the short stage was left readable without its mark")
+
 
 class LidarRuleMemoTest(unittest.TestCase):
     def test_a_cell_product_made_on_the_rule_stays_short(self):
