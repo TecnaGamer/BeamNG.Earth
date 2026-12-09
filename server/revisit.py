@@ -790,7 +790,9 @@ ROADSYS_STRUCTURES_VERSION = 2
 # Surface 17 scopes the terrain ceiling and the drawn deck inputs to their contributing geometry.
 # Surface 18 uses canonical end-cell skews and discovers wide decks across cell boundaries.
 # 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
-ROADSYS_SURFACE_VERSION = 24
+# 25 (tq335): a legacy deck hidden only for a feature with a surviving clipped top face (not the kernel's whole output);
+# a provisional (_bnge_fallback) layer is a short deck read; ramp-merge paint hidden only where the road system draws it.
+ROADSYS_SURFACE_VERSION = 25
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1}

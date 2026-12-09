@@ -29,6 +29,8 @@ import threading
 import time
 import uuid
 
+import jobtrace
+
 log = logging.getLogger("earthd.xproc")
 
 STALE_S = 120.0
@@ -391,6 +393,8 @@ def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_not
         return got, False
     import v2host
     with v2host.blocked():          # (BNE_V2_HOST: a scheduler job waiting here gives its slot back)
+        if jobtrace.ON:             # (BNGE_JOBTRACE: the same wait, timed; the lock file is never read for it)
+            return jobtrace.once_wait(_once_wait, lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
         return _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
 
 

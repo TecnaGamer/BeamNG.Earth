@@ -184,6 +184,108 @@ class ShortPlansTest(unittest.TestCase):
             in_thread(lambda: g._short_read([(14, 1, 2)]))      # (another thread's read: not this build's)
         self.assertTrue(b.complete)
 
+    def test_a_road_only_set_made_on_a_short_stage_is_not_kept(self):
+        # (tq390: the stage made short, then made again complete (or its cell planned whole): stage_short is cleared,
+        # and a set kept from the short stage was read later as complete: a portal graded on it kept and shared)
+        import numpy as np
+        from unittest import mock
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.short, g.stage_short = {}, set(), {key}
+        g._road_stages = {key: "stage"}
+
+        class P:
+            def __init__(self, x):
+                self.xy = np.array([[x, 0.0]])
+        made = {"plans": [("w1", P(1.0))]}
+
+        def road_plans(k):
+            g._stage_read(k)
+            return made["plans"]
+        g._cell_road_plans = road_plans
+        with mock.patch.object(grading, "merge_plan_set", lambda plans: tuple(plans)):
+            with revisit.scope() as b:
+                short = g._plan_set([key], True)[0]
+            self.assertFalse(b.complete)
+            g.stage_short.discard(key)          # (its stage made again, complete)
+            made["plans"] = [("w1", P(2.0))]
+            with revisit.scope() as b:
+                again = g._plan_set([key], True)[0]
+            self.assertTrue(b.complete)
+            self.assertIsNot(again[0], short[0], "the set of the short stage read later as complete")
+            with revisit.scope() as b:          # (a set made complete: kept)
+                self.assertIs(g._plan_set([key], True)[0][0], again[0])
+            self.assertTrue(b.complete)
+
+    def test_a_set_made_over_a_cell_read_as_nothing_is_not_kept(self):
+        # (tq390, Codex r1: the cell's fetch failed a moment ago (RETRY_S: read as nothing), and another thread made its
+        # stage before the set was put in: the set without its roads was kept)
+        from unittest import mock
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.stages, g.short, g.stage_short, g._road_stages = {}, {}, set(), set(), {}
+        g.failed = {key: grading.time.monotonic()}
+        g.shared = None
+
+        g._foreign = lambda k: None
+
+        def merge(plans):
+            g._road_stages[key] = "made by another thread"  # (after this read's look, before the set is put in)
+            return tuple(plans)
+        with mock.patch.object(grading, "merge_plan_set", merge):
+            self.assertEqual(g._plan_set([key], True)[0], [])
+        self.assertFalse(g.__dict__.get("_plan_sets"), "a set made over a cell read as nothing was kept")
+
+    def test_a_cell_read_as_nothing_makes_the_reader_short(self):
+        # (tq390, Codex r2: a tunnel's portals graded without the roads of a cell whose fetch failed a moment ago were
+        # kept as complete)
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.stages, g.short, g.stage_short, g._road_stages = {}, {}, set(), set(), {}
+        g.failed = {key: grading.time.monotonic()}
+        g.shared = None
+        g._foreign = lambda k: None
+        with revisit.scope() as b:
+            self.assertEqual(g._cell_road_plans(key), [])
+        self.assertFalse(b.complete)
+
+    def test_a_cell_planned_whole_drops_its_short_stage_in_one_hold(self):
+        # (tq390, Codex r2: its stage's short mark cleared in one hold of the lock, the stage dropped in a later one: a
+        # reader between them read the old short stage as complete)
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        seen = []
+
+        class Spy:
+            def __init__(self):
+                self.lk = threading.Lock()
+
+            def __enter__(self):
+                self.lk.acquire()
+
+            def __exit__(self, *a):
+                seen.append(key in g._road_stages and key not in g.stage_short)
+                self.lk.release()
+        g.lock = Spy()
+        g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
+        g.failed, g.short, g.stage_short, g._road_stages = {}, set(), {key}, {key: "stage"}
+        g.key_locks, g.store, g.shared = {}, None, None
+        g._dg_local = threading.local()
+        g._cell_deck_patches = lambda k: []
+        g._stack_entry = lambda k, dg: None
+        g._make_cell = lambda k: ([], [], [], [], None)
+        g._plan_cell(key)
+        self.assertNotIn(key, g._road_stages)
+        self.assertNotIn(key, g.stage_short)
+        self.assertFalse(any(seen), "the short stage was left readable without its mark")
+
 
 class LidarRuleMemoTest(unittest.TestCase):
     def test_a_cell_product_made_on_the_rule_stays_short(self):

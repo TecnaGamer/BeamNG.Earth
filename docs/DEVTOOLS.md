@@ -28,6 +28,31 @@ BeamNG.Earth uses that:
 - The existing imgui window becomes a compact HUD (status line + quick toggles), hidden by default
   once the settings page exists.
 
+### Settings not on the page: `propDistance` (opt-in, tq383 stage 1, 2026-12-08)
+- `propDistance` (`normal` | `far` | `farther`, default `normal`) should draw the small props farther out: shrubs and
+  hedges, doors, street furniture, the signs and signals registered at module load, lamps and poles
+  (`trees.PROP_CLASS`, factors `trees.PROP_SCALE`, each cap snapped down to `trees.PROP_LADDER`, never below its base).
+  Ground plants scale only at `farther` (tufts and ferns 200 m to 250 m). Rocks, talus, town signs, the round speed signs, lamp glow and caps of 1000 m or more keep their caps.
+- Known gaps (Codex round 3, left for stage 2 since the knob is opt-in and off by default): some regional groups scale
+  by a different factor than the French groups they replace (EU chevrons and markers use `sign`, the French ones `lamp`),
+  and `kantstolpe`, mapped `chainlink` fences, `rrwalk` and `fr_street_post` keep their base caps.
+- Opt-in only: in no quality preset, not on the settings page, the settings file's version stays 5. Set it with
+  `beamngEarth_settings.set('propDistance', 'far')` in the console or a prepared settings file; `normal` is the old
+  code path (`trees.capsNow` is `trees.GROUP_MAX_M` itself, no added work).
+- A lowering asks no collision rebuild of its own: a removed solid item's collider goes at the next rebuild, as any
+  removal does today. Unit-tested only (mod/tests/test_propdistance.lua, test_settings.lua); not yet tested in game:
+  its frame-time and memory cost are unmeasured.
+
+### Server switch: `BNGE_SHORT_CLIMB` (opt-in, tq408 slice A, 2026-12-08)
+- `BNGE_SHORT_CLIMB=1` in the server's environment (or the launcher's `BNGE_SERVER_ENV`): a road tile whose short
+  result is the 3rd or later in a row with the very same result (`roads._short_identity`: asked parts, each part's
+  `h` and whole/short, exact names, deck hash, deck follow) waits 120 s from that result before its next try, not
+  12/24/48/96 s. Never longer than the stock cap; what a build makes or sends does not change, only when a short tile
+  is built again. Off by default; off keeps no state (`GeoTracker.ident` absent) and is the old code path.
+- Scheduling only: in no cache key (`blockcache._ENV_IGNORED`, stripped from `BNGE_SERVER_ENV`'s key). A tile the
+  mod's deck guard waits on never climbs, and a climbed tile it starts waiting on gets its stock deadline back first.
+  Unit-tested only (server/tests/test_short_climb408.py); the live A/B gate (tq384 FINAL A6) has not run.
+
 ## Data credits overlay (user, 2026-10-10)
 Small, unobtrusive text in a screen corner (default bottom-left, semi-transparent, ~11 px, no
 window chrome; corner, size and on/off in the settings page; on by default because CC BY and

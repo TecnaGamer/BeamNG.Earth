@@ -708,7 +708,9 @@ class ServerTest(ServerHarness):
             heights[cx] = os.path.basename(m["heightmap"])
             if n == 2:
                 c.send({"type": "commit_terrain", "anchorId": aid, "cx": cx, "cy": 0})
-        time.sleep(0.2)
+        end = time.monotonic() + 20             # (the cache's trimming deletes run on a thread: wait for them, not a fixed 0.2 s)
+        while time.monotonic() < end and len(glob.glob(os.path.join(self.server.out_dir, "hm_*.png"))) > earthd.HM_CACHE:
+            time.sleep(0.02)
         files = sorted(os.path.basename(p) for p in glob.glob(os.path.join(self.server.out_dir, "hm_*.png")))
         self.assertLessEqual(len(files), earthd.HM_CACHE, files)
         # Never deleted: the committed terrain, the two before it, the last two handed out.
@@ -1409,6 +1411,10 @@ class DeleteQueueTest(unittest.TestCase):
                 t = now
                 if 0.2 < sum(gaps) < 0.3:
                     mesh.tiles[(1, "0_0_1")] = object()     # built again while the slow one held the thread
+            for _ in range(400):                # (then wait for the delete itself, up to 20 s: a loaded machine runs the 1 s one late)
+                if not os.path.exists(slow):
+                    break
+                await asyncio.sleep(0.05)
         asyncio.run(run())
         self.assertLess(max(gaps), 0.5, "the event loop kept running during a 1 s delete")
         self.assertFalse(os.path.exists(slow))
@@ -1471,7 +1477,11 @@ class GeoFilesTest(unittest.TestCase):
             with mock.patch.object(earthd.os, "listdir", counted):
                 for x in range(5, 9):
                     s.geo_dropped("roads", (x, 7), f"g17_{x}_7", grace=0.02)
-                await asyncio.sleep(1.0)
+                for _ in range(400):            # (wait for the batch's deletes, up to 20 s, not a fixed 1 s: a loaded machine runs it late)
+                    if not any(os.path.exists(os.path.join(s.out_dir, n)) for n in names):
+                        break
+                    await asyncio.sleep(0.05)
+                await asyncio.sleep(0.2)        # (a second listing would come with a later batch: leave room for it)
         asyncio.run(run())
         self.assertEqual(len([c for c in calls if c == s.out_dir]), 1, calls)
         for n in names:
@@ -1487,7 +1497,11 @@ class GeoFilesTest(unittest.TestCase):
         async def run():
             s.geo_dropped("roads", (5, 7), "g17_5_7", grace=0.05)
             s.geo_dropped("roads", (6, 7), "g17_6_7", grace=0.05)      # (another game still has it)
-            await asyncio.sleep(1.0)
+            for _ in range(400):                # (wait for the deletes themselves, up to 20 s: a loaded machine runs them late)
+                if not any(os.path.exists(os.path.join(s.out_dir, n)) for n in gone):
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.2)            # (room for a wrong delete of the held file)
         asyncio.run(run())
         for n in gone:
             self.assertFalse(os.path.exists(os.path.join(s.out_dir, n)), n)

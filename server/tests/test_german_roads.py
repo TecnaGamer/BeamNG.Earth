@@ -91,9 +91,92 @@ class GermanRoadsTest(unittest.TestCase):
         self.addCleanup(p.stop)
         self.addCleanup(self.tmp.cleanup)
         self.addCleanup(germanroads._state["shards"].clear)
+        germanroads._state["bad"].clear()
+        self.addCleanup(germanroads._state["bad"].clear)
 
     def specs(self, feats):
         return roads._road_specs(feats, None, False)
+
+    def test_an_unreadable_shard_faults_the_build_and_is_not_remembered_as_none(self):
+        # (Codex r384-vegkey P1: decoded as {}, "none there", the build on the class widths was kept)
+        import revisit
+        x, y = germanroads.tile_of(LAT, LON)
+        os.makedirs(os.path.join(self.tmp.name, str(x)), exist_ok=True)
+        with open(os.path.join(self.tmp.name, str(x), f"{y}.npz"), "wb") as fh:
+            fh.write(b"PK\x03\x04 damaged")
+        f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["secondary"])
+        with revisit.scope() as b:
+            self.assertIs(germanroads.axes_for(f), False)
+            germanroads.adjust_specs(f, roads._road_specs(f, None, False))
+        self.assertFalse(b.complete)
+        self.assertNotIn((x, y), germanroads._state["shards"])
+        write_shard(self.tmp.name, [(EAST, 6.5, 2, 1, 4, 0)])
+        self.assertIsNone(germanroads.shard(x, y), "asked again only after RETRY_S")
+        germanroads._state["bad"][(x, y)] -= germanroads.RETRY_S + 1
+        self.assertTrue(germanroads.shard(x, y))
+        germanroads._state["shards"].clear()
+        open(os.path.join(self.tmp.name, str(x), f"{y}.npz"), "wb").close()
+        self.assertIsNone(germanroads.shard(x, y), "an empty shard is damaged, not none there")
+
+    def test_an_empty_or_bad_answer_is_not_written_and_a_damaged_copy_is_fetched_again(self):
+        # (Codex r384-vegkey r2 P1 / P2: an empty 200 was the 404's empty file; a damaged copy was removed, racing
+        # another process's good one)
+        x, y = germanroads.tile_of(LAT, LON)
+        good = os.path.join(self.tmp.name, "good")
+        write_shard(good, [(EAST, 6.5, 2, 1, 4, 0)])
+        with open(os.path.join(good, str(x), f"{y}.npz"), "rb") as fh:
+            ok = fh.read()
+        answers = []
+        fetcher = mock.Mock(get=lambda url, kind: mock.Mock(body=answers.pop(0)))
+        cache = os.path.join(self.tmp.name, "cache")
+        path = os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz")
+        with mock.patch.object(germanroads, "LOCAL", None), mock.patch.dict(os.environ, {"BNE_DE_ROADS_DIR": ""}), \
+                mock.patch.dict(germanroads._state, {"cache": cache, "fetcher": fetcher, "down_at": 0.0}):
+            for body in (b"", b"PK\x03\x04 damaged"):
+                answers.append(body)
+                germanroads._state["bad"].clear()
+                self.assertIsNone(germanroads.shard(x, y))
+                self.assertFalse(os.path.exists(path), "not written")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(b"PK\x03\x04 damaged on the disk")
+            answers.append(ok)
+            germanroads._state["bad"].clear()
+            self.assertTrue(germanroads.shard(x, y))
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), ok, "fetched again, written over")
+
+    def test_an_empty_disk_copy_is_fetched_again_and_a_404_keeps_its_mark(self):
+        # (Codex r384-vegkey r3 P1: an older build's empty answer, or a cut-short write, read as a confirmed 404)
+        import netfetch
+        x, y = germanroads.tile_of(LAT, LON)
+        good = os.path.join(self.tmp.name, "good")
+        write_shard(good, [(EAST, 6.5, 2, 1, 4, 0)])
+        with open(os.path.join(good, str(x), f"{y}.npz"), "rb") as fh:
+            ok = fh.read()
+        answers = []
+
+        def get(url, kind):
+            a = answers.pop(0)
+            if a is None:
+                raise netfetch.NotFound(url)
+            return mock.Mock(body=a)
+        cache = os.path.join(self.tmp.name, "cache")
+        path = os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, "wb").close()
+        with mock.patch.object(germanroads, "LOCAL", None), mock.patch.dict(os.environ, {"BNE_DE_ROADS_DIR": ""}), \
+                mock.patch.dict(germanroads._state, {"cache": cache, "fetcher": mock.Mock(get=get), "down_at": 0.0}):
+            answers.append(ok)
+            self.assertTrue(germanroads._fetched(x, y), "an empty copy: asked again")
+            self.assertEqual(answers, [])
+            answers.append(None)
+            os.remove(path)
+            self.assertEqual(germanroads._fetched(x, y), {})
+            with open(path, "rb") as fh:
+                self.assertEqual(fh.read(), germanroads.MISS_MARK)
+            self.assertEqual(germanroads._fetched(x, y), {}, "the 404 kept: not asked again")
+            self.assertEqual(answers, [])
 
     def test_surveyed_width_and_lanes_replace_the_class_guess(self):
         write_shard(self.tmp.name, [(EAST, 6.5, 2, 1, 4, 0)])          # a Kreisstraße, 6.5 m, two lanes
@@ -266,6 +349,18 @@ class GermanRoadsTest(unittest.TestCase):
         write_shard(self.tmp.name, [(EAST, 0.0, 0, 6, 9, 0)])
         f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["track"], osm={"osm_surface": ["asphalt"]})
         self.assertEqual(self.specs(f)[0].kind, "paved")
+
+    def test_a_bus_station_lane_takes_the_survey_whatever_this_process_found(self):
+        # (tq396: the specs are remembered in memory and on disk, keyed by nothing of busstations.PASSAGE_IDS; the
+        # map-says-nothing test read it, so a station's unclassified lane took the survey's setts or not by job order)
+        import busstations
+        write_shard(self.tmp.name, [(EAST, 0.0, 0, 3, 9, 0)])
+        line = [[(-300.0, 0.0), (300.0, 0.0)]]
+        cold = self.specs(features(line, ["unclassified"]))[0]
+        with mock.patch.object(busstations, "PASSAGE_IDS", {"id000"}):
+            found = self.specs(features(line, ["unclassified"]))[0]
+        self.assertEqual(cold.kind, "cobble")
+        self.assertEqual(found, cold)
 
     def test_no_shard_changes_nothing(self):
         f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["secondary"])

@@ -1141,4 +1141,51 @@ do  -- the dependent switches as in effect (M.NEEDS, server experimental.NEEDS; 
     T.check(settings.SCHEMA[k] ~= nil and settings.SCHEMA[need] ~= nil, 'NEEDS names settings: ' .. k)
   end
 end
+
+-- propDistance (tq383 stage 1, opt-in): a stored knob, default 'normal', in ORDER (applied at start) but in no preset
+-- and not on the page; the file's version stays 5 (no migration); trees.setPropDistance applies it
+do
+  local trees = require('beamngEarth/trees')
+  local s = settings.SCHEMA.propDistance
+  T.check(s and s.kind == 'enum' and s.default == 'normal' and #s.values == 3 and s.values[1] == 'normal'
+    and s.values[2] == 'far' and s.values[3] == 'farther', 'propDistance: an enum normal / far / farther, default normal')
+  local inOrder, inPreset = false, false
+  for _, k in ipairs(settings.ORDER) do if k == 'propDistance' then inOrder = true end end
+  for _, k in ipairs(settings.PRESET_KEYS) do if k == 'propDistance' then inPreset = true end end
+  T.check(inOrder and not settings.HIDDEN.propDistance, 'propDistance: in ORDER (applied at start), not HIDDEN')
+  T.check(not inPreset, 'propDistance: not a preset knob')
+  for _, p in ipairs(settings.PRESET_ORDER) do
+    T.check(settings.PRESETS[p].propDistance == nil, p .. ' preset: no propDistance (stage 1)')
+  end
+  T.check(settings.VERSION == 5, 'propDistance: the settings version stays 5')
+  files[settings.FILE] = nil
+  T.check(settings.load().propDistance == 'normal', 'no file: propDistance normal')
+  files[settings.FILE] = { version = 5, quality = 'high' }
+  T.check(settings.load().propDistance == 'normal', 'a version-5 file without it: normal')
+  settings.apply('propDistance')
+  T.check(trees.propDistance == 'normal' and rawequal(trees.capsNow, trees.GROUP_MAX_M),
+    'applied at normal: trees\' caps are the registry itself')
+  local q0 = settings.get('quality')
+  local r = settings.set('propDistance', 'far')
+  T.check(r.ok and settings.get('propDistance') == 'far' and trees.propDistance == 'far', 'set far: stored and applied')
+  T.check(settings.get('quality') == q0, 'set far: the preset label unchanged (' .. tostring(settings.get('quality')) .. ')')
+  T.check(files[settings.FILE].version == 5 and files[settings.FILE].propDistance == 'far', 'saved as version 5 with far')
+  for _, bad in ipairs({ 'max', 'FAR', 'near', 1, true }) do
+    local rb = settings.set('propDistance', bad)
+    T.check(not rb.ok and settings.get('propDistance') == 'far' and trees.propDistance == 'far',
+      'propDistance ' .. tostring(bad) .. ': refused, far kept')
+  end
+  files[settings.FILE] = { version = 5, quality = 'high', propDistance = 'farther' }
+  local v, warn = settings.load()
+  T.check(v.propDistance == 'farther' and #warn == 0 and v.quality == 'high', 'a version-5 file with farther: loaded as is')
+  settings.applyAll()
+  T.check(trees.propDistance == 'farther', 'applyAll: trees at farther')
+  T.check(settings.matchingPreset() == 'high', 'farther does not stop the file matching High (not a preset knob)')
+  files[settings.FILE] = { version = 5, propDistance = 'bogus' }
+  v, warn = settings.load()
+  T.check(v.propDistance == 'normal' and #warn == 1, 'a bad value in the file: normal, one warning')
+  settings.set('propDistance', 'normal')
+  T.check(trees.propDistance == 'normal' and rawequal(trees.capsNow, trees.GROUP_MAX_M), 'back to normal: the registry')
+  T.check(files[settings.FILE].version == 5, 'still version 5')
+end
 T.done('test_settings')

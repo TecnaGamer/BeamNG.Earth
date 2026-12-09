@@ -82,6 +82,11 @@ M.SCHEMA = {
   streetLampBrightness = { kind = 'number', default = 100, min = 0, max = 100, debounceSave = true, label = 'Street lamp brightness (%)' },
   streetLampGlow = { kind = 'number', default = 100, min = 0, max = 100, debounceSave = true, label = 'Street lamp glow (%)' },
   streetLampBeam = { kind = 'number', default = 100, min = 50, max = 150, debounceSave = true, label = 'Street lamp beam width (%)' },
+  -- the small props' draw distance (trees.setPropDistance: shrubs, doors, street furniture, signs, lamps and poles
+  -- shown farther out; tq383 stage 1): opt-in, set by settings.set or a prepared file only. Not in a preset, not on
+  -- the settings page (earthSettingsStore.js has its own list), the file's version unchanged; 'normal' is the old code
+  propDistance = { kind = 'enum', default = 'normal', values = { 'normal', 'far', 'farther' },
+    label = 'Prop draw distance' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -343,7 +348,7 @@ M.SCHEMA = {
   updateDismissed = { kind = 'string', default = '', maxLen = 40, label = 'Update notice dismissed (version)' },
   devNoticeSeen = { kind = 'string', default = '', maxLen = 40, label = 'Development build notice seen (version)' },
 }
-M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
+M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'propDistance', 'buildingDistance', 'objectDetail',
   'grassDistance', 'nightLights', 'streetLampBrightness', 'streetLampGlow', 'streetLampBeam', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
@@ -883,6 +888,8 @@ M.APPLY = {
     require('beamngEarth/trees').setDistance(v)
     sendGraphics()          -- (the server's tree tiles reach as far)
   end,
+  -- (draw selection in the mod from rows already sent: no server message; 'normal' leaves trees.lua as it was)
+  propDistance = function(v) require('beamngEarth/trees').setPropDistance(v) end,
   terrainDetail = sendGraphics,
   lodPx = sendGraphics,
   buildingDistance = sendGraphics,

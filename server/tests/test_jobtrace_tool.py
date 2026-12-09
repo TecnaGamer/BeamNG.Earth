@@ -1,0 +1,345 @@
+"""tools/jobtrace_report.py (tq384 stage 0's trace analysis) on synthetic records: both road slots' timelines
+reconcile with their dispatches, jobs and finishes, the slot-seconds parked in plan waits are summed, a waited plan lock is joined
+with its holder's claim and plan, and a dispatch with no job fails the reconciliation."""
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location(
+    "jobtrace_tool", str(Path(__file__).resolve().parents[2] / "tools" / "jobtrace_report.py"))
+jt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(jt)
+
+S = 1_000_000       # us
+T0 = 1_800_000_000 * S
+RUN = "100-1800000000"
+
+
+def rec(ev, pid, t, seq, **f):
+    return dict({"t": T0 + int(t * S), "pid": pid, "tid": 1, "run": RUN, "seq": seq, "ev": ev}, **f)
+
+
+def scenario(with_job=True):
+    """Parent 100 dispatches two road jobs to slots 0 and 1 (workers 200, 201); 201's job waits 5 s for the plan of
+    cell 14_1_2, whose claim worker 300 (the block worker) holds and plans; a getpid probe on slot 0 has no dispatch."""
+    lock = "14_1_2.npz.lock"
+    out = [
+        rec("open", 100, 0.0, 0, root=True, argv0="earthd.py"),
+        rec("proc", 200, 0.1, 0, pool="road tile"),
+        rec("proc", 201, 0.1, 0, pool="road tile"),
+        rec("wait", 300, 0.5, 0, kind="w_plans", lock=lock, cls="plan", outcome="mine", s=0.0),
+        rec("dispatch", 100, 1.0, 1, pool="road tile", slot=0, kind="roads_geo", key="1,0,0"),
+        rec("dispatch", 100, 1.0, 2, pool="road tile", slot=1, kind="roads_geo", key="2,0,0"),
+        rec("wait", 201, 6.2, 1, kind="w_plans", lock=lock, cls="plan", outcome="came", s=5.0),
+        rec("plan", 300, 6.1, 1, cell="14_1_2", mine=True, ok=True, whole=True, short="", cpu=4.0, wall=5.5,
+            waits={"lidar_join": [2.0, 1]}),
+        rec("job", 201, 8.0, 2, pool="road tile", kind="roads_geo", key="2,0,0", outcome="ok", cpu=1.5, wall=6.9,
+            waits={"w_plans": [5.0, 1], "net_tiles_example_org": [0.5, 2]}),
+        rec("finish", 100, 8.1, 3, pool="road tile", slot=1, kind="roads_geo", key="2,0,0", outcome="ok", wall=7.1),
+        rec("finish", 100, 3.1, 4, pool="road tile", slot=0, kind="roads_geo", key="1,0,0", outcome="ok", wall=2.1),
+        rec("job", 200, 9.0, 1, pool="road tile", kind="getpid", key="", outcome="ok", cpu=0.0, wall=0.01, waits={}),
+        rec("net", 201, 7.0, 3, host="tiles.example.org", kind="demand", s=0.5, ok=True, status=200, bytes=1000),
+        rec("roadgeo", 100, 8.2, 5, aid=1, gx=2, gy=0, short=False, got=True, queue=0.0, wall=7.2),
+    ]
+    if with_job:
+        out.append(rec("job", 200, 3.0, 2, pool="road tile", kind="roads_geo", key="1,0,0", outcome="ok", cpu=1.8,
+                       wall=1.9, waits={}))
+    return out
+
+
+class JobTraceToolTest(unittest.TestCase):
+    def test_slots_reconcile_and_parked_seconds(self):
+        a = jt.analyse(sorted(scenario(), key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        self.assertEqual(a["open_at_end"], [])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertEqual(sorted(rows), [0, 1])
+        self.assertEqual(rows[0]["workers"], [200])
+        self.assertEqual(rows[1]["workers"], [201])
+        self.assertAlmostEqual(rows[1]["busy_s"], 7.1, places=3)
+        self.assertAlmostEqual(rows[1]["parked_s"], 5.0, places=3)
+        self.assertAlmostEqual(rows[1]["net_s"], 0.5, places=3)
+        self.assertAlmostEqual(a["totals"]["slot_parked_s"], 5.0, places=3)
+        lw = a["longest_waits"][0]
+        self.assertEqual((lw["waiter"], lw["holder"], lw["s"]), (201, 300, 5.0))
+        self.assertEqual(lw["holder_plan"]["waits"], {"lidar_join": [2.0, 1]})
+        self.assertEqual(a["plan_claims_unplanned"], 0)
+        self.assertEqual(a["totals"]["hosts"]["tiles.example.org"]["bytes"], 1000)
+
+    def test_missing_job_fails(self):
+        a = jt.analyse(sorted(scenario(with_job=False), key=lambda r: r["t"]))
+        self.assertFalse(a["reconciled"])
+        self.assertEqual([f["what"] for f in a["failures"]], ["dispatch without a job"])
+
+    def test_double_dispatch_and_open_at_end(self):
+        recs = scenario()
+        recs.append(rec("dispatch", 100, 2.0, 9, pool="road tile", slot=0, kind="roads_geo", key="3,0,0"))
+        recs.append(rec("dispatch", 100, 9.5, 10, pool="road tile", slot=1, kind="roads_geo", key="4,0,0"))
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertIn("dispatched again before its finish", [f["what"] for f in a["failures"]])
+        self.assertEqual([o["key"] for o in a["open_at_end"]], ["4,0,0"])
+
+    def test_cli_reads_files_by_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            recs = scenario()
+            for pid in sorted({r["pid"] for r in recs}):
+                with open(os.path.join(d, f"jt-{RUN}-{pid}-1.jsonl"), "w", encoding="utf-8") as f:
+                    for r in recs:
+                        if r["pid"] == pid:
+                            f.write(json.dumps(r) + "\n")
+                    if pid == 100:
+                        f.write("{not json\n")
+            out = os.path.join(d, "a.json")
+            self.assertEqual(jt.main([d, "--json", out]), 0)
+            with open(out, encoding="utf-8") as f:
+                got = json.load(f)
+            self.assertEqual(list(got["runs"]), [RUN])
+            self.assertEqual(got["unreadable"], 1)
+            self.assertEqual(jt.main([d, "--run", "nope"]), 2)
+
+    def test_lidar_outcomes_blocks_and_memory(self):
+        """(slice 2) lidar cells by outcome and reason, late cells, product blocks, the memory census; the slot
+        timelines still reconcile with these records among them."""
+        recs = scenario() + [
+            rec("lidar", 300, 2.0, 10, cell="14_1_2", outcome="cdn", cdn="accepted", s=0.2),
+            rec("lidar", 300, 2.1, 11, cell="14_1_3", outcome="raw", cdn="block_refused_signature", s=3.0),
+            rec("lidar", 300, 2.2, 12, cell="14_1_4", outcome="disk", kept="refused_dem", disk="kept_refused"),
+            rec("lidar", 300, 2.3, 13, cell="14_1_5", outcome="disk", disk="gaps_absent"),
+            rec("wait", 300, 2.4, 14, kind="lidar_join", s=2.0, late=1, late_cells=["14_1_3"]),
+            rec("lzblock", 300, 1.5, 15, what="lidarz", bx=1, by=2, outcome="refused_signature"),
+            rec("mem", 100, 0.5, 20, rss_mb=900.0, anon_mb=700.0, plan_cells=0, py_blocks=10, trace_dropped=0),
+            rec("mem", 100, 30.5, 21, rss_mb=1500.0, anon_mb=1200.0, plan_cells=40, py_blocks=20, trace_dropped=0),
+            rec("mem", 100, 60.5, 22, rss_mb=1400.0, anon_mb=1100.0, plan_cells=35, py_blocks=18, trace_dropped=2),
+        ]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        li = a["totals"]["lidar"]
+        self.assertEqual(li["outcome"], {"disk": 2, "cdn": 1, "raw": 1})
+        self.assertEqual(li["cdn"], {"accepted": 1, "block_refused_signature": 1})
+        self.assertEqual(li["kept"], {"refused_dem": 1})
+        self.assertEqual(li["disk"], {"kept_refused": 1, "gaps_absent": 1})
+        self.assertEqual(a["totals"]["lidar_late"]["top"], {"14_1_3": 1})
+        self.assertEqual(a["totals"]["lzblock"], {"lidarz:refused_signature": 1})
+        m = a["totals"]["mem"]
+        self.assertEqual((m["n"], m["rss_first"], m["rss_last"], m["rss_peak"]), (3, 900.0, 1400.0, 1500.0))
+        self.assertEqual((m["plan_cells_peak"], m["py_blocks_last"], m["trace_dropped"]), (40.0, 18, 2))
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("lidar cells:", buf.getvalue())
+        self.assertIn("memory census: 3 records", buf.getvalue())
+
+
+class ReconcileFixesTest(unittest.TestCase):
+    """Codex r384 P2 (tools): slot-first matching, open dispatches in the matching, a run with no dispatch, the parked
+    union over the job's process, the holder join by lock folder, short geotiles by part."""
+
+    def test_same_key_on_two_slots_keeps_each_worker_on_its_slot(self):
+        recs = scenario()
+        # (both slots run roads_geo 5,0,0 at once; 201's job starts first, nearer slot 0's dispatch: a greedy
+        # nearest-start match would swap them; the earlier unique jobs placed 200 on slot 0 and 201 on slot 1)
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="5,0,0"),
+                 rec("dispatch", 100, 10.2, 31, pool="road tile", slot=1, kind="roads_geo", key="5,0,0"),
+                 rec("job", 201, 12.0, 32, pool="road tile", kind="roads_geo", key="5,0,0", outcome="ok", cpu=1.0,
+                     wall=1.95, waits={}),
+                 rec("job", 200, 14.0, 33, pool="road tile", kind="roads_geo", key="5,0,0", outcome="ok", cpu=1.0,
+                     wall=3.8, waits={}),
+                 rec("finish", 100, 14.1, 34, pool="road tile", slot=0, kind="roads_geo", key="5,0,0", outcome="ok"),
+                 rec("finish", 100, 12.1, 35, pool="road tile", slot=1, kind="roads_geo", key="5,0,0", outcome="ok")]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertEqual((rows[0]["workers"], rows[1]["workers"]), ([200], [201]))
+        self.assertAlmostEqual(rows[0]["job_s"], 1.9 + 3.8, places=3)
+
+    def test_worker_in_two_slots_fails(self):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="6,0,0"),
+                 rec("job", 201, 11.0, 31, pool="road tile", kind="roads_geo", key="6,0,0", outcome="ok", wall=0.5),
+                 rec("finish", 100, 11.1, 32, pool="road tile", slot=0, kind="roads_geo", key="6,0,0", outcome="ok")]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertIn("worker in two slots", [f["what"] for f in a["failures"]])
+
+    def test_job_of_an_open_dispatch_is_no_failure(self):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 9.5, 10, pool="road tile", slot=1, kind="roads_geo", key="4,0,0"),
+                 rec("job", 201, 10.5, 11, pool="road tile", kind="roads_geo", key="4,0,0", outcome="ok", wall=0.8)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        self.assertEqual([(o["key"], o["job"]) for o in a["open_at_end"]], [("4,0,0", 201)])
+
+    def test_run_without_dispatches_fails(self):
+        a = jt.analyse([rec("open", 100, 0.0, 0, root=True, argv0="earthd.py")])
+        self.assertFalse(a["reconciled"])
+        self.assertEqual([f["what"] for f in a["failures"]], ["no slot dispatches recorded"])
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, f"jt-{RUN}-100-1.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps(rec("open", 100, 0.0, 0, root=True)) + "\n")
+            self.assertEqual(jt.main([d]), 1)
+
+    def test_parked_is_the_union_over_the_jobs_process(self):
+        recs = scenario()
+        # (201's job runs 1.1-8.0; its own thread waited 1.2-6.2 (5 s); a planner thread of the same process waited
+        # 5.5-7.5 and 7.6-9.0 (the latter clipped at the job's end): union 1.2-7.5 + 7.6-8.0 = 6.7 s; worker 200
+        # waited 4.0-5.0 outside its job (1.1-3.0); the lidar join's record made 0.5 s after its wait ended (ago))
+        recs += [dict(rec("wait", 201, 7.5, 40, kind="w_plans", lock="x.npz.lock", outcome="came", s=2.0), tid=38),
+                 dict(rec("wait", 201, 9.5, 41, kind="lidar_join", s=1.4, ago=0.5), tid=39),
+                 rec("wait", 200, 5.0, 42, kind="w_dem", lock="y.tif.lock", outcome="came", s=1.0)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertAlmostEqual(rows[1]["parked_s"], 6.7, places=3)
+        self.assertAlmostEqual(rows[1]["parked_thread_s"], 5.0, places=3)
+        self.assertAlmostEqual(rows[1]["net_s"], 0.5, places=3)
+        self.assertAlmostEqual(a["worker_waits_outside_jobs_s"], 1.0 + 1.0, places=3)   # (201's 8.0-9.0 too)
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("any thread of the job's process, union", buf.getvalue())
+
+    def test_holder_joined_by_lock_folder(self):
+        lock = "14_1_9.npz.lock"
+        recs = scenario() + [
+            rec("wait", 300, 0.5, 50, kind="w_plans", lock=lock, ld="aaaaaaaaaaaa", cls="plan", outcome="mine", s=0.0),
+            rec("wait", 301, 0.6, 50, kind="w_plans", lock=lock, ld="bbbbbbbbbbbb", cls="plan", outcome="mine", s=0.0),
+            rec("wait", 201, 6.5, 51, kind="w_plans", lock=lock, ld="aaaaaaaaaaaa", cls="plan", outcome="came", s=9.0)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        lw = a["longest_waits"][0]
+        self.assertEqual((lw["lock"], lw["holder"]), (lock, 300), "the holder of the same folder's lock, not 301")
+
+    def test_short_geotiles_by_part(self):
+        recs = scenario() + [rec("roadgeo", 100, 8.3, 60, short=True, short_parts="cs", got=True),
+                             rec("roadgeo", 100, 8.4, 61, short=True, short_parts="cs", got=True),
+                             rec("roadgeo", 100, 8.5, 62, short=True, short_parts="e", got=True)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertEqual(a["totals"]["roadgeo"]["short_parts"], {"cs": 2, "e": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class FactMatchTest(unittest.TestCase):
+    """Codex r384 r2 P2: dispatches matched by the slot's worker pids (the finish line's pids), and the parked union
+    marked incomplete when wait records are missing."""
+
+    def test_failed_dispatch_never_takes_its_ok_retrys_job(self):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 rec("finish", 100, 10.1, 31, pool="road tile", slot=0, kind="roads_geo", key="7,0,0",
+                     outcome="BrokenProcessPool", pids=[200]),
+                 rec("dispatch", 100, 10.2, 32, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 rec("job", 200, 10.4, 33, pool="road tile", kind="roads_geo", key="7,0,0", outcome="ok", wall=0.15),
+                 rec("finish", 100, 10.5, 34, pool="road tile", slot=0, kind="roads_geo", key="7,0,0", outcome="ok",
+                     pids=[200])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+
+    def test_two_fresh_slots_same_key_matched_by_pid(self):
+        recs = [rec("open", 100, 0.0, 0, root=True),
+                # (201's job, slot 1's, starts nearer slot 0's dispatch: only the pids tell them apart)
+                rec("dispatch", 100, 1.1, 1, pool="road tile", slot=0, kind="roads_geo", key="5,0,0"),
+                rec("dispatch", 100, 1.0, 2, pool="road tile", slot=1, kind="roads_geo", key="5,0,0"),
+                rec("job", 201, 2.0, 3, pool="road tile", kind="roads_geo", key="5,0,0", outcome="ok", wall=0.85),
+                rec("job", 200, 3.0, 4, pool="road tile", kind="roads_geo", key="5,0,0", outcome="ok", wall=1.8),
+                rec("finish", 100, 3.1, 5, pool="road tile", slot=0, kind="roads_geo", key="5,0,0", outcome="ok",
+                    pids=[200]),
+                rec("finish", 100, 2.1, 6, pool="road tile", slot=1, kind="roads_geo", key="5,0,0", outcome="ok",
+                    pids=[201])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertEqual((rows[0]["workers"], rows[1]["workers"]), ([200], [201]))
+        self.assertEqual(a["ambiguous"], 0)
+
+    def test_job_outside_its_pids_is_no_match(self):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="8,0,0"),
+                 rec("job", 201, 10.5, 31, pool="road tile", kind="roads_geo", key="8,0,0", outcome="ok", wall=0.4),
+                 rec("finish", 100, 10.6, 32, pool="road tile", slot=0, kind="roads_geo", key="8,0,0", outcome="ok",
+                     pids=[200])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertIn("dispatch without a job", [f["what"] for f in a["failures"]])
+
+    def test_missing_wait_record_marks_parked_incomplete(self):
+        recs = [r for r in scenario() if not (r["ev"] == "wait" and r["pid"] == 201)]     # (its wait record dropped)
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        self.assertFalse(a["parked_complete"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertFalse(rows[1]["parked_complete"])
+        self.assertTrue(rows[0]["parked_complete"])
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("INCOMPLETE", buf.getvalue())
+        self.assertTrue(jt.analyse(sorted(scenario(), key=lambda r: r["t"]))["parked_complete"])
+
+    def test_lost_records_mark_parked_incomplete(self):
+        recs = scenario() + [rec("dropped", 201, 9.0, 50, n=3)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertFalse(a["parked_complete"])
+
+
+class RetryAndLossTest(unittest.TestCase):
+    """Codex r384 r3 P2: a failed dispatch and its ok retry on one worker; loss in a process with no matched job."""
+
+    def _retry(self, jf_outcome, with_ok_job):
+        recs = scenario()
+        recs += [rec("dispatch", 100, 10.0, 30, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 rec("finish", 100, 10.1, 31, pool="road tile", slot=0, kind="roads_geo", key="7,0,0",
+                     outcome="Abandoned", pids=[200]),
+                 rec("dispatch", 100, 10.2, 32, pool="road tile", slot=0, kind="roads_geo", key="7,0,0"),
+                 # (the failed dispatch's job, queued in the worker, ran after the retry's dispatch)
+                 rec("job", 200, 10.3, 33, pool="road tile", kind="roads_geo", key="7,0,0", outcome=jf_outcome,
+                     wall=0.09),
+                 rec("finish", 100, 10.5, 35, pool="road tile", slot=0, kind="roads_geo", key="7,0,0", outcome="ok",
+                     pids=[200])]
+        if with_ok_job:
+            recs.append(rec("job", 200, 10.45, 34, pool="road tile", kind="roads_geo", key="7,0,0", outcome="ok",
+                            wall=0.14))
+        return jt.analyse(sorted(recs, key=lambda r: r["t"]))
+
+    def test_failed_job_never_stands_in_for_the_ok_retry(self):
+        a = self._retry("RuntimeError", with_ok_job=False)
+        self.assertFalse(a["reconciled"])
+        self.assertEqual([f["what"] for f in a["failures"]], ["dispatch without a job"])
+        self.assertTrue(self._retry("RuntimeError", with_ok_job=True)["reconciled"])
+
+    def test_lost_retry_record_counted_ambiguous(self):
+        """Both ok: the retry's own record gone, the failed dispatch's job fits it, but which it was is a guess."""
+        a = self._retry("ok", with_ok_job=False)
+        self.assertTrue(a["reconciled"], a["failures"])
+        self.assertEqual(a["ambiguous"], 1)
+
+    def test_ok_retry_prefers_the_job_ending_nearest_its_finish(self):
+        iv = {"outcome": "ok", "t0": T0 + int(10.2 * S), "t1": T0 + int(10.5 * S)}
+        jf = rec("job", 200, 10.3, 33, wall=0.09)
+        jr = rec("job", 200, 10.45, 34, wall=0.14)
+        sk = (100, "road tile", 0)
+        self.assertEqual(sorted([jf, jr], key=jt._nearest(iv, sk, {}))[0], jr)
+        failed = dict(iv, outcome="Abandoned", t0=T0 + int(10.25 * S))
+        self.assertEqual(sorted([jr, jf], key=jt._nearest(failed, sk, {}))[0], jf)
+
+    def test_capped_worker_without_its_job_record_is_incomplete(self):
+        recs = [r for r in scenario(with_job=False)]
+        recs = [dict(r, pids=[200]) if r["ev"] == "finish" and r.get("slot") == 0 else r for r in recs]
+        recs.append(rec("cap", 200, 2.5, 60, bytes=1))
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertFalse(a["reconciled"])
+        self.assertFalse(a["parked_complete"])
+        rows = {r["slot"]: r for r in a["slots"]}
+        self.assertFalse(rows[0]["parked_complete"])
+        self.assertTrue(rows[1]["parked_complete"])
+
+    def test_loss_in_an_unmatched_jobs_process_is_incomplete(self):
+        recs = scenario() + [
+            rec("job", 202, 9.5, 1, pool="road tile", kind="roads_geo", key="9,0,0", outcome="ok", wall=0.2),
+            rec("dropped", 202, 9.6, 2, n=1)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertIn("job without a dispatch", [f["what"] for f in a["failures"]])
+        self.assertFalse(a["parked_complete"])
+        self.assertTrue(jt.analyse(sorted(scenario(), key=lambda r: r["t"]))["parked_complete"])
