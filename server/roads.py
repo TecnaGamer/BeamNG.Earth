@@ -17175,6 +17175,13 @@ class GeoTracker:
         held = (self.sent, self.building, self.futs, self.retry, self.swap_required, self.redo,
                 set(getattr(self, "deck_first", None) or ()))
         ident = self.__dict__.get("ident", {})
+        for k, e in list(ident.items()):
+            # (SHORT_CLIMB: a climbed wait holds a left tile no longer than stock's would have, whose deadline the
+            # scheduler has expired by now (roads.rs expire): gone as stock's, so a return is built at once; Codex
+            # tq408a r1 P2)
+            if (e[2] is not None and e[2] <= now and self.retry.get(k) == e[3] and wanted_at.get(k) != now
+                    and not any(k in h for h in held if h is not self.retry)):
+                del self.retry[k]
         for k in [k for k in self.short_due if wanted_at.get(k) != now and not any(k in h for h in held)]:
             self.short_due.pop(k, None)
             self.shorts.pop(k, None)

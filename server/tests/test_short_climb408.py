@@ -336,13 +336,39 @@ class ResetTest(Base):
         self.assertNotIn(self.key, tr.ident)
 
     def test_forget_left(self):
+        """Codex tq408a r1 P2: a tile out of sent (again()) and left in its climbed wait is forgotten when stock's
+        would be (its stock deadline expired by the scheduler), not held to the climbed one: a return builds it at
+        once. Before its stock deadline both keep it."""
+        for dt, gone in ((5.0, False), (50.0, True)):
+            with self.subTest(dt=dt):
+                out = []
+                for on in (False, True):
+                    tr = tracker()
+                    self.clock.t = 5000.0
+                    t = self.three(tr, on=on)
+                    tr.sent.discard(self.key)
+                    tr.redo.discard(self.key)
+                    self.clock.t = t + dt
+                    if tr.retry.get(self.key, 0.0) <= self.clock.t:
+                        tr.retry.pop(self.key)          # (roads.rs expire, the pose's scheduler)
+                    tr.wanted_at = {}
+                    tr._forget_left_shorts(self.clock.t)
+                    out.append(tr)
+                a, b = out
+                self.assertEqual(self.key in b.shorts, not gone)
+                self.assertEqual(self.key in b.retry, not gone)
+                self.assertEqual(self.key in b.ident, not gone)
+                self.assertEqual(a.shorts, b.shorts)
+                self.assertEqual(self.key in a.retry, self.key in b.retry)
+
+    def test_forget_keeps_a_wanted_climbed_tile(self):
         tr = self.climbed_tracker()
         tr.sent.discard(self.key)
         tr.redo.discard(self.key)
-        tr.retry.pop(self.key)          # (the scheduler expired it)
-        tr._forget_left_shorts(self.clock.t)
-        self.assertNotIn(self.key, tr.shorts)
-        self.assertNotIn(self.key, tr.ident)
+        now = self.clock.t + 50.0
+        tr.wanted_at = {self.key: now}
+        tr._forget_left_shorts(now)
+        self.assertIn(self.key, tr.retry, "a wanted tile keeps its climbed wait")
 
     def test_a_whole_result(self):
         tr = self.climbed_tracker()
