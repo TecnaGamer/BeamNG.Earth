@@ -418,29 +418,44 @@ class SurfacePartition(unittest.TestCase):
         # tq391 (study-express B / D): a ramp whose line enters the piece through its side at an angle (not through an
         # end row) was cut square where its line entered the outline widened by ROAD_CLEAR x its half width: the
         # wedge of its own lanes between that cut and the piece's edge was left bare. The ramp's strip now goes on
-        # until the piece holds its whole width (the partition trims it at the piece: one surface).
-        rows, bounds = piece(kinds=(1, 1))                                     # outline y -3 .. 6, x 0 .. 100
-        main = (np.array([[-100., 1.5], [200., 1.5]]), 4.5)
-        for name, ramp in {"merge": np.array([[10., 30.], [70., 1.5]]),
-                           "diverge": np.array([[35., 1.5], [95., 30.]])}.items():
+        # until the piece holds its whole width (the partition trims it at the piece: one surface). Codex r1: the
+        # same with the ramp mapped as two ways, with a shallow (1:25) merge, and with another piece's end row (one
+        # that does not carry the ramp, as a neighbouring tile may hold) crossing the ramp in the wedge.
+        main = (np.array([[-100., 1.5], [300., 1.5]]), 4.5)
+        merge = np.array([[10., 30.], [70., 1.5]])
+        u = (merge[1] - merge[0]) / np.hypot(*(merge[1] - merge[0]))
+        lf = np.array([-u[1], u[0]])
+        # (a piece along the ramp 20 m off it, its end row's extension crossing the ramp at x 60)
+        end = merge[0] + u * (50. / u[0]) + lf * 20.
+        s = np.arange(31) * 2.
+        far_rows = np.c_[s, (end - u * (60. - s[:, None]))]
+        far = (far_rows, np.tile([5., 1.5, -2.], (31, 1)), (1, 1))
+        cases = {"merge": ([merge], merge, 51, []),
+                 "diverge": ([np.array([[35., 1.5], [95., 30.]])], np.array([[35., 1.5], [95., 30.]]), 51, []),
+                 "two ways": ([np.array([[10., 30.], [57., 7.675]]), np.array([[57., 7.675], [70., 1.5]])], merge, 51, []),
+                 "shallow": ([np.array([[10., 9.4], [195., 2.]])], np.array([[10., 9.4], [195., 2.]]), 101, []),
+                 "far piece": ([merge], merge, 51, [far])}
+        for name, (parts, ramp, n, extra) in cases.items():
             with self.subTest(name):
-                g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))], roads=[main, (ramp, 3.5)]))
-                self.assertEqual(g["kept"], [0])
+                rows, bounds = piece(n=n, kinds=(1, 1))                        # outline y -3 .. 6, x 0 ..
+                g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))] + extra,
+                                                roads=[main] + [(p, 3.5) for p in parts]))
+                self.assertEqual(g["kept"], list(range(1 + len(extra))))
                 v, tri, owner = g["mesh"]["v"], g["mesh"]["tri"], g["mesh"]["owner"]
                 a, b, c = v[tri[:, 0]], v[tri[:, 1]], v[tri[:, 2]]
                 d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
 
                 def cover(x, y):
-                    u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+                    u_ = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
                     w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
-                    return owner[(u >= 0) & (w >= 0) & (1 - u - w >= 0)]
+                    return owner[(u_ >= 0) & (w >= 0) & (1 - u_ - w >= 0)]
 
                 along = (ramp[1] - ramp[0]) / np.hypot(*(ramp[1] - ramp[0]))
                 nrm = np.array([-along[1], along[0]])
                 bare = []
-                for s in np.arange(0.37, np.hypot(*(ramp[1] - ramp[0])), 0.83):
+                for st in np.arange(0.37, np.hypot(*(ramp[1] - ramp[0])), 0.83):
                     for o in np.arange(-3.3, 3.31, 0.41):
-                        x, y = ramp[0] + along * s + nrm * o
+                        x, y = ramp[0] + along * st + nrm * o
                         who = cover(x, y)
                         self.assertLessEqual(len(who), 1, (x, y, who))    # one surface
                         if y > 6.05 and len(who) == 0:
