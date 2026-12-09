@@ -36,6 +36,7 @@ import dmath
 import dnp
 import fast
 
+import jobtrace
 import junctions
 import mapcells
 import mapgeom
@@ -704,8 +705,12 @@ def _raw_memo(feats):
         _cell_ranges(feats, load_only=True)
         miss = [i for i in range(n) if i not in memo]
         if miss:
-            for i, r in zip(miss, _level_ranges_many(feats, miss)):
+            got = _level_ranges_many(feats, miss)
+            for i, r in zip(miss, got):
                 memo.setdefault(i, r)
+            if jobtrace.ON:             # (tq411's trace only, admit.py: the rows a full fill offered)
+                import admit
+                admit.offered(feats, got, len(miss) == n)
     return memo
 
 
@@ -824,9 +829,9 @@ def _facts_baked(feats, kind, extra):
 def _facts_store(feats, kind, extra, data):
     k = _facts_key(feats, kind, extra)
     if k is None:
-        return
+        return False
     import revisit
-    revisit.store(revisit.CACHE_DIR, "cellfacts", k, {"facts.json": json.dumps(data).encode("utf-8")})
+    return revisit.store(revisit.CACHE_DIR, "cellfacts", k, {"facts.json": json.dumps(data).encode("utf-8")})
 
 
 FACTS_WAIT_S = 3.0          # s a process waits for another making a cell's facts this run before it makes them too
@@ -949,9 +954,17 @@ def _cell_ranges(feats, load_only=False):
             return
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     t0 = time.perf_counter()
+    if jobtrace.ON:                     # (tq411's trace only, admit.py: what the published raw rows were made from)
+        import admit as adm
+    else:
+        adm = None
     try:
         fast.require(664, "range_snapshot / range_todo")
-        raw = fast._ef.range_snapshot(_raw_all(feats), len(feats))
+        if adm is None:
+            rows = _raw_all(feats)
+        else:
+            rows, prov = adm.capture(feats, _raw_all)
+        raw = fast._ef.range_snapshot(rows, len(feats))
         near = _near_bridge_ends(feats)
         answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
         lvl_memo = st.setdefault("_level_ranges", {})
@@ -994,7 +1007,9 @@ def _cell_ranges(feats, load_only=False):
         import xproc
         xproc.release(run_path + ".lock")
     if keep_facts:
-        _facts_store(feats, "ranges", None, data)
+        ok = _facts_store(feats, "ranges", None, data)
+        if adm is not None:
+            adm.stored(prov, ok)
 
 
 # A bridge over a road spans more than its carriageway: the road's shoulders and the abutments' slopes stand under it.

@@ -21,6 +21,7 @@ import numpy as np
 
 import fast
 import dnp
+import jobtrace
 import mapcells
 import racedig
 import roads
@@ -94,18 +95,34 @@ def _spans_kept(md, key, feats):
     import roads
     cid = feats.__dict__.get("_bnge_cell")
     mk = (cid, "gradesep", MODE, VERSION, ON, TUNNELS, racedig.ON) if cid is not None else None
+    if jobtrace.ON:                     # (tq411's trace only, admit.py: the shared entry's record kept beside it)
+        import admit as adm
+        adm.enter()
+    else:
+        adm = None
     if mk is not None:
         with roads._FACTS_LOCK:
             got = roads._FACTS_MEM.get(mk)
+            if adm is not None:
+                rec = adm.SIDE.get(mk)
         if got is not None:
             spans, why = got
             feats.__dict__["_gradesep_why"] = why
+            if adm is not None:
+                adm.reused(feats, rec)
             return spans
     f0 = revisit.thread_faults()
     spans = _spans(md, key, feats)
     if mk is not None and revisit.thread_faults() == f0:
+        if adm is not None:
+            rec = adm.kept(feats)
         with roads._FACTS_LOCK:
             roads._FACTS_MEM[mk] = (spans, feats.__dict__.get("_gradesep_why"))
+            if adm is not None:
+                if rec is None:
+                    adm.SIDE.pop(mk, None)
+                else:
+                    adm.SIDE[mk] = rec
             while len(roads._FACTS_MEM) > roads.FACTS_MEM_KEPT:
                 roads._FACTS_MEM.popitem(last=False)
     return spans
@@ -251,6 +268,9 @@ def _spans(md, key, feats):
     if got is None:
         return {}
     row_layer, row, owner = got
+    if jobtrace.ON:                     # (tq411's trace only: a stand-in's rows selected, admit.py)
+        import admit
+        admit.spans_note(feats, lays, row_layer)
     if not len(row):
         return {}
     # the lines: the rows' ground pieces in the frame (earthfast.gradesep_gather_rows, the layers as they are)

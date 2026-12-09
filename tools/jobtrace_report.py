@@ -430,6 +430,26 @@ def _mem(recs):
             "trace_dropped": recs[-1].get("trace_dropped")}
 
 
+ADMIT_SENTENCE = "no positive seen; coverage not established"
+ADMIT_POSITIVES = ("stored_short", "kept_spans", "reused_spans")
+
+
+def _admit(recs):
+    """tq411 narrow M (server/admit.py): the positives only (a name absent when none was seen: never a zero, never a
+    coverage claim), and the admit_seq gaps per process (records missing; no coverage guarantee either way)."""
+    pos, seqs = collections.Counter(), collections.defaultdict(list)
+    for r in recs:
+        if r.get("ev") in ADMIT_POSITIVES:
+            pos[r["ev"]] += 1
+        if isinstance(r.get("admit_seq"), int):     # (admit.py's events only carry it)
+            seqs[r.get("pid")].append(r["admit_seq"])
+    lost = 0
+    for v in seqs.values():
+        v.sort()
+        lost += sum(b - a - 1 for a, b in zip(v, v[1:]) if b - a > 1)
+    return {"positives": dict(pos), "lost": lost}
+
+
 def analyse(recs, top=20):
     extra = {}
     rows, fails, open_ = slots(recs, extra)
@@ -438,7 +458,8 @@ def analyse(recs, top=20):
             "open_at_end": open_, "reconciled": not fails, "ambiguous": extra.get("ambiguous", 0),
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
-            "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows)}
+            "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
+            "admit": _admit(recs)}
 
 
 def _print(run, a, out=sys.stdout):
@@ -496,6 +517,18 @@ def _print(run, a, out=sys.stdout):
           f"peak {m['server_mb_peak']} MB, trace dropped {m['trace_dropped']}\n")
     if t["lost"]:
         w(f"  records lost: {t['lost']}\n")
+    ad = a.get("admit") or {}
+    pos = ad.get("positives") or {}
+    if pos.get("stored_short"):
+        w(f"  admission (tq411): stored_short {pos['stored_short']} (confirmed: spans made with a stand-in's "
+          f"rows selected, published in a cell's facts)\n")
+    else:
+        w(f"  admission (tq411): {ADMIT_SENTENCE}\n")
+    seen = [f"{k} {pos[k]}" for k in ADMIT_POSITIVES[1:] if pos.get(k)]
+    if seen:
+        w(f"    seen: {', '.join(seen)}\n")
+    if ad.get("lost"):
+        w(f"    admission events lost: {ad['lost']} (admit_seq gaps)\n")
 
 
 def main(argv=None):

@@ -218,6 +218,12 @@ def job(fn, args, kwargs):
         out = type(e).__name__
         raise
     finally:
+        try:            # (tq411: admit.py's queued events, when a hook imported it; bounded, no flush, never raises)
+            a = sys.modules.get("admit")
+            if a is not None:
+                a.drain()
+        except Exception:
+            pass
         jf, ja = unwrap(fn, args)
         end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out)
 
