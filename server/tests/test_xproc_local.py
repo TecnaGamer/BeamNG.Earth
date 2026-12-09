@@ -201,6 +201,23 @@ class WhereTest(_Local, unittest.TestCase):
         self.assertNotIn(xproc.LOCAL_ENV, keyed)
         self.assertNotIn(xproc.SWITCH_ENV, keyed)
         self.assertNotIn(xproc.ROOT_ENV, keyed)
+        with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": xproc.SWITCH_ENV + "=off"}):
+            self.assertNotIn("BNGE_SERVER_ENV", dict(blockcache.env_key()),
+                             "the switch through the launcher's server variable keys nothing either")
+
+    def test_the_job_trace_records_the_works_lock(self):
+        import jobtrace
+        self.local_on()
+        out = os.path.join(self.dir, "plans", "run", "r10", "sig", "14_1_2.npz")
+        seen = []
+        with mock.patch.object(jobtrace, "ON", True), \
+                mock.patch.object(jobtrace, "wait", lambda kind, secs, **f: seen.append((kind, f))):
+            self.assertEqual(xproc.once(out + ".lock", lambda: None, 5.0), (None, True))
+        self.assertFalse(os.path.exists(out + ".lock"), "the lock itself is still the local one")
+        xproc.release(out + ".lock")
+        self.assertEqual(len(seen), 1)
+        kind, f = seen[0]
+        self.assertEqual((kind, f["lock"], f["cls"], f["outcome"]), ("w_plans", "14_1_2.npz.lock", "plan", "mine"))
 
 
 class SwitchTest(unittest.TestCase):

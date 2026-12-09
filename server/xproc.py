@@ -559,10 +559,13 @@ def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_not
             os.makedirs(os.path.dirname(work), exist_ok=True)
         except OSError:
             pass
+    live_note = live_note or os.path.basename(work)     # (the work's name in the log, not the local file's)
     import v2host
     with v2host.blocked():          # (BNE_V2_HOST: a scheduler job waiting here gives its slot back)
-        if jobtrace.ON:             # (BNGE_JOBTRACE: the same wait, timed; the lock file is never read for it)
-            return jobtrace.once_wait(_once_wait, lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
+        if jobtrace.ON:             # (BNGE_JOBTRACE: the same wait, timed; the lock file is never read for it.
+                                    #  It records the work's lock path, so its kinds and cells read as without local locks)
+            return jobtrace.once_wait(lambda _work, *a: _once_wait(lock, *a), work, ready, wait_s, kind, on_wait,
+                                      live_s, live_note, patient)
         return _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
 
 
