@@ -6,8 +6,10 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ### Added
 - **Road appearance** in Settings → World lets you choose a paved-road color and strength. Restart the world server to apply the change.
+- Off-by-default setting `propDistance` (`normal`, `far`, `farther`) that should draw small props such as shrubs, doors, street furniture, signs and lamps from farther away. It is not on the settings page or in any quality preset, and the default (`normal`) is meant to leave drawing as before. Frame-rate and memory effects have not been measured in game.
 
 ### Fixed
+- Revamped roads (preview): should reduce missing motorway surface beside some exits and lane changes. Not a full fix; some gaps remain.
 - Roads next to places with incomplete map data should stop re-sending and reloading the same road surface every couple of minutes, which could cause small hitches there.
 - **Trees should no longer stay standing on roads that were widened by a later update.** Saved tree cells did not change when the road data or road width rules changed, so trees kept against an older, narrower road could stand in its new lanes or sidewalks. The saved tree cells are now tied to the road data, width rules and settings they were built from, and a cell built while some map data or terrain could not be read is no longer saved. All saved tree cells are rebuilt once after this update, so the first visit to a place you already know may load trees a little more slowly.
 

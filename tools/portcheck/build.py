@@ -31,6 +31,15 @@ import pcommon  # noqa: E402
 PASSES = 2                  # (online: cells short of a download planned again in a second pass)
 
 
+def _recording_store(orig_store, made):
+    """PlanCache.store, each cell's file also noted in made (what it takes past persist is passed through)."""
+    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False, **kwargs):
+        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist, **kwargs)
+        made[tuple(int(v) for v in key)] = (self._path(key), bool(persist))
+        return ok
+    return store
+
+
 def child(a):
     """One place, in a process of its own (the tree's modules, fresh in-memory caches)."""
     sys.path.insert(0, a.server_dir)
@@ -68,11 +77,6 @@ def child(a):
 
     orig_store = plancache.PlanCache.store
 
-    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False):
-        ok = orig_store(self, key, plans, keeps, covers, opens, decks, persist=persist)
-        made[tuple(int(v) for v in key)] = (self._path(key), bool(persist))
-        return ok
-
     def facts(feats, kind, extra, data):
         cid = feats.__dict__.get("_bnge_cell")
         if cid is None:
@@ -83,7 +87,7 @@ def child(a):
         pcommon.write_json(os.path.join(out_facts, f"{kind}_{cell}_{h}.json"),
                            {"kind": kind, "cell": str(cid[0]), "extra": repr(extra), "versions": cid[2],
                             "data": data})
-    plancache.PlanCache.store = store
+    plancache.PlanCache.store = _recording_store(orig_store, made)
     roads._facts_store = facts
 
     if a.online:            # (the server's main process downloads the airports table; the workers read the copy)
