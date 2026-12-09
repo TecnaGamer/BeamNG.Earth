@@ -63,6 +63,7 @@ Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_chec
 - **The map's day/night badge and the air traffic night fallback may now follow the local sun more closely** when no time zone is set (they used the clock as if it were UTC). Not confirmed in the game yet.
 
 ### Fixed
+- **Polish roundabout signs should stay clear of the pavement.** The server checks the shared yield and roundabout post against the road edges. Changes to the Mapillary token in Settings take effect for all tiles after the world server restarts. In-game placement still needs a driving check.
 - **Reloading the mod (Ctrl+L), turning weather off, or opening the 3D map in a storm should no longer dim the sky a second time or overwrite a lighting value you changed yourself.** The weather lighting is only put back when it is still the value the mod wrote. Covered by mod unit tests; not confirmed in the game yet.
 
 ### Known issues

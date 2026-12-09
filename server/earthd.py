@@ -2960,7 +2960,7 @@ class Server:
                                      urban_fn=self.surface.urban if getattr(self.surface, "urban", None) else None,
                                      widths=self.road_widths, left_hand=self.left_hand(anchor))
 
-    def build_signs_tile(self, aid, tx, ty):
+    def build_signs_tile(self, aid, tx, ty, replacements=()):
         """signstream.build_tile: the highway signs of road tile (tx, ty) of anchor aid (its roads are with the mod
         already), or None. Worker threads (signstream.Tracker)."""
         anchor = self.anchors.get(aid)
@@ -2972,22 +2972,23 @@ class Server:
             return None
         if self.sign_pool is not None:
             try:
-                return Server._signs_in_pool(self, aid, anchor, tx, ty)
+                return Server._signs_in_pool(self, aid, anchor, tx, ty, replacements)
             except poolsmod.Abandoned:
                 return None                     # (a teleport left its anchor)
-        return Server._signs_here(self, aid, anchor, tx, ty)
+        return Server._signs_here(self, aid, anchor, tx, ty, replacements)
 
-    def _signs_in_pool(self, aid, anchor, tx, ty):
+    def _signs_in_pool(self, aid, anchor, tx, ty, replacements=()):
         """build_signs_tile in the sign process (pools.Abandoned when a teleport leaves aid while it is queued)."""
         st = Server.stale_of(self, anchor)      # (an older version's signs with its roads, where there are)
         return poolsmod.result_running(self.sign_pool.submit(
             revisitmod.StaleJob(blockworker.signs_tile, st) if st else blockworker.signs_tile,
             aid, anchor.lat, anchor.lon, anchor.zooms[0], tx, ty, self.out_dir,
             self.vfs_dir, self.left_hand(anchor), self.mph(anchor), self.country(anchor), dirsignsmod.enabled(self),
-            roadsignsmod.enabled(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self)),
+            roadsignsmod.enabled(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self),
+            *((replacements,) if replacements else ())),
             ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, aid))
 
-    def _signs_here(self, aid, anchor, tx, ty):
+    def _signs_here(self, aid, anchor, tx, ty, replacements=()):
         """build_signs_tile in this process (no sign process)."""
         g = self.grader_for(anchor)
         zoom = anchor.zooms[0]
@@ -3005,7 +3006,7 @@ class Server:
         return signstream.build_tile(self.mapdata, anchor.frame, aid, tx, ty, elev, self.out_dir, self.vfs_dir,
                                      urban, self.road_widths, self.left_hand(anchor), self.mph(anchor),
                                      self.country(anchor), dirsignsmod.enabled(self), roadsignsmod.enabled(self),
-                                     designsmod.enabled(self.dej_on), towns)
+                                     designsmod.enabled(self.dej_on), towns, replacements)
 
     def build_sky_tile(self, aid, ux, uy):
         """buildings.skyline_tile: a skyline (render-only) tile of anchor aid, or None (its cells not at hand: asked
@@ -3328,7 +3329,7 @@ class Server:
             "/temp/beamngEarth/stale_scratch", self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
             self.buildings, lh, mph, self.anchor_q(anchor), self.gas_stations, buried, lamps, country,
             Server.pole_profile(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self),
-            Server.wear_arg(self, (gx, gy), local_skin=local_skin)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
+            Server.wear_arg(self, (gx, gy), local_skin=local_skin), roadsignsmod.enabled(self)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
         return bool(got and got.get("content") and got.get("skin"))
 
     def build_roads_geo(self, aid, gx, gy, content=True, skin=True, exact=None, local_skin=True, deck_follow=None):
@@ -3364,7 +3365,7 @@ class Server:
             self.buildings, lh, mph, self.anchor_q(anchor) if skin else None, self.gas_stations, buried, lamps,
             country, content, skin, exact, Server.pole_profile(self), designsmod.enabled(self.dej_on),
             Server.towns_enabled(self), Server.wear_arg(self, (gx, gy), local_skin=local_skin, delivery=True),
-            *((deck_follow,) if deck_follow else ()))
+            roadsignsmod.enabled(self), *((deck_follow,) if deck_follow else ()))
         t0, waited = time.perf_counter(), []
         try:
             res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: Server.is_abandoned(self, aid)
@@ -3431,7 +3432,7 @@ class Server:
                                             md=self.mapdata.versions(buildings=bool(self.buildings)),
                                             models_dir=self.root, pole_profile=Server.pole_profile(self),
                                             de_junctions=designsmod.enabled(self.dej_on),
-                                            towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self),
+                                            towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self), rsigns=roadsignsmod.enabled(self),
                                             rules=Server.ground_rules(self),
                                             cache_dir=getattr(self.mapdata, "cache_dir", None))
 
@@ -3492,7 +3493,7 @@ class Server:
             blockworker.prebuild_geo, gx, gy, gzoom, scratch, self.buildings, lh, mph, self.gas_stations, buried,
             lamps, country, "/temp/beamngEarth/areas_scratch", pole_profile=Server.pole_profile(self),
             wait_gaps=fast is not None, de_junctions=designsmod.enabled(self.dej_on),
-            towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self)), timeout)
+            towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self), rsigns=roadsignsmod.enabled(self)), timeout)
 
     LATE_TIMEOUT_S = 1200.0         # s a late build may take (its process waits for the lidar it lacks itself)
 
@@ -3556,7 +3557,7 @@ class Server:
                 blockworker.prebuild_geo, gx, gy, gzoom, os.path.join(self.root, "late_scratch"), self.buildings, lh,
                 mph, self.gas_stations, buried, lamps, country, "/temp/beamngEarth/late_scratch",
                 pole_profile=Server.pole_profile(self), wait_gaps=True, de_junctions=designsmod.enabled(self.dej_on),
-                towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self))
+                towns_on=Server.towns_enabled(self), wear=Server.wear_arg(self), rsigns=roadsignsmod.enabled(self))
         else:
             fut = self.late_pool.submit(blockworker.late_plan, *item[1:4])
         try:
@@ -3608,7 +3609,7 @@ class Server:
                 self.vfs_dir, self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
                 self.buildings, self.left_hand(anchor), self.mph(anchor), self.anchor_q(anchor),
                 self.gas_stations, self.buried(anchor), self.lamp_region(anchor), self.country(anchor), Server.pole_profile(self, anchor),
-                designsmod.enabled(self.dej_on), Server.towns_enabled(self), Server.wear_arg(self))
+                designsmod.enabled(self.dej_on), Server.towns_enabled(self), Server.wear_arg(self), roadsignsmod.enabled(self))
             try:
                 # bounded: a worker that never answered held this thread and its roads.Tracker slot for good (4
                 # slots: four hung tiles and no road tile ever again, the loading line at "roads & buildings 0/26")
@@ -4023,6 +4024,10 @@ class Server:
             except Exception as ex:
                 log.warning("golf: tile %s_%s: %s: %s", tx, ty, type(ex).__name__, ex)
         import radars
+        if roadsignsmod.enabled(self):
+            import plsigns
+            props = plsigns.road_layer(anchor.frame, box, near_roads, elev, self.mapdata, props, guardrail_rows,
+                                       urban, self.road_widths, self.left_hand(anchor), self.mph(anchor))
         radar_props, speed_traps = radars.tile_rows(anchor.frame, box, self.mapdata, elev, self.road_widths, urban)
         if radar_props:
             props = (props or []) + radar_props
@@ -11195,7 +11200,13 @@ class Connection:
                 self.signs.refresh()
         elif kind == "road_signs":              # the settings page's switch: the sign tiles again, with or without
             if self.s.set_rsigns(msg.get("on")):
-                self.signs.refresh()
+                if roadsignsmod.ON:
+                    for conn in getattr(self.s, "connections", ()) or (self,):
+                        conn.roads.close()
+                        conn.roads = road_tracker(conn)
+                        conn.signs.refresh()
+                else:
+                    self.signs.refresh()
         elif kind == "town_signs":              # the settings page's switch: the road and sign tiles again, with or without
             if self.s.set_towns(msg.get("on")):
                 self.roads.close()
@@ -13705,6 +13716,9 @@ async def main_async(args, restart=None):
                  {4: "one each for the blocks, the road tiles and the far tiles",
                   2: "one for the road tiles; the blocks and the far tiles in the server's own"}.get(
                       procs, "none: everything in the server's own process"))
+    import plmapillary
+    plmapillary.START_TOKEN = plmapillary.read_profile_token(args.user_dir)
+    worker_init = functools.partial(blockworker.init, mapillary_token=plmapillary.token())
     ctx = multiprocessing.get_context("spawn") if args.block_process == "on" and procs > 1 else None
     if ctx is not None and procs > 2:
         for lane in (LANE_REQUEST, LANE_PREFETCH):
@@ -13724,7 +13738,7 @@ async def main_async(args, restart=None):
             block_pools.append((v2_pool(
                 "block", prefetch_procs() if lane == LANE_PREFETCH else 1,
                 v2host.P1 if lane == LANE_PREFETCH else v2host.P0, "block-ahead" if lane == LANE_PREFETCH else "block-req",
-                mp_context=ctx, initializer=blockworker.init,
+                mp_context=ctx, initializer=worker_init,
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on",
@@ -13735,7 +13749,7 @@ async def main_async(args, restart=None):
         if args.near_visual == "detail" and photo_process():
             # requested blocks' photos and stand-ins in a process of their own (Server._base_process / _stand_in)
             photo_pool = poolsmod.RespawningPool(
-                "photo", 1, mp_context=ctx, initializer=blockworker.init,
+                "photo", 1, mp_context=ctx, initializer=worker_init,
                 initargs=(args.cache_dir, args.offline, args.roads == "on",
                           args.grading == "on" and args.roads == "on",
                           args.road_widths == "on" and args.roads == "on", args.surface == "on", None,
@@ -13747,7 +13761,7 @@ async def main_async(args, restart=None):
         # server is over its memory limit, pools.RespawningPool._admit. Never the block lanes, the road tiles, the
         # photos or the late pool: the player's own blocks and the roads under the car wait for those (the late pool:
         # a short-seat block's rebuild a request can join, a live road geotile's retry; Codex r248b P1-3))
-        far_kw = dict(mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
+        far_kw = dict(mp_context=ctx, initializer=worker_init, over_limit_gate=True,
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
@@ -13767,7 +13781,7 @@ async def main_async(args, restart=None):
     road_pool = None
     if ctx is not None and args.roads == "on" and args.road_processes > 0:
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
-            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, mp_context=ctx, initializer=blockworker.init,
+            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, mp_context=ctx, initializer=worker_init,
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
@@ -13778,7 +13792,7 @@ async def main_async(args, restart=None):
     if road_pool is not None:
         def make_fast_pool(n):          # (the saved areas' fast mode: Server.fast_precache)
             return poolsmod.RespawningPool(
-                "fast pre-cache", n, mp_context=ctx, initializer=blockworker.init,
+                "fast pre-cache", n, mp_context=ctx, initializer=worker_init,
                 initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                           args.surface == "on", None, logging.getLogger().level,
                           args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
@@ -13786,7 +13800,7 @@ async def main_async(args, restart=None):
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
         far_bld_pool = poolsmod.RespawningPool(   # far building tiles (blockworker.far_buildings_tile)
-            "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
+            "far building", 1, mp_context=ctx, initializer=worker_init, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
@@ -13794,7 +13808,8 @@ async def main_async(args, restart=None):
     if road_pool is not None and not compact and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
         late_pool = poolsmod.RespawningPool(
-            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
+            "late", latework.processes(), mp_context=ctx,
+            initializer=functools.partial(blockworker.init_late, mapillary_token=plmapillary.token()),
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,

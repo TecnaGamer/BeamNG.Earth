@@ -190,6 +190,8 @@ def value(settings, sid):
     value that is not a boolean ("maybe", "yes") keeps the default, on."""
     if not isinstance(settings, dict):
         settings = {}
+    if sid == "roadSigns" and settings.get("expPlRoadSigns") is True:
+        return True  # Preserve the old Polish-signs selection until the game next saves.
     version = file_version(settings)
     if sid in DEFAULT_ON:
         if version < DEFAULT_ON_SINCE[sid]:

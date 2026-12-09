@@ -1,0 +1,23 @@
+Polish traffic sign faces from Wikimedia Commons
+https://commons.wikimedia.org/wiki/Category:SVG_road_signs_in_Poland
+
+C-9 by odder. The rasterised DDS face and model ship under CC BY-SA 2.5
+in cc-by-sa-2.5/ with their own NOTICE.md.
+https://commons.wikimedia.org/wiki/File:PL_road_sign_C-9.svg
+https://creativecommons.org/licenses/by-sa/2.5/
+
+B-18-3.5t is CC0. The other bundled originals are listed as public domain on their individual file pages.
+The source distribution includes tools/sign_art/pl/sources.json with per-file credits and SHA-256 checksums.
+
+The optional C-18 and C-19 models use rasterised versions of artwork by Harry-C under CC BY 3.0.
+https://commons.wikimedia.org/wiki/File:PL_road_sign_C-18.svg
+https://commons.wikimedia.org/wiki/File:PL_road_sign_C-19.svg
+https://creativecommons.org/licenses/by/3.0/
+
+Road sign positions from © OpenStreetMap contributors and Mapillary (https://www.mapillary.com/).
+Both derived layers are distributed under ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/).
+The Wrocław inventory was obtained from Urząd Miejski Wrocławia on 19 November 2026.
+BeamNG.Earth filtered and reformatted it. Urząd Miejski Wrocławia bears no responsibility
+for its processing, further distribution or use.
+Spatial filter: Państwowy Rejestr Granic, Główny Urząd Geodezji i Kartografii.
+See server/data/pl_signs/NOTICE.md in the companion server for dataset details.
