@@ -168,12 +168,14 @@ class StandalonePathsTest(unittest.TestCase):
                                 group=np.full(2, vegetation.G_SHRUB))
         blockers = [(xy, w / 2) for _, xy, w, _ in self.parts(f)]
         self.assertEqual(vegetation._off_paths(items, FRAME, blockers).tolist(), [False, True])
-        on = vegetation.Vegetation(None, "cache").dir
+        from test_vegetation import FakeMapData, KEY
+        md = FakeMapData()
+        on = vegetation.Vegetation(md, "cache")._path(KEY.x, KEY.y)
         with patch.dict(os.environ, BNE_STANDALONE_PATHS="off"):
             paintlist.clear()
             np.testing.assert_array_equal(surface.photo_roads(rgb, FRAME, 0, 0, 32, [f]), rgb)
             np.testing.assert_array_equal(surface.paint_roads(lawn, LAT + y / M_LAT, LON + x / M_LON, [f], 1.), lawn)
-            self.assertNotEqual(vegetation.Vegetation(None, "cache").dir, on)
+            self.assertNotEqual(vegetation.Vegetation(md, "cache")._path(KEY.x, KEY.y), on)
 
     def test_tree_on_a_promenade_removed_by_cell_builder(self):
         from test_vegetation import FakeMapData, KEY
@@ -217,11 +219,13 @@ class StandalonePathsTest(unittest.TestCase):
             with revisit.scope() as attempt:
                 provisional = veg.cell(KEY)
             self.assertFalse(attempt.complete)
-            self.assertFalse(veg.ready(KEY))
+            self.assertTrue(veg.is_short(KEY))
             self.assertFalse(cache_path.exists())
 
             neighbour_ready = True
-            complete = veg.cell(KEY)
+            with patch.object(vegetation, "SHORT_RETRY_S", -1.):
+                self.assertFalse(veg.ready(KEY))
+                complete = veg.cell(KEY)
             self.assertEqual(np.count_nonzero(provisional.kind == vegetation.KIND_TREE),
                              np.count_nonzero(complete.kind == vegetation.KIND_TREE) + 1)
             self.assertTrue(cache_path.is_file())

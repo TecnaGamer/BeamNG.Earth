@@ -68,6 +68,7 @@ import errno  # noqa: E402
 import glob  # noqa: E402
 import functools  # noqa: E402
 import itertools  # noqa: E402
+import jobtrace  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import logging  # noqa: E402
@@ -3340,6 +3341,7 @@ class Server:
         # (an anchor shown from an older version: that version's content and skin, or nothing yet (None: asked again),
         # never the current one's beside it: Connection.stale_run)
         st = Server.stale_of(self, anchor)
+        jst = jobtrace.ON and bool(st)      # (BNGE_JOBTRACE: st is the stage sums past a slow tile, below)
         job = revisitmod.StaleJob(blockworker.roads_geo, st, only=True) if st else blockworker.roads_geo
         lh, mph, buried, lamps, country, gzoom = self.geo_rules(gx, gy)
         pending = getattr(anchor, "short_geo", None)
@@ -3409,6 +3411,11 @@ class Server:
                     pending.popitem(last=False)
             else:
                 pending.pop((gx, gy), None)
+        if jobtrace.ON:     # (BNGE_JOBTRACE: this tile's result, its passes' digests)
+            jobtrace.roadgeo(res, aid, gx, gy, stale=jst, swap=getattr(anchor, "swap_gate", None) is not None,
+                             late=pool is not self.road_pool, content=content, skin=skin, exact=exact,
+                             queue=waited[0] if waited else 0.0, wall=time.perf_counter() - t0,
+                             vfs_dir=self.vfs_dir, out_dir=self.out_dir)
         return res
 
     def geo_content_key(self, gx, gy):
@@ -4324,6 +4331,8 @@ class Server:
                 if again:
                     log.info("osm fuel: cell %s brought %d stations: road tiles %s again", k, len(rows), sorted(again))
                     roads.again(again)
+                    if jobtrace.ON:     # (BNGE_JOBTRACE: tiles built again, and why)
+                        jobtrace.emit("invalidate", cause="fuel", n=len(again), geo=bool(geo))
 
     def keep_fuel_pads(self, pads):
         """Keep the road tile's pads and refresh the material layers of the affected blocks."""
@@ -13894,6 +13903,8 @@ async def main_async(args, restart=None):
     memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool]
                            for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p])])
     memwatchmod.start()
+    if jobtrace.ON:     # (BNGE_JOBTRACE: this process's memory census, a "mem" record every jobtrace.CENSUS_S)
+        jobtrace.census_start(server)
     server.boost_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus)
                          if getattr(args, "load_boost", "on") == "on" else None)
     # (a driving player's catch-up lends less: half the game's cores for the whole of a 150 mph drive took its frame
@@ -14241,9 +14252,11 @@ def prune_own_caches(cache_dir, started=None):
                 log.info("cache: %s: %d older version folders removed (%.2f GB)", sub, n, freed / 1e9)
         except Exception as e:
             log.warning("cache: %s's older versions not removed: %s", sub, e)
-    try:        # (past endpoint sessions' lake cells and lidar fits: each start keys its own; round 2 #17)
+    try:        # (past endpoint sessions' lake cells, lidar fits and tree cells: each start keys its own; round 2 #17)
         n, freed = cachemod.prune_endpoint_namespaces([os.path.join(cache_dir, "seacarve"),
-                                                       os.path.join(cache_dir, "roadz")], revisitmod.endpoint_token())
+                                                       os.path.join(cache_dir, "roadz"),
+                                                       os.path.join(cache_dir, "vegetation")],
+                                                      revisitmod.endpoint_token())
         if n:
             log.info("cache: %d past endpoint sessions' folders removed (%.2f GB)", n, freed / 1e9)
     except Exception as e:

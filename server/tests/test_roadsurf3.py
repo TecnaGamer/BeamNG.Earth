@@ -366,6 +366,149 @@ class SurfacePartition(unittest.TestCase):
             self.assertAlmostEqual(areas(g)[inside].sum(), 20.*expected, places=7)
         self.assertAlmostEqual(mesh["v"][mesh["tri"][mesh["owner"] == -1], 1].max(), 4.8)
 
+    def test_parallel_carriageway_beside_an_event_keeps_its_lanes(self):
+        # tq391 (I-270 local / express at study-express): a lane event on the express carriageway (outline y -3 .. 6,
+        # x 0 .. 100), its main line through it; the local carriageway (half width 5) runs beside it, its line 3 m
+        # outside the piece's edge (within ROAD_CLEAR x its half width) but never on the piece. Its lanes stay
+        # (trimmed at the piece's edge: no double surface); a ramp that leaves the main line inside the piece and
+        # runs beside it is still left out there (the piece's lanes are its own: no doubled band).
+        rows, bounds = piece(kinds=(1, 1))
+        base = [(np.array([[-100., 1.5], [200., 1.5]]), 4.5),                  # the express main line
+                (np.array([[-100., -6.], [200., -6.]]), 5.0)]                   # the local carriageway
+        on = (np.array([[40., 8.5], [200., 8.5]]), 3.0)                         # the ramp's part beside the piece
+        cases = {
+            "one way": base + [(np.array([[30., 3.], [40., 8.5], [200., 8.5]]), 3.0)],
+            "two ways": base + [(np.array([[30., 3.], [40., 8.5]]), 3.0), on],
+            # (a third way where the two meet: a fork; and a bend over 45 degrees there: Codex r2)
+            "fork": base + [(np.array([[30., 3.], [40., 8.5]]), 3.0), on, (np.array([[40., 8.5], [40., 60.]]), 3.0)],
+            "bend": base + [(np.array([[36., 1.], [40., 8.5]]), 3.0), on],
+            # (a connector far past the piece joining the ramp's end to the local carriageway's: the local lanes
+            # stay the local road's, in every tile, whether it holds the connector or not; Codex r2)
+            "far connector": base + [(np.array([[30., 3.], [40., 8.5]]), 3.0), on,
+                                     (np.array([[200., 8.5], [230., 8.5], [245., 1.], [230., -6.], [200., -6.]]), 3.0)],
+        }
+        for name, roads in cases.items():
+            with self.subTest(name):
+                self._parallel_case(rows, bounds, roads)
+
+    def _parallel_case(self, rows, bounds, roads):
+        g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))], roads=roads))
+        self.assertEqual(g["kept"], [0])
+        v, tri, owner = g["mesh"]["v"], g["mesh"]["tri"], g["mesh"]["owner"]
+        a, b, c = v[tri[:, 0]], v[tri[:, 1]], v[tri[:, 2]]
+
+        def cover(x, y):
+            d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+            u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+            w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
+            return owner[(u >= 0) & (w >= 0) & (1 - u - w >= 0)]
+
+        for x in np.arange(5.37, 95., 7.3):
+            for y in np.arange(-10.83, 11., 0.71):
+                who = cover(x, y)
+                self.assertLessEqual(len(who), 1, (x, y, who))            # one surface
+                if y < -3.:
+                    self.assertEqual(list(who), [-2], (x, y))            # the local lanes are there
+                elif y < 6.:
+                    self.assertEqual(list(who), [0], (x, y))             # the event's own
+                elif x > 45.:
+                    self.assertEqual(len(who), 0, (x, y, who))           # the ramp's mapped line: left out
+
+    def test_ramp_meeting_the_piece_at_an_angle_keeps_its_lanes_up_to_the_piece(self):
+        # tq391 (study-express B / D): a ramp whose line enters the piece through its side at an angle (not through an
+        # end row) was cut square where its line entered the outline widened by ROAD_CLEAR x its half width: the
+        # wedge of its own lanes between that cut and the piece's edge was left bare. The ramp's strip now goes on
+        # until the piece holds its whole width (the partition trims it at the piece: one surface). Codex r1 / r2:
+        # the same with the ramp mapped as two ways (split anywhere: on the widened outline, at a gentle bend, parts in
+        # either order) and with another piece's end row (one that does not carry the ramp, as a neighbouring tile
+        # may hold) crossing the ramp in the wedge. (A side merge closing in slower than 1:20, e.g. 1:25, keeps its
+        # wedge: a documented residual, the price of leaving offset bands out.)
+        main = (np.array([[-100., 1.5], [300., 1.5]]), 4.5)
+        merge = np.array([[10., 30.], [70., 1.5]])
+        u = (merge[1] - merge[0]) / np.hypot(*(merge[1] - merge[0]))
+        lf = np.array([-u[1], u[0]])
+        # (a piece along the ramp 20 m off it, its end row's extension crossing the ramp at x 60)
+        end = merge[0] + u * (50. / u[0]) + lf * 20.
+        s = np.arange(31) * 2.
+        far_rows = np.c_[s, (end - u * (60. - s[:, None]))]
+        far = (far_rows, np.tile([5., 1.5, -2.], (31, 1)), (1, 1))
+        two = [np.array([[10., 30.], [57., 7.675]]), np.array([[57., 7.675], [70., 1.5]])]
+        on_outline = [np.array([[10., 25.15], [50., 9.15]]), np.array([[50., 9.15], [70., 1.15]])]
+        bend = [np.array([[10., 30.], [55., 8.6]]), np.array([[55., 8.6], [70., 1.]])]
+        cases = {"merge": ([merge], [], False),
+                 "diverge": ([np.array([[35., 1.5], [95., 30.]])], [], False),
+                 "two ways": (two, [], False),
+                 "two ways, reversed order": (two[::-1], [], False),
+                 "split on the widened outline": (on_outline, [], False),
+                 "gentle bend at the split": (bend, [], False),
+                 "far piece": ([merge], [far], False)}
+        for name, (parts, extra, _) in cases.items():
+            with self.subTest(name):
+                rows, bounds = piece(n=51, kinds=(1, 1))                       # outline y -3 .. 6, x 0 .. 100
+                g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))] + extra,
+                                                roads=[main] + [(p, 3.5) for p in parts]))
+                self.assertEqual(g["kept"], list(range(1 + len(extra))))
+                v, tri, owner = g["mesh"]["v"], g["mesh"]["tri"], g["mesh"]["owner"]
+                a, b, c = v[tri[:, 0]], v[tri[:, 1]], v[tri[:, 2]]
+                d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+
+                def cover(x, y):
+                    u_ = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+                    w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
+                    return owner[(u_ >= 0) & (w >= 0) & (1 - u_ - w >= 0)]
+
+                bare = []
+                for p0, p1 in [(p[k], p[k + 1]) for p in parts for k in range(len(p) - 1)]:
+                    along = (p1 - p0) / np.hypot(*(p1 - p0))
+                    nrm = np.array([-along[1], along[0]])
+                    for st in np.arange(0.37, np.hypot(*(p1 - p0)) - 0.3, 0.83):
+                        for o in np.arange(-3.3, 3.31, 0.41):
+                            x, y = p0 + along * st + nrm * o
+                            who = cover(x, y)
+                            self.assertLessEqual(len(who), 1, (x, y, who))    # one surface
+                            if y > 6.05 and len(who) == 0:
+                                bare.append((round(x, 2), round(y, 2)))
+                self.assertEqual(bare, [])                                # the ramp's lanes up to the piece
+
+    def test_offset_ramp_band_split_into_ways_stays_out(self):
+        # Codex r2: a ramp mapped offset beside the piece (its outer edge over 3 m off the piece, closing in at about
+        # 0.02 m per m: a band, not an approach) and split into three ways is left out beside the piece, in either
+        # input order, and takes no pavement from the parallel road beyond it.
+        rows, bounds = piece(n=101, kinds=(1, 1))                              # outline y -3 .. 6, x 0 .. 200
+        main = (np.array([[-100., 1.5], [300., 1.5]]), 4.5)
+        side = (np.array([[-100., 14.5], [300., 14.5]]), 3.5)                 # the parallel road (11 .. 18)
+        ramp = [np.array([[0., 9.8167], [40., 8.95]]), np.array([[40., 8.95], [160., 6.35]]),
+                np.array([[160., 6.35], [190., 1.5]])]
+        for name, parts in {"in order": ramp, "reversed": ramp[::-1]}.items():
+            with self.subTest(name):
+                roads = [main, side] + [(p, 3.5) for p in parts]
+                g = roadsurf3.run_kernel(inputs([(rows, bounds, (1, 1))], roads=roads))
+                m = g["mesh"]
+                v, tri, owner = m["v"], m["tri"], m["owner"]
+                ramp_tris = tri[owner <= -3]
+                c = v[ramp_tris].mean(axis=1)
+                beside = (c[:, 0] > 50.) & (c[:, 0] < 150.) & (c[:, 1] > 6.05)
+                self.assertFalse(beside.any(), c[beside][:5])                 # the band: left out
+
+    def test_ramp_taken_at_the_end_weld_stays_out_beside_the_piece(self):
+        # a ramp that never enters the piece's outline but whose edges the branch run takes at the end weld is one
+        # the piece carries: its mapped line beside the branch lane is left out (no doubled band)
+        kinds = (1, 2, 3)
+        rows, bounds = piece(kinds=kinds, widths=(None, lambda s: 4.*quintic(s/100.), None))
+        roads = [(np.array([[80., 3.25], [250., 3.25]]), 2.75), (np.array([[80., -10.25], [250., -10.25]]), 2.75)]
+        g = roadsurf3.run_kernel(inputs([(rows, bounds, kinds)], roads))
+        m = g["mesh"]
+        tri = m["tri"][m["owner"] == -2]
+        a, b, c = (m["v"][tri[:, k]] for k in range(3))
+        d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+
+        def on_ramp(x, y):
+            u = ((b[:, 0] - x) * (c[:, 1] - y) - (b[:, 1] - y) * (c[:, 0] - x)) / d
+            w = ((c[:, 0] - x) * (a[:, 1] - y) - (c[:, 1] - y) * (a[:, 0] - x)) / d
+            return ((u >= 0) & (w >= 0) & (1 - u - w >= 0)).any()
+        self.assertFalse(on_ramp(99.27, -10.17))        # beside the branch lane: the piece's
+        self.assertTrue(on_ramp(200.13, -10.21))        # past the piece: the ramp is there
+
     def test_ramp_preserves_the_nose_and_rejoins_its_mapped_line(self):
         kinds = (1, 2, 3)
         rows, bounds = piece(kinds=kinds, widths=(None, lambda s: 4.*quintic(s/100.), None))

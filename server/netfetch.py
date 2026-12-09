@@ -41,6 +41,7 @@ user name, e-mail, machine name, location or session id is ever sent.
 """
 import collections
 import ioprofiler
+import jobtrace
 import netstate
 import email.utils
 import http.client
@@ -1975,6 +1976,12 @@ class Fetcher:
         failures must not shut another out (the status bar's town lookups and the map's search, GitHub #350).
         max_bytes: a body longer than this, on the wire or decoded, raises TooLarge (no more than one byte past it is
         read; a small document from a host we do not control: the switch file)."""
+        if jobtrace.ON:     # (BNGE_JOBTRACE: the same request, timed by host; no path, query or header written)
+            return jobtrace.net(self._get_kind, url, kind, headers, lane, max_bytes)
+        return self._get_kind(url, kind, headers, lane, max_bytes)
+
+    def _get_kind(self, url, kind, headers, lane, max_bytes):
+        """get() under its kind: a predownload quiet (its failures mark no build incomplete)."""
         if kind != "predownload":
             return self._get(url, kind, headers, lane, max_bytes)
         prev = getattr(_quiet, "on", False)

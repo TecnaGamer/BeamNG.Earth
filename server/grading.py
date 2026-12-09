@@ -27,6 +27,7 @@ and the levels <= 0 tiles only (coarser tiles sink under the block and cover far
 """
 from runtimeprofiler import step as profile_step
 import itertools
+import jobtrace
 import logging
 import math
 import os
@@ -2404,6 +2405,9 @@ def _twin_trimmed(secs):
 _UNSET = object()
 
 
+# .n: the cells this thread read as nothing (their fetch failed a moment ago, RETRY_S): a plan set made over one is not
+# kept, whichever thread planned the cell before the set was put in (_plan_set, tq390)
+_GAPS = threading.local()
 _MAKING = threading.local()     # .stack: the fault scopes of the kept answers this thread is making now (_marked)
 
 
@@ -2624,6 +2628,7 @@ class _Planner:
             return got
         if failed is not None and time.monotonic() - failed < RETRY_S:
             _note_plans(key, False)
+            _GAPS.n = getattr(_GAPS, "n", 0) + 1
             return []               # offline: no block waits on the same failing fetch again
         import xproc
         xproc.check_cancel()        # (a block / road tile of a place a teleport left: not planned for it)
@@ -2637,6 +2642,7 @@ class _Planner:
             except Exception as e:
                 log.debug("grading: cell %s's plans not made elsewhere: %s: %s", key, type(e).__name__, e)
         shared, mine = (self.shared.claim(key) if self.shared is not None else (None, False))
+        pt = None                   # (BNGE_JOBTRACE: this cell planned here, its "plan" record)
         try:
             import revisit
             # (this cell's own faults, its scope's: the planning threads of a process plan cells side by side, and
@@ -2648,6 +2654,8 @@ class _Planner:
                     revisit.fault(here=True)
             else:
                 import stackdump    # (a slow plan holds every process waiting for it: say where it waits)
+                if jobtrace.ON:
+                    pt = jobtrace.begin()
                 watch = stackdump.watch(PLAN_SLOW_S, f"cell {key}'s plans still being made after {PLAN_SLOW_S:.0f} s")
                 try:
                     # (the corrected decks within reach of the cell first: its plans' own elevation reads them while
@@ -2681,11 +2689,9 @@ class _Planner:
                 _note_plans(key, whole and known is not None and known(key))
             else:
                 _note_plans(key, whole)
-            with self.lock:
-                if whole:
-                    self.stage_short.discard(key)       # (its plans hold its roads' now: _road_stages dropped below)
-                else:
-                    self.short.add(key)
+            if not whole:
+                with self.lock:
+                    self.short.add(key)     # (whole: its stage's short mark is dropped with the stage, below)
             if not whole and revisit.SITES:
                 log.info("revisit: cell %s's plans made short: %s", key, b.why_not())
             if mine:        # (kept for later visits too when complete: nothing it read failed or was missing)
@@ -2698,8 +2704,12 @@ class _Planner:
                         self.short.add(key)
         finally:
             revisit.end(b)
-            if mine:
-                self.shared.release(key)
+            try:
+                if mine:
+                    self.shared.release(key)
+            finally:
+                if pt is not None:
+                    jobtrace.plan_end(pt, key, mine, b, locals().get("got"))
         plans, keeps, covers, opens = got[:4]
         # (plans kept without their corrected decks, a pinned bundle's: made here, from the map's road data)
         dg = got[4] if len(got) > 4 and got[4] is not None else self._cell_deck_patches(key)
@@ -2713,6 +2723,10 @@ class _Planner:
             self.opens.setdefault(key, opens)
             self.dgcells.setdefault(key, dg)
             self.__dict__.get("_road_stages", {}).pop(key, None)    # (its road stage: the plans hold it now)
+            if whole:
+                # (its stage's short mark with it, in this hold: cleared in an earlier one, a reader between them read
+                # the old short stage as complete, tq390)
+                self.stage_short.discard(key)
             self.__dict__.get("_road_kept", {}).pop(key, None)
             return self.cells[key]
 
@@ -2765,15 +2779,17 @@ class _Planner:
         with self.lock:
             memo = self.__dict__.setdefault("_road_stages", OrderedDict())
             got = memo.get(key)
+            short = key in self.stage_short     # (with the stage itself: its cell planned whole a moment later clears it)
             kl = self.__dict__.setdefault("_road_stage_locks", {}).setdefault(key, threading.Lock())
         if got is not None:
-            self._stage_read(key)
+            self._stage_read(key, short)
             return got
         with kl:
             with self.lock:
                 got = memo.get(key)
+                short = key in self.stage_short
             if got is not None:
-                self._stage_read(key)
+                self._stage_read(key, short)
                 return got
             # (one process of the run makes a cell's road stage, the others wait for it and read it: the shared plan
             # cache's stage_*, earthfast's stageshare. Each made its neighbours' stages again for its own cell's
@@ -2859,13 +2875,16 @@ class _Planner:
             got = memo.setdefault(key, got)
             while len(memo) > self.ROAD_STAGES_KEPT:
                 memo.popitem(last=False)
-        self._stage_read(key)
+            short = key in self.stage_short
+        self._stage_read(key, short)
         return got
 
-    def _stage_read(self, key):
-        """Cell key's road stage read from memory: made short of something, the reader is short too (_short_read)."""
-        with self.lock:
-            short = key in self.stage_short
+    def _stage_read(self, key, short=None):
+        """Cell key's road stage read from memory: made short of something, the reader is short too (_short_read).
+        short: its mark as read in the same hold of the lock as the stage (tq390)."""
+        if short is None:
+            with self.lock:
+                short = key in self.stage_short
         if short:
             import revisit
             revisit.fault(here=True)
@@ -2895,6 +2914,11 @@ class _Planner:
                 self._short_read((key,))
                 return got
             if staged is None and failed is not None and time.monotonic() - failed < RETRY_S:
+                # (read as nothing: the reader is short, as the one whose fetch failed (_caught); asked again after
+                # RETRY_S. A tunnel's portals graded without the cell's roads were kept as complete, tq390)
+                import revisit
+                revisit.fault(here=True)
+                _GAPS.n = getattr(_GAPS, "n", 0) + 1
                 return []
             if staged is None and self.shared is not None:
                 try:
@@ -7642,13 +7666,20 @@ class _Planner:
             self._short_read(keys)
             return hit
         got = {}
-        for key in keys:
-            # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's portals are
-            # graded by them while the cells that hold it are planned, _cell_road_plans)
-            for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
-                if roads_only and TUNNEL_TAG in fid_part:
-                    continue
-                got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+        import revisit
+        gaps = getattr(_GAPS, "n", 0)
+        # (roads_only: made short of something (a cell's road stage made short), never kept: the stage's short mark
+        # is cleared when it is made again complete or its cell planned whole, and a set kept from it was read again as
+        # complete, a tunnel portal graded on it kept and shared (tq390). Made again at each read while short: one
+        # merge a call, kept once its stages are complete. The cells' own plans' marks stay (self.short): kept)
+        with revisit.scope() as b:
+            for key in keys:
+                # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's
+                # portals are graded by them while the cells that hold it are planned, _cell_road_plans)
+                for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
+                    if roads_only and TUNNEL_TAG in fid_part:
+                        continue
+                    got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
         # in the order of their keys: grade_points' sums run in plan order, so every caller (the block, a road
         # tile, a far tile) gets the same heights at a point whatever other cells its points reached
         plans = [got[k] for k in sorted(got)]
@@ -7660,7 +7691,8 @@ class _Planner:
             # (not while a cell's fetch failed: it is asked again; the roads' plans alone: a cell's road stage is its
             # plans' roads already)
             read = self.__dict__.get("_road_kept", {})
-            if all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys):
+            if (not (roads_only and (b.n or b.lidar)) and getattr(_GAPS, "n", 0) == gaps
+                    and all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys)):
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))
                 memo[mk] = out

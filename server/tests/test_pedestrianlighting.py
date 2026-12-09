@@ -3,6 +3,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import fields
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -97,8 +98,9 @@ class PathLightingTest(unittest.TestCase):
                 with patch.object(source, "cell", side_effect=md.cell), patch.object(source, "cells", None):
                     warm = reader.cell(KEY)
                     cold = vegetation.Vegetation(source).cell(KEY)
-                for field in vars(cold):
-                    np.testing.assert_array_equal(getattr(warm, field), getattr(cold, field))
+                for field in fields(cold):
+                    np.testing.assert_array_equal(getattr(warm, field.name), getattr(cold, field.name))
+                self.assertEqual(warm.rs, cold.rs)
                 counts.append(np.count_nonzero(warm.kind == vegetation.KIND_TREE))
             self.assertEqual(counts[0], counts[1] + 1)
             self.assertEqual(counts[0], counts[2])

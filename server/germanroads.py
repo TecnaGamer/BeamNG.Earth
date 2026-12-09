@@ -45,11 +45,14 @@ import dnp
 log = logging.getLogger("earthd.germanroads")
 
 ON = os.environ.get("BNE_DE_ROADS", "on").lower() not in ("off", "0", "false")
-VERSION = "de-roads-v3"     # (v2: parking only where it fits, the survey over the buildings' width)
+VERSION = "de-roads-v4"     # (v2: parking only where it fits, the survey over the buildings' width; v4: a bus
+# station's lane takes the survey whatever this process found, tq396: the v3 specs kept may hold either)
 ZOOM = 10
 BOX = (47.2, 5.8, 55.1, 15.1)   # south, west, north, east: Germany, so nowhere else asks for a shard
 RETRY_S = 3600                  # unreachable: asked again after this long
 MISS_TTL_S = 7 * 86400          # a shard the site did not have (404) asked again after this
+MISS_MARK = b"bnge-deroads-404\n"     # the disk copy of a 404 (an empty file is ambiguous: an older build's empty answer
+                                    # or a cut-short write, fetched again; Codex r384-vegkey r3 P1)
 MATCH_M = 7.0                   # m from a road's line to the axis: the axes' own +-3 m and the map's
 PAIRED_SLACK_M = 3.0            # m past half a divided road's median its halves still find its single axis
 REACH_MAX_M = 15.0              # m at most a road's samples look for an axis
@@ -74,7 +77,7 @@ UNPAVED_CLASSES = {"track", "unclassified", "residential"}  # the only ones the 
 DIVIDED_AXIS, CARRIAGEWAY = 1, 2      # flags: a divided road's centre axis / one of its carriageways
 
 _lock = threading.Lock()
-_state = {"cache": None, "fetcher": None, "shards": {}, "down_at": 0.0}
+_state = {"cache": None, "fetcher": None, "shards": {}, "bad": {}, "down_at": 0.0}   # (bad: (x, y) -> when unreadable)
 LOCAL = None                    # (tests: a folder of <x>/<y>.npz read instead; else BNE_DE_ROADS_DIR)
 
 
@@ -106,7 +109,8 @@ def tiles_over(south, west, north, east):
 
 
 def decode(body):
-    """The arrays of a shard's bytes ({} empty or unreadable): lat, lon (degrees), off, and the attributes."""
+    """The arrays of a shard's bytes ({} empty: none there; None unreadable): lat, lon (degrees), off, and the
+    attributes."""
     if not body:
         return {}
     try:
@@ -117,69 +121,115 @@ def decode(body):
             return d
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:
         log.warning("de roads shard unreadable: %s", e)
-        return {}
+        return None
+
+
+class _Unreadable(Exception):
+    """A shard's bytes that cannot be read: not none there (a shard is never empty)."""
 
 
 def shard(x, y):
-    """The shard of tile (x, y): {} none there, None while unreachable (the caller's build is then not kept)."""
+    """The shard of tile (x, y): {} none there (the site's 404), None while unreachable or unreadable (the caller's
+    build is then not kept). An unreadable one (a damaged or empty copy, a bad answer: never written to the disk) is
+    not remembered as none there; it is asked again after RETRY_S (Codex r384-vegkey P1: decoded as none there, cells
+    built on the class widths were kept as if Germany had no survey there)."""
     with _lock:
         got = _state["shards"].get((x, y))
+        bad = _state["bad"].get((x, y))
     if got is not None:
         return got
-    local = _local()
-    if local:
-        p = os.path.join(local, str(x), f"{y}.npz")
-        body = b""
-        if os.path.exists(p):
-            with open(p, "rb") as fh:
-                body = fh.read()
-    else:
-        body = _fetched(x, y)
-        if body is None:
-            return None
-    got = decode(body)
+    if bad is not None and time.time() - bad < RETRY_S:
+        return None
+    try:
+        local = _local()
+        if local:
+            p = os.path.join(local, str(x), f"{y}.npz")
+            got = {}
+            if os.path.exists(p):
+                with open(p, "rb") as fh:
+                    got = _decoded(fh.read())
+        else:
+            got = _fetched(x, y)
+            if got is None:
+                return None
+    except _Unreadable:
+        with _lock:
+            _state["bad"][(x, y)] = time.time()
+        return None
     with _lock:
+        _state["bad"].pop((x, y), None)
         _state["shards"][(x, y)] = got
         while len(_state["shards"]) > 32:      # (a drive's few tiles; a long one forgets the oldest)
             _state["shards"].pop(next(iter(_state["shards"])))
     return got
 
 
+def _decoded(body):
+    """decode(body) of a shard's bytes, _Unreadable when empty or unreadable."""
+    got = decode(body) if body else None
+    if not got:
+        raise _Unreadable()
+    return got
+
+
+def _cache_path(x, y):
+    cache = _state["cache"]
+    return os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz") if cache else None
+
+
 def _fetched(x, y):
-    """The shard's bytes from the disk cache or the site, b"" none there, None unreachable."""
+    """The shard's arrays from the disk cache or the site, {} none there (a 404: MISS_MARK on the disk), None
+    unreachable; _Unreadable: the copy on the disk and the site's answer cannot be read. A damaged copy on the disk is
+    fetched again and written over (atomically, never removed: another process may have just written a good one)."""
     import netfetch
     import railtags
-    cache, fetcher = _state["cache"], _state["fetcher"]
-    path = os.path.join(cache, "pagesdata", "deroads", f"{x}_{y}.npz") if cache else None
-    stale_miss = False
+    fetcher = _state["fetcher"]
+    path = _cache_path(x, y)
+    stale_miss = damaged = False
     if path and os.path.exists(path):
         try:
-            stale_miss = os.path.getsize(path) == 0 and time.time() - os.path.getmtime(path) > MISS_TTL_S
-            if not stale_miss:
-                with open(path, "rb") as fh:
-                    return fh.read()
+            with open(path, "rb") as fh:
+                data = fh.read()
+            if data == MISS_MARK:
+                stale_miss = time.time() - os.path.getmtime(path) > MISS_TTL_S
+                if not stale_miss:
+                    return {}
+            else:
+                return _decoded(data)       # (empty: _Unreadable, fetched again)
+        except _Unreadable:
+            damaged = True
         except OSError:
             pass
+    unreachable = _Unreadable() if damaged else None
     if fetcher is None:
-        return b""
+        if damaged:
+            raise unreachable
+        return {}
     # (a "none there" answer past MISS_TTL_S stays the answer while the site cannot be asked: stale-if-error, its failure
     # faults no build, netfetch.stale_ok; without one, offline is today's estimates and the build is not kept)
     if time.time() - _state["down_at"] < RETRY_S:
-        return b"" if stale_miss else None
+        if damaged:
+            raise unreachable
+        return {} if stale_miss else None
     try:
         with netfetch.stale_ok(stale_miss):
             body = fetcher.get(f"{railtags.PAGES}/deroads/{x}/{y}.npz", kind="demand").body
+        got = _decoded(body)            # (an empty or unreadable answer: not kept, _Unreadable)
     except netfetch.NotFound:
-        body = b""
+        body, got = MISS_MARK, {}
+    except _Unreadable:
+        raise
     except Exception as e:
         log.debug("de roads shard %s %s: %s: %s", x, y, type(e).__name__, e)
         _state["down_at"] = time.time()
-        return b"" if stale_miss else None
+        if damaged:
+            raise unreachable
+        return {} if stale_miss else None
     if path:
         import pagesdata
         os.makedirs(os.path.dirname(path), exist_ok=True)
         pagesdata.write_atomic(path, body)      # (a name of this process and thread's own)
-    return body
+    return got
 
 
 def _segments(d):
@@ -434,7 +484,9 @@ def adjust_specs(feats, specs):
         if (lanes and sp.cls in LANE_CLASSES and not sp.link
                 and roads._osm(feats, "lanes", i, *roads.OSM_LANES) is None):
             new = new._replace(lanes=int(lanes))
-        if surf and roads._map_surface_value(feats, i) is None:
+        # (the map's own value, kept on feats: not _map_surface_value, whose bus-station lanes are this process's
+        # busstations.PASSAGE_IDS, keyed by nothing of the remembered specs; tq396)
+        if surf and roads._map_surface_values(feats)[i] is None:
             kind = roads.surface_kind(sp.cls, surf)
             unpaved = kind not in roads.BUILT
             if kind != sp.kind and not (unpaved and (sp.urban or sp.cls not in UNPAVED_CLASSES)):
