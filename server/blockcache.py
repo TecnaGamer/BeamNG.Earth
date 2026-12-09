@@ -164,7 +164,12 @@ _ENV_IGNORED = frozenset({
     "BNGE_STALE_ANY_SWITCHES",
     # (tq384 stage 0's opt-in job trace and its run id: records only, jobtrace.py; through BNGE_SERVER_ENV too, env_key)
     "BNGE_JOBTRACE", "BNGE_JOBTRACE_RUN",
+    # (tq408's opt-in short-retry climb, roads.SHORT_CLIMB: when a short road tile is built again, never what; through
+    # BNGE_SERVER_ENV too, env_key)
+    "BNGE_SHORT_CLIMB",
 })
+# Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
+_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB"})
 
 _code = []
 _lock = threading.Lock()
@@ -212,6 +217,8 @@ def env_key():
         if k.startswith("BNGE_") and k not in _ENV_IGNORED:
             if k == "BNGE_SERVER_ENV":
                 v = jobtrace.strip_server_env(v)
+                if v is not None:
+                    v = " ".join(t for t in v.split() if t.partition("=")[0].upper() not in _SERVER_ENV_ROUTE) or None
                 if v is None:
                     continue
             out.append((k, v))

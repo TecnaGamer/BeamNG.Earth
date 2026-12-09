@@ -43,6 +43,16 @@ BeamNG.Earth uses that:
   removal does today. Unit-tested only (mod/tests/test_propdistance.lua, test_settings.lua); not yet tested in game:
   its frame-time and memory cost are unmeasured.
 
+### Server switch: `BNGE_SHORT_CLIMB` (opt-in, tq408 slice A, 2026-12-08)
+- `BNGE_SHORT_CLIMB=1` in the server's environment (or the launcher's `BNGE_SERVER_ENV`): a road tile whose short
+  result is the 3rd or later in a row with the very same result (`roads._short_identity`: asked parts, each part's
+  `h` and whole/short, exact names, deck hash, deck follow) waits 120 s from that result before its next try, not
+  12/24/48/96 s. Never longer than the stock cap; what a build makes or sends does not change, only when a short tile
+  is built again. Off by default; off keeps no state (`GeoTracker.ident` absent) and is the old code path.
+- Scheduling only: in no cache key (`blockcache._ENV_IGNORED`, stripped from `BNGE_SERVER_ENV`'s key). A tile the
+  mod's deck guard waits on never climbs, and a climbed tile it starts waiting on gets its stock deadline back first.
+  Unit-tested only (server/tests/test_short_climb408.py); the live A/B gate (tq384 FINAL A6) has not run.
+
 ## Data credits overlay (user, 2026-10-10)
 Small, unobtrusive text in a screen corner (default bottom-left, semi-transparent, ~11 px, no
 window chrome; corner, size and on/off in the settings page; on by default because CC BY and

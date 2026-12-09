@@ -16557,11 +16557,40 @@ SHORT_RETRY_MAX_S = 120
 # mod reports no skin it failed to apply, roads.lua onSkin; the identical short retries were the only way back), then
 # no more: before, it went at every retry, every 2 min for good.
 SKIN_SAME_RESENDS = 2
+# (tq408 slice A, opt-in BNGE_SHORT_CLIMB=1, read at import; off: no state, every wait as above) a tile whose short
+# result is the SHORT_CLIMB_N-th or later in a row with the very same identity (_short_identity) waits
+# SHORT_RETRY_MAX_S from that result, not short_retry_s(n): the same bytes again at 12, 24, 48, 96 s were CPU for
+# nothing (tq384's traces). Never longer than the cap; only when a short tile is built again changes, never what a
+# build makes or sends (scheduling only: in no key, blockcache._ENV_IGNORED). GeoTracker._short_climb.
+SHORT_CLIMB = os.environ.get("BNGE_SHORT_CLIMB", "").strip().lower() in ("1", "on", "yes", "true")
+SHORT_CLIMB_N = 3
 
 
 def short_retry_s(n):
     """s (an int) before a road tile built short n times in a row is built again (GeoTracker._built)."""
     return min(SHORT_RETRY_MAX_S, SHORT_RETRY_S << min(max(int(n), 1) - 1, 16))
+
+
+def _short_identity(res, content, skin, make):
+    """(tq408) A road geotile result's identity for SHORT_CLIMB, or None (no identity: the count is dropped): what was
+    asked; per asked part its "h" and whether it is whole (a "complete" other than False: blockworker sets only
+    complete=False, and a cached whole skin has none, Codex r3); the exact parts' names, exact_short, the deck's hash
+    and its deck_follow. An asked content or skin that did not come back, or without an h: None."""
+    def part(asked, got, at):
+        if not asked:
+            return None, None
+        info = got[at] if isinstance(got, (tuple, list)) and len(got) > at else None
+        if not isinstance(info, dict) or info.get("h") is None:
+            raise LookupError
+        return info["h"], info.get("complete") is not False
+    try:
+        ch, cc = part(content, res.get("content"), 2)
+        sh, sc = part(skin, res.get("skin"), 1)
+    except LookupError:
+        return None
+    exact = tuple(sorted(res.get("exact") or ())) if make is not None else None
+    return (bool(content), bool(skin), make is not None, ch, cc, sh, sc, exact, bool(res.get("exact_short")),
+            res.get("exact_deck_hash"), res.get("deck_follow"))
 
 
 TILE_STUCK_S = 90.0             # s a road tile's build may take before the log says it may be stuck
@@ -17062,6 +17091,8 @@ class GeoTracker:
             self.skin_same = {}
             self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
             self.short_due = {}
+            if "ident" in self.__dict__:
+                self.ident = {}
             self.need = {}
             self.deck_retried = set()
             self.__dict__.pop("tile_gen", None)
@@ -17078,6 +17109,8 @@ class GeoTracker:
         # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)
         retried = self.__dict__.setdefault("deck_retried", set())
         for k in getattr(self, "deck_first", None) or ():
+            if SHORT_CLIMB:
+                self._short_unclimb(k)
             if k not in retried and self.retry.get(k, 0.) > now:
                 self.retry.pop(k, None)
                 retried.add(k)
@@ -17141,11 +17174,54 @@ class GeoTracker:
         wanted_at = self.__dict__.get("wanted_at") or {}
         held = (self.sent, self.building, self.futs, self.retry, self.swap_required, self.redo,
                 set(getattr(self, "deck_first", None) or ()))
+        ident = self.__dict__.get("ident", {})
         for k in [k for k in self.short_due if wanted_at.get(k) != now and not any(k in h for h in held)]:
             self.short_due.pop(k, None)
             self.shorts.pop(k, None)
+            ident.pop(k, None)
         for k in [k for k in self.__dict__.get("shorts", ()) if k not in self.short_due]:
             self.shorts.pop(k, None)     # (a count with no deadline: none is set without the other)
+            ident.pop(k, None)
+
+    def _short_unclimb(self, k):
+        """(SHORT_CLIMB, the deck guard's loop, on_pose) a tile the mod's deck guard waits on, in a climbed wait: its
+        stock deadline back before the guard's test, so the guard's one-time bypass is spent only when stock's own
+        deadline is still ahead. Only while retry still holds the deadline the climb wrote (redo_all, a failure or a
+        drop replaced it: that one stays, Codex r3); the saved deadline is used once."""
+        ident = self.__dict__.get("ident") or {}
+        e = ident.get(k)
+        if e is None or e[2] is None:
+            return
+        if self.retry.get(k) == e[3]:
+            self.retry[k] = e[2]
+            if self.short_due.get(k) == e[3]:
+                self.short_due[k] = e[2]
+        ident[k] = (e[0], e[1], None, None)
+
+    def _short_climb(self, key, prev, res, content, skin, make, short_wait, skin_short, plain):
+        """(SHORT_CLIMB, the end of _built, this anchor's result) the tile's identity count (ident: key -> (identity,
+        results in a row, the stock deadline and the climbed one when this result climbed)); a short result that is
+        the SHORT_CLIMB_N-th identical in a row waits SHORT_RETRY_MAX_S from its own time when plain (no swap, not
+        stale, no obsolete skin, make None or "auto", content or skin asked, not a deck guard tile) and its short skin
+        owes no identical re-send (skin_same, read after _built's update). n stays stock's."""
+        if not short_wait:
+            return
+        me = _short_identity(res, content, skin, make)
+        if me is None:
+            return                      # (no identity: the count dropped, the wait stock's)
+        count = prev[1] + 1 if prev is not None and prev[0] == me else 1
+        ident = self.__dict__.setdefault("ident", {})
+        ident[key] = (me, count, None, None)
+        if count < SHORT_CLIMB_N or not plain:
+            return
+        if skin_short and self.skin_same.get(key, 0) < SKIN_SAME_RESENDS:
+            return
+        stock = short_wait[0]
+        n = self.__dict__.get("shorts", {}).get(key, 1)
+        due = stock - short_retry_s(n) + SHORT_RETRY_MAX_S     # (the instant stock took + the cap: no second read)
+        if due > stock and self.retry.get(key) == stock:
+            self.retry[key] = self.short_due[key] = due
+            ident[key] = (me, count, stock, due)
 
     def _drop_tile(self, conn, aid, k):
         import geotiles
@@ -17173,6 +17249,7 @@ class GeoTracker:
         # (its short builds in a row go with it: a later visit's first short build waits SHORT_RETRY_S, not the
         # departed tile's grown wait, and a long drive keeps no counter per tile it left)
         self.__dict__.setdefault("shorts", {}).pop(k, None)
+        self.__dict__.get("ident", {}).pop(k, None)
         # (and its short wait: a revisit before the deadline builds it at once, Codex tq205b r1 #2; a failure's
         # cooldown, set over the short deadline, stays)
         due = self.__dict__.setdefault("short_due", {}).pop(k, None)
@@ -17203,8 +17280,11 @@ class GeoTracker:
             fut.exception()  # Consume an obsolete worker error without applying its retry cooldown.
         if discarded or self.closed or fut.cancelled():
             return
+        # (SHORT_CLIMB: the tile's identity count taken out; only _short_climb, at the end, puts one back: every early
+        # return below (a failure, None, a stale result under a swap, a local swap's short result) drops it)
+        climb_prev = self.__dict__.get("ident", {}).pop(key, None) if SHORT_CLIMB else None
         s = getattr(conn, "s", None)
-        local_swap = self.swap is not None and getattr(conn, "road_patch", False)
+        local_swap =self.swap is not None and getattr(conn, "road_patch", False)
         managed = getattr(conn, "road_patch", False) or getattr(s, "roadstate", None) is not None
         stage_deck = self.swap is not None and managed
         global_gen, tile_gen = gen if isinstance(gen, tuple) else (gen, 0)
@@ -17491,6 +17571,10 @@ class GeoTracker:
                     conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if make and c is None:
             self.need[(key, aid)] = {w: v for w, v in (self.need.get((key, aid)) or {}).items() if w not in ex}
+        if SHORT_CLIMB:
+            plain = (not res.get("stale") and self.swap is None and not obsolete_skin and make in (None, "auto")
+                     and bool(content or skin) and key not in (getattr(self, "deck_first", None) or ()))
+            self._short_climb(key, climb_prev, res, content, skin, make, short_wait, skin_short, plain)
 
 
 def _geo_inline_paths(res):
