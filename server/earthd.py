@@ -5280,8 +5280,9 @@ class Server:
                         t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
                         t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731
                             g, la, lo, t.raw(la, lo))   # (the safety net's road stage, as the grading's store reads it)
-                    else:   # (no grading: the portals on the same raw ground, not the yard-levelled elev; tq410 A2)
-                        t.ends = t.raw
+                    else:   # (no grading: portals and crossing roads' reads on the store's own ground, its zoom, no
+                        # yards: blockworker.tunnel_profiles'; tq410 A2b)
+                        t.ends = t.flat = blockworker.yards_off(lambda la, lo: t.elev(la, lo))
                 cls = roadsmod.TunnelProfiles
             cs = stores[kind] = roadsmod.ChainStore(cls, cell_fn, elev, setup)
         return roadsmod.ChainView(cs, anchor.frame)

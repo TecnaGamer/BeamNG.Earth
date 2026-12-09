@@ -781,9 +781,27 @@ def plan_ahead(g, frame, cx, cy, half):
     t.start()
     return t
 
+_YARDS_OFF = threading.local()      # (yards_off: this thread's ground reads with the yards left out)
+
+
+def yards_off(fn):
+    """fn(la, lo) (a ground sampler: an elev) read with the bus stations' yards left out (_level_yards_of, this thread
+    only, for the call's length): the tunnels' own ground at its own zoom, whichever pads this process had streamed in
+    (tq410 A2b). Only for a sampler with no grader under it (its plans would be made on that ground)."""
+    def read(la, lo):
+        _YARDS_OFF.n = getattr(_YARDS_OFF, "n", 0) + 1
+        try:
+            return fn(la, lo)
+        finally:
+            _YARDS_OFF.n -= 1
+    return read
+
+
 def _level_yards_of(holder, z, la, lo):
     """z with the bus stations' yards levelled (busyard.YardGrader: the pads the road tiles kept, no map reads here);
-    holder: the worker's state or earthd.Server (its surface and DEM)."""
+    holder: the worker's state or earthd.Server (its surface and DEM). Inside yards_off: z as it is."""
+    if getattr(_YARDS_OFF, "n", 0):
+        return z
     surf = getattr(holder, "surface", None)
     if surf is None or not getattr(surf, "bus_pads", False):
         return z
@@ -4306,8 +4324,9 @@ def tunnel_profiles(aid, frame, elev, g=None):
             t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
             # (the safety net's road stage: point by point, as the grading's own store reads it)
             t.stage = lambda la, lo: gradingmod.roads_ground_points(g, la, lo, t.raw(la, lo))    # noqa: E731
-        else:       # (no grading: the portals on the same raw ground, not the store's yard-levelled elev; tq410 A2)
-            t.ends = t.raw
+        else:       # (no grading: the portals and the reads under crossing roads on the store's own ground at its own
+            # zoom, where the approaches are built, the yards left out; tq410 A2b)
+            t.ends = t.flat = yards_off(lambda la, lo: t.elev(la, lo))
     return roadsmod.ChainView(_chain_store("tunnels", roadsmod.TunnelProfiles, elev, setup), frame)
 
 
