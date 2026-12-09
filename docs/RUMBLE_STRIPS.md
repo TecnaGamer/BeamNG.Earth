@@ -6,8 +6,9 @@ BeamNG.Earth plays a recorded tyre rumble while a player's tyre touches a likely
 
 - The field recording is louder than the previous generated cue, positioned in 3D at each tyre that reaches a candidate line, and looped for as long as the tyre remains there.
 - Volume fades in on contact and fades out after leaving. A narrow contact band plus a wider release band prevents flicker at line edges.
+- Outer-line placement uses a narrow trigger band about 0.2 m outside the graph's inferred road half-width. OSM road width is only an approximation of painted-line geometry; this offset avoids the prior clearly inboard trigger.
+- Wheel positions are sampled about every 20 ms. If a tyre crosses a candidate line between samples, the crossing point is interpolated and the cue is held briefly so the fade can rise at highway speed.
 - The game-side graph check uses wheel contact positions sampled by a small player-vehicle Lua extension; no AI or other vehicles are scanned. The contact point is estimated from each wheel node and radius.
-- If a fast tyre crosses a marking between two sensor samples, the update interpolates the crossing position and plays a short held cue there instead of dropping the sound after one fade step.
 - Each sample carries its stable wheel index. A missing node leaves a gap in the indices rather than shifting the remaining tyres. Sensor startup retries after queue failure or a missing report; disabling the option unloads the vehicle sensor extension so it adds no per-frame vehicle-sampling work while off.
 - An offline test checks the disabled sensor callback does not access vehicle state. Full BeamNG profiler measurements still need an in-game run on the target build.
 - The trigger does not modify tyres, suspension, road collision or vehicle forces. It is an audio cue only.

@@ -34,6 +34,25 @@ local dividedSweep = R.contactForSample(beforePos,
   { lateral = 0.9, halfWidth = 6, oneWay = true }, nil)
 T.check(dividedSweep == nil, 'divided carriageway center is not treated as a rumble strip')
 
+-- The inferred OSM half-width approximates pavement, not the painted edge stripe. Keep edge activation just
+-- outside it and ensure neither direct contact nor a swept sample triggers a metre inboard.
+local edgeTarget = 3.8 + R.EDGE_LINE_OUTSET_M
+T.check(R.wheelLineAt(edgeTarget, 3.8, false) == 'edge',
+  'outer edge trigger follows painted line just outside inferred width')
+T.check(R.wheelLineAt(2.8, 3.8, false) == nil, 'outer edge does not activate a metre inboard')
+local edgeSweep = R.contactForSample({ x = 0, y = 0, z = 0 },
+  { lateral = 3.7, halfWidth = 3.8, oneWay = false },
+  { x = 10, y = 0, z = 0 },
+  { lateral = 4.5, halfWidth = 3.8, oneWay = false }, nil)
+T.check(edgeSweep and edgeSweep.swept and edgeSweep.line == 'edge',
+  'outer edge crossing between off-strip samples is detected')
+if edgeSweep then T.near(edgeSweep.pos.x, 3.75, 1e-6, 'edge cue interpolates at the outside trigger') end
+T.check(R.contactForSample({ x = 0, y = 0, z = 0 },
+  { lateral = 2.8, halfWidth = 3.8, oneWay = false },
+  { x = 10, y = 0, z = 0 },
+  { lateral = 3.0, halfWidth = 3.8, oneWay = false }, nil) == nil,
+  'ordinary inboard travel does not create an outer-edge swept contact')
+
 local state = { started = false, inFlight = false, attempts = 0, retryAt = 0, deadline = 0 }
 local attempts = 0
 local failedQueue = R.advanceSensorStart(state, 0, function() attempts = attempts + 1; return false end)

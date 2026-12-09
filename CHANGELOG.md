@@ -8,6 +8,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Rumble-strip playback uses the supplied recording, loops with per-tyre positional audio and fades, catches fast swept crossings between samples, and unloads its wheel sensor when disabled. See `docs/RUMBLE_STRIPS.md`.
 
 ### Fixed
+- **Rumble-strip edge placement and timing.** Outside-line detection now targets a narrow band just beyond the inferred road edge instead of triggering inboard. Wheel contacts are sampled about every 20 ms with interpolated crossings for fast passes.
 - Rumble-strip wheel samples retain stable tyre indices when a node cannot be read; sensor startup retries after queue failures or a missing first report.
 - Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
 - Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.

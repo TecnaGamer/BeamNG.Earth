@@ -4,7 +4,7 @@
 local M = {}
 
 M.ON = true
-M.SAMPLE_S = 0.08
+M.SAMPLE_S = 0.02
 M.SENSOR_STALE_S = 0.35
 M.SENSOR_START_TIMEOUT_S = 0.45
 M.SENSOR_RETRY_DELAY_S = 0.5
@@ -12,9 +12,11 @@ M.SENSOR_MAX_ATTEMPTS = 4
 M.MIN_SPEED_MS = 2.5
 M.LINE_ENTER_M = 0.34
 M.LINE_EXIT_M = 0.58
--- Road half-widths are inferred from OSM, not painted-line geometry; allow a little more room for outer strips.
-M.EDGE_LINE_ENTER_M = 0.75
-M.EDGE_LINE_EXIT_M = 0.95
+-- Road half-widths are inferred from OSM rather than painted-line geometry. Target a narrow band just
+-- outside the inferred footprint so the cue follows the visible edge stripe instead of sounding inboard.
+M.EDGE_LINE_OUTSET_M = 0.20
+M.EDGE_LINE_ENTER_M = 0.20
+M.EDGE_LINE_EXIT_M = 0.40
 M.FADE_IN_S = 0.14
 M.FADE_OUT_S = 0.22
 M.CONTACT_HOLD_S = 0.12
@@ -55,7 +57,7 @@ function M.wheelLineAt(lateral, halfWidth, oneWay, tolerance, edgeTolerance)
   if not (finite(signed) and finite(width) and finite(tol) and finite(edgeTol)) or width < 2 or tol < 0 or edgeTol < 0 then return nil end
   local d = math.abs(signed)
   if not oneWay and d <= tol then return 'centre' end
-  if math.abs(d - width) <= edgeTol then return 'edge' end
+  if math.abs(d - (width + M.EDGE_LINE_OUTSET_M)) <= edgeTol + 1e-6 then return 'edge' end
   return nil
 end
 
@@ -249,7 +251,8 @@ function M.sweptWheelContact(previousPos, previousRoad, currentPos, currentRoad)
 
   -- Only detect a single carriageway-edge crossing, not a diagonal traversal across a divided road.
   if previousRoad.oneWay == currentRoad.oneWay and a * b > 0 then
-    local da, db = math.abs(a) - wa, math.abs(b) - wb
+    local da = math.abs(a) - (wa + M.EDGE_LINE_OUTSET_M)
+    local db = math.abs(b) - (wb + M.EDGE_LINE_OUTSET_M)
     if math.abs(da) > M.EDGE_LINE_ENTER_M and math.abs(db) > M.EDGE_LINE_ENTER_M and da * db < 0 then
       local t = -da / (db - da)
       return { line = 'edge', pos = lerpPosition(previousPos, currentPos, t), swept = true }
