@@ -184,6 +184,41 @@ class ShortPlansTest(unittest.TestCase):
             in_thread(lambda: g._short_read([(14, 1, 2)]))      # (another thread's read: not this build's)
         self.assertTrue(b.complete)
 
+    def test_a_road_only_set_made_on_a_short_stage_is_not_kept(self):
+        # (tq390: the stage made short, then made again complete (or its cell planned whole): stage_short is cleared,
+        # and a set kept from the short stage was read later as complete: a portal graded on it kept and shared)
+        import numpy as np
+        from unittest import mock
+        import grading
+        key = (14, 3, 4)
+        g = grading._Planner.__new__(grading._Planner)
+        g.lock = threading.Lock()
+        g.cells, g.short, g.stage_short = {}, set(), {key}
+        g._road_stages = {key: "stage"}
+
+        class P:
+            def __init__(self, x):
+                self.xy = np.array([[x, 0.0]])
+        made = {"plans": [("w1", P(1.0))]}
+
+        def road_plans(k):
+            g._stage_read(k)
+            return made["plans"]
+        g._cell_road_plans = road_plans
+        with mock.patch.object(grading, "merge_plan_set", lambda plans: tuple(plans)):
+            with revisit.scope() as b:
+                short = g._plan_set([key], True)[0]
+            self.assertFalse(b.complete)
+            g.stage_short.discard(key)          # (its stage made again, complete)
+            made["plans"] = [("w1", P(2.0))]
+            with revisit.scope() as b:
+                again = g._plan_set([key], True)[0]
+            self.assertTrue(b.complete)
+            self.assertIsNot(again[0], short[0], "the set of the short stage read later as complete")
+            with revisit.scope() as b:          # (a set made complete: kept)
+                self.assertIs(g._plan_set([key], True)[0][0], again[0])
+            self.assertTrue(b.complete)
+
 
 class LidarRuleMemoTest(unittest.TestCase):
     def test_a_cell_product_made_on_the_rule_stays_short(self):

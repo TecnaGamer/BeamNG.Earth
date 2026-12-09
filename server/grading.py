@@ -7650,13 +7650,19 @@ class _Planner:
             self._short_read(keys)
             return hit
         got = {}
-        for key in keys:
-            # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's portals are
-            # graded by them while the cells that hold it are planned, _cell_road_plans)
-            for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
-                if roads_only and TUNNEL_TAG in fid_part:
-                    continue
-                got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+        import revisit
+        # (roads_only: made short of something (a cell's road stage made short), never kept: the stage's short mark
+        # is cleared when it is made again complete or its cell planned whole, and a set kept from it was read again as
+        # complete, a tunnel portal graded on it kept and shared (tq390). Made again at each read while short: one
+        # merge a call, kept once its stages are complete. The cells' own plans' marks stay (self.short): kept)
+        with revisit.scope() as b:
+            for key in keys:
+                # (roads_only: the cells' roads' plans alone, without planning their tunnels: a tunnel network's
+                # portals are graded by them while the cells that hold it are planned, _cell_road_plans)
+                for fid_part, p in (self._cell_road_plans(key) if roads_only else self._cell_plans(key)):
+                    if roads_only and TUNNEL_TAG in fid_part:
+                        continue
+                    got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
         # in the order of their keys: grade_points' sums run in plan order, so every caller (the block, a road
         # tile, a far tile) gets the same heights at a point whatever other cells its points reached
         plans = [got[k] for k in sorted(got)]
@@ -7668,7 +7674,8 @@ class _Planner:
             # (not while a cell's fetch failed: it is asked again; the roads' plans alone: a cell's road stage is its
             # plans' roads already)
             read = self.__dict__.get("_road_kept", {})
-            if all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys):
+            if (not (roads_only and (b.n or b.lidar))
+                    and all(k in self.cells or (roads_only and (k in stages or k in read)) for k in keys)):
                 if len(memo) >= PLAN_SETS_MAX:
                     memo.pop(next(iter(memo)))
                 memo[mk] = out
