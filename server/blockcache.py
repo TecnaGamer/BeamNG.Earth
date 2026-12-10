@@ -170,7 +170,7 @@ _ENV_IGNORED = frozenset({
     "BNGE_SHORT_CLIMB",
 })
 # Scheduling-only names keyed as unset inside BNGE_SERVER_ENV as well (the launcher's server-only variables)
-_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB"})
+_SERVER_ENV_ROUTE = frozenset({"BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB"})
 
 _code = []
 _lock = threading.Lock()

@@ -460,7 +460,12 @@ def apply(is_small=None):
         dem.MEM_TILES = int(os.environ["BNGE_DEM_MEM_TILES"])
     if os.environ.get("BNGE_MAPDATA_MB"):           # (A/B: decoded map-data layers MB kept per process)
         import mapdata
-        mapdata.MEM_MB = int(os.environ["BNGE_MAPDATA_MB"])
+        try:
+            mb = int(os.environ["BNGE_MAPDATA_MB"])
+        except ValueError:              # (malformed: ignored, the tier's value stays)
+            mb = 0
+        if mb > 0:
+            mapdata.MEM_MB = mb
     # every machine: a desktop's server held 13-17 GB in its eleven processes (1-1.5 GB a worker, mostly freed memory
     # its 40-65 threads' arenas kept), next to the game; a 32 GB PC with 4 cores swapped (GitHub #496, 2026-10-30)
     _malloc_small()

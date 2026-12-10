@@ -156,6 +156,18 @@ class LeanTierTest(unittest.TestCase):
                 budget.apply(gb < 20)
             self.assertEqual(mapdata.MEM_MB, 777, gb)
 
+    def test_mapdata_mb_malformed_is_ignored(self):
+        """tq473 fix 2 (Codex P2): a non-integer or non-positive BNGE_MAPDATA_MB keeps the tier's value, no crash."""
+        with mock.patch.object(budget, "total_gb", return_value=64.0):
+            mapdata.MEM_MB = self.mods[4][2]
+            budget.apply(False)
+            plain = mapdata.MEM_MB
+            for v in ("abc", "1.5", "-5", "0", " ", "12MB"):
+                mapdata.MEM_MB = self.mods[4][2]
+                with mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": v}):
+                    budget.apply(False)
+                self.assertEqual(mapdata.MEM_MB, plain, v)
+
     def test_tier_by_ram(self):
         self.assertEqual(budget.tier(64.0), "desktop")
         self.assertEqual(budget.tier(14.5), "small", "a Steam Deck")

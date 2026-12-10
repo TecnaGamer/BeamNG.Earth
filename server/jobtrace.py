@@ -1188,7 +1188,7 @@ def _tick_loop():
     once the writer is off (its cap reached)."""
     s = _Sampler()
     due = 0.0
-    ms_due = time.monotonic() + MS_EVERY_S
+    ms_due = time.monotonic() + MS_FIRST_S
     while True:
         try:
             if time.monotonic() >= ms_due:
@@ -1554,6 +1554,7 @@ def shed(what, mb=None):
 # trace on); the rest is read from counters the process keeps anyway (MapData.cell_stats, cip Reader.stats).
 
 MS_EVERY_S = 30.0
+MS_FIRST_S = 5.0                # (the first sample's: a SIGTERM skips atexit, the last <= MS_EVERY_S s may be missing)
 MS_CELLS_CAP = 4096             # (distinct cells kept per layer kind: past it the count stops and "capped" is 1)
 MS_KINDS = frozenset(("roads", "connectors", "buildings", "water", "land_use", "infrastructure", "building_parts",
                       "places", "road_routes", "town_areas", "town_points", "hoods", "land", "bathymetry",

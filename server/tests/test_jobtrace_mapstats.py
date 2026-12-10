@@ -97,6 +97,33 @@ class OnTest(Fresh):
         self.assertEqual(rec.lines[0]["rlc"], {"loads": 2, "load_s": 0.5, "bytes": 1500})
 
 
+class SamplerTest(Fresh):
+    def test_first_mapstats_after_a_few_seconds_then_every_30(self):
+        """tq473 fix 3 (Codex P2): a short run (SIGTERM skips atexit) still has a record: the first sample's after
+        MS_FIRST_S, the next ones every MS_EVERY_S."""
+        clock, seen, n = [1000.0], [], [0]
+
+        class S:
+            def sample(self):
+                pass
+
+        def sleep(_):
+            clock[0] += 1.0
+
+        def writer():
+            n[0] += 1
+            return n[0] < 80
+
+        with mock.patch.object(jobtrace, "_Sampler", S), mock.patch.object(jobtrace, "_writer_on", writer), \
+                mock.patch.object(jobtrace.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(jobtrace.time, "sleep", sleep), \
+                mock.patch.object(jobtrace, "mapstats", lambda why: seen.append(clock[0] - 1000.0)), \
+                mock.patch.dict(jobtrace._tick, census=None):
+            jobtrace._tick_loop()
+        self.assertEqual(jobtrace.MS_FIRST_S, 5.0)
+        self.assertEqual(seen[:3], [5.0, 35.0, 65.0])
+
+
 @unittest.skipUnless(NATIVE, f"earthfast {jobtrace.NATIVE} with JOBTRACE_ABI {jobtrace.ABI}")
 class NativeTest(unittest.TestCase):
     def test_round_trip_through_the_real_writer(self):

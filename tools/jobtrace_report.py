@@ -860,7 +860,7 @@ def _print(run, a, out=sys.stdout):
     for pid, m in (a.get("mapstats") or {}).items():
         w(f"  map layers pid {pid}: loads {m['loads']} / memory hits {m['memory_hits']} / coalesced {m['coalesced']} / "
           f"stand-ins {m['stand_in_hits']}, load {m['load_s']:.1f} s decode {m['decode_s']:.1f} s, decodes "
-          f"{sum(m['decodes'].values())} (roads {m['decodes'].get('roads', 0)}), distinct cells "
+          f"{sum(m['decodes'].values())} (roads {m['decodes'].get('roads', 0)}), distinct cells (per layer kind, summed) "
           f"{sum(m['cells'].values())} (roads {m['cells'].get('roads', 0)}"
           f"{', capped ' + ','.join(m['capped']) if m['capped'] else ''}), roads cache loads "
           f"{(m['rlc'] or {}).get('loads', 0)}, sheds {m['sheds']}\n")

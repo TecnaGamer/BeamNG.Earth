@@ -535,6 +535,24 @@ class MapdataMbKeyTest(unittest.TestCase):
                 self.assertEqual(blockcache.env_key(), lz)
 
 
+class MapdataMbServerEnvTest(unittest.TestCase):
+    def test_inside_server_env_keys_as_unset(self):
+        """tq473 fix 1 (Codex P1): BNGE_MAPDATA_MB through the launcher's BNGE_SERVER_ENV keys as unset too; another
+        item there still keys."""
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+            for text in ("BNGE_MAPDATA_MB=384", "  bnge_mapdata_mb=384 ", "BNGE_MAPDATA_MB=1 BNGE_SHORT_CLIMB=1"):
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "MALLOC_CONF=prof:true"}):
+                other = blockcache.env_key()
+            self.assertNotEqual(other, unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_MAPDATA_MB=384 MALLOC_CONF=prof:true"}):
+                self.assertEqual(blockcache.env_key(), other)
+
+
 class JobTraceKeyTest(unittest.TestCase):
     """BNGE_JOBTRACE (tq384 stage 0's opt-in trace) keys as unset: set directly, and set through the launcher's
     BNGE_SERVER_ENV (keyed as its items otherwise: Codex r366 P1 #2), whose other items still key. Only env_key is

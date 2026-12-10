@@ -414,7 +414,7 @@ class MapStatsTest(unittest.TestCase):
         jt._print(RUN, a, out)
         text = out.getvalue()
         self.assertIn("map layers pid 200: loads 30 / memory hits 900 / coalesced 4 / stand-ins 2, load 1.5 s decode "
-                      "6.2 s, decodes 30 (roads 25), distinct cells 14 (roads 9, capped roads), roads cache loads 20, "
+                      "6.2 s, decodes 30 (roads 25), distinct cells (per layer kind, summed) 14 (roads 9, capped roads), roads cache loads 20, "
                       "sheds 3", text)
         json.dumps(a)
         self.assertNotIn("mapstats", jt.analyse(sorted(scenario(), key=lambda r: r["t"])))
