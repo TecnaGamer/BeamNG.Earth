@@ -528,17 +528,20 @@ def level_ranges(feats, i, _home=True):
         h = home_copy(feats, i)
         if h is not None:
             return list(home_ranges(feats, i, h[0], h[1], level_ranges(h[0], h[1], _home=False)))
-    memo = feats.__dict__.setdefault("_level_ranges", {})
-    got = memo.get(i)
+    st = feats.__dict__
+    snap = st.get("_rows")
+    got = snap.lvl.get(i) if snap is not None else None
     if got is None:
         _cell_ranges(feats)
-        got = memo.get(i)
+        snap = st.get("_rows")
+        got = snap.lvl.get(i) if snap is not None else None
+        if got is None:
+            got = _short_rows_get(st, "lvl", [i]).get(i)       # (read short before: replayed)
         if got is None:
             if RANGE_OWNERS:
                 got = _level_many_owned(feats, [i])[i]
             else:
-                _level_many(feats, [i])
-                got = memo[i]
+                got = _level_many(feats, [i])[i]
     if feats.__dict__.get("_lidar_rule"):
         import revisit                      # (the rule for want of the lidar: nothing built on it is kept)
         revisit.fault(lidar=True)
@@ -598,37 +601,222 @@ def _level_memo(feats, idx):
     """{i: level_ranges(feats, i, _home=False)} of features idx (the memo's lists), the missing ones made at once."""
     if not idx:
         return {}
-    memo = feats.__dict__.setdefault("_level_ranges", {})
+    st = feats.__dict__
+    snap = st.get("_rows")
+    memo = snap.lvl if snap is not None else {}
     made = {}
     if any(i not in memo for i in idx):
         _cell_ranges(feats)
+        snap = st.get("_rows")
+        memo = snap.lvl if snap is not None else {}
         miss = [i for i in idx if i not in memo]
         if miss:
-            if RANGE_OWNERS:
-                made = _level_many_owned(feats, miss)
-            else:
-                _level_many(feats, miss)
+            made = _short_rows_get(st, "lvl", miss)             # (read short before: replayed)
+            miss = [i for i in miss if i not in made]
+        if miss:
+            made.update(_level_many_owned(feats, miss) if RANGE_OWNERS else _level_many(feats, miss))
     if feats.__dict__.get("_lidar_rule"):
         import revisit                      # (the rule for want of the lidar: nothing built on it is kept)
         revisit.fault(lidar=True)
-    if RANGE_OWNERS:
-        return {i: made[i] if i in made else memo[i] for i in idx}
-    return {i: memo[i] for i in idx}
+    return {i: made[i] if i in made else memo[i] for i in idx}
 
 
-def _level_many(feats, idx):
-    """level_ranges of features idx into feats' memo where not there yet: their rule ranges with the lidar's elevated
-    stretches (_lidar_answers) made bridge and gap-filled again (one ending 12 m short of the map's deck left a ground
-    piece between them mid-ramp, by I-395 in Baltimore); earthfast.LevelLayer.rules, all at once."""
-    memo = feats.__dict__.setdefault("_level_ranges", {})
-    idx = [i for i in idx if i not in memo]
-    if not idx:
-        return
+# tq456 C1: a layer's raw, rule and level rows are ONE snapshot, st["_rows"] = Rows(raw, rul, lvl, rule), published by
+# one assignment (the loaders) or grown with setdefault under _FACTS_LOCK while it is still the layer's snapshot (a
+# clean making's rows). A row made short of something (revisit: this thread's faults moved, a remembered miss's until,
+# the layer marked) never goes there: it goes to the layer's short side (_faulty), read back by the next reader only
+# with the fault replayed in ITS thread. A short put marks the layer (_mark: _bnge_short, a one-slot holder its join
+# copies share, mapdata._joined): no making on it ends clean again, no facts key is made through it (_fact_cell), and
+# the map data decodes it again once STAND_IN_S has passed (mapdata._layer_stale).
+Rows = namedtuple("Rows", "raw rul lvl rule")
+_MISS = object()
+_ROWS_OK = (None, "lidar-rule")     # (making reasons whose rows are shared: clean, or the layer's own lidar rule, which
+                                    # every reader of them says itself: level_ranges' _lidar_rule fault, as dev)
+
+
+def _rows_snap(st):
+    """The layer's Rows snapshot, an empty one made (under the lock) when it has none."""
+    snap = st.get("_rows")
+    if snap is None:
+        with _FACTS_LOCK:
+            snap = st.get("_rows")
+            if snap is None:
+                snap = st["_rows"] = Rows({}, {}, {}, False)
+    return snap
+
+
+def _mark(st):
+    h = st.setdefault("_bnge_short", [None])
+    if h[0] is None:
+        h[0] = time.monotonic()
+
+
+def _marked(st):
+    h = st.get("_bnge_short")
+    return h is not None and h[0] is not None
+
+
+def _replay(reason):
+    import revisit
+    if reason == "lidar-rule":
+        revisit.fault(lidar=True)
+    else:
+        revisit.fault(here=True)
+
+
+def _short_put(st, name, value, reason, key=None):
+    """value made short (reason) kept on the layer's short side for the next reader (_short_get replays the fault);
+    value itself returned (the caller's making is its own).
+    (tq480 deviation 1 from r3 I2, for review: "lidar-rule" does NOT mark the layer. Its rows are already shared as
+    dev shares them (_ROWS_OK), the layer's sticky _lidar_rule already keeps every facts key off it (_fact_cell) and
+    every reader of its rows faults lidar=True itself. Marking it would age a session-long rule layer out each
+    STAND_IN_S and turn the lidar faults of everything made on it into ordinary ones (the "layer" reason), which
+    tq411 D1 forbids: an ordinary fault cascades into the neighbours' gradesep._spans_kept. "lidar-transient" (the
+    lidar count moved, the layer's own flag unset) marks, as designed.)"""
+    if reason != "lidar-rule":
+        _mark(st)
+    st.setdefault("_faulty", {}).setdefault(name if key is None else (name, key), (value, reason))
+    return value
+
+
+def _short_get(st, name, key=None):
+    """A short value kept by _short_put, its fault replayed in this thread; _MISS when there is none."""
+    fa = st.get("_faulty")
+    ent = fa.get(name if key is None else (name, key)) if fa else None
+    if ent is None:
+        return _MISS
+    _replay(ent[1])
+    return ent[0]
+
+
+def _short_rows_entry(st, reason):
+    """The layer's short rows (a Rows of three dicts, grown in place), made on first use; the layer marked."""
+    _mark(st)
+    return st.setdefault("_faulty", {}).setdefault("rows", (Rows({}, {}, {}, False), reason))[0]
+
+
+def _short_rows_get(st, part, idx):
+    """{i: row} of idx found in the layer's short rows' part ("raw" / "rul" / "lvl"), the fault replayed once if any."""
+    fa = st.get("_faulty")
+    ent = fa.get("rows") if fa else None
+    if ent is None:
+        return {}
+    d = getattr(ent[0], part)
+    got = {i: d[i] for i in idx if i in d}
+    if got:
+        _replay(ent[1])
+    return got
+
+
+class _making:
+    """with _making(st) as m: a making of the layer st's memo; m.reason after it: None (clean), "ordinary" (this
+    thread's faults moved or a remembered miss's until), "layer" (the layer is marked: faulted here), "lidar-rule"
+    (the lidar count moved on a layer on the rule) or "lidar-transient" (moved otherwise)."""
+    __slots__ = ("st", "f0", "l0", "sc", "rd", "reason")
+
+    def __init__(self, st):
+        self.st = st
+        self.reason = None
+
+    def __enter__(self):
+        import revisit
+        self.f0, self.l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
+        self.sc = revisit.scope(local=True)
+        self.rd = self.sc.__enter__()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        import revisit
+        self.sc.__exit__(et, ev, tb)
+        if et is not None:
+            return False
+        if revisit.thread_faults() != self.f0 or self.rd.until is not None:
+            self.reason = "ordinary"
+        elif _marked(self.st):
+            self.reason = "layer"
+            revisit.fault(here=True)
+        elif revisit.thread_lidar_faults() != self.l0:
+            self.reason = "lidar-rule" if self.st.get("_lidar_rule") else "lidar-transient"
+        return False
+
+
+def _rows_put(st, snap, part, idx, rows, reason):
+    """{i: row} of the rows made for idx by a making that ended with reason: a shared one (_ROWS_OK) goes into snap's
+    part while snap is still the layer's snapshot (a row there first is the one handed back); else it is the
+    caller's alone. A short one goes to the layer's short rows."""
+    if reason in _ROWS_OK:
+        with _FACTS_LOCK:
+            if st.get("_rows") is snap:
+                d = getattr(snap, part)
+                return {i: d.setdefault(i, r) for i, r in zip(idx, rows)}
+        return dict(zip(idx, rows))
+    d = getattr(_short_rows_entry(st, reason), part)
+    out = {}
+    for i, r in zip(idx, rows):
+        d.setdefault(i, r)
+        out[i] = r
+    return out
+
+
+def _layer_memo(feats, name, make):
+    """feats' memo name: make() (which reads every input of it itself) made once, kept when its making is clean;
+    a short one is kept on the short side, handed to the next reader with its fault (_short_get)."""
+    st = feats.__dict__
+    got = st.get(name)
+    if got is not None:
+        return got
+    got = _short_get(st, name)
+    if got is not _MISS:
+        return got
+    with _making(st) as mk:
+        got = make()
+    if mk.reason is None:
+        return st.setdefault(name, got)
+    return _short_put(st, name, got, mk.reason)
+
+
+def _layer_memo_keyed(feats, name, key, make):
+    """_layer_memo of the entry key of feats' dict memo name."""
+    st = feats.__dict__
+    memo = st.get(name)
+    got = memo.get(key) if memo is not None else None
+    if got is not None:
+        return got
+    got = _short_get(st, name, key)
+    if got is not _MISS:
+        return got
+    with _making(st) as mk:
+        got = make()
+    if mk.reason is None:
+        return st.setdefault(name, {}).setdefault(key, got)
+    return _short_put(st, name, got, mk.reason, key)
+
+
+def _level_rows_made(feats, idx):
+    """[level row] of features idx made now: their rule ranges with the lidar's elevated stretches (_lidar_answers) made
+    bridge and gap-filled again; earthfast.LevelLayer.rules, all at once."""
     rule = _rule_many(feats, idx)
     answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
     lid = [answers.get(str(feats.ids[i])) or () for i in idx] if answers else None
-    for i, r in zip(idx, _level_steps(feats, idx, rule, _STEP_LIDAR | _STEP_GAPS, lid)):
-        memo.setdefault(i, r)
+    return _level_steps(feats, idx, rule, _STEP_LIDAR | _STEP_GAPS, lid)
+
+
+def _level_many(feats, idx, memo=None):
+    """level_ranges of features idx: their rule ranges with the lidar's elevated stretches (_lidar_answers) made
+    bridge and gap-filled again (one ending 12 m short of the map's deck left a ground piece between them mid-ramp, by
+    I-395 in Baltimore); earthfast.LevelLayer.rules, all at once. memo given (_cell_ranges' own rows, inside its making):
+    the missing ones put there. Else {i: row}: made in a making of their own, shared when it is clean (_rows_put)."""
+    if memo is not None:
+        idx = [i for i in idx if i not in memo]
+        if idx:
+            for i, r in zip(idx, _level_rows_made(feats, idx)):
+                memo.setdefault(i, r)
+        return memo
+    st = feats.__dict__
+    snap = _rows_snap(st)
+    with _making(st) as mk:
+        rows = _level_rows_made(feats, idx)
+    return _rows_put(st, snap, "lvl", idx, rows, mk.reason)
 
 
 # FAST_GAP's range bookkeeping (BNE_FAST_GAP=on; off, the code above as it always was): a layer's ranges are kept in its
@@ -643,19 +831,24 @@ def _level_many_owned(feats, idx):
     its fault is that reader's: the build would have kept it and said the layer done). A row published meanwhile is
     the one handed back. The memo's look, the owner's test and the insertion are one step under the facts lock."""
     st = feats.__dict__
-    memo = st.setdefault("_level_ranges", {})
+    snap = _rows_snap(st)
     with _FACTS_LOCK:
-        out = {i: memo[i] for i in idx if i in memo}
+        out = {i: snap.lvl[i] for i in idx if i in snap.lvl}
     todo = [i for i in idx if i not in out]
+    if todo:
+        out.update(_short_rows_get(st, "lvl", todo))        # (read short before: replayed)
+        todo = [i for i in todo if i not in out]
     if not todo:
         return out
-    rule = _rule_many(feats, todo)
-    answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
-    lid = [answers.get(str(feats.ids[i])) or () for i in todo] if answers else None
-    rows = _level_steps(feats, todo, rule, _STEP_LIDAR | _STEP_GAPS, lid)
+    with _making(st) as mk:
+        rows = _level_rows_made(feats, todo)
+    if mk.reason not in _ROWS_OK:
+        out.update(_rows_put(st, snap, "lvl", todo, rows, mk.reason))     # (the short rows: never published)
+        return out
     with _FACTS_LOCK:
-        memo = st.setdefault("_level_ranges", {})
-        mine = st.get("_ranges_state") == "busy" and st.get("_ranges_owner") == threading.get_ident()
+        cur = st.get("_rows")
+        memo = cur.lvl if cur is not None else {}
+        mine = cur is snap and st.get("_ranges_state") == "busy" and st.get("_ranges_owner") == threading.get_ident()
         for i, r in zip(todo, rows):
             if i in memo:
                 out[i] = memo[i]        # (published meanwhile)
@@ -676,43 +869,78 @@ def rule_level_ranges(feats, i):
 def _rule_many(feats, idx):
     """[rule_level_ranges] of features idx (the memo's lists: callers must not change them), the missing ones made at
     once (earthfast.LevelLayer.rules)."""
-    memo = feats.__dict__.setdefault("_rule_level_ranges", {})
+    st = feats.__dict__
+    snap = _rows_snap(st)
+    memo = snap.rul
     miss = [i for i in idx if i not in memo]
+    if not miss:
+        return [memo[i] for i in idx]
+    made = _short_rows_get(st, "rul", miss)                 # (read short before: replayed)
+    miss = [i for i in miss if i not in made]
     if miss:
-        raw = _raw_memo(feats)
-        for i, r in zip(miss, _level_steps(feats, miss, [raw[i] for i in miss], _STEP_SKEW | _STEP_GAPS)):
-            memo.setdefault(i, r)
-    return [memo[i] for i in idx]
+        with _making(st) as mk:
+            raw = _raw_memo(feats)
+            rows = _level_steps(feats, miss, [raw[i] for i in miss], _STEP_SKEW | _STEP_GAPS)
+        made.update(_rows_put(st, snap, "rul", miss, rows, mk.reason))
+    return [made[i] if i in made else memo[i] for i in idx]
 
 
 def raw_level_ranges(feats, i):
     """level_ranges as the map has them, before _skew_decks (road_specs reads these: _skew_decks needs the specs)."""
-    memo = feats.__dict__.setdefault("_raw_level_ranges", {})
-    got = memo.get(i)
+    st = feats.__dict__
+    snap = st.get("_rows")
+    got = snap.raw.get(i) if snap is not None else None
     if got is None:
         _cell_ranges(feats, load_only=True)
-        got = memo.get(i)
+        snap = _rows_snap(st)
+        got = snap.raw.get(i)
         if got is None:
-            got = memo[i] = _level_ranges(feats, i)
+            got = _short_rows_get(st, "raw", [i]).get(i)       # (read short before: replayed)
+        if got is None:
+            with _making(st) as mk:
+                row = _level_ranges(feats, i)
+            got = _rows_put(st, snap, "raw", [i], [row], mk.reason)[i]
     return list(got)
 
 
 def _raw_memo(feats):
     """{i: raw_level_ranges} of every feature (the memo itself: callers must not change it), the missing ones made at
-    once (_level_ranges_many). The rules after them (earthfast.LevelLayer.rules) read every feature's."""
-    memo = feats.__dict__.setdefault("_raw_level_ranges", {})
+    once (_level_ranges_many). The rules after them (earthfast.LevelLayer.rules) read every feature's. Read short
+    (the layer's short rows, or made short here): the short rows' own dict, topped up from the shared rows."""
+    st = feats.__dict__
     n = len(feats)
-    if len(memo) < n:
-        _cell_ranges(feats, load_only=True)
-        miss = [i for i in range(n) if i not in memo]
-        if miss:
+    snap = st.get("_rows")
+    if snap is not None and len(snap.raw) >= n:
+        return snap.raw
+    _cell_ranges(feats, load_only=True)
+    snap = _rows_snap(st)
+    memo = snap.raw
+    miss = [i for i in range(n) if i not in memo]
+    if not miss:
+        return memo
+    have = _short_rows_get(st, "raw", miss)                 # (read short before: replayed)
+    miss = [i for i in miss if i not in have]
+    reason = None
+    if miss:
+        with _making(st) as mk:
             got = _level_ranges_many(feats, miss)
-            for i, r in zip(miss, got):
-                memo.setdefault(i, r)
-            if jobtrace.ON:             # (tq411's trace only, admit.py: the rows a full fill offered)
-                import admit
-                admit.offered(feats, got, len(miss) == n)
-    return memo
+        reason = mk.reason
+        made = _rows_put(st, snap, "raw", miss, got, reason)
+        if jobtrace.ON:                 # (tq411's trace only, admit.py: the rows a full fill offered)
+            import admit
+            admit.offered(feats, got, len(miss) == n)
+    if not have and reason in _ROWS_OK:
+        with _FACTS_LOCK:
+            if st.get("_rows") is snap:
+                return memo             # (made clean into the shared rows)
+            out = dict(memo)            # (replaced meanwhile: this making's rows the caller's alone)
+        out.update(made)
+        return out
+    d = _short_rows_entry(st, reason or "ordinary").raw    # (short: the short rows' dict, the shared ones added)
+    with _FACTS_LOCK:
+        for i, r in list(memo.items()):
+            d.setdefault(i, r)
+    return d
 
 
 def _raw_all(feats):
@@ -746,6 +974,8 @@ FACTS_LOG = bool(os.environ.get("BNGE_FACTS_LOG"))
 def _fact_cell(state, *, run_ranges=False):
     """A shared facts ID. Only run-local ranges can reuse a fixed missing-lidar decision."""
     if "_bnge_fallback" in state:
+        return None
+    if _marked(state):                  # (a layer something was made short on: nothing keyed through it, tq456 C1)
         return None
     if state.get("_lidar_rule"):
         import deckseat
@@ -902,6 +1132,25 @@ def _ranges_mem_key(st, kind="ranges"):
     return (cid, kind, bool(LIDAR_GAPS_ON), id(getattr(roadz, "PROVIDER", None)))
 
 
+def _rows_load(st, raw, lvl, rule, short=False):
+    """A loader's rows (the shared facts' payload alone: {i: row} of every feature) made the layer's snapshot in one
+    assignment, the lidar rule's flag set first (a reader that sees rows made on the rule sees it), then done. The
+    snapshot's rule rows are carried over (tq480 deviation 2: a payload carries none; the old ones are clean).
+    short (a _FACTS_MEM entry made short, until set): the rows go to the layer's short side instead, faulted here."""
+    with _FACTS_LOCK:
+        if rule:
+            st["_lidar_rule"] = True    # (built on the rule: level_ranges says so, nothing on it kept)
+        old = st.get("_rows")
+        if not short:
+            st["_rows"] = Rows(raw, old.rul if old is not None else {}, lvl, bool(rule))
+    if short:                           # (the caller faulted)
+        ent = _short_rows_entry(st, "ordinary")
+        for i in raw:
+            ent.raw.setdefault(i, raw[i])
+            ent.lvl.setdefault(i, lvl[i])
+    st["_ranges_state"] = "done"
+
+
 def _cell_ranges(feats, load_only=False):
     """Every feature's raw and lengthened level ranges into feats' memos: from the shared facts, or (not load_only)
     made here and kept there."""
@@ -928,22 +1177,16 @@ def _cell_ranges(feats, load_only=False):
                 revisit.fault()         # (made short of something: what is built on it now is not kept either)
                 if RANGE_OWNERS:        # (and said on the layer: grading._raw_lines keeps nothing built on them)
                     st["_ranges_short_until"] = mem["until"]
-            raw, lvl = st.setdefault("_raw_level_ranges", {}), st.setdefault("_level_ranges", {})
             mraw, mlvl = mem["raw"], mem["lvl"]     # (shared: level_ranges and the rest hand out copies)
-            for i in range(len(feats)):
-                raw.setdefault(i, mraw[i])
-                lvl.setdefault(i, mlvl[i])
-            if mem["rule"]:
-                st["_lidar_rule"] = True    # (built on the rule: level_ranges says so, nothing on it kept)
-            st["_ranges_state"] = "done"
+            n = len(feats)
+            _rows_load(st, {i: mraw[i] for i in range(n)}, {i: mlvl[i] for i in range(n)}, bool(mem["rule"]),
+                       short=mem.get("until") is not None)
             return
         got = _facts_load(feats, "ranges", None)
         if got is not None and len(got.get("raw", ())) == len(feats) and len(got.get("lvl", ())) == len(feats):
-            raw, lvl = st.setdefault("_raw_level_ranges", {}), st.setdefault("_level_ranges", {})
-            for i in range(len(feats)):
-                raw.setdefault(i, [tuple(r) for r in got["raw"][i]])
-                lvl.setdefault(i, [tuple(r) for r in got["lvl"][i]])
-            st["_ranges_state"] = "done"
+            n = len(feats)
+            _rows_load(st, {i: [tuple(r) for r in got["raw"][i]] for i in range(n)},
+                       {i: [tuple(r) for r in got["lvl"][i]] for i in range(n)}, False)
             return
     if load_only:
         st["_ranges_state"] = "loadable"        # (the eager build waits for level_ranges: road_specs reads the raw)
@@ -955,13 +1198,10 @@ def _cell_ranges(feats, load_only=False):
         import xproc
         got, mine = xproc.once(run_path + ".lock", lambda: _run_facts_load(run_path, len(feats)), FACTS_WAIT_S)
         if got is not None:
-            raw_m, lvl_m = st.setdefault("_raw_level_ranges", {}), st.setdefault("_level_ranges", {})
-            for i in range(len(feats)):
-                raw_m.setdefault(i, [tuple(r) for r in got["raw"][i]])
-                lvl_m.setdefault(i, [tuple(r) for r in got["lvl"][i]])
-            if got.get("rule"):
-                st["_lidar_rule"] = True
-            st["_ranges_state"] = "done"
+            n = len(feats)
+            raw_m = {i: [tuple(r) for r in got["raw"][i]] for i in range(n)}
+            lvl_m = {i: [tuple(r) for r in got["lvl"][i]] for i in range(n)}
+            _rows_load(st, raw_m, lvl_m, bool(got.get("rule")))
             mk = _ranges_mem_key(st)
             if mk is not None:
                 with _FACTS_LOCK:
@@ -971,33 +1211,46 @@ def _cell_ranges(feats, load_only=False):
                     while len(_FACTS_MEM) > FACTS_MEM_KEPT:
                         _FACTS_MEM.popitem(last=False)
             return
-    f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
+    f0 = revisit.thread_faults()
     t0 = time.perf_counter()
     if jobtrace.ON:                     # (tq411's trace only, admit.py: what the published raw rows were made from)
         import admit as adm
     else:
         adm = None
+    snap = _rows_snap(st)
     try:
         fast.require(664, "range_snapshot / range_todo")
-        if adm is None:
-            rows = _raw_all(feats)
-        else:
-            rows, prov = adm.capture(feats, _raw_all)
-        raw = fast._ef.range_snapshot(rows, len(feats))
-        near = _near_bridge_ends(feats)
-        answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
-        lvl_memo = st.setdefault("_level_ranges", {})
-        todo, ruled = fast._ef.range_todo(raw, near, feats.ids if answers else None, answers, lvl_memo)
-        _level_many(feats, todo)
-        if ruled and st.get("_lidar_rule"):
-            revisit.fault(lidar=True)       # (as level_ranges: built on the rule for want of the lidar)
-        lvl = fast._ef.range_snapshot(lvl_memo, len(feats))
+        with _making(st) as mkg:        # (one making: its rows shared only when it ends clean or on the layer's rule)
+            if adm is None:
+                rows = _raw_all(feats)
+            else:
+                rows, prov = adm.capture(feats, _raw_all)
+            raw = fast._ef.range_snapshot(rows, len(feats))
+            near = _near_bridge_ends(feats)
+            answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
+            with _FACTS_LOCK:
+                lvl_s = dict(snap.lvl)      # (this making's own rows until it ends: range_todo writes the trivial ones)
+            todo, ruled = fast._ef.range_todo(raw, near, feats.ids if answers else None, answers, lvl_s)
+            _level_many(feats, todo, memo=lvl_s)
+            if ruled and st.get("_lidar_rule"):
+                revisit.fault(lidar=True)       # (as level_ranges: built on the rule for want of the lidar)
+            lvl = fast._ef.range_snapshot(lvl_s, len(feats))
     except BaseException:
         if mine:
             import xproc
             xproc.release(run_path + ".lock")
         raise
-    clean = revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
+    reason = mkg.reason
+    clean = reason is None
+    if reason in _ROWS_OK:
+        with _FACTS_LOCK:
+            if st.get("_rows") is snap:
+                for i, r in lvl_s.items():
+                    snap.lvl.setdefault(i, r)
+    else:
+        d = _short_rows_entry(st, reason).lvl     # (short: never published; the layer marked)
+        for i, r in lvl_s.items():
+            d.setdefault(i, r)
     if RANGE_OWNERS and not clean:     # (the layer's ranges made short: said on it before they
         st["_ranges_short_until"] = time.monotonic() + FACTS_SHORT_S    # are said done: a reader seeing done sees it)
     st["_ranges_state"] = "done"
@@ -1006,7 +1259,7 @@ def _cell_ranges(feats, load_only=False):
                  "" if revisit.thread_faults() == f0 else " short")
     mk = _ranges_mem_key(st)
     rule = bool(st.get("_lidar_rule"))
-    keep_session = mk is not None and (clean or (rule and revisit.thread_faults() == f0))
+    keep_session = mk is not None and (clean or (rule and reason == "lidar-rule"))
     if keep_session:
         with _FACTS_LOCK:
             _FACTS_MEM[mk] = {"raw": raw, "lvl": lvl, "rule": rule, "until": None}
