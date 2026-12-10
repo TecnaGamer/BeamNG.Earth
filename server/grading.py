@@ -6051,18 +6051,24 @@ class _Planner:
 
     def _near_decks(self, keys):
         """(deck keys, [(line, half width)], boxes (n, 4): min e, min n, max e, max n) of the decks of cells keys
-        (_decks_in), kept per cell set while every cell was read (_near_pack asks for the same few sets all along)."""
+        (_decks_in), kept per cell set while every cell was read and none of them short of something (_near_pack asks
+        for the same few sets all along)."""
+        import revisit
         mk = tuple(str(k) for k in keys)
         memo = self.__dict__.setdefault("_dg_near_cells", OrderedDict())
         with self.lock:
             if mk in memo:
                 memo.move_to_end(mk)
                 return memo[mk]
-        decks, short = self._decks_in(keys)
+        # (a cell's short kept geometry says so as it is read, not by its being missing: its decks kept here were
+        # handed to later packs silently, and once the cell was made again clean, a stale deck's patch, its home cell
+        # no longer holding it, was made with nothing short and kept whole, tq428)
+        with revisit.scope() as read:
+            decks, short = self._decks_in(keys)
         ks = list(decks)
         got = (ks, [decks[k] for k in ks],
                np.array([(*decks[k][0].min(0), *decks[k][0].max(0)) for k in ks], np.float64).reshape(-1, 4))
-        if not short:
+        if not (short or read.n or read.lidar):
             with self.lock:
                 memo[mk] = got
                 while len(memo) > DECK_GROUND_PACKS_KEPT:

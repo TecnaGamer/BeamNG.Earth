@@ -1073,6 +1073,60 @@ class RoadStageTest(unittest.TestCase):
             self.assertNotIn(d, c["memo"])
         self.assertIn(c["A"], c["faulted"])
 
+    def test_near_decks_read_from_a_short_cell_are_not_kept(self):
+        """tq428 sibling: _near_decks keeps a cell set's deck lines for _near_pack. Read from cell X's short kept
+        geometry (its read says so, though every cell was read), they are not kept: once X is made again clean (its
+        decks under other keys), a later pack is made from X's clean decks, never from a stale short deck patched as
+        complete (its home cell no longer holds it, so its own read was clean) and its pack kept whole."""
+        import revisit
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        g = grading.Grader(FRAME, FakeMD(f), lambda la_, lo_: 10.0 + 0.0 * np.asarray(la_))
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-6000, 6000, 400), np.zeros(400), 0.0)
+        by = {}
+        for pl_, idx in g.store.planners_of(np.asarray(la), np.asarray(lo)):
+            by.setdefault(id(pl_), (pl_, set()))[1].update(pl_._keys(np.asarray(la)[idx], np.asarray(lo)[idx]))
+        pl, ks = max(by.values(), key=lambda v: len(v[1]))
+        X = sorted(ks, key=str)[0]
+        bad = {str(X)}
+
+        def calc(planner, k, ground):
+            short = str(k) in bad
+            if short:
+                revisit.fault(here=True)
+            return {"cell": k, "short": short}
+
+        def rows(planner, c):       # (the short copy's deck has another key than the clean one's)
+            e, n, _ = planner.frame.geodetic_to_enu(*c["cell"].center(), 0.0)
+            return [(("deck", str(c["cell"]), 0 if c["short"] else 1),
+                     np.array([[float(e) - 20, float(n)], [float(e) + 20, float(n)]]), 4.0)]
+        for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
+                                 (grading, "ENU_AHEAD_ON", False), (grading, "DECK_GROUND_ON", True),
+                                 (grading, "DECK_GROUND_RETRY_S", 0.0)):
+            pch = mock.patch.object(target, name, fn)
+            pch.start()
+            self.addCleanup(pch.stop)
+        e, n, _ = pl.frame.geodetic_to_enu(*X.center(), 0.0)
+        pla, plo, _ = pl.frame.enu_to_geodetic(float(e) + np.array([-10.0, 0.0, 10.0]), float(n) + np.zeros(3), 0.0)
+        pla, plo = np.asarray(pla, np.float64), np.asarray(plo, np.float64)
+        stale = ("deck", str(X), 0)
+        with revisit.scope() as b1:
+            pl._near_pack(pla, plo)
+        self.assertTrue(b1.n, "read from X's short copy: short")
+        self.assertIn(stale, pl.__dict__["_dg_faulted"])
+        with pl.lock:                               # (X made again clean)
+            for k in [k for k in pl.enu_cache if k[0] == str(X)]:
+                del pl.enu_cache[k]
+        bad.discard(str(X))
+        with revisit.scope() as b2:
+            pl._near_pack(pla, plo)
+        packs = pl.__dict__["_dg_near_packs"]
+        kept_whole = [mk for mk, v in packs.items() if v[1] is None]
+        msg = f"memo {sorted(pl.__dict__['_dg_memo'])}, whole packs {kept_whole}, near cells {list(pl.__dict__['_dg_near_cells'])}"
+        self.assertNotIn(stale, pl.__dict__["_dg_memo"], msg)
+        self.assertFalse([mk for mk in kept_whole if stale in mk], msg)
+        self.assertIn(("deck", str(X), 1), pl.__dict__["_dg_memo"], msg)
+        self.assertEqual(b2.n, 0, "the clean pack")
+
     def test_a_short_near_pack_is_short_for_every_reader(self):
         """The pack of the corrected decks round some points (_near_pack), made of corrections whose elevation read
         failed: every planning scope that reads the kept pack is short, not only the one that made it; made again with
