@@ -627,6 +627,7 @@ DECK_GROUND_JOINT_M = 3.0               # m from a deck's end to another deck's 
 DECK_GROUND_RETRY_S = 20.0             # s a correction made while something it read failed is used before it is made again
 DECK_GROUND_KEPT = 8192                # decks' corrections a planner keeps (_deck_patches; most are None)
 DECK_GROUND_PACKS_KEPT = 256            # cell sets' corrected decks kept (_deck_pack_cells)
+PORTAL_DECKS_KEPT = 256                 # cells' corrected decks a planner keeps for tunnel portals (_portal_cell_decks)
 UNDER_DECK_MAX_M = 30.0     # m along the road a deck covers at most either side of the crossing (an oblique one)
 UNDER_DECK_PAD_M = 3.0 * SIGMA_MAJOR_M + PROFILE_STEP + UNDER_DECK_SIDE_M + UNDER_DECK_MAX_M    # m round a cell: the
                             # farthest its plans' samples reach past its box (their extensions), and a deck's window
@@ -5682,7 +5683,8 @@ class _Planner:
         # ones. Each is used, and said to its reader (as _short_read), for DECK_GROUND_RETRY_S at most, then made
         # again: once its inputs are there it is complete and kept. key -> (monotonic time, patch, lidar only))
         faulted = self.__dict__.setdefault("_dg_faulted", {})
-        stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0})
+        stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0,
+                                                       "portal_made": 0})
         was_short, was_lidar = False, False
         with self.lock:
             for k in decks:
@@ -5869,17 +5871,52 @@ class _Planner:
             return []
         return [(k, p[0], p[1], p[2]) for k, p in sorted(patches.items()) if p is not None]
 
-    def _deck_pack_cells(self, keys):
+    def _portal_cell_decks(self, key):
+        """(cell key's corrected decks (_cell_deck_patches), whether they are kept) for a tunnel portal's ground (apply
+        roads_only): made here, in this planner's frame, from the map and the elevation alone, whatever this process
+        has planned. The ones kept with the cells planned (dgcells: filled as this process plans a cell or reads in
+        another region's) made a portal's height depend on the order cells were planned in, on whether their plans came
+        from the plan cache and on the planner they were made in (tq425). Kept in memory (PORTAL_DECKS_KEPT) only when
+        made complete (revisit.saveable, rule K); else used for this read alone (its faults are in the reader's scopes
+        already) and made again at the next (_deck_patches' retry times)."""
+        import revisit
+        kept = self.__dict__.setdefault("_portal_decks", OrderedDict())
+        with self.lock:
+            if key in kept:
+                kept.move_to_end(key)
+                return kept[key], True
+        with revisit.scope() as made:
+            dg = self._cell_deck_patches(key)
+        stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0,
+                                                       "portal_made": 0})
+        with self.lock:
+            stats["portal_made"] = stats.get("portal_made", 0) + 1
+            if not revisit.saveable(made):
+                return dg, False
+            dg = kept.setdefault(key, dg)
+            kept.move_to_end(key)
+            while len(kept) > PORTAL_DECKS_KEPT:
+                kept.popitem(last=False)
+        return dg, True
+
+    def _deck_pack_cells(self, keys, portal=False):
         """_pack_of the corrected decks kept with the plans of cells keys (planned: _cell_plans), each deck once.
-        Kept per cell set."""
-        mk = tuple(sorted(str(k) for k in keys))
+        portal (a tunnel portal's ground, apply roads_only): the cells' own corrected decks instead, made whatever is
+        planned (_portal_cell_decks; never dgcells). Kept per cell set and kind."""
+        mk = (tuple(sorted(str(k) for k in keys)), bool(portal))
         memo = self.__dict__.setdefault("_dg_cell_packs", OrderedDict())
         with self.lock:
             if mk in memo:
                 memo.move_to_end(mk)
                 return memo[mk]
-            recs = [self.dgcells.get(k) for k in keys]
-        done = all(r is not None for r in recs)
+            if not portal:
+                recs = [self.dgcells.get(k) for k in keys]
+        if portal:
+            got = [self._portal_cell_decks(k) for k in keys]
+            recs = [dg for dg, _kept in got]
+            done = all(kept for _dg, kept in got)
+        else:
+            done = all(r is not None for r in recs)
         seen = {}
         for r in recs:
             for dk, line, half, rows in (r or ()):
@@ -5897,7 +5934,7 @@ class _Planner:
         (_cell_deck_patches) as a pack, and its bounds (lon0, lat0, lon1, lat1): the points they hold every deck of."""
         return self._pack_of([(ln, h, r) for _k, ln, h, r in dg]), (key.bounds() if hasattr(key, "bounds") else None)
 
-    def _deck_ground(self, lat, lon, z, e=None, n=None, keys=None):
+    def _deck_ground(self, lat, lon, z, e=None, n=None, keys=None, portal=False):
         """z (n,) at points (lat, lon) (frame ENU e, n when at hand) with the bridges the elevation holds under mapped
         decks taken out (DECK_GROUND_*): z itself when nothing changes. keys: the planned cells round the points whose
         kept corrections are used (apply); None: the cell this thread is planning's for its own points and the decks
@@ -5906,7 +5943,8 @@ class _Planner:
         whatever else is asked with it: every one of them is kept with the plans of the point's own cell). A point past
         the cell being planned read that cell's decks alone, and a height kept per point (railways' ground, the rail
         nodes, the abutments') was the first planned cell's: plans depended on the order cells were planned in
-        (2026-11-12)."""
+        (2026-11-12). portal (with keys: a tunnel portal's ground, apply roads_only): the cells' own corrected decks,
+        made whatever is planned (_deck_pack_cells)."""
         if not DECK_GROUND_ON or not len(z):
             return z
         try:
@@ -5924,7 +5962,7 @@ class _Planner:
                     keys = self._planned_keys(self._cells_round(lat, lon, 0.0))
                     pack = self._deck_pack_cells(keys) if keys else None
             else:
-                pack = self._deck_pack_cells(keys)
+                pack = self._deck_pack_cells(keys, portal=portal)
             out = self._apply_pack(pack, lat, lon, z, e, n, None if past is None else ~past)
             if past is not None:
                 zp = np.asarray(out, np.float64)[past]
@@ -7935,7 +7973,9 @@ class _Planner:
             e, n = np.asarray(e), np.asarray(n)
         if DECK_GROUND_ON:      # (the ground under a deck, not the bridge the elevation holds there: DECK_GROUND_*)
             flat = base.ravel()
-            got = self._deck_ground(lat.ravel(), lon.ravel(), flat, e, n, keys=keys)
+            # (roads_only, a tunnel's portal: its cells' corrected decks made for it, never the ones kept with the
+            # cells planned here: a portal's height followed which cells were planned first, tq425)
+            got = self._deck_ground(lat.ravel(), lon.ravel(), flat, e, n, keys=keys, portal=roads_only)
             if got is not flat:
                 base = np.asarray(got, np.float64).reshape(shape)
         if not graded:
