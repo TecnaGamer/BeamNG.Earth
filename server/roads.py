@@ -1358,21 +1358,26 @@ def _ranges_lists(off, rng, kinds):
     return [[(rl[r][0], rl[r][1], _KIND_NAMES[kl[r]]) for r in range(ol[k], ol[k + 1])] for k in range(len(ol) - 1)]
 
 
+def _new_level_layer(feats, off, rng, kinds):
+    """A new earthfast.LevelLayer of feats' geometry and the raw ranges (off, rng, kinds)."""
+    import fast
+    fast.require(185, "LevelLayer")
+    ll = np.ascontiguousarray(feats.lonlat, np.float64)
+    return fast._ef.LevelLayer(
+        ll if ll.ndim == 2 else ll.reshape(-1, 2), np.ascontiguousarray(feats.coord_off, np.int64),
+        np.ascontiguousarray(feats.ring_off, np.int64), np.ascontiguousarray(feats.part_off, np.int64),
+        off, rng, kinds)
+
+
 def _level_layer(feats):
-    """earthfast.LevelLayer of feats: its geometry and every feature's raw_level_ranges as the rules read them, made
-    once (kept on feats: one feature's rules cost that feature's work); and the bridge features among them."""
-    got = feats.__dict__.get("_level_layer")
-    if got is None:
-        import fast
-        fast.require(185, "LevelLayer")
-        raw = _raw_all(feats)
+    """(earthfast.LevelLayer, [bridge feature], off, rng, kinds) of feats: its geometry and every feature's
+    raw_level_ranges as the rules read them (_raw_flat's own triple: one snapshot), made once (kept on feats: one
+    feature's rules cost that feature's work; one value, _layer_memo, tq456 C2a); the bridges from the same triple."""
+    def make():
         off, rng, kinds = _raw_flat(feats)
-        ll = np.ascontiguousarray(feats.lonlat, np.float64)
-        got = feats.__dict__["_level_layer"] = (fast._ef.LevelLayer(
-            ll if ll.ndim == 2 else ll.reshape(-1, 2), np.ascontiguousarray(feats.coord_off, np.int64),
-            np.ascontiguousarray(feats.ring_off, np.int64), np.ascontiguousarray(feats.part_off, np.int64),
-            off, rng, kinds), [i for i, rr in enumerate(raw) if any(r[2] == "bridge" for r in rr)])
-    return got
+        br = np.repeat(np.arange(len(off) - 1, dtype=np.int64), np.diff(off))[kinds == _KIND_CODES["bridge"]]
+        return (_new_level_layer(feats, off, rng, kinds), np.unique(br).tolist(), off, rng, kinds)
+    return _layer_memo(feats, "_level_layer", make)
 
 
 def _level_prm():
@@ -1417,7 +1422,7 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
     tile's planning, 2026-11-10). Pure given feats, road_specs and the lidar's answer."""
     if not idx:
         return []
-    layer, bridges = _level_layer(feats)
+    layer, bridges = _level_layer(feats)[:2]
     specs = _road_specs_kept(feats)
     if steps & _STEP_SKEW and not feats.__dict__.get("_structure_w_bridges"):
         _structure_widths(feats, bridges)           # (_bridge_reach's of the bridges joined at an end)
@@ -1463,11 +1468,20 @@ _NO_NEAR = object()
 def _near_bridge_ends(feats):
     """Per feature: may an end of its first ring lie within _skew_decks' 0.75 m of a bridge feature's end? A box test
     in lon / lat, wider than that everywhere (earthfast.LevelLayer.near; most features are nowhere near a bridge, and
-    their exact test was most of _skew_decks' time, 2026-10-25). None: no pre-check (ends past 89 deg). Kept on feats."""
-    got = feats.__dict__.get("_near_bridge_ends", _NO_NEAR)
-    if got is _NO_NEAR:
-        got = feats.__dict__["_near_bridge_ends"] = _level_layer(feats)[0].near()
-    return got
+    their exact test was most of _skew_decks' time, 2026-10-25). None: no pre-check (ends past 89 deg). Kept on feats
+    when made clean, else on its short side (_layer_memo's gate; its own key: invalidate leaves it, as dev)."""
+    st = feats.__dict__
+    got = st.get("_near_bridge_ends", _NO_NEAR)
+    if got is not _NO_NEAR:
+        return got
+    got = _short_get(st, "_near_bridge_ends")
+    if got is not _MISS:
+        return got
+    with _making(st) as mk:
+        got = _level_layer(feats)[0].near()
+    if mk.reason is None:
+        return st.setdefault("_near_bridge_ends", got)
+    return _short_put(st, "_near_bridge_ends", got, mk.reason)
 
 
 def _skew_decks(feats, i, rngs):
