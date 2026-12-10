@@ -24,7 +24,10 @@ SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 
                             # do the layers of the neighbouring ones. At 160 a cold Paris re-decoded 20,000 layers in 15 minutes
                             # (a Steam Deck's decode_s 1,622 -> 739, settled -38 %; a PC small arm -43 %), at 384 the server's
                             # peak the same (tq473 knee, 160/256/384/512: 512 only +300 MB for little more). The desktop tier
-                            # never keeps less (apply: max with it)
+                            # never keeps less (apply: max with it). Only a Steam Deck (14.8 GB) is measured: from SMALL_BIG_GB of RAM
+                            # (a machine of 13.0-14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
+SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
+SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
 TINY_DEM_TILES = 128
 TINY_MAPDATA_MB = 128       # (a Baltimore road tile's cells: ~124 MB)
 SMALL_ROAD_PROCESSES = 2    # road-tile processes (earthd ROAD_PROCESSES; with one the road tiles never caught up)
@@ -423,7 +426,8 @@ def apply(is_small=None):
         dem.MEM_TILES = EMERGENCY_DEM_TILES if emergency else LEAN_DEM_TILES if leanest else \
             TINY_DEM_TILES if tiny else SMALL_DEM_TILES
         mapdata.MEM_MB = EMERGENCY_MAPDATA_MB if emergency else LEAN_MAPDATA_MB if leanest else \
-            TINY_MAPDATA_MB if tiny else SMALL_MAPDATA_MB
+            TINY_MAPDATA_MB if tiny else \
+            SMALL_MAPDATA_MB if gb is not None and gb >= SMALL_BIG_GB else SMALL_LOW_MAPDATA_MB
         roadwidth.WALL_CELLS = LEAN_WALL_CELLS if leanest else SMALL_WALL_CELLS
         import roads
         roads.FACTS_MEM_KEPT = LEAN_FACTS_CELLS if leanest else SMALL_FACTS_CELLS   # (~0.5 MB a city cell's facts)
