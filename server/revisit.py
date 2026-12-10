@@ -310,9 +310,15 @@ def task(fn):
 
 
 def take(own):
-    """This thread took a result of a task with faults own (task): its scopes have them too (and its expiry)."""
+    """This thread took a result of a task with faults own (task): its scopes have them too (and its expiry), and its
+    ordinary faults are its own count's (thread_faults: what this thread made with the result is short too, whatever
+    scope is open, none included. tq456 F0: the keep tests read the thread's count, and a pool's fault never reached
+    it). Its lidar rule faults stay the scopes' only, as before: a neighbour on the lidar rule is no input of what the
+    taker makes (gradesep's spans, the cell's facts: tq411 decision D1)."""
     if not (own.n or own.lidar or own.until is not None):
         return
+    if own.n:
+        _tl.n = getattr(_tl, "n", 0) + own.n
     st = getattr(_tl, "stack", None)
     if not st:
         return
