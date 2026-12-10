@@ -257,6 +257,10 @@ class PlanCache:
                 # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
                 lists["g"] = _split(f, "g") if "g_n" in f.files else None
                 lists["r"] = _split(f, "r") if "r_n" in f.files else None
+            if short is False and os.path.exists(src + ".short"):
+                # (the marker after the read too, one more stat per load: a short store between the check above and
+                # the open put its marker before its plans; tq431)
+                self._note_read(key, True)
         except (OSError, ValueError, KeyError, TypeError, EOFError, StopIteration, zipfile.BadZipFile):
             return None         # (damaged: planned again)
         keeps = list(zip(lists["k"], meta["keeps"]))

@@ -285,6 +285,25 @@ class ShortStatusRaceTest(unittest.TestCase):
         self.assertEqual(once, [1])
         self.assertEqual(got, (10.0, True, False), "read short: its marker was there when load looked")
 
+    def test_a_short_store_between_the_marker_check_and_the_open_reads_short(self):
+        """T4 (Codex, impl review): a complete file without a marker; load checks the marker, then, before it opens the
+        file, a claimant replans the cell short (touch ".short", replace). load reads the new short plans: short, as
+        the marker after the read says."""
+        self.store(10.0, persist=True)
+        q = plancache.PlanCache(self.dir, "s")
+        real = np.load
+        once = []
+
+        def load(*a, **k):
+            if not once:
+                once.append(1)
+                self.store(50.0, persist=False)
+            return real(*a, **k)
+        with mock.patch.object(plancache.np, "load", load):
+            got = self.read(q)
+        self.assertEqual(once, [1])
+        self.assertEqual(got, (50.0, True, False), "the short plans it read, read short")
+
     def test_a_failed_complete_replace_leaves_the_old_short_plans_short(self):
         """T3: a complete store whose replace fails (a reader holds the file on Windows; a process killed there) leaves
         the old short plans, and a new reader reads them short."""
