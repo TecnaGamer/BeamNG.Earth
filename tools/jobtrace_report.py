@@ -31,7 +31,11 @@ Every jt-*.jsonl file under DIR (each one process's; never appended across runs)
     not taken (cdn / kept / disk reasons), the cells still being read past a lidar join ("late"), the product blocks'
     downloads by outcome (lzblock: fetched, unavailable, refused_*);
   - the server process's memory census (mem): records, first / last / peak RSS and anonymous MB, peak plan-store
-    cells, the last live-block count and the trace's own dropped records.
+    cells, the last live-block count and the trace's own dropped records;
+  - (tq457, a trace with its records only) short plans: the cells planned short, the reads of short plans
+    (plan_read, by src), the stand-in layers by why (standin), the memory sheds and those during a plan (shed), and
+    the first short plan's fault sites; (tq449) the plan threads' sampled sleep in no recorded wait by top frame and
+    kernel wait (wchan), and by call site, and the pool threads' CPU by name prefix (helpers).
 
 Exit status: 0 when every slot pool's timeline reconciles, 1 when one does not, 2 when there is nothing to read.
 """
@@ -459,7 +463,33 @@ def analyse(recs, top=20):
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
             "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
-            "admit": _admit(recs), **_cpu(recs)}
+            "admit": _admit(recs), **_cpu(recs), **_short(recs)}
+
+
+def _short(recs):
+    """tq457 (absent when the run has none of its records: plan_read, standin, shed, a plan record's sites): {"short":
+    short plans (cells, records), reads (n, by src, cells), stand-ins (n, by why), sheds (n, during a plan), the first
+    short plan's cell and sites}."""
+    reads = [r for r in recs if r.get("ev") == "plan_read"]
+    stand = [r for r in recs if r.get("ev") == "standin"]
+    sheds = [r for r in recs if r.get("ev") == "shed"]
+    plans = [r for r in recs if r.get("ev") == "plan"]
+    if not (reads or stand or sheds or any("sites" in r for r in plans)):
+        return {}
+    short = [r for r in plans if not r.get("whole")]
+    first = min(short, key=lambda r: (r.get("t", 0), r.get("pid", 0), r.get("seq", 0))) if short else None
+    return {"short": {
+        "plans_short": len(short), "cells_short": len({str(r.get("cell")) for r in short}),
+        "reads": len(reads), "reads_by_src": dict(collections.Counter(str(r.get("src")) for r in reads).most_common()),
+        "reads_cells": len({str(r.get("cell")) for r in reads}),
+        "reads_jobs": len({str(r.get("job")) for r in reads if r.get("job") is not None}),
+        "standins": len(stand),
+        "standins_by_why": dict(collections.Counter(str(r.get("why")) for r in stand).most_common()),
+        "standins_by_layer": dict(collections.Counter(str(r.get("layer")) for r in stand).most_common()),
+        "sheds": len(sheds), "sheds_during_plan": sum(1 for r in sheds if r.get("during_plan")),
+        "sheds_plan_cells": sorted({str(c) for r in sheds for c in (r.get("during_plan") or ())})[:20],
+        "first_short": None if first is None else {"cell": first.get("cell"), "pid": first.get("pid"),
+                                                   "short": first.get("short"), "sites": first.get("sites")}}}
 
 
 HELPER = ("f_", "e_", "l_")       # (tq441: a plan window's helper-future / in-flight event / key-lock waits)
@@ -496,11 +526,26 @@ def _cpu(recs, top=10):
         p["pcpu_peak"] = round(p["pcpu_peak"], 3)
         del p["pcpu"], p["dt"]
     by_thread = collections.defaultdict(list)       # (pid, ntid) -> [(t, dt, cpu, rq, wait)]
+    where = collections.defaultdict(lambda: [0.0, 0])   # (tq449) (top, wchan) -> [asleep s, samples]
+    at = collections.defaultdict(lambda: [0.0, 0])      # (tq449) call site -> [asleep s, samples]
+    helpers = collections.Counter()                     # (tq449) pool prefix -> CPU s
     for r in samples:
+        dt = float(r.get("dt") or 0.0)
         for e in r.get("plans") or ():
             try:
-                by_thread[(r.get("pid"), e[0])].append((r["t"], float(r.get("dt") or 0.0), e[2], e[3], e[4]))
+                by_thread[(r.get("pid"), e[0])].append((r["t"], dt, e[2], e[3], e[4]))
             except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            # (tq449: a sample in no recorded wait with where it was: top, at, wchan; an older entry has 6 fields)
+            if len(e) > 8 and e[4] is None and e[2] is not None and e[3] is not None and e[2] + e[3] < SLEEP_FRAC * dt:
+                s = max(0.0, dt - e[2] - e[3])
+                for d, k in ((where, (str(e[6]), str(e[8]))), (at, str(e[7]))):
+                    d[k][0] += s
+                    d[k][1] += 1
+        for k, v in (r.get("helpers") or {}).items():
+            try:
+                helpers[str(k)] += float(v)
+            except (TypeError, ValueError):
                 continue
     rows, tot = [], collections.Counter()
     hk = collections.defaultdict(lambda: [0.0, 0])     # (tq449) helper wait kind -> [s, n] over the plan windows
@@ -541,6 +586,14 @@ def _cpu(recs, top=10):
     if "f_mtarchive" in hk:
         out["helper_kinds"] = {k: {"s": round(v[0], 3), "n": v[1]}
                                for k, v in sorted(hk.items(), key=lambda kv: (-kv[1][0], kv[0]))}
+    # (tq449: only in a trace whose samples have them: an older trace's analysis and printout stay as they were)
+    if where:
+        out["unrecorded_sleep"] = [{"top": k[0], "wchan": k[1], "s": round(v[0], 3), "n": v[1]}
+                                   for k, v in sorted(where.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
+        out["unrecorded_sleep_at"] = [{"at": k, "s": round(v[0], 3), "n": v[1]}
+                                      for k, v in sorted(at.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
+    if helpers:
+        out["helper_cpu"] = {k: round(v, 3) for k, v in sorted(helpers.items(), key=lambda kv: (-kv[1], kv[0]))}
     return {"cpu": out}
 
 
@@ -562,6 +615,15 @@ def _print_cpu(c, w):
             w(f"    {r['cell']} pid {r['pid']} {r['thread']}: wall {r['wall']} cpu {r['cpu']} rq {r['rq']} net "
               f"{r['net']} parked {r['parked']} helper {r['helper']} other {r['other']} unattributed "
               f"{r['unattributed']} asleep {r['asleep_s']} cores {r['cores']}\n")
+    if c.get("unrecorded_sleep"):
+        w("  plan threads asleep in no recorded wait (sampled), by top frame and kernel wait:\n")
+        for r in c["unrecorded_sleep"]:
+            w(f"    {r['s']:.1f} s ({r['n']}) {r['top']} wchan {r['wchan']}\n")
+        w("  the same by call site (innermost server frame): "
+          + ", ".join(f"{r['at']} {r['s']:.1f} s ({r['n']})" for r in c["unrecorded_sleep_at"]) + "\n")
+    if c.get("helper_cpu"):
+        w("  pool threads' cpu by name prefix: " + ", ".join(f"{k} {v:.1f} s" for k, v in c["helper_cpu"].items())
+          + "\n")
 
 
 def _print(run, a, out=sys.stdout):
@@ -633,6 +695,15 @@ def _print(run, a, out=sys.stdout):
         w(f"    admission events lost: {ad['lost']} (admit_seq gaps)\n")
     if a.get("cpu"):
         _print_cpu(a["cpu"], w)
+    sh = a.get("short")
+    if sh:
+        w(f"  short plans: {sh['plans_short']} ({sh['cells_short']} cells); reads of short plans {sh['reads']} "
+          f"({sh['reads_cells']} cells, {sh['reads_jobs']} jobs) by src {sh['reads_by_src']}; stand-ins "
+          f"{sh['standins']} by why {sh['standins_by_why']} by layer {sh['standins_by_layer']}; sheds {sh['sheds']}, "
+          f"during a plan {sh['sheds_during_plan']} {sh['sheds_plan_cells']}\n")
+        fs = sh["first_short"]
+        if fs is not None:
+            w(f"    first short plan: {fs['cell']} pid {fs['pid']} ({fs['short']}), sites {fs['sites']}\n")
 
 
 def main(argv=None):

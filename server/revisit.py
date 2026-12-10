@@ -34,6 +34,7 @@ import threading
 import time
 import zipfile
 
+import jobtrace
 import revisitpack
 
 ON = os.environ.get("BNE_REVISIT", "on") != "off"
@@ -66,7 +67,8 @@ class Build:
     results it took (task). complete: none, and no fault of the process's (an uncovered thread's) meanwhile, and
     nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then. local: a
     memo's own scope (scope(local=True)), no build: it holds back no fault of the process's (_uncovered)."""
-    __slots__ = ("n", "lidar", "orphans0", "sites", "until", "local")
+    # (jt: BNGE_JOBTRACE's fault sites, set only with the trace on: jobtrace.fault_sites)
+    __slots__ = ("n", "lidar", "orphans0", "sites", "until", "local", "jt")
 
     def __init__(self):
         self.n = self.lidar = 0
@@ -251,6 +253,8 @@ def fault(lidar=False, here=False):
                 b.n += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
+    if jobtrace.ON and st:          # (BNGE_JOBTRACE, tq457: its caller's file:line in each Build's sites, plan_end)
+        jobtrace.fault_sites(st, Build)
     if orphan:
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())
@@ -262,7 +266,7 @@ def fault(lidar=False, here=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    __slots__ = ("n", "lidar", "sites", "until")
+    __slots__ = ("n", "lidar", "sites", "until", "kind")     # (kind: its wait's name, set only with the trace on)
 
     def __init__(self):
         self.n = self.lidar = 0
@@ -292,6 +296,8 @@ def task(fn):
     own (_Task), whose faults go to every thread that takes its result (bind: a shared download's other waiters)."""
     carried = tuple(getattr(_tl, "stack", None) or ())
     own = _Task()
+    if jobtrace.ON:                 # (BNGE_JOBTRACE, tq449: its result's wait named by its function, bind)
+        own.kind = jobtrace.fut_kind(fn)
 
     def run(*a, **k):
         st = _stack()
@@ -334,17 +340,22 @@ def take(own):
 
 
 def bind(fut, own):
-    """fut (a concurrent.futures.Future of task's fn) hands own's faults to whoever takes its result or exception."""
+    """fut (a concurrent.futures.Future of task's fn) hands own's faults to whoever takes its result or exception.
+    BNGE_JOBTRACE (tq449): a plan window's thread blocked on it is in an f_<fn> wait (jobtrace.bound_wait)."""
     result, exception = fut.result, fut.exception
 
     def res(timeout=None):
         try:
+            if jobtrace.ON:
+                return jobtrace.bound_wait(getattr(own, "kind", None) or "f_job", fut, result, timeout)
             return result(timeout)
         finally:
             take(own)
 
     def exc(timeout=None):
         try:
+            if jobtrace.ON:
+                return jobtrace.bound_wait(getattr(own, "kind", None) or "f_job", fut, exception, timeout)
             return exception(timeout)
         finally:
             take(own)

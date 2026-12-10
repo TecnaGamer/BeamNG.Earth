@@ -209,7 +209,8 @@ def proc(pool):
     _tick_ensure()                  # (tq441: this process's "cpu" samples)
 
 
-_owner = threading.local()      # .acc: the plan waits (a list of (t0, t1)) of the job this thread works for (job, carry)
+_owner = threading.local()      # .acc: the plan waits (a list of (t0, t1)) of the job this thread works for (job,
+                                # carry); .job: that job's key (tq457: plan_read's job)
 PLAN_WAIT_MIN_S = 0.05          # s: a plan claim's wait this long or more is a genuine one (xproc.POLL_S: it slept once)
 
 
@@ -236,14 +237,15 @@ def carry(fn):
     acc = getattr(_owner, "acc", None)
     if acc is None:
         return fn
+    jk = getattr(_owner, "job", None)       # (tq457: the job's key, in its plan_read records)
 
     def run(*a, **k):
-        prev = getattr(_owner, "acc", None)
-        _owner.acc = acc
+        prev, pjk = getattr(_owner, "acc", None), getattr(_owner, "job", None)
+        _owner.acc, _owner.job = acc, jk
         try:
             return fn(*a, **k)
         finally:
-            _owner.acc = prev
+            _owner.acc, _owner.job = prev, pjk
     try:
         import functools
         functools.update_wrapper(run, fn)      # (its name for the runtime profiler's job list)
@@ -266,8 +268,10 @@ def job(fn, args, kwargs):
     tok = begin()
     out = "ok"
     acc = []
-    prev = getattr(_owner, "acc", None)
-    _owner.acc = acc
+    prev, pjk = getattr(_owner, "acc", None), getattr(_owner, "job", None)
+    jf, ja = unwrap(fn, args)
+    jk = key(ja)                # (its record's key; tq457: also this thread's job, plan_read's)
+    _owner.acc, _owner.job = acc, jk
     try:
         r = fn(*args, **kwargs)
         if r is None:
@@ -277,14 +281,13 @@ def job(fn, args, kwargs):
         out = type(e).__name__
         raise
     finally:
-        _owner.acc = prev
+        _owner.acc, _owner.job = prev, pjk
         try:
             spans = list(acc)       # (a thread it started still waiting: its wait not ended, not in)
             pw, npw = round(union_s(spans), 4), len(spans)
         except Exception:
             pw, npw = None, None
-        jf, ja = unwrap(fn, args)
-        end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out, plan_wait=pw, plan_waits=npw)
+        end(tok, "job", pool=_pool, kind=kind_of(jf), key=jk, outcome=out, plan_wait=pw, plan_waits=npw)
 
 
 def drain_admit():
@@ -411,7 +414,9 @@ def plan_end(tok, key, mine, b, got):
     """(grading._Planner._plan_cell, after its claim's release) a cell planned on this thread: its "plan" record with
     thread CPU, wall and the waits inside it (end); b: its revisit scope (whole when nothing it read was missing).
     A plan_begin token adds: pcpu (the process's CPU s while the window was open, every thread's), ntid (the OS thread
-    id, the "cpu" samples' name for it) and, with /proc, rq (s this thread was runnable but waiting for a CPU)."""
+    id, the "cpu" samples' name for it) and, with /proc, rq (s this thread was runnable but waiting for a CPU).
+    tq457: sites, the places its faults were said ([file:line, n], the most first, at most SITES_TOP: fault_sites),
+    when it had any."""
     try:
         whole = b.n == 0 and b.lidar == 0
         short = ""
@@ -421,6 +426,12 @@ def plan_end(tok, key, mine, b, got):
             except Exception:
                 short = "?"
         more = {}
+        try:
+            d = getattr(b, "jt", None)
+            if d:
+                more["sites"] = [[k, v] for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:SITES_TOP]]
+        except Exception:
+            pass
         if len(tok) > 5:
             try:
                 more["pcpu"] = round(time.process_time() - tok[3], 4)
@@ -879,7 +890,9 @@ def census_start(server, every=None):
 #           machine's runnable tasks now: /proc/loadavg; Linux), plans ([ntid, cell, cpu, rq, wait, thread] of each
 #           thread with an open plan window, at most TRACK_MAX, plans_more the rest: cpu and rq its CPU s and run-queue
 #           wait s since the last sample or its window's start, from /proc/self/task/<ntid>/schedstat (None without
-#           /proc: Windows, macOS); wait the recorded wait it is in now, None when in none)
+#           /proc: Windows, macOS); wait the recorded wait it is in now, None when in none; tq449: an entry in none
+#           adds top, at, wchan: _where), helpers ({pool prefix: CPU s since the last sample} of the process's pool
+#           threads, Linux: _Sampler._helpers), helpers_more (pool threads past HELPER_MAX, not read)
 #   plan    + pcpu, ntid, rq (plan_end)
 #   wait    kind f_<what> (a helper's future), e_<what> (another thread's in-flight fetch: its Event), l_<what> (a
 #           thread lock another thread holds), s, cls "helper": made only on a plan window's thread, only when it
@@ -892,6 +905,8 @@ def census_start(server, every=None):
 
 SAMPLE_S = 1.0
 TRACK_MAX = 16                  # plan-window threads read a sample (a process plans on at most a handful)
+HELPER_MAX = 128                # (tq449) pool threads whose CPU is read a sample (_Sampler._helpers)
+HELPER_PREFIXES = 32            # (tq449) pool name prefixes in a sample's "helpers" (the rest summed as "~other")
 BLOCK_REC_S = 0.01              # s: a helper wait this long or more gets its own "wait" record (all sum into frames)
 _LINUX = sys.platform.startswith("linux")
 _windows = {}                   # get_ident() -> [ntid, thread name, [cells open, innermost last], sched at open]
@@ -930,6 +945,7 @@ class _Sampler:
     def __init__(self):
         self.t, self.pc = time.monotonic(), time.process_time()
         self.tr_prev = {}       # ntid -> (cpu s, rq s, its window's entry)
+        self.hp_prev = None     # (tq449) ntid -> cpu s of the pool threads read last sample (None: not yet read)
 
     def sample(self):
         """One "cpu" record (fields: above); its fields returned. Never raises."""
@@ -949,6 +965,7 @@ class _Sampler:
             if run is not None:
                 f["run"] = run
             last, plans = {}, []
+            frames = None
             for ident, w in wins[:TRACK_MAX]:
                 ntid, name, cells, base = w[0], w[1], w[2], w[3]
                 st = _sched(ntid)
@@ -965,16 +982,57 @@ class _Sampler:
                     cell = cells[-1]
                 except IndexError:
                     continue
-                plans.append([ntid, cell, cpu, rq, _waiting.get(ident), name])
+                e = [ntid, cell, cpu, rq, _waiting.get(ident), name]
+                if e[4] is None:        # (tq449: in no recorded wait: where it is, top, at, wchan; _where)
+                    if frames is None:
+                        frames = _frames()
+                    e.extend(_where(frames.get(ident), ntid))
+                plans.append(e)
             self.tr_prev = last
             if plans:
                 f["plans"] = plans
             if len(wins) > TRACK_MAX:
                 f["plans_more"] = len(wins) - TRACK_MAX
+            self._helpers(f)
             emit("cpu", **f)
         except Exception:
             pass
         return f
+
+    def _helpers(self, f):
+        """(tq449, Linux) the CPU s since the last sample of this process's pool threads (named <prefix>_<n>, as
+        thread pools name theirs) by prefix: f["helpers"] {prefix: s}, at most HELPER_PREFIXES of them (the rest
+        "~other"); HELPER_MAX threads read a sample (f["helpers_more"]: the threads past it). The first sample only
+        notes each thread's CPU; later a thread not seen before counts its whole CPU (it started since)."""
+        if not _LINUX:
+            return
+        try:
+            first = self.hp_prev is None
+            prev = self.hp_prev or {}
+            now, out, more = {}, {}, 0
+            for t in threading.enumerate():         # (a copy of the registry: no lock held while the files are read)
+                p, sep, num = (t.name or "").rpartition("_")
+                if not sep or not p or not num.isdigit():
+                    continue
+                if len(now) >= HELPER_MAX:
+                    more += 1
+                    continue
+                ntid = t.native_id
+                st = _sched(ntid) if ntid is not None else None
+                if st is None:
+                    continue
+                now[ntid] = st[0]
+                if not first:
+                    if p not in out and len(out) >= HELPER_PREFIXES:
+                        p = "~other"
+                    out[p] = out.get(p, 0.0) + max(0.0, st[0] - prev.get(ntid, 0.0))
+            self.hp_prev = now
+            if out:
+                f["helpers"] = {k: round(v, 4) for k, v in out.items()}
+            if more:
+                f["helpers_more"] = more
+        except Exception:
+            pass
 
 
 def _writer_on():
@@ -1110,6 +1168,204 @@ class locked:
     def __exit__(self, *exc):
         self.lk.release()
         return False
+
+
+# ---- tq449 slice 2 / tq457 (~/bnge-aiops/handoffs/tq449/sleep-classification.md, tq435/short-plan-fix-plan.md (c)):
+# where a plan thread is while in no recorded wait (the sampler: _where), every pool future's wait named (bound_wait,
+# revisit.bind), the places a plan's faults were said (fault_sites, plan_end's sites), short plans' readers
+# (plan_read), stand-in layers (standin), memory sheds (shed) and the stack dumps past faulthandler's 100 threads
+# (stacks_more). Each called behind `jobtrace.ON` at its call site; none changes what it wraps or counts.
+
+SITES_MAX = 32                  # distinct fault sites a Build keeps (the rest counted as "~other")
+SITES_TOP = 8                   # sites in a plan record (the most first)
+STACK_DEPTH = 40                # frames a stack of stacks_more holds (the innermost)
+STACKS_MAX = 400                # threads stacks_more adds past faulthandler's cap
+WHERE_DEPTH = 64                # frames _where walks for the first of the server's own
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _frames():
+    try:
+        return sys._current_frames()
+    except Exception:
+        return {}
+
+
+def _frame_name(fr):
+    try:
+        return f"{os.path.basename(fr.f_code.co_filename)}:{fr.f_lineno}:{fr.f_code.co_name}"
+    except Exception:
+        return "?"
+
+
+def _wchan(ntid):
+    """(Linux) the kernel function OS thread ntid of this process sleeps in (/proc/self/task/<ntid>/wchan; "0":
+    running or not shown), or None."""
+    if not _LINUX:
+        return None
+    try:
+        with open(f"/proc/self/task/{int(ntid)}/wchan", "rb") as f:
+            return f.read(64).decode("ascii", "replace").strip() or None
+    except Exception:
+        return None
+
+
+_own_files = {}
+
+
+def _own(path):
+    """Is source file path in the server's own folder (memoized, at most 4096 names)?"""
+    got = _own_files.get(path)
+    if got is None:
+        got = os.path.dirname(os.path.abspath(path)) == _HERE
+        if len(_own_files) < 4096:
+            _own_files[path] = got
+    return got
+
+
+def _where(fr, ntid):
+    """[top, at, wchan] of a thread in no recorded wait: top its innermost frame (file:line:func: plain Python while
+    asleep is a GIL or lock wait, threading.py a Condition's), at the innermost frame in the server's own folder (the
+    call site; None when none in WHERE_DEPTH), wchan its kernel wait (_wchan). Reads only."""
+    top = at = None
+    try:
+        if fr is not None:
+            top = _frame_name(fr)
+            f, n = fr, 0
+            while f is not None and n < WHERE_DEPTH:
+                if _own(f.f_code.co_filename):
+                    at = _frame_name(f)
+                    break
+                f, n = f.f_back, n + 1
+    except Exception:
+        pass
+    return [top, at, _wchan(ntid)]
+
+
+def fut_kind(fn):
+    """(revisit.task, the trace on) a pool future's wait kind: "f_" and its function's name (kind_of) in letters,
+    digits and "_" only, at most 24 characters ("f_lambda" for a lambda)."""
+    try:
+        n = "".join(c if c.isalnum() or c == "_" else "_" for c in kind_of(fn)).strip("_")
+        return ("f_" + (n or "job"))[:24]
+    except Exception:
+        return "f_job"
+
+
+def bound_wait(kind, fut, call, timeout):
+    """(revisit.bind's res / exc, the trace on) call(timeout) as it is (fut's own result / exception: its value, its
+    exception, its timeout); a plan window's thread blocked on fut: an f_ wait (kind). A done future, or a thread
+    already in a recorded wait (an outer fut_result names this one: never counted twice): no wait."""
+    try:
+        w = None if fut.done() or _waiting.get(threading.get_ident()) is not None else _into(kind)
+    except Exception:
+        w = None
+    if w is None:
+        return call(timeout)
+    try:
+        return call(timeout)
+    finally:
+        _blocked(w[0], kind, w[1], w[2])
+
+
+def fault_sites(st, cls):
+    """(revisit.fault, the trace on, past its counting) the place that said it (its caller's file:line: one frame)
+    counted in each build scope of st that is a cls (revisit.Build: its slot jt, a dict made at its first; at most
+    SITES_MAX sites, the rest "~other"). Never raises; changes no count of the fault's."""
+    try:
+        f = sys._getframe(2)
+        site = f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno}"
+        for b in st:
+            if type(b) is not cls:
+                continue
+            d = getattr(b, "jt", None)
+            if d is None:
+                d = b.jt = {}
+            k = site if site in d or len(d) < SITES_MAX else "~other"
+            d[k] = d.get(k, 0) + 1
+    except Exception:
+        pass
+
+
+def plan_read(key, src):
+    """(grading: a short plan or road stage read) a "plan_read" record: cell, src (shared: another process's plan,
+    memo: this process's short plans, stage: its short road stage), job (the key of the job this thread works for,
+    None outside one); the line's pid the reader's."""
+    try:
+        _out("plan_read", {"cell": cell_name(key), "src": str(src), "job": getattr(_owner, "job", None)})
+    except Exception:
+        pass
+
+
+def standin(key, layer, why):
+    """(mapdata._decoded_layer: a layer decoded as a stand-in, _bnge_fallback) a "standin" record: cell, layer, why
+    (fallback: the tiles failed, the parquet cell stood in; lanes: its lane sections not the run's, osm_tags maybe
+    too; osm_tags: its OSM road tags not the run's build's; decode_fault: a fault said while it was decoded)."""
+    try:
+        _out("standin", {"cell": cell_name(key), "layer": str(layer), "why": str(why)})
+    except Exception:
+        pass
+
+
+def open_cells():
+    """The cells of this process's open plan windows (every thread's, innermost last), at most 32."""
+    out = []
+    try:
+        for w in list(_windows.values()):
+            for c in list(w[2]):
+                if len(out) < 32:
+                    out.append(c)
+    except Exception:
+        pass
+    return out
+
+
+def shed(what, mb=None):
+    """(budget._shed, before its caches are dropped) a "shed" record: what (its reason, at most 60 characters), mb
+    (this process's MB that asked for it), during_plan (the cells of this process's plan windows open now)."""
+    try:
+        emit("shed", what=str(what)[:60], mb=round(float(mb), 1) if mb is not None else None,
+             during_plan=open_cells())
+    except Exception:
+        pass
+
+
+def stacks_more(text):
+    """(stackdump.dump, the trace on) faulthandler's dump text with, before it, the stacks of this process's plan
+    window threads (their cells named), and after it, when faulthandler stopped at its 100 threads (its "..." line),
+    those of the threads it left out (Python's own walk, at most STACKS_MAX, the innermost STACK_DEPTH frames each).
+    text as it is on any error."""
+    try:
+        import re
+        import traceback
+        frames = _frames()
+        names = {t.ident: t.name for t in threading.enumerate()}
+
+        def one(ident, head):
+            f = frames.get(ident)
+            if f is None:
+                return ""
+            return f"{head} (most recent call last):\n" + "".join(traceback.format_stack(f, limit=STACK_DEPTH))
+        first = [one(i, f"Plan thread 0x{i:016x} [{w[1]}] cells {' '.join(w[2])}") for i, w in list(_windows.items())]
+        first = [x for x in first if x]
+        last = []
+        if re.search(r"^\.\.\.\s*$", text, re.M):
+            listed = {int(h, 16) for h in re.findall(r"^(?:Current thread|Thread) (0x[0-9a-fA-F]+)", text, re.M)}
+            left = [i for i in frames if i not in listed]
+            for i in left[:STACKS_MAX]:
+                x = one(i, f"Thread 0x{i:016x} [{names.get(i, '?')}]")
+                if x:
+                    last.append(x)
+            if len(left) > STACKS_MAX:
+                last.append(f"... {len(left) - STACKS_MAX} more threads\n")
+        out = text
+        if first:
+            out = "plan window threads first (jobtrace):\n" + "\n".join(first) + "\n" + out
+        if last:
+            out = out + f"\nthreads past faulthandler's cap (jobtrace, {len(last)}):\n" + "\n".join(last)
+        return out
+    except Exception:
+        return text
 
 
 _start()

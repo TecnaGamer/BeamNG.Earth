@@ -7,6 +7,8 @@ import os
 import tempfile
 import threading
 
+import jobtrace
+
 log = logging.getLogger("earthd.stackdump")
 
 
@@ -19,6 +21,8 @@ def dump(what):
             fh.flush()
             fh.seek(0)
             text = fh.read()
+        if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: plan threads first, the threads past faulthandler's 100 after)
+            text = jobtrace.stacks_more(text)
         log.warning("%s (process %d); its threads' stacks:\n%s", what, os.getpid(), text)
     except Exception:           # (diagnostics only)
         pass

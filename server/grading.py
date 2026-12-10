@@ -2602,7 +2602,12 @@ class _Planner:
         short too (revisit.fault, in this thread: its own builds alone)."""
         with self.lock:
             short = any(k in self.short or k in self.stage_short for k in keys)
+            reads = ([(k, "memo" if k in self.short else "stage") for k in keys
+                      if k in self.short or k in self.stage_short] if short and jobtrace.ON else None)
         if short:
+            if jobtrace.ON and reads:   # (BNGE_JOBTRACE, tq457: each short plan / stage read, its reader's job)
+                for k, src in reads:
+                    jobtrace.plan_read(k, src)
             import revisit
             revisit.fault(here=True)
 
@@ -2652,6 +2657,8 @@ class _Planner:
             if shared is not None:
                 got = shared
                 if self.shared.is_short(key):      # (another process's, made short of something: read so)
+                    if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: that read, its reader's job)
+                        jobtrace.plan_read(key, "shared")
                     revisit.fault(here=True)
             else:
                 import stackdump    # (a slow plan holds every process waiting for it: say where it waits)

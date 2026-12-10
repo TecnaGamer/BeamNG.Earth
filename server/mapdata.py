@@ -1999,6 +1999,9 @@ class MapData:
                     # (when: STAND_IN_S; a kept fallback's from when it ended, so the tiles are asked again
                     # STAND_IN_S after they failed, as before it was kept)
                     f.__dict__["_bnge_fallback"] = since if since is not None else time.monotonic()
+                    if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: why it stands in; lanes may hide osm_tags too)
+                        jobtrace.standin(key, layer, "fallback" if fallback else "lanes" if locals().get("bad")
+                                         else "osm_tags" if not osm_ok else "decode_fault")
                 if layer == "roads":
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key)

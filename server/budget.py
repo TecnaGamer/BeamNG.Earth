@@ -722,6 +722,9 @@ def _shed(mb, why, collect=True):
     global shed_count
     import gc
     import logging
+    jt = sys.modules.get("jobtrace")
+    if jt is not None and jt.ON:        # (BNGE_JOBTRACE, tq457: this shed, and the cells this process was planning)
+        jt.shed(why, mb)
     for fn in list(_shedders):
         try:
             fn()

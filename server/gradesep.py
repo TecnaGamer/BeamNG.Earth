@@ -210,6 +210,8 @@ def _neighbours(md, key, keys=None):
             from runtimeprofiler import ThreadPoolExecutor
             _POOL = ThreadPoolExecutor(8, thread_name_prefix="gradesep-cells")
     futs = [_POOL.submit(lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), k) for k in keys]
+    if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: a plan window's wait for them named, not the bound future's f_lambda)
+        return [jobtrace.fut_result("f_gradesep_cells", f) for f in futs]
     return [f.result() for f in futs]
 
 

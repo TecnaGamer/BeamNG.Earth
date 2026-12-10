@@ -292,6 +292,48 @@ class HelperWaitTest(Traced):
         self.assertEqual(seen[0]["plans"][0][4], "f_test", "the plan thread's state: in that wait")
 
 
+class UnrecordedWhereTest(Traced):
+    def test_where_a_plan_thread_sleeps_and_pool_cpu(self):
+        """tq449: a plan window's thread in no recorded wait: its sample entry adds top (innermost frame), at (the
+        innermost frame in the server's folder) and wchan; one in a recorded wait adds none. Pool threads' CPU by name
+        prefix from the second sample."""
+        import revisit
+        stop, opened = threading.Event(), threading.Barrier(2)
+
+        def plan():
+            tok = jobtrace.plan_begin((14, 1, 3))
+            opened.wait()
+            revisit.scoped_call(stop.wait, 5)
+            jobtrace.plan_end(tok, (14, 1, 3), True, mock.Mock(n=0, lidar=0), [])
+        t = threading.Thread(target=plan, name="plans_3")
+        t.start()
+        self.addCleanup(t.join)
+        self.addCleanup(stop.set)
+        opened.wait()
+        time.sleep(0.1)
+        s = jobtrace._Sampler()
+        busy = threading.Event()
+        with __import__("concurrent.futures").futures.ThreadPoolExecutor(1, thread_name_prefix="tqhelp") as ex:
+            ex.submit(_spin, busy)
+            s.sample()
+            time.sleep(0.3)
+            f = s.sample()
+            busy.set()
+        e = f["plans"][0]
+        self.assertEqual(len(e), 9, e)
+        self.assertIsNone(e[4])
+        self.assertTrue(e[6].startswith("threading.py:"), e)
+        self.assertTrue(e[7].startswith("revisit.py:") and e[7].endswith(":scoped_call"), e)
+        if LINUX:
+            self.assertIsInstance(e[8], str)
+            self.assertGreater(f["helpers"]["tqhelp"], 0.1, f.get("helpers"))
+        stop.set()
+        t.join(5)
+        jobtrace._waiting[1] = "net_x"
+        jobtrace._windows[1] = [threading.get_native_id(), "p", ["14_1_1"], None]
+        self.assertEqual(len(jobtrace._Sampler().sample()["plans"][0]), 6, "in a recorded wait: as before")
+
+
 NEW_HOOKS = {"plan_begin", "fut_result", "ev_wait", "locked"}
 
 
