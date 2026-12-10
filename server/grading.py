@@ -7962,7 +7962,12 @@ class _Planner:
             if not keys:
                 return base
         plans, pack = self._plan_set(keys, roads_only)
-        if racedig.ON:      # (a raceway round the points by the map cells round them, not by what was planned
+        if roads_only:
+            # (roads_only, a tunnel's portal: no raceway step, below. Its smoothing was switched on by the carriageways
+            # kept with the cells planned here and sampled the decked elevation without a cell's stack (the corrected
+            # decks kept with those cells): a portal's height followed what was planned before, tq425)
+            graded = bool(plans)
+        elif racedig.ON:      # (a raceway round the points by the map cells round them, not by what was planned
             # before: Codex review of 05a15e20, the same query unsmoothed on a cold planner and smoothed on a warm one)
             graded = bool(plans) or (RACEWAY_SMOOTH_ON and bool(self._raceway_lines(lat.ravel(), lon.ravel())))
         else:
@@ -7982,8 +7987,10 @@ class _Planner:
             return base
         batter = self._batter_window(pack, e, n) if BATTER_ON and pack.n else None
         out = grade_points(e, n, base.ravel(), pack, lift, batter) if plans else np.array(base.ravel(), np.float64, copy=True)
-        if racedig.ON:      # (the raceways by their joins where they meet, the band by its sampled line: racedig)
-            race = None
+        race = None
+        if roads_only:
+            pass            # (a portal on a raceway's band: the graded ground, never the smoothed surface: above)
+        elif racedig.ON:      # (the raceways by their joins where they meet, the band by its sampled line: racedig)
             band = self._raceway_band(e, n, base.ravel(), lat.ravel(), lon.ravel())
             if band is not None and len(band[0]):
                 race = np.zeros(len(e), bool)

@@ -568,6 +568,42 @@ class DeckGroundTest(unittest.TestCase):
         np.testing.assert_array_equal(disk, before, "another process, from the plan cache")
         self.assertLess(float(np.min(before - base)), -20.0, "the foreign deck's correction moves the portal")
 
+    def test_roads_only_on_a_raceway_band_reads_no_planned_state(self):
+        """tq425: a portal on a raceway's band (a deck crossing it, bumpy ground along it): roads_only skips the raceway
+        step (its smoothing switched on by the carriageways kept with the cells planned here, its surface sampled from
+        the decked elevation without a cell's stack: dgcells), so its ground is the same after the cells are planned
+        by a full apply elsewhere as on a fresh Grader, and reads neither the elevation of the plans nor dgcells."""
+        f = features([[(-400.0, 0.0), (400.0, 0.0)], [(40.0, -300.0), (40.0, 300.0)]], ["raceway", "motorway"],
+                     flags=[(1, "is_bridge", 0.2, 0.8)])
+
+        def ground(la_, lo_):
+            e, n = enu(la_, lo_)
+            return (MARSH + 0.4 * np.sin(2 * np.pi * e / 9.0) + 2.0 * np.sin(2 * np.pi * e / 300.0)
+                    + 100.0 * np.clip(1.0 - np.abs(e - 40.0) / 25.0, 0.0, None) * (np.abs(n) < 180.0))
+        la, lo, _e, _n = grid([10.0, 40.0, 70.0], [0.0])
+        fla, flo, _e, _n = grid([10.0, 40.0, 70.0], [-60.0, 60.0])
+        base = ground(la, lo)
+        with mock.patch.object(grading, "DECK_GROUND_ON", True):
+            cold = grading.Grader(FRAME, FakeMD(f), ground).apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
+            g = grading.Grader(FRAME, FakeMD(f), ground)
+            g.apply(fla, flo, ground(fla, flo))         # (off the band: plans the cells, their kept carriageways)
+            pl = g.store.planners_of(la[:1], lo[:1])[0][0]
+            keys = pl._keys(la, lo, grading.PORTAL_REACH_M)
+            self.assertEqual(sorted(map(str, pl._planned_keys(keys))), sorted(map(str, keys)), "the cells planned")
+            self.assertTrue(any(pl.keeps.get(k) for k in keys), "the raceway kept with them")
+            calls = []
+            real = pl.elev
+
+            def counted(*a, **k):
+                calls.append(1)
+                return real(*a, **k)
+            pl.elev = counted
+            pl.dgcells = rec = Recorder(dict(pl.dgcells))
+            got = g.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
+        self.assertEqual(len(calls), 0, "the plans' elevation read")
+        self.assertEqual(rec.reads, 0, "dgcells read")
+        np.testing.assert_array_equal(got, cold, "on the band, cells planned vs a fresh Grader")
+
     def test_points_asked_apart_or_together_agree(self):
         g = self.grader(ridge)
         la, lo, _e, _n = grid(np.arange(-150.0, 151.0, 50.0), np.arange(-60.0, 61.0, 20.0))
