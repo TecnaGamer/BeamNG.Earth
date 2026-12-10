@@ -1355,8 +1355,14 @@ def _level_ranges_many(feats, idx):
     merged into the map's ranges at once (earthfast.level_extras)."""
     tags = _tag_ranges_list(feats)
     hook = feats.__dict__.get("_bnge_gradesep")
-    own = hook(feats) if hook is not None and idx else None
-    far = _gradesep_many(feats, idx)
+    import revisit
+    f0 = revisit.thread_faults()
+    with revisit.scope(local=True) as rd:
+        own = hook(feats) if hook is not None and idx else None
+        far = _gradesep_many(feats, idx)
+    p = rd.n - (revisit.thread_faults() - f0)
+    if p > 0:                           # (the neighbours' reads in gradesep's pool: their faults reach the scopes,
+        revisit.carry(p)                # never this thread's count, which the facts' keep tests read. tq440 A)
     out, rows = [], []
     for k, i in enumerate(idx):
         extra = list(own.get(i) or ()) if own is not None else []
@@ -1455,6 +1461,9 @@ def _gradesep_elsewhere(feats, i):
 def _gradesep_many(feats, idx):
     """{i: _gradesep_elsewhere(feats, i)} of features idx with any: the box tests of all at once (numpy; one feature
     at a time they were 0.5 of 2.2 CPU-s of 9 Baltimore cells' level ranges, 2026-11-10), the neighbours asked once."""
+    import gradesep
+    if not gradesep.TUNNELS:            # (every span hook is {} then: no neighbour read for nothing. tq440 A0)
+        return {}
     me = feats.__dict__.get("_bnge_cell")
     near_hook = feats.__dict__.get("_bnge_neighbours")
     if me is None or near_hook is None or not len(idx):
@@ -1480,6 +1489,7 @@ def _gradesep_many(feats, idx):
         revisit.fault()
         return {}
     out = {}
+    standin = False
     for i in cand:
         lon0, lat0, lon1, lat1 = (float(v) for v in boxes[i])
         fid = feats.ids[i]
@@ -1490,7 +1500,9 @@ def _gradesep_many(feats, idx):
             ob = _cell_bounds(other)
             if ob is not None and (lon1 < ob[0] or lon0 > ob[2] or lat1 < ob[1] or lat0 > ob[3]):
                 continue                # (it does not reach that cell)
-            hook = other.__dict__.get("_bnge_gradesep")
+            if "_bnge_fallback" in other.__dict__:
+                standin = True          # (a stand-in in reach: the real layer's span may be missing, its row too;
+            hook = other.__dict__.get("_bnge_gradesep")    # one held gave no fault at all. tq440 A, L9)
             if hook is None:
                 continue
             pos = other.__dict__.get("_id_pos")
@@ -1501,6 +1513,8 @@ def _gradesep_many(feats, idx):
                 got.extend(hook(other).get(j) or ())
         if got:
             out[i] = got
+    if standin:
+        revisit.fault(here=True)
     return out
 
 

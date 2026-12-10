@@ -216,7 +216,10 @@ class FailSilentReuseThenCellfactsWrite(Base):
         self.fresh_cache()
         return whole, bypass
 
-    def test_part1_the_chain_happens_on_dev(self):
+    def test_part1_the_chain_is_closed(self):
+        """tq440 A re-base (dev's test_part1_the_chain_happens_on_dev asserted the chain): the making with the stand-in
+        is short in its caller's thread too (the pool's faults carried) and is not kept in the shared memo; A' after
+        the recovery reads the neighbour again and persists the whole neighbour's facts, not the stand-in's."""
         whole, bypass = self.controls()
         self.assertIsNotNone(whole)
         self.assertIsNotNone(bypass)
@@ -225,40 +228,31 @@ class FailSilentReuseThenCellfactsWrite(Base):
         f0, t0 = revisit.faults(), revisit.thread_faults()
         roads.raw_level_ranges(a, 0)
         self.assertGreater(revisit.faults(), f0, "the stand-in faulted (in the pool thread that took it)")
-        self.assertEqual(revisit.thread_faults(), t0, "the caller's thread count did not move")
-        entry = roads._FACTS_MEM.get(mem_key())
-        self.assertIsNotNone(entry, "the spans made with the stand-in are in the shared memo")
-        seeded = entry[0]
-        self.assertTrue(seeded, "the seeded spans are not empty")
-        self.assertEqual(sorted(seeded), [0, 1], "a0's bridge over a1, a1's underpass; no span on a2")
-        self.assertEqual([k for _, _, k in seeded[0]], ["bridge"])
-        self.assertEqual([k for _, _, k in seeded[1]], ["ground"])
+        self.assertGreater(revisit.thread_faults(), t0, "the caller's thread count moved (carried)")
+        self.assertIsNone(roads._FACTS_MEM.get(mem_key()), "the spans made with the stand-in are not in the shared memo")
         md.standin = False                  # (the neighbour recovers)
         asked = len(md.asked)
         a2 = hooked(md)
         self.publish(a2)
-        self.assertEqual(len(md.asked), asked, "A' read no neighbour: the shared entry")
-        self.assertIs(a2.__dict__["_bnge_gradesep"](a2), seeded, "A' consumed the exact shared entry")
+        self.assertGreater(len(md.asked), asked, "A' read its neighbour again")
         k, data = self.stored(a2)
         self.assertIsNotNone(data, "the cellfacts write succeeded")
         raw, rw, rb = raw_rows(data), raw_rows(whole), raw_rows(bypass)
-        self.assertNotEqual(raw, rw, "differs from the whole neighbour's")
+        self.assertEqual(raw, rw, "the whole neighbour's")
         self.assertNotEqual(raw, rb, "differs from the hook-bypassed one's")
-        self.assertEqual(raw[2], rb[2], "a2: its tunnel, as with no neighbour road (the stand-in's)")
-        self.assertNotEqual(raw[2], rw[2], "a2: the whole neighbour opens it")
-        self.assertEqual(raw[0], rw[0], "a0: the seeded bridge, as the whole one")
-        self.assertNotEqual(raw[0], rb[0], "a0: no bridge without the hook")
 
     def test_part2_the_trace_sees_it(self):
+        """tq440 A re-base (dev: one kept_spans, reused_spans, stored_short): the chain no longer happens, so the trace
+        sees one whole store and nothing short; the same bytes with the trace off."""
         ef = self.trace_on()
         a2, md, data, _k = self.in_job(self.silent_chain)
         self.assertIsNotNone(data)
         ev = self.admit_events(ef)
         names = collections.Counter(r["ev"] for r in ev)
-        self.assertEqual(names["kept_spans"], 1, ev)
-        self.assertEqual(names["reused_spans"], 1, ev)
-        self.assertEqual(names["stored_short"], 1, ev)
-        self.assertEqual(names["stored_other"], 0, ev)
+        self.assertEqual(names["kept_spans"], 0, ev)
+        self.assertEqual(names["reused_spans"], 0, ev)
+        self.assertEqual(names["stored_short"], 0, ev)
+        self.assertEqual(names["stored_other"], 1, ev)
         self.assertTrue(all("admit_seq" in r and "seq" not in r for r in ev), "admit_seq, not the native seq")
         on_bytes = data
         jobtrace.ON = False
@@ -273,14 +267,15 @@ class Fixtures(Base):
         out = self.in_job(fn, *a)
         return out, collections.Counter(r["ev"] for r in self.admit_events(ef)), self.admit_events(ef)
 
-    def test_direct_short_making_stored(self):
+    def test_direct_short_making_not_stored(self):
+        """tq440 A re-base (dev's test_direct_short_making_stored: (1, 1, 0) and the facts stored)."""
         def run():
             a = hooked(Md(standin=True))
             self.publish(a)
             return self.stored(a)[1]
         data, n, ev = self.events(run)
-        self.assertIsNotNone(data)
-        self.assertEqual((n["kept_spans"], n["stored_short"], n["reused_spans"]), (1, 1, 0), ev)
+        self.assertIsNone(data)
+        self.assertEqual((n["kept_spans"], n["stored_short"], n["reused_spans"]), (0, 0, 0), ev)
 
     def test_row_overwritten_between_fill_and_snapshot(self):
         import admit
@@ -344,13 +339,15 @@ class Fixtures(Base):
             data, n, ev = self.events(self.silent_chain)
         self.assertIsNone(data[2])
         self.assertEqual(n["stored_short"] + n["stored_other"], 0, ev)
-        self.assertEqual(n["reused_spans"], 1, ev)
+        self.assertEqual(n["reused_spans"], 0, ev)    # (tq440 A re-base: dev reused the short entry, 1)
 
     def test_standin_present_no_row_selected(self):
+        """tq440 A re-base (dev: the making that saw the stand-in was kept and A' stored with its record,
+        STANDIN_NO_ROW): a making that read a stand-in is short, never kept; A' makes and stores its own (NONE)."""
         _, n, ev = self.events(self.silent_chain, True, Md(standin=True, far=True))
         self.assertEqual((n["kept_spans"], n["reused_spans"], n["stored_short"]), (0, 0, 0), ev)
         import admit
-        self.assertEqual([r.get("reason") for r in ev if r["ev"] == "stored_other"], [admit.STANDIN_NO_ROW])
+        self.assertEqual([r.get("reason") for r in ev if r["ev"] == "stored_other"], [admit.NONE])
 
     def test_lidar_rule_neighbour_not_short(self):
         def run():
@@ -391,13 +388,16 @@ class Fixtures(Base):
         self.assertEqual((n["reused_spans"], n["stored_short"], n["stored_other"]), (0, 0, 1), ev)
 
     def test_soft_cap_put_removes_its_key(self):
+        # (tq440 A re-base: a short making is never put now; a clean one with a record, raceway digging on's
+        # UNATTRIBUTED, is the put that would set SIDE below the cap)
         import admit
+        racedig.ON = True
         mk = mem_key()
         admit.SIDE[mk] = admit.SHORT            # (a stale record: must not pair with the new value)
         for i in range(admit.SIDE_CAP):
             admit.SIDE[("filler", i)] = admit.SHORT
         ef = self.trace_on()
-        a = hooked(Md(standin=True))
+        a = hooked(Md(standin=False))
         roads.raw_level_ranges(a, 0)
         self.assertIn(mk, roads._FACTS_MEM)
         self.assertNotIn(mk, admit.SIDE, "past the soft cap the put removes its own key")
@@ -484,7 +484,8 @@ class Fixtures(Base):
                     raise RuntimeError("put refused")
                 super().__setitem__(k, v)
         self.trace_on()
-        a = hooked(Md(standin=True))
+        racedig.ON = True                       # (tq440 A re-base: a short making is never put; a clean one is,
+        a = hooked(Md(standin=False))           # with a record: UNATTRIBUTED)
         with mock.patch.object(roads, "_FACTS_MEM", Refusing()):
             with self.assertRaises(RuntimeError):
                 roads.raw_level_ranges(a, 0)
@@ -563,7 +564,10 @@ class Guards(Base):
                 self.assertEqual(hashlib.sha256(self.stored(b)[1]).hexdigest(), GOLDEN_BYPASS)
                 self.fresh_cache()
                 _a2, _md, data, _k = self.silent_chain()
-                self.assertEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
+                # (tq440 A re-base: dev's chain persisted the stand-in's facts, GOLDEN_STANDIN; closed, A' after
+                # the recovery persists the whole neighbour's, byte for byte)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), GOLDEN_WHOLE)
+                self.assertNotEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
 
     def test_golden_facts_key(self):
         """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 34, the switches), the
@@ -589,7 +593,7 @@ class Guards(Base):
                 "import test_admit as t, roads, jobtrace\n"
                 "import unittest\n"
                 "r = unittest.TextTestRunner(stream=open(os.devnull, 'w')).run(unittest.defaultTestLoader"
-                ".loadTestsFromName('test_admit.FailSilentReuseThenCellfactsWrite.test_part1_the_chain_happens_on_dev'))\n"
+                ".loadTestsFromName('test_admit.FailSilentReuseThenCellfactsWrite.test_part1_the_chain_is_closed'))\n"
                 "print(r.wasSuccessful(), jobtrace.ON, 'admit' in sys.modules)\n") % (SERVER, HERE)
         env = {k: v for k, v in os.environ.items() if k not in jobtrace.NAMES}
         with tempfile.TemporaryDirectory() as d:
