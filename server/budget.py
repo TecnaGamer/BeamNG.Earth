@@ -451,7 +451,7 @@ def apply(is_small=None):
             farfield.TEX_DEFAULT[cells] = tuple(min(t, far_tex) for t in tex)
     else:
         sizes = desktop_sizes()
-        if sizes:           # (the desktop tier by the RAM limit: a 32 GB PC: ~315 DEM tiles, 160 MB of map data)
+        if sizes:           # (the desktop tier by the RAM limit: a 32 GB PC: ~315 DEM tiles, the small tier's 384 MB of map data at least)
             import dem
             import mapdata
             dem.MEM_TILES = min(dem.MEM_TILES, sizes[0])
