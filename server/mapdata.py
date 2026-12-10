@@ -303,7 +303,7 @@ _ASK = object()         # (MapData._rails / _lanes: the tag data's version not a
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
                     # ~341 MB: 256 cut cold road tiles' instructions 3.7 / 2.5 / 1.7 % at Manhattan / Munich / Fells Point
-                    # for +45-57 MB peak RSS; budget.py's small machines keep SMALL_MAPDATA_MB)
+                    # for +45-57 MB peak RSS; budget.py's small machines of 14 GB or more keep SMALL_MAPDATA_MB, the smaller ones SMALL_LOW_MAPDATA_MB / TINY / LEAN)
                     # decoded cell layers kept in memory per process (a road tile reads its ~4 cells, each read by
                     # its neighbours too: ~8 ms of decompression and a coordinate transform each time, 2026-10-15).
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):

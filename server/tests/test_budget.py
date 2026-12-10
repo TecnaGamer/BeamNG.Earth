@@ -170,11 +170,11 @@ class LeanTierTest(unittest.TestCase):
                 self.assertEqual(mapdata.MEM_MB, plain, v)
 
     def test_mapdata_mb_per_tier_pinned(self):
-        """tq473 knee (PC 160/256/384/512, Deck ABBA): the small tier keeps 384 MB of decoded map-data layers; the
+        """tq473 knee (PC 160/256/384/512, Deck ABBA): the small tier keeps 384 MB of decoded map-data layers from 14 GB of RAM (13-14 GB: 160); the
         lean tiers stay as they were and the desktop tier never keeps less than the small tier (Codex P3: by the
         automatic profile selection, the environment the runner has set out of the way, the 13 GB boundary)."""
         got = {}
-        env = {"BNGE_BUDGET": "", "BNGE_MAX_RAM_GB": "", "BNGE_LEAN": "on", "BNGE_MAPDATA_MB": ""}
+        env = {"BNGE_BUDGET": "", "BNGE_MAX_RAM_GB": "", "BNGE_LEAN": "on", "BNGE_MAPDATA_MB": "", "BNGE_LOW_FREE_GB": "", "BNGE_TREE_MB": ""}
         for gb in (5.0, 8.3, 12.5, 12.99, 13.0, 13.5, 13.99, 14.0, 14.5, 19.0, 20.0, 24.0, 32.0, 64.0):
             mapdata.MEM_MB = self.mods[4][2]
             with mock.patch.dict(os.environ, env), mock.patch.object(budget, "total_gb", return_value=gb), \
@@ -189,6 +189,13 @@ class LeanTierTest(unittest.TestCase):
         self.assertEqual((got[14.0], got[14.5], got[19.0]), (384, 384, 384),
                          "from 14 GB (a Steam Deck, a 16 GB PC): the small tier")
         self.assertEqual((budget.SMALL_BIG_GB, budget.SMALL_LOW_MAPDATA_MB), (14.0, 160))
+        for gb, want in ((None, 160), (64.0, 384)):         # (BNGE_BUDGET=small forced: unknown RAM / a big PC)
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.dict(os.environ, dict(env, BNGE_BUDGET="small", BNGE_LOW_FREE_GB="", BNGE_TREE_MB="")), \
+                    mock.patch.object(budget, "total_gb", return_value=gb), mock.patch.object(budget, "LEAN_ON", True), \
+                    mock.patch.object(budget, "LIMIT_MB", 0.0):
+                budget.apply()
+            self.assertEqual(mapdata.MEM_MB, want, ("forced small", gb))
         for gb in (20.0, 24.0, 32.0, 64.0):
             self.assertGreaterEqual(got[gb], got[14.5], "the desktop tier keeps at least the small tier's (%s GB)" % gb)
         self.assertTrue(got[5.0] <= got[8.3] <= got[12.5] <= got[13.5] <= got[14.5], got)

@@ -25,7 +25,7 @@ SMALL_MAPDATA_MB = 384      # decoded map data layers (mapdata.MEM_MB, 256; 160 
                             # (a Steam Deck's decode_s 1,622 -> 739, settled -38 %; a PC small arm -43 %), at 384 the server's
                             # peak the same (tq473 knee, 160/256/384/512: 512 only +300 MB for little more). The desktop tier
                             # never keeps less (apply: max with it). Only a Steam Deck (14.8 GB) is measured: from SMALL_BIG_GB of RAM
-                            # (a machine of 13.0-14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
+                            # (a machine of 13.0 up to, not including, 14.0 GB, or an unknown RAM, keeps SMALL_LOW_MAPDATA_MB)
 SMALL_BIG_GB = 14.0         # from this much RAM the small tier's SMALL_MAPDATA_MB (below, down to TINY_GB: the old size)
 SMALL_LOW_MAPDATA_MB = 160  # (the small tier's size before 2026-12-10)
 TINY_DEM_TILES = 128
