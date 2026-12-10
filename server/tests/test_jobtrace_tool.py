@@ -231,6 +231,56 @@ class ShortPlanTraceTest(unittest.TestCase):
         self.assertNotIn("no recorded wait (sampled)", out.getvalue())
         self.assertNotIn("roadz_wfs", a)
         self.assertNotIn("roadz WFS", out.getvalue())
+        self.assertNotIn("netfaults", a)
+        self.assertNotIn("unrecorded_sleep_transition", a["cpu"])
+        self.assertNotIn("netfetch faults", out.getvalue())
+        self.assertNotIn("transition", out.getvalue())
+
+    def test_transition_not_charged_to_a_frame(self):
+        """fix 1: an asleep sample whose interval saw a recorded wait or plan window begin or end (steady 0) counts as
+        transition, in no frame's or call site's row and not in the plan's asleep_s; a steady one (1) and an older
+        entry (9 fields) as before."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("plan", 300, 10.0, 20, cell="14_8_9", mine=True, ok=True, whole=True, short="", wall=5.0, cpu=0.1,
+                rq=0.0, pcpu=1.0, ntid=11),
+            rec("cpu", 300, 7.0, 29, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:1:wait", "a.py:1:f", "futex", 0]]),
+            rec("cpu", 300, 8.0, 30, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:1:wait", "a.py:1:f", "futex", 1]]),
+            rec("cpu", 300, 9.0, 31, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:1:wait", "a.py:1:f", "futex"]])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        c = a["cpu"]
+        self.assertEqual(c["unrecorded_sleep"], [{"top": "threading.py:1:wait", "wchan": "futex", "s": 2.0, "n": 2}])
+        self.assertEqual(c["unrecorded_sleep_transition"], {"s": 1.0, "n": 1})
+        self.assertEqual(c["plans"][0]["asleep_s"], 2.0)
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        self.assertIn("transition (a recorded wait or plan window began or ended in the sample's interval: no frame "
+                      "charged): 1.0 s (1)", out.getvalue())
+
+    def test_netfaults_summed_and_printed(self):
+        """fix 1: netfetch's errors: retried attempts, logical failures, faults charged (and on retried attempts), by
+        host."""
+        def nf(seq, host, stage, charged):
+            return rec("netfault", 300, 2.0 + seq / 100, 50 + seq, host=host, err="FetchFailed", status=503,
+                       stage=stage, attempt=1, s=0.1, fault=charged is not None, charged=charged, job=None, plan=None)
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            nf(0, "a.example", "attempt", "scope"), nf(1, "a.example", "attempt", "scope"),
+            nf(2, "a.example", "logical", "scope"), nf(3, "b.example", "logical", None),
+            nf(4, "b.example", "attempt", None)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        n = a["netfaults"]
+        self.assertEqual({k: n[k] for k in ("attempts", "logical", "charged", "charged_attempts")},
+                         {"attempts": 3, "logical": 2, "charged": 3, "charged_attempts": 2})
+        self.assertEqual(n["by_host"], {"a.example": {"attempts": 2, "logical": 1, "charged": 3, "charged_attempts": 2},
+                                        "b.example": {"attempts": 1, "logical": 1, "charged": 0,
+                                                      "charged_attempts": 0}})
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        self.assertIn("netfetch faults: attempts retried 3, logical failures 2, faults charged 3 (2 on retried "
+                      "attempts), by host: a.example 2/1/3, b.example 1/1/0 (retried / logical / charged)",
+                      out.getvalue())
 
     def test_roadz_wfs_summed_per_plan_and_printed(self):
         """tq449: roadz's WFS pages: requests, attempts, retries, errors, failures and cells fallen back, the slowest

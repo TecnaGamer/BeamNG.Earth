@@ -266,8 +266,9 @@ def fault(lidar=False, here=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    # (kind: its wait's name, jt: its faults' sites (jobtrace.fault_sites), each set only with the trace on)
-    __slots__ = ("n", "lidar", "sites", "until", "kind", "jt")
+    # (jt: BNGE_JOBTRACE's, set only with the trace on: its faults' sites (jobtrace.fault_sites) and its wait's name
+    # (.kind), one slot: 8 bytes a task with the trace off)
+    __slots__ = ("n", "lidar", "sites", "until", "jt")
 
     def __init__(self):
         self.n = self.lidar = 0
@@ -298,7 +299,7 @@ def task(fn):
     carried = tuple(getattr(_tl, "stack", None) or ())
     own = _Task()
     if jobtrace.ON:                 # (BNGE_JOBTRACE, tq449: its result's wait named by its function, bind)
-        own.kind = jobtrace.fut_kind(fn)
+        own.jt = jobtrace.task_sites(fn)
 
     def run(*a, **k):
         st = _stack()
@@ -350,7 +351,8 @@ def bind(fut, own):
     def res(timeout=None):
         try:
             if jobtrace.ON:
-                return jobtrace.bound_wait(getattr(own, "kind", None) or "f_job", fut, result, timeout)
+                return jobtrace.bound_wait(getattr(getattr(own, "jt", None), "kind", None) or "f_job", fut,
+                                           result, timeout)
             return result(timeout)
         finally:
             take(own)
@@ -358,7 +360,8 @@ def bind(fut, own):
     def exc(timeout=None):
         try:
             if jobtrace.ON:
-                return jobtrace.bound_wait(getattr(own, "kind", None) or "f_job", fut, exception, timeout)
+                return jobtrace.bound_wait(getattr(getattr(own, "jt", None), "kind", None) or "f_job", fut,
+                                           exception, timeout)
             return exception(timeout)
         finally:
             take(own)

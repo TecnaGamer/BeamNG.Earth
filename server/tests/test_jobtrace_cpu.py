@@ -68,6 +68,7 @@ class Traced(unittest.TestCase):
         self.ef = FakeEf()
         for p in (mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", self.ef),
                   mock.patch.dict(jobtrace._windows, clear=True), mock.patch.dict(jobtrace._waiting, clear=True),
+                  mock.patch.dict(jobtrace._wseq, clear=True),
                   mock.patch.object(jobtrace, "_tick_loop", lambda: None),     # (no real tick thread's samples)
                   mock.patch.dict(jobtrace._tick, pid=None, thread=None, census=None)):
             p.start()
@@ -320,7 +321,8 @@ class UnrecordedWhereTest(Traced):
             f = s.sample()
             busy.set()
         e = f["plans"][0]
-        self.assertEqual(len(e), 9, e)
+        self.assertEqual(len(e), 10, e)
+        self.assertEqual(e[9], 1, "asleep in the same window since the last sample: steady")
         self.assertIsNone(e[4])
         self.assertTrue(e[6].startswith("threading.py:"), e)
         self.assertTrue(e[7].startswith("revisit.py:") and e[7].endswith(":scoped_call"), e)
@@ -332,6 +334,84 @@ class UnrecordedWhereTest(Traced):
         jobtrace._waiting[1] = "net_x"
         jobtrace._windows[1] = [threading.get_native_id(), "p", ["14_1_1"], None]
         self.assertEqual(len(jobtrace._Sampler().sample()["plans"][0]), 6, "in a recorded wait: as before")
+
+    def test_steady_only_in_the_same_state(self):
+        """fix 1: a sample's entry is steady (e[9] 1) only when the thread was in no recorded wait and the same plan
+        window at the last sample and this one: the window's first sample, a wait begun and ended between two samples,
+        a window opened inside it: 0 (the report's "transition"); a wait begun while the entry was read: its top, at
+        and wchan dropped."""
+        me = threading.get_ident()
+        tok = jobtrace.plan_begin((14, 1, 4))
+        try:
+            s = jobtrace._Sampler()
+            steady = lambda: s.sample()["plans"][0]
+            self.assertEqual(steady()[9], 0, "the window's first sample: it opened inside the interval")
+            self.assertEqual(steady()[9], 1)
+            jobtrace._wset(me, "f_x")
+            jobtrace._wset(me, None)            # (a recorded wait begun and ended between two samples)
+            self.assertEqual(steady()[9], 0)
+            self.assertEqual(steady()[9], 1)
+            inner = jobtrace.plan_begin((14, 1, 5))
+            e = steady()
+            self.assertEqual((e[1], e[9]), ("14_1_5", 0), "a window opened inside it")
+            jobtrace.plan_end(inner, (14, 1, 5), True, mock.Mock(n=0, lidar=0), [])
+            self.assertEqual(steady()[9], 0, "and closed")
+            real = jobtrace._where
+
+            def where(fr, ntid):
+                jobtrace._wset(me, "f_y")       # (a wait begun while its frame and wchan were read)
+                return real(fr, ntid)
+            with mock.patch.object(jobtrace, "_where", where):
+                e = steady()
+            self.assertEqual((e[4], e[6:]), (None, [None, None, None, 0]))
+            jobtrace._wset(me, None)
+        finally:
+            jobtrace.plan_end(tok, (14, 1, 4), True, mock.Mock(n=0, lidar=0), [])
+
+
+class HelperKeysTest(unittest.TestCase):
+    @unittest.skipUnless(LINUX, "pool threads' CPU: /proc")
+    def test_pool_prefixes_survive_the_native_writer(self):
+        """fix 1: pool name prefixes such as "gradesep-cells" and the "other_" bucket as keys the native writer keeps
+        (earthfast jobtrace.rs plain_name): through the real writer, the written "helpers" map holds every key the
+        sample made."""
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="bnge-jt-") as tmp:
+            d = os.path.join(tmp, "trace")
+            code = (
+                "import json, threading, time, jobtrace\n"
+                "assert jobtrace.ON\n"
+                "jobtrace.HELPER_PREFIXES = 1\n"
+                "stop = threading.Event()\n"
+                "def spin():\n"
+                "    while not stop.is_set():\n"
+                "        sum(range(2000))\n"
+                "ts = [threading.Thread(target=spin, name=n) for n in ('gradesep-cells_0', 'Mapdata-Layer_1')]\n"
+                "[t.start() for t in ts]\n"
+                "s = jobtrace._Sampler()\n"
+                "s.sample()\n"
+                "time.sleep(0.3)\n"
+                "f = s.sample()\n"
+                "stop.set()\n"
+                "[t.join() for t in ts]\n"
+                "jobtrace.flush(3000)\n"
+                "print(json.dumps(sorted(f['helpers'])))\n")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_JOBTRACE")}
+            env.update(BNGE_JOBTRACE=d, PYTHONPATH=str(HERE) + os.pathsep + env.get("PYTHONPATH", ""))
+            r = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(HERE), capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            made = json.loads(r.stdout.strip().splitlines()[-1])
+            self.assertEqual(set(made) - {"gradesep_cells", "mapdata_layer"}, {"other_"}, made)
+            recs = [json.loads(ln) for f in sorted(Path(d).glob("jt-*.jsonl"))
+                    for ln in f.read_text(encoding="utf-8").splitlines()]
+            got = [x["helpers"] for x in recs if x.get("ev") == "cpu" and x.get("helpers")]
+            self.assertEqual(len(got), 1, recs)
+            self.assertEqual(sorted(got[0]), made, "every key written: none dropped by the writer")
+        self.assertEqual(jobtrace._plain_key("gradesep-cells"), "gradesep_cells")
+        self.assertEqual(jobtrace._plain_key("~other"), "_other")
+        self.assertEqual(len(jobtrace._plain_key("x" * 40)), 24)
 
 
 NEW_HOOKS = {"plan_begin", "fut_result", "ev_wait", "locked"}

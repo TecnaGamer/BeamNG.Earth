@@ -29,6 +29,9 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
               e exact_short, c content incomplete, s skin incomplete), digests
   invalidate  (parent) tiles dropped for rebuilding: cause, n
   net         a network request: host, kind, s, ok, status, bytes
+  netfault    (tq449) a netfetch.FetchError made: host, err, status, stage (attempt: retried or replaced by a later
+              attempt's; logical: the request's own failure, or one made outside a request), attempt, s, fault
+              (revisit.fault said for it), charged (scope / process / None), job, plan (nf_error, nf_end)
   files       (writer) the bytes of the files a digest named: dg, h, n, changed, missing, cut, odd. Digests (roadgeo's
               dc / ds / de and these) compare builds within ONE session only: the session's folder and names are
               hashed as they are (nothing masked or unpacked)
@@ -521,7 +524,7 @@ def once_wait(wait_fn, lock, *a, trace=None):
     try:                    # (tq441: this thread in that wait while it runs, for the samples)
         ident = threading.get_ident()
         prev = _waiting.get(ident)
-        _waiting[ident] = _lock_kind(lock)
+        _wset(ident, _lock_kind(lock))
     except Exception:
         pass
     look = [None]           # (monotonic s the last look began)
@@ -552,10 +555,7 @@ def once_wait(wait_fn, lock, *a, trace=None):
         try:
             t1 = time.monotonic()
             if ident is not None:
-                if prev is None:
-                    _waiting.pop(ident, None)
-                else:
-                    _waiting[ident] = prev
+                _wset(ident, prev)
             lk = _lock_kind(lock)
             wait(lk, t1 - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
                  cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
@@ -592,7 +592,7 @@ def net(get, url, kind, *a):
         host = _ef.jobtrace_host(url)
         ident = threading.get_ident()
         prev = _waiting.get(ident)
-        _waiting[ident] = _net_kind(host)
+        _wset(ident, _net_kind(host))
     except Exception:
         pass
     try:
@@ -609,10 +609,7 @@ def net(get, url, kind, *a):
         try:
             s = time.perf_counter() - t0
             if ident is not None:
-                if prev is None:
-                    _waiting.pop(ident, None)
-                else:
-                    _waiting[ident] = prev
+                _wset(ident, prev)
             if host is None:
                 host = _ef.jobtrace_host(url)
             _ef.jobtrace_wait(_net_kind(host), s)
@@ -909,13 +906,25 @@ def census_start(server, every=None):
 SAMPLE_S = 1.0
 TRACK_MAX = 16                  # plan-window threads read a sample (a process plans on at most a handful)
 HELPER_MAX = 128                # (tq449) pool threads whose CPU is read a sample (_Sampler._helpers)
-HELPER_PREFIXES = 32            # (tq449) pool name prefixes in a sample's "helpers" (the rest summed as "~other")
+HELPER_PREFIXES = 32            # (tq449) pool name prefixes in a sample's "helpers" (the rest summed as "other_")
 BLOCK_REC_S = 0.01              # s: a helper wait this long or more gets its own "wait" record (all sum into frames)
 _LINUX = sys.platform.startswith("linux")
 _windows = {}                   # get_ident() -> [ntid, thread name, [cells open, innermost last], sched at open]
 _waiting = {}                   # threading.get_ident() -> the recorded wait it is in now (kind)
+_wseq = {}                      # threading.get_ident() -> its recorded waits' entries and exits so far (_wset: the
+                                # sampler's same-state test, a wait begun and ended between two reads seen too)
 _tick = {"pid": None, "thread": None, "census": None}
 _tick_lock = threading.Lock()   # (taken only to start the tick thread: never by a plan's work)
+
+
+def _wset(ident, kind):
+    """Thread ident's recorded wait now kind (None: none), its _wseq count up by one (only that thread writes its
+    entries: no lock)."""
+    if kind is None:
+        _waiting.pop(ident, None)
+    else:
+        _waiting[ident] = kind
+    _wseq[ident] = _wseq.get(ident, 0) + 1
 
 
 def _sched(ntid):
@@ -969,27 +978,41 @@ class _Sampler:
                 f["run"] = run
             last, plans = {}, []
             frames = None
-            for ident, w in wins[:TRACK_MAX]:
+            track = wins[:TRACK_MAX]
+            # (each thread's wait state and its count of waits begun / ended read before the frames' snapshot, and
+            # again after its wchan: a sample reads them, its frame and its wchan in one consistent pass)
+            seq0 = [(_wseq.get(ident, 0), _waiting.get(ident)) for ident, _ in track]
+            for (ident, w), (q0, k0) in zip(track, seq0):
                 ntid, name, cells, base = w[0], w[1], w[2], w[3]
                 st = _sched(ntid)
                 if not cells or _windows.get(ident) is not w:
                     continue        # (its window closed while it was read)
-                cpu = rq = None
-                if st is not None:
-                    prev = self.tr_prev.get(ntid)
-                    ref = prev[:2] if prev is not None and prev[2] is w else base
-                    if ref is not None:
-                        cpu, rq = round(max(0.0, st[0] - ref[0]), 4), round(max(0.0, st[1] - ref[1]), 4)
-                    last[ntid] = (st[0], st[1], w)
                 try:
                     cell = cells[-1]
                 except IndexError:
                     continue
-                e = [ntid, cell, cpu, rq, _waiting.get(ident), name]
-                if e[4] is None:        # (tq449: in no recorded wait: where it is, top, at, wchan; _where)
+                sig = (len(cells), cell)    # (its window's state: a window opened or closed inside it changes it)
+                prev = self.tr_prev.get(ntid)
+                cpu = rq = None
+                if st is not None:
+                    ref = prev[:2] if prev is not None and prev[2] is w and prev[0] is not None else base
+                    if ref is not None:
+                        cpu, rq = round(max(0.0, st[0] - ref[0]), 4), round(max(0.0, st[1] - ref[1]), 4)
+                e = [ntid, cell, cpu, rq, k0, name]
+                q1 = q0
+                if k0 is None:          # (tq449: in no recorded wait: where it is, top, at, wchan; _where)
                     if frames is None:
                         frames = _frames()
                     e.extend(_where(frames.get(ident), ntid))
+                    q1 = _wseq.get(ident, 0)
+                    if q1 != q0:        # (a wait began or ended while it was read: where it was, not known)
+                        e[6:9] = [None, None, None]
+                    # steady: the same state at the last sample and at this one (no recorded wait began or ended
+                    # between them, the same plan window): only then is the interval's rest its sleep where it is
+                    # now; else a "transition" (the report charges it to no frame)
+                    e.append(1 if (q1 == q0 and prev is not None and prev[2] is w and prev[3] == q0
+                                   and prev[4] == sig) else 0)
+                last[ntid] = (st[0] if st is not None else None, st[1] if st is not None else None, w, q1, sig)
                 plans.append(e)
             self.tr_prev = last
             if plans:
@@ -1006,7 +1029,9 @@ class _Sampler:
         """(tq449, Linux) the CPU s since the last sample of this process's pool threads (named <prefix>_<n>, as
         thread pools name theirs) by prefix: f["helpers"] {prefix: s}, at most HELPER_PREFIXES of them (the rest
         "~other"); HELPER_MAX threads read a sample (f["helpers_more"]: the threads past it). The first sample only
-        notes each thread's CPU; later a thread not seen before counts its whole CPU (it started since)."""
+        notes each thread's CPU; later a thread not seen before counts its whole CPU (it started since). The prefixes
+        as the native writer keeps a map's keys (_plain_key: "gradesep-cells" as "gradesep_cells"), the rest as
+        "other_"."""
         if not _LINUX:
             return
         try:
@@ -1026,8 +1051,9 @@ class _Sampler:
                     continue
                 now[ntid] = st[0]
                 if not first:
+                    p = _plain_key(p)
                     if p not in out and len(out) >= HELPER_PREFIXES:
-                        p = "~other"
+                        p = "other_"
                     out[p] = out.get(p, 0.0) + max(0.0, st[0] - prev.get(ntid, 0.0))
             self.hp_prev = now
             if out:
@@ -1036,6 +1062,13 @@ class _Sampler:
                 f["helpers_more"] = more
         except Exception:
             pass
+
+
+def _plain_key(name):
+    """name as a key the native writer keeps in a map (earthfast jobtrace.rs plain_name: 1-24 of a-z 0-9 _; any other
+    key is left out): lower case, every other character "_", at most 24 characters ("_" when nothing is left)."""
+    k = "".join(c if ("a" <= c <= "z" or "0" <= c <= "9") else "_" for c in str(name).lower())[:24]
+    return k or "_"
 
 
 def _writer_on():
@@ -1085,10 +1118,7 @@ def _blocked(ident, kind, prev, t0):
     """A plan window's helper wait ended: this thread's state back to prev, the wait in its frames, its record when
     BLOCK_REC_S or longer."""
     try:
-        if prev is None:
-            _waiting.pop(ident, None)
-        else:
-            _waiting[ident] = prev
+        _wset(ident, prev)
         s = time.perf_counter() - t0
         _ef.jobtrace_wait(kind, s)
         if s >= BLOCK_REC_S:
@@ -1105,7 +1135,7 @@ def _into(kind):
         if ident not in _windows:
             return None
         prev = _waiting.get(ident)
-        _waiting[ident] = kind
+        _wset(ident, kind)
         return ident, prev, time.perf_counter()
     except Exception:
         return None
@@ -1185,7 +1215,9 @@ SITES_TOP = 8                   # sites in a plan record (the most first)
 STACK_DEPTH = 40                # frames a stack of stacks_more holds (the innermost)
 STACKS_MAX = 400                # threads stacks_more adds past faulthandler's cap
 WHERE_DEPTH = 64                # frames _where walks for the first of the server's own
-_HERE = os.path.dirname(os.path.abspath(__file__))
+STACKS_S = 1.0                  # s stacks_more walks at most (past it: what it has, and a line saying it stopped)
+STACKS_CHARS = 256 * 1024       # characters stacks_more writes at most
+_HERE = None                    # (the server's folder: set at the first _own, made only with the trace on)
 
 
 def _frames():
@@ -1214,14 +1246,24 @@ def _wchan(ntid):
         return None
 
 
-_own_files = {}
+_own_files = None                # (path -> _own's answer: made at the first _own, only with the trace on)
+
+
+def _here():
+    global _HERE
+    if _HERE is None:
+        _HERE = os.path.dirname(os.path.abspath(__file__))
+    return _HERE
 
 
 def _own(path):
     """Is source file path in the server's own folder (memoized, at most 4096 names)?"""
+    global _own_files
+    if _own_files is None:
+        _own_files = {}
     got = _own_files.get(path)
     if got is None:
-        got = os.path.dirname(os.path.abspath(path)) == _HERE
+        got = os.path.dirname(os.path.abspath(path)) == _here()
         if len(_own_files) < 4096:
             _own_files[path] = got
     return got
@@ -1254,6 +1296,18 @@ def fut_kind(fn):
         return ("f_" + (n or "job"))[:24]
     except Exception:
         return "f_job"
+
+
+class _Sites(dict):
+    """A pool task's fault sites (revisit._Task.jt: file:line -> faults, _site_add) with its wait's kind (fut_kind)."""
+    __slots__ = ("kind",)
+
+
+def task_sites(fn):
+    """(revisit.task, the trace on) a pool task's jt: no sites yet, kind its future's wait (fut_kind(fn))."""
+    s = _Sites()
+    s.kind = fut_kind(fn)
+    return s
 
 
 def bound_wait(kind, fut, call, timeout):
@@ -1403,6 +1457,9 @@ def net_try(request, *a):
     """(netfetch._get, the trace on: one attempt's transport request, a its args, the timeout last) request(*a) as it
     is (its value, its exception). Inside a wfs_get on this thread: the attempt's seconds, status (its exception's
     name when it raised) and timeout noted for that request's record; else nothing."""
+    c = getattr(_nf, "ctx", None)
+    if c is not None:
+        c["n"] += 1         # (nf_error's attempt: the transport requests of this netfetch request so far)
     st = getattr(_wfs, "st", None)
     if st is None:
         return request(*a)
@@ -1471,27 +1528,159 @@ def wfs_get(get, url, lane, key, page, pages, size, pf=False):
             pass
 
 
-def stacks_more(text):
-    """(stackdump.dump, the trace on) faulthandler's dump text with, before it, the stacks of this process's plan
-    window threads (their cells named), and after it, when faulthandler stopped at its 100 threads (its "..." line),
-    those of the threads it left out (Python's own walk, at most STACKS_MAX, the innermost STACK_DEPTH frames each).
-    text as it is on any error."""
+# ---- (tq449) netfetch's errors: one "netfault" record per netfetch.FetchError made (its __init__, where it says
+# revisit.fault): a retried attempt's or the request's final (logical) failure, and whether a fault was said for it.
+
+_nf = threading.local()         # .ctx: the open netfetch request's {n, t0, errs, exc, prev} on this thread, else None
+NF_ERRS_MAX = 16                # errors a request's records list (the rest counted in its last record's "more")
+
+
+def nf_begin():
+    """(netfetch.Fetcher._get, the trace on, before its attempts) this thread's request context (nf_end closes it)."""
     try:
-        import re
-        import traceback
+        c = {"n": 0, "t0": time.perf_counter(), "errs": [], "exc": None, "more": 0, "prev": getattr(_nf, "ctx", None)}
+        _nf.ctx = c
+        return c
+    except Exception:
+        return None
+
+
+def _nf_rec(err, fault):
+    st = None
+    try:
+        rv = sys.modules.get("revisit")
+        if fault and rv is not None:     # (revisit.fault: this thread's build scopes', else every running build's)
+            st = getattr(rv._tl, "stack", None)
+            charged = "process" if rv._uncovered(st) else "scope"
+        else:
+            charged = None
+    except Exception:
+        charged = "?" if fault else None
+    status = getattr(err, "status", None)
+    return {"host": str(getattr(err, "host", None) or "?")[:80], "err": type(err).__name__,
+            "status": status if isinstance(status, int) else None, "fault": bool(fault), "charged": charged}
+
+
+def nf_error(err, fault):
+    """(netfetch.FetchError.__init__, the trace on) err made; fault: revisit.fault was said for it. Inside a request
+    (nf_begin on this thread): noted with its attempt (the transport requests made so far, net_try) and s (since the
+    request began), its record written at nf_end; else (a refusal before any attempt, a caller's own error) its
+    record now, stage "logical". Never raises."""
+    try:
+        r = _nf_rec(err, fault)
+        c = getattr(_nf, "ctx", None)
+        if c is not None:
+            r["attempt"], r["s"] = c["n"], round(time.perf_counter() - c["t0"], 4)
+            if len(c["errs"]) < NF_ERRS_MAX:
+                c["errs"].append((err, r))
+            else:
+                c["more"] += 1
+            return
+        r.update(stage="logical", attempt=None, s=None, job=getattr(_owner, "job", None), plan=_plan_cell())
+        _out("netfault", r)
+    except Exception:
+        pass
+
+
+def nf_end(c):
+    """(netfetch.Fetcher._get's end, the trace on) its request context closed: a "netfault" record per error it made,
+    stage "logical" for the one it raised (c["exc"]), "attempt" for the others (retried, or replaced by a later
+    attempt's error); job and plan (this thread's). Never raises."""
+    try:
+        _nf.ctx = c.get("prev")
+        job, plan = getattr(_owner, "job", None), _plan_cell()
+        errs = c["errs"]
+        for i, (err, r) in enumerate(errs):
+            r.update(stage="logical" if err is c.get("exc") else "attempt", job=job, plan=plan)
+            if c["more"] and i == len(errs) - 1:
+                r["more"] = c["more"]
+            _out("netfault", r)
+    except Exception:
+        pass
+
+
+def _redact_path():
+    """A function giving a source path as the log may show it: inside the repository relative to it
+    ("server/grading.py"), inside the home folder from "~" ("~/.local/lib/..."), else as it is (the system's own
+    Python: no user's name)."""
+    roots = []
+    try:
+        roots.append((os.path.dirname(_here()), ""))
+        roots.append((os.path.expanduser("~"), "~/"))
+    except Exception:
+        pass
+    seps = ("/", "\\")
+
+    def red(p):
+        try:
+            p = str(p)
+            for root, head in roots:
+                if root and len(root) > 1 and p.startswith(root) and p[len(root):len(root) + 1] in seps:
+                    return head + p[len(root) + 1:].replace("\\", "/")
+            return p
+        except Exception:
+            return "?"
+    return red
+
+
+def _stack_text(f, red):
+    """Frame f's stack, the innermost first (faulthandler's order), at most STACK_DEPTH frames: each frame's file
+    (red), line and function from the frame itself (traceback.walk_stack: no source line read, nothing of linecache)."""
+    import traceback
+    out = []
+    for fr, line in traceback.walk_stack(f):
+        if len(out) >= STACK_DEPTH:
+            out.append("  ...\n")
+            break
+        co = fr.f_code
+        out.append(f'  File "{red(co.co_filename)}", line {line} in {co.co_name}\n')
+    return "".join(out)
+
+
+def stacks_more(text):
+    """(stackdump.dump, the trace on, after faulthandler's dump text was logged) what the jobtrace adds to it, as its
+    own text ("" when nothing): the stacks of this process's plan window threads (their cells named), and when
+    faulthandler stopped at its 100 threads (its "..." line), those of the threads it left out (at most STACKS_MAX).
+    Safe in a stuck process: no lock is taken (the interpreter's frames and thread table copied in C, the plan windows'
+    dict too), no source file is read (no linecache: _stack_text), at most STACK_DEPTH frames a thread, STACKS_S
+    seconds and STACKS_CHARS characters in all; paths in the repository or the home folder redacted (_redact_path).
+    "" on any error."""
+    try:
+        t_end = time.monotonic() + STACKS_S
         frames = _frames()
-        names = {t.ident: t.name for t in threading.enumerate()}
+        try:
+            names = {i: t.name for i, t in list(threading._active.items())}    # (no lock: threading.enumerate's)
+        except Exception:
+            names = {}
+        red = _redact_path()
+        size = [0]
+        stopped = []
 
         def one(ident, head):
+            if stopped:
+                return ""
+            if time.monotonic() > t_end or size[0] > STACKS_CHARS:
+                stopped.append(f"... stopped after {STACKS_S:.0f} s or {STACKS_CHARS} characters\n")
+                return ""
             f = frames.get(ident)
             if f is None:
                 return ""
-            return f"{head} (most recent call last):\n" + "".join(traceback.format_stack(f, limit=STACK_DEPTH))
+            x = f"{head} (most recent call first):\n" + _stack_text(f, red)
+            size[0] += len(x)
+            return x
         first = [one(i, f"Plan thread 0x{i:016x} [{w[1]}] cells {' '.join(w[2])}") for i, w in list(_windows.items())]
         first = [x for x in first if x]
         last = []
-        if re.search(r"^\.\.\.\s*$", text, re.M):
-            listed = {int(h, 16) for h in re.findall(r"^(?:Current thread|Thread) (0x[0-9a-fA-F]+)", text, re.M)}
+        lines = text.splitlines()
+        if any(ln.strip() == "..." for ln in lines):
+            listed = set()
+            for ln in lines:
+                for head in ("Current thread 0x", "Thread 0x"):
+                    if ln.startswith(head):
+                        try:
+                            listed.add(int(ln[len(head):].split()[0], 16))
+                        except (ValueError, IndexError):
+                            pass
             left = [i for i in frames if i not in listed]
             for i in left[:STACKS_MAX]:
                 x = one(i, f"Thread 0x{i:016x} [{names.get(i, '?')}]")
@@ -1499,14 +1688,16 @@ def stacks_more(text):
                     last.append(x)
             if len(left) > STACKS_MAX:
                 last.append(f"... {len(left) - STACKS_MAX} more threads\n")
-        out = text
+        out = []
         if first:
-            out = "plan window threads first (jobtrace):\n" + "\n".join(first) + "\n" + out
+            out.append("plan window threads (jobtrace):\n" + "\n".join(first))
         if last:
-            out = out + f"\nthreads past faulthandler's cap (jobtrace, {len(last)}):\n" + "\n".join(last)
-        return out
+            out.append(f"threads past faulthandler's cap (jobtrace, {len(last)}):\n" + "\n".join(last))
+        if stopped:
+            out.append(stopped[0])
+        return "\n".join(out)
     except Exception:
-        return text
+        return ""
 
 
 _start()

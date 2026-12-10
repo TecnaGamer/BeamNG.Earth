@@ -642,9 +642,12 @@ class FetchError(IOError):
         super().__init__(msg)
         self.url, self.host, self.retry_after, self.status = url, host, retry_after, status
         # (no data there, a dropped prefetch: as it should be; a saved area's download ahead: no build waited on it)
-        if not isinstance(self, (NotFound, Deferred)) and not getattr(_quiet, "on", False):
+        fault = not isinstance(self, (NotFound, Deferred)) and not getattr(_quiet, "on", False)
+        if fault:
             import revisit
             revisit.fault()             # (a build that goes on without it is not kept)
+        if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: this error, a retried attempt's or the request's, and its fault)
+            jobtrace.nf_error(self, fault)
 
 
 class NotFound(FetchError):
@@ -2009,6 +2012,8 @@ class Fetcher:
         if gz:
             hd["Accept-Encoding"] = "gzip"
         err = None
+        # (BNGE_JOBTRACE, tq449: the FetchErrors of this request's attempts, retried or raised: jobtrace.nf_error)
+        nf = jobtrace.nf_begin() if jobtrace.ON else None
         try:
             for attempt in range(attempts):
                 if attempt:
@@ -2099,9 +2104,15 @@ class Fetcher:
                     raise res               # 400, 401, 403...: asking again will not help
                 err = res
             raise err
+        except BaseException as e:
+            if nf is not None:              # (the request's own failure: its record's stage "logical", nf_end)
+                nf["exc"] = e
+            raise
         finally:
             if probe:                       # dropped before the network answered: let the next one probe
                 h.breaker.release_probe()
+            if jobtrace.ON and nf is not None:
+                jobtrace.nf_end(nf)
 
     def _classify(self, h, url, status, rh, body, elapsed, nbytes=None):
         """A Response (success) or the error for this attempt; updates counters and the breaker. nbytes: the bytes on

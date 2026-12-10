@@ -33,7 +33,7 @@ _spec.loader.exec_module(_cpu)
 FakeEf, Traced, _guarded = _cpu.FakeEf, _cpu.Traced, _cpu._guarded
 
 NEW_HOOKS = {"bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more", "take_sites",
-             "wfs_get", "net_try"}
+             "wfs_get", "net_try", "task_sites", "nf_begin", "nf_error", "nf_end"}
 KEY = (14, 5, 6)
 FR = mapcells.CellKey(14, 8250, 5630)       # (a cell in France: roadz's "ign" source)
 
@@ -88,6 +88,9 @@ class Shared:
 
     def claim(self, key):
         return ([], [], [], [], None), False
+
+    def load(self, key):
+        return ([], [], [], [], None)
 
     def is_short(self, key):
         return True
@@ -152,12 +155,13 @@ class OffPathTest(unittest.TestCase):
                 stack.pop()
             visit(ast.parse(src))
         hooks = {x.split(":")[0] + ":" + x.split(":")[2] for x in found}
-        for want in ("revisit.py:fut_kind", "revisit.py:bound_wait", "revisit.py:fault_sites", "grading.py:plan_read",
+        for want in ("revisit.py:task_sites", "revisit.py:bound_wait", "revisit.py:fault_sites", "grading.py:plan_read",
                      "mapdata.py:standin", "stackdump.py:stacks_more", "revisit.py:take_sites", "roadz.py:wfs_get",
-                     "netfetch.py:net_try"):
+                     "netfetch.py:net_try", "netfetch.py:nf_begin", "netfetch.py:nf_error", "netfetch.py:nf_end"):
             self.assertIn(want, hooks, found)
+        self.assertEqual(sum(1 for x in found if x.endswith(":plan_read")), 4, "memo / stage, shared, adopt, load")
         src = (HERE / "budget.py").read_text(encoding="utf-8")
-        self.assertIn('jt = sys.modules.get("jobtrace")\n    if jt is not None and jt.ON:', src)
+        self.assertIn('jt = _jt or _jobtrace()\n    if jt and jt.ON:', src)
         self.assertIn("jobtrace.fut_result(\"f_gradesep_cells\"", (HERE / "gradesep.py").read_text(encoding="utf-8"))
 
     def test_off_records_nothing_and_counts_the_same(self):
@@ -171,30 +175,55 @@ class OffPathTest(unittest.TestCase):
         self.assertFalse(jobtrace.ON)
         ef = FakeEf()
         names = ("bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more", "fut_result",
-                 "_into", "_blocked", "take_sites", "wfs_get", "net_try")
-        with mock.patch.multiple(jobtrace, _ef=ef, **{n: boom for n in names}):
-            n0 = (len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._own_files))
+                 "_into", "_blocked", "take_sites", "wfs_get", "net_try", "task_sites", "nf_begin", "nf_error",
+                 "nf_end", "_wset", "_here", "_own")
+        with mock.patch.multiple(jobtrace, _ef=ef, _HERE=None, _own_files=None, **{n: boom for n in names}), \
+                mock.patch.object(budget, "_jt", None):
+            n0 = (len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._wseq))
             total_off, n_off, b_off = scenario()
+            # (netfetch: a retried 503, then every attempt failing, in a build scope: no nf_* call, same faults)
+            with revisit.scope():
+                f0 = revisit.faults()
+                netfetch.Fetcher(sleep=lambda s: None, transport=Transport(BUSY, EMPTY)).get("https://a.example/x")
+                with self.assertRaises(netfetch.FetchError):
+                    netfetch.Fetcher(sleep=lambda s: None, transport=Transport(OSError("x"))).get(
+                        "https://a.example/y")
+                nf_faults_off = revisit.faults() - f0
+            self.assertIsNone(getattr(jobtrace._nf, "ctx", None))
             self.assertEqual(gradesep._neighbours(neighbours_md(0.0), gradesep.mapcells.CellKey(14, 5, 6),
                                                   [gradesep.mapcells.CellKey(14, 5, 7)]), ["R"])
             with mock.patch.object(budget, "_shedders", [lambda: None]), \
                     mock.patch.object(budget, "trim", lambda: None), \
                     mock.patch.object(budget, "memory_mb", lambda *a, **k: 100.0):
                 budget._shed(100.0, "test", collect=False)
+                self.assertIs(budget._jt, jobtrace, "the module kept at the first shed")
+                with mock.patch.object(budget, "_jobtrace", boom):
+                    budget._shed(100.0, "test", collect=False)     # (no lookup at a later shed: the flag alone)
             with mock.patch.object(stackdump, "log") as lg:
                 stackdump.dump("off")
-            self.assertNotIn("(jobtrace", lg.warning.call_args[0][3], "faulthandler's text alone")
-            self.assertEqual((len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._own_files)), n0)
+            self.assertEqual(lg.warning.call_count, 1, "faulthandler's text alone")
+            self.assertNotIn("(jobtrace", lg.warning.call_args[0][3])
+            self.assertEqual((len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._wseq)), n0)
+            self.assertEqual((jobtrace._HERE, jobtrace._own_files), (None, None), "nothing of the trace's made")
         self.assertEqual(called, [])
         self.assertEqual(ef.lines, [], "no record")
         self.assertIsNone(getattr(b_off, "jt", None), "no sites slot set")
         fn, own = revisit.task(lambda: 1)
-        self.assertIsNone(getattr(own, "kind", None))
+        self.assertIsNone(getattr(own, "jt", None), "no slot set: the one extra slot is all the trace costs a task")
+        self.assertEqual(revisit._Task.__slots__, ("n", "lidar", "sites", "until", "jt"))
         # (the same work with the trace on: the same counts)
         ef_on = FakeEf()
         with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", ef_on):
             total_on, n_on, b_on = scenario()
         self.assertEqual((total_on, n_on), (total_off, n_off))
+        with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", FakeEf()):
+            with revisit.scope():
+                f0 = revisit.faults()
+                netfetch.Fetcher(sleep=lambda s: None, transport=Transport(BUSY, EMPTY)).get("https://a.example/x")
+                with self.assertRaises(netfetch.FetchError):
+                    netfetch.Fetcher(sleep=lambda s: None, transport=Transport(OSError("x"))).get(
+                        "https://a.example/y")
+                self.assertEqual(revisit.faults() - f0, nf_faults_off, "netfetch's faults: the same count on")
         self.assertEqual(sum(b_on.jt.values()), b_on.n + b_on.lidar, "every fault of the build has its site")
 
     def test_wfs_off_records_nothing(self):
@@ -302,7 +331,7 @@ class BoundWaitTest(Traced):
         tok = jobtrace.plan_begin(KEY)
         with ThreadPoolExecutor(1) as ex:
             fn, own = revisit.task(cells_job)
-            self.assertEqual(own.kind, "f_cells_job")
+            self.assertEqual(own.jt.kind, "f_cells_job")
             fut = revisit.bind(ex.submit(fn), own)
             self._later(ev.set, 0.1)
             self.assertEqual(fut.result(), 3)
@@ -358,6 +387,13 @@ class RecordShapeTest(Traced):
             g2.cells[KEY] = []
             g2._cell_plans(KEY)
             planner(shared=Shared())._cell_plans(KEY)
+            g3 = planner()                  # (fix 1: a short road stage memoized, then adopted from another process)
+            g3.stage_short.add(KEY)
+            g3._stage_read(KEY)
+            g4 = planner()
+            g4.md = neighbours_md(0.0)
+            g4._stage_adopt(KEY, [], [], True)
+            planner(shared=Shared())._cell_road_plans(KEY)      # (a short shared plan read through shared.load)
             return 1
         work.__name__ = "roads_geo"
         self.ef.jobtrace_key = lambda a: ",".join(str(v) for v in a)
@@ -366,7 +402,8 @@ class RecordShapeTest(Traced):
         job = self.ef.of("job")[0]["key"]
         self.assertEqual(job, "2,0,0")
         self.assertEqual([(r["cell"], r["src"], r["job"]) for r in reads],
-                         [("14_5_6", "memo", job), ("14_5_6", "stage", job), ("14_5_6", "shared", job)])
+                         [("14_5_6", "memo", job), ("14_5_6", "stage", job), ("14_5_6", "shared", job),
+                          ("14_5_6", "stage", job), ("14_5_6", "adopt", job), ("14_5_6", "shared_load", job)])
         self.assertEqual(set(reads[0]), {"ev", "cell", "src", "job"})
         jobtrace.plan_read(KEY, "memo")
         self.assertIsNone(self.ef.of("plan_read")[-1]["job"], "outside a job: none")
@@ -431,35 +468,112 @@ class RecordShapeTest(Traced):
         self.assertEqual(self.ef.of("shed")[-1]["during_plan"], [])
 
 
-class StacksTest(Traced):
-    def test_plan_threads_first_and_the_cap_passed(self):
-        stop = threading.Event()
-        opened = threading.Event()
+class NetFaultTest(Traced):
+    def test_attempts_and_logical_failures_with_their_faults(self):
+        """fix 1: a FetchError per record: a retried 503 is an "attempt" (its fault charged to the build scope), every
+        attempt failing: the earlier ones "attempt", the raised one "logical"; a 404 logical with no fault; a stale_ok
+        failure no fault; a refusal before any attempt (outside a request) logical at once."""
+        url = "https://a.example/x"
+        with revisit.scope() as b:
+            netfetch.Fetcher(sleep=lambda s: None, transport=Transport(BUSY, EMPTY)).get(url)
+            r = self.ef.of("netfault")
+            self.assertEqual(len(r), 1)
+            self.assertEqual({k: r[0][k] for k in ("host", "err", "status", "stage", "attempt", "fault", "charged")},
+                             {"host": "a.example", "err": "FetchFailed", "status": 503, "stage": "attempt",
+                              "attempt": 1, "fault": True, "charged": "scope"})
+            self.assertEqual(set(r[0]), {"ev", "host", "err", "status", "stage", "attempt", "s", "fault", "charged",
+                                         "job", "plan"})
+            self.assertEqual(b.n, 1, "the retried attempt's fault counted against the build (what this proves)")
+            self.ef.lines.clear()
+            tr = Transport(OSError("reset"))
+            with self.assertRaises(netfetch.FetchFailed) as cm:
+                netfetch.Fetcher(sleep=lambda s: None, transport=tr).get(url)
+            r = self.ef.of("netfault")
+            n = len(tr.calls)
+            self.assertGreater(n, 1)
+            self.assertEqual([(x["stage"], x["attempt"], x["status"]) for x in r],
+                             [("attempt", i + 1, None) for i in range(n - 1)] + [("logical", n, None)])
+            self.assertIs(cm.exception.__class__, netfetch.FetchFailed)
+            self.ef.lines.clear()
+            with self.assertRaises(netfetch.NotFound):
+                netfetch.Fetcher(sleep=lambda s: None, transport=Transport((404, {}, b""))).get(url)
+            with netfetch.stale_ok(), self.assertRaises(netfetch.FetchError):
+                netfetch.Fetcher(sleep=lambda s: None, transport=Transport((403, {}, b""))).get(url)
+            netfetch.HostUnavailable("down", url, "b.example")
+            r = self.ef.of("netfault")
+            self.assertEqual([(x["err"], x["stage"], x["fault"], x["charged"], x["host"]) for x in r],
+                             [("NotFound", "logical", False, None, "a.example"),
+                              ("FetchFailed", "logical", False, None, "a.example"),
+                              ("HostUnavailable", "logical", True, "scope", "b.example")])
+            self.assertIsNone(r[-1]["attempt"], "outside a request: no attempt")
+        self.assertIsNone(getattr(jobtrace._nf, "ctx", None), "every request's context closed")
 
-        def plan():
-            tok = jobtrace.plan_begin(KEY)
-            opened.set()
-            stop.wait(5)
-            jobtrace.plan_end(tok, KEY, True, mock.Mock(n=0, lidar=0), [])
-        t = threading.Thread(target=plan, name="plans_9")
+
+def _parked(stop, opened):
+    def plan():
+        tok = jobtrace.plan_begin(KEY)
+        opened.set()
+        stop.wait(5)
+        jobtrace.plan_end(tok, KEY, True, mock.Mock(n=0, lidar=0), [])
+    return plan
+
+
+class StacksTest(Traced):
+    def _thread(self):
+        stop, opened = threading.Event(), threading.Event()
+        t = threading.Thread(target=_parked(stop, opened), name="plans_9")
         t.start()
         self.addCleanup(t.join)
         self.addCleanup(stop.set)
         opened.wait(5)
+        return t
+
+    def test_plan_threads_and_the_cap_passed_no_source_redacted(self):
+        """stacks_more: the addendum alone (the dump itself untouched): plan threads with their cells, the threads
+        past faulthandler's cap; no source line (linecache never used), the repository's paths relative to it."""
+        import linecache
+        t = self._thread()
         me = threading.get_ident()
         capped = f"Thread 0x{me:016x} [x] (most recent call first):\n  File \"a.py\", line 1 in f\n...\n"
-        out = jobtrace.stacks_more(capped)
-        head, _, rest = out.partition(capped)
+
+        def no(*a, **k):
+            raise AssertionError("linecache used")
+        with mock.patch.multiple(linecache, getline=no, getlines=no, lazycache=no, checkcache=no, updatecache=no):
+            out = jobtrace.stacks_more(capped)
+        self.assertNotIn(capped, out)
+        head, _, rest = out.partition("threads past faulthandler's cap")
         self.assertIn(f"Plan thread 0x{t.ident:016x} [plans_9] cells 14_5_6", head)
-        self.assertIn("threads past faulthandler's cap", rest)
         self.assertIn(f"0x{t.ident:016x} [plans_9]", rest, "a thread faulthandler left out")
         self.assertNotIn(f"Thread 0x{me:016x} [", rest, "one it listed: not again")
+        self.assertIn('File "server/tests/test_jobtrace_sites.py", line', out, "the repository's path, relative")
+        self.assertNotIn(str(HERE), out)
+        home = str(Path.home())
+        self.assertNotIn(home + "/", out)
+        self.assertNotIn("stop.wait(5)", out, "no source line")
         whole = f"Thread 0x{me:016x} [x] (most recent call first):\n"
-        self.assertTrue(jobtrace.stacks_more(whole).endswith(whole), "under the cap: nothing after")
-        with mock.patch.object(stackdump, "log") as lg:
+        self.assertNotIn("faulthandler's cap", jobtrace.stacks_more(whole), "under the cap: nothing after")
+        with mock.patch.object(jobtrace, "STACKS_S", -1.0):
+            self.assertIn("... stopped after", jobtrace.stacks_more(capped), "past its time: stops, says so")
+
+    def test_dump_logged_before_the_addendum(self):
+        """stackdump.dump: faulthandler's dump is in the log before stacks_more runs (its own, later warning)."""
+        self._thread()
+        seen = []
+        real = jobtrace.stacks_more
+
+        def more(text):
+            seen.append(lg.warning.call_count)
+            return real(text)
+        with mock.patch.object(stackdump, "log") as lg, mock.patch.object(jobtrace, "stacks_more", more):
             stackdump.dump("slow")
-        self.assertIn("plan window threads first (jobtrace)", lg.warning.call_args[0][3])
-        stop.set()
+        self.assertEqual(seen, [1], "the dump logged first")
+        self.assertEqual(lg.warning.call_count, 2)
+        self.assertNotIn("(jobtrace", lg.warning.call_args_list[0][0][3], "the dump as faulthandler wrote it")
+        self.assertIn("plan window threads (jobtrace)", lg.warning.call_args_list[1][0][3])
+        with mock.patch.object(stackdump, "log") as lg, mock.patch.object(jobtrace, "stacks_more",
+                                                                          mock.Mock(side_effect=RuntimeError)):
+            stackdump.dump("slow")
+        self.assertEqual(lg.warning.call_count, 1, "the addendum failing: the dump still logged")
 
 
 if __name__ == "__main__":

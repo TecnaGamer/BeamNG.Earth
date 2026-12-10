@@ -21,11 +21,19 @@ def dump(what):
             fh.flush()
             fh.seek(0)
             text = fh.read()
-        if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: plan threads first, the threads past faulthandler's 100 after)
-            text = jobtrace.stacks_more(text)
         log.warning("%s (process %d); its threads' stacks:\n%s", what, os.getpid(), text)
     except Exception:           # (diagnostics only)
-        pass
+        return
+    # (BNGE_JOBTRACE, tq449: the plan threads and the threads past faulthandler's 100, after the dump itself is in
+    # the log: its own warning, never in the way of the first; jobtrace imported at this module's import, so a stuck
+    # process's dump takes no import lock)
+    if jobtrace.ON:
+        try:
+            more = jobtrace.stacks_more(text)
+            if more:
+                log.warning("%s (process %d); the job trace's stacks:\n%s", what, os.getpid(), more)
+        except Exception:
+            pass
 
 
 def watch(seconds, what):

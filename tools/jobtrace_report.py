@@ -37,7 +37,10 @@ Every jt-*.jsonl file under DIR (each one process's; never appended across runs)
     the first short plan's fault sites; (tq449) the plan threads' sampled sleep in no recorded wait by top frame and
     kernel wait (wchan), and by call site, and the pool threads' CPU by name prefix (helpers);
   - (tq449, a trace with its records only) roadz's IGN WFS requests (roadz_wfs): requests, attempts, retries, errors,
-    failed requests and cells fallen back, the slowest attempt and request, the timeouts used, and the same per plan.
+    failed requests and cells fallen back, the slowest attempt and request, the timeouts used, and the same per plan;
+  - (tq449 fix 1, a trace with its records only) netfetch's errors (netfault): retried attempts, logical failures,
+    faults charged (and of them on retried attempts), by host; the plan threads' sampled sleep whose interval saw a
+    recorded wait or plan window begin or end, as "transition" (charged to no frame).
 
 Exit status: 0 when every slot pool's timeline reconciles, 1 when one does not, 2 when there is nothing to read.
 """
@@ -465,7 +468,7 @@ def analyse(recs, top=20):
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
             "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
-            "admit": _admit(recs), **_cpu(recs), **_short(recs), **_wfs(recs)}
+            "admit": _admit(recs), **_cpu(recs), **_short(recs), **_wfs(recs), **_netfaults(recs)}
 
 
 def _short(recs):
@@ -551,6 +554,28 @@ def _wfs(recs, top=10):
         "plans": plans[:top], "plans_n": len(plans)}}
 
 
+def _netfaults(recs):
+    """tq449 fix 1 (absent when the run has no "netfault" record): netfetch's errors (netfetch.FetchError made):
+    {"netfaults": attempts (retried attempts' errors: stage attempt), logical (requests' final failures and errors
+    made outside a request), charged (a revisit.fault said for it: to this thread's build scopes or the process's),
+    charged_attempts (of those, on retried attempts: per-attempt faults counted against builds), by host the same}."""
+    rs = [r for r in recs if r.get("ev") == "netfault"]
+    if not rs:
+        return {}
+    per = collections.defaultdict(lambda: {"attempts": 0, "logical": 0, "charged": 0, "charged_attempts": 0})
+    for r in rs:
+        for k in ("~all", str(r.get("host"))):
+            p = per[k]
+            att = r.get("stage") == "attempt"
+            p["attempts" if att else "logical"] += 1
+            if r.get("charged") is not None:
+                p["charged"] += 1
+                p["charged_attempts"] += att
+    tot = per.pop("~all")
+    return {"netfaults": {**tot, "by_host": dict(sorted(per.items(), key=lambda kv: (-kv[1]["charged"],
+                                                                                    -kv[1]["logical"], kv[0])))}}
+
+
 HELPER = ("f_", "e_", "l_")       # (tq441: a plan window's helper-future / in-flight event / key-lock waits)
 SLEEP_FRAC = 0.5                  # a sampled plan thread with cpu + rq under this share of the interval was asleep
 
@@ -588,16 +613,24 @@ def _cpu(recs, top=10):
     where = collections.defaultdict(lambda: [0.0, 0])   # (tq449) (top, wchan) -> [asleep s, samples]
     at = collections.defaultdict(lambda: [0.0, 0])      # (tq449) call site -> [asleep s, samples]
     helpers = collections.Counter()                     # (tq449) pool prefix -> CPU s
+    trans = [0.0, 0]        # (tq449 fix 1) asleep samples whose interval saw a recorded wait or plan window begin / end
     for r in samples:
         dt = float(r.get("dt") or 0.0)
         for e in r.get("plans") or ():
+            # (tq449 fix 1: a 10th field, steady: 1 when the thread was in the same state, no recorded wait and the
+            # same plan window, at the last sample and this one; an older entry has none: read as steady)
+            steady = not (len(e) > 9 and not e[9])
             try:
-                by_thread[(r.get("pid"), e[0])].append((r["t"], dt, e[2], e[3], e[4]))
+                by_thread[(r.get("pid"), e[0])].append((r["t"], dt, e[2], e[3], e[4], steady))
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
             # (tq449: a sample in no recorded wait with where it was: top, at, wchan; an older entry has 6 fields)
             if len(e) > 8 and e[4] is None and e[2] is not None and e[3] is not None and e[2] + e[3] < SLEEP_FRAC * dt:
                 s = max(0.0, dt - e[2] - e[3])
+                if not steady:      # (its rest not charged to the frame seen at its end: a transition)
+                    trans[0] += s
+                    trans[1] += 1
+                    continue
                 for d, k in ((where, (str(e[6]), str(e[8]))), (at, str(e[7]))):
                     d[k][0] += s
                     d[k][1] += 1
@@ -627,8 +660,8 @@ def _cpu(recs, top=10):
                     pass
         a0, a1 = _start(r), r["t"]
         asleep = 0.0                # (each such sample's interval clipped to the window: s)
-        for t, dt, c, q, wk in by_thread.get((r.get("pid"), r.get("ntid")), ()):
-            if wk is None and c is not None and q is not None and c + q < SLEEP_FRAC * dt:
+        for t, dt, c, q, wk, steady in by_thread.get((r.get("pid"), r.get("ntid")), ()):
+            if wk is None and steady and c is not None and q is not None and c + q < SLEEP_FRAC * dt:
                 asleep += max(0.0, min(t, a1) - max(t - dt * 1e6, a0)) / 1e6
         row = {"cell": r.get("cell"), "pid": r.get("pid"), "thread": r.get("thread"), "wall": wall, "cpu": cpu,
                "rq": rq if "rq" in r else None, "net": g["net"], "parked": g["parked"], "helper": g["helper"],
@@ -646,6 +679,8 @@ def _cpu(recs, top=10):
         out["helper_kinds"] = {k: {"s": round(v[0], 3), "n": v[1]}
                                for k, v in sorted(hk.items(), key=lambda kv: (-kv[1][0], kv[0]))}
     # (tq449: only in a trace whose samples have them: an older trace's analysis and printout stay as they were)
+    if where or trans[1]:
+        out["unrecorded_sleep_transition"] = {"s": round(trans[0], 3), "n": trans[1]}
     if where:
         out["unrecorded_sleep"] = [{"top": k[0], "wchan": k[1], "s": round(v[0], 3), "n": v[1]}
                                    for k, v in sorted(where.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
@@ -680,6 +715,10 @@ def _print_cpu(c, w):
             w(f"    {r['s']:.1f} s ({r['n']}) {r['top']} wchan {r['wchan']}\n")
         w("  the same by call site (innermost server frame): "
           + ", ".join(f"{r['at']} {r['s']:.1f} s ({r['n']})" for r in c["unrecorded_sleep_at"]) + "\n")
+    tr = c.get("unrecorded_sleep_transition")
+    if tr and tr["n"]:
+        w(f"  transition (a recorded wait or plan window began or ended in the sample's interval: no frame charged): "
+          f"{tr['s']:.1f} s ({tr['n']})\n")
     if c.get("helper_cpu"):
         w("  pool threads' cpu by name prefix: " + ", ".join(f"{k} {v:.1f} s" for k, v in c["helper_cpu"].items())
           + "\n")
@@ -776,6 +815,15 @@ def _print(run, a, out=sys.stdout):
         w("    per plan: " + ", ".join(f"{p['plan']} {p['requests']} req {p['attempts']} att {p['errors']} err "
                                        f"{p['failed']} failed {p['s']:.1f} s" for p in wf["plans"])
           + (f" (+{wf['plans_n'] - len(wf['plans'])} more)" if wf["plans_n"] > len(wf["plans"]) else "") + "\n")
+    if a.get("netfaults"):
+        _print_netfaults(a["netfaults"], w)
+
+
+def _print_netfaults(nf, w):
+    w(f"  netfetch faults: attempts retried {nf['attempts']}, logical failures {nf['logical']}, faults charged "
+      f"{nf['charged']} ({nf['charged_attempts']} on retried attempts), by host: "
+      + ", ".join(f"{h} {v['attempts']}/{v['logical']}/{v['charged']}" for h, v in nf["by_host"].items())
+      + " (retried / logical / charged)\n")
 
 
 def main(argv=None):

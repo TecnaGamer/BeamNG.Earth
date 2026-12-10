@@ -2884,16 +2884,19 @@ class _Planner:
             while len(memo) > self.ROAD_STAGES_KEPT:
                 memo.popitem(last=False)
             short = key in self.stage_short
-        self._stage_read(key, short)
+        self._stage_read(key, short, "adopt")
         return got
 
-    def _stage_read(self, key, short=None):
+    def _stage_read(self, key, short=None, src="stage"):
         """Cell key's road stage read from memory: made short of something, the reader is short too (_short_read).
-        short: its mark as read in the same hold of the lock as the stage (tq390)."""
+        short: its mark as read in the same hold of the lock as the stage (tq390). src: BNGE_JOBTRACE's plan_read
+        source (stage: a memoized stage; adopt: another process's stage taken here, _stage_adopt)."""
         if short is None:
             with self.lock:
                 short = key in self.stage_short
         if short:
+            if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: that read, its reader's job)
+                jobtrace.plan_read(key, src)
             import revisit
             revisit.fault(here=True)
 
@@ -2940,6 +2943,8 @@ class _Planner:
                     if self.shared.is_short(key):  # (another process's, made short of something)
                         with self.lock:
                             self.short.add(key)
+                        if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: that read, its reader's job)
+                            jobtrace.plan_read(key, "shared_load")
                         import revisit
                         revisit.fault(here=True)
                     with self.lock:

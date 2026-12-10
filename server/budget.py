@@ -716,14 +716,24 @@ def maybe_shed(ceiling=True, collect=True):
     return True
 
 
+_jt = None      # (BNGE_JOBTRACE) the trace's module once a shed found it loaded: its flag tested, no lookup after
+
+
+def _jobtrace():
+    """The trace's module if it is loaded (budget imports nothing of the server's), kept for the next sheds."""
+    global _jt
+    _jt = sys.modules.get("jobtrace")
+    return _jt
+
+
 def _shed(mb, why, collect=True):
     """The registered caches dropped and the memory given back (maybe_shed, the idle shed). collect: a full garbage
     collection first (not in the server's own process: its event loop would wait for it)."""
     global shed_count
     import gc
     import logging
-    jt = sys.modules.get("jobtrace")
-    if jt is not None and jt.ON:        # (BNGE_JOBTRACE, tq457: this shed, and the cells this process was planning)
+    jt = _jt or _jobtrace()
+    if jt and jt.ON:                    # (BNGE_JOBTRACE, tq457: this shed, and the cells this process was planning)
         jt.shed(why, mb)
     for fn in list(_shedders):
         try:
