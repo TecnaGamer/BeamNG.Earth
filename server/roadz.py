@@ -2120,11 +2120,13 @@ class RoadZ:
                     # brief elevation failure would otherwise leave the cell on the rule in every process for the
                     # whole run; another process's decision, when there is one, is taken; tq187 final review #1)
                     p = self._decision(src, key)
-                    got = self._decide(key, None, src) if p and os.path.exists(p) else None
+                    committed = bool(p and os.path.exists(p))
+                    got = self._decide(key, None, src) if committed else None
                     if got is None:
                         import revisit
                         revisit.fault(lidar=True)
-                        out.short = out.short | {key}       # (this call's rule, not the session's)
+                        if not committed:                   # (this call's rule; a committed None is the session's)
+                            out.short = out.short | {key}
                     out[key] = got
                     continue
                 got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)

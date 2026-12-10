@@ -1411,8 +1411,8 @@ def _structure_pair(feats, idx, short=False):
     short pair if there is one (the bridges' widths were read from it)."""
     st = feats.__dict__
     got = st.get("_structure_w")
-    if got is None:
-        got = st["_structure_w"] = (np.zeros(len(feats), np.uint8), np.full(len(feats), np.nan))
+    if got is None:                     # (one canonical pair: two first readers fill the same one)
+        got = st.setdefault("_structure_w", (np.zeros(len(feats), np.uint8), np.full(len(feats), np.nan)))
     sk, sw = got
     ix = np.asarray(idx, np.int64).reshape(-1)
     miss = np.unique(ix[sk[ix] == 0]) if len(ix) else ix
@@ -1467,9 +1467,9 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         specs = _road_specs_kept(feats)
         short = False
         if steps & _STEP_SKEW and not st.get("_structure_w_bridges"):
-            short = _structure_pair(feats, tup[1])[2]       # (_bridge_reach's of the bridges joined at an end)
-            if not short:
-                st["_structure_w_bridges"] = True
+            bsk, _bsw, short = _structure_pair(feats, tup[1])     # (_bridge_reach's of the bridges joined at an end)
+            if not short and (st.get("_structure_w") or (None,))[0] is bsk:
+                st["_structure_w_bridges"] = True       # (said of the installed pair only)
         sk, sw, _s = _structure_pair(feats, idx, short)
     layer = tup[0] if mk.reason is None else _level_twin(st, feats, tup, mk.reason)
     if lidar is None:
@@ -1657,6 +1657,15 @@ def _lidar_cell(cid):
     return "lidar" in roadz.sources_at(la, lo, True)
 
 
+def _answers_hit(st, got):
+    """The layer's kept lidar answers got; on the session's rule a making that reads them is built on it (its lidar
+    fault replayed, D1)."""
+    if st.get("_lidar_rule"):
+        import revisit
+        revisit.fault(lidar=True)
+    return got
+
+
 def _lidar_answers(feats):
     """{fid: [(lon/lat from, lon/lat to)]} of the elevated stretches roadz found on feats' candidates (lidar_gap_
     candidates), from the answers of the cells holding their deck ends; {} without lidar. Kept on feats when made clean
@@ -1665,12 +1674,12 @@ def _lidar_answers(feats):
     st = feats.__dict__
     got = st.get("_lidar_answers")
     if got is not None:
-        return got
+        return _answers_hit(st, got)
     lock = st.setdefault("_lidar_answers_lock", threading.Lock())
     with lock:
         got = st.get("_lidar_answers")
         if got is not None:
-            return got
+            return _answers_hit(st, got)
         got = _short_get(st, "_lidar_answers")
         if got is not _MISS:
             return got
