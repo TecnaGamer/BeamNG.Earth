@@ -193,6 +193,12 @@ class PolarDem:
             got = list(self._pool.map(read, jobs))
         else:
             got = [read(j) for j in jobs]
+        if not cached_only and not all(got):
+            # (a LISTED file failed, its validation or a window read: its pixels stand in as 0 m, so what is made on
+            # them is not kept; said here, in the sampling thread, as the pool above is a plain one. No file listed
+            # there (no job) is the canonical sea level, no fault. tq440 P)
+            import revisit
+            revisit.fault(here=True)
         return out if cached_only or any(got) else None
 
 

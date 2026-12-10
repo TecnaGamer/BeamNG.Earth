@@ -2174,4 +2174,6 @@ class Dem:
             return out
         except (netfetch.FetchError, OSError, ValueError) as e:
             log.warning("polar DEM unavailable (%s): sea level there", e)
+            if not cached_only:         # (sea level standing in: not kept; cached-only asks again with fetches. tq440 P)
+                revisit.fault(here=True)
             return None
