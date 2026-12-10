@@ -150,6 +150,35 @@ class PolarFaultTest(unittest.TestCase):
         self.assertIsNone(got)
         self.assertEqual(b2.n, 0)
 
+    def test_polar_corrupt_listed_tile_decode_error_faults_once(self):
+        """Codex impl P2: a listed tile whose Deflate decode raises zlib.error (or struct.error, ValueError,
+        IndexError on corrupt data) escaped the per-file handler and aborted the sampling: now that file's pixels
+        stand in as 0 m with one fault, the other file's window is kept, no coverage stays 0 m with none."""
+        import struct
+        import zlib
+        for err in (zlib.error("invalid stored block lengths"), struct.error("unpack requires a buffer"),
+                    ValueError("cannot reshape"), IndexError("tile 7")):
+            with self.subTest(type(err).__name__):
+                d = Failing(plane, {self.X, self.Y}, bad_read={self.X})
+                real = d._cog
+
+                def cog(name, level, cpd, kind="demand", real=real, err=err):
+                    c = real(name, level, cpd, kind)
+                    if name == self.X:
+                        def corrupt(*a):
+                            raise err
+                        c.read_window = corrupt
+                    return c
+                d._cog = cog
+                lat, lon = [-86.5, -86.5, 89.99], [10.5, 11.5, 0.0]
+                h, n = self.sampled(d, lat, lon)
+                self.assertEqual(n, 1, "one fault for the failed file")
+                self.assertEqual(h[0], 0.0)
+                np.testing.assert_allclose(h[1], plane(np.array(-86.5), np.array(11.5)), atol=1e-3)
+                self.assertEqual(h[2], 0.0)
+        h, n = self.sampled(Failing(plane, set()), [89.99], [0.0])
+        self.assertEqual((h.tolist(), n), ([0.0], 0))
+
     # -- guards: pass before and after --------------------------------------------------------------------------
     def test_polar_no_listed_file_zero_no_fault(self):
         h, n = self.sampled(Failing(plane, set(), bad={self.X}), [-86.5, 89.99], [10.5, 0.0])
