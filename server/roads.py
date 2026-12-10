@@ -1399,20 +1399,59 @@ def _spec_widths(feats, specs):
 
 def _structure_widths(feats, idx):
     """(sk (n,) uint8, sw (n,)): _structure_width of features idx as the kernels take it (0 not made, 1 None, 2 its
-    width), each made once per layer (kept on feats): the missing ones at once (earthfast.RoadRules.structure_widths)."""
-    got = feats.__dict__.get("_structure_w")
+    width), each made once per layer (kept on feats): the missing ones at once (earthfast.RoadRules.structure_widths).
+    Made short: the layer's short pair (_structure_pair)."""
+    return _structure_pair(feats, idx)[:2]
+
+
+def _structure_pair(feats, idx, short=False):
+    """(sk, sw, from the short side?) of _structure_widths. The shared arrays take only widths made clean (in place, as
+    dev); widths made short go to the layer's short pair (a copy of the shared ones, topped up from them each time it is
+    handed out: the kernels need every bridge's), which the next reader gets with its fault (tq456 C2a). short: the
+    short pair if there is one (the bridges' widths were read from it)."""
+    st = feats.__dict__
+    got = st.get("_structure_w")
     if got is None:
-        got = feats.__dict__["_structure_w"] = (np.zeros(len(feats), np.uint8), np.full(len(feats), np.nan))
+        got = st["_structure_w"] = (np.zeros(len(feats), np.uint8), np.full(len(feats), np.nan))
     sk, sw = got
     ix = np.asarray(idx, np.int64).reshape(-1)
     miss = np.unique(ix[sk[ix] == 0]) if len(ix) else ix
-    if len(miss):
+    if not len(miss) and not short:
+        return sk, sw, False
+    pair = _short_get(st, "_structure_w")       # (its fault replayed)
+    if pair is not _MISS:
+        _structure_top_up(pair, sk, sw)
+        miss = np.unique(ix[pair[0][ix] == 0]) if len(ix) else ix
+        if not len(miss):
+            return pair[0], pair[1], True
+    elif not len(miss):
+        return sk, sw, False
+    with _making(st) as mk:
         inp = _spec_inputs(feats)
         w = _road_rules().structure_widths(inp["geo"], inp["cols"], inp["built"], miss, _flow_fn(feats, inp))
-        none = np.isnan(w)
+    none = np.isnan(w)
+    if mk.reason is None:
         sw[miss[~none]] = w[~none]
         sk[miss] = np.where(none, 1, 2)
-    return sk, sw
+        if pair is _MISS:
+            return sk, sw, False
+    else:
+        if pair is _MISS:
+            _short_put(st, "_structure_w", (sk.copy(), sw.copy()), mk.reason)
+            pair = st["_faulty"]["_structure_w"][0]     # (the one kept: another reader's put first)
+            _structure_top_up(pair, sk, sw)
+        pair[1][miss[~none]] = w[~none]
+        pair[0][miss] = np.where(none, 1, 2)
+    _structure_top_up(pair, sk, sw)
+    return pair[0], pair[1], True
+
+
+def _structure_top_up(pair, sk, sw):
+    """The short pair given the shared widths it lacks (made clean since it was copied)."""
+    m = (pair[0] == 0) & (sk != 0)
+    if m.any():
+        pair[1][m] = sw[m]
+        pair[0][m] = sk[m]
 
 
 def _level_steps(feats, idx, inputs, steps, lidar=None):
@@ -1422,12 +1461,17 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
     tile's planning, 2026-11-10). Pure given feats, road_specs and the lidar's answer."""
     if not idx:
         return []
-    layer, bridges = _level_layer(feats)[:2]
-    specs = _road_specs_kept(feats)
-    if steps & _STEP_SKEW and not feats.__dict__.get("_structure_w_bridges"):
-        _structure_widths(feats, bridges)           # (_bridge_reach's of the bridges joined at an end)
-        feats.__dict__["_structure_w_bridges"] = True
-    sk, sw = _structure_widths(feats, idx)
+    st = feats.__dict__
+    with _making(st) as mk:             # (its inputs read short: rules run on a twin, never on the shared LevelLayer)
+        tup = _level_layer(feats)
+        specs = _road_specs_kept(feats)
+        short = False
+        if steps & _STEP_SKEW and not st.get("_structure_w_bridges"):
+            short = _structure_pair(feats, tup[1])[2]       # (_bridge_reach's of the bridges joined at an end)
+            if not short:
+                st["_structure_w_bridges"] = True
+        sk, sw, _s = _structure_pair(feats, idx, short)
+    layer = tup[0] if mk.reason is None else _level_twin(st, feats, tup, mk.reason)
     if lidar is None:
         lid_off, lid_pts = np.zeros(0, np.int64), np.zeros((0, 4))
     else:
@@ -1436,6 +1480,20 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
     return _ranges_lists(*layer.rules(_spec_mask(feats, specs), _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps,
                                       _level_prm()))
+
+
+def _level_twin(st, feats, tup, reason):
+    """The LevelLayer a _level_steps call with short inputs (reason) runs rules on: a twin of the shared one, made of its
+    own triple and kept on the short side (its state is the short readers' alone); a tuple from the short side is its
+    own twin. (No fault replayed and no mark here: the twin is made of the shared triple, nothing short in it; the call's
+    making has its own fault and what it makes marks the layer when kept short.)"""
+    if st.get("_level_layer") is not tup:
+        return tup[0]
+    ent = (st.get("_faulty") or {}).get("_level_layer@twin")
+    if ent is None:
+        ent = st.setdefault("_faulty", {}).setdefault("_level_layer@twin",
+                                                       (_new_level_layer(feats, *tup[2:5]), reason))
+    return ent[0]
 
 
 def _structure_width(feats, i):
