@@ -370,6 +370,31 @@ class ShortPlanTraceTest(unittest.TestCase):
         self.assertIn("pool threads' cpu by name prefix: gradesep-cells 1.0 s, veg-geo 0.2 s", text)
 
 
+class PoolThreadsTest(unittest.TestCase):
+    def test_pool_threads_by_prefix_frame_wchan(self):
+        """tq469: the samples' "pool" entries summed as seconds (threads x dt) by (prefix, frame, wchan), the most
+        first, in the analysis and the printout; a trace without them has neither."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("cpu", 300, 7.0, 29, dt=1.0, pcpu=0.5, threads=40,
+                pool=[["mapdata_layer", "mapdata.py:_decoded_layer", "0", 3],
+                      ["gradesep_cells", "threading.py:wait", "futex_wait_queue", 2]]),
+            rec("cpu", 300, 8.0, 30, dt=0.5, pcpu=0.5, threads=40, pool_other=4,
+                pool=[["gradesep_cells", "threading.py:wait", "futex_wait_queue", 8]])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        c = a["cpu"]
+        self.assertEqual([(r["prefix"], r["frame"], r["wchan"], r["s"], r["n"]) for r in c["pool_threads"]],
+                         [("gradesep_cells", "threading.py:wait", "futex_wait_queue", 6.0, 10),
+                          ("mapdata_layer", "mapdata.py:_decoded_layer", "0", 3.0, 3)])
+        self.assertEqual(c["pool_threads_other"], 4)
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("pool threads: seconds by (prefix, frame, wchan)", text)
+        self.assertIn("6.0 s (10) gradesep_cells threading.py:wait wchan futex_wait_queue", text)
+        json.dumps(a)
+        self.assertNotIn("pool_threads", jt.analyse(sorted(scenario(), key=lambda r: r["t"])).get("cpu", {}))
+
+
 class ReconcileFixesTest(unittest.TestCase):
     """Codex r384 P2 (tools): slot-first matching, open dispatches in the matching, a run with no dispatch, the parked
     union over the job's process, the holder join by lock folder, short geotiles by part."""

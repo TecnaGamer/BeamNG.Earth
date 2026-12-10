@@ -618,6 +618,8 @@ def _cpu(recs, top=10):
     where = collections.defaultdict(lambda: [0.0, 0])   # (tq449) (top, wchan) -> [asleep s, samples]
     at = collections.defaultdict(lambda: [0.0, 0])      # (tq449) call site -> [asleep s, samples]
     helpers = collections.Counter()                     # (tq449) pool prefix -> CPU s
+    pool = collections.defaultdict(lambda: [0.0, 0])    # (tq469) (prefix, frame, wchan) -> [s, thread samples]
+    pool_other = 0
     trans = [0.0, 0]        # (tq449 fix 1) asleep samples whose interval saw a recorded wait or plan window begin / end
     for r in samples:
         dt = float(r.get("dt") or 0.0)
@@ -644,6 +646,17 @@ def _cpu(recs, top=10):
                 helpers[str(k)] += float(v)
             except (TypeError, ValueError):
                 continue
+        for e in r.get("pool") or ():       # (tq469: [prefix, file.py:func, wchan, n]: n threads there, dt s each)
+            try:
+                k, n = (str(e[0]), str(e[1]), str(e[2])), int(e[3])
+            except (IndexError, TypeError, ValueError):
+                continue
+            pool[k][0] += n * dt
+            pool[k][1] += n
+        try:
+            pool_other += int(r.get("pool_other") or 0)
+        except (TypeError, ValueError):
+            pass
     rows, tot = [], collections.Counter()
     hk = collections.defaultdict(lambda: [0.0, 0])     # (tq449) helper wait kind -> [s, n] over the plan windows
     for r in plans:
@@ -691,6 +704,11 @@ def _cpu(recs, top=10):
                                    for k, v in sorted(where.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
         out["unrecorded_sleep_at"] = [{"at": k, "s": round(v[0], 3), "n": v[1]}
                                       for k, v in sorted(at.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
+    if pool or pool_other:                  # (tq469: only in a trace whose samples have them)
+        out["pool_threads"] = [{"prefix": k[0], "frame": k[1], "wchan": k[2], "s": round(v[0], 3), "n": v[1]}
+                               for k, v in sorted(pool.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 4]]
+        out["pool_threads_n"] = len(pool)
+        out["pool_threads_other"] = pool_other
     if helpers:
         out["helper_cpu"] = {k: round(v, 3) for k, v in sorted(helpers.items(), key=lambda kv: (-kv[1], kv[0]))}
     return {"cpu": out}
@@ -724,6 +742,13 @@ def _print_cpu(c, w):
     if tr and tr["n"]:
         w(f"  transition (a recorded wait or plan window began or ended in the sample's interval: no frame charged): "
           f"{tr['s']:.1f} s ({tr['n']})\n")
+    if c.get("pool_threads") or c.get("pool_threads_other"):
+        w("  pool threads: seconds by (prefix, frame, wchan) (sampled):\n")
+        for r in c.get("pool_threads") or ():
+            w(f"    {r['s']:.1f} s ({r['n']}) {r['prefix']} {r['frame']} wchan {r['wchan']}\n")
+        more = c.get("pool_threads_n", 0) - len(c.get("pool_threads") or ())
+        if more > 0 or c.get("pool_threads_other"):
+            w(f"    (+{max(0, more)} more rows; {c.get('pool_threads_other', 0)} thread samples past the record cap)\n")
     if c.get("helper_cpu"):
         w("  pool threads' cpu by name prefix: " + ", ".join(f"{k} {v:.1f} s" for k, v in c["helper_cpu"].items())
           + "\n")

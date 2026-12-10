@@ -4,11 +4,14 @@ open plan window's thread CPU and run-queue wait), the plan record's run-queue w
 the in-process helper waits (f_ futures, e_ another thread's in-flight fetch, l_ a thread lock) of a plan window's
 thread. Off: nothing started, and every new hook sits behind a test of jobtrace.ON."""
 import ast
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import types
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
@@ -75,6 +78,13 @@ class Traced(unittest.TestCase):
             self.addCleanup(p.stop)
 
 
+def _pool_spin_here(stop):
+    x = 0
+    while not stop.is_set():
+        x += 1
+    return x
+
+
 def _spin(stop):
     x = 0
     while not stop.is_set():
@@ -120,6 +130,121 @@ class SamplerTest(Traced):
         self.assertIn("14_1_1", dump, dump)                  # (stacks_more really captured the parked plan thread)
         self.assertNotIn(threading.get_ident(), jobtrace._frames())     # (the sampler's: not its own tick thread)
         self.assertIn(threading.get_ident(), jobtrace._frames(True))    # (stacks_more's: the dumping thread kept)
+
+    def test_pool_threads_top_frames(self):
+        """tq469: a thread of a POOL_PREFIXES pool (named <prefix>_<n>) is in the sample's "pool" record at its top
+        frame ("file.py:func", no line) with its wchan; a thread of another name is not; a name or a function that
+        only looks like a pool's or holds an address-like part is never written verbatim."""
+        stop = threading.Event()
+        ns = {"stop": stop}
+        src = "def f_0x7ffd1234(stop):\n    x = 0\n    while not stop.is_set():\n        x += 1\n"
+        exec(compile(src, "/x/pooltest.py", "exec"), ns)      # (a plain file name: only the function's is odd)
+        ts = [threading.Thread(target=_pool_spin_here, args=(stop,), name="gradesep-cells_0", daemon=True),
+              threading.Thread(target=_pool_spin_here, args=(stop,), name="veg-geo_0", daemon=True),
+              threading.Thread(target=_pool_spin_here, args=(stop,), name="gradesep-cells-192.0.2.7", daemon=True),
+              threading.Thread(target=ns["f_0x7ffd1234"], args=(stop,), name="mapdata-layer_3", daemon=True)]
+        for t in ts:
+            t.start()
+        try:
+            got = None
+            end = time.monotonic() + 20
+            while time.monotonic() < end:   # (until both pool threads are seen in their own functions)
+                f = jobtrace._Sampler().sample()
+                got = {(e[0], e[1]) for e in f.get("pool") or ()}
+                if {("gradesep_cells", "test_jobtrace_cpu.py:_pool_spin_here"), ("mapdata_layer", "other")} <= got:
+                    break
+                time.sleep(0.02)
+        finally:
+            stop.set()
+            for t in ts:
+                t.join(5)
+        self.assertIn(("gradesep_cells", "test_jobtrace_cpu.py:_pool_spin_here"), got, f)
+        self.assertIn(("mapdata_layer", "other"), got, f)
+        self.assertEqual(sum(e[3] for e in f["pool"]), 2, f)       # (only the two pool-named threads read)
+        e = [e for e in f["pool"] if e[0] == "gradesep_cells"][0]
+        if LINUX:
+            self.assertIsInstance(e[2], str)
+        text = json.dumps(f)
+        for bad in ("veg", "192.0.2.7", "0x7ffd", "f_0x"):
+            self.assertNotIn(bad, text)
+        self.assertEqual([x for x in self.ef.of("cpu") if "pool" in x][-1]["pool"], f["pool"])
+
+    def test_pool_record_bounded(self):
+        """tq469: 200 pool threads at 200 distinct frames: at most POOL_KEYS entries, the rest in pool_other; at most
+        POOL_MAX threads read."""
+        def fr(i):
+            return types.SimpleNamespace(f_code=types.SimpleNamespace(co_filename=f"/x/mod_{i}.py", co_name=f"fn_{i}"),
+                                         f_lineno=1)
+        fake = [types.SimpleNamespace(name=f"mapdata-layer_{i}", ident=10000 + i, native_id=None) for i in range(200)]
+        frames = {10000 + i: fr(i) for i in range(200)}
+        f = {}
+        with mock.patch.object(jobtrace.threading, "enumerate", lambda: fake):
+            jobtrace._Sampler()._pools(f, frames)
+        self.assertEqual(len(f["pool"]), jobtrace.POOL_KEYS)
+        self.assertEqual(sum(e[3] for e in f["pool"]) + f["pool_other"], 200)
+        self.assertLessEqual(len(json.dumps(f)), 64 * 64, len(json.dumps(f)))
+        self.assertEqual(jobtrace._pool_frame(fr(7)), "mod_7.py:fn_7")
+        self.assertEqual(jobtrace._pool_frame(types.SimpleNamespace(
+            f_code=types.SimpleNamespace(co_filename="<frozen importlib._bootstrap>", co_name="_find"), f_lineno=1)),
+            "other")
+        self.assertEqual(jobtrace._pool_frame(fr(12345)), "other")
+
+    def test_pool_wchan_and_suffix_rules(self):
+        """tq469 fix 1 (Codex P2, P3): a wchan with an address-like or dotted part is written "other" ("0", running,
+        kept); a thread whose suffix is not ASCII digits ("gradesep-cells_²") is not read."""
+        fake = [types.SimpleNamespace(name=n, ident=i, native_id=i) for i, n in
+                enumerate(("gradesep-cells_0", "gradesep-cells_1", "gradesep-cells_2", "gradesep-cells_3",
+                           "gradesep-cells_\u00b2"))]
+        wchans = {0: "0x7ffd1234", 1: "192.0.2.7", 2: "futex_wait_queue", 3: "0", 4: "futex_wait_queue"}
+        f = {}
+        with mock.patch.object(jobtrace.threading, "enumerate", lambda: fake), \
+                mock.patch.object(jobtrace, "_wchan", lambda ntid: wchans[ntid]):
+            jobtrace._Sampler()._pools(f, {})
+        self.assertEqual(sorted((e[2], e[3]) for e in f["pool"]),
+                         [("0", 1), ("futex_wait_queue", 1), ("other", 2)], f)
+        self.assertNotIn("pool_other", f)
+
+    def test_pool_labels_fit_the_writer(self):
+        """tq469 fix 1 (Codex P1): the native writer keeps 32 rows of a list and 96 characters of a string (earthfast
+        jobtrace.rs MAX_LIST, STR_MAX): 40 pool threads at 40 distinct frames give at most 32 rows, the rest in
+        pool_other, every thread counted; a label past 96 characters is "other"; through the real writer the record
+        reads back as made."""
+        self.assertEqual(jobtrace.POOL_KEYS, 32)
+        long_fn = types.SimpleNamespace(f_code=types.SimpleNamespace(co_filename="/x/" + "m" * 60 + ".py",
+                                                                     co_name="f" * 60), f_lineno=1)
+        self.assertEqual(jobtrace._pool_frame(long_fn), "other")
+        with tempfile.TemporaryDirectory(prefix="bnge-jt-") as tmp:
+            d = os.path.join(tmp, "trace")
+            code = (
+                "import json, types, threading, jobtrace\n"
+                "assert jobtrace.ON\n"
+                "def fr(i):\n"
+                "    return types.SimpleNamespace(f_code=types.SimpleNamespace(co_filename='/x/mod_%d.py' % i,\n"
+                "        co_name='fn_' + 'x' * 70 + '_%d' % i), f_lineno=1)\n"
+                "fake = [types.SimpleNamespace(name='mapdata-layer_%d' % i, ident=10000 + i, native_id=None)\n"
+                "        for i in range(40)]\n"
+                "frames = {10000 + i: fr(i) for i in range(40)}\n"
+                "threading.enumerate = lambda: fake\n"
+                "f = {}\n"
+                "jobtrace._Sampler()._pools(f, frames)\n"
+                "jobtrace.emit('cpu', **f)\n"
+                "jobtrace.flush(3000)\n"
+                "print(json.dumps(f))\n")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_JOBTRACE")}
+            env.update(BNGE_JOBTRACE=d, PYTHONPATH=str(HERE) + os.pathsep + env.get("PYTHONPATH", ""))
+            r = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(HERE), capture_output=True, text=True,
+                               timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            made = json.loads(r.stdout.strip().splitlines()[-1])
+            recs = [json.loads(ln) for f in sorted(Path(d).glob("jt-*.jsonl"))
+                    for ln in f.read_text(encoding="utf-8").splitlines()]
+            got = [x for x in recs if x.get("ev") == "cpu" and "pool" in x]
+        self.assertLessEqual(len(made["pool"]), 32, made)
+        self.assertEqual(sum(e[3] for e in made["pool"]) + made.get("pool_other", 0), 40, made)
+        self.assertTrue(all(len(e[1]) <= 96 for e in made["pool"]), made)
+        self.assertEqual(len({e[1] for e in made["pool"]}), len(made["pool"]), "no two rows the same frame")
+        self.assertEqual(len(got), 1, recs)
+        self.assertEqual((got[0]["pool"], got[0].get("pool_other")), (made["pool"], made.get("pool_other")))
 
     def test_busy_and_sleeping_plan_threads(self):
         """A plan window's busy thread shows its CPU in the samples, a sleeping one ~0; both plan records carry the
@@ -620,6 +745,9 @@ def boom(*a, **k):
     raise Called("called with the trace off")
 for name in ("plan_begin", "fut_result", "ev_wait", "locked", "_tick_ensure", "_sched", "_blocked"):
     setattr(jobtrace, name, boom)
+jobtrace._Sampler._pools = boom   # (tq469: no pool-thread frames read with the trace off)
+_pool = threading.Event()
+threading.Thread(target=_pool.wait, args=(30,), name="gradesep-cells_0", daemon=True).start()
 import dem, overture, rangeread, pmtiles, mapdata, decisions, grading, roadz
 from concurrent.futures import Future, ThreadPoolExecutor
 f = Future(); f.set_result(3)

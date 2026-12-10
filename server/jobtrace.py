@@ -60,6 +60,7 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
 import collections
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -895,7 +896,8 @@ def census_start(server, every=None):
 #           wait s since the last sample or its window's start, from /proc/self/task/<ntid>/schedstat (None without
 #           /proc: Windows, macOS); wait the recorded wait it is in now, None when in none; tq449: an entry in none
 #           adds top, at, wchan: _where), helpers ({pool prefix: CPU s since the last sample} of the process's pool
-#           threads, Linux: _Sampler._helpers), helpers_more (pool threads past HELPER_MAX, not read)
+#           threads, Linux: _Sampler._helpers), helpers_more (pool threads past HELPER_MAX, not read), pool (tq469:
+#           [[prefix, file.py:func, wchan, n]] of the POOL_PREFIXES pools' threads now: _Sampler._pools), pool_other
 #   plan    + pcpu, ntid, rq (plan_end)
 #   wait    kind f_<what> (a helper's future), e_<what> (another thread's in-flight fetch: its Event), l_<what> (a
 #           thread lock another thread holds), s, cls "helper": made only on a plan window's thread, only when it
@@ -910,7 +912,16 @@ SAMPLE_S = 1.0
 TRACK_MAX = 16                  # plan-window threads read a sample (a process plans on at most a handful)
 HELPER_MAX = 128                # (tq449) pool threads whose CPU is read a sample (_Sampler._helpers)
 HELPER_PREFIXES = 32            # (tq449) pool name prefixes in a sample's "helpers" (the rest summed as "other_")
-BLOCK_REC_S = 0.01              # s: a helper wait this long or more gets its own "wait" record (all sum into frames)
+# (tq469) the pools whose threads' top frames a sample writes ("pool": _Sampler._pools), by their ThreadPoolExecutor
+# thread_name_prefix: a thread is read only when its name is one of these, "_", digits (no other name ever written)
+POOL_PREFIXES = ("mapdata-layer", "gradesep-cells", "dem-fetch", "base-urgent", "far", "bdtopo", "sea-plan",
+                 "mapdata-warm", "osmtags")
+POOL_MAX = 128                  # (tq469) pool threads read a sample (the rest counted in "pool_other")
+POOL_KEYS = 32                  # (tq469) distinct (prefix, frame, wchan) a sample (the rest counted in "pool_other"):
+                                # the native writer keeps 32 items of a list (earthfast jobtrace.rs MAX_LIST)
+POOL_LABEL_MAX = 96             # (tq469) characters of a pool label: the native writer clips a string past its STR_MAX,
+                                # 96 (two labels clipped there would read as one): a longer label is "other"
+BLOCK_REC_S = 0.01             # s: a helper wait this long or more gets its own "wait" record (all sum into frames)
 _LINUX = sys.platform.startswith("linux")
 _windows = {}                   # get_ident() -> [ntid, thread name, [cells open, innermost last], sched at open]
 _waiting = {}                   # threading.get_ident() -> the recorded wait it is in now (kind)
@@ -1042,6 +1053,8 @@ class _Sampler:
             if len(wins) > TRACK_MAX:
                 f["plans_more"] = len(wins) - TRACK_MAX
             self._helpers(f)
+            self._pools(f, frames)
+            frames = None
             emit("cpu", **f)
         except Exception:
             pass
@@ -1084,6 +1097,75 @@ class _Sampler:
                 f["helpers_more"] = more
         except Exception:
             pass
+
+    def _pools(self, f, frames):
+        """(tq469) where the threads of the pools in POOL_PREFIXES are now: f["pool"] [[prefix, top, wchan, n], ...]
+        (n of those threads at that top frame in that kernel wait this sample; prefix as in "helpers", _plain_key; top
+        "file.py:func", _pool_frame; each at most POOL_LABEL_MAX characters), at most POOL_KEYS entries,
+        f["pool_other"] the threads past them. Only a thread named <prefix>_<n> (ASCII digits) with prefix one of
+        POOL_PREFIXES is read; no other thread's name is ever written. The frames
+        are the sample's own snapshot (taken here only when the plan threads took none), POOL_MAX threads a sample."""
+        try:
+            c, other, seen = {}, 0, 0
+            for t in threading.enumerate():
+                p, sep, num = (t.name or "").rpartition("_")
+                if not sep or p not in POOL_PREFIXES or not _DIGITS.fullmatch(num):
+                    continue
+                if seen >= POOL_MAX:
+                    other += 1
+                    continue
+                seen += 1
+                if frames is None:
+                    frames = _frames()
+                ntid = t.native_id
+                k = (_plain_key(p), _pool_frame(frames.get(t.ident)), _pool_wchan(ntid) if ntid is not None else None)
+                if k not in c and len(c) >= POOL_KEYS:
+                    other += 1
+                    continue
+                c[k] = c.get(k, 0) + 1
+            if c:
+                f["pool"] = [[k[0], k[1], k[2], n] for k, n in c.items()]
+            if other:
+                f["pool_other"] = other
+        except Exception:
+            pass
+
+
+_POOL_SAFE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}|<(?:lambda|module|listcomp|dictcomp|setcomp|genexpr)>")
+_POOL_FILE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}\.py")
+_POOL_ADDR = re.compile(r"0[xX][0-9a-fA-F]|[0-9]{4,}")
+_WCHAN_SAFE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")   # (a plain kernel symbol: no dot, no leading digit)
+_DIGITS = re.compile(r"[0-9]+")             # (ASCII only: str.isdigit takes "²")
+# (compiled at import, with the trace off too: four small patterns, never used then)
+
+
+def _pool_frame(fr):
+    """(tq469) a pool thread's top frame as "file.py:func" (_frame_name's, its line left out), "other" when either
+    part is not a plain name (a pseudo-file, odd characters) or looks like an address or a number (0x..., 4+ digits);
+    None when no frame."""
+    if fr is None:
+        return None
+    try:
+        parts = _frame_name(fr).split(":")
+        if len(parts) != 3:
+            return "other"
+        base, fn = parts[0], parts[2]
+        if (not _POOL_FILE.fullmatch(base) or not _POOL_SAFE.fullmatch(fn) or _POOL_ADDR.search(base)
+                or _POOL_ADDR.search(fn)):
+            return "other"
+        out = f"{base}:{fn}"
+        return out if len(out) <= POOL_LABEL_MAX else "other"
+    except Exception:
+        return "other"
+
+
+def _pool_wchan(ntid):
+    """_wchan, "other" when not a plain kernel symbol name (a dotted, address-like or numeric part; "0", running,
+    kept)."""
+    w = _wchan(ntid)
+    if w is None or w == "0":
+        return w
+    return w if _WCHAN_SAFE.fullmatch(w) and not _POOL_ADDR.search(w) else "other"
 
 
 def _plain_key(name):
