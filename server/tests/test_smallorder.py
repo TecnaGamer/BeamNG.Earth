@@ -452,14 +452,39 @@ class CallSitesTest(unittest.TestCase):
         "build_veg_geo")) and carries that pose's anchor: a tracker thread that runs after the commit to another anchor
         still builds (and is queued) as the pose's anchor, not the destination's."""
         calls = []
-        s = SimpleNamespace(build_veg_geo=lambda gx, gy, flat=False, aid=None: calls.append((gx, gy, flat, aid)))
-        Conn = type("Conn", (), {"build_veg_geo": earthd.Connection.__dict__["build_veg_geo"]})
-        conn = Conn()
-        conn.s, conn.active, conn.veg_flat = s, 7, True
+        s = SimpleNamespace(build_veg_geo=lambda gx, gy, flat=False, aid=None: calls.append((gx, gy, flat, aid)),
+                            road_pool=SimpleNamespace(submit_soon_lazy=lambda *a, **k: None))   # (classed: H1)
+        conn = self.tree_conn(s)
         build = getattr(conn, "build_veg_geo")      # (what pose.rs hands the tracker at the pose)
         conn.active = 8                             # (the teleport committed before the tracker's thread ran)
         build(3, 4)
         self.assertEqual(calls, [(3, 4, True, 7)])
+
+    @staticmethod
+    def tree_conn(s):
+        Conn = type("Conn", (), {k: earthd.Connection.__dict__[k] for k in ("build_veg_geo", "build_veg_geo_at_run")
+                                 if k in earthd.Connection.__dict__})
+        conn = Conn()
+        conn.s, conn.active, conn.veg_flat = s, 7, True
+        return conn
+
+    def test_unclassed_tree_thread_reads_the_anchor_when_it_runs(self):
+        """H1 (Codex round 3): every route but the classed road processes (desktop, lean, BNGE_ROAD_SLOTS=off,
+        RespawningPool, no road pool, the Rust host's getattr) gets the pre-slice builder: a bound method of the
+        connection that reads the active anchor when the tracker's thread runs (dev 2d04dce66: Connection.build_veg_geo
+        (gx, gy) -> Server.build_veg_geo(gx, gy, flat=veg_flat, aid=self.active)), so a rebase between the pose and the
+        thread builds at the anchor active then, as before."""
+        for pool in (None, SimpleNamespace(submit=None, submit_low=None, submit_low_lazy=None),
+                     SimpleNamespace(submit=None)):
+            calls = []
+            s = SimpleNamespace(build_veg_geo=lambda gx, gy, flat=False, aid=None: calls.append((gx, gy, flat, aid)),
+                                road_pool=pool)
+            conn = self.tree_conn(s)
+            build = getattr(conn, "build_veg_geo")
+            self.assertIs(getattr(build, "__self__", None), conn, "not a bound method of the connection")
+            conn.active = 8                         # (a rebase committed before the tracker's thread ran)
+            build(3, 4)
+            self.assertEqual(calls, [(3, 4, True, 8)], pool)
 
     def veg_server(self, pool, anchors):
         s = SimpleNamespace(veg=object(), anchors=anchors, road_pool=pool, mapdata=object(), _veg_jobs={},
@@ -477,6 +502,49 @@ class CallSitesTest(unittest.TestCase):
         with unittest.mock.patch.object(earthd.Server, "stale_of", lambda *a, **k: None):
             self.assertIsNone(earthd.Server.build_veg_geo(s, 3, 4, aid=7))
         self.assertEqual(calls, [], "submitted under another anchor's tag")
+
+    def test_tree_thread_looks_its_anchor_up_once(self):
+        """H2 (Codex round 3): pruning that removes the captured anchor 7 right after a first read of the anchors
+        (between a membership check and the lookup) never puts the build under the newest anchor 8's tag on the
+        classed road processes: one lookup, the build under 7's tag or None."""
+        calls = []
+        pool = SimpleNamespace(submit=None, submit_low=None, submit_low_lazy=None,
+                               submit_soon_lazy=lambda fn, mk, tag=None: calls.append(tag) or done_future([None]))
+
+        class PrunedAfterFirstRead(dict):
+            def _prune(self):
+                dict.pop(self, 7, None)
+
+            def __contains__(self, k):
+                r = dict.__contains__(self, k)
+                self._prune()
+                return r
+
+            def get(self, k, d=None):
+                r = dict.get(self, k, d)
+                self._prune()
+                return r
+
+            def __getitem__(self, k):
+                r = dict.__getitem__(self, k)
+                self._prune()
+                return r
+        anchors = PrunedAfterFirstRead({7: SimpleNamespace(id=7, lat=1.0, lon=2.0, zooms={0: 15}),
+                                        8: SimpleNamespace(id=8, lat=1.0, lon=2.0, zooms={0: 15})})
+        s = self.veg_server(pool, anchors)
+        with unittest.mock.patch.object(earthd.Server, "stale_of", lambda *a, **k: None):
+            earthd.Server.build_veg_geo(s, 3, 4, aid=7)
+        self.assertNotIn(8, calls, "built under the newest anchor's tag")
+
+    def test_unclassed_tree_lookup_falls_back_as_before(self):
+        """H2 keeps every other route as before: a pruned anchor id falls back to the newest anchor (dev 2d04dce66)."""
+        seen = []
+        s = SimpleNamespace(veg=object(), anchors={8: SimpleNamespace(id=8, zooms={0: 15})},
+                            road_pool=SimpleNamespace(submit=None, submit_low=None, submit_low_lazy=None),
+                            mapdata=object())
+        s._veg_geo_job = lambda anchor, *a: seen.append(anchor.id) or (done_future(["x"]), 0)
+        self.assertEqual(earthd.Server.build_veg_geo(s, 3, 4, aid=7), "x")
+        self.assertEqual(seen, [8])
 
     def test_tree_thread_of_a_left_anchor_gets_cancelled(self):
         """G2 end to end (the real classed pool): a tracker thread for anchor 7 that submits after a teleport left 7
@@ -793,7 +861,8 @@ class ClosureTest(unittest.TestCase):
         parts = [earthd.v2_pool, earthd.Server.build_far_geo, earthd.Server._veg_geo_job, earthd.Server.build_veg_geo,
                  earthd.Server.forget_left_veg_jobs, earthd.Connection.build_far_geo, earthd.Connection.abandon_old,
                  earthd.Connection.unabandon_old, earthd.Connection.note_rebase,
-                 earthd.Connection.build_veg_geo.fget, earthd.Connection.prepare_anchor]
+                 earthd.Connection.build_veg_geo.fget, earthd.Connection.build_veg_geo_at_run,
+                 earthd.Connection.prepare_anchor]
         for fn in parts:
             self.assertIsNone(re.search(r"\benviron\b|getenv", inspect.getsource(fn)), fn.__qualname__)
         src = inspect.getsource(earthd.main_async)

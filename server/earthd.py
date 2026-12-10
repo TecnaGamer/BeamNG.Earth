@@ -2565,10 +2565,12 @@ class Server:
             return None
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
         import geotiles
-        if aid is not None and aid not in self.anchors and \
-                getattr(getattr(self, "road_pool", None), "submit_soon_lazy", None) is not None:
-            return None     # (the classed road processes: its anchor pruned meanwhile; never under the newest's tag)
-        anchor = self.anchors.get(aid) or (self.anchors[max(self.anchors)] if self.anchors else None)
+        if aid is not None and getattr(getattr(self, "road_pool", None), "submit_soon_lazy", None) is not None:
+            # (the classed road processes: the captured anchor looked up once; pruned meanwhile, nothing: never under
+            # the newest's tag, which a prune between two reads would give, tq435 H2)
+            anchor = self.anchors.get(aid)
+        else:
+            anchor = self.anchors.get(aid) or (self.anchors[max(self.anchors)] if self.anchors else None)
         if anchor is None:
             return None
         zoom = anchor.zooms[0]
@@ -10768,12 +10770,19 @@ class Connection:
 
     @property
     def build_veg_geo(self):
-        """The trees geotile tracker's build(gx, gy): Server.build_veg_geo in this mod's format (veg_flat), for the
-        anchor of the pose that asked (earthfast pose.rs reads this per pose: the anchor read now, not when the
-        tracker's thread runs, after a teleport's commit that would be the new place's; the small tier's classed road
-        processes drop a left anchor's batches, tq435 G2)."""
+        """The trees geotile tracker's build(gx, gy) (earthfast pose.rs reads this per pose). On the small tier's
+        classed road processes: for the anchor of the pose that asked, read now, not when the tracker's thread runs
+        (after a teleport's commit that would be the new place's; they drop a left anchor's batches, tq435 G2). Every
+        other route: build_veg_geo_at_run, as before (tq435 H1)."""
+        if getattr(getattr(self.s, "road_pool", None), "submit_soon_lazy", None) is None:
+            return self.build_veg_geo_at_run
         a = self.active
         return lambda gx, gy: self.s.build_veg_geo(gx, gy, flat=self.veg_flat, aid=a)
+
+    def build_veg_geo_at_run(self, gx, gy):
+        """Server.build_veg_geo in this mod's format (veg_flat): the geotile tracker's worker threads, at the anchor
+        active when the thread runs."""
+        return self.s.build_veg_geo(gx, gy, flat=self.veg_flat, aid=self.active)
 
     SHARE_TICK_S = 2.0
 
