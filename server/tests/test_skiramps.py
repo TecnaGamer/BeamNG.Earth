@@ -540,7 +540,7 @@ class RawLinesShort(unittest.TestCase):
             h.__dict__.update({kk: v for kk, v in f.__dict__.items() if not kk.startswith("_")})
             return h
         short_home, clean_home = copy(), copy()
-        short_home.__dict__["_level_ranges"] = {i: [(0.2, 0.8, "bridge")] for i in range(len(f))}
+        short_home.__dict__["_rows"] = roads.Rows({}, {}, {i: [(0.2, 0.8, "bridge")] for i in range(len(f))}, False)
         short_home.__dict__["_ranges_state"] = "done"
         short_home.__dict__["_ranges_short_until"] = 1e18
         home = [short_home]
@@ -602,12 +602,12 @@ class RawLinesShort(unittest.TestCase):
         k = mapcells.CellKey(*(int(v) for v in key.split("/")))
         g = self.planner(f)
         f.__dict__["_ranges_state"] = "busy"
-        f.__dict__["_level_ranges"] = {}
+        f.__dict__["_rows"] = roads.Rows({}, {}, {}, False)
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False):
             with revisit.scope() as b:
                 g._raw_lines(k)
         self.assertTrue(b.n)
-        self.assertEqual(f.__dict__["_level_ranges"], {}, "nothing written into the layer being loaded")
+        self.assertEqual(f.__dict__["_rows"].lvl, {}, "nothing written into the layer being loaded")
         self.assertNotIn(str(k), g.__dict__.get("_raw_lines_memo", {}))
 
     def test_mapped_ranges_never_wait_for_a_busy_layer(self):
@@ -625,7 +625,7 @@ class RawLinesShort(unittest.TestCase):
             f.__dict__.update({kk: v for kk, v in site.cells[key].__dict__.items() if not kk.startswith("_")})
             if state is not None:
                 f.__dict__["_ranges_state"] = state
-                f.__dict__["_level_ranges"] = {}
+                f.__dict__["_rows"] = roads.Rows({}, {}, {}, False)
             if short is not None:
                 f.__dict__["_ranges_short_until"] = short
             return f
@@ -640,7 +640,7 @@ class RawLinesShort(unittest.TestCase):
                 self.assertFalse(b.n, f.__dict__.get("_ranges_state"))
                 self.assertIn(str(k), g._raw_lines_memo)
                 if f.__dict__.get("_ranges_state") == "busy":
-                    self.assertEqual(f.__dict__["_level_ranges"], {}, "nothing written into the layer being made")
+                    self.assertEqual(f.__dict__["_rows"].lvl, {}, "nothing written into the layer being made")
                 got.append((repr([(np.round(x[0], 9).tolist(),) + tuple(x[1:]) for kind in ("bridges", "ground")
                                   for x in lines[kind]]),
                             repr([(np.round(r[0], 9).tolist(), r[1]) for r in lands])))
@@ -663,7 +663,7 @@ class RawLinesShort(unittest.TestCase):
             h.__dict__.update({kk: v for kk, v in f.__dict__.items() if not kk.startswith("_")})
             return h
         short_home, clean_home = copy(), copy()
-        short_home.__dict__["_level_ranges"] = {i: [] for i in range(len(f))}
+        short_home.__dict__["_rows"] = roads.Rows({}, {}, {i: [] for i in range(len(f))}, False)
         short_home.__dict__["_ranges_state"] = "done"
         short_home.__dict__["_ranges_short_until"] = 1e18
         home = [short_home]
@@ -693,12 +693,12 @@ class RawLinesShort(unittest.TestCase):
 
         def claimed(lay, load_only=False):
             lay.__dict__["_ranges_state"] = "busy"      # (the other thread's claim, its rows not in yet)
-            lay.__dict__.setdefault("_level_ranges", {})
+            roads._rows_snap(lay.__dict__)
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False), mock.patch.object(roads, "_cell_ranges", claimed):
             with revisit.scope() as b:
                 g._raw_lines(k)
         self.assertTrue(b.n)
-        self.assertEqual(f.__dict__["_level_ranges"], {})
+        self.assertEqual(f.__dict__["_rows"].lvl, {})
         self.assertNotIn(str(k), g.__dict__.get("_raw_lines_memo", {}))
 
     def fresh(self):
@@ -713,16 +713,16 @@ class RawLinesShort(unittest.TestCase):
         f = self.fresh()
         f.__dict__["_ranges_state"] = "busy"
         f.__dict__["_ranges_owner"] = -1                    # (another thread's build)
-        f.__dict__["_level_ranges"] = {}
+        f.__dict__["_rows"] = roads.Rows({}, {}, {}, False)
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False):
             got = roads.level_ranges(f, 0, _home=False)
             self.assertIsInstance(got, list)
-            self.assertEqual(f.__dict__["_level_ranges"], {}, "a busy reader's row stays its own")
+            self.assertEqual(f.__dict__["_rows"].lvl, {}, "a busy reader's row stays its own")
             self.assertEqual(roads._level_memo(f, [0, 1]), {0: got, 1: roads.level_ranges(f, 1, _home=False)})
-            self.assertEqual(f.__dict__["_level_ranges"], {})
+            self.assertEqual(f.__dict__["_rows"].lvl, {})
             f.__dict__["_ranges_owner"] = threading.get_ident()      # (this thread's build: its rows go in)
             roads._level_many_owned(f, [0])
-            self.assertEqual(f.__dict__["_level_ranges"], {0: got})
+            self.assertEqual(f.__dict__["_rows"].lvl, {0: got})
 
     def test_load_only_then_full_build(self):
         # (Codex review of 48db74bc: a reader computing a row while a load-only call holds the layer (then loadable),
@@ -730,7 +730,7 @@ class RawLinesShort(unittest.TestCase):
         f = self.fresh()
         f.__dict__["_ranges_state"] = "loadable"
         f.__dict__["_ranges_owner"] = -1                    # (the load-only call's thread)
-        f.__dict__["_level_ranges"] = {}
+        f.__dict__["_rows"] = roads.Rows({}, {}, {}, False)
         real = roads._level_steps
         claimed = []
 
@@ -745,7 +745,7 @@ class RawLinesShort(unittest.TestCase):
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False), mock.patch.object(roads, "_level_steps", steps):
             mine = roads._level_many_owned(f, [0])
         self.assertTrue(claimed)
-        self.assertEqual(f.__dict__["_level_ranges"], {}, "the reader's row never published")
+        self.assertEqual(f.__dict__["_rows"].lvl, {}, "the reader's row never published")
         self.assertEqual(mine[0][0], (0.0, 0.1, "bridge"))
 
     def test_row_published_during_the_reading(self):
@@ -754,19 +754,19 @@ class RawLinesShort(unittest.TestCase):
         f = self.fresh()
         f.__dict__["_ranges_state"] = "busy"
         f.__dict__["_ranges_owner"] = -1
-        f.__dict__["_level_ranges"] = {}
+        f.__dict__["_rows"] = roads.Rows({}, {}, {}, False)
         row = [(0.25, 0.5, "bridge")]
         real = roads._level_steps
 
         def steps(feats, idx, *a):
             out = real(feats, idx, *a)
-            f.__dict__["_level_ranges"][0] = row     # (published by the build meanwhile)
+            f.__dict__["_rows"].lvl[0] = row     # (published by the build meanwhile)
             return out
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False), mock.patch.object(roads, "_level_steps", steps):
             got = roads._level_many_owned(f, [0, 1])
         self.assertIs(got[0], row)
         self.assertIn(1, got)
-        self.assertEqual(f.__dict__["_level_ranges"], {0: row})
+        self.assertEqual(f.__dict__["_rows"].lvl, {0: row})
 
     def test_switch_off_is_the_old_path(self):
         # (Codex review of 48db74bc: with FAST_GAP off, the old code: a reader's row goes into the memo whoever builds,
@@ -774,9 +774,9 @@ class RawLinesShort(unittest.TestCase):
         f = self.fresh()
         with mock.patch.object(roads, "RANGE_OWNERS", False), mock.patch.object(roads, "LIDAR_GAPS_ON", False):
             f.__dict__["_ranges_state"] = "busy"
-            f.__dict__["_level_ranges"] = {}
+            f.__dict__["_rows"] = roads.Rows({}, {}, {}, False)
             got = roads.level_ranges(f, 0, _home=False)
-            self.assertEqual(f.__dict__["_level_ranges"], {0: got})
+            self.assertEqual(f.__dict__["_rows"].lvl, {0: got})
             g = self.fresh()
             roads._cell_ranges(g)
             self.assertNotIn("_ranges_owner", g.__dict__)
@@ -811,7 +811,7 @@ class RawLinesShort(unittest.TestCase):
         f.__dict__["_ranges_state"] = "busy"
         f.__dict__["_ranges_owner"] = -1
         row = [(0.25, 0.5, "bridge")]
-        f.__dict__["_level_ranges"] = {0: row}          # (published between the reader's miss and its look)
+        f.__dict__["_rows"] = roads.Rows({}, {}, {0: row}, False)  # (published between the reader's miss and its look)
         self.assertEqual(roads._level_many_owned(f, [0]), {0: row})
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False):
             got = roads._level_many_owned(f, [0, 1])
@@ -827,14 +827,14 @@ class RawLinesShort(unittest.TestCase):
         k = mapcells.CellKey(*(int(v) for v in key.split("/")))
         f = self.fresh()
         g = self.planner(f)
-        f.__dict__["_level_ranges"] = {i: [] for i in range(len(f))}      # (short: no decks)
+        f.__dict__["_rows"] = roads.Rows({}, {}, {i: [] for i in range(len(f))}, False)  # (short: no decks)
         f.__dict__["_ranges_state"] = "done"
         f.__dict__["_ranges_short_until"] = time.monotonic() - 1.0     # (its time past)
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False):
             with revisit.scope() as b:
                 first = g._raw_lines(k)
             self.assertTrue(b.n)
-            self.assertEqual(f.__dict__["_level_ranges"], {i: [] for i in range(len(f))}, "not made again in place")
+            self.assertEqual(f.__dict__["_rows"].lvl, {i: [] for i in range(len(f))}, "not made again in place")
             new = self.fresh()
             g.md.cell = lambda k_, **kw: mock.Mock(layers={"roads": new})
             with revisit.scope() as b:

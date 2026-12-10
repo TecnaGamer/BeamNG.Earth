@@ -283,7 +283,7 @@ class Fixtures(Base):
 
         def late_writer(feats, rows, full):
             real(feats, rows, full)
-            memo = feats.__dict__["_raw_level_ranges"]
+            memo = feats.__dict__["_rows"].raw
             memo[0] = list(memo[0])         # (a paused raw_level_ranges writer lands now: another object)
         with mock.patch.object(admit, "offered", late_writer):
             _, n, ev = self.events(self.silent_chain)
@@ -310,7 +310,7 @@ class Fixtures(Base):
 
         def racing(feats, idx):
             out = real(feats, idx)
-            memo = feats.__dict__.setdefault("_raw_level_ranges", {})
+            memo = roads._rows_snap(feats.__dict__).raw    # (tq456 C1: the rows snapshot)
             if len(idx) == len(feats):
                 memo[0] = list(out[0])          # (another writer's row lands first: the fill's setdefault loses)
             return out
