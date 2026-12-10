@@ -24,10 +24,11 @@ import smallorder  # noqa: E402
 N, L, F, S = smallorder.NORMAL, smallorder.LOW, smallorder.FAR, smallorder.SOON
 
 
-def simulate(lanes, script, slots=2, until=None):
+def simulate(lanes, script, slots=2, until=None, on_done=None):
     """A fake scheduler of `slots` slots over lanes (smallorder.Lanes), on a fake clock: script = [(t submit, name,
     lane, seconds, tag)]. Returns {name: (start, how, n)} (n: the start's rank). Asserts work conservation at every event (no slot idle while a
-    job waits) and the soon lane's bound (one soon job running at once while normal jobs wait)."""
+    job waits) and the soon lane's bound (one soon job running at once while normal jobs wait). on_done(name, t):
+    script events a finished job adds (a tracker that submits another tile when one comes back)."""
     events = sorted(script, key=lambda e: e[0])
     running = []                # [(finish t, name, how)]
     starts = {}
@@ -42,6 +43,8 @@ def simulate(lanes, script, slots=2, until=None):
         while running and running[0][0] <= now:
             _t, _n, how = running.pop(0)
             lanes.done(how)
+            if on_done is not None:
+                events[i:] = sorted(events[i:] + list(on_done(_n, now)), key=lambda e: e[0])
         while i < len(events) and events[i][0] <= now:
             t, name, lane, dur, tag = events[i]
             lanes.put((name, dur), lane, t, tag)
@@ -224,6 +227,38 @@ class LanesTest(unittest.TestCase):
         self.assertIn("far1", st)
         self.assertLessEqual(st["far1"][0], X + 3.0)
         self.assertTrue(any(st[n][0] > st["far1"][0] for n in st if n.startswith("tree")), "trees go on after")
+
+    def test_aged_far_backlog_does_not_starve_trees(self):
+        """G1 (Codex round 2, rv3's replay): two slots, 48 far geotiles aged past AGE_S (6 s each), every one that
+        finishes replaced by another (several BeamMP players' trackers), no road job: a trees batch queued at T+125 s
+        starts at the next free slot (at most one expired far start ahead of it), not after the far backlog."""
+        X = smallorder.AGE_S
+        script = [(0.0, f"far{k:02d}", F, 6.0, None) for k in range(48)]
+        script += [(X + 5.0, "tree", S, 2.0, 1)]
+        made = iter(range(10 ** 6))
+
+        def more(name, t):
+            return [(t, f"farR{next(made)}", F, 6.0, None)] if name.startswith("far") else []
+        st = simulate(smallorder.Lanes(), script, until=900.0, on_done=more)
+        self.assertIn("tree", st, "the trees batch starved behind the aged far backlog")
+        queued_at = X + 5.0
+        after = sorted(n for n in st if st[n][0] >= queued_at and n != "tree")
+        before_tree = [n for n in after if st[n][2] < st["tree"][2]]
+        self.assertLessEqual(len(before_tree), 1, "at most one expired far start goes ahead of a waiting trees batch")
+        self.assertLessEqual(st["tree"][0], queued_at + 6.0 + 1e-9, "within about one far job's duration")
+
+    def test_aged_far_still_starts_beside_a_tree_stream(self):
+        """G1: the far geotiles' aging bound holds while trees batches keep coming (two slots, no road job): at least
+        one expired far start between two trees batches started, so the far head waits about one job more at most."""
+        X = smallorder.AGE_S
+        script = [(0.0, f"far{k:03d}", F, 6.0, None) for k in range(200)]
+        script += [(float(k), f"tree{k:03d}", S, 6.0, 1) for k in range(400)]
+        st = simulate(smallorder.Lanes(), script, until=X + 120.0)
+        late = sorted((st[n][2], n) for n in st if st[n][0] >= X + 6.0)
+        kinds = [n[:3] for _r, n in late]
+        self.assertIn("far", kinds, "the aged far head starved behind the trees")
+        for a, b in zip(kinds, kinds[1:]):
+            self.assertFalse(a == b == "tre", "two trees batches in a row while an aged far job waits")
 
     def test_expired_low_without_normal_holds_back_an_aged_jump(self):
         """F4: an expired low job started while no normal job waited counts as the one aged job running: roads that
@@ -412,6 +447,50 @@ class CallSitesTest(unittest.TestCase):
         b(3, 4)
         self.assertEqual(calls, [("bldfar", 3, 4, 7)])
 
+    def test_late_tree_thread_keeps_captured_anchor(self):
+        """G2 (Codex round 2): the trees tracker's builder is read per pose (earthfast pose.rs: conn.getattr(
+        "build_veg_geo")) and carries that pose's anchor: a tracker thread that runs after the commit to another anchor
+        still builds (and is queued) as the pose's anchor, not the destination's."""
+        calls = []
+        s = SimpleNamespace(build_veg_geo=lambda gx, gy, flat=False, aid=None: calls.append((gx, gy, flat, aid)))
+        Conn = type("Conn", (), {"build_veg_geo": earthd.Connection.__dict__["build_veg_geo"]})
+        conn = Conn()
+        conn.s, conn.active, conn.veg_flat = s, 7, True
+        build = getattr(conn, "build_veg_geo")      # (what pose.rs hands the tracker at the pose)
+        conn.active = 8                             # (the teleport committed before the tracker's thread ran)
+        build(3, 4)
+        self.assertEqual(calls, [(3, 4, True, 7)])
+
+    def veg_server(self, pool, anchors):
+        s = SimpleNamespace(veg=object(), anchors=anchors, road_pool=pool, mapdata=object(), _veg_jobs={},
+                            _veg_job_lock=threading.Lock(), out_dir="/o", vfs_dir="/v")
+        s._veg_geo_job = lambda *a: earthd.Server._veg_geo_job(s, *a)
+        return s
+
+    def test_tree_thread_of_a_pruned_anchor_builds_nothing(self):
+        """G2: a tracker thread that captured anchor 7, which was pruned while it waited (urgency.wait_turn): on the
+        classed road processes it returns None, never building under the newest anchor's tag."""
+        calls = []
+        pool = SimpleNamespace(submit=None, submit_low=None, submit_low_lazy=None,
+                               submit_soon_lazy=lambda fn, mk, tag=None: calls.append(tag) or done_future([None]))
+        s = self.veg_server(pool, {8: SimpleNamespace(id=8, lat=1.0, lon=2.0, zooms={0: 15})})
+        with unittest.mock.patch.object(earthd.Server, "stale_of", lambda *a, **k: None):
+            self.assertIsNone(earthd.Server.build_veg_geo(s, 3, 4, aid=7))
+        self.assertEqual(calls, [], "submitted under another anchor's tag")
+
+    def test_tree_thread_of_a_left_anchor_gets_cancelled(self):
+        """G2 end to end (the real classed pool): a tracker thread for anchor 7 that submits after a teleport left 7
+        gets None (its batch cancelled at admission), even though anchor 8 is now the newest."""
+        with unittest.mock.patch.object(pools, "RespawningPool", FakeSlot):
+            p = smallorder.ClassedSlotPool(None, "test", 1)
+        self.addCleanup(p.shutdown, wait=True, cancel_futures=True)
+        p.place_left([7])
+        s = self.veg_server(p, {7: SimpleNamespace(id=7, lat=1.0, lon=2.0, zooms={0: 15}),
+                                8: SimpleNamespace(id=8, lat=1.0, lon=2.0, zooms={0: 15})})
+        with unittest.mock.patch.object(earthd.Server, "stale_of", lambda *a, **k: None):
+            self.assertIsNone(earthd.Server.build_veg_geo(s, 3, 4, aid=7))
+        self.assertEqual(s._veg_jobs, {})
+
     def test_far_geo_dropped_returns_none(self):
         """A teleport dropped the job (cancelled): the tracker's thread gets None (asked again on a later pose), its
         cap freed."""
@@ -541,6 +620,154 @@ class CallSitesTest(unittest.TestCase):
         self.assertEqual(len(re.findall(r"\bclassed=small_order\b", whole)), 1)
 
 
+class TeleportOwnershipTest(unittest.TestCase):
+    """G3 (Codex round 2): a teleport's departure belongs to the prepare that made it. A superseded prepare (A->B,
+    then A->C before B is ready) that fails reopens only what no later prepare departed again; the newest prepare's
+    failure puts everything back (the mod stays where it is). A teleport after an ordinary rebase also drops the
+    rebased-away anchor's queued far and trees jobs where no connection is on or pins it (BeamMP guard kept)."""
+
+    def make_pool(self):
+        with unittest.mock.patch.object(pools, "RespawningPool", FakeSlot):
+            p = smallorder.ClassedSlotPool(None, "test", 1)
+        self.addCleanup(p.shutdown, wait=True, cancel_futures=True)
+        return p
+
+    def server(self, pool):
+        return SimpleNamespace(abandoned=set(), connections=[], warm_cv=threading.Condition(), warm_want=[],
+                               write_abandoned=lambda: None, road_pool=pool, anchors={}, anchors_preparing={})
+
+    def conn(self, s, active):
+        c = object.__new__(earthd.Connection)
+        c.s, c.active, c.closing = s, active, False
+        c.anchor_pins, c.preparing_aid = {}, None
+        c.wake = threading.Event()
+        c.send = lambda m: True
+        s.connections.append(c)
+        return c
+
+    def run_two_prepares(self, c, fail):
+        """A->B (teleport, B's prepare), then A->C (teleport, C's prepare) before B is ready, as _prepare_anchor
+        does it (abandon_old of the active anchor, then of the place still being prepared); then the prepare named
+        in fail raises. Returns after that failure, the other still pending (cancelled at cleanup)."""
+        gates = {"B": None, "C": None}
+        ids = {"B": 10, "C": 11}
+
+        async def fake(msg, progress):
+            req = msg["requestId"]
+            c.teleport_pending = True
+            c.abandon_old(c.active, progress.get("seq"))
+            prev = c.preparing_aid
+            if prev is not None and prev != c.active:
+                c.abandon_old(prev, progress.get("seq"))
+            c._pin_anchor(ids[req], progress)
+            c.preparing_aid = ids[req]
+            await gates[req].wait()
+            raise RuntimeError(f"{req} failed")
+
+        async def main():
+            import asyncio
+            gates["B"], gates["C"] = asyncio.Event(), asyncio.Event()
+            c._prepare_anchor = fake
+            tb = asyncio.create_task(c.prepare_anchor({"requestId": "B"}))
+            await asyncio.sleep(0)
+            tc = asyncio.create_task(c.prepare_anchor({"requestId": "C"}))
+            await asyncio.sleep(0)
+            gates[fail].set()
+            await (tb if fail == "B" else tc)
+            other = tc if fail == "B" else tb
+            other.cancel()
+            try:
+                await other
+            except asyncio.CancelledError:
+                pass
+        import asyncio
+        with unittest.mock.patch.object(earthd.log, "exception", lambda *a, **k: None):
+            asyncio.run(main())
+
+    def test_superseded_teleport_failure_does_not_reopen_departure(self):
+        """rv2/rv1: B fails while C is pending: A stays departed (the pool's late submits for A cancelled, the
+        server's abandoned set keeps A), the pause stays on."""
+        p = self.make_pool()
+        s = self.server(p)
+        c = self.conn(s, 1)
+        self.run_two_prepares(c, "B")
+        self.assertIn(1, s.abandoned, "B's failure reopened A while C is pending")
+        self.assertTrue(c.teleport_pending, "B's failure lifted C's pause")
+        self.assertTrue(p.submit_far(1, abs, -1).cancelled(), "a delayed far request from A entered the queue")
+        self.assertTrue(p.submit_soon_lazy(abs, lambda: ((-2,), {}), tag=1).cancelled())
+
+    def test_superseded_teleport_failure_then_commit_keeps_departure(self):
+        """rv3: B fails after C marked A left; the client ignores B's stale error and waits for C; C's commit (the
+        departure kept: abandoned_from cleared) leaves A's queue closed."""
+        p = self.make_pool()
+        s = self.server(p)
+        c = self.conn(s, 1)
+        self.run_two_prepares(c, "B")
+        c.abandoned_from = None             # (commit_anchor: the places left stay left)
+        self.assertTrue(p.submit_far(1, abs, -1).cancelled(), "C's commit left A's queue reopened")
+
+    def test_newest_teleport_failure_reopens_everything(self):
+        """C (the newest, the one the mod waits for) fails: every departure goes back (the mod stays on A)."""
+        p = self.make_pool()
+        s = self.server(p)
+        c = self.conn(s, 1)
+        self.run_two_prepares(c, "C")
+        self.assertNotIn(1, s.abandoned)
+        self.assertFalse(c.teleport_pending)
+        self.assertEqual(p.submit_far(1, abs, -1).result(timeout=30), 1)
+
+    def test_prepare_passes_its_seq_to_abandon_old(self):
+        import inspect
+        src = inspect.getsource(earthd.Connection._prepare_anchor)
+        self.assertIn('self.abandon_old(old.id, progress.get("seq"))', src)
+        self.assertIn('self.abandon_old(prev, progress.get("seq"))', src)
+        self.assertIn('self.unabandon_old(progress.get("seq"))', inspect.getsource(earthd.Connection.prepare_anchor))
+
+    def test_teleport_after_rebase_drops_the_rebased_away_anchor(self):
+        """rv3 P2 (second item): far tiles queued on A, an ordinary rebase A->B, then a teleport from B: A's queued
+        far and trees jobs drop too (nobody on A) and A's late submits come back cancelled; another player's anchor
+        (3) and its rebased-away anchor (4) keep theirs."""
+        p = self.make_pool()
+        gate = threading.Event()
+        first = p.submit(gate.wait, 30)
+        while not first.running():
+            threading.Event().wait(0.01)
+        self.addCleanup(gate.set)
+        s = self.server(p)
+        c = self.conn(s, 1)
+        other = self.conn(s, 4)
+        far_a = [p.submit_far(1, abs, -k) for k in range(4)]
+        tree_a = p.submit_soon_lazy(abs, lambda: ((-9,), {}), tag=1)
+        earthd.Connection.note_rebase(other, 4, 3)
+        other.active = 3
+        far_o = [p.submit_far(3, abs, -5), p.submit_far(4, abs, -6)]
+        earthd.Connection.note_rebase(c, 1, 2)          # (commit_anchor of an ordinary rebase)
+        c.active = 2
+        earthd.Connection.abandon_old(c, 2, 1)
+        self.assertTrue(all(f.cancelled() for f in far_a) and tree_a.cancelled(), "A's queued jobs survived")
+        self.assertTrue(p.submit_far(1, abs, -7).cancelled(), "A's late submit entered")
+        self.assertFalse(any(f.cancelled() for f in far_o), "another player's jobs dropped")
+        gate.set()
+        self.assertEqual([f.result(timeout=30) for f in far_o], [5, 6])
+
+    def test_rebase_then_teleport_keeps_an_anchor_another_player_is_on(self):
+        p = self.make_pool()
+        s = self.server(p)
+        c = self.conn(s, 1)
+        self.conn(s, 1)                     # (another player on A)
+        earthd.Connection.note_rebase(c, 1, 2)
+        c.active = 2
+        earthd.Connection.abandon_old(c, 2, 1)
+        self.assertEqual(p.submit_far(1, abs, -3).result(timeout=30), 3)
+        self.assertTrue(p.submit_far(2, abs, -4).cancelled())
+
+    def test_commit_anchor_notes_the_rebase(self):
+        import inspect
+        src = inspect.getsource(earthd.Connection.commit_anchor)
+        self.assertIsNotNone(re.search(r"Connection\.note_rebase\(self, old\.id if old is not None else None, aid\)",
+                                       src), "commit_anchor does not note the rebase")
+
+
 class ClosureTest(unittest.TestCase):
     """T4: the files this change touches are outside revisit.source_closure (its code key, the kept roads, trees,
     plans and far tiles, unchanged), no closure module imports smallorder, and it reads no environment (no new key)."""
@@ -565,7 +792,8 @@ class ClosureTest(unittest.TestCase):
         import inspect
         parts = [earthd.v2_pool, earthd.Server.build_far_geo, earthd.Server._veg_geo_job, earthd.Server.build_veg_geo,
                  earthd.Server.forget_left_veg_jobs, earthd.Connection.build_far_geo, earthd.Connection.abandon_old,
-                 earthd.Connection.unabandon_old]
+                 earthd.Connection.unabandon_old, earthd.Connection.note_rebase,
+                 earthd.Connection.build_veg_geo.fget, earthd.Connection.prepare_anchor]
         for fn in parts:
             self.assertIsNone(re.search(r"\benviron\b|getenv", inspect.getsource(fn)), fn.__qualname__)
         src = inspect.getsource(earthd.main_async)

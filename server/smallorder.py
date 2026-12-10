@@ -11,7 +11,10 @@ phase. Here the same jobs (the same function and arguments, as of their submit) 
           every kind): one FIFO after the normal jobs, with an aging bound: the oldest one, once it has waited AGE_S,
           takes the next free slot; over waiting normal jobs at most one so started at a time and AGE_EVERY normal
           starts between two (under a constant stream of road tiles a far geotile still starts); with no normal job
-          waiting it goes before the soon lane (one road process kept busy by trees batches: --road-processes 1);
+          waiting it goes before the soon lane, but at most one such start while a trees batch waits: the next free
+          slot then goes to that batch (the lanes alternate). So with no road job a waiting trees batch starts by the
+          next free slot after at most one expired far start, and an expired far job waits at most one trees batch
+          (about one job's duration) past AGE_S per start (several players' trackers refilling the far backlog);
   soon    (submit_soon_lazy: earthd._veg_geo_job's trees batches): a batch takes the next free slot ahead of the
           normal jobs while no trees batch runs (one started by the fall-through included) and either no normal job
           waits or SOON_EVERY normal jobs started since the last such jump (a 22 s forest batch holds one slot of two,
@@ -64,6 +67,7 @@ class Lanes:
         self.running = {"soon": 0, "aged": 0}     # (soon: every trees batch running; aged: the low ones run early)
         self.since_soon = self.soon_every       # (normal starts since the last soon jump: the first may jump at once)
         self.since_aged = self.age_every        # (likewise the aging bound's)
+        self.late_over_soon = 0                 # (expired low starts with no normal job while a trees batch waited)
 
     def put(self, item, lane, now, tag=None):
         """item queued in lane (NORMAL, LOW, FAR: the low FIFO, SOON) at now; tag: a far or soon job's anchor
@@ -81,9 +85,10 @@ class Lanes:
         expired = bool(low) and now - low[0][1] >= self.age_s
         if expired and normal and not self.running["aged"] and self.since_aged >= self.age_every:
             return low, "aged"          # (over waiting normal jobs: one at a time, AGE_EVERY normal starts apart)
-        if expired and not normal:
-            return low, "late"          # (no normal job waits: before the soon lane, no spacing)
-        if soon and not self.running["soon"] and (not normal or self.since_soon >= self.soon_every):
+        soon_ok = bool(soon) and not self.running["soon"]
+        if expired and not normal and not (soon_ok and self.late_over_soon):
+            return low, "late"          # (no normal job waits: before the soon lane, one start while trees wait)
+        if soon_ok and (not normal or self.since_soon >= self.soon_every):
             return soon, "soon"
         if normal:
             return normal, NORMAL
@@ -108,8 +113,11 @@ class Lanes:
                 self.since_aged += 1
             elif how == "soon":
                 self.since_soon = 0
+                self.late_over_soon = 0
             elif how == "aged":
                 self.since_aged = 0
+            elif how == "late" and self._q[SOON] and not self.running["soon"]:
+                self.late_over_soon = 1         # (it went ahead of a waiting trees batch: that batch next)
             lane = self._RUNNING.get(how)
             if lane is not None:
                 self.running[lane] += 1

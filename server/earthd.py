@@ -2565,6 +2565,9 @@ class Server:
             return None
         urgencymod.wait_turn()          # (a block the game waits for first: urgency.py)
         import geotiles
+        if aid is not None and aid not in self.anchors and \
+                getattr(getattr(self, "road_pool", None), "submit_soon_lazy", None) is not None:
+            return None     # (the classed road processes: its anchor pruned meanwhile; never under the newest's tag)
         anchor = self.anchors.get(aid) or (self.anchors[max(self.anchors)] if self.anchors else None)
         if anchor is None:
             return None
@@ -10763,9 +10766,14 @@ class Connection:
         a = self.active         # (the pose's anchor, made per pose: not the one when the tracker's thread runs)
         return lambda gx, gy: self.s.build_far_geo(kind, gx, gy, owner=a)
 
-    def build_veg_geo(self, gx, gy):
-        """Server.build_veg_geo in this mod's format (veg_flat): the geotile tracker's worker threads."""
-        return self.s.build_veg_geo(gx, gy, flat=self.veg_flat, aid=self.active)
+    @property
+    def build_veg_geo(self):
+        """The trees geotile tracker's build(gx, gy): Server.build_veg_geo in this mod's format (veg_flat), for the
+        anchor of the pose that asked (earthfast pose.rs reads this per pose: the anchor read now, not when the
+        tracker's thread runs, after a teleport's commit that would be the new place's; the small tier's classed road
+        processes drop a left anchor's batches, tq435 G2)."""
+        a = self.active
+        return lambda gx, gy: self.s.build_veg_geo(gx, gy, flat=self.veg_flat, aid=a)
 
     SHARE_TICK_S = 2.0
 
@@ -11618,22 +11626,47 @@ class Connection:
                 st["busy"] = False
         threading.Thread(target=run, name="preload-place", daemon=True).start()
 
-    def abandon_old(self, aid):
+    def abandon_old(self, aid, seq=None):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
-        on it (BeamMP: a player still there); the road plans warmed ahead for it are dropped too."""
-        if any(c is not self and (getattr(c, "active", None) == aid or aid in getattr(c, "anchor_pins", ()))
-               for c in list(self.s.connections)):
-            return
-        Server.set_abandoned(self.s, add=[aid])
-        self.abandoned_from = (getattr(self, "abandoned_from", None) or []) + [aid]
-        with self.s.warm_cv:
-            self.s.warm_want = []
+        on it (BeamMP: a player still there); the road plans warmed ahead for it are dropped too. seq: the prepare
+        request that departs it (its rollback, unabandon_old; None: the newest). On the small tier's classed road
+        processes the queued far geotiles and trees batches of aid go, and those of the anchors this connection left by
+        an ordinary rebase that no connection is on, pins or prepares (their in-flight tracker requests outlive the
+        rebase: note_rebase; tq435)."""
+        if seq is None:
+            seq = getattr(self, "_prep_seq", 0)
+        guarded = any(c is not self and (getattr(c, "active", None) == aid or aid in getattr(c, "anchor_pins", ()))
+                      for c in list(self.s.connections))
         left = getattr(getattr(self.s, "road_pool", None), "place_left", None)
-        if left is not None:            # (the small tier's road processes: its queued far geotiles and trees, smallorder)
-            n = left([aid])
-            Server.forget_left_veg_jobs(self.s, aid)
+        stale = []
+        if left is not None:
+            held = set()
+            for c in list(self.s.connections):
+                held.add(getattr(c, "active", None))
+                held.add(getattr(c, "preparing_aid", None))
+                held.update(getattr(c, "anchor_pins", ()))
+            rebased = self.__dict__.get("rebased_from", set())
+            stale = sorted(a for a in rebased if a != aid and a not in held)
+            rebased.difference_update(stale)
+        gone = {} if self.__dict__.get("abandoned_from") is None else self.abandoned_from
+        for a in stale:                 # (the pool only: their other work was never paused)
+            gone[a] = (seq, False)
+        if not guarded:
+            Server.set_abandoned(self.s, add=[aid])
+            gone[aid] = (seq, True)
+            with self.s.warm_cv:
+                self.s.warm_want = []
+        if gone:
+            self.abandoned_from = gone
+        drop = stale + ([] if guarded else [aid])
+        if left is not None and drop:   # (the small tier's road processes: queued far geotiles and trees, smallorder)
+            n = left(drop)
+            for a in drop:
+                Server.forget_left_veg_jobs(self.s, a)
             if n:
-                log.info("teleport: anchor %d: %d queued far geotile and trees jobs dropped", aid, n)
+                log.info("teleport: anchors %s: %d queued far geotile and trees jobs dropped", drop, n)
+        if guarded:
+            return
         got = self.s.__dict__.pop("v2_cancelled", None)
         if got is not None:             # (BNE_V2_HOST: its scheduler jobs, set_abandoned)
             log.info("teleport: anchor %d's queued work dropped (scheduler: %d queued jobs dropped, %d running "
@@ -11641,15 +11674,46 @@ class Connection:
             return
         log.info("teleport: anchor %d's queued work dropped", aid)
 
-    def unabandon_old(self):
-        """The teleport did not happen (never committed, failed): the old place's work goes on."""
-        aids = getattr(self, "abandoned_from", None)
-        if aids:
-            Server.set_abandoned(self.s, remove=aids)
-            back = getattr(getattr(self.s, "road_pool", None), "place_back", None)
-            if back is not None:        # (the small tier's road processes take the old place's submits again)
-                back(aids)
-            self.abandoned_from = None
+    def unabandon_old(self, seq=None):
+        """The teleport did not happen (never committed, failed): the old place's work goes on. seq: the prepare
+        request that failed. The newest one (or None) puts back every place left (the mod stays where it is); an
+        older, superseded one only the places it departed and no later request departed again (A->B, then A->C
+        before B is ready: B failing must not reopen A while C is pending; Codex tq435 round 2). True when nothing
+        stays departed."""
+        gone = self.__dict__.get("abandoned_from")
+        if not gone:
+            return True
+        if isinstance(gone, (list, tuple, set)):
+            gone = {a: (None, True) for a in gone}
+        if seq is None or seq == getattr(self, "_prep_seq", 0):
+            back = dict(gone)
+        else:
+            back = {a: v for a, v in gone.items() if v[0] == seq}
+        if back:
+            server = [a for a, v in back.items() if v[1]]
+            if server:
+                Server.set_abandoned(self.s, remove=server)
+            pool_back = getattr(getattr(self.s, "road_pool", None), "place_back", None)
+            if pool_back is not None:   # (the small tier's road processes take the old places' submits again)
+                pool_back(list(back))
+            rebased = [a for a, v in back.items() if not v[1]]
+            if rebased:                 # (still left by a rebase: the next teleport's sweep again)
+                self.__dict__.setdefault("rebased_from", set()).update(rebased)
+        rest = {a: v for a, v in gone.items() if a not in back}
+        self.abandoned_from = rest or None
+        return not rest
+
+    def note_rebase(self, old_aid, aid):
+        """commit_anchor: this connection moves from old_aid to aid. old_aid is remembered for the next teleport's
+        sweep (abandon_old: its far geotiles and trees still queued there); aid, live again, takes its submits on the
+        classed road processes (place_back: a swept anchor committed again, the 3D map's car frame)."""
+        rebased = self.__dict__.setdefault("rebased_from", set())
+        rebased.discard(aid)
+        if old_aid is not None and old_aid != aid and old_aid not in getattr(self.s, "abandoned", ()):
+            rebased.add(old_aid)        # (not a teleport's departure: that one was dropped and stays left)
+        back = getattr(getattr(self.s, "road_pool", None), "place_back", None)
+        if back is not None:
+            back([aid])
 
     async def prepare_anchor(self, msg):
         """Every first-ground preparation has progress and a terminal reply, including setup/finalization errors."""
@@ -11678,8 +11742,9 @@ class Connection:
         except Exception as e:
             log.exception("anchor request %s failed during %s", req, progress["stage"])
             if not progress["done"]:
-                self.teleport_pending = False
-                self.unabandon_old()
+                # (a superseded request's failure keeps the departures a later one holds, and its pause: G3)
+                if self.unabandon_old(progress.get("seq")) or progress.get("seq") == getattr(self, "_prep_seq", 0):
+                    self.teleport_pending = False
                 self.wake.set()
                 self.send({"type": "anchor_error", "requestId": req, "stage": progress["stage"],
                            "error": f"{type(e).__name__}: {e}"})
@@ -11789,7 +11854,7 @@ class Connection:
                 teleport = True
                 self.teleport_pending, self.teleport_t0 = True, time.monotonic()
                 log.debug("teleport to %.5f, %.5f: the old place's work paused", lat, lon)
-                self.abandon_old(old.id)
+                self.abandon_old(old.id, progress.get("seq"))
                 # the cores lent from the request on, not from the first block's arrival: that block is most of
                 # the wait (16.9 s in Baltimore on a Steam Deck, the server on its own 4 CPUs, 2026-10-20)
                 self.boost_t0 = time.monotonic()
@@ -11798,7 +11863,7 @@ class Connection:
         # left Wichita Falls's graded first block building 67 s on, Abilene's waiting 61 s behind it, 2026-11-11)
         prev = getattr(self, "preparing_aid", None)
         if prev is not None and prev != self.active and teleport:
-            self.abandon_old(prev)
+            self.abandon_old(prev, progress.get("seq"))
         anchor = self.s.new_anchor(lat, lon)
         self._pin_anchor(anchor.id, progress)
         anchor.ramp = teleport
@@ -12102,6 +12167,7 @@ class Connection:
             self._commit_unpin(aid)
             return
         old = self.s.anchors.get(self.active)
+        Connection.note_rebase(self, old.id if old is not None else None, aid)     # (tq435: the classed road processes)
         if old is not None:
             # Tiles of the old anchor stay visible (the mod moves them); track their
             # footprints in the new frame so they are removed once covered.
