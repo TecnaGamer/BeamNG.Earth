@@ -449,7 +449,7 @@ class Source:
 
     def _features(self, key, kind):
         import json
-        from roadz import wfs_matched, wfs_page
+        from roadz import wfs_done, wfs_matched, wfs_page
         lon0, lat0, lon1, lat1 = key.bounds()
         feats = []
         nm = None
@@ -467,9 +467,10 @@ class Source:
                 self.stats["requests"] += 1
                 self.stats["bytes"] += len(res.body)
             got, n = wfs_page(json.loads(body.decode("utf-8")), page * PAGE, PAGE)
-            nm = wfs_matched(nm, n)
             feats += got
+            nm = wfs_matched(nm, n, len(feats))
             if len(got) < PAGE:
+                wfs_done(nm, len(feats))
                 return feats
         raise IOError(f"bdtopo {key}: more than {PAGES * PAGE} buildings")
 

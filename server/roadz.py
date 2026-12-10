@@ -500,12 +500,24 @@ def wfs_page(d, start, count):
     return feats, nm
 
 
-def wfs_matched(prev, nm):
-    """numberMatched of a cell's pages so far: SurveyDataError when this page's differs (the data changed between
-    them, or a page of another answer)."""
-    if prev is not None and nm is not None and nm != prev:
-        raise SurveyDataError(f"WFS: numberMatched {nm} after {prev}")
-    return nm if prev is None else prev
+def wfs_matched(prev, nm, read):
+    """numberMatched of a cell's pages so far (prev: the earlier pages', None while none gave an integer; nm: this
+    page's; read: the cell's features so far, this page's included), or SurveyDataError: once a total is known every
+    later page must give the same integer (none, or another one: the data changed between them, or a page of another
+    answer; without it an empty page would end the read short of the total), and a total is never below the features
+    already read (Codex tq457 rv1)."""
+    if prev is not None and nm != prev:
+        raise SurveyDataError(f"WFS: numberMatched {nm!r} after {prev}")
+    if nm is not None and nm < read:
+        raise SurveyDataError(f"WFS: numberMatched {nm} below the {read} features read")
+    return nm
+
+
+def wfs_done(nm, read):
+    """A cell's read ends (its last page short): SurveyDataError when a total is known and the features read are not
+    it (nothing saved; tq457)."""
+    if nm is not None and read != nm:
+        raise SurveyDataError(f"WFS: the pages ended at {read} features of {nm} matched")
 
 
 class Lines:
@@ -1335,7 +1347,7 @@ class RoadZ:
     def _ign(self, key):
         lon0, lat0, lon1, lat1 = key.bounds()
         rows = []
-        nm = None
+        nm, read = None, 0
         props = "geometrie,position_par_rapport_au_sol,cpx_numero,nom_collaboratif_gauche,fictif"
         for page in range(WFS_PAGES):
             url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:troncon_de_route"
@@ -1349,9 +1361,11 @@ class RoadZ:
             else:
                 d = self._get_json(url, lane=WFS_LANE, retry_fault="final")
             feats, got = wfs_page(d, page * WFS_PAGE, WFS_PAGE)
-            nm = wfs_matched(nm, got)
+            read += len(feats)
+            nm = wfs_matched(nm, got, read)
             rows += parse_ign(feats)
             if len(feats) < WFS_PAGE:
+                wfs_done(nm, read)
                 break
         return Lines.build(rows)
 

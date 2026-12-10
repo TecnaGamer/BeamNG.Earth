@@ -158,10 +158,57 @@ class RoadzIgnTest(unittest.TestCase):
 
     def test_bad_later_page_not_saved(self):
         for bad in ({}, page("road_last", features=[], numberReturned=0),
-                    page("road_last", numberMatched=7, totalFeatures=7)):     # (the count changed between pages)
+                    page("road_last", numberMatched=7, totalFeatures=7)):     # (short for its own count: 2 of 3)
             got, d, n, saved, _ = self.lines({0: PAGES["road_full"], 3: bad})
             self.assertIsNone(got, bad)
             self.assertEqual((n, saved), (1, False), bad)
+
+    def test_count_changed_between_pages_not_saved(self):
+        # (a later page whole for its own count (3 at STARTINDEX 3 of 7) but of another total: wfs_matched's refusal)
+        later = page("road_full", numberMatched=7, totalFeatures=7)
+        roadz.wfs_page(later, 3, 3)
+        got, d, n, saved, _ = self.lines({0: PAGES["road_full"], 3: later})
+        self.assertIsNone(got)
+        self.assertEqual((n, saved), (1, False))
+
+    def test_empty_page_without_total_after_one_not_saved(self):
+        # (Codex rv1 P2: a full first page of 5 matched, then an empty page with no numeric total: 3 of 5 read)
+        for tot in (None, "unknown", "5"):
+            later = page("road_past_end", numberMatched=tot, totalFeatures=tot)
+            if tot is None:
+                later.pop("numberMatched", None)
+            got, d, n, saved, _ = self.lines({0: PAGES["road_full"], 3: later})
+            self.assertIsNone(got, tot)
+            self.assertEqual((n, saved), (1, False), tot)
+
+    def test_total_below_the_features_read_not_saved(self):
+        # (no total on the first page, then a total under the 3 already read on an empty page whole for it)
+        got, d, n, saved, _ = self.lines({0: page("road_full", numberMatched=None, totalFeatures=None),
+                                          3: page("road_past_end", numberMatched=2, totalFeatures=2)})
+        self.assertIsNone(got)
+        self.assertEqual((n, saved), (1, False))
+
+    def test_pages_without_totals_saved(self):
+        got, d, n, saved, _ = self.lines({0: page("road_full", numberMatched=None, totalFeatures=None),
+                                          3: page("road_last", numberMatched=None, totalFeatures=None)})
+        self.assertEqual((len(got), d, n, saved), (5, 0, 0, True))
+
+
+class WfsTotalTest(unittest.TestCase):
+    """roadz.wfs_matched(prev, nm, read) / wfs_done(nm, read): a cell's total across its pages."""
+
+    def test_rules(self):
+        self.assertEqual(roadz.wfs_matched(None, 5, 3), 5)
+        self.assertEqual(roadz.wfs_matched(5, 5, 5), 5)
+        self.assertIsNone(roadz.wfs_matched(None, None, 3))
+        for prev, nm, read in ((5, None, 3), (5, 7, 3), (5, 4, 5), (None, 2, 3)):
+            with self.assertRaises(roadz.SurveyDataError, msg=(prev, nm, read)):
+                roadz.wfs_matched(prev, nm, read)
+        roadz.wfs_done(None, 3)
+        roadz.wfs_done(5, 5)
+        for nm, read in ((5, 3), (5, 6)):
+            with self.assertRaises(roadz.SurveyDataError, msg=(nm, read)):
+                roadz.wfs_done(nm, read)
 
 
 @unittest.skipUnless(EF >= bdtopo.NATIVE, "earthfast bdtopo_points")
@@ -199,6 +246,27 @@ class BdtopoPageTest(unittest.TestCase):
         for bad in ({}, page("bat_last", features=[], numberReturned=0)):
             got, saved, _ = self.load({0: PAGES["bat_full"], 2: bad})
             self.assertEqual((got, saved), (None, False), bad)
+
+    def test_empty_page_without_total_after_one_not_saved(self):
+        # (Codex rv1 P2: a full first page of 3 matched, then an empty page with no numeric total: 2 of 3 read)
+        for tot in (None, "unknown"):
+            later = page("bat_last", features=[], numberReturned=0, numberMatched=tot, totalFeatures=tot)
+            got, saved, _ = self.load({0: PAGES["bat_full"], 2: later})
+            self.assertEqual((got, saved), (None, False), tot)
+
+    def test_total_below_the_features_read_not_saved(self):
+        got, saved, _ = self.load({0: page("bat_full", numberMatched=None, totalFeatures=None),
+                                   2: page("bat_last", features=[], numberReturned=0, numberMatched=1,
+                                           totalFeatures=1)})
+        self.assertEqual((got, saved), (None, False))
+
+    def test_full_last_page_then_past_end(self):
+        full = page("bat_full", numberMatched=4, totalFeatures=4)
+        got, saved, fx = self.load({0: full, 2: full,
+                                    4: page("bat_last", features=[], numberReturned=0, numberMatched=4,
+                                            totalFeatures=4)})
+        self.assertEqual((got.n, saved), (4, True))
+        self.assertEqual([c["start"] for c in fx.calls], [0, 2, 4])
 
 
 # ---- end to end: a cell's plans after a retried survey read equal those after a first-try one ----
@@ -318,6 +386,7 @@ class RetriedSurveyPlanTest(unittest.TestCase):
     def test_retry_answered_without_features_short_and_unsaved(self):
         rb = self.root()
         _z, g, rz, _tr = self.plan(rb, [ConnectionResetError("reset"), (200, {}, b"{}", 0)])
+        self.assertTrue(self.keys(g), "the cell's plan keys")
         self.assertTrue(all(g.shared.is_short(k) for k in self.keys(g)), "short")
         self.assertTrue(all(x is None for x in self.kept(rb, g)), "not kept")
         cells = [os.path.join(dp, n) for dp, _dn, fs in os.walk(rz.dir) for n in fs if n.endswith(".npz")] \
