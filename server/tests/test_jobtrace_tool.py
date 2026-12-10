@@ -170,6 +170,33 @@ class JobTraceToolTest(unittest.TestCase):
         self.assertIn("plan windows with cpu attribution: 1, wall 40.0 s = cpu 8.0 + run queue 2.0", buf.getvalue())
         self.assertIn("cpu samples pid 300: 4", buf.getvalue())
 
+    def test_helper_waits_by_kind(self):
+        """(tq449) the plan windows' helper seconds by kind (f_mtarchive apart from f_dem), the most first; a run
+        whose plan windows have no helper wait has no "helper_kinds" (its output as before)."""
+        base = scenario() + [rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="",
+                                 cpu=8.0, wall=40.0, rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                                 waits={"net_a": [3.0, 2]})]
+        a = jt.analyse(sorted(base, key=lambda r: r["t"]))
+        self.assertNotIn("helper_kinds", a["cpu"])
+        recs = scenario() + [
+            rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
+                rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                waits={"net_a": [3.0, 2], "f_dem": [5.0, 3], "f_mtarchive": [6.5, 4], "l_cell": [2.0, 1]}),
+            rec("plan", 300, 60.0, 31, cell="14_2_3", mine=True, ok=True, whole=True, short="", cpu=4.0, wall=10.0,
+                rq=0.5, pcpu=12.0, ntid=78, thread="plans_1", waits={"f_mtarchive": [1.0, 1]}),
+        ]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        hk = a["cpu"]["helper_kinds"]
+        self.assertEqual(list(hk), ["f_mtarchive", "f_dem", "l_cell"])
+        self.assertEqual(hk["f_mtarchive"], {"s": 7.5, "n": 5})
+        self.assertEqual(hk["f_dem"], {"s": 5.0, "n": 3})
+        self.assertEqual(a["cpu"]["plans_sum"]["helper"], 14.5)
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("helper waits in plan windows by kind: f_mtarchive 7.5 s (5), f_dem 5.0 s (3), l_cell 2.0 s (1)",
+                      buf.getvalue())
+
 
 class ReconcileFixesTest(unittest.TestCase):
     """Codex r384 P2 (tools): slot-first matching, open dispatches in the matching, a run with no dispatch, the parked

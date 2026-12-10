@@ -503,6 +503,7 @@ def _cpu(recs, top=10):
             except (KeyError, IndexError, TypeError, ValueError):
                 continue
     rows, tot = [], collections.Counter()
+    hk = collections.defaultdict(lambda: [0.0, 0])     # (tq449) helper wait kind -> [s, n] over the plan windows
     for r in plans:
         wall, cpu = float(r.get("wall") or 0.0), float(r.get("cpu") or 0.0)
         rq = float(r.get("rq") or 0.0)
@@ -514,6 +515,12 @@ def _cpu(recs, top=10):
                 continue
             g["parked" if k.startswith(PARKED) else "net" if k.startswith("net_") else
               "helper" if k.startswith(HELPER) else "other"] += s
+            if k.startswith(HELPER):
+                hk[k][0] += s
+                try:
+                    hk[k][1] += int(v[1])
+                except (TypeError, ValueError, IndexError):
+                    pass
         a0, a1 = _start(r), r["t"]
         asleep = 0.0                # (each such sample's interval clipped to the window: s)
         for t, dt, c, q, wk in by_thread.get((r.get("pid"), r.get("ntid")), ()):
@@ -527,8 +534,12 @@ def _cpu(recs, top=10):
             tot[k] += row[k] or 0.0
         rows.append({k: (round(v, 3) if isinstance(v, float) else v) for k, v in row.items()})
     rows.sort(key=lambda x: -x["wall"])
-    return {"cpu": {"procs": dict(sorted(procs.items())), "plans_n": len(rows),
-                    "plans_sum": {k: round(v, 3) for k, v in sorted(tot.items())}, "plans": rows[:top]}}
+    out = {"procs": dict(sorted(procs.items())), "plans_n": len(rows),
+           "plans_sum": {k: round(v, 3) for k, v in sorted(tot.items())}, "plans": rows[:top]}
+    if hk:      # (the helper seconds by kind, the most first: f_dem, f_mtarchive, l_cell ...; none: absent, as before)
+        out["helper_kinds"] = {k: {"s": round(v[0], 3), "n": v[1]}
+                               for k, v in sorted(hk.items(), key=lambda kv: (-kv[1][0], kv[0]))}
+    return {"cpu": out}
 
 
 def _print_cpu(c, w):
@@ -542,6 +553,9 @@ def _print_cpu(c, w):
           f"{s.get('cpu', 0):.1f} + run queue {s.get('rq', 0):.1f} + net {s.get('net', 0):.1f} + parked "
           f"{s.get('parked', 0):.1f} + helper {s.get('helper', 0):.1f} + other {s.get('other', 0):.1f} + unattributed "
           f"{s.get('unattributed', 0):.1f} (sampled asleep in no recorded wait {s.get('asleep_s', 0):.1f})\n")
+        if c.get("helper_kinds"):
+            w("  helper waits in plan windows by kind: "
+              + ", ".join(f"{k} {v['s']:.1f} s ({v['n']})" for k, v in c["helper_kinds"].items()) + "\n")
         for r in c["plans"]:
             w(f"    {r['cell']} pid {r['pid']} {r['thread']}: wall {r['wall']} cpu {r['cpu']} rq {r['rq']} net "
               f"{r['net']} parked {r['parked']} helper {r['helper']} other {r['other']} unattributed "
