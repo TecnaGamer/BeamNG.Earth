@@ -263,6 +263,12 @@ APPROACH_REJOIN_M = 0.3
 APPROACH_MIN_DEV_M = 0.5
 SESSION_ENV = xproc.RUN_ENV
 
+class GapAnswers(dict):
+    """RoadZ.gap_answers' {key: gaps or None}; short: the keys a short fit answered None (the rule for that call alone,
+    not the session's: roads._lidar_answers keeps no _lidar_rule for them, tq456 C2a)."""
+    short = frozenset()
+
+
 class LidarDropped(Exception):
     """A cell's lidar read stopped: this run goes without it (RoadZ._read)."""
 
@@ -1994,7 +2000,7 @@ class RoadZ:
         server run: the cell's lidar (built if need be, LIDAR_GAPS_WAIT_S at most, in parallel) or this run's decision.
         A cell left to the rule is a revisit fault (no cached ranges from it). [] outside the lidar's reach. src: the
         DEFERRED source asked ("hk": [] once the cell's lines are built, None: the inference)."""
-        out, todo = {}, []
+        out, todo = GapAnswers(), []
         for key in keys:
             key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
             if src not in self.lidar_sources(key):
@@ -2118,6 +2124,7 @@ class RoadZ:
                     if got is None:
                         import revisit
                         revisit.fault(lidar=True)
+                        out.short = out.short | {key}       # (this call's rule, not the session's)
                     out[key] = got
                     continue
                 got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)

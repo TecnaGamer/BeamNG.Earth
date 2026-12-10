@@ -1659,7 +1659,9 @@ def _lidar_cell(cid):
 
 def _lidar_answers(feats):
     """{fid: [(lon/lat from, lon/lat to)]} of the elevated stretches roadz found on feats' candidates (lidar_gap_
-    candidates), from the answers of the cells holding their deck ends; {} without lidar. Kept on feats."""
+    candidates), from the answers of the cells holding their deck ends; {} without lidar. Kept on feats when made clean
+    or on the session's rule (the _lidar_rule committed, as dev); else on its short side, replayed (tq456 C2a). A cell
+    a short fit answered (gap_answers' .short) is the rule for this making alone: no _lidar_rule, an ordinary fault."""
     st = feats.__dict__
     got = st.get("_lidar_answers")
     if got is not None:
@@ -1669,29 +1671,43 @@ def _lidar_answers(feats):
         got = st.get("_lidar_answers")
         if got is not None:
             return got
-        got = {}
-        try:
-            import roadz
-            prov = roadz.PROVIDER
-            cid = st.get("_bnge_cell")
-            if (LIDAR_GAPS_ON and prov is not None and prov.enabled and prov.lidar and cid is not None
-                    and hasattr(prov, "gap_answers") and _lidar_cell(cid[0])):
-                cands = lidar_gap_candidates(feats)
-                if cands:
-                    import mapcells
-                    owners = sorted({mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands}, key=str)
-                    fids = {c[0] for c in cands}
-                    for _key, gaps in prov.gap_answers(owners).items():
-                        if gaps is None:
-                            st["_lidar_rule"] = True
-                        for fid, a, b in gaps or ():
-                            if fid in fids:
-                                got.setdefault(fid, []).append((tuple(a), tuple(b)))
-        except Exception as ex:             # (the rule rather than no ranges)
-            log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
+        got = _short_get(st, "_lidar_answers")
+        if got is not _MISS:
+            return got
+        import revisit
+        with _making(st) as mk:
             got = {}
-        st["_lidar_answers"] = got
-    return got
+            try:
+                import roadz
+                prov = roadz.PROVIDER
+                cid = st.get("_bnge_cell")
+                if (LIDAR_GAPS_ON and prov is not None and prov.enabled and prov.lidar and cid is not None
+                        and hasattr(prov, "gap_answers") and _lidar_cell(cid[0])):
+                    cands = lidar_gap_candidates(feats)
+                    if cands:
+                        import mapcells
+                        owners = sorted({mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands},
+                                        key=str)
+                        fids = {c[0] for c in cands}
+                        ans = prov.gap_answers(owners)
+                        short = getattr(ans, "short", ())
+                        for key, gaps in ans.items():
+                            if gaps is None:
+                                if key in short:
+                                    revisit.fault(here=True)    # (a short fit: not the session's rule)
+                                else:
+                                    st["_lidar_rule"] = True
+                            for fid, a, b in gaps or ():
+                                if fid in fids:
+                                    got.setdefault(fid, []).append((tuple(a), tuple(b)))
+            except Exception as ex:             # (the rule rather than no ranges; this making's alone)
+                log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
+                revisit.fault(here=True)
+                got = {}
+        if mk.reason in (None, "lidar-rule"):
+            st["_lidar_answers"] = got
+            return got
+        return _short_put(st, "_lidar_answers", got, mk.reason)
 
 
 def _level_ranges(feats, i):
