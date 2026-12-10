@@ -65,6 +65,11 @@ class SameLayerRace(Base):
         lay = gk.far_layer(gk.FarMd(standin_east()))
         run_path = roads._run_facts_path(lay.__dict__)
         self.assertIsNotNone(run_path, "the fixture: this run's facts file")
+        # (the keys taken BEFORE the race: once the layer is marked they are None, and a probe through them proves nothing)
+        mem_key = roads._ranges_mem_key(lay.__dict__)
+        disk_key = roads._facts_key(lay, "ranges", None)
+        self.assertIsNotNone(mem_key, "the fixture: the layer's memory key")
+        self.assertIsNotNone(disk_key, "the fixture: the layer's cellfacts key")
         entered, release = threading.Event(), threading.Event()
         self.addCleanup(release.set)
         real_once = xproc.once
@@ -121,27 +126,29 @@ class SameLayerRace(Base):
             with revisit.scope() as b2:
                 l2, r2 = roads.level_ranges(lay, 0), roads.raw_level_ranges(lay, 0)
             check("later read of L", b2, l2, r2)
-            # (c) the process memo: a clean-marked entry (until None) must hold the clean rows
-            ent = roads._FACTS_MEM.get(roads._ranges_mem_key(lay.__dict__))
+            # (c) the process memo: a clean-marked entry (until None) must hold the clean rows (the key taken before)
+            ent = roads._FACTS_MEM.get(mem_key)
             if ent is not None and ent.get("until") is None:
                 if norm(ent["raw"][0]) != raw0 or norm(ent["lvl"][0]) != lvl0:
                     problems.append("_FACTS_MEM: short rows kept with until=None")
+            if not came:
+                # (e) what W kept itself: this run's file and the cellfacts on disk (read by every later process),
+                # inspected BEFORE the fresh decode below (which may build and write the same run file)
+                got = roads._run_facts_load(run_path, len(lay))
+                if got is not None and (norm(got["raw"][0]) != raw0 or norm(got["lvl"][0]) != lvl0):
+                    problems.append("run file: short rows published")
+                stored = revisit.load(revisit.CACHE_DIR, "cellfacts", disk_key)
+                disk = stored[0].get("facts.json") if stored is not None else None
+                if disk is not None:
+                    d = json.loads(disk)
+                    if norm(d["raw"][0]) != raw0 or norm(d["lvl"][0]) != lvl0:
+                        problems.append("cellfacts on disk: short rows persisted")
             # (d) a fresh decode of the same cell (the map data dropped and reloaded L), EAST whole again: what a later
             # plan reads; complete there means grading._plan_cell persists it (persist=whole)
             fresh = gk.far_layer(gk.FarMd(clean_east()))
             with revisit.scope() as b3:
                 l3, r3 = roads.level_ranges(fresh, 0), roads.raw_level_ranges(fresh, 0)
             check("fresh decode L2", b3, l3, r3)
-            if not came:
-                # (e) what W kept itself: this run's file and the cellfacts on disk (read by every later process)
-                got = roads._run_facts_load(run_path, len(lay))
-                if got is not None and (norm(got["raw"][0]) != raw0 or norm(got["lvl"][0]) != lvl0):
-                    problems.append("run file: short rows published")
-                disk = self.stored(lay)[1]
-                if disk is not None:
-                    d = json.loads(disk)
-                    if norm(d["raw"][0]) != raw0 or norm(d["lvl"][0]) != lvl0:
-                        problems.append("cellfacts on disk: short rows persisted")
         return problems
 
     def test_came_fast_gap_off(self):
@@ -186,15 +193,20 @@ class LoaderOverShortRow(Base):
             r = roads.level_ranges(lay, 0)
         self.assertGreater(b.n, 0, "the fixture: R's row read the stand-in")
         self.assertNotEqual(norm(r), lvl0, "the fixture: R's row is short")
+        # (R's short row marks the layer: the real admission keys nothing through it. The tests below force the
+        # loaders' branches with mocks (a loader that ran anyway, e.g. its claim taken before the mark) to check
+        # what they publish; the admission itself is asserted here.)
+        self.assertTrue(roads._marked(lay.__dict__), "the fixture: R's short row marked the layer")
+        self.assertIsNone(roads._ranges_mem_key(lay.__dict__), "a marked layer has no memory key")
+        self.assertIsNone(roads._facts_key(lay, "ranges", None), "a marked layer has no cellfacts key")
         lay.__dict__.pop("_ranges_state")                # (the claim was the loader's: it runs now)
         return data, raw0, lvl0, lay, mk
 
     def read_after(self, lay, raw0, lvl0):
         with revisit.scope() as b:
             lvl, raw = roads.level_ranges(lay, 0), roads.raw_level_ranges(lay, 0)
-        if revisit.saveable(b):
-            self.assertEqual((norm(lvl), norm(raw)), (lvl0, raw0), "a short row read as complete")
-        self.assertEqual(norm(lvl), lvl0, "the loader's payload wins")
+        self.assertEqual((norm(lvl), norm(raw)), (lvl0, raw0), "the loader's payload wins (both rows)")
+        self.assertTrue(revisit.saveable(b), "the payload's shared rows read fault-free (not R's short row)")
 
     def test_memory(self):
         data, raw0, lvl0, lay, mk = self.short_first()
@@ -260,10 +272,31 @@ class MemoReplay(Base):
             with revisit.scope() as b1:
                 first = read(lay)
         self.assertGreater(b1.n, 0, "the fixture: the making faulted")
-        with revisit.scope() as b2:
-            second = read(lay)
-        self.assertFalse(revisit.saveable(b2), "the second reader of a short memo read it complete")
-        return first, second
+        calls = []
+        real = getattr(roads, patch)
+
+        def counted(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+
+        out = {}
+
+        def other():                                    # (the second reader: another thread, its own scope)
+            try:
+                with revisit.scope() as b2:
+                    out["second"] = read(lay)
+                out["b2"] = b2
+            except BaseException as e:      # (reported below)
+                out["err"] = e
+
+        with mock.patch.object(roads, patch, counted):
+            t = threading.Thread(target=other, name="tq480-reader")
+            t.start()
+            t.join(30)
+        self.assertNotIn("err", out, out.get("err"))
+        self.assertEqual(calls, [], "the second reader made it again (not the kept short value replayed)")
+        self.assertFalse(revisit.saveable(out["b2"]), "the second reader of a short memo read it complete")
+        return first, out["second"]
 
     def layer(self):
         return gk.far_layer(gk.FarMd(clean_east()))
@@ -334,6 +367,11 @@ class MarkedLayer(Base):
         self.assertIsNot(c, f)
         roads._mark(f.__dict__)                         # (marked after the copy)
         self.assertTrue(roads._marked(c.__dict__), "the copy shares the source's mark")
+        with revisit.scope() as b:                      # (a making on the copy: ends "layer", faulted here)
+            with roads._making(c.__dict__) as mk:
+                pass
+        self.assertEqual(mk.reason, "layer")
+        self.assertGreater(b.n, 0)
 
 
 class RuleRowsJoinCopy(Base):
