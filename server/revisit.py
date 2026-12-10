@@ -253,8 +253,8 @@ def fault(lidar=False, here=False):
                 b.n += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
-    if jobtrace.ON and st:          # (BNGE_JOBTRACE, tq457: its caller's file:line in each Build's sites, plan_end)
-        jobtrace.fault_sites(st, Build)
+    if jobtrace.ON and st:          # (BNGE_JOBTRACE, tq457: its caller's file:line in each scope's sites, plan_end)
+        jobtrace.fault_sites(st, (Build, _Task))
     if orphan:
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())
@@ -266,7 +266,8 @@ def fault(lidar=False, here=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    __slots__ = ("n", "lidar", "sites", "until", "kind")     # (kind: its wait's name, set only with the trace on)
+    # (kind: its wait's name, jt: its faults' sites (jobtrace.fault_sites), each set only with the trace on)
+    __slots__ = ("n", "lidar", "sites", "until", "kind", "jt")
 
     def __init__(self):
         self.n = self.lidar = 0
@@ -337,6 +338,8 @@ def take(own):
         if b.sites is not None and own.sites:
             for k, v in own.sites.items():
                 b.sites[k] = b.sites.get(k, 0) + v
+    if jobtrace.ON:                 # (BNGE_JOBTRACE, tq457: own's fault sites in these scopes too, as its counts)
+        jobtrace.take_sites(st, own, (Build, _Task))
 
 
 def bind(fut, own):
@@ -370,9 +373,12 @@ def carry(n, lidar=0):
         _tl.n = getattr(_tl, "n", 0) + n
     if lidar:
         _tl.lidar = getattr(_tl, "lidar", 0) + lidar
-    for b in getattr(_tl, "stack", None) or ():
+    st = getattr(_tl, "stack", None) or ()
+    for b in st:
         b.n += n
         b.lidar += lidar
+    if jobtrace.ON and st and (n or lidar):     # (BNGE_JOBTRACE, tq457: this call's file:line, its n + lidar faults)
+        jobtrace.fault_sites(st, (Build, _Task), n + lidar)
 
 
 def faults():

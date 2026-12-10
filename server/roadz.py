@@ -1302,7 +1302,11 @@ class RoadZ:
             url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:troncon_de_route"
                    f"&PROPERTYNAME={props}&BBOX={lon0:.6f},{lat0:.6f},{lon1:.6f},{lat1:.6f},CRS:84&SRSNAME=CRS:84"
                    f"&OUTPUTFORMAT=application/json&COUNT={WFS_PAGE}&STARTINDEX={page * WFS_PAGE}&SORTBY=cleabs")
-            d = self._get_json(url, lane=WFS_LANE)
+            if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: this page's attempts, errors, seconds, outcome: "roadz_wfs")
+                d = jobtrace.wfs_get(self._get_json, url, WFS_LANE, key, page, WFS_PAGES, WFS_PAGE,
+                                     getattr(_tl, "prefetch", False))
+            else:
+                d = self._get_json(url, lane=WFS_LANE)
             feats = d.get("features") or []
             rows += parse_ign(feats)
             if len(feats) < WFS_PAGE:

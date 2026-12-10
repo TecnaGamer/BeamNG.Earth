@@ -416,7 +416,7 @@ def plan_end(tok, key, mine, b, got):
     A plan_begin token adds: pcpu (the process's CPU s while the window was open, every thread's), ntid (the OS thread
     id, the "cpu" samples' name for it) and, with /proc, rq (s this thread was runnable but waiting for a CPU).
     tq457: sites, the places its faults were said ([file:line, n], the most first, at most SITES_TOP: fault_sites),
-    when it had any."""
+    when it had any; sites_rest, the faults at the sites past SITES_TOP (only when there are any)."""
     try:
         whole = b.n == 0 and b.lidar == 0
         short = ""
@@ -429,7 +429,10 @@ def plan_end(tok, key, mine, b, got):
         try:
             d = getattr(b, "jt", None)
             if d:
-                more["sites"] = [[k, v] for k, v in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))[:SITES_TOP]]
+                top = sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))
+                more["sites"] = [[k, v] for k, v in top[:SITES_TOP]]
+                if len(top) > SITES_TOP:        # (every fault accounted: those at the sites left out, summed)
+                    more["sites_rest"] = sum(v for _, v in top[SITES_TOP:])
         except Exception:
             pass
         if len(tok) > 5:
@@ -1173,8 +1176,9 @@ class locked:
 # ---- tq449 slice 2 / tq457 (~/bnge-aiops/handoffs/tq449/sleep-classification.md, tq435/short-plan-fix-plan.md (c)):
 # where a plan thread is while in no recorded wait (the sampler: _where), every pool future's wait named (bound_wait,
 # revisit.bind), the places a plan's faults were said (fault_sites, plan_end's sites), short plans' readers
-# (plan_read), stand-in layers (standin), memory sheds (shed) and the stack dumps past faulthandler's 100 threads
-# (stacks_more). Each called behind `jobtrace.ON` at its call site; none changes what it wraps or counts.
+# (plan_read), stand-in layers (standin), memory sheds (shed), roadz's IGN WFS requests (wfs_get, net_try) and the
+# stack dumps past faulthandler's 100 threads (stacks_more). Each called behind `jobtrace.ON` at its call site; none
+# changes what it wraps or counts.
 
 SITES_MAX = 32                  # distinct fault sites a Build keeps (the rest counted as "~other")
 SITES_TOP = 8                   # sites in a plan record (the most first)
@@ -1268,21 +1272,62 @@ def bound_wait(kind, fut, call, timeout):
         _blocked(w[0], kind, w[1], w[2])
 
 
-def fault_sites(st, cls):
-    """(revisit.fault, the trace on, past its counting) the place that said it (its caller's file:line: one frame)
-    counted in each build scope of st that is a cls (revisit.Build: its slot jt, a dict made at its first; at most
-    SITES_MAX sites, the rest "~other"). Never raises; changes no count of the fault's."""
+_SITE_SKIP = ("revisit.py", "jobtrace.py")    # (frames passed over for a fault's site: its sayer's caller)
+SITE_DEPTH = 8                  # frames _site_of walks for the first outside _SITE_SKIP
+
+
+def _site_of(skip):
+    """file:line of the first frame from sys._getframe(skip + 1) on that is not in revisit.py or jobtrace.py (a fault
+    said by revisit.expires, a pool result taken through fut_result: the caller's), at most SITE_DEPTH looked at."""
+    f = sys._getframe(skip + 1)
+    for _ in range(SITE_DEPTH):
+        if f is None:
+            break
+        name = os.path.basename(f.f_code.co_filename)
+        if name not in _SITE_SKIP:
+            return f"{name}:{f.f_lineno}"
+        f = f.f_back
+    return "?"
+
+
+def _site_add(b, site, n):
+    """n faults at site in scope b's jt (made at its first; at most SITES_MAX sites, the rest "~other")."""
+    d = getattr(b, "jt", None)
+    if d is None:
+        d = b.jt = {}
+    k = site if site in d or len(d) < SITES_MAX else "~other"
+    d[k] = d.get(k, 0) + n
+
+
+def fault_sites(st, cls, n=1):
+    """(revisit.fault and revisit.carry, the trace on, past their counting) the place that said them (its caller's
+    file:line, revisit.py's own frames passed over: _site_of) counted n times in each scope of st that is one of cls
+    (revisit.Build and its pool tasks' revisit._Task: their slot jt), as their n / lidar counts grow. Never raises;
+    changes no count of the fault's."""
     try:
-        f = sys._getframe(2)
-        site = f"{os.path.basename(f.f_code.co_filename)}:{f.f_lineno}"
+        site = _site_of(2)
         for b in st:
-            if type(b) is not cls:
-                continue
-            d = getattr(b, "jt", None)
-            if d is None:
-                d = b.jt = {}
-            k = site if site in d or len(d) < SITES_MAX else "~other"
-            d[k] = d.get(k, 0) + 1
+            if type(b) in cls:
+                _site_add(b, site, n)
+    except Exception:
+        pass
+
+
+def take_sites(st, own, cls):
+    """(revisit.take, the trace on: a pool task's or a stamped value's faults own added to this thread's scopes st)
+    own's sites added to each scope of st that is one of cls but own, as its counts are: so a scope's sites sum to its
+    n + lidar (every fault of a plan has its file:line). Faults own carries no site of (a record made in another
+    process or before the trace: revisit.taken) are the taker's caller's file:line (_site_of). Never raises."""
+    try:
+        got = dict(getattr(own, "jt", None) or {})
+        rest = int(own.n) + int(own.lidar) - sum(got.values())
+        if rest > 0:
+            site = _site_of(2)
+            got[site] = got.get(site, 0) + rest
+        for b in st:
+            if b is not own and type(b) in cls:
+                for k, v in got.items():
+                    _site_add(b, k, v)
     except Exception:
         pass
 
@@ -1328,6 +1373,102 @@ def shed(what, mb=None):
              during_plan=open_cells())
     except Exception:
         pass
+
+
+# ---- (tq449) roadz's IGN WFS requests (BD TOPO, data.geopf.fr; roadz.RoadZ._ign's serial pages): one "roadz_wfs"
+# record per page asked, its attempts (netfetch's retries) with their seconds and status, its outcome and the cell's.
+
+_wfs = threading.local()        # .st: the open wfs_get's {n, errors, tries, timeout} on this thread, else None
+WFS_TRIES_MAX = 8               # attempts a request's record lists (the rest counted in attempts and errors only)
+
+
+def _plan_cell():
+    """The innermost open plan window's cell on this thread (plan_begin), or None."""
+    try:
+        w = _windows.get(threading.get_ident())
+        return w[2][-1] if w is not None and w[2] else None
+    except Exception:
+        return None
+
+
+def _timeout(t):
+    if isinstance(t, (int, float)):
+        return round(float(t), 3)
+    if isinstance(t, tuple):
+        return [round(float(x), 3) if isinstance(x, (int, float)) else None for x in t]
+    return None
+
+
+def net_try(request, *a):
+    """(netfetch._get, the trace on: one attempt's transport request, a its args, the timeout last) request(*a) as it
+    is (its value, its exception). Inside a wfs_get on this thread: the attempt's seconds, status (its exception's
+    name when it raised) and timeout noted for that request's record; else nothing."""
+    st = getattr(_wfs, "st", None)
+    if st is None:
+        return request(*a)
+    t0 = time.perf_counter()
+    status = None
+    try:
+        r = request(*a)
+        status = r[0]
+        return r
+    except BaseException as e:
+        status = type(e).__name__
+        raise
+    finally:
+        try:
+            st["n"] += 1
+            if not (isinstance(status, int) and 200 <= status < 300):
+                st["errors"] += 1
+            if st["timeout"] is None and a:
+                st["timeout"] = _timeout(a[-1])
+            if len(st["tries"]) < WFS_TRIES_MAX:
+                st["tries"].append([round(time.perf_counter() - t0, 4),
+                                    status if isinstance(status, (int, str)) else None])
+        except Exception:
+            pass
+
+
+def wfs_get(get, url, lane, key, page, pages, size, pf=False):
+    """(roadz.RoadZ._ign, the trace on) get(url, lane=lane) as it is (its value, its exception) and a "roadz_wfs"
+    record of that request: cell, page (its index; pages and size the loop's), attempts (netfetch's transport requests,
+    net_try), retries, errors (attempts that raised or answered no 2xx), tries ([s, status or error name] each, at
+    most WFS_TRIES_MAX), s (the whole request: admission, attempts and backoffs), timeout (the attempts', s or
+    [connect, read]), status (ok: answered; failed: raised, err its name), feats (features in the answer), cell_status
+    (the cell's, at its last page: ok, its pages all read; fallback, a page failed: the cell has no IGN lines this time,
+    roadz.lines' None, its roads on the inference; None while more pages follow), pf (the server's prefetch's read),
+    job (the job this thread works for) and plan (this thread's open plan window's cell)."""
+    prev = getattr(_wfs, "st", None)
+    st = _wfs.st = {"n": 0, "errors": 0, "tries": [], "timeout": None}
+    t0 = time.perf_counter()
+    ok, err, feats = False, None, None
+    try:
+        d = get(url, lane=lane)
+        ok = True
+        try:
+            feats = len(d.get("features") or [])
+        except Exception:
+            feats = None
+        return d
+    except BaseException as e:
+        err = type(e).__name__
+        raise
+    finally:
+        _wfs.st = prev
+        try:
+            if not ok:
+                cs = "fallback"
+            elif feats is not None and (feats < size or page >= pages - 1):
+                cs = "ok"
+            else:
+                cs = None
+            _out("roadz_wfs", {"cell": cell_name(key), "page": int(page), "attempts": st["n"],
+                               "retries": max(0, st["n"] - 1), "errors": st["errors"], "tries": st["tries"],
+                               "s": round(time.perf_counter() - t0, 4), "timeout": st["timeout"],
+                               "status": "ok" if ok else "failed", "err": err, "feats": feats, "cell_status": cs,
+                               "pf": bool(pf), "job": getattr(_owner, "job", None), "plan": _plan_cell()})
+        except Exception:
+            pass
 
 
 def stacks_more(text):

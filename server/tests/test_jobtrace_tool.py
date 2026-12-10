@@ -229,6 +229,50 @@ class ShortPlanTraceTest(unittest.TestCase):
         jt._print(RUN, a, out)
         self.assertNotIn("short plans:", out.getvalue())
         self.assertNotIn("no recorded wait (sampled)", out.getvalue())
+        self.assertNotIn("roadz_wfs", a)
+        self.assertNotIn("roadz WFS", out.getvalue())
+
+    def test_roadz_wfs_summed_per_plan_and_printed(self):
+        """tq449: roadz's WFS pages: requests, attempts, retries, errors, failures and cells fallen back, the slowest
+        attempt and request, the timeouts, per plan (its cell, else its job, the prefetch or "-")."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("roadz_wfs", 300, 2.0, 40, cell="14_8250_5630", page=0, attempts=2, retries=1, errors=1,
+                tries=[[0.5, 503], [1.25, 200]], s=3.5, timeout=30.0, status="ok", err=None, feats=1000,
+                cell_status=None, pf=False, job="2,0,0", plan="14_1_2"),
+            rec("roadz_wfs", 300, 3.0, 41, cell="14_8250_5630", page=1, attempts=1, retries=0, errors=0,
+                tries=[[0.4, 200]], s=0.4, timeout=30.0, status="ok", err=None, feats=12, cell_status="ok", pf=False,
+                job="2,0,0", plan="14_1_2"),
+            rec("roadz_wfs", 201, 4.0, 42, cell="14_8251_5630", page=0, attempts=3, retries=2, errors=3,
+                tries=[[2.0, "OSError"], [2.0, "OSError"], [2.5, "OSError"]], s=9.0, timeout=[4.0, 30.0],
+                status="failed", err="FetchFailed", feats=None, cell_status="fallback", pf=False, job="1,0,0",
+                plan=None),
+            rec("roadz_wfs", 100, 5.0, 43, cell="14_8252_5630", page=0, attempts=1, retries=0, errors=0,
+                tries=[[0.2, 200]], s=0.2, timeout=30.0, status="ok", err=None, feats=0, cell_status="ok", pf=True,
+                job=None, plan=None),
+            rec("plan", 300, 10.0, 44, cell="14_8_9", mine=True, ok=True, whole=False, short="12 faults", wall=1.0,
+                sites=[["a.py:1", 5], ["b.py:2", 3]], sites_rest=4)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        wf = a["roadz_wfs"]
+        self.assertEqual({k: wf[k] for k in ("requests", "cells", "attempts", "retries", "errors", "failed",
+                                             "fallback_cells", "s")},
+                         {"requests": 4, "cells": 3, "attempts": 7, "retries": 3, "errors": 4, "failed": 1,
+                          "fallback_cells": 1, "s": 13.1})
+        self.assertEqual(wf["slowest_attempt"], {"s": 2.5, "status": "OSError", "cell": "14_8251_5630", "page": 0})
+        self.assertEqual(wf["slowest_request"]["s"], 9.0)
+        self.assertEqual(wf["timeouts"], ["30.0", "[4.0, 30.0]"])
+        self.assertEqual([(p["plan"], p["requests"], p["attempts"], p["errors"], p["failed"], p["s"])
+                          for p in wf["plans"]],
+                         [("job 1,0,0", 1, 3, 3, 1, 9.0), ("14_1_2", 2, 3, 1, 0, 3.9), ("prefetch", 1, 1, 0, 0, 0.2)])
+        self.assertEqual(a["short"]["first_short"]["sites_rest"], 4)
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("roadz WFS: 4 requests (3 cells), 7 attempts, 3 retries, 4 errors, 1 failed (1 cells fell back), "
+                      "13.1 s; timeouts 30.0, [4.0, 30.0]; slowest attempt 2.5 s (OSError, 14_8251_5630 page 0), "
+                      "slowest request 9.0 s (14_8251_5630 page 0, 3 attempts, failed)", text)
+        self.assertIn("    per plan: job 1,0,0 1 req 3 att 3 err 1 failed 9.0 s, 14_1_2 2 req 3 att 1 err 0 failed "
+                      "3.9 s, prefetch 1 req 1 att 0 err 0 failed 0.2 s", text)
+        self.assertIn("sites [['a.py:1', 5], ['b.py:2', 3]] and 4 more faults at other sites", text)
 
     def test_new_records_summed_and_printed(self):
         recs = sorted(scenario(), key=lambda r: r["t"]) + [

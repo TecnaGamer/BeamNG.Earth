@@ -35,7 +35,9 @@ Every jt-*.jsonl file under DIR (each one process's; never appended across runs)
   - (tq457, a trace with its records only) short plans: the cells planned short, the reads of short plans
     (plan_read, by src), the stand-in layers by why (standin), the memory sheds and those during a plan (shed), and
     the first short plan's fault sites; (tq449) the plan threads' sampled sleep in no recorded wait by top frame and
-    kernel wait (wchan), and by call site, and the pool threads' CPU by name prefix (helpers).
+    kernel wait (wchan), and by call site, and the pool threads' CPU by name prefix (helpers);
+  - (tq449, a trace with its records only) roadz's IGN WFS requests (roadz_wfs): requests, attempts, retries, errors,
+    failed requests and cells fallen back, the slowest attempt and request, the timeouts used, and the same per plan.
 
 Exit status: 0 when every slot pool's timeline reconciles, 1 when one does not, 2 when there is nothing to read.
 """
@@ -463,7 +465,7 @@ def analyse(recs, top=20):
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
             "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
-            "admit": _admit(recs), **_cpu(recs), **_short(recs)}
+            "admit": _admit(recs), **_cpu(recs), **_short(recs), **_wfs(recs)}
 
 
 def _short(recs):
@@ -478,6 +480,10 @@ def _short(recs):
         return {}
     short = [r for r in plans if not r.get("whole")]
     first = min(short, key=lambda r: (r.get("t", 0), r.get("pid", 0), r.get("seq", 0))) if short else None
+    fs = None if first is None else {"cell": first.get("cell"), "pid": first.get("pid"), "short": first.get("short"),
+                                     "sites": first.get("sites")}
+    if fs is not None and first.get("sites_rest"):
+        fs["sites_rest"] = first.get("sites_rest")     # (the faults at its sites past the record's top 8)
     return {"short": {
         "plans_short": len(short), "cells_short": len({str(r.get("cell")) for r in short}),
         "reads": len(reads), "reads_by_src": dict(collections.Counter(str(r.get("src")) for r in reads).most_common()),
@@ -488,8 +494,61 @@ def _short(recs):
         "standins_by_layer": dict(collections.Counter(str(r.get("layer")) for r in stand).most_common()),
         "sheds": len(sheds), "sheds_during_plan": sum(1 for r in sheds if r.get("during_plan")),
         "sheds_plan_cells": sorted({str(c) for r in sheds for c in (r.get("during_plan") or ())})[:20],
-        "first_short": None if first is None else {"cell": first.get("cell"), "pid": first.get("pid"),
-                                                   "short": first.get("short"), "sites": first.get("sites")}}}
+        "first_short": fs}}
+
+
+def _wfs(recs, top=10):
+    """tq449 (absent when the run has no "roadz_wfs" record): roadz's IGN WFS requests (BD TOPO pages): {"roadz_wfs":
+    requests, cells, attempts, retries, errors, failed requests, cells fallen back, seconds, the slowest attempt and
+    request, timeouts used, and the same by plan (its plan window's cell, else "job <key>", "prefetch" or "-"), the
+    most seconds first}."""
+    rs = [r for r in recs if r.get("ev") == "roadz_wfs"]
+    if not rs:
+        return {}
+
+    def num(v):
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def who(r):
+        if r.get("plan"):
+            return str(r["plan"])
+        if r.get("job") is not None:
+            return f"job {r['job']}"
+        return "prefetch" if r.get("pf") else "-"
+    per = collections.defaultdict(lambda: {"requests": 0, "attempts": 0, "errors": 0, "failed": 0, "s": 0.0})
+    slow_try = slow_req = None
+    for r in rs:
+        p = per[who(r)]
+        p["requests"] += 1
+        p["attempts"] += int(num(r.get("attempts")))
+        p["errors"] += int(num(r.get("errors")))
+        p["failed"] += r.get("status") == "failed"
+        p["s"] += num(r.get("s"))
+        if slow_req is None or num(r.get("s")) > slow_req["s"]:
+            slow_req = {"s": round(num(r.get("s")), 3), "cell": r.get("cell"), "page": r.get("page"),
+                        "attempts": r.get("attempts"), "status": r.get("status"), "err": r.get("err")}
+        for t in r.get("tries") or ():
+            try:
+                if slow_try is None or float(t[0]) > slow_try["s"]:
+                    slow_try = {"s": round(float(t[0]), 3), "status": t[1], "cell": r.get("cell"),
+                                "page": r.get("page")}
+            except (IndexError, TypeError, ValueError):
+                continue
+    plans = [{"plan": k, **v, "s": round(v["s"], 3)}
+             for k, v in sorted(per.items(), key=lambda kv: (-kv[1]["s"], kv[0]))]
+    return {"roadz_wfs": {
+        "requests": len(rs), "cells": len({str(r.get("cell")) for r in rs}),
+        "attempts": sum(int(num(r.get("attempts"))) for r in rs),
+        "retries": sum(int(num(r.get("retries"))) for r in rs),
+        "errors": sum(int(num(r.get("errors"))) for r in rs),
+        "failed": sum(1 for r in rs if r.get("status") == "failed"),
+        "fallback_cells": len({str(r.get("cell")) for r in rs if r.get("cell_status") == "fallback"}),
+        "s": round(sum(num(r.get("s")) for r in rs), 3), "slowest_attempt": slow_try, "slowest_request": slow_req,
+        "timeouts": sorted({json.dumps(r.get("timeout")) for r in rs if r.get("timeout") is not None}),
+        "plans": plans[:top], "plans_n": len(plans)}}
 
 
 HELPER = ("f_", "e_", "l_")       # (tq441: a plan window's helper-future / in-flight event / key-lock waits)
@@ -703,7 +762,20 @@ def _print(run, a, out=sys.stdout):
           f"during a plan {sh['sheds_during_plan']} {sh['sheds_plan_cells']}\n")
         fs = sh["first_short"]
         if fs is not None:
-            w(f"    first short plan: {fs['cell']} pid {fs['pid']} ({fs['short']}), sites {fs['sites']}\n")
+            w(f"    first short plan: {fs['cell']} pid {fs['pid']} ({fs['short']}), sites {fs['sites']}"
+              + (f" and {fs['sites_rest']} more faults at other sites" if fs.get("sites_rest") else "") + "\n")
+    wf = a.get("roadz_wfs")
+    if wf:
+        st, sr = wf["slowest_attempt"], wf["slowest_request"]
+        w(f"  roadz WFS: {wf['requests']} requests ({wf['cells']} cells), {wf['attempts']} attempts, "
+          f"{wf['retries']} retries, {wf['errors']} errors, {wf['failed']} failed ({wf['fallback_cells']} cells "
+          f"fell back), {wf['s']:.1f} s; timeouts {', '.join(wf['timeouts']) or '-'}; slowest attempt "
+          + (f"{st['s']:.1f} s ({st['status']}, {st['cell']} page {st['page']})" if st else "-")
+          + (f", slowest request {sr['s']:.1f} s ({sr['cell']} page {sr['page']}, {sr['attempts']} attempts, "
+             f"{sr['status']})" if sr else "") + "\n")
+        w("    per plan: " + ", ".join(f"{p['plan']} {p['requests']} req {p['attempts']} att {p['errors']} err "
+                                       f"{p['failed']} failed {p['s']:.1f} s" for p in wf["plans"])
+          + (f" (+{wf['plans_n'] - len(wf['plans'])} more)" if wf["plans_n"] > len(wf["plans"]) else "") + "\n")
 
 
 def main(argv=None):

@@ -2037,9 +2037,10 @@ class Fetcher:
                         try:
                             if window is not None:
                                 window.remaining()
-                            status, rh, body = ioprofiler.request(
-                                self.transport, url, hd,
-                                p.timeout if p.connect_timeout is None else (p.connect_timeout, p.timeout))
+                            to = p.timeout if p.connect_timeout is None else (p.connect_timeout, p.timeout)
+                            # (BNGE_JOBTRACE, tq449: this attempt's seconds and status in roadz's WFS record, wfs_get)
+                            status, rh, body = (jobtrace.net_try(ioprofiler.request, self.transport, url, hd, to)
+                                                if jobtrace.ON else ioprofiler.request(self.transport, url, hd, to))
                         finally:
                             _body_cap.n = None
                             _body_cap.method = "GET"

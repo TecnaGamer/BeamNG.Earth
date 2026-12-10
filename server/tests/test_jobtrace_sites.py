@@ -20,7 +20,10 @@ import budget  # noqa: E402
 import grading  # noqa: E402
 import gradesep  # noqa: E402
 import jobtrace  # noqa: E402
+import mapcells  # noqa: E402
+import netfetch  # noqa: E402
 import revisit  # noqa: E402
+import roadz  # noqa: E402
 import stackdump  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location("test_jobtrace_cpu_glue", str(Path(__file__).with_name(
@@ -29,8 +32,38 @@ _cpu = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_cpu)
 FakeEf, Traced, _guarded = _cpu.FakeEf, _cpu.Traced, _cpu._guarded
 
-NEW_HOOKS = {"bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more"}
+NEW_HOOKS = {"bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more", "take_sites",
+             "wfs_get", "net_try"}
 KEY = (14, 5, 6)
+FR = mapcells.CellKey(14, 8250, 5630)       # (a cell in France: roadz's "ign" source)
+
+
+class Transport:
+    """netfetch's transport answering from a list (the last repeats; an exception instance raised), its calls kept."""
+
+    def __init__(self, *steps):
+        self.steps, self.calls = list(steps), []
+
+    def request(self, url, headers, timeout):
+        self.calls.append((url, timeout))
+        step = self.steps.pop(0) if len(self.steps) > 1 else self.steps[0]
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+
+def wfs(*steps):
+    """(a roadz.RoadZ with only what _ign reads, its transport) over a real netfetch.Fetcher (no sleeps)."""
+    tr = Transport(*steps)
+    rz = roadz.RoadZ.__new__(roadz.RoadZ)
+    rz._lock = threading.Lock()
+    rz.stats = {"requests": 0, "bytes": 0}
+    rz.fetcher = netfetch.Fetcher(sleep=lambda s: None, transport=tr)
+    return rz, tr
+
+
+EMPTY = (200, {"Content-Type": "application/json"}, b'{"type": "FeatureCollection", "features": []}')
+BUSY = (503, {}, b"busy")
 
 
 def planner(short=(), stage_short=(), shared=None):
@@ -85,6 +118,7 @@ def scenario():
             assert fut.result() == 7
         revisit.fault(here=True)
         revisit.fault(here=True)
+        revisit.carry(2, 1)
         g = planner(short={KEY})
         g.cells[KEY] = []
         g._cell_plans(KEY)
@@ -119,7 +153,8 @@ class OffPathTest(unittest.TestCase):
             visit(ast.parse(src))
         hooks = {x.split(":")[0] + ":" + x.split(":")[2] for x in found}
         for want in ("revisit.py:fut_kind", "revisit.py:bound_wait", "revisit.py:fault_sites", "grading.py:plan_read",
-                     "mapdata.py:standin", "stackdump.py:stacks_more"):
+                     "mapdata.py:standin", "stackdump.py:stacks_more", "revisit.py:take_sites", "roadz.py:wfs_get",
+                     "netfetch.py:net_try"):
             self.assertIn(want, hooks, found)
         src = (HERE / "budget.py").read_text(encoding="utf-8")
         self.assertIn('jt = sys.modules.get("jobtrace")\n    if jt is not None and jt.ON:', src)
@@ -136,7 +171,7 @@ class OffPathTest(unittest.TestCase):
         self.assertFalse(jobtrace.ON)
         ef = FakeEf()
         names = ("bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more", "fut_result",
-                 "_into", "_blocked")
+                 "_into", "_blocked", "take_sites", "wfs_get", "net_try")
         with mock.patch.multiple(jobtrace, _ef=ef, **{n: boom for n in names}):
             n0 = (len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._own_files))
             total_off, n_off, b_off = scenario()
@@ -160,7 +195,27 @@ class OffPathTest(unittest.TestCase):
         with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", ef_on):
             total_on, n_on, b_on = scenario()
         self.assertEqual((total_on, n_on), (total_off, n_off))
-        self.assertEqual(sum(b_on.jt.values()), total_on, "every fault said in the build's scopes has its site")
+        self.assertEqual(sum(b_on.jt.values()), b_on.n + b_on.lidar, "every fault of the build has its site")
+
+    def test_wfs_off_records_nothing(self):
+        """roadz's WFS pages with the trace off: wfs_get and net_try never called, no record, no attempt state; the
+        same requests (a 503 then the answer) and the same lines as with it on."""
+        called = []
+
+        def boom(*a, **k):
+            called.append(a)
+            raise AssertionError("called with the trace off")
+        self.assertFalse(jobtrace.ON)
+        ef = FakeEf()
+        with mock.patch.multiple(jobtrace, _ef=ef, wfs_get=boom, net_try=boom):
+            rz, tr = wfs(BUSY, EMPTY)
+            got = rz._ign(FR)
+        self.assertEqual((called, ef.lines, len(got), len(tr.calls)), ([], [], 0, 2))
+        self.assertIsNone(getattr(jobtrace._wfs, "st", None))
+        with mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", FakeEf()):
+            rz2, tr2 = wfs(BUSY, EMPTY)
+            self.assertEqual((len(rz2._ign(FR)), len(tr2.calls)), (0, 2))
+        self.assertEqual([c[0] for c in tr.calls], [c[0] for c in tr2.calls], "the same requests")
 
 
 class FaultSiteTest(Traced):
@@ -181,8 +236,44 @@ class FaultSiteTest(Traced):
         jobtrace.plan_end(tok, KEY, True, b, [])
         self.assertEqual(b.n, 4, "the task's fault in its scope and again with its result taken, as off")
         rec = self.ef.of("plan")[0]
-        self.assertEqual(rec["sites"], [[f"{here}:{line_two}", 2], [f"{here}:{line_task}", 1]])
+        self.assertEqual(sorted(rec["sites"]), sorted([[f"{here}:{line_two}", 2], [f"{here}:{line_task}", 2]]),
+                         "the task's fault twice, as its count")
+        self.assertNotIn("sites_rest", rec)
         self.assertFalse(rec["whole"])
+
+    def test_every_fault_of_a_plan_has_a_site(self):
+        """Faults reaching a build by carry, a taken record (no sites: its taker's line), an expiry outside a scope
+        and a pool task with no scope of the build's: its sites sum to n + lidar, each named; past SITES_TOP the plan
+        record sums the rest."""
+        here = Path(__file__).name
+        tok = jobtrace.plan_begin(KEY)
+        b = revisit.begin()
+        revisit.carry(3, 2)
+        line_carry = sys._getframe().f_lineno - 1
+        revisit.taken((2, 1, None))
+        line_taken = sys._getframe().f_lineno - 1
+        out = {}
+        t = threading.Thread(target=lambda: out.update(fo=revisit.task(lambda: revisit.fault(lidar=True))))
+        t.start()
+        t.join()
+        fn, own = out["fo"]
+        line_task = sys._getframe().f_lineno - 4
+        with ThreadPoolExecutor(1) as ex:
+            revisit.bind(ex.submit(fn), own).result()
+            line_res = sys._getframe().f_lineno - 1
+        with mock.patch.object(jobtrace, "SITES_TOP", 2):
+            for i in range(3):
+                exec(compile("\n" * i + "revisit.fault(here=True)", "g.py", "exec"), {"revisit": revisit})
+            revisit.end(b)
+            jobtrace.plan_end(tok, KEY, True, b, [])
+        self.assertEqual((b.n, b.lidar), (3 + 2 + 3, 2 + 1 + 1))
+        self.assertEqual(sum(b.jt.values()), b.n + b.lidar)
+        self.assertEqual(b.jt, {f"{here}:{line_carry}": 5, f"{here}:{line_taken}": 3, f"{here}:{line_task}": 1,
+                                "g.py:1": 1, "g.py:2": 1, "g.py:3": 1})
+        self.assertNotIn(f"{here}:{line_res}", b.jt, "the task's own site, not its taker's")
+        rec = self.ef.of("plan")[0]
+        self.assertEqual(rec["sites"], [[f"{here}:{line_carry}", 5], [f"{here}:{line_taken}", 3]])
+        self.assertEqual(rec["sites_rest"], 4)
 
     def test_sites_capped(self):
         b = revisit.begin()
@@ -279,6 +370,46 @@ class RecordShapeTest(Traced):
         self.assertEqual(set(reads[0]), {"ev", "cell", "src", "job"})
         jobtrace.plan_read(KEY, "memo")
         self.assertIsNone(self.ef.of("plan_read")[-1]["job"], "outside a job: none")
+
+    def test_roadz_wfs_record(self):
+        """A page asked twice (a 503, then the answer) in a plan window of a job: one "roadz_wfs" record, its two
+        attempts' seconds and statuses, the timeout used, ok, the cell's last page (ok); a page whose every attempt
+        failed: failed, its error's name, the cell fallen back; outside a job and a plan: neither named."""
+        def work(*a):
+            tok = jobtrace.plan_begin(KEY)
+            rz, tr = wfs(BUSY, EMPTY)
+            self.assertEqual(len(rz._ign(FR)), 0)
+            jobtrace.plan_end(tok, KEY, True, mock.Mock(n=0, lidar=0), [])
+            return 1
+        work.__name__ = "roads_geo"
+        self.ef.jobtrace_key = lambda a: ",".join(str(v) for v in a)
+        jobtrace.job(work, (2, 0, 0), {})
+        r = self.ef.of("roadz_wfs")[0]
+        self.assertEqual(set(r), {"ev", "cell", "page", "attempts", "retries", "errors", "tries", "s", "timeout",
+                                  "status", "err", "feats", "cell_status", "pf", "job", "plan"})
+        self.assertEqual({k: r[k] for k in ("cell", "page", "attempts", "retries", "errors", "status", "err", "feats",
+                                            "cell_status", "pf", "job", "plan")},
+                         {"cell": "14_8250_5630", "page": 0, "attempts": 2, "retries": 1, "errors": 1, "status": "ok",
+                          "err": None, "feats": 0, "cell_status": "ok", "pf": False, "job": "2,0,0",
+                          "plan": "14_5_6"})
+        self.assertEqual([t[1] for t in r["tries"]], [503, 200])
+        pol = netfetch.POLICIES["data.geopf.fr#ign_wfs"]
+        self.assertEqual(r["timeout"], pol.timeout if pol.connect_timeout is None else
+                         [pol.connect_timeout, pol.timeout])
+        self.assertGreaterEqual(r["s"], sum(t[0] for t in r["tries"]))
+        self.assertIsNone(getattr(jobtrace._wfs, "st", None), "closed")
+        rz, tr = wfs(OSError("reset"))
+        with self.assertRaises(netfetch.FetchError):
+            rz._ign(FR)
+        f = self.ef.of("roadz_wfs")[-1]
+        n = len(tr.calls)
+        self.assertEqual((f["attempts"], f["retries"], f["errors"], f["status"], f["cell_status"], f["job"],
+                          f["plan"]), (n, n - 1, n, "failed", "fallback", None, None))
+        self.assertEqual(f["err"], "FetchFailed")
+        self.assertEqual([t[1] for t in f["tries"]], ["OSError"] * n)
+        self.ef.lines.clear()
+        netfetch.Fetcher(sleep=lambda s: None, transport=Transport(EMPTY)).get("https://data.geopf.fr/x")
+        self.assertEqual(self.ef.of("roadz_wfs"), [], "another request: no record")
 
     def test_standin_shape(self):
         jobtrace.standin(gradesep.mapcells.CellKey(14, 5, 6), "roads", "osm_tags")
