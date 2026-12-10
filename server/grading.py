@@ -5635,10 +5635,13 @@ class _Planner:
 
     def _deck_rows_of(self, k):
         """_deck_rows of cell k (made once per cell's parts), or None when its road data could not be read (asked
-        again after RETRY_S, as its plans are)."""
+        again after RETRY_S, as its plans are). None is short to its reader, also in the retry time (tq428: a deck's
+        correction made without its home cell's copy was kept complete)."""
+        import revisit
         with self.lock:
             failed = self.failed.get(k)
         if failed is not None and time.monotonic() - failed < RETRY_S:
+            revisit.fault(here=True)
             return None
         try:
             c = self._cell_enu(k, ground=False)
@@ -5647,6 +5650,7 @@ class _Planner:
             log.debug("grading: deck ground of %s: %s: %s", k, type(e).__name__, e)
             with self.lock:
                 self.failed[k] = time.monotonic()
+            revisit.fault(here=True)        # (also after an error _caught lets pass: the decks are left out)
             return None
         rm = self.__dict__.setdefault("_dg_rows", {})
         got = rm.get(str(k))
@@ -5671,8 +5675,9 @@ class _Planner:
         decodes its own copy of a road (~1e-5 m from the others'), and a deck's correction (kept per deck) was made from
         the copy of whichever cell asked first: plans depended on the order cells were planned in (2026-11-12).
         Also [(faults, lidar rule faults)] of each one's read, said as it was read (tq428: a mark looked up later in
-        the shared enu_short table can be gone by then, evicted or popped by a clean copy made since). Where the home
-        cell no longer holds the deck, the one given is used and its finding's faults (seen, _decks_in) are its too."""
+        the shared enu_short table can be gone by then, evicted or popped by a clean copy made since). The faults of
+        each one's finding (seen, _decks_in) are its too, whether its home holds it or not: the home is chosen from the
+        line found (its first point), and where the home cell does not hold it, the line found is used."""
         import revisit
         firsts = np.array([decks[k][0][0] for k in keys], np.float64).reshape(-1, 2)
         la, lo, _ = self.frame.enu_to_geodetic(firsts[:, 0], firsts[:, 1], 0.0)
@@ -5681,14 +5686,9 @@ class _Planner:
         for k, home in zip(keys, homes):
             with revisit.scope() as read:       # (each deck's own read: the outer scopes count it too)
                 rows = self._deck_rows_of(home)
-            got = next(((ln, h) for kk, ln, h in rows or () if kk == k), None)
-            n, lidar = read.n, read.lidar
-            if got is None:     # (the line given: made from what its finding read, short or not)
-                got = decks[k]
-                sn, sl = (seen or {}).get(k, (0, 0))
-                n, lidar = n + sn, lidar + sl
-            out.append(got)
-            faults.append((n, lidar))
+            out.append(next(((ln, h) for kk, ln, h in rows or () if kk == k), decks[k]))
+            sn, sl = (seen or {}).get(k, (0, 0))
+            faults.append((read.n + sn, read.lidar + sl))
         return out, faults
 
     def _deck_patches(self, decks, seen=None):
@@ -6021,8 +6021,10 @@ class _Planner:
         r = DECK_GROUND_REACH_M + DECK_GROUND_END_M + DECK_GROUND_BLEND_M
         pad = r / 111320.0          # (the cells within r of each point, not of their box: no cells read for nothing)
         cells = mapcells.cells_near_points(lat, lon, pad, pad / max(0.05, dmath.cos(math.radians(float(np.mean(lat))))))
+        import revisit
         seen = {}
-        keys, lines, boxes = self._near_decks(cells, seen)
+        with revisit.scope() as found:      # (a cell missing or short: its decks may be among those that reach them)
+            keys, lines, boxes = self._near_decks(cells, seen)
         if not keys:
             return None
         e, n, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
@@ -6038,7 +6040,6 @@ class _Planner:
             return None
         mk = tuple(sorted(keys[i] for i in hit))
         memo = self.__dict__.setdefault("_dg_near_packs", OrderedDict())
-        import revisit
         with self.lock:
             got = memo.get(mk)
             if got is not None and (got[1] is None or time.monotonic() - got[1] < DECK_GROUND_RETRY_S):
@@ -6064,7 +6065,7 @@ class _Planner:
             # (and the faults of their finding, where a deck's line came from a short read: _near_decks keeps none)
             fn = b.n or any(seen.get(k, (0, 0))[0] for k in mk)
             fl = b.lidar or any(seen.get(k, (0, 0))[1] for k in mk)
-            whole = all(k in dm for k in mk) and not (fn or fl)
+            whole = all(k in dm for k in mk) and not (fn or fl or found.n or found.lidar)
             memo[mk] = (pack, None if whole else time.monotonic(), (bool(fn), bool(fl)))
             while len(memo) > DECK_GROUND_PACKS_KEPT:
                 memo.popitem(last=False)

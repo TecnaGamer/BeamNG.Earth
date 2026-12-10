@@ -1073,13 +1073,17 @@ class RoadStageTest(unittest.TestCase):
             self.assertNotIn(d, c["memo"])
         self.assertIn(c["A"], c["faulted"])
 
-    def fallback_case(self):
+    def fallback_case(self, mode="miss"):
         """(planner, X, K, short line, clean line, state): tq428 (Codex P1) fixture. Deck K's line in cell X's short
         kept geometry starts in the clean cell W east of X (W's own parts do not hold K) and runs into X; X's clean copy
         has K wholly inside X. A ridge under both lines (the elevation holds the bridge: a correction is made).
         state["swap"]: right after the next _decks_in (the decks' discovery) X is made again clean, as another thread
         would, before the patches are made: K's home (W) then has no row for it, and its patch falls back to the line
-        found short."""
+        found short. mode "alt": W's parts hold K too (its own copy, from W's side of the edge): K's home chosen from the
+        line found short is W, which has it (Codex round 2, P1a). mode "retry": nothing short; X's copy of K is the one
+        starting in W (W's too), and W's road data failed a moment ago (asked again after RETRY_S): state["expire"]
+        drops W's failure right after K's home was read, as RETRY_S running out would (Codex round 2, P1b). mode
+        "clean": nothing short, K only in X (its clean copy)."""
         import revisit
         geo = {}
 
@@ -1105,8 +1109,8 @@ class RoadStageTest(unittest.TestCase):
         K = ("deck", str(X), 7)
         ls = np.array([[eb + 20.0, nb], [eb - 220.0, nb]])
         lc = np.array([[eb - 220.0, nb], [eb - 20.0, nb]])
-        bad = {str(X)}
-        state = {"swap": False, "swapped": 0}
+        bad = {str(X)} if mode not in ("retry", "clean") else set()
+        state = {"swap": False, "swapped": 0, "expire": False}
 
         def calc(planner, k, ground):
             short = str(k) in bad
@@ -1115,10 +1119,21 @@ class RoadStageTest(unittest.TestCase):
             return {"cell": k, "short": short}
 
         def rows(planner, c):
+            if c["cell"] == W and mode in ("alt", "retry"):
+                return [(K, ls.copy(), 4.0)]
             if c["cell"] != X:
                 return []
-            return [(K, (ls if c["short"] else lc).copy(), 4.0)]
+            return [(K, (ls if c["short"] or mode == "retry" else lc).copy(), 4.0)]
         real = grading._Planner._decks_in
+        real_home = grading._Planner._home_copies
+
+        def home_copies(planner, *a, **kw):
+            out = real_home(planner, *a, **kw)
+            if state["expire"]:
+                state["expire"] = False
+                with planner.lock:
+                    planner.failed.pop(W, None)
+            return out
 
         def decks_in(planner, keys, *a, **kw):
             out = real(planner, keys, *a, **kw)
@@ -1134,12 +1149,128 @@ class RoadStageTest(unittest.TestCase):
                     planner._cell_enu(X, ground=k[1])
             return out
         for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
-                                 (grading._Planner, "_decks_in", decks_in), (grading, "ENU_AHEAD_ON", False),
+                                 (grading._Planner, "_decks_in", decks_in), (grading._Planner, "_home_copies", home_copies),
+                                 (grading, "ENU_AHEAD_ON", False),
                                  (grading, "DECK_GROUND_ON", True), (grading, "DECK_GROUND_RETRY_S", 0.0)):
             pch = mock.patch.object(target, name, fn)
             pch.start()
             self.addCleanup(pch.stop)
+        state["W"] = W
         return pl, X, K, ls, lc, state
+
+    @staticmethod
+    def forget_decks(pl):
+        """(drop every deck correction, pack and cell's deck rows the planner keeps: its next read is a cold one)"""
+        for name in ("_dg_memo", "_dg_faulted", "_dg_short", "_portal_decks", "_dg_near_packs", "_dg_near_cells",
+                     "_dg_rows", "_dg_cell_packs"):
+            pl.__dict__.pop(name, None)
+
+    def assert_portal_as_cold(self, pl, X, K):
+        """A clean portal read of X now keeps K's correction with the same bytes as a cold clean read."""
+        import revisit
+        with revisit.scope() as b:
+            dg, kept = pl._portal_cell_decks(X)
+        self.assertEqual((b.n, b.lidar, kept), (0, 0, True))
+        self.forget_decks(pl)
+        with revisit.scope() as b:
+            cold, kept = pl._portal_cell_decks(X)
+        self.assertEqual((b.n, b.lidar, kept), (0, 0, True))
+        got, want = [d for d in dg if d[0] == K], [d for d in cold if d[0] == K]
+        self.assertEqual((len(got), len(want)), (1, 1))
+        for a_, b_ in zip(got[0][1:], want[0][1:]):
+            np.testing.assert_array_equal(np.asarray(a_), np.asarray(b_), "the kept correction is a cold clean one")
+
+    def near_points(self, pl, ls):
+        pla, plo, _ = pl.frame.enu_to_geodetic(ls[:, 0] - np.array([5.0, -5.0]), ls[:, 1] + 3.0, 0.0)
+        return np.asarray(pla, np.float64), np.asarray(plo, np.float64)
+
+    def assert_deck_short(self, pl, K):
+        msg = f"memo {list(pl.__dict__['_dg_memo'])}, faulted {list(pl.__dict__.get('_dg_faulted', {}))}"
+        self.assertNotIn(K, pl.__dict__["_dg_memo"], msg)
+        self.assertIn(K, pl.__dict__["_dg_faulted"], msg)
+
+    def assert_pack_short(self, pl, K):
+        packs = pl.__dict__["_dg_near_packs"]
+        msg = f"memo {list(pl.__dict__['_dg_memo'])}, packs {[(mk, v[1], v[2]) for mk, v in packs.items()]}"
+        self.assertNotIn(K, pl.__dict__["_dg_memo"], msg)
+        self.assertFalse([mk for mk, v in packs.items() if K in mk and v[1] is None], msg)
+
+    def test_a_deck_found_short_whose_home_has_it_is_short(self):
+        """tq428 (Codex round 2, P1a), _cell_deck_patches' route: K found in X's short copy (its first point in W),
+        X made again clean before the patches: K's home, chosen from the line found short, is W, which has its own copy
+        (read clean). The correction depends on the short finding: not kept complete; a later clean portal read keeps
+        the same bytes as a cold clean read."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case("alt")
+        state["swap"] = True
+        with revisit.scope() as b1:
+            dg = pl._cell_deck_patches(X)
+        self.assertEqual(state["swapped"], 1)
+        self.assertTrue(b1.n, "the discovery read X short")
+        self.assertTrue([d for d in dg if d[0] == K], "a correction made (the ridge)")
+        self.assert_deck_short(pl, K)
+        self.assert_portal_as_cold(pl, X, K)
+
+    def test_a_near_pack_of_a_deck_found_short_whose_home_has_it_is_not_whole(self):
+        """tq428 (Codex round 2, P1a), _near_pack's route of the case above: not memoized, the pack not kept whole."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case("alt")
+        state["swap"] = True
+        pla, plo = self.near_points(pl, ls)
+        with revisit.scope() as b1:
+            pack = pl._near_pack(pla, plo)
+        self.assertEqual(state["swapped"], 1)
+        self.assertTrue(b1.n, "the discovery read X short")
+        self.assertIsNotNone(pack, "a correction made (the ridge)")
+        self.assert_pack_short(pl, K)
+
+    def test_a_deck_whose_home_is_in_its_retry_time_is_short(self):
+        """tq428 (Codex round 2, P1b): K's home W failed a moment ago: its read says nothing more (None, asked again
+        after RETRY_S) and K's correction is made from the line found in X; W's retry time runs out before K's cells
+        are read (all of them clean then). The correction is short (made without its home's copy): not kept."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case("retry")
+        import time as _time
+        with pl.lock:
+            pl.failed[state["W"]] = _time.monotonic()
+        state["expire"] = True
+        with revisit.scope():
+            dg = pl._cell_deck_patches(X)
+        self.assertTrue([d for d in dg if d[0] == K], "a correction made (the ridge)")
+        self.assert_deck_short(pl, K)
+        self.assert_portal_as_cold(pl, X, K)
+
+    def test_a_near_pack_found_with_a_cell_missing_is_not_whole(self):
+        """tq428 audit: _near_pack's decks found while a cell round the points was missing (W in its retry time): the
+        pack (of the decks found, each complete) is used but not kept whole (made again later), as the decks of the
+        missing cell may be among those that reach the points; the deck's own correction stays complete."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case("clean")
+        import time as _time
+        with pl.lock:
+            pl.failed[state["W"]] = _time.monotonic()
+        pla, plo = self.near_points(pl, lc)
+        with revisit.scope() as b1:
+            pack = pl._near_pack(pla, plo)
+        self.assertTrue(b1.n, "W missing: the reader is short")
+        self.assertIsNotNone(pack, "a correction made (the ridge)")
+        self.assertIn(K, pl.__dict__["_dg_memo"], "K's own correction is complete")
+        packs = pl.__dict__["_dg_near_packs"]
+        self.assertFalse([mk for mk, v in packs.items() if v[1] is None], [(mk, v[1]) for mk, v in packs.items()])
+
+    def test_a_near_pack_of_a_deck_whose_home_is_in_its_retry_time_is_not_whole(self):
+        """tq428 (Codex round 2, P1b), _near_pack's route of the case above."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case("retry")
+        import time as _time
+        with pl.lock:
+            pl.failed[state["W"]] = _time.monotonic()
+        state["expire"] = True
+        pla, plo = self.near_points(pl, ls)
+        with revisit.scope():
+            pack = pl._near_pack(pla, plo)
+        self.assertIsNotNone(pack, "a correction made (the ridge)")
+        self.assert_pack_short(pl, K)
 
     def test_a_deck_found_short_whose_home_misses_it_is_not_kept(self):
         """tq428 (Codex P1): deck K found in X's short geometry (_cell_deck_patches' discovery), X made again clean
