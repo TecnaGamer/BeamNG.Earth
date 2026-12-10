@@ -307,6 +307,32 @@ class FaultReportTest(unittest.TestCase):
         self.assertFalse(saved, "the fault reached the process at once")
         self.assertEqual(len(lids.cells), 0)
 
+    def test_an_unscoped_callers_fault_is_the_processs_during_the_fault_call(self):
+        """(Codex impl2 P2) BNGE_REVISIT_SITES on: thread A paused inside fault() at its first site lookup; thread B's
+        open scope is already not saveable there (the base said the process's fault before any site lookup)."""
+        import threading
+        from unittest import mock
+        import revisit
+        at_site, go, paused = threading.Event(), threading.Event(), []
+
+        def site():
+            if threading.current_thread() is a and not paused:
+                paused.append(1)
+                at_site.set()
+                self.assertTrue(go.wait(10))
+            return "test.site"
+        lids = tunnellids.Lids(_HookMd(self.f, lambda key: revisit.fault()), self.raw)
+        a = threading.Thread(target=lambda: lids._cell(mapcells_key()))
+        with mock.patch.object(revisit, "SITES", True), mock.patch.object(revisit, "_site", site):
+            with revisit.scope() as other:
+                a.start()
+                self.assertTrue(at_site.wait(10))
+                saved = revisit.saveable(other)
+                go.set()
+            a.join(10)
+        self.assertFalse(saved, "the process's fault said before its site is looked up")
+        self.assertEqual(len(lids.cells), 0)
+
     def test_an_unscoped_callers_here_fault_stays_its_own(self):
         import threading
         import revisit

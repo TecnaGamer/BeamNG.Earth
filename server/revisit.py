@@ -239,6 +239,9 @@ def fault(lidar=False, here=False):
     else:
         _tl.lidar = getattr(_tl, "lidar", 0) + 1
     st = getattr(_tl, "stack", None)
+    orphan = not (lidar or here) and _uncovered(st)
+    if orphan:                      # (the process's before any site lookup: another thread's build sees it at once)
+        _orphans[0] += 1
     if st:
         site = _site() if SITES else None
         for b in st:
@@ -248,8 +251,7 @@ def fault(lidar=False, here=False):
                 b.n += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
-    if not (lidar or here) and _uncovered(st):
-        _orphans[0] += 1
+    if orphan:
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())
             n = _orphan_sites[k] = _orphan_sites.get(k, 0) + 1
