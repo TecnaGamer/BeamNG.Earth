@@ -126,7 +126,7 @@ class LeanTierTest(unittest.TestCase):
             (budget, "TREE_MB"))]
         self.far = (copy.deepcopy(farfield.K_TABLE), copy.deepcopy(farfield.TEX_DEFAULT))
         p = mock.patch.dict(os.environ, {"BNGE_BUDGET": "", "BNGE_SHED_MB": "", "BNGE_ROTATE_MB": "",
-                                         "BNGE_DEM_MEM_TILES": ""})
+                                         "BNGE_DEM_MEM_TILES": "", "BNGE_MAPDATA_MB": ""})
         p.start()
         self.addCleanup(p.stop)
 
@@ -136,6 +136,25 @@ class LeanTierTest(unittest.TestCase):
             setattr(m, n, v)
         farfield.K_TABLE.clear(), farfield.K_TABLE.update(self.far[0])
         farfield.TEX_DEFAULT.clear(), farfield.TEX_DEFAULT.update(self.far[1])
+
+    def test_mapdata_mb_env_is_an_ab_knob_only(self):
+        """tq473 commit 2: BNGE_MAPDATA_MB sets mapdata.MEM_MB; unset (or empty) the tier's value is untouched, the
+        same as with the knob never read."""
+        for gb in (64.0, 14.5):
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                budget.apply(gb < 20)
+            plain = mapdata.MEM_MB
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.object(budget, "total_gb", return_value=gb), \
+                    mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": ""}):
+                budget.apply(gb < 20)
+            self.assertEqual(mapdata.MEM_MB, plain, gb)
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.object(budget, "total_gb", return_value=gb), \
+                    mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": "777"}):
+                budget.apply(gb < 20)
+            self.assertEqual(mapdata.MEM_MB, 777, gb)
 
     def test_tier_by_ram(self):
         self.assertEqual(budget.tier(64.0), "desktop")
