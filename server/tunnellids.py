@@ -237,7 +237,7 @@ def lid_z(lids, x, y):
 
 class Lids:
     """The lids of the map cells around any points, from mapdata's roads layer and the raw DEM (raw(lat, lon) -> m:
-    the planning zoom's, grading.PROFILE_ZOOM, in every process alike), each cell's once."""
+    the planning zoom's, grading.PROFILE_ZOOM, in every process alike), each cell's once (kept from whole reads only)."""
 
     def __init__(self, md, raw):
         self.md, self.raw = md, raw
@@ -263,12 +263,22 @@ class Lids:
                 if got is not None:
                     self.cells.move_to_end(key)
                     return got
-            try:
-                got = self._build(key)
-            except Exception as e:      # (no lids this time; asked again next time, not remembered)
-                import logging
-                logging.getLogger("earthd.tunnellids").debug("tunnel lids of %s: %s: %s", key, type(e).__name__, e)
-                return 0.0, 0.0, []
+            # (tq433: kept only from a build whose reads were whole, Rule K (revisit.saveable); a short or failed one
+            # is this ask's alone, its faults its asker's scopes' too: none open, the process's, as they were)
+            import revisit
+            outer = revisit.depth()
+            with revisit.scope() as rd:
+                try:
+                    got = self._build(key)
+                except Exception as e:  # (no lids this time; asked again next time, not remembered)
+                    import logging
+                    logging.getLogger("earthd.tunnellids").debug("tunnel lids of %s: %s: %s", key, type(e).__name__, e)
+                    revisit.fault()
+                    got = (0.0, 0.0, [])
+            if not outer and rd.n:
+                revisit.fault()
+            if not revisit.saveable(rd):
+                return got
         with self.lock:
             self.cells[key] = got
             while len(self.cells) > CELLS_KEPT:

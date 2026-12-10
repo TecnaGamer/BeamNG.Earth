@@ -177,6 +177,95 @@ class LidsApplyTest(unittest.TestCase):
         self.assertAlmostEqual(float(z[0]), 100.0)
 
 
+class _ShortMd:
+    """mapdata stand-in: while short, each read says a revisit fault (as mapdata.cell for a stand-in layer) and hands
+    the roads without the tunnel (what a short read leaves out); after, the whole roads. raise_: every read raises."""
+    def __init__(self, short_f, f):
+        self.short_f, self.f, self.short, self.raise_, self.calls = short_f, f, True, False, []
+
+    def cell(self, key, layers=None, kind=None):
+        import revisit
+        self.calls.append(str(key))
+        if self.raise_:
+            raise OSError("map cell unreadable")
+        if self.short:
+            revisit.fault(here=True)
+            return _Cell(self.short_f)
+        return _Cell(self.f)
+
+
+class FaultedBuildTest(unittest.TestCase):
+    """tq433: a cell's lids built from a read that was short (a fault said in its scope) or failed are returned for
+    that ask only: never kept for the process, the asker's own scope not complete; a clean build is kept, built once."""
+    ll = LidsApplyTest.ll
+
+    def setUp(self):
+        LidsApplyTest.setUp(self)
+        self.f = self.features(self.lines, ["primary", "residential"], flags=[(0, "is_tunnel")])
+        self.at = self.ll([0.0], [0.0])
+
+    def ask(self, lids):
+        import revisit
+        with revisit.scope() as b:
+            z = lids.apply(*self.at, self.raw(*self.at))
+        return float(z[0]), revisit.saveable(b)
+
+    def test_a_short_map_read_is_not_kept(self):
+        md = _ShortMd(self.features(self.lines, ["primary", "residential"]), self.f)
+        lids = tunnellids.Lids(md, self.raw)
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 100.0)                # (no tunnel read: no lid)
+        self.assertFalse(clean, "the asker's scope has the short read")
+        self.assertEqual(len(lids.cells), 0, "a short build is not kept")
+        md.short = False
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 106.5, delta=0.05)    # (built again from the whole read: the lid)
+        self.assertTrue(clean)
+
+    def test_a_short_elevation_read_is_not_kept(self):
+        trench_raw, state = self.raw, {"short": True}
+
+        def raw(la, lo):
+            import revisit
+            if state["short"]:
+                revisit.fault(here=True)                # (a stand-in DEM tile, as dem._replay)
+                return np.full(np.shape(la), 100.0)     # (flat: no trench, no lid)
+            return trench_raw(la, lo)
+        lids = tunnellids.Lids(_Md(self.f), raw)
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 100.0)
+        self.assertFalse(clean)
+        self.assertEqual(len(lids.cells), 0)
+        state["short"] = False
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 106.5, delta=0.05)
+        self.assertTrue(clean)
+
+    def test_a_failed_read_is_a_fault(self):
+        md = _ShortMd(self.f, self.f)
+        md.raise_ = True
+        lids = tunnellids.Lids(md, self.raw)
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 100.0)
+        self.assertFalse(clean, "no lids for want of the map: the asker is not kept")
+        self.assertEqual(len(lids.cells), 0)
+
+    def test_a_clean_build_is_kept_and_built_once(self):
+        md = _ShortMd(self.f, self.f)
+        md.short = False
+        lids = tunnellids.Lids(md, self.raw)
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 106.5, delta=0.05)
+        self.assertTrue(clean)
+        n = len(md.calls)
+        self.assertEqual(len(lids.cells), n)
+        self.assertEqual(sorted(md.calls), sorted(set(md.calls)), "each cell read once")
+        z, clean = self.ask(lids)
+        self.assertAlmostEqual(z, 106.5, delta=0.05)
+        self.assertTrue(clean)
+        self.assertEqual(len(md.calls), n, "served from the memo")
+
+
 class OneBuildTest(unittest.TestCase):
     def test_two_askers_of_a_cell_build_it_once(self):
         import threading
