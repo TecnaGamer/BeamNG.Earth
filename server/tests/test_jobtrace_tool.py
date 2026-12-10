@@ -132,6 +132,44 @@ class JobTraceToolTest(unittest.TestCase):
         self.assertIn("lidar cells:", buf.getvalue())
         self.assertIn("memory census: 3 records", buf.getvalue())
 
+    def test_plan_cpu_attribution(self):
+        """(tq441) a plan window's wall split into its thread's cpu, run-queue wait, recorded waits by group and the
+        rest; the samples' seconds of that thread asleep in no recorded wait; the process's samples summarised. A run
+        without "cpu" records or plan rq / pcpu has no "cpu" entry (older traces read as before)."""
+        self.assertNotIn("cpu", jt.analyse(sorted(scenario(), key=lambda r: r["t"])))
+        recs = scenario() + [
+            rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
+                rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                waits={"net_a": [3.0, 2], "w_plans": [4.0, 1], "lidar_join": [1.0, 1], "f_dem": [5.0, 3],
+                       "l_cell": [2.0, 1], "x": [0.5, 1]}),
+            rec("cpu", 300, 20.0, 31, dt=1.0, pcpu=2.0, threads=28, waiting={"net_a": 3, "f_dem": 1}, run=9,
+                plans=[[77, "14_2_2", 0.01, 0.0, None, "plans_0"]]),
+            rec("cpu", 300, 21.0, 32, dt=1.0, pcpu=1.0, threads=30, run=4,
+                plans=[[77, "14_2_2", 0.02, 0.01, "f_dem", "plans_0"]]),
+            rec("cpu", 300, 22.0, 33, dt=1.0, pcpu=0.5, threads=29,
+                plans=[[77, "14_2_2", 0.9, 0.05, None, "plans_0"]]),
+            rec("cpu", 300, 9.5, 34, dt=1.0, pcpu=0.5, threads=29,      # (before the window: not its)
+                plans=[[77, "14_1_9", 0.0, 0.0, None, "plans_0"]]),
+        ]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        c = a["cpu"]
+        p = c["procs"]["300"]
+        self.assertEqual((p["n"], p["threads_peak"], p["waiting_peak"], p["run_peak"]), (4, 30, 4, 9))
+        self.assertEqual((p["cores_mean"], p["pcpu_peak"]), (1.0, 2.0))
+        self.assertEqual(c["plans_n"], 1)
+        r = c["plans"][0]
+        self.assertEqual((r["cell"], r["wall"], r["cpu"], r["rq"]), ("14_2_2", 40.0, 8.0, 2.0))
+        self.assertEqual((r["net"], r["parked"], r["helper"], r["other"]), (3.0, 5.0, 7.0, 0.5))
+        self.assertEqual(r["unattributed"], 14.5)
+        self.assertEqual(r["asleep_s"], 1.0, "only the sample asleep in no recorded wait, inside the window")
+        self.assertEqual(r["cores"], 1.5)
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("plan windows with cpu attribution: 1, wall 40.0 s = cpu 8.0 + run queue 2.0", buf.getvalue())
+        self.assertIn("cpu samples pid 300: 4", buf.getvalue())
+
 
 class ReconcileFixesTest(unittest.TestCase):
     """Codex r384 P2 (tools): slot-first matching, open dispatches in the matching, a run with no dispatch, the parked

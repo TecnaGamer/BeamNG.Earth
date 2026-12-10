@@ -206,6 +206,7 @@ def proc(pool):
     global _pool
     _pool = str(pool)
     emit("proc", pool=_pool)
+    _tick_ensure()                  # (tq441: this process's "cpu" samples)
 
 
 _owner = threading.local()      # .acc: the plan waits (a list of (t0, t1)) of the job this thread works for (job, carry)
@@ -386,9 +387,31 @@ def cell_name(key):
         return "?"
 
 
+def plan_begin(key):
+    """(grading._Planner._plan_cell, the trace on) a cell's plan window opens on this thread: begin()'s token with
+    this thread's run-queue wait so far (_sched; None without /proc), the process's CPU, and the window in _windows
+    (the sampler reads its thread; the helper waits count in it: fut_result, ev_wait, locked). The tick thread started
+    if it is not (_tick_ensure)."""
+    frame, cpu0 = begin()
+    try:
+        ident, ntid = threading.get_ident(), threading.get_native_id()
+        st = _sched(ntid)
+        w = _windows.get(ident)
+        if w is None:
+            _windows[ident] = [ntid, threading.current_thread().name, [cell_name(key)], st]
+        else:
+            w[2].append(cell_name(key))         # (a window inside a window: the inner cell named while it is open)
+        _tick_ensure()
+        return frame, cpu0, st, time.process_time(), ident, ntid
+    except Exception:
+        return frame, cpu0
+
+
 def plan_end(tok, key, mine, b, got):
     """(grading._Planner._plan_cell, after its claim's release) a cell planned on this thread: its "plan" record with
-    thread CPU, wall and the waits inside it (end); b: its revisit scope (whole when nothing it read was missing)."""
+    thread CPU, wall and the waits inside it (end); b: its revisit scope (whole when nothing it read was missing).
+    A plan_begin token adds: pcpu (the process's CPU s while the window was open, every thread's), ntid (the OS thread
+    id, the "cpu" samples' name for it) and, with /proc, rq (s this thread was runnable but waiting for a CPU)."""
     try:
         whole = b.n == 0 and b.lidar == 0
         short = ""
@@ -397,8 +420,24 @@ def plan_end(tok, key, mine, b, got):
                 short = b.why_not()
             except Exception:
                 short = "?"
+        more = {}
+        if len(tok) > 5:
+            try:
+                more["pcpu"] = round(time.process_time() - tok[3], 4)
+                more["ntid"] = tok[5]
+                st = _sched(tok[5]) if tok[2] is not None else None
+                if st is not None:
+                    more["rq"] = round(max(0.0, st[1] - tok[2][1]), 4)
+                w = _windows.get(tok[4])
+                if w is not None:
+                    if w[2]:
+                        w[2].pop()
+                    if not w[2]:
+                        _windows.pop(tok[4], None)
+            except Exception:
+                pass
         end(tok, "plan", cell=cell_name(key), mine=bool(mine), ok=got is not None, whole=whole, short=short,
-            thread=threading.current_thread().name)
+            thread=threading.current_thread().name, **more)
     except Exception:
         pass
 
@@ -464,6 +503,13 @@ def once_wait(wait_fn, lock, *a, trace=None):
     a lock taken at the first try, however slowly, is no wait)."""
     t0 = time.monotonic()
     out = "?"
+    ident = prev = None
+    try:                    # (tq441: this thread in that wait while it runs, for the samples)
+        ident = threading.get_ident()
+        prev = _waiting.get(ident)
+        _waiting[ident] = _lock_kind(lock)
+    except Exception:
+        pass
     look = [None]           # (monotonic s the last look began)
     held = [False]          # (another holder was waited for: on_wait called)
     if trace == "plan" and len(a) > 3 and callable(a[0]):
@@ -491,6 +537,11 @@ def once_wait(wait_fn, lock, *a, trace=None):
     finally:
         try:
             t1 = time.monotonic()
+            if ident is not None:
+                if prev is None:
+                    _waiting.pop(ident, None)
+                else:
+                    _waiting[ident] = prev
             lk = _lock_kind(lock)
             wait(lk, t1 - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
                  cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
@@ -512,11 +563,24 @@ def digest(obj, vfs_prefix=None, out_dir=None):
         return None
 
 
+def _net_kind(host):
+    return "net_" + "".join(c if c.isalnum() else "_" for c in host.lower())[:20]
+
+
 def net(get, url, kind, *a):
     """get(url, kind, *a) timed: a "net" record with its host and a net:<host> wait in this thread's frames. The
-    request's own result or exception, unchanged."""
+    request's own result or exception, unchanged. While it runs this thread is in that wait (_waiting: the samples'
+    count of threads in requests)."""
     t0 = time.perf_counter()
     ok, status, size = False, None, None
+    ident = prev = host = None
+    try:
+        host = _ef.jobtrace_host(url)
+        ident = threading.get_ident()
+        prev = _waiting.get(ident)
+        _waiting[ident] = _net_kind(host)
+    except Exception:
+        pass
     try:
         r = get(url, kind, *a)
         ok = True
@@ -530,8 +594,14 @@ def net(get, url, kind, *a):
     finally:
         try:
             s = time.perf_counter() - t0
-            host = _ef.jobtrace_host(url)
-            _ef.jobtrace_wait("net_" + "".join(c if c.isalnum() else "_" for c in host.lower())[:20], s)
+            if ident is not None:
+                if prev is None:
+                    _waiting.pop(ident, None)
+                else:
+                    _waiting[ident] = prev
+            if host is None:
+                host = _ef.jobtrace_host(url)
+            _ef.jobtrace_wait(_net_kind(host), s)
             _out("net", {"host": host, "kind": kind, "s": round(s, 4), "ok": ok,
                          "status": status if isinstance(status, (int, str)) else None, "bytes": size})
         except Exception:
@@ -781,19 +851,10 @@ def census(server=None):
         return True
 
 
-def _census_loop(ref, every):
-    while True:
-        try:
-            if not census(ref()):
-                return              # (the writer is off: its cap reached)
-        except Exception:
-            pass
-        time.sleep(every)
-
-
 def census_start(server, every=None):
-    """(earthd main, the server's own process; the trace on) the census thread: a record at its start and every CENSUS_S
-    after (none on the caller's thread)."""
+    """(earthd main, the server's own process; the trace on) the census, on the process's tick thread (_tick_loop: one
+    thread for it and the "cpu" samples): a record at its start (the tick after this call: within SAMPLE_S) and every
+    CENSUS_S after (none on the caller's thread)."""
     if not ON:
         return None
     try:
@@ -802,12 +863,240 @@ def census_start(server, every=None):
             ref = weakref.ref(server)
         except TypeError:
             ref = (lambda s: (lambda: s))(server)
-        t = threading.Thread(target=_census_loop, args=(ref, float(every or CENSUS_S)), name="jobtrace-mem",
-                             daemon=True)
-        t.start()
-        return t
+        _tick["census"] = (ref, float(every or CENSUS_S))
+        return _tick_ensure()
     except Exception:
         return None
+
+
+# ---- tq441: what a plan window's thread does with its wall (~/bnge-aiops/handoffs/tq420/T1A-holder-wall.md: a plan
+# holder's 49-65 s wall had 7-12 s of its own CPU and 8-10 s of recorded waits; the rest in no recorded state, in a
+# process of 28 threads). The trace on only (the hooks: plan_begin, fut_result, ev_wait, locked, behind jobtrace.ON at
+# each call):
+#   cpu     (every traced process, every SAMPLE_S, its tick thread) dt (s since the last sample), pcpu (the process's
+#           CPU s in dt: time.process_time, every thread's), threads (live Python threads), waiting ({kind: n} of the
+#           threads in a recorded wait now: net_<host>, w_*, and the plan windows' f_ / e_ / l_ waits below), run (the
+#           machine's runnable tasks now: /proc/loadavg; Linux), plans ([ntid, cell, cpu, rq, wait, thread] of each
+#           thread with an open plan window, at most TRACK_MAX, plans_more the rest: cpu and rq its CPU s and run-queue
+#           wait s since the last sample or its window's start, from /proc/self/task/<ntid>/schedstat (None without
+#           /proc: Windows, macOS); wait the recorded wait it is in now, None when in none)
+#   plan    + pcpu, ntid, rq (plan_end)
+#   wait    kind f_<what> (a helper's future), e_<what> (another thread's in-flight fetch: its Event), l_<what> (a
+#           thread lock another thread holds), s, cls "helper": made only on a plan window's thread, only when it
+#           blocked (a done future, a set event, a free lock: none), a record when BLOCK_REC_S or longer, always summed
+#           into its frames' waits
+# Interval: SAMPLE_S = 1 s: the waits being attributed last seconds to tens of seconds (a 50 s wall) and the sample
+# costs ~0.18 ms of one thread's CPU (30 threads, 16 tracked: handoffs/tq441/impl.md): 1 s resolves a 2 s stall
+# at <0.02% of a core. Reads only: no lock shared with planning (the registries are dicts a thread changes for
+# itself, read with one C-level copy), one /proc read per tracked thread per sample, nothing of the GIL measured.
+
+SAMPLE_S = 1.0
+TRACK_MAX = 16                  # plan-window threads read a sample (a process plans on at most a handful)
+BLOCK_REC_S = 0.01              # s: a helper wait this long or more gets its own "wait" record (all sum into frames)
+_LINUX = sys.platform.startswith("linux")
+_windows = {}                   # get_ident() -> [ntid, thread name, [cells open, innermost last], sched at open]
+_waiting = {}                   # threading.get_ident() -> the recorded wait it is in now (kind)
+_tick = {"pid": None, "thread": None, "census": None}
+_tick_lock = threading.Lock()   # (taken only to start the tick thread: never by a plan's work)
+
+
+def _sched(ntid):
+    """(cpu s, run-queue wait s) of OS thread ntid of this process: /proc/self/task/<ntid>/schedstat's first two
+    numbers (ns). None without /proc or once the thread is gone."""
+    if not _LINUX:
+        return None
+    try:
+        with open(f"/proc/self/task/{int(ntid)}/schedstat", "rb") as f:
+            a = f.read(128).split()
+        return int(a[0]) / 1e9, int(a[1]) / 1e9
+    except Exception:
+        return None
+
+
+def _runnable():
+    """The machine's runnable tasks now (/proc/loadavg's 4th field's numerator), or None."""
+    if not _LINUX:
+        return None
+    try:
+        with open("/proc/loadavg", "rb") as f:
+            return int(f.read(128).split()[3].split(b"/")[0])
+    except Exception:
+        return None
+
+
+class _Sampler:
+    """The tick thread's state: each sample's deltas from the last."""
+
+    def __init__(self):
+        self.t, self.pc = time.monotonic(), time.process_time()
+        self.last = {}          # ntid -> (cpu s, rq s, its window's entry)
+
+    def sample(self):
+        """One "cpu" record (fields: above); its fields returned. Never raises."""
+        f = {}
+        try:
+            t, pc = time.monotonic(), time.process_time()
+            f = {"dt": round(t - self.t, 4), "pcpu": round(pc - self.pc, 4), "threads": threading.active_count()}
+            self.t, self.pc = t, pc
+            waits = list(_waiting.values())         # (one C-level copy each: no Python code between its steps)
+            wins = list(_windows.items())
+            if waits:
+                c = {}
+                for k in waits:
+                    c[k] = c.get(k, 0) + 1
+                f["waiting"] = c
+            run = _runnable()
+            if run is not None:
+                f["run"] = run
+            last, plans = {}, []
+            for ident, w in wins[:TRACK_MAX]:
+                ntid, name, cells, base = w[0], w[1], w[2], w[3]
+                st = _sched(ntid)
+                cpu = rq = None
+                if st is not None:
+                    prev = self.last.get(ntid)
+                    ref = prev[:2] if prev is not None and prev[2] is w else base
+                    if ref is not None:
+                        cpu, rq = round(max(0.0, st[0] - ref[0]), 4), round(max(0.0, st[1] - ref[1]), 4)
+                    last[ntid] = (st[0], st[1], w)
+                plans.append([ntid, cells[-1] if cells else None, cpu, rq, _waiting.get(ident), name])
+            self.last = last
+            if plans:
+                f["plans"] = plans
+            if len(wins) > TRACK_MAX:
+                f["plans_more"] = len(wins) - TRACK_MAX
+            emit("cpu", **f)
+        except Exception:
+            pass
+        return f
+
+
+def _writer_on():
+    try:
+        return bool(_ef.jobtrace_stats()[0])
+    except Exception:
+        return True
+
+
+def _tick_loop():
+    """The process's tick thread: a "cpu" sample every SAMPLE_S, the census (census_start's) every its interval; ends
+    once the writer is off (its cap reached)."""
+    s = _Sampler()
+    due = 0.0
+    while True:
+        try:
+            c = _tick["census"]
+            if c is not None and time.monotonic() >= due:
+                due = time.monotonic() + c[1]
+                if not census(c[0]()):
+                    return
+            s.sample()
+            if not _writer_on():
+                return
+        except Exception:
+            pass
+        time.sleep(SAMPLE_S)
+
+
+def _tick_ensure():
+    """(the trace on: a pool worker's proc, a plan window's start, the census) this process's tick thread, started
+    once (again in a forked child: its pid). Never raises: None when it could not start."""
+    try:
+        if _tick["pid"] == os.getpid():
+            return _tick["thread"]
+        with _tick_lock:
+            if _tick["pid"] != os.getpid():
+                t = threading.Thread(target=_tick_loop, name="jobtrace-tick", daemon=True)
+                t.start()
+                _tick["thread"], _tick["pid"] = t, os.getpid()
+            return _tick["thread"]
+    except Exception:
+        return None
+
+
+def _blocked(ident, kind, prev, t0):
+    """A plan window's helper wait ended: this thread's state back to prev, the wait in its frames, its record when
+    BLOCK_REC_S or longer."""
+    try:
+        if prev is None:
+            _waiting.pop(ident, None)
+        else:
+            _waiting[ident] = prev
+        s = time.perf_counter() - t0
+        _ef.jobtrace_wait(kind, s)
+        if s >= BLOCK_REC_S:
+            _out("wait", {"kind": kind, "s": round(s, 4), "cls": "helper"})
+    except Exception:
+        pass
+
+
+def _into(kind):
+    """(a helper wait about to block) (ident, prev state, t0) with this thread marked in kind; None when this thread
+    has no plan window open (nothing recorded)."""
+    try:
+        ident = threading.get_ident()
+        if ident not in _windows:
+            return None
+        prev = _waiting.get(ident)
+        _waiting[ident] = kind
+        return ident, prev, time.perf_counter()
+    except Exception:
+        return None
+
+
+def fut_result(kind, fut, *a, **k):
+    """(the trace on) fut.result(*a, **k) as it is (its value, its exception, its timeout); a plan window's thread
+    blocked on it: an f_ wait (kind). A done future: no wait."""
+    try:
+        w = None if fut.done() else _into(kind)
+    except Exception:
+        w = None
+    if w is None:
+        return fut.result(*a, **k)
+    try:
+        return fut.result(*a, **k)
+    finally:
+        _blocked(w[0], kind, w[1], w[2])
+
+
+def ev_wait(kind, ev, *a):
+    """(the trace on) ev.wait(*a) as it is (its True / False); a plan window's thread blocked on it: an e_ wait (kind).
+    A set event: no wait."""
+    try:
+        w = None if ev.is_set() else _into(kind)
+    except Exception:
+        w = None
+    if w is None:
+        return ev.wait(*a)
+    try:
+        return ev.wait(*a)
+    finally:
+        _blocked(w[0], kind, w[1], w[2])
+
+
+class locked:
+    """(the trace on) `with jobtrace.locked(kind, lk):` as `with lk:` (acquire, release at the end); a plan window's
+    thread that found lk held and blocked on it: an l_ wait (kind). Taken at once: no wait."""
+
+    __slots__ = ("kind", "lk")
+
+    def __init__(self, kind, lk):
+        self.kind, self.lk = kind, lk
+
+    def __enter__(self):
+        if self.lk.acquire(False):
+            return True
+        w = _into(self.kind)
+        if w is None:
+            return self.lk.acquire()
+        try:
+            return self.lk.acquire()
+        finally:
+            _blocked(w[0], self.kind, w[1], w[2])
+
+    def __exit__(self, *exc):
+        self.lk.release()
+        return False
 
 
 _start()

@@ -459,7 +459,93 @@ def analyse(recs, top=20):
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
             "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
-            "admit": _admit(recs)}
+            "admit": _admit(recs), **_cpu(recs)}
+
+
+HELPER = ("f_", "e_", "l_")       # (tq441: a plan window's helper-future / in-flight event / key-lock waits)
+SLEEP_FRAC = 0.5                  # a sampled plan thread with cpu + rq under this share of the interval was asleep
+
+
+def _cpu(recs, top=10):
+    """tq441 (absent from the analysis when the run has no "cpu" records and no plan record with rq / pcpu: an older
+    trace reads as before): {"cpu": {"procs": {pid: the samples' summary}, "plans": the plan windows' wall split into
+    cpu, rq (runnable, no CPU), recorded waits (net_, parked w_ + lidar_join, helper f_ / e_ / l_, other) and the rest
+    (unattributed), the longest first, with asleep_s: the samples' seconds of that thread asleep in no recorded
+    wait}}."""
+    samples = [r for r in recs if r.get("ev") == "cpu"]
+    plans = [r for r in recs if r.get("ev") == "plan" and ("rq" in r or "pcpu" in r)]
+    if not samples and not plans:
+        return {}
+    procs = {}
+    for r in samples:
+        p = procs.setdefault(str(r.get("pid")), {"n": 0, "dt": 0.0, "pcpu": 0.0, "pcpu_peak": 0.0, "threads_peak": 0,
+                                                 "waiting_peak": 0, "run_peak": None, "plans_more": 0})
+        dt, pc = float(r.get("dt") or 0.0), float(r.get("pcpu") or 0.0)
+        p["n"] += 1
+        p["dt"] += dt
+        p["pcpu"] += pc
+        if dt > 0:
+            p["pcpu_peak"] = max(p["pcpu_peak"], pc / dt)
+        p["threads_peak"] = max(p["threads_peak"], int(r.get("threads") or 0))
+        p["waiting_peak"] = max(p["waiting_peak"], sum((r.get("waiting") or {}).values()))
+        if isinstance(r.get("run"), int):
+            p["run_peak"] = max(p["run_peak"] or 0, r["run"])
+        p["plans_more"] = max(p["plans_more"], int(r.get("plans_more") or 0))
+    for p in procs.values():
+        p["cores_mean"] = round(p["pcpu"] / p["dt"], 3) if p["dt"] > 0 else None
+        p["pcpu_peak"] = round(p["pcpu_peak"], 3)
+        del p["pcpu"], p["dt"]
+    by_thread = collections.defaultdict(list)       # (pid, ntid) -> [(t, dt, cpu, rq, wait)]
+    for r in samples:
+        for e in r.get("plans") or ():
+            try:
+                by_thread[(r.get("pid"), e[0])].append((r["t"], float(r.get("dt") or 0.0), e[2], e[3], e[4]))
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+    rows, tot = [], collections.Counter()
+    for r in plans:
+        wall, cpu = float(r.get("wall") or 0.0), float(r.get("cpu") or 0.0)
+        rq = float(r.get("rq") or 0.0)
+        g = collections.Counter()
+        for k, v in (r.get("waits") or {}).items():
+            try:
+                s = float(v[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            g["parked" if k.startswith(PARKED) else "net" if k.startswith("net_") else
+              "helper" if k.startswith(HELPER) else "other"] += s
+        a0, a1 = _start(r), r["t"]
+        asleep = 0.0                # (each such sample's interval clipped to the window: s)
+        for t, dt, c, q, wk in by_thread.get((r.get("pid"), r.get("ntid")), ()):
+            if wk is None and c is not None and q is not None and c + q < SLEEP_FRAC * dt:
+                asleep += max(0.0, min(t, a1) - max(t - dt * 1e6, a0)) / 1e6
+        row = {"cell": r.get("cell"), "pid": r.get("pid"), "thread": r.get("thread"), "wall": wall, "cpu": cpu,
+               "rq": rq if "rq" in r else None, "net": g["net"], "parked": g["parked"], "helper": g["helper"],
+               "other": g["other"], "unattributed": wall - cpu - rq - sum(g.values()), "asleep_s": asleep,
+               "cores": float(r["pcpu"]) / wall if "pcpu" in r and wall > 0 else None}
+        for k in ("wall", "cpu", "rq", "net", "parked", "helper", "other", "unattributed", "asleep_s"):
+            tot[k] += row[k] or 0.0
+        rows.append({k: (round(v, 3) if isinstance(v, float) else v) for k, v in row.items()})
+    rows.sort(key=lambda x: -x["wall"])
+    return {"cpu": {"procs": dict(sorted(procs.items())), "plans_n": len(rows),
+                    "plans_sum": {k: round(v, 3) for k, v in sorted(tot.items())}, "plans": rows[:top]}}
+
+
+def _print_cpu(c, w):
+    for pid, p in c["procs"].items():
+        w(f"  cpu samples pid {pid}: {p['n']}, cores mean {p['cores_mean']} peak {p['pcpu_peak']}, threads peak "
+          f"{p['threads_peak']}, in a recorded wait peak {p['waiting_peak']}, machine runnable peak {p['run_peak']}"
+          f"{', plan threads past the cap %d' % p['plans_more'] if p['plans_more'] else ''}\n")
+    if c["plans_n"]:
+        s = c["plans_sum"]
+        w(f"  plan windows with cpu attribution: {c['plans_n']}, wall {s.get('wall', 0):.1f} s = cpu "
+          f"{s.get('cpu', 0):.1f} + run queue {s.get('rq', 0):.1f} + net {s.get('net', 0):.1f} + parked "
+          f"{s.get('parked', 0):.1f} + helper {s.get('helper', 0):.1f} + other {s.get('other', 0):.1f} + unattributed "
+          f"{s.get('unattributed', 0):.1f} (sampled asleep in no recorded wait {s.get('asleep_s', 0):.1f})\n")
+        for r in c["plans"]:
+            w(f"    {r['cell']} pid {r['pid']} {r['thread']}: wall {r['wall']} cpu {r['cpu']} rq {r['rq']} net "
+              f"{r['net']} parked {r['parked']} helper {r['helper']} other {r['other']} unattributed "
+              f"{r['unattributed']} asleep {r['asleep_s']} cores {r['cores']}\n")
 
 
 def _print(run, a, out=sys.stdout):
@@ -529,6 +615,8 @@ def _print(run, a, out=sys.stdout):
         w(f"    seen: {', '.join(seen)}\n")
     if ad.get("lost"):
         w(f"    admission events lost: {ad['lost']} (admit_seq gaps)\n")
+    if a.get("cpu"):
+        _print_cpu(a["cpu"], w)
 
 
 def main(argv=None):

@@ -34,6 +34,7 @@ import contextlib
 from functools import lru_cache
 import hashlib
 import io
+import jobtrace
 import json
 import logging
 import math
@@ -1550,7 +1551,7 @@ class Dem:
     def _wait(futs):
         for f in futs:
             try:
-                f.result()
+                jobtrace.fut_result("f_dem_probe", f) if jobtrace.ON else f.result()
             except Exception:
                 pass
 
@@ -1993,7 +1994,7 @@ class Dem:
         if progress:
             progress(done, len(keys))
         for k, fut in futs.items():
-            out[k] = fut.result()[0]        # (its faults are this reader's: revisit.bind)
+            out[k] = (jobtrace.fut_result("f_dem", fut) if jobtrace.ON else fut.result())[0]  # (faults: revisit.bind)
             done += 1
             if progress:
                 progress(done, len(keys))

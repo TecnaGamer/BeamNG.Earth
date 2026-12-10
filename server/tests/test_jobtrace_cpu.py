@@ -1,0 +1,373 @@
+"""tq441, instrumentation only (BNGE_JOBTRACE): a plan holder's wall made attributable. The trace's per-process sampler
+("cpu" records every jobtrace.SAMPLE_S: the process's CPU, its live threads, the threads in a recorded wait, and each
+open plan window's thread CPU and run-queue wait), the plan record's run-queue wait, process CPU and OS thread id, and
+the in-process helper waits (f_ futures, e_ another thread's in-flight fetch, l_ a thread lock) of a plan window's
+thread. Off: nothing started, and every new hook sits behind a test of jobtrace.ON."""
+import ast
+import os
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from concurrent.futures import Future
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+
+import jobtrace  # noqa: E402
+
+LINUX = sys.platform.startswith("linux")
+
+
+class FakeEf:
+    """The native writer's calls the glue makes, recorded: frames per thread (as earthfast's are), lines in order."""
+
+    def __init__(self):
+        self.lines = []
+        self._fr = threading.local()
+
+    def _frames(self):
+        if not hasattr(self._fr, "s"):
+            self._fr.s = []
+        return self._fr.s
+
+    def jobtrace_frame_begin(self):
+        self._frames().append({})
+        return len(self._frames()) - 1
+
+    def jobtrace_wait(self, kind, secs):
+        for fr in self._frames():
+            e = fr.setdefault(kind, [0.0, 0])
+            e[0] += secs
+            e[1] += 1
+
+    def jobtrace_frame_end(self, tok, ev, fields):
+        fr = self._frames()[tok]
+        del self._frames()[tok:]
+        self.lines.append(dict(fields, ev=ev, waits=fr))
+        return True
+
+    def jobtrace_emit(self, ev, fields=None):
+        self.lines.append(dict(fields or {}, ev=ev))
+        return True
+
+    def jobtrace_stats(self):
+        return True, 0, 0
+
+    def of(self, ev):
+        return [r for r in self.lines if r["ev"] == ev]
+
+
+class Traced(unittest.TestCase):
+    """The glue with the trace on and a fake writer (no native module, no file)."""
+
+    def setUp(self):
+        self.ef = FakeEf()
+        for p in (mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", self.ef),
+                  mock.patch.dict(jobtrace._windows, clear=True), mock.patch.dict(jobtrace._waiting, clear=True),
+                  mock.patch.object(jobtrace, "_tick_loop", lambda: None),     # (no real tick thread's samples)
+                  mock.patch.dict(jobtrace._tick, pid=None, thread=None, census=None)):
+            p.start()
+            self.addCleanup(p.stop)
+
+
+def _spin(stop):
+    x = 0
+    while not stop.is_set():
+        for i in range(2000):
+            x += i
+    return x
+
+
+class SamplerTest(Traced):
+    def test_busy_and_sleeping_plan_threads(self):
+        """A plan window's busy thread shows its CPU in the samples, a sleeping one ~0; both plan records carry the
+        process CPU over the window, the OS thread id and (Linux) the run-queue wait."""
+        stop, opened = threading.Event(), threading.Barrier(3)
+
+        def plan(cell, busy):
+            tok = jobtrace.plan_begin(cell)
+            opened.wait()
+            if busy:
+                _spin(stop)
+            else:
+                stop.wait()
+            jobtrace.plan_end(tok, cell, True, mock.Mock(n=0, lidar=0), [])
+        ts = [threading.Thread(target=plan, args=((14, 1, 1), True), name="plans_0"),
+              threading.Thread(target=plan, args=((14, 1, 2), False), name="plans_1")]
+        for t in ts:
+            t.start()
+        opened.wait()
+        s = jobtrace._Sampler()
+        time.sleep(0.6)
+        f = s.sample()
+        stop.set()
+        for t in ts:
+            t.join(5)
+        self.assertEqual(self.ef.of("cpu"), [dict(f, ev="cpu")], "one cpu record a sample")
+        self.assertGreater(f["dt"], 0.5)
+        self.assertGreater(f["pcpu"], 0.2, "the process's CPU over the sample (the busy thread's)")
+        self.assertGreaterEqual(f["threads"], 3)
+        by = {p[1]: p for p in f["plans"]}
+        self.assertEqual(sorted(by), ["14_1_1", "14_1_2"])
+        busy, sleep = by["14_1_1"], by["14_1_2"]
+        self.assertEqual((busy[5], sleep[5]), ("plans_0", "plans_1"))
+        if LINUX:
+            self.assertGreater(busy[2], 0.2, busy)
+            self.assertLess(sleep[2], 0.05, sleep)
+            self.assertGreaterEqual(sleep[3], 0.0)
+            self.assertIn("run", f, "the machine's runnable count (/proc/loadavg)")
+        plans = {r["cell"]: r for r in self.ef.of("plan")}
+        self.assertEqual(sorted(plans), ["14_1_1", "14_1_2"])
+        for r in plans.values():
+            self.assertIn("pcpu", r)
+            self.assertIsInstance(r["ntid"], int)
+            if LINUX:
+                self.assertGreaterEqual(r["rq"], 0.0)
+        self.assertGreater(plans["14_1_1"]["cpu"], 0.2)
+        self.assertLess(plans["14_1_2"]["cpu"], 0.05)
+        self.assertGreater(plans["14_1_2"]["pcpu"], 0.2, "the process ran while the sleeper's window was open")
+        self.assertEqual(jobtrace._windows, {}, "the windows closed")
+        g = jobtrace._Sampler().sample()
+        self.assertNotIn("plans", g, "no open window: no plan entries")
+
+    def test_waiting_threads_counted(self):
+        jobtrace._waiting[1] = "net_a_example"
+        jobtrace._waiting[2] = "net_a_example"
+        jobtrace._waiting[3] = "f_dem"
+        f = jobtrace._Sampler().sample()
+        self.assertEqual(f["waiting"], {"net_a_example": 2, "f_dem": 1})
+
+    def test_tracked_threads_capped(self):
+        for i in range(jobtrace.TRACK_MAX + 5):
+            jobtrace._windows[10_000 + i] = [999_999_000 + i, "plans", ["14_0_%d" % i], None]
+        f = jobtrace._Sampler().sample()
+        self.assertEqual(len(f["plans"]), jobtrace.TRACK_MAX)
+        self.assertEqual(f["plans_more"], 5)
+
+    def test_windows_fallback(self):
+        """No /proc (Windows, macOS): the process CPU only, the plan entries without thread numbers, no rq in the
+        plan record; nothing raises."""
+        with mock.patch.object(jobtrace, "_LINUX", False):
+            tok = jobtrace.plan_begin((14, 3, 4))
+            f = jobtrace._Sampler().sample()
+            jobtrace.plan_end(tok, (14, 3, 4), True, mock.Mock(n=0, lidar=0), [])
+        self.assertIn("pcpu", f)
+        self.assertNotIn("run", f)
+        self.assertEqual(f["plans"][0][1], "14_3_4")
+        self.assertEqual(f["plans"][0][2:4], [None, None])
+        p = self.ef.of("plan")[0]
+        self.assertNotIn("rq", p)
+        self.assertIn("pcpu", p)
+        self.assertIsNone(jobtrace._sched(threading.get_native_id()) if not LINUX else None)
+
+    @unittest.skipUnless(LINUX, "/proc/self/task")
+    def test_sched_own_thread(self):
+        got = jobtrace._sched(threading.get_native_id())
+        self.assertEqual(len(got), 2)
+        self.assertGreater(got[0], 0.0)
+        self.assertIsNone(jobtrace._sched(2 ** 30), "a thread that is gone: None, never raised")
+
+    def test_nested_window(self):
+        a = jobtrace.plan_begin((14, 1, 1))
+        b = jobtrace.plan_begin((14, 1, 2))
+        self.assertEqual(jobtrace._windows[threading.get_ident()][2], ["14_1_1", "14_1_2"])
+        jobtrace.plan_end(b, (14, 1, 2), True, mock.Mock(n=0, lidar=0), [])
+        self.assertEqual(jobtrace._windows[threading.get_ident()][2], ["14_1_1"])
+        jobtrace.plan_end(a, (14, 1, 1), True, mock.Mock(n=0, lidar=0), [])
+        self.assertEqual(jobtrace._windows, {})
+
+
+class HelperWaitTest(Traced):
+    def _later(self, fn, s=0.15):
+        t = threading.Timer(s, fn)
+        t.start()
+        self.addCleanup(t.cancel)
+
+    def test_future_wait_in_a_plan_window(self):
+        fut = Future()
+        self._later(lambda: fut.set_result(7))
+        tok = jobtrace.plan_begin((14, 1, 1))
+        self.assertEqual(jobtrace.fut_result("f_test", fut), 7)
+        done = Future()
+        done.set_result(8)
+        self.assertEqual(jobtrace.fut_result("f_done", done), 8, "a done future: no wait")
+        jobtrace.plan_end(tok, (14, 1, 1), True, mock.Mock(n=0, lidar=0), [])
+        p = self.ef.of("plan")[0]
+        self.assertIn("f_test", p["waits"])
+        self.assertGreater(p["waits"]["f_test"][0], 0.1)
+        self.assertNotIn("f_done", p["waits"])
+        w = [r for r in self.ef.of("wait") if r["kind"] == "f_test"]
+        self.assertEqual(len(w), 1)
+        self.assertGreater(w[0]["s"], 0.1)
+        self.assertEqual(jobtrace._waiting, {})
+
+    def test_future_exception_unchanged(self):
+        fut = Future()
+        self._later(lambda: fut.set_exception(KeyError("x")))
+        tok = jobtrace.plan_begin((14, 1, 1))
+        with self.assertRaises(KeyError):
+            jobtrace.fut_result("f_test", fut)
+        jobtrace.plan_end(tok, (14, 1, 1), True, mock.Mock(n=0, lidar=0), [])
+        self.assertIn("f_test", self.ef.of("plan")[0]["waits"])
+        self.assertEqual(jobtrace._waiting, {})
+
+    def test_outside_a_plan_window_nothing(self):
+        fut = Future()
+        self._later(lambda: fut.set_result(1), 0.05)
+        self.assertEqual(jobtrace.fut_result("f_test", fut), 1)
+        ev = threading.Event()
+        self._later(ev.set, 0.05)
+        self.assertTrue(jobtrace.ev_wait("e_test", ev, 5.0))
+        self.assertEqual(self.ef.lines, [])
+
+    def test_event_and_lock_waits(self):
+        ev = threading.Event()
+        self._later(ev.set)
+        lk = threading.Lock()
+        lk.acquire()
+        self._later(lk.release, 0.3)
+        tok = jobtrace.plan_begin((14, 1, 1))
+        self.assertTrue(jobtrace.ev_wait("e_test", ev, 5.0))
+        self.assertFalse(jobtrace.ev_wait("e_none", threading.Event(), 0.02), "a timeout returns False as before")
+        with jobtrace.locked("l_test", lk):
+            self.assertTrue(lk.locked())
+        self.assertFalse(lk.locked(), "released at the block's end")
+        free = threading.Lock()
+        with jobtrace.locked("l_free", free):
+            pass
+        jobtrace.plan_end(tok, (14, 1, 1), True, mock.Mock(n=0, lidar=0), [])
+        w = self.ef.of("plan")[0]["waits"]
+        self.assertGreater(w["e_test"][0], 0.1)
+        self.assertIn("e_none", w)
+        self.assertGreater(w["l_test"][0], 0.1)
+        self.assertNotIn("l_free", w, "a lock taken at once: no wait")
+
+    def test_sampler_sees_the_wait(self):
+        fut = Future()
+        seen = []
+        tok = jobtrace.plan_begin((14, 1, 1))
+
+        def look():
+            seen.append(jobtrace._Sampler().sample())
+            fut.set_result(1)
+        self._later(look, 0.1)
+        jobtrace.fut_result("f_test", fut)
+        jobtrace.plan_end(tok, (14, 1, 1), True, mock.Mock(n=0, lidar=0), [])
+        self.assertEqual(seen[0]["waiting"], {"f_test": 1})
+        self.assertEqual(seen[0]["plans"][0][4], "f_test", "the plan thread's state: in that wait")
+
+
+NEW_HOOKS = {"plan_begin", "fut_result", "ev_wait", "locked"}
+
+
+def _guarded(node, parents):
+    """Whether a call sits in an `if jobtrace.ON` branch or the true arm of `... if jobtrace.ON else ...`."""
+    def is_on(t):
+        return any(isinstance(n, ast.Attribute) and n.attr == "ON" and isinstance(n.value, ast.Name)
+                   and n.value.id == "jobtrace" for n in ast.walk(t))
+    child = node
+    for p in reversed(parents):
+        if isinstance(p, ast.If) and is_on(p.test) and child in p.body:
+            return True
+        if isinstance(p, ast.IfExp) and is_on(p.test) and child is p.body:
+            return True
+        child = p
+    return False
+
+
+class OffPathTest(unittest.TestCase):
+    def test_every_new_hook_is_behind_the_flag(self):
+        """Off: the new hooks are never called. Each call of them in the server's modules is in an `if jobtrace.ON`
+        branch or a conditional expression's traced arm (the off arm the call as it was)."""
+        found = []
+        for f in sorted(HERE.glob("*.py")):
+            if f.name == "jobtrace.py":
+                continue
+            src = f.read_text(encoding="utf-8")
+            if "jobtrace." not in src:
+                continue
+            tree = ast.parse(src)
+            stack = []
+
+            def visit(n):
+                if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in NEW_HOOKS
+                        and isinstance(n.func.value, ast.Name) and n.func.value.id == "jobtrace"):
+                    found.append(f"{f.name}:{n.lineno}")
+                    self.assertTrue(_guarded(n, stack), f"{f.name}:{n.lineno}: jobtrace.{n.func.attr} not behind "
+                                                        "jobtrace.ON")
+                stack.append(n)
+                for c in ast.iter_child_nodes(n):
+                    visit(c)
+                stack.pop()
+            visit(tree)
+        self.assertGreaterEqual(len(found), 9, found)
+        self.assertTrue(any(x.startswith("grading.py") for x in found))
+
+    def test_off_starts_no_sampler_and_calls_nothing(self):
+        """Off (the flag unset): importing the modules with hooks starts no thread; the hooks and the readers patched
+        to raise, the dem and overture future waits run as before."""
+        code = r'''
+import threading, sys
+n0 = {t.name for t in threading.enumerate()}
+import jobtrace
+assert not jobtrace.ON
+def boom(*a, **k):
+    raise AssertionError("called with the trace off")
+for name in ("plan_begin", "fut_result", "ev_wait", "locked", "_tick_ensure", "_sched", "_blocked"):
+    setattr(jobtrace, name, boom)
+import dem, overture, rangeread, pmtiles, mapdata, decisions, grading, roadz
+from concurrent.futures import Future, ThreadPoolExecutor
+f = Future(); f.set_result(3)
+dem.Dem._wait([f])
+class O: pass
+o = O(); o.pool = ThreadPoolExecutor(1)
+overture.Reader._parallel(o, [lambda: 1, lambda: 2])
+o.pool.shutdown()
+# a plan window (the key lock, plan_begin's place, plan_end's) with the trace off: as before, nothing new called
+g = grading._Planner.__new__(grading._Planner)
+g.lock = threading.Lock()
+g.cells, g.stages, g.keeps, g.covers, g.opens, g.dgcells = {}, {}, {}, {}, {}, {}
+g.failed, g.short, g.stage_short, g._road_stages = {}, set(), set(), {}
+g.key_locks, g.store, g.shared = {}, None, None
+g._dg_local = threading.local()
+g._cell_deck_patches = lambda k: []
+g._stack_entry = lambda k, dg: None
+made = []
+g._make_cell = lambda k: made.append(k) or ([], [], [], [], None)
+assert g._cell_plans((14, 3, 4)) == [] and made == [(14, 3, 4)], made
+assert jobtrace._windows == {} and jobtrace._waiting == {}
+assert jobtrace.census_start(object()) is None
+assert not [t for t in threading.enumerate() if t.name.startswith("jobtrace")], threading.enumerate()
+print("ok")
+'''
+        env = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_JOBTRACE")}
+        env["PYTHONPATH"] = str(HERE) + os.pathsep + env.get("PYTHONPATH", "")
+        r = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(HERE), capture_output=True, text=True,
+                           timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-3000:])
+        self.assertEqual(r.stdout.split()[-1], "ok")
+
+
+class TickTest(Traced):
+    def test_one_thread_for_samples_and_census(self):
+        """One daemon thread a process ("jobtrace-tick"): started once (a pool worker's proc, a plan window, the
+        census), the census riding on it."""
+        saved = dict(jobtrace._tick)
+        self.addCleanup(lambda: (jobtrace._tick.clear(), jobtrace._tick.update(saved)))
+        jobtrace._tick.update(pid=None, thread=None, census=None)
+        with mock.patch.object(jobtrace, "_tick_loop", lambda: time.sleep(0.2)):
+            t = jobtrace._tick_ensure()
+            self.assertTrue(t.daemon)
+            self.assertEqual(t.name, "jobtrace-tick")
+            self.assertIs(jobtrace._tick_ensure(), t)
+            self.assertIs(jobtrace.census_start(object(), every=60), t)
+            self.assertIsNotNone(jobtrace._tick["census"])
+        t.join(2)
+
+
+if __name__ == "__main__":
+    unittest.main()

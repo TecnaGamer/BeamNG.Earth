@@ -49,6 +49,7 @@ CLI (development):  python3 server/mapdata.py --cell 39.2834,-76.5934 --dump --p
 """
 import argparse
 import hashlib
+import jobtrace
 import json
 import logging
 import os
@@ -2121,7 +2122,7 @@ class MapData:
         for layer, fut, shared in futs:     # all finish before an error is raised (no stray fetches)
             start = time.perf_counter()
             try:
-                results[layer] = fut.result()
+                results[layer] = jobtrace.fut_result("f_mapdata", fut) if jobtrace.ON else fut.result()
             except Exception as e:
                 err = err or e
             finally:

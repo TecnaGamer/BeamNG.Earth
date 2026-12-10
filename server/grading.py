@@ -2615,9 +2615,9 @@ class _Planner:
             return got
         src = self._foreign(key)
         if src is not None:
-            with kl:
+            with (jobtrace.locked("l_cell", kl) if jobtrace.ON else kl):    # (tq441: a plan window's wait for it)
                 return self._import(src, key)
-        with kl:
+        with (jobtrace.locked("l_cell", kl) if jobtrace.ON else kl):
             return self._plan_cell(key)
 
     def _plan_cell(self, key):
@@ -2656,7 +2656,7 @@ class _Planner:
             else:
                 import stackdump    # (a slow plan holds every process waiting for it: say where it waits)
                 if jobtrace.ON:
-                    pt = jobtrace.begin()
+                    pt = jobtrace.plan_begin(key)   # (tq441: its thread's CPU and run-queue wait sampled while open)
                 watch = stackdump.watch(PLAN_SLOW_S, f"cell {key}'s plans still being made after {PLAN_SLOW_S:.0f} s")
                 try:
                     # (the corrected decks within reach of the cell first: its plans' own elevation reads them while
@@ -2785,7 +2785,7 @@ class _Planner:
         if got is not None:
             self._stage_read(key, short)
             return got
-        with kl:
+        with (jobtrace.locked("l_stage", kl) if jobtrace.ON else kl):
             with self.lock:
                 got = memo.get(key)
                 short = key in self.stage_short
@@ -5351,7 +5351,7 @@ class _Planner:
                     break
                 self.lock.release()
                 try:
-                    ev.wait(60.0)
+                    jobtrace.ev_wait("e_enu", ev, 60.0) if jobtrace.ON else ev.wait(60.0)
                 finally:
                     self.lock.acquire()
                 if key not in self.enu_cache and self.enu_making.get(key) is ev:    # (its maker gave up: make it here)
