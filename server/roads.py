@@ -25,6 +25,7 @@ import logging
 import math
 import collections
 import hashlib
+import itertools
 import os
 import threading
 import time
@@ -861,16 +862,34 @@ def _run_facts_load(path, n):
     return got
 
 
+_RUN_TMP_SERIAL = itertools.count()
+
+
+def _run_facts_tmp(path):
+    """This writer's own temp file for the run file at path: staging's when it gives one of its own, else a sibling
+    named by process, thread and a serial (staging's fallback, `<path>.tmp`, was one file for every writer: a second
+    writer truncated it while the first renamed it in, and a reader saw half a document. tq456 slice A)."""
+    tmp = staging.tmp_for(path)
+    if tmp == path + ".tmp":
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.{next(_RUN_TMP_SERIAL)}.tmp"
+    return tmp
+
+
 def _run_facts_store(path, data):
-    import staging
+    tmp = None
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = staging.tmp_for(path)
+        tmp = _run_facts_tmp(path)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f)
         staging.replace(tmp, path)
     except OSError as e:
         log.debug("cell facts %s not kept for the run: %s", path, e)
+        if tmp is not None:             # (this writer's own: no other writer's file removed)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _ranges_mem_key(st, kind="ranges"):
