@@ -114,6 +114,7 @@ def _start():
             raise RuntimeError("not an absolute directory, or the writer could not start")
         _ef = ef
         ON = True
+        _redact_roots()         # (the stack dumps' prefixes made now: none of it in a watchdog's dump, stacks_more)
         import atexit
         atexit.register(flush)
     except Exception as e:      # (a diagnostic: never the server's failure)
@@ -407,6 +408,7 @@ def plan_begin(key):
             _windows[ident] = [ntid, threading.current_thread().name, [cell_name(key)], st]
         else:
             w[2].append(cell_name(key))         # (a window inside a window: the inner cell named while it is open)
+        _wbump(ident)
         _tick_ensure()
         return frame, cpu0, st, time.process_time(), ident, ntid
     except Exception:
@@ -451,6 +453,7 @@ def plan_end(tok, key, mine, b, got):
                         w[2].pop()
                     if not w[2]:
                         _windows.pop(tok[4], None)
+                    _wbump(tok[4])
             except Exception:
                 pass
         end(tok, "plan", cell=cell_name(key), mine=bool(mine), ok=got is not None, whole=whole, short=short,
@@ -919,12 +922,27 @@ _tick_lock = threading.Lock()   # (taken only to start the tick thread: never by
 
 def _wset(ident, kind):
     """Thread ident's recorded wait now kind (None: none), its _wseq count up by one (only that thread writes its
-    entries: no lock)."""
+    entries: no lock). Out of every wait with no plan window open: its _wseq entry dropped instead (only a plan
+    window's thread is sampled; a new window is another list, so its count starting over is never taken for the old
+    one's: Codex trace3 P2, short-lived fetch threads never grow it)."""
     if kind is None:
         _waiting.pop(ident, None)
+        if ident not in _windows:
+            _wseq.pop(ident, None)
+            return
     else:
         _waiting[ident] = kind
     _wseq[ident] = _wseq.get(ident, 0) + 1
+
+
+def _wbump(ident):
+    """(plan_begin / plan_end) thread ident's plan window opened or closed: its _wseq count up by one (the sampler's
+    same-state test sees an inner window opened and closed between two samples, Codex trace3 P2); dropped when it is
+    now in no window and no wait (_wset)."""
+    if ident not in _windows and ident not in _waiting:
+        _wseq.pop(ident, None)
+    else:
+        _wseq[ident] = _wseq.get(ident, 0) + 1
 
 
 def _sched(ntid):
@@ -1008,11 +1026,15 @@ class _Sampler:
                     if q1 != q0:        # (a wait began or ended while it was read: where it was, not known)
                         e[6:9] = [None, None, None]
                     # steady: the same state at the last sample and at this one (no recorded wait began or ended
-                    # between them, the same plan window): only then is the interval's rest its sleep where it is
-                    # now; else a "transition" (the report charges it to no frame)
+                    # between them and no plan window opened or closed inside it: the same _wseq count, _wbump; the
+                    # same plan window): only then is the interval's rest its sleep where it is now; else a
+                    # "transition" (the report charges it to no frame)
                     e.append(1 if (q1 == q0 and prev is not None and prev[2] is w and prev[3] == q0
                                    and prev[4] == sig) else 0)
-                last[ntid] = (st[0] if st is not None else None, st[1] if st is not None else None, w, q1, sig)
+                # (kept: q0, the count read before this sample's CPU counters, not q1: a wait begun or ended after
+                # those counters were read leaves the next sample's count different, its interval a transition, as
+                # its CPU delta spans that change; Codex trace3 P2)
+                last[ntid] = (st[0] if st is not None else None, st[1] if st is not None else None, w, q0, sig)
                 plans.append(e)
             self.tr_prev = last
             if plans:
@@ -1456,19 +1478,22 @@ def _timeout(t):
 def net_try(request, *a):
     """(netfetch._get, the trace on: one attempt's transport request, a its args, the timeout last) request(*a) as it
     is (its value, its exception). Inside a wfs_get on this thread: the attempt's seconds, status (its exception's
-    name when it raised) and timeout noted for that request's record; else nothing."""
+    name when it raised) and timeout noted for that request's record; else nothing. Its result unpacked into its
+    three parts before any is read, and those three returned (the caller unpacks them: any result the untraced call
+    accepts, an iterable alone too, works the same; one it refuses raises the same error, Codex trace3 P2)."""
     c = getattr(_nf, "ctx", None)
     if c is not None:
         c["n"] += 1         # (nf_error's attempt: the transport requests of this netfetch request so far)
     st = getattr(_wfs, "st", None)
     if st is None:
-        return request(*a)
+        status, rh, body = request(*a)
+        return status, rh, body
     t0 = time.perf_counter()
     status = None
     try:
-        r = request(*a)
-        status = r[0]
-        return r
+        s, rh, body = request(*a)
+        status = s
+        return s, rh, body
     except BaseException as e:
         status = type(e).__name__
         raise
@@ -1538,11 +1563,35 @@ NF_ERRS_MAX = 16                # errors a request's records list (the rest coun
 def nf_begin():
     """(netfetch.Fetcher._get, the trace on, before its attempts) this thread's request context (nf_end closes it)."""
     try:
-        c = {"n": 0, "t0": time.perf_counter(), "errs": [], "exc": None, "more": 0, "prev": getattr(_nf, "ctx", None)}
+        c = {"n": 0, "seen": 0, "t0": time.perf_counter(), "errs": [], "exc": None, "more": 0,
+             "prev": getattr(_nf, "ctx", None)}
         _nf.ctx = c
         return c
     except Exception:
         return None
+
+
+def _host_class(host):
+    """A netfault record's host: "ip" for an IP address (v4 or v6; bracketed, with a port or a zone too), never the
+    literal (Codex trace3 P2: a configured endpoint's address); else the name as it is, at most 80 characters."""
+    h = str(host or "?")
+    try:
+        import ipaddress
+        x = h.split("#", 1)[0].strip()
+        cands = [x]
+        if x.startswith("["):                   # ([v6] or [v6]:port)
+            cands.append(x[1:].partition("]")[0])
+        elif x.count(":") == 1:                 # (v4:port)
+            cands.append(x.partition(":")[0])
+        for y in cands:
+            try:
+                ipaddress.ip_address(y.partition("%")[0])
+                return "ip"
+            except ValueError:
+                pass
+    except Exception:
+        return "?"
+    return h[:80]
 
 
 def _nf_rec(err, fault):
@@ -1557,23 +1606,27 @@ def _nf_rec(err, fault):
     except Exception:
         charged = "?" if fault else None
     status = getattr(err, "status", None)
-    return {"host": str(getattr(err, "host", None) or "?")[:80], "err": type(err).__name__,
+    return {"host": _host_class(getattr(err, "host", None)), "err": type(err).__name__,
             "status": status if isinstance(status, int) else None, "fault": bool(fault), "charged": charged}
 
 
 def nf_error(err, fault):
     """(netfetch.FetchError.__init__, the trace on) err made; fault: revisit.fault was said for it. Inside a request
-    (nf_begin on this thread): noted with its attempt (the transport requests made so far, net_try) and s (since the
-    request began), its record written at nf_end; else (a refusal before any attempt, a caller's own error) its
-    record now, stage "logical". Never raises."""
+    (nf_begin on this thread): noted with its attempt (the transport requests made so far, net_try: None when no
+    transport request was made since the request's last error, as a breaker's refusal before the next attempt, which
+    so never takes the previous attempt's number) and s (since the request began), its record written at nf_end;
+    else (a refusal before any attempt, a caller's own error) its record now, stage "logical". Never raises."""
     try:
         r = _nf_rec(err, fault)
         c = getattr(_nf, "ctx", None)
         if c is not None:
-            r["attempt"], r["s"] = c["n"], round(time.perf_counter() - c["t0"], 4)
+            reached = c["n"] > c["seen"]
+            c["seen"] = c["n"]
+            r["attempt"], r["s"] = c["n"] if reached else None, round(time.perf_counter() - c["t0"], 4)
             if len(c["errs"]) < NF_ERRS_MAX:
                 c["errs"].append((err, r))
-            else:
+            else:                   # (the latest kept in the last place: the request's final error always listed)
+                c["errs"][-1] = (err, r)
                 c["more"] += 1
             return
         r.update(stage="logical", attempt=None, s=None, job=getattr(_owner, "job", None), plan=_plan_cell())
@@ -1584,14 +1637,23 @@ def nf_error(err, fault):
 
 def nf_end(c):
     """(netfetch.Fetcher._get's end, the trace on) its request context closed: a "netfault" record per error it made,
-    stage "logical" for the one it raised (c["exc"]), "attempt" for the others (retried, or replaced by a later
-    attempt's error); job and plan (this thread's). Never raises."""
+    by stage: "attempt" an attempt's error a later transport request followed (retried); "logical" the request's
+    final failure: the last attempt's error when no transport request followed it (a breaker's refusal of the retry
+    after it does not make it retried, Codex trace3 P2), else, when no attempt failed, the error it raised made before
+    any transport request; "not_attempted" an error made with no transport request since the last (a refusal after
+    a failed attempt: its attempt None); job and plan (this thread's). Never raises."""
     try:
         _nf.ctx = c.get("prev")
         job, plan = getattr(_owner, "job", None), _plan_cell()
-        errs = c["errs"]
+        errs, n, exc = c["errs"], c["n"], c.get("exc")
+        final = any(r.get("attempt") == n for _, r in errs) if n else False
         for i, (err, r) in enumerate(errs):
-            r.update(stage="logical" if err is c.get("exc") else "attempt", job=job, plan=plan)
+            a = r.get("attempt")
+            if a is not None:
+                stage = "attempt" if a < n else "logical"
+            else:
+                stage = "logical" if err is exc and not final else "not_attempted"
+            r.update(stage=stage, job=job, plan=plan)
             if c["more"] and i == len(errs) - 1:
                 r["more"] = c["more"]
             _out("netfault", r)
@@ -1599,16 +1661,40 @@ def nf_end(c):
         pass
 
 
+_roots = []                     # [(prefix, its replacement)]: the repository's and HOME's (_redact_roots, made once)
+
+
+def _redact_roots():
+    """The prefixes stack paths are shown relative to: the repository's ("") and the home folder's ("~/"), made once
+    (at _start with the trace on, else at the first use): the home folder from the environment's HOME alone, never an
+    account lookup (os.path.expanduser's without HOME: a dump's addendum in a stuck process must not block on it,
+    Codex trace3 P2); no HOME: no home prefix."""
+    if not _roots:
+        r = []
+        try:
+            r.append((os.path.dirname(_here()), ""))
+        except Exception:
+            pass
+        try:
+            h = os.environ.get("HOME") or ""
+            h = h.rstrip("/\\")
+            if len(h) > 1:
+                r.append((h, "~/"))
+        except Exception:
+            pass
+        _roots.append(tuple(r))
+    return _roots[0]
+
+
 def _redact_path():
     """A function giving a source path as the log may show it: inside the repository relative to it
-    ("server/grading.py"), inside the home folder from "~" ("~/.local/lib/..."), else as it is (the system's own
-    Python: no user's name)."""
-    roots = []
+    ("server/grading.py"), inside the home folder from "~" ("~/.local/lib/..."); any other absolute path as
+    "<abs>/…/" and its last two names ("<abs>/…/python3.13/threading.py": never a whole path of an unknown mount or
+    checkout); a relative one or a pseudo-file ("<frozen ...>") as it is."""
     try:
-        roots.append((os.path.dirname(_here()), ""))
-        roots.append((os.path.expanduser("~"), "~/"))
+        roots = _redact_roots()
     except Exception:
-        pass
+        roots = ()
     seps = ("/", "\\")
 
     def red(p):
@@ -1617,6 +1703,8 @@ def _redact_path():
             for root, head in roots:
                 if root and len(root) > 1 and p.startswith(root) and p[len(root):len(root) + 1] in seps:
                     return head + p[len(root) + 1:].replace("\\", "/")
+            if p.startswith(seps) or (len(p) > 2 and p[1] == ":" and p[2] in seps):
+                return "<abs>/…/" + "/".join([x for x in p.replace("\\", "/").split("/") if x][-2:])
             return p
         except Exception:
             return "?"

@@ -176,10 +176,10 @@ class OffPathTest(unittest.TestCase):
         ef = FakeEf()
         names = ("bound_wait", "fault_sites", "fut_kind", "plan_read", "standin", "shed", "stacks_more", "fut_result",
                  "_into", "_blocked", "take_sites", "wfs_get", "net_try", "task_sites", "nf_begin", "nf_error",
-                 "nf_end", "_wset", "_here", "_own")
+                 "nf_end", "_wset", "_here", "_own", "_wbump", "_redact_roots", "_host_class")
         with mock.patch.multiple(jobtrace, _ef=ef, _HERE=None, _own_files=None, **{n: boom for n in names}), \
                 mock.patch.object(budget, "_jt", None):
-            n0 = (len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._wseq))
+            n0 = (len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._wseq), len(jobtrace._roots))
             total_off, n_off, b_off = scenario()
             # (netfetch: a retried 503, then every attempt failing, in a build scope: no nf_* call, same faults)
             with revisit.scope():
@@ -203,7 +203,8 @@ class OffPathTest(unittest.TestCase):
                 stackdump.dump("off")
             self.assertEqual(lg.warning.call_count, 1, "faulthandler's text alone")
             self.assertNotIn("(jobtrace", lg.warning.call_args[0][3])
-            self.assertEqual((len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._wseq)), n0)
+            self.assertEqual((len(jobtrace._windows), len(jobtrace._waiting), len(jobtrace._wseq),
+                              len(jobtrace._roots)), n0)
             self.assertEqual((jobtrace._HERE, jobtrace._own_files), (None, None), "nothing of the trace's made")
         self.assertEqual(called, [])
         self.assertEqual(ef.lines, [], "no record")
@@ -508,6 +509,76 @@ class NetFaultTest(Traced):
             self.assertIsNone(r[-1]["attempt"], "outside a request: no attempt")
         self.assertIsNone(getattr(jobtrace._nf, "ctx", None), "every request's context closed")
 
+    def test_breaker_refusal_after_a_503_is_not_a_retry(self):
+        """fix 2 (Codex trace3 P2): a 503, then the breaker refusing the retry before any transport request: the 503 is
+        the request's final failure (logical, attempt 1, not retried), the refusal not attempted (attempt None, not
+        the 503's number); the transport asked once."""
+        url = "https://a.example/z"
+        opened = []
+        real = netfetch.CircuitBreaker.allow
+
+        def allow(br):
+            return (False, False, 30.0) if opened else real(br)
+
+        class Once(Transport):
+            def request(self, *a):
+                opened.append(1)
+                return super().request(*a)
+        tr = Once(BUSY)
+        with mock.patch.object(netfetch.CircuitBreaker, "allow", allow), revisit.scope():
+            with self.assertRaises(netfetch.HostUnavailable):
+                netfetch.Fetcher(sleep=lambda s: None, transport=tr).get(url)
+        self.assertEqual(len(tr.calls), 1)
+        r = self.ef.of("netfault")
+        self.assertEqual([(x["err"], x["status"], x["stage"], x["attempt"]) for x in r],
+                         [("FetchFailed", 503, "logical", 1), ("HostUnavailable", None, "not_attempted", None)])
+        self.assertIsNone(getattr(jobtrace._nf, "ctx", None))
+
+    def test_literal_ip_hosts_never_written(self):
+        """fix 2 (Codex trace3 P2): a host that is an IP address (v4, v6; bracketed, a port, a zone) is "ip" in the
+        record, never the literal; a name as it is."""
+        for h, want in (("192.0.2.7", "ip"), ("192.0.2.7:8080", "ip"), ("2001:db8::1", "ip"), ("[2001:db8::1]", "ip"),
+                        ("[2001:db8::1]:8443", "ip"), ("fe80::1%eth0", "ip"), ("::ffff:192.0.2.7", "ip"),
+                        ("192.0.2.7#lane", "ip"), ("a.example", "a.example"), ("ip.example", "ip.example"),
+                        ("1.2.3.example", "1.2.3.example"), (None, "?")):
+            self.assertEqual(jobtrace._host_class(h), want, h)
+        with revisit.scope():
+            for url in ("https://192.0.2.7/x", "https://[2001:db8::1]:8443/x"):
+                with self.assertRaises(netfetch.NotFound):
+                    netfetch.Fetcher(sleep=lambda s: None, transport=Transport((404, {}, b""))).get(url)
+            netfetch.HostUnavailable("down", "https://198.51.100.9/x", "198.51.100.9")
+        r = self.ef.of("netfault")
+        self.assertEqual([x["host"] for x in r], ["ip", "ip", "ip"])
+        text = repr(self.ef.lines)
+        for lit in ("192.0.2.7", "2001:db8", "198.51.100.9"):
+            self.assertNotIn(lit, text)
+
+    def test_net_try_takes_any_three_part_result(self):
+        """fix 2 (Codex trace3 P2): with the trace on (inside a roadz WFS request and outside one) a transport result
+        the untraced call accepts, an iterable alone too, works the same; one it refuses raises the same error."""
+        def it(step):
+            return iter(step)
+
+        class Iter(Transport):
+            def request(self, *a):
+                return it(super().request(*a))
+        rz, _ = wfs(EMPTY)
+        rz.fetcher = netfetch.Fetcher(sleep=lambda s: None, transport=Iter(EMPTY))
+        self.assertEqual(len(rz._ign(FR)), 0)
+        r = self.ef.of("roadz_wfs")[-1]
+        self.assertEqual((r["status"], r["attempts"], [t[1] for t in r["tries"]]), ("ok", 1, [200]))
+        got = netfetch.Fetcher(sleep=lambda s: None, transport=Iter(EMPTY)).get("https://a.example/i")
+        self.assertEqual(got.status, 200)
+        errs = []
+        for on in (False, True):
+            with mock.patch.object(jobtrace, "ON", on), self.assertRaises(ValueError) as cm:
+                netfetch.Fetcher(sleep=lambda s: None, transport=Transport((200, {}))).get("https://a.example/j")
+            errs.append(type(cm.exception))
+            with mock.patch.object(jobtrace, "ON", on), mock.patch.object(jobtrace._wfs, "st", {
+                    "n": 0, "errors": 0, "tries": [], "timeout": None}, create=True), self.assertRaises(ValueError):
+                netfetch.Fetcher(sleep=lambda s: None, transport=Transport((200, {}))).get("https://a.example/k")
+        self.assertEqual(errs, [ValueError, ValueError])
+
 
 def _parked(stop, opened):
     def plan():
@@ -554,6 +625,42 @@ class StacksTest(Traced):
         self.assertNotIn("faulthandler's cap", jobtrace.stacks_more(whole), "under the cap: nothing after")
         with mock.patch.object(jobtrace, "STACKS_S", -1.0):
             self.assertIn("... stopped after", jobtrace.stacks_more(capped), "past its time: stops, says so")
+
+    def test_paths_without_home_no_account_lookup(self):
+        """fix 2 (Codex trace3 P2): the prefixes come from the environment's HOME alone, made once; no HOME: no
+        account lookup (expanduser, pwd), the repository's paths still relative; any other absolute path (a home
+        folder then, another mount, the system's Python) as <abs>/…/ and its last two names, never whole."""
+        import os
+        import pwd
+
+        def no(*a, **k):
+            raise AssertionError("account lookup")
+        self._thread()
+        me = threading.get_ident()
+        home = str(Path.home())
+        capped = f"Thread 0x{me:016x} [x] (most recent call first):\n  File \"a.py\", line 1 in f\n...\n"
+        env = {k: v for k, v in os.environ.items() if k != "HOME"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(jobtrace, "_roots", []), \
+                mock.patch.object(os.path, "expanduser", no), mock.patch.object(pwd, "getpwuid", no), \
+                mock.patch.object(pwd, "getpwnam", no):
+            out = jobtrace.stacks_more(capped)
+            red = jobtrace._redact_path()
+            self.assertIn('File "server/tests/test_jobtrace_sites.py", line', out)
+            self.assertNotIn(str(HERE), out)
+            self.assertNotIn(home + "/", out)
+            self.assertEqual(red(home + "/.local/lib/x/y.py"), "<abs>/…/x/y.py")
+            self.assertEqual(red("/mnt/other/someone/checkout/server/a.py"), "<abs>/…/server/a.py")
+            self.assertEqual(red("C:\\Users\\someone\\x\\b.py"), "<abs>/…/x/b.py")
+            self.assertEqual(red("<frozen importlib._bootstrap>"), "<frozen importlib._bootstrap>")
+            self.assertEqual(red(str(HERE / "grading.py")), "server/grading.py")
+        with mock.patch.dict(os.environ, {"HOME": "/home/someone/"}), mock.patch.object(jobtrace, "_roots", []), \
+                mock.patch.object(os.path, "expanduser", no):
+            red = jobtrace._redact_path()
+            self.assertEqual(red("/home/someone/.local/lib/python3/site-packages/m.py"),
+                             "~/.local/lib/python3/site-packages/m.py")
+            self.assertEqual(red("/home/someoneelse/a/b/c.py"), "<abs>/…/b/c.py")
+            os.environ["HOME"] = "/elsewhere"
+            self.assertEqual(jobtrace._redact_path()("/home/someone/a.py"), "~/a.py", "made once")
 
     def test_dump_logged_before_the_addendum(self):
         """stackdump.dump: faulthandler's dump is in the log before stacks_more runs (its own, later warning)."""

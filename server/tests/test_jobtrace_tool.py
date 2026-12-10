@@ -268,19 +268,20 @@ class ShortPlanTraceTest(unittest.TestCase):
         recs = sorted(scenario(), key=lambda r: r["t"]) + [
             nf(0, "a.example", "attempt", "scope"), nf(1, "a.example", "attempt", "scope"),
             nf(2, "a.example", "logical", "scope"), nf(3, "b.example", "logical", None),
-            nf(4, "b.example", "attempt", None)]
+            nf(4, "b.example", "attempt", None), nf(5, "b.example", "not_attempted", "scope")]
         a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
         n = a["netfaults"]
-        self.assertEqual({k: n[k] for k in ("attempts", "logical", "charged", "charged_attempts")},
-                         {"attempts": 3, "logical": 2, "charged": 3, "charged_attempts": 2})
-        self.assertEqual(n["by_host"], {"a.example": {"attempts": 2, "logical": 1, "charged": 3, "charged_attempts": 2},
-                                        "b.example": {"attempts": 1, "logical": 1, "charged": 0,
+        self.assertEqual({k: n[k] for k in ("attempts", "logical", "not_attempted", "charged", "charged_attempts")},
+                         {"attempts": 3, "logical": 2, "not_attempted": 1, "charged": 4, "charged_attempts": 2})
+        self.assertEqual(n["by_host"], {"a.example": {"attempts": 2, "logical": 1, "not_attempted": 0, "charged": 3,
+                                                      "charged_attempts": 2},
+                                        "b.example": {"attempts": 1, "logical": 1, "not_attempted": 1, "charged": 1,
                                                       "charged_attempts": 0}})
         out = io.StringIO()
         jt._print(RUN, a, out)
-        self.assertIn("netfetch faults: attempts retried 3, logical failures 2, faults charged 3 (2 on retried "
-                      "attempts), by host: a.example 2/1/3, b.example 1/1/0 (retried / logical / charged)",
-                      out.getvalue())
+        self.assertIn("netfetch faults: attempts retried 3, logical failures 2, not attempted 1, faults charged 4 (2 "
+                      "on retried attempts), by host: a.example 2/1/0/3, b.example 1/1/1/1 (retried / logical / not "
+                      "attempted / charged)", out.getvalue())
 
     def test_roadz_wfs_summed_per_plan_and_printed(self):
         """tq449: roadz's WFS pages: requests, attempts, retries, errors, failures and cells fallen back, the slowest

@@ -368,6 +368,93 @@ class UnrecordedWhereTest(Traced):
         finally:
             jobtrace.plan_end(tok, (14, 1, 4), True, mock.Mock(n=0, lidar=0), [])
 
+    def test_inner_window_opened_and_closed_between_samples(self):
+        """fix 2 (Codex trace3 P2): an inner plan window opened and closed between two samples leaves the same outer
+        window, depth and cell, yet the interval is a transition (0): the thread's change count moved."""
+        tok = jobtrace.plan_begin((14, 1, 6))
+        try:
+            s = jobtrace._Sampler()
+            steady = lambda: s.sample()["plans"][0]
+            steady()
+            self.assertEqual(steady()[9], 1)
+            inner = jobtrace.plan_begin((14, 1, 7))
+            jobtrace.plan_end(inner, (14, 1, 7), True, mock.Mock(n=0, lidar=0), [])
+            e = steady()
+            self.assertEqual((e[1], e[9]), ("14_1_6", 0), "the same cell and depth, a window between: transition")
+            self.assertEqual(steady()[9], 1)
+        finally:
+            jobtrace.plan_end(tok, (14, 1, 6), True, mock.Mock(n=0, lidar=0), [])
+
+    def test_wait_race_with_the_cpu_read(self):
+        """fix 2 (Codex trace3 P2): the count is read before the CPU counters and again after the wchan. A recorded
+        wait begun and ended after this thread's CPU counters were read: this sample a transition and the next one too
+        (its CPU delta, from those counters, spans the wait); a wait the thread was in when read, ended after its
+        counters were read: the next sample a transition."""
+        me, my_ntid = threading.get_ident(), threading.get_native_id()
+        tok = jobtrace.plan_begin((14, 1, 8))
+        real = jobtrace._sched
+        try:
+            s = jobtrace._Sampler()
+            steady = lambda: s.sample()["plans"][0]
+            steady()
+            self.assertEqual(steady()[9], 1)
+
+            def hooked(action):
+                fired = []
+
+                def sched(ntid):
+                    st = real(ntid)
+                    if ntid == my_ntid and not fired:
+                        fired.append(1)
+                        action()
+                    return st
+                return mock.patch.object(jobtrace, "_sched", sched)
+            # (a) begun and ended after the CPU read, before the wchan's
+            with hooked(lambda: (jobtrace._wset(me, "f_x"), jobtrace._wset(me, None))):
+                e = steady()
+            self.assertEqual((e[4], e[6:]), (None, [None, None, None, 0]), "read across it: transition")
+            self.assertEqual(steady()[9], 0, "the next interval's CPU delta spans that wait: transition too")
+            self.assertEqual(steady()[9], 1)
+            # (b) in a recorded wait when read, the wait ended after the CPU read
+            jobtrace._wset(me, "f_y")
+            self.assertEqual(len(steady()), 6, "in a recorded wait")
+            with hooked(lambda: jobtrace._wset(me, None)):
+                self.assertEqual(len(steady()), 6, "read as in that wait")
+            self.assertEqual(steady()[9], 0, "the wait ended inside its interval: transition")
+            self.assertEqual(steady()[9], 1)
+        finally:
+            jobtrace.plan_end(tok, (14, 1, 8), True, mock.Mock(n=0, lidar=0), [])
+
+    def test_wait_counts_of_ended_threads_not_kept(self):
+        """fix 2 (Codex trace3 P2): many short-lived threads' recorded waits (outside a plan window, inside one, a
+        window inside a wait) leave no _wseq, _waiting or _windows entry once they end."""
+        def lock_wait(lock, *a):
+            return None, True
+
+        def window_in_wait(lock, *a):
+            t = jobtrace.plan_begin((14, 2, 2))
+            jobtrace.plan_end(t, (14, 2, 2), True, mock.Mock(n=0, lidar=0), [])
+            return None, True
+
+        def work(i):
+            if i % 3 == 0:
+                jobtrace.once_wait(lock_wait, f"/x/cache/a{i}.lock")
+            elif i % 3 == 1:
+                t = jobtrace.plan_begin((14, 2, i))
+                me = threading.get_ident()
+                jobtrace._wset(me, "f_x")
+                jobtrace._wset(me, None)
+                jobtrace.plan_end(t, (14, 2, i), True, mock.Mock(n=0, lidar=0), [])
+            else:
+                jobtrace.once_wait(window_in_wait, f"/x/cache/b{i}.lock")
+        for i in range(0, 300, 30):
+            ts = [threading.Thread(target=work, args=(j,)) for j in range(i, i + 30)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(5)
+        self.assertEqual((len(jobtrace._wseq), len(jobtrace._waiting), len(jobtrace._windows)), (0, 0, 0))
+
 
 class HelperKeysTest(unittest.TestCase):
     @unittest.skipUnless(LINUX, "pool threads' CPU: /proc")

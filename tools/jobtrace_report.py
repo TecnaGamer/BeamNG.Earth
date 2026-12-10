@@ -39,7 +39,8 @@ Every jt-*.jsonl file under DIR (each one process's; never appended across runs)
   - (tq449, a trace with its records only) roadz's IGN WFS requests (roadz_wfs): requests, attempts, retries, errors,
     failed requests and cells fallen back, the slowest attempt and request, the timeouts used, and the same per plan;
   - (tq449 fix 1, a trace with its records only) netfetch's errors (netfault): retried attempts, logical failures,
-    faults charged (and of them on retried attempts), by host; the plan threads' sampled sleep whose interval saw a
+    errors made with no transport request since the last (fix 2: not attempted, a breaker's refusal of a retry), faults
+    charged (and of them on retried attempts), by host; the plan threads' sampled sleep whose interval saw a
     recorded wait or plan window begin or end, as "transition" (charged to no frame).
 
 Exit status: 0 when every slot pool's timeline reconciles, 1 when one does not, 2 when there is nothing to read.
@@ -556,18 +557,22 @@ def _wfs(recs, top=10):
 
 def _netfaults(recs):
     """tq449 fix 1 (absent when the run has no "netfault" record): netfetch's errors (netfetch.FetchError made):
-    {"netfaults": attempts (retried attempts' errors: stage attempt), logical (requests' final failures and errors
-    made outside a request), charged (a revisit.fault said for it: to this thread's build scopes or the process's),
-    charged_attempts (of those, on retried attempts: per-attempt faults counted against builds), by host the same}."""
+    {"netfaults": attempts (retried attempts' errors: stage attempt, a later transport request followed), logical
+    (requests' final failures and errors made outside a request), not_attempted (fix 2: errors made with no transport
+    request since the request's last error, as a breaker's refusal of the retry: never counted as retried), charged (a
+    revisit.fault said for it: to this thread's build scopes or the process's), charged_attempts (of those, on retried
+    attempts: per-attempt faults counted against builds), by host the same}."""
     rs = [r for r in recs if r.get("ev") == "netfault"]
     if not rs:
         return {}
-    per = collections.defaultdict(lambda: {"attempts": 0, "logical": 0, "charged": 0, "charged_attempts": 0})
+    per = collections.defaultdict(lambda: {"attempts": 0, "logical": 0, "not_attempted": 0, "charged": 0,
+                                           "charged_attempts": 0})
     for r in rs:
         for k in ("~all", str(r.get("host"))):
             p = per[k]
-            att = r.get("stage") == "attempt"
-            p["attempts" if att else "logical"] += 1
+            stage = r.get("stage")
+            att = stage == "attempt"
+            p["attempts" if att else "not_attempted" if stage == "not_attempted" else "logical"] += 1
             if r.get("charged") is not None:
                 p["charged"] += 1
                 p["charged_attempts"] += att
@@ -820,10 +825,12 @@ def _print(run, a, out=sys.stdout):
 
 
 def _print_netfaults(nf, w):
-    w(f"  netfetch faults: attempts retried {nf['attempts']}, logical failures {nf['logical']}, faults charged "
-      f"{nf['charged']} ({nf['charged_attempts']} on retried attempts), by host: "
-      + ", ".join(f"{h} {v['attempts']}/{v['logical']}/{v['charged']}" for h, v in nf["by_host"].items())
-      + " (retried / logical / charged)\n")
+    w(f"  netfetch faults: attempts retried {nf['attempts']}, logical failures {nf['logical']}, not attempted "
+      f"{nf.get('not_attempted', 0)}, faults charged {nf['charged']} ({nf['charged_attempts']} on retried attempts), "
+      "by host: "
+      + ", ".join(f"{h} {v['attempts']}/{v['logical']}/{v.get('not_attempted', 0)}/{v['charged']}"
+                  for h, v in nf["by_host"].items())
+      + " (retried / logical / not attempted / charged)\n")
 
 
 def main(argv=None):
