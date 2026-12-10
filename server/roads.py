@@ -627,11 +627,12 @@ def _level_memo(feats, idx):
 # the layer marked) never goes there: it goes to the layer's short side (_faulty), read back by the next reader only
 # with the fault replayed in ITS thread. A short put marks the layer (_mark: _bnge_short, a one-slot holder its join
 # copies share, mapdata._joined): no making on it ends clean again, no facts key is made through it (_fact_cell), and
-# the map data decodes it again once STAND_IN_S has passed (mapdata._layer_stale).
+# the map data decodes it again once STAND_IN_S has passed (mapdata._layer_stale). Rows made on the layer's own lidar
+# rule go to the short side too, unmarked, and replay lidar (tq480 option C: a join copy shares the snapshot but not the
+# flag); only a loader's Rows(..., rule=True) shares rows built on the rule.
 Rows = namedtuple("Rows", "raw rul lvl rule")
 _MISS = object()
-_ROWS_OK = (None, "lidar-rule")     # (making reasons whose rows are shared: clean, or the layer's own lidar rule, which
-                                    # every reader of them says itself: level_ranges' _lidar_rule fault, as dev)
+_ROWS_OK = (None,)                  # (making reasons whose rows are shared: clean only)
 
 
 def _rows_snap(st):
@@ -667,12 +668,12 @@ def _replay(reason):
 def _short_put(st, name, value, reason, key=None):
     """value made short (reason) kept on the layer's short side for the next reader (_short_get replays the fault);
     value itself returned (the caller's making is its own).
-    (tq480 deviation 1 from r3 I2, for review: "lidar-rule" does NOT mark the layer. Its rows are already shared as
-    dev shares them (_ROWS_OK), the layer's sticky _lidar_rule already keeps every facts key off it (_fact_cell) and
-    every reader of its rows faults lidar=True itself. Marking it would age a session-long rule layer out each
-    STAND_IN_S and turn the lidar faults of everything made on it into ordinary ones (the "layer" reason), which
-    tq411 D1 forbids: an ordinary fault cascades into the neighbours' gradesep._spans_kept. "lidar-transient" (the
-    lidar count moved, the layer's own flag unset) marks, as designed.)"""
+    (tq480 deviation 1 from r3 I2: "lidar-rule" does NOT mark the layer. Values and rows made on the layer's own
+    lidar rule are never shared: they live on the short side and replay lidar=True to every reader (a join copy that
+    shares the snapshot but not the flag too). Marking it would age a session-long rule layer out each STAND_IN_S,
+    drop its session keep (_fact_cell None) and turn the lidar faults of everything made on it into ordinary ones
+    (the "layer" reason), which tq411 D1 forbids. "lidar-transient" (the lidar count moved, the layer's own flag
+    unset) marks, as designed.)"""
     if reason != "lidar-rule":
         _mark(st)
     st.setdefault("_faulty", {}).setdefault(name if key is None else (name, key), (value, reason))
@@ -690,9 +691,15 @@ def _short_get(st, name, key=None):
 
 
 def _short_rows_entry(st, reason):
-    """The layer's short rows (a Rows of three dicts, grown in place), made on first use; the layer marked."""
-    _mark(st)
-    return st.setdefault("_faulty", {}).setdefault("rows", (Rows({}, {}, {}, False), reason))[0]
+    """The layer's short rows (a Rows of three dicts, grown in place), made on first use; the layer marked (not for
+    its own lidar rule: _short_put). An entry made on the rule takes a later other reason (replayed as that)."""
+    if reason != "lidar-rule":
+        _mark(st)
+    fa = st.setdefault("_faulty", {})
+    ent = fa.setdefault("rows", (Rows({}, {}, {}, False), reason))
+    if ent[1] == "lidar-rule" and reason != "lidar-rule":
+        fa["rows"] = ent = (ent[0], reason)
+    return ent[0]
 
 
 def _short_rows_get(st, part, idx):
@@ -936,7 +943,10 @@ def _raw_memo(feats):
             out = dict(memo)            # (replaced meanwhile: this making's rows the caller's alone)
         out.update(made)
         return out
-    d = _short_rows_entry(st, reason or "ordinary").raw    # (short: the short rows' dict, the shared ones added)
+    if reason is None:                  # (read short only: the entry's own reason, not "ordinary" over a rule entry)
+        ent = (st.get("_faulty") or {}).get("rows")
+        reason = ent[1] if ent is not None else "ordinary"
+    d = _short_rows_entry(st, reason).raw    # (short: the short rows' dict, the shared ones added)
     with _FACTS_LOCK:
         for i, r in list(memo.items()):
             d.setdefault(i, r)
@@ -1155,6 +1165,8 @@ def _cell_ranges(feats, load_only=False):
     """Every feature's raw and lengthened level ranges into feats' memos: from the shared facts, or (not load_only)
     made here and kept there."""
     st = feats.__dict__
+    if not load_only and st.get("_ranges_state") == "done":
+        return                          # (done stays done until invalidate pops it: no lock for a rule layer's reads)
     with _FACTS_LOCK:
         if st.get("_ranges_state") is not None:
             if load_only or st["_ranges_state"] != "loadable":
@@ -1220,7 +1232,7 @@ def _cell_ranges(feats, load_only=False):
     snap = _rows_snap(st)
     try:
         fast.require(664, "range_snapshot / range_todo")
-        with _making(st) as mkg:        # (one making: its rows shared only when it ends clean or on the layer's rule)
+        with _making(st) as mkg:        # (one making: its rows shared only when it ends clean)
             if adm is None:
                 rows = _raw_all(feats)
             else:
@@ -1248,7 +1260,7 @@ def _cell_ranges(feats, load_only=False):
                 for i, r in lvl_s.items():
                     snap.lvl.setdefault(i, r)
     else:
-        d = _short_rows_entry(st, reason).lvl     # (short: never published; the layer marked)
+        d = _short_rows_entry(st, reason).lvl     # (short: never published; the layer marked unless on its rule)
         for i, r in lvl_s.items():
             d.setdefault(i, r)
     if RANGE_OWNERS and not clean:     # (the layer's ranges made short: said on it before they
@@ -2182,28 +2194,29 @@ def _crosses(a, b):
 def _portal_roads(feats):
     """The ground parts of feats' PORTAL_CLASSES roads (road_specs(feats)) as float arrays with their bounds, in feature
     order, and their half widths: made once per layer for _clear_end (each tunnel end looked over every feature: 0.85 s
-    of 8 Midtown tiles)."""
+    of 8 Midtown tiles). Kept through _layer_memo (tq480: made short, e.g. on the layer's lidar rule, it replays)."""
     got = feats.__dict__.get("_portal_roads")
     if got is not None:
         return got
-    rs = road_specs(feats)
-    js, parts, hws, race = [], [], [], []
-    for j in range(len(feats)):
-        if rs[j] is None:
-            continue
-        is_race = racedig.ON and rs[j].cls == "raceway"       # (a portal off a racetrack's band: racedig)
-        if rs[j].cls not in PORTAL_CLASSES and not is_race:
-            continue
-        for g in ground_parts(feats, j):
-            js.append(j)
-            parts.append(np.asarray(g, np.float64))
-            hws.append(rs[j].width / 2 + (racedig.BAND_MARGIN_M if is_race else 0.0))
-            race.append(is_race)
-    bb = np.array([(g[:, 0].min(), g[:, 0].max(), g[:, 1].min(), g[:, 1].max()) for g in parts]).reshape(-1, 4)
-    idx = {"j": np.asarray(js, np.int64), "parts": parts, "minx": bb[:, 0], "maxx": bb[:, 1], "miny": bb[:, 2],
-           "maxy": bb[:, 3], "hw": hws, "race": race}
-    feats.__dict__["_portal_roads"] = idx
-    return idx
+
+    def make():
+        rs = road_specs(feats)
+        js, parts, hws, race = [], [], [], []
+        for j in range(len(feats)):
+            if rs[j] is None:
+                continue
+            is_race = racedig.ON and rs[j].cls == "raceway"       # (a portal off a racetrack's band: racedig)
+            if rs[j].cls not in PORTAL_CLASSES and not is_race:
+                continue
+            for g in ground_parts(feats, j):
+                js.append(j)
+                parts.append(np.asarray(g, np.float64))
+                hws.append(rs[j].width / 2 + (racedig.BAND_MARGIN_M if is_race else 0.0))
+                race.append(is_race)
+        bb = np.array([(g[:, 0].min(), g[:, 0].max(), g[:, 1].min(), g[:, 1].max()) for g in parts]).reshape(-1, 4)
+        return {"j": np.asarray(js, np.int64), "parts": parts, "minx": bb[:, 0], "maxx": bb[:, 1], "miny": bb[:, 2],
+                "maxy": bb[:, 3], "hw": hws, "race": race}
+    return _layer_memo(feats, "_portal_roads", make)
 
 
 def _clear_end(feats, i, ring, at_start, half, race_only=False):

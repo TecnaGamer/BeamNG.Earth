@@ -3,12 +3,17 @@ written: py_compile only). SameLayerRace is tq456's repro (~/bnge-tests/tq456wt/
 copied as it is; the rest: a loader's payload over a short lazy row (memory, cellfacts, run file), a rule file over
 answer rows, the four memos' second reader after a faulted making, no cascade from a marked layer's clean rows, the
 mark's age-out, and the mark shared by a join copy."""
+import copy
 import json
+import math
 import os
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from unittest import mock
+
+import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
@@ -329,6 +334,94 @@ class MarkedLayer(Base):
         self.assertIsNot(c, f)
         roads._mark(f.__dict__)                         # (marked after the copy)
         self.assertTrue(roads._marked(c.__dict__), "the copy shares the source's mark")
+
+
+class RuleRowsJoinCopy(Base):
+    """tq480 P1 a (Codex C1+ review): a join copy made while the owner waits for the lidar shares the Rows snapshot
+    but not the _lidar_rule flag; rows the owner builds on the rule must not go into that snapshot (FAILS on
+    77d8d3b03: _ROWS_OK shared them, the copy read them clean and kept bridge_specs under its cell's key)."""
+
+    def test_copy_in_the_lidar_wait(self):
+        lay = gk.far_layer(gk.FarMd(clean_east()))
+        st = lay.__dict__
+        box = {}
+
+        def rule(f):
+            if "c" not in box:
+                st.setdefault("_bnge_short", [None])    # (mapdata._joined: the mark's holder before the copy)
+                box["c"] = copy.copy(f)                 # (a rails-only join's copy, made inside the lidar wait)
+            f.__dict__["_lidar_rule"] = True            # (gap_answers: None for the cell, the rule)
+            revisit.fault(lidar=True)
+            return {}
+
+        with mock.patch.object(roads, "LIDAR_GAPS_ON", True), mock.patch.object(roads, "_lidar_answers", rule):
+            roads._cell_ranges(lay)
+            c = box["c"]
+            self.assertIs(c.__dict__.get("_rows"), st["_rows"], "the fixture: the copy shares the snapshot")
+            self.assertNotIn("_lidar_rule", c.__dict__, "the fixture: the copy was made before the flag")
+            self.assertEqual(dict(st["_rows"].lvl), {}, "rows built on the rule are not in the shared snapshot")
+            self.assertFalse(roads._marked(st), "D1: the layer's own lidar rule does not mark it")
+            with revisit.scope() as b:
+                roads.level_ranges(lay, 0, _home=False)
+            self.assertGreater(b.lidar, 0, "the layer's own reader replays the rule")
+            self.assertEqual(b.n, 0, "as a lidar fault only (D1)")
+            mk = roads._ranges_mem_key(c.__dict__, "_bridge_specs")
+            self.assertIsNotNone(mk, "the fixture: the copy has a facts key (unmarked, unflagged)")
+            with revisit.scope() as b2:
+                roads.bridge_specs(c)
+            self.assertFalse(revisit.saveable(b2), "the copy's bridge_specs read rows built on the rule as clean")
+            self.assertNotIn(mk, roads._FACTS_MEM, "bridge_specs built on the rule kept under the copy's cell key")
+            with revisit.scope() as b3:
+                roads._level_memo(c, [0])
+            self.assertGreater(b3.lidar, 0, "the copy's level rows read with the rule's fault")
+
+
+class PortalIndexReplay(Base):
+    """tq480 P1 b (Codex C1+ review): _portal_roads made on the layer's lidar rule (no mark: deviation 1) must replay
+    its fault, so a second tunnel's tunnel+ (its ranges clean from a home copy) is not published clean (FAILS on
+    77d8d3b03: the index was stored on the layer with no gate)."""
+
+    def short_index(self):
+        lay = gk.far_layer(gk.FarMd(clean_east()))
+        st = lay.__dict__
+        st["_lidar_rule"] = True
+        real = roads.road_specs
+
+        def specs(*a, **k):
+            revisit.fault(lidar=True)               # (a crossing road's ground parts built on the rule)
+            return real(*a, **k)
+
+        with mock.patch.object(roads, "road_specs", specs):
+            with revisit.scope() as b1:
+                roads._portal_roads(lay)
+        self.assertGreater(b1.lidar, 0, "the fixture: the index was made on the rule")
+        return lay, st
+
+    def test_replay(self):
+        lay, st = self.short_index()
+        with revisit.scope() as b2:
+            roads._portal_roads(lay)
+        self.assertGreater(b2.lidar, 0, "the second reader of the index replays the rule")
+        self.assertNotIn("_portal_roads", st, "an index made on the rule is not kept as clean")
+        self.assertFalse(roads._marked(st), "D1: the layer's own lidar rule does not mark it")
+
+    def test_second_tunnel(self):
+        lay, st = self.short_index()
+        i = 0
+        lon, lat = (float(v) for v in lay.lonlat[0])
+        ring = np.array([(lon, lat), (lon + 40.0 / (111320.0 * math.cos(math.radians(lat))), lat)])   # (an underpass)
+        real_pbl = roads._parts_by_level
+
+        def pbl(f, j, want, *a, **k):               # (its tunnel range clean: a home copy's)
+            return [ring] if (j, want) == (i, "tunnel") else real_pbl(f, j, want, *a, **k)
+
+        spec = SimpleNamespace(width=7.0)
+        with mock.patch.object(roads, "_parts_by_level", pbl), \
+                mock.patch.object(roads, "tunnel_specs", lambda f: [spec] * len(f)):
+            with revisit.scope() as b:
+                roads.tunnel_parts(lay, i)
+        self.assertFalse(revisit.saveable(b), "a tunnel+ made on the short portal index read as clean")
+        self.assertNotIn((i, "tunnel+"), st.get("_parts_by_level", {}), "a tunnel+ made on it published clean")
 
 
 if __name__ == "__main__":
