@@ -12,6 +12,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Drive lanes inside bus stations are now drawn at the width and surface the map gives them, so they may look narrower than before. In return, bridges, road heights and road paint near bus stations should no longer depend on the order the game happened to build the area in. Not a full fix: the station yard itself can still differ between loads.
 - With road grading on (the default), the saved road plans of a tunnel that passes under a bus station (the ones shared in multiplayer and in downloaded areas) should no longer depend on whether the station was built before the tunnel. Not a full fix: the tunnel's own model near a station can still differ between loads. Not seen in a game yet; found in a code review. Where a station's yard was levelled over a tunnel, the tunnel's roof may now show through the ground there.
 - Rarely, the road heights near a bridge, planned while part of the map data read for it had failed, could be kept as complete; this should be less likely now, and affected roads may be planned again once after the update. Some rare differences at deck edges may remain. Not seen in a game yet; found in a code review.
+- May fix tunnels, bridges or underpasses near the edge of a map-data cell going missing or ending up on the wrong road after a map-data download failed or was slow; that area is now made again once the data is available.
+- May fix flat sea-level ground near the poles staying after a polar elevation file failed to download; it is now fetched again on a later visit.
 
 ### Behind the scenes
 - A diagnostic that is only active under BNGE_JOBTRACE should now report when road data that was incomplete is reused for a later result. It changes nothing in the world.
