@@ -64,11 +64,13 @@ _orphan_sites = {}
 class Build:
     """One build's faults (scope / begin): fault() in the thread it runs in and in the pool tasks it submitted or whose
     results it took (task). complete: none, and no fault of the process's (an uncovered thread's) meanwhile, and
-    nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then."""
-    __slots__ = ("n", "lidar", "orphans0", "sites", "until")
+    nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then. local: a
+    memo's own scope (scope(local=True)), no build: it holds back no fault of the process's (_uncovered)."""
+    __slots__ = ("n", "lidar", "orphans0", "sites", "until", "local")
 
     def __init__(self):
         self.n = self.lidar = 0
+        self.local = False
         self.orphans0 = _orphans[0]
         self.sites = {} if SITES else None
         self.until = None
@@ -190,11 +192,17 @@ def received(obj):
 
 
 class scope:
-    """with scope() as b: a build's scope (begin / end); b.complete after it."""
-    __slots__ = ("b",)
+    """with scope() as b: a build's scope (begin / end); b.complete after it. local=True: a memo's own scope round
+    a read it keeps only when whole (tunnellids, tq433): it counts the faults, but in a thread no build scope covers
+    they are still the process's at once, as with no scope (_uncovered)."""
+    __slots__ = ("b", "local")
+
+    def __init__(self, local=False):
+        self.local = local
 
     def __enter__(self):
         self.b = begin()
+        self.b.local = self.local
         return self.b
 
     def __exit__(self, *exc):
@@ -212,6 +220,11 @@ def _site():
             out.append(f"{name}.{f.f_code.co_name}")
         f = f.f_back
     return "<".join(out) or "?"
+
+
+def _uncovered(st):
+    """No build scope covers this thread: none open, or only memos' own (scope(local=True))."""
+    return not st or all(getattr(b, "local", False) for b in st)
 
 
 def fault(lidar=False, here=False):
@@ -235,7 +248,7 @@ def fault(lidar=False, here=False):
                 b.n += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
-    elif not (lidar or here):
+    if not (lidar or here) and _uncovered(st):
         _orphans[0] += 1
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())
@@ -265,7 +278,7 @@ def expires(until):
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
     carry the time)."""
     st = getattr(_tl, "stack", None)
-    if not st:
+    if _uncovered(st):
         fault()
         return
     for b in st:

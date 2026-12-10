@@ -266,6 +266,96 @@ class FaultedBuildTest(unittest.TestCase):
         self.assertEqual(len(md.calls), n, "served from the memo")
 
 
+class _HookMd:
+    """mapdata stand-in whose read runs read(key) (the fault it says), then hands the roads layer."""
+    def __init__(self, f, read):
+        self.f, self.read = f, read
+
+    def cell(self, key, layers=None, kind=None):
+        self.read(key)
+        return _Cell(self.f)
+
+
+class FaultReportTest(unittest.TestCase):
+    """tq433 (Codex impl P2, P3): the lids' own scope must not hold back the faults of a caller no scope covers (the
+    process's at once, as with no scope: another thread's build running meanwhile is not kept), and a fault said in a
+    pool task the build hands work to is the build's (not kept) and its scoped asker's."""
+
+    def setUp(self):
+        FaultedBuildTest.setUp(self)
+        self.lids_key = "k"
+
+    ll = LidsApplyTest.ll
+
+    def test_an_unscoped_callers_fault_is_the_processs_at_once(self):
+        import threading
+        import revisit
+        faulted, go = threading.Event(), threading.Event()
+
+        def read(key):
+            revisit.fault()             # (an ordinary fault, the build goes on)
+            faulted.set()
+            self.assertTrue(go.wait(10))
+        lids = tunnellids.Lids(_HookMd(self.f, read), self.raw)
+        a = threading.Thread(target=lambda: lids._cell(mapcells_key()))
+        with revisit.scope() as other:  # (thread B's build, running while A builds the cell)
+            a.start()
+            self.assertTrue(faulted.wait(10))
+            saved = revisit.saveable(other)
+            go.set()
+        a.join(10)
+        self.assertFalse(saved, "the fault reached the process at once")
+        self.assertEqual(len(lids.cells), 0)
+
+    def test_an_unscoped_callers_here_fault_stays_its_own(self):
+        import threading
+        import revisit
+        faulted, go = threading.Event(), threading.Event()
+
+        def read(key):
+            revisit.fault(here=True)    # (said where read: nothing else read it, as with no scope)
+            faulted.set()
+            self.assertTrue(go.wait(10))
+        lids = tunnellids.Lids(_HookMd(self.f, read), self.raw)
+        a = threading.Thread(target=lambda: lids._cell(mapcells_key()))
+        with revisit.scope() as other:
+            a.start()
+            self.assertTrue(faulted.wait(10))
+            go.set()
+            a.join(10)
+        self.assertTrue(revisit.saveable(other), "a here fault of an uncovered thread is no one else's")
+        self.assertEqual(len(lids.cells), 0, "but the lids built on it are not kept")
+
+    def _pool_read(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import revisit
+        pool = ThreadPoolExecutor(1)
+        self.addCleanup(pool.shutdown)
+
+        def read(key):
+            fn, own = revisit.task(lambda: revisit.fault(here=True))   # (a load in the pool, as dem / mapdata's)
+            revisit.bind(pool.submit(fn), own).result()
+        return read
+
+    def test_a_pool_tasks_fault_is_the_builds_and_its_askers(self):
+        import revisit
+        lids = tunnellids.Lids(_HookMd(self.f, self._pool_read()), self.raw)
+        with revisit.scope() as asker:
+            lids._cell(mapcells_key())
+        self.assertFalse(revisit.saveable(asker))
+        self.assertEqual(len(lids.cells), 0)
+
+    def test_a_pool_tasks_fault_unscoped_is_not_kept(self):
+        lids = tunnellids.Lids(_HookMd(self.f, self._pool_read()), self.raw)
+        lids._cell(mapcells_key())
+        self.assertEqual(len(lids.cells), 0)
+
+
+def mapcells_key():
+    import mapcells
+    return mapcells.CellKey(mapcells.ZOOM, 100, 100)
+
+
 class OneBuildTest(unittest.TestCase):
     def test_two_askers_of_a_cell_build_it_once(self):
         import threading
