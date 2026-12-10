@@ -459,17 +459,25 @@ def once_wait(wait_fn, lock, *a, trace=None):
     holder; the analysis joins its later "plan" record by cell), local (built here without the lock), or the
     exception's name. The lock file itself is never opened here (on Windows a reader blocks its holder's release).
     trace "plan" (plancache.claim): also the job's plan wait (_plan_wait), up to the start of the look that gave the
-    result or followed the lock's taking (a[0] is ready: wrapped to note when it starts, called as it is)."""
+    result or followed the lock's taking (a[0] is ready: wrapped to note when it starts, called as it is), and only
+    once it waited for another holder (a[3] is on_wait, called by xproc only after a take failed: wrapped to note it;
+    a lock taken at the first try, however slowly, is no wait)."""
     t0 = time.monotonic()
     out = "?"
     look = [None]           # (monotonic s the last look began)
-    if trace == "plan" and a and callable(a[0]):
-        ready = a[0]
+    held = [False]          # (another holder was waited for: on_wait called)
+    if trace == "plan" and len(a) > 3 and callable(a[0]):
+        ready, on_wait = a[0], a[3]
 
         def looked():
             look[0] = time.monotonic()
             return ready()
-        a = (looked,) + a[1:]
+
+        def waiting():
+            held[0] = True
+            if on_wait is not None:
+                on_wait()
+        a = (looked,) + a[1:3] + (waiting,) + a[4:]
     try:
         r = wait_fn(lock, *a)
         try:
@@ -487,7 +495,7 @@ def once_wait(wait_fn, lock, *a, trace=None):
             wait(lk, t1 - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
                  cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
                  outcome=out)     # (a: ready, wait_s, kind, ...)
-            if trace == "plan":
+            if trace == "plan" and held[0]:
                 # (came / mine: the last look was the result's read or the one right after taking the lock: not a
                 # wait for another planner. local: a wait given up, to its end)
                 tb = look[0]

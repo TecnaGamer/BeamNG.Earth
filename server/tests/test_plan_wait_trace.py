@@ -153,6 +153,8 @@ class PlanWaitTest(unittest.TestCase):
         self.clock.t = t0
 
         def wait_fn(lock, *a):
+            if a[3] is not None:
+                a[3]()          # (as xproc._once_wait: on_wait once a take failed, another holder waited for)
             if during is not None:
                 during()
             self.clock.t = t1
@@ -229,6 +231,16 @@ class PlanWaitTest(unittest.TestCase):
             self.clock.t += 5.0         # (a 5 s read once the lock is ours)
             return "plans"
         rec = self.job(lambda *a: self.assertEqual(self.claim(lock, ready), ("plans", False)))
+        self.assertEqual((rec["plan_wait"], rec["plan_waits"]), (0.0, 0))
+
+    def test_slow_first_take_is_no_wait(self):
+        """Codex S0 round 2 P2: the lock taken at the first try, slowly (0.2 s), no other planner seen: nothing booked."""
+        lock = self.lockpath("plans", "run-1", "r10", "abc9", "14_1_2.npz.lock")
+
+        def take(lock, kind):
+            self.clock.t += 0.2
+            return True
+        rec = self.job(lambda *a: self.assertEqual(self.claim(lock, lambda: None, take), (None, True)))
         self.assertEqual((rec["plan_wait"], rec["plan_waits"]), (0.0, 0))
 
     def test_contended_claim_counts_until_the_lock(self):
