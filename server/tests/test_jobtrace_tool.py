@@ -395,6 +395,31 @@ class PoolThreadsTest(unittest.TestCase):
         self.assertNotIn("pool_threads", jt.analyse(sorted(scenario(), key=lambda r: r["t"])).get("cpu", {}))
 
 
+class MapStatsTest(unittest.TestCase):
+    def test_last_mapstats_of_each_pid_in_a_line(self):
+        """tq473: one "map layers" line per process from its last "mapstats" record; a trace without them has none."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("mapstats", 200, 5.0, 40, why="sample", md={"loads": 1, "memory_hits": 1}, dec={"roads": 1}),
+            rec("mapstats", 200, 9.5, 41, why="exit", md={"loads": 30, "memory_hits": 900, "coalesced": 4,
+                                                         "stand_in_hits": 2, "load_s": 1.5, "decode_s": 6.25},
+                dec={"roads": 25, "water": 5}, cells={"roads": 9, "water": 5}, capped={"roads": 1},
+                rlc={"loads": 20, "load_s": 1.0, "bytes": 5}, shed=3)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        m = a["mapstats"]["200"]
+        self.assertEqual((m["why"], m["loads"], m["memory_hits"], m["coalesced"], m["stand_in_hits"]),
+                         ("exit", 30, 900, 4, 2))
+        self.assertEqual((m["decodes"], m["cells"], m["capped"], m["sheds"]),
+                         ({"roads": 25, "water": 5}, {"roads": 9, "water": 5}, ["roads"], 3))
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("map layers pid 200: loads 30 / memory hits 900 / coalesced 4 / stand-ins 2, load 1.5 s decode "
+                      "6.2 s, decodes 30 (roads 25), distinct cells 14 (roads 9, capped roads), roads cache loads 20, "
+                      "sheds 3", text)
+        json.dumps(a)
+        self.assertNotIn("mapstats", jt.analyse(sorted(scenario(), key=lambda r: r["t"])))
+
+
 class ReconcileFixesTest(unittest.TestCase):
     """Codex r384 P2 (tools): slot-first matching, open dispatches in the matching, a run with no dispatch, the parked
     union over the job's process, the holder join by lock folder, short geotiles by part."""

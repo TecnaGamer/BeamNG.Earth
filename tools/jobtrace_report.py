@@ -469,7 +469,7 @@ def analyse(recs, top=20):
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
             "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
-            "admit": _admit(recs), **_cpu(recs), **_short(recs), **_wfs(recs), **_netfaults(recs)}
+            "admit": _admit(recs), **_cpu(recs), **_short(recs), **_mapstats(recs), **_wfs(recs), **_netfaults(recs)}
 
 
 def _short(recs):
@@ -499,6 +499,30 @@ def _short(recs):
         "sheds": len(sheds), "sheds_during_plan": sum(1 for r in sheds if r.get("during_plan")),
         "sheds_plan_cells": sorted({str(c) for r in sheds for c in (r.get("during_plan") or ())})[:20],
         "first_short": fs}}
+
+
+def _mapstats(recs):
+    """tq473 (absent when the trace has no "mapstats" record): {"mapstats": {pid: the process's last record's counts:
+    layer loads, memory hits, coalesced, stand-in hits, load_s, decode_s, decodes and distinct cells by layer kind,
+    the roads layer cache's loads, the sheds so far}}, from each process's last record (by time, then seq)."""
+    last = {}
+    for r in recs:
+        if r.get("ev") == "mapstats":
+            k = r.get("pid")
+            if k not in last or (r.get("t", 0), r.get("seq", 0)) >= (last[k].get("t", 0), last[k].get("seq", 0)):
+                last[k] = r
+    if not last:
+        return {}
+    out = {}
+    for pid, r in sorted(last.items(), key=lambda kv: str(kv[0])):
+        md = r.get("md") or {}
+        out[str(pid)] = {"why": r.get("why"), "loads": md.get("loads", 0), "memory_hits": md.get("memory_hits", 0),
+                         "coalesced": md.get("coalesced", 0), "stand_in_hits": md.get("stand_in_hits", 0),
+                         "load_s": md.get("load_s", 0.0), "decode_s": md.get("decode_s", 0.0),
+                         "decodes": r.get("dec") or {}, "cells": r.get("cells") or {},
+                         "capped": sorted(r.get("capped") or {}), "rlc": r.get("rlc") or {},
+                         "cip": r.get("cip") or {}, "sheds": r.get("shed", 0)}
+    return {"mapstats": out}
 
 
 def _wfs(recs, top=10):
@@ -833,6 +857,13 @@ def _print(run, a, out=sys.stdout):
         if fs is not None:
             w(f"    first short plan: {fs['cell']} pid {fs['pid']} ({fs['short']}), sites {fs['sites']}"
               + (f" and {fs['sites_rest']} more faults at other sites" if fs.get("sites_rest") else "") + "\n")
+    for pid, m in (a.get("mapstats") or {}).items():
+        w(f"  map layers pid {pid}: loads {m['loads']} / memory hits {m['memory_hits']} / coalesced {m['coalesced']} / "
+          f"stand-ins {m['stand_in_hits']}, load {m['load_s']:.1f} s decode {m['decode_s']:.1f} s, decodes "
+          f"{sum(m['decodes'].values())} (roads {m['decodes'].get('roads', 0)}), distinct cells "
+          f"{sum(m['cells'].values())} (roads {m['cells'].get('roads', 0)}"
+          f"{', capped ' + ','.join(m['capped']) if m['capped'] else ''}), roads cache loads "
+          f"{(m['rlc'] or {}).get('loads', 0)}, sheds {m['sheds']}\n")
     wf = a.get("roadz_wfs")
     if wf:
         st, sr = wf["slowest_attempt"], wf["slowest_request"]

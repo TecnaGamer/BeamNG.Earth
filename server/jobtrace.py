@@ -118,6 +118,7 @@ def _start():
         _redact_roots()         # (the stack dumps' prefixes made now: none of it in a watchdog's dump, stacks_more)
         import atexit
         atexit.register(flush)
+        atexit.register(mapstats, "exit")   # (after flush's: atexit runs last-in first, so this one is written first)
     except Exception as e:      # (a diagnostic: never the server's failure)
         log.warning("job trace off: %s: %s", type(e).__name__, e)
 
@@ -1187,8 +1188,12 @@ def _tick_loop():
     once the writer is off (its cap reached)."""
     s = _Sampler()
     due = 0.0
+    ms_due = time.monotonic() + MS_EVERY_S
     while True:
         try:
+            if time.monotonic() >= ms_due:
+                ms_due = time.monotonic() + MS_EVERY_S
+                mapstats("sample")
             c = _tick["census"]
             if c is not None and time.monotonic() >= due:
                 due = time.monotonic() + c[1]
@@ -1539,6 +1544,106 @@ def shed(what, mb=None):
     try:
         emit("shed", what=str(what)[:60], mb=round(float(mb), 1) if mb is not None else None,
              during_plan=open_cells())
+    except Exception:
+        pass
+
+
+# ---- (tq473) "mapstats": what this process's map-data layers did, counts only (no keys, paths, hosts or urls): one
+# record when the process sheds (mapdata.clear_memory, before it clears), every MS_EVERY_S from the tick thread and
+# at exit. The layer decodes and the distinct (cell, layer) pairs decoded are counted here (ms_decoded, only with the
+# trace on); the rest is read from counters the process keeps anyway (MapData.cell_stats, cip Reader.stats).
+
+MS_EVERY_S = 30.0
+MS_CELLS_CAP = 4096             # (distinct cells kept per layer kind: past it the count stops and "capped" is 1)
+MS_KINDS = frozenset(("roads", "connectors", "buildings", "water", "land_use", "infrastructure", "building_parts",
+                      "places", "road_routes", "town_areas", "town_points", "hoods", "land", "bathymetry",
+                      "landcover", "canopy"))
+_ms_lock = threading.Lock()
+_ms = {"dec": {}, "cells": {}, "capped": set(), "rlc": [0, 0.0, 0]}   # (the roads layer cache: loads, seconds, bytes)
+_ms_mapdata = []                # (weakrefs to this process's MapData instances)
+
+
+def ms_kind(layer):
+    layer = str(layer)
+    return layer if layer in MS_KINDS else "other"
+
+
+def ms_add(md):
+    """(MapData.__init__, trace on) this instance's counters go into the process's mapstats."""
+    try:
+        import weakref
+        with _ms_lock:
+            _ms_mapdata.append(weakref.ref(md))
+    except Exception:
+        pass
+
+
+def ms_decoded(layer, cell):
+    """(trace on) one layer of one cell decoded: counted by kind, the distinct cells kept up to MS_CELLS_CAP."""
+    try:
+        kind = ms_kind(layer)
+        with _ms_lock:
+            _ms["dec"][kind] = _ms["dec"].get(kind, 0) + 1
+            seen = _ms["cells"].setdefault(kind, set())
+            if len(seen) < MS_CELLS_CAP:
+                seen.add(str(cell))
+            elif str(cell) not in seen:
+                _ms["capped"].add(kind)
+    except Exception:
+        pass
+
+
+def ms_rlc(secs, nbytes):
+    """(trace on) one roads layer read from roadlayercache: seconds and the layer's bytes."""
+    try:
+        with _ms_lock:
+            r = _ms["rlc"]
+            r[0] += 1
+            r[1] += secs
+            r[2] += int(nbytes)
+    except Exception:
+        pass
+
+
+def _ms_round(d):
+    return {k: (round(v, 3) if isinstance(v, float) else v) for k, v in d.items()}
+
+
+def mapstats(why):
+    """The "mapstats" record (why: shed, sample or exit). Nothing is built or written with the trace off."""
+    if not ON:
+        return
+    try:
+        md = {}
+        with _ms_lock:
+            refs = list(_ms_mapdata)
+            dec, cells = dict(_ms["dec"]), {k: len(v) for k, v in _ms["cells"].items()}
+            capped, rlc = {k: 1 for k in _ms["capped"]}, list(_ms["rlc"])
+        for r in refs:
+            m = r()
+            if m is None:
+                continue
+            try:
+                for k, v in m.cell_stats().items():
+                    md[k] = md.get(k, 0) + v
+            except Exception:
+                pass
+        f = {"why": str(why)[:16], "md": _ms_round(md), "dec": dec, "cells": cells,
+             "rlc": {"loads": rlc[0], "load_s": round(rlc[1], 3), "bytes": rlc[2]}}
+        if capped:
+            f["capped"] = capped
+        b = sys.modules.get("budget")
+        if b is not None:
+            f["shed"] = int(getattr(b, "shed_count", 0))
+        c = sys.modules.get("cip")
+        if c is not None:
+            tot = {}
+            for r in list(getattr(c, "_READERS", {}).values()):
+                for k, v in r.stats.items():
+                    tot[k] = tot.get(k, 0) + v
+            if tot:
+                f["cip"] = _ms_round(tot)
+        emit("mapstats", **f)
     except Exception:
         pass
 

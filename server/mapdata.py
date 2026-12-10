@@ -590,6 +590,8 @@ class MapData:
         self._mem_lock = threading.Lock()
         self._loading = {}                 # (cell, layer) -> shared Future, including decode; guarded by _mem_lock
         self._cell_stats = dict(memory_hits=0, loads=0, coalesced=0, wait_s=0.0, load_s=0.0, decode_s=0.0)
+        if jobtrace.ON:                 # (BNGE_JOBTRACE, tq473: this instance's counters go into "mapstats")
+            jobtrace.ms_add(self)
         self._slim = OrderedDict()          # cell -> (slim places, bytes): places_slim's LRU (PLACES_SLIM_MB)
         self._slim_bytes = 0
         self._slim_locks = [threading.Lock() for _ in range(16)]    # (one thread makes a cell's)
@@ -2032,6 +2034,8 @@ class MapData:
             with self._mem_lock:
                 self._cell_stats["load_s"] += t1 - t0
                 self._cell_stats["decode_s"] += time.perf_counter() - t1
+            if jobtrace.ON:
+                jobtrace.ms_decoded(layer, key)
             return entry, hit, t1 - t0
         finally:
             # Errors are shared by current waiters; a later request can retry. An evicted result
@@ -2210,6 +2214,8 @@ class MapData:
 
     def clear_memory(self):
         """Drop the decoded layers kept in memory (budget.maybe_shed); the cells load again from disk when asked."""
+        if jobtrace.ON:                 # (tq473: the counters as they stand before the drop)
+            jobtrace.mapstats("shed")
         with self._mem_lock:
             self._mem.clear()
             self._mem_bytes = 0
