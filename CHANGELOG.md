@@ -5,6 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Fixed
+- Tunnel entrance heights near a bridge should no longer depend on the order the places around them are built in, or on whether they come from a saved area. Roads near such tunnel entrances are planned again once. Some differences at tunnel entrances may remain.
 - Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
 - Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.
 - In Germany, a drive lane inside a bus station should now get the same road surface every time, instead of sometimes taking the surveyed surface (for example cobbles) and sometimes not, depending on what else was built first. German road details are worked out again once. Not seen in a game yet; found in a code review.
