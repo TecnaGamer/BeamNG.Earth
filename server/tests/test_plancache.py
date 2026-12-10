@@ -197,6 +197,107 @@ class PlanCacheTest(unittest.TestCase):
         self.assertEqual(os.listdir(root), ["new"], "a run still writing (its newest folder) is kept")
 
 
+class ShortStatusRaceTest(unittest.TestCase):
+    """(tq431) A cell's plans made short of something are replaced in the run's folder by complete ones (a late try):
+    a reader never takes the old short plans as complete. The order of store's steps is forced by a hook on its
+    os.replace (no sleeps): a reader runs exactly between them."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.w = plancache.PlanCache(self.dir, "s")
+
+    @staticmethod
+    def plans(z):
+        return [("f1", grading.Plan(np.array([[0.0, 0.0], [10.0, 0.0]]), np.full(2, float(z)), 3.0))]
+
+    def store(self, z, persist):
+        return self.w.store(KEY, self.plans(z), [], [], [], persist=persist)
+
+    @staticmethod
+    def read(cache):
+        """(z of the plans load read, is_short, known_complete), or None."""
+        got = cache.load(KEY)
+        if got is None:
+            return None
+        return float(got[0][0][1].z[0]), cache.is_short(KEY), cache.known_complete(KEY)
+
+    def around_replace(self, before=None, after=None, fail=False):
+        """A patch of os.replace: before / after run around the replace of the cell's plan file (fail: it raises)."""
+        real = os.replace
+        path = self.w._path(KEY)
+
+        def hooked(src, dst):
+            if dst != path:
+                return real(src, dst)
+            if before is not None:
+                before()
+            if fail:
+                raise PermissionError("the plan file is held open (Windows)")
+            real(src, dst)
+            if after is not None:
+                after()
+        return mock.patch.object(plancache.os, "replace", hooked)
+
+    def test_a_reader_between_the_steps_of_a_complete_store_never_reads_the_old_short_plans_complete(self):
+        """T1 (Codex's repro, tq428 codex-diff4): a short 50 m plan, then a clean 10 m store; a fresh (late) reader and
+        a plain one read just before and just after its replace. Each reads nothing, the new plans, or the old ones
+        short: never the old 50 m plans as complete."""
+        self.store(50.0, persist=False)
+        fresh = plancache.PlanCache(self.dir, "s")
+        fresh.fresh = True
+        seen = []
+
+        def look():
+            seen.append((self.read(fresh), self.read(plancache.PlanCache(self.dir, "s"))))
+        with self.around_replace(before=look, after=look):
+            self.assertTrue(self.store(10.0, persist=True))
+        self.assertEqual(len(seen), 2)
+        for got in (g for pair in seen for g in pair):
+            if got is not None and got[0] == 50.0:
+                self.assertTrue(got[1], f"the old short plans read as not short: {seen}")
+                self.assertFalse(got[2], f"the old short plans read as known complete: {seen}")
+        self.assertEqual(self.read(plancache.PlanCache(self.dir, "s")), (10.0, False, True), "then: the new plans")
+
+    def test_is_short_answers_for_the_plans_load_read(self):
+        """T2: is_short / known_complete answer for the plans this thread's load read, by the ".short" marker as it was
+        BEFORE the file was opened: a complete store after the load, or between the marker's check and the file's
+        open, does not make short plans read complete."""
+        self.store(50.0, persist=False)
+        r = plancache.PlanCache(self.dir, "s")
+        self.assertEqual(r.load(KEY)[0][0][1].z[0], 50.0)
+        self.store(10.0, persist=True)
+        self.assertTrue(r.is_short(KEY), "the short plans it read")
+        self.assertFalse(r.known_complete(KEY))
+        # (the marker seen, then a complete store, then the file opened: the status seen before the open stands)
+        self.store(50.0, persist=False)
+        q = plancache.PlanCache(self.dir, "s")
+        real = np.load
+        once = []
+
+        def load(*a, **k):
+            if not once:
+                once.append(1)
+                self.store(10.0, persist=True)
+            return real(*a, **k)
+        with mock.patch.object(plancache.np, "load", load):
+            got = self.read(q)
+        self.assertEqual(once, [1])
+        self.assertEqual(got, (10.0, True, False), "read short: its marker was there when load looked")
+
+    def test_a_failed_complete_replace_leaves_the_old_short_plans_short(self):
+        """T3: a complete store whose replace fails (a reader holds the file on Windows; a process killed there) leaves
+        the old short plans, and a new reader reads them short."""
+        self.store(50.0, persist=False)
+        with self.around_replace(fail=True):
+            self.assertFalse(self.store(10.0, persist=True))
+        self.assertTrue(os.path.exists(self.w._path(KEY) + ".short"))
+        self.assertEqual(self.read(plancache.PlanCache(self.dir, "s")), (50.0, True, False))
+        fresh = plancache.PlanCache(self.dir, "s")
+        fresh.fresh = True
+        self.assertIsNone(fresh.load(KEY), "a late retry's reader does not read them")
+
+
 class PortalStageTest(unittest.TestCase):
     """(t1k) A tunnel's portals are graded by its cells' road stage alone (grading._Planner._cell_road_plans), the same
     whether those cells are planned yet, here, in another process (the run's plan cache) or in an earlier run (the
