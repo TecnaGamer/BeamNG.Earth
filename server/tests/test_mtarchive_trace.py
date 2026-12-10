@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import threading
+import time as _real_time
 import types
 import unittest
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -48,7 +49,7 @@ class _Region:
         with self._lock:
             self.reads.append(a)
         if a != 0 and self.gate is not None:
-            self.gate.wait(10)
+            self.gate.wait(60)
         if a in self.fail:
             raise self.fail[a]
         return bytes(self.blob[a:b])
@@ -86,7 +87,7 @@ def stub_ranges():
 
 
 def expected():
-    return dict(TILES, **{GONE: None})
+    return {**TILES, GONE: None}
 
 
 class FakeEf:
@@ -219,33 +220,71 @@ print("ok")
         self.assertEqual(r.stdout.split()[-1], "ok")
 
 
+HOLD_S = 0.25      # s the fake clock moves while the calling thread is inside its first future wait
+
+
+class _Clock:
+    """jobtrace's time module with perf_counter (the helper waits' clock) a fake one the test moves; the rest real."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def perf_counter(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(_real_time, name)
+
+
 class OnTest(unittest.TestCase):
-    """The trace on with a fake writer (no native module, no file)."""
+    """The trace on with a fake writer (no native module, no file) and a fake wait clock: no real sleep is measured.
+    The held reads are released only once the calling thread has entered its first future wait (jobtrace._into, which
+    fut_result calls only for a future not done), so every run has exactly one HOLD_S wait whatever the machine's
+    load; the later futures' waits (if any) last 0 fake s, under BLOCK_REC_S."""
 
     def setUp(self):
         self.ef = FakeEf()
+        self.clock = _Clock()
         for p in (mock.patch.object(jobtrace, "ON", True), mock.patch.object(jobtrace, "_ef", self.ef),
                   mock.patch.dict(jobtrace._windows, clear=True), mock.patch.dict(jobtrace._waiting, clear=True),
                   mock.patch.object(jobtrace, "_tick_loop", lambda: None),
-                  mock.patch.dict(jobtrace._tick, pid=None, thread=None, census=None), stub_ranges()):
+                  mock.patch.dict(jobtrace._tick, pid=None, thread=None, census=None), stub_ranges(),
+                  mock.patch.object(jobtrace, "time", self.clock)):
             p.start()
             self.addCleanup(p.stop)
 
-    def _fetch(self, region, pool=None, window=True, delay=0.15):
-        """Fetch KEYS (reads past the first held for delay s); (tiles, plan record or None)."""
+    def _fetch(self, region, pool=None, window=True):
+        """Fetch KEYS; region.gate (if any) set by a helper thread once the calling thread is inside a future wait
+        (then the fake clock moved HOLD_S first); (tiles, plan record or None)."""
+        entered = threading.Event()
+        real_into = jobtrace._into
+
+        def into(kind):
+            try:
+                return real_into(kind)          # (its t0 read before the clock moves)
+            finally:
+                entered.set()
+
+        def release():
+            entered.wait(60)        # (never set: a bug; the reads go on after the gate's own timeout, the test fails)
+            self.clock.now += HOLD_S
+            region.gate.set()
         if region.gate is not None:
-            t = threading.Timer(delay, region.gate.set)
+            t = threading.Thread(target=release, daemon=True)
             t.start()
-            self.addCleanup(t.cancel)
+            self.addCleanup(t.join, 90)
         arc = archives(region, pool)
         if isinstance(arc.pool, ThreadPoolExecutor):
             self.addCleanup(arc.pool.shutdown)
         tok = jobtrace.plan_begin((14, 1, 1)) if window else None
         try:
-            got = arc.fetch(KEYS)
+            with mock.patch.object(jobtrace, "_into", into):
+                got = arc.fetch(KEYS)
         finally:
             if window:
                 jobtrace.plan_end(tok, (14, 1, 1), True, mock.Mock(n=0, lidar=0), [])
+        if region.gate is not None:
+            self.assertTrue(entered.is_set(), "the calling thread never waited on a future")
         plans = self.ef.of("plan")
         return got, (plans[0] if plans else None)
 
@@ -256,11 +295,9 @@ class OnTest(unittest.TestCase):
         got, plan = self._fetch(_Region(threading.Event()))
         self.assertEqual(got, expected())
         self.assertIn("f_mtarchive", plan["waits"])
-        self.assertGreater(plan["waits"]["f_mtarchive"][0], 0.1)
+        self.assertAlmostEqual(plan["waits"]["f_mtarchive"][0], HOLD_S, places=6)
         w = self._waits()
-        self.assertTrue(w, self.ef.lines)
-        self.assertTrue(all(r["s"] >= jobtrace.BLOCK_REC_S and r["cls"] == "helper" for r in w), w)
-        self.assertGreater(max(r["s"] for r in w), 0.1)
+        self.assertEqual([(r["s"], r["cls"]) for r in w], [(HOLD_S, "helper")], self.ef.lines)
         self.assertEqual(jobtrace._waiting, {})
         self.assertEqual(jobtrace._windows, {})
 
@@ -290,13 +327,16 @@ class OnTest(unittest.TestCase):
                 out = {}
                 for on in (False, True):
                     self.ef.lines.clear()
+                    # (off: no hook to release a gate on, and the result does not depend on timing: reads not held)
                     with mock.patch.object(jobtrace, "ON", on):
                         try:
-                            out[on] = self._fetch(_Region(threading.Event(), fail), window=on)[0]
+                            out[on] = self._fetch(_Region(threading.Event() if on else None, fail), window=on)[0]
                         except netfetch.Deferred as e:
                             out[on] = ("raised", type(e).__name__)
                     if on:
-                        self.assertTrue(self._waits(), self.ef.lines)
+                        self.assertEqual([r["s"] for r in self._waits()], [HOLD_S], self.ef.lines)
+                    else:
+                        self.assertEqual(self.ef.lines, [])
                 self.assertEqual(out[True], out[False])
                 self.assertEqual(jobtrace._waiting, {})
                 self.assertEqual(jobtrace._windows, {})

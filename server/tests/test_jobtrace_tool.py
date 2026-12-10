@@ -171,13 +171,28 @@ class JobTraceToolTest(unittest.TestCase):
         self.assertIn("cpu samples pid 300: 4", buf.getvalue())
 
     def test_helper_waits_by_kind(self):
-        """(tq449) the plan windows' helper seconds by kind (f_mtarchive apart from f_dem), the most first; a run
-        whose plan windows have no helper wait has no "helper_kinds" (its output as before)."""
-        base = scenario() + [rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="",
-                                 cpu=8.0, wall=40.0, rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
-                                 waits={"net_a": [3.0, 2]})]
-        a = jt.analyse(sorted(base, key=lambda r: r["t"]))
+        """(tq449) the plan windows' helper seconds by kind (f_mtarchive apart from f_dem), the most first; a trace
+        without f_mtarchive waits (every trace before tq449, its f_dem / l_cell helper waits included: the
+        test_plan_cpu_attribution fixture) has no "helper_kinds" and prints as before."""
+        import io
+        old = scenario() + [
+            rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
+                rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                waits={"net_a": [3.0, 2], "w_plans": [4.0, 1], "lidar_join": [1.0, 1], "f_dem": [5.0, 3],
+                       "l_cell": [2.0, 1], "x": [0.5, 1]}),
+            rec("cpu", 300, 21.0, 32, dt=1.0, pcpu=1.0, threads=30, run=4,
+                plans=[[77, "14_2_2", 0.02, 0.01, "f_dem", "plans_0"]]),
+        ]
+        a = jt.analyse(sorted(old, key=lambda r: r["t"]))
         self.assertNotIn("helper_kinds", a["cpu"])
+        self.assertEqual(a["cpu"]["plans_sum"]["helper"], 7.0)
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertNotIn("by kind", buf.getvalue())
+        # (the printout as the pre-tq449 printer gives it: the same lines, none added)
+        lines = buf.getvalue().splitlines()
+        i = next(n for n, x in enumerate(lines) if x.startswith("  plan windows with cpu attribution:"))
+        self.assertTrue(lines[i + 1].startswith("    14_2_2 pid 300 plans_0: wall 40.0"), lines[i:i + 2])
         recs = scenario() + [
             rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
                 rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
@@ -191,7 +206,6 @@ class JobTraceToolTest(unittest.TestCase):
         self.assertEqual(hk["f_mtarchive"], {"s": 7.5, "n": 5})
         self.assertEqual(hk["f_dem"], {"s": 5.0, "n": 3})
         self.assertEqual(a["cpu"]["plans_sum"]["helper"], 14.5)
-        import io
         buf = io.StringIO()
         jt._print(RUN, a, buf)
         self.assertIn("helper waits in plan windows by kind: f_mtarchive 7.5 s (5), f_dem 5.0 s (3), l_cell 2.0 s (1)",

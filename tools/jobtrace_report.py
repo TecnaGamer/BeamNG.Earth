@@ -536,7 +536,9 @@ def _cpu(recs, top=10):
     rows.sort(key=lambda x: -x["wall"])
     out = {"procs": dict(sorted(procs.items())), "plans_n": len(rows),
            "plans_sum": {k: round(v, 3) for k, v in sorted(tot.items())}, "plans": rows[:top]}
-    if hk:      # (the helper seconds by kind, the most first: f_dem, f_mtarchive, l_cell ...; none: absent, as before)
+    # (the helper seconds by kind, the most first; only in a trace with f_mtarchive waits, tq449's: an older trace's
+    # analysis and printout stay as they were, its f_dem / l_cell waits included)
+    if "f_mtarchive" in hk:
         out["helper_kinds"] = {k: {"s": round(v[0], 3), "n": v[1]}
                                for k, v in sorted(hk.items(), key=lambda kv: (-kv[1][0], kv[0]))}
     return {"cpu": out}
@@ -553,7 +555,7 @@ def _print_cpu(c, w):
           f"{s.get('cpu', 0):.1f} + run queue {s.get('rq', 0):.1f} + net {s.get('net', 0):.1f} + parked "
           f"{s.get('parked', 0):.1f} + helper {s.get('helper', 0):.1f} + other {s.get('other', 0):.1f} + unattributed "
           f"{s.get('unattributed', 0):.1f} (sampled asleep in no recorded wait {s.get('asleep_s', 0):.1f})\n")
-        if c.get("helper_kinds"):
+        if "f_mtarchive" in (c.get("helper_kinds") or {}):     # (a pre-tq449 trace: no line, as before)
             w("  helper waits in plan windows by kind: "
               + ", ".join(f"{k} {v['s']:.1f} s ({v['n']})" for k, v in c["helper_kinds"].items()) + "\n")
         for r in c["plans"]:
