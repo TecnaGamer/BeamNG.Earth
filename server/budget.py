@@ -727,6 +727,9 @@ def _shed(mb, why, collect=True):
             fn()
         except Exception:
             pass
+    r = _retire
+    if r is not None and r[3] and r[0] == os.getpid():
+        r[2] = True                     # (a retire request met: answered by this shed, whatever its reason)
     if collect:
         gc.collect()
     trim()
@@ -877,14 +880,68 @@ def _tree_struct():
 ASKED_MIN_S = 20.0
 _asked_seen = 0
 # ... and the processes of a replaced (retired) executor (memwatch: its pool sampled on another executor than before)
-# in RETIRE_SLOTS records after it, (pid, 0, time) each, newest over oldest: such a process still runs its queued jobs
-# for 40-90 s beside its replacement, holding all it had (1.4-1.6 GB at the peak of a small machine's first visit,
-# tq444); it drops its caches once, between jobs, as for the epoch above. A record older than this process's import of
-# budget (_STARTED) is another process's that had its pid before: not answered.
+# in RETIRE_SLOTS records after it, (pid, birth, time) each, newest over oldest: such a process still runs its queued
+# jobs for 40-90 s beside its replacement, holding all it had (1.4-1.6 GB at the peak of a small machine's first visit,
+# tq444); it drops its caches once, between jobs, as for the epoch above. The birth (proc_birth) is read with the
+# sample the executor was seen in, not when the request is written: a process given the pid since (the old one gone)
+# has another birth and never answers it. A request met is kept pending (over the floor later, a shed's cooldown)
+# until a shed has run in that process (_shed). Nothing of it with the shed controls off (shed_on).
 RETIRE_SLOTS = 16
-_STARTED = (os.getpid(), __import__("time").time())     # (a forked process's taken again at its first look: _retired_ask)
 _retire_next = 0
-_retire_done = False
+_retire = None              # this process's [pid, birth, answered, pending] (made again in a forked child: its pid)
+
+
+def shed_on():
+    """Whether any of the shed controls is on (SHED_MB, LOW_FREE_GB, TREE_MB): off, the retire requests are neither
+    tracked (memwatch) nor looked for (shed_asked)."""
+    return bool(SHED_MB or LOW_FREE_GB or TREE_MB)
+
+
+def _win_birth(pid):
+    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = wintypes.HANDLE      # (64-bit handles)
+    k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+    k32.GetProcessTimes.restype = wintypes.BOOL
+    k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    h = k32.OpenProcess(0x1000, False, int(pid))       # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        t = [wintypes.FILETIME() for _ in range(4)]     # creation, exit, kernel, user
+        if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+            return None
+        return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
+    finally:
+        k32.CloseHandle(h)
+
+
+def proc_birth(pid):
+    """A process's birth, an int naming it with its pid (another process given the pid later has another), or None:
+    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time."""
+    try:
+        if sys.platform == "win32":
+            return _win_birth(pid)
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            return int(fh.read().rsplit(b")", 1)[1].split()[19])     # (fields from the 3rd, after the name)
+    except Exception:
+        return None
+
+
+def _retire_struct():
+    """A retire record: pid, birth, time.time() of the write (a slot's size: _retire_at)."""
+    global _RETIRE_REC
+    if _RETIRE_REC is None:
+        import struct
+        _RETIRE_REC = struct.Struct("<qqd")
+        assert _RETIRE_REC.size == _tree_struct().size
+    return _RETIRE_REC
+
+
+_RETIRE_REC = None
 
 
 def _retire_at(k):
@@ -892,18 +949,20 @@ def _retire_at(k):
     return (TREE_SLOTS + 1 + k) * _tree_struct().size
 
 
-def shed_retired(pids):
-    """The server's main process: the processes of a replaced executor (pids) are asked to drop their caches once,
-    between jobs. False without the block."""
+def shed_retired(procs):
+    """The server's main process: the processes of a replaced executor ((pid, birth) each, read with its sample;
+    a None birth skipped) are asked to drop their caches once, between jobs. False without the block."""
     global _retire_next
     shm = _tree_attach()
     if shm is None:
         return False
     import time
-    st, now = _tree_struct(), time.time()
+    st, now = _retire_struct(), time.time()
     try:
-        for pid in pids:
-            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), 0.0, now)
+        for pid, birth in procs:
+            if birth is None:
+                continue
+            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), int(birth), now)
             _retire_next += 1
         return True
     except Exception:
@@ -911,25 +970,26 @@ def shed_retired(pids):
 
 
 def _retired_ask(shm, mb):
-    """A worker: the reason when its executor was replaced since it started and it has not answered that yet (answered
-    once, whatever mb: _retire_done) and it holds SHED_FLOOR_MB, else None."""
-    global _retire_done, _STARTED
-    st, pid = _tree_struct(), os.getpid()
-    if _STARTED[0] != pid:          # (forked: the parent's import; neither its answer nor its start are this one's)
-        import time
-        _STARTED, _retire_done = (pid, time.time()), False
-    if _retire_done:
+    """A worker: the reason when a record names it (its pid and birth: proc_birth) and no shed has run in it since it
+    met it (pending: _shed answers it) and it holds SHED_FLOOR_MB, else None."""
+    global _retire
+    pid = os.getpid()
+    r = _retire
+    if r is None or r[0] != pid:        # (first look, or forked: the parent's state is not this one's)
+        r = _retire = [pid, proc_birth(pid), False, False]
+    if r[2] or r[1] is None:
         return None
-    try:
-        asked = any(p == pid and t > _STARTED[1]
-                    for p, _, t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
-    except Exception:
-        return None
-    if not asked:
-        return None
-    _retire_done = True
+    if not r[3]:
+        st = _retire_struct()
+        try:
+            r[3] = any(p == pid and b == r[1]
+                       for p, b, _t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
+        except Exception:
+            return None
+        if not r[3]:
+            return None
     if mb < SHED_FLOOR_MB:
-        return None
+        return None                     # (kept: it may hold more after its next job)
     return "its pool replaced: it finishes its jobs and exits"
 
 
@@ -956,7 +1016,7 @@ def shed_asked(mb):
     shm = _tree_attach() if os.environ.get(TREE_ENV) else None
     if shm is None:
         return None
-    retired = _retired_ask(shm, mb)
+    retired = _retired_ask(shm, mb) if shed_on() else None
     st = _tree_struct()
     try:
         epoch, target, _t = st.unpack_from(shm.buf, TREE_SLOTS * st.size)

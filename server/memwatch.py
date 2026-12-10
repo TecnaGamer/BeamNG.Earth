@@ -307,7 +307,7 @@ class _Watch:
         self.last_log = clock()
         self.too_low_said = False
         self.gate = _Gate()
-        self.execs = {}             # id(pool) -> (its executor at the last sample, that executor's pids)
+        self.execs = {}             # id(pool) -> (the pool, its executor at the last sample, [(pid, birth)] of it)
 
     def step(self, mbs, total, avail, pools, bursts=()):
         """One check: the native step's action carried out. pools: [RespawningPool]; bursts: the ElasticPools (their
@@ -317,22 +317,28 @@ class _Watch:
         with _lock:                 # (the limit and the setting it was made from: one read, set_setting changes both)
             limit, auto = floored(_state["limit"]), not _state["setting"]
         reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
-        cands, cells, sizes, pidss = [], [], {}, []
+        cands, cells, sizes = [], [], {}
+        track, execs = budget.shed_on(), {}
         for p in pools:             # (one sample a pool: its rotation asked for on the executor sampled, rotate(cell=))
             cell, pids = _sample(p)
-            # (an executor replaced since the last sample, by a rotation here or the pool's own memory watch: its
-            # processes still run their queued jobs beside the new ones; they drop their caches between jobs, tq448)
-            prev = self.execs.get(id(p))
-            if prev is not None and prev[0] is not None and cell is not None and prev[0] is not cell and prev[1]:
-                budget.shed_retired(prev[1])
-            self.execs[id(p)] = (cell, list(pids))
-            pidss.append(list(pids))
+            if track:
+                # (an executor replaced since the last sample, by a rotation here or the pool's own memory watch: its
+                # processes still run their queued jobs beside the new ones; they drop their caches between jobs,
+                # tq448. Each process named by its pid and its birth read now: one that took the pid since is not
+                # asked. Only the pools sampled now are kept: a stopped burst's executor is let go)
+                prev = self.execs.get(id(p))
+                if prev is not None and prev[0] is p and prev[1] is not None and cell is not None \
+                        and prev[1] is not cell and prev[2]:
+                    budget.shed_retired(prev[2])
+                execs[id(p)] = (p, cell, [(pid, b) for pid, b in ((q, budget.proc_birth(q)) for q in pids)
+                                          if b is not None])
             big = max([mbs.get(pid, 0.0) for pid in pids] or [0.0])
             cands.append((big, p.inflight > p.workers))     # (advisory: re-read under pools._L, rotate(no_backlog=))
             cells.append(cell)
             name = str(getattr(p, "name", ""))
             if big > 0 and name:
                 sizes[name] = max(sizes.get(name, 0.0), big)
+        self.execs = execs
         eff = fast.ram_effective_mb(limit, total, avail, reserve) if limit else 0.0
         w_limit, w_avail = limit, avail
         if limit and eff < FLOOR_MB:        # (the system short of memory: lowered at most to FLOOR_MB)
@@ -398,8 +404,9 @@ class _Watch:
                 action = "wait"         # (refused: a broken pool, a stopped burst still alive; asked again)
             else:
                 self.last_rotate = now
-                budget.shed_retired(pidss[idx])         # (now, not at the next sample: asked once)
-                self.execs[id(p)] = (None, [])
+                if id(p) in self.execs:     # (now, not at the next sample: asked once)
+                    budget.shed_retired(self.execs[id(p)][2])
+                    self.execs[id(p)] = (p, None, [])
         with _lock:
             _state.update(total=total, eff=eff, processes=len(mbs), avail=avail, action=action,
                           peak=max(_state["peak"], total), tooLow=self.too_low_said)

@@ -9,7 +9,6 @@ import threading
 import time
 import unittest
 from collections import OrderedDict
-from concurrent.futures import Future
 from unittest import mock
 
 import numpy as np
@@ -76,10 +75,24 @@ class CornerShedTest(_Shedding):
 
     def test_main_shed_runs_on_the_mem_table_thread_and_leaves_pending_alone(self):
         """(2) the server's own shed (budget.tree_publisher's thread): never the event loop's thread, no full garbage
-        collection, the builds in flight (_PENDING) untouched."""
+        collection, the builds in flight (_PENDING) untouched: a real build waiting in its _rows is kept after it."""
         roadcorners._entry([crossing()], frame=FRAME, bounds=BOUNDS)
-        fut, seen, done = Future(), {}, threading.Event()
-        roadcorners._PENDING["tq448"] = fut
+        seen, done, started, release = {}, threading.Event(), threading.Event(), threading.Event()
+        rows0 = roadcorners._rows
+
+        def slow_rows(*a, **kw):
+            started.set()
+            self.assertTrue(release.wait(10))
+            return rows0(*a, **kw)
+        tee_f, built = tee(), []
+        with mock.patch.object(roadcorners, "_rows", slow_rows):
+            builder = threading.Thread(target=lambda: built.append(roadcorners._entry([tee_f], frame=FRAME,
+                                                                                      bounds=BOUNDS)))
+            builder.start()
+            self.assertTrue(started.wait(10), "a build in flight")
+        self.assertEqual(len(roadcorners._PENDING), 1)
+        fut = next(iter(roadcorners._PENDING.values()))
+        pkey = next(iter(roadcorners._PENDING))
 
         def corners():
             seen["thread"] = threading.current_thread().name
@@ -89,26 +102,32 @@ class CornerShedTest(_Shedding):
             except RuntimeError:
                 seen["loop"] = False
             roadcorners.clear_memory()
-            seen["pending"] = roadcorners._PENDING.get("tq448")
+            seen["pending"] = roadcorners._PENDING.get(pkey)
+            seen["cache"] = len(roadcorners._CACHE)
 
-        def stop():
+        def trimmed():
             done.set()
-            raise SystemExit        # (ends the publisher's thread: not an Exception, nothing catches it)
-        budget._shedders[:] = [corners, stop]
+            raise SystemExit        # (ends the publisher's thread after the whole shed: _shed trims after gc.collect)
+        budget._shedders[:] = [corners, lambda: None]       # (the callbacks return normally)
         budget.SHED_MB, budget.TREE_MB, budget.LOW_FREE_GB = 0, 0, 1.0
         try:
             with mock.patch.object(budget, "free_gb", return_value=0.1), \
                     mock.patch.object(budget, "memory_mb", return_value=2000.0), \
+                    mock.patch.object(budget, "trim", side_effect=trimmed), \
                     mock.patch("gc.collect") as collect:
                 budget.tree_publisher()
-                self.assertTrue(done.wait(10), "the publisher's thread shed")
+                self.assertTrue(done.wait(10), "the publisher's thread shed and trimmed")
                 collect.assert_not_called()
         finally:
-            roadcorners._PENDING.pop("tq448", None)
+            release.set()
+            builder.join(10)
         self.assertEqual(seen["thread"], "mem-table")
         self.assertFalse(seen["loop"], "no event loop runs in that thread")
         self.assertIs(seen["pending"], fut, "a build in flight is left to its askers")
-        self.assertEqual(len(roadcorners._CACHE), 0)
+        self.assertEqual(seen["cache"], 0)
+        self.assertEqual(list(roadcorners._CACHE), [pkey], "the build in flight kept after the clear (whole)")
+        self.assertIs(built[0], roadcorners._CACHE[pkey][1])
+        self.assertNotIn(pkey, roadcorners._PENDING)
 
     def test_registered_in_the_main_and_the_workers_lists(self):
         """(3) budget.register_shed(roadcorners.clear_memory) in earthd's own shed block (the TREE_MB / LOW_FREE_GB
@@ -165,25 +184,44 @@ class CornerShedTest(_Shedding):
             self.assertEqual(outputs(f), before, make.__name__)
 
 
+class _Pool:
+    """A RespawningPool's sample / rotate (memwatch)."""
+
+    def __init__(self, pids, name="road tile"):
+        self.cell, self.pids, self.rotated = object(), list(pids), []
+        self.inflight, self.workers, self.name = 0, len(pids), name
+
+    def sample(self):
+        return self.cell, list(self.pids)
+
+    def rotate(self, why, now=None, cell=None, no_backlog=False):
+        self.rotated.append(why)
+        self.cell, self.pids = object(), [p + 100 for p in self.pids]
+        return True
+
+
 class RetiredShedTest(unittest.TestCase):
     """(5) a worker whose executor was replaced (memwatch: rotate) drops its caches once, after its running job and
-    before its next one; never while a job holds budget.JOB_LOCK."""
+    before its next one; never while a job holds budget.JOB_LOCK. The request names the process by its pid AND its
+    birth (budget.proc_birth, read with memwatch's sample), and stays pending until a shed has run."""
 
     def setUp(self):
         self.saved = (budget._tree_shm, budget._tree_owner, budget._asked_seen, os.environ.get(budget.TREE_ENV),
-                      list(budget._shedders), budget._last_shed, budget.SHED_MB, budget._retire_done,
-                      budget._STARTED, budget._retire_next)
+                      list(budget._shedders), budget._last_shed, budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB,
+                      budget._retire, budget._retire_next)
         budget._tree_shm = None
         budget._asked_seen = 0
         budget._last_shed = None
-        budget._retire_done = False
-        budget._STARTED = (os.getpid(), time.time() - 5.0)
+        budget._retire = None
         self.assertTrue(budget.tree_init())
         self.log = []
         budget._shedders[:] = [lambda: self.log.append("shed")]
-        budget.SHED_MB = 10 ** 9            # (a ceiling far away: only the request sheds)
+        budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB = 10 ** 9, 0, 0     # (only the request sheds)
+        self.me = os.getpid()
+        self.births = {self.me: 5000}
         for name, kw in (("memory_mb", {"return_value": 1000.0}), ("trim", {}), ("tree_publish", {}),
-                         ("IDLE_SHED_S", {"new": 0})):     # (no idle watcher thread started by job_ended)
+                         ("IDLE_SHED_S", {"new": 0}),       # (no idle watcher thread started by job_ended)
+                         ("proc_birth", {"side_effect": lambda pid: self.births.get(pid)})):
             p = mock.patch.object(budget, name, **kw)
             p.start()
             self.addCleanup(p.stop)
@@ -191,17 +229,21 @@ class RetiredShedTest(unittest.TestCase):
     def tearDown(self):
         budget.tree_close()
         (budget._tree_shm, budget._tree_owner, budget._asked_seen, env, budget._shedders[:], budget._last_shed,
-         budget.SHED_MB, budget._retire_done, budget._STARTED, budget._retire_next) = self.saved
+         budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB, budget._retire, budget._retire_next) = self.saved
         if env is None:
             os.environ.pop(budget.TREE_ENV, None)
         else:
             os.environ[budget.TREE_ENV] = env
 
+    def watch(self):
+        return memwatch._Watch(clock=lambda: 1000.0), mock.patch.object(
+            memwatch, "_state", dict(memwatch._state, limit=0.0, setting=0.0, peak=0.0, sheds=0, rotations=0))
+
     def test_sheds_between_jobs_not_mid_job(self):
         def job():
             self.log.append("job")
             if len([x for x in self.log if x == "job"]) == 1:
-                self.assertTrue(budget.shed_retired([os.getpid(), 999999]))      # (replaced while this job runs)
+                self.assertTrue(budget.shed_retired([(self.me, 5000), (999999, 1)]))    # (replaced mid-job)
                 got = []
                 t = threading.Thread(target=lambda: got.append(budget.asked_idle_shed()))
                 t.start()
@@ -212,44 +254,107 @@ class RetiredShedTest(unittest.TestCase):
             pools._call(job, (), {})
         self.assertEqual(self.log, ["job", "shed", "job", "job"], "once, right after the running job")
 
-    def test_another_process_with_the_pid_before_is_not_asked(self):
-        self.assertTrue(budget.shed_retired([os.getpid()]))
-        budget._STARTED = (os.getpid(), time.time() + 1.0)     # (this process started after that record)
-        self.assertIsNone(budget.shed_asked(1000.0))
-        budget._STARTED = (os.getpid() + 1, 0.0)               # (forked: the parent's start, taken again now)
-        self.assertIsNone(budget.shed_asked(1000.0))
+    def test_another_birth_with_the_pid_is_not_asked(self):
+        """The record's birth is another process's (the pid's earlier owner; or this process's own unreadable)."""
+        self.assertTrue(budget.shed_retired([(self.me, 4999)]))
+        self.assertIsNone(budget.shed_asked(5000.0))
+        self.assertFalse(budget.maybe_shed())
+        self.births.pop(self.me)
+        budget._retire = None
+        self.assertTrue(budget.shed_retired([(self.me, 5000)]))
+        self.assertIsNone(budget.shed_asked(5000.0), "no birth of its own: never matched")
+        self.assertEqual(self.log, [])
 
-    def test_under_the_floor_kept_and_answered(self):
-        self.assertTrue(budget.shed_retired([os.getpid()]))
-        self.assertIsNone(budget.shed_asked(budget.SHED_FLOOR_MB - 1))
+    def test_a_pid_reused_before_the_request_is_published_is_not_asked(self):
+        """Memwatch sampled the old executor (this pid, born 4000); that process exited and a replacement took its
+        pid (born 5000: this process) before the next sample published the request: the replacement never sheds."""
+        w, state = self.watch()
+        pool = _Pool([self.me])
+        self.births[self.me] = 4000
+        with state:
+            w.step({self.me: 100}, 100, 8000, [pool])
+            self.births[self.me] = 5000                 # (the pid reused by a new process)
+            pool.rotate("the pool's own memory watch")
+            w.step({self.me + 100: 100}, 100, 8000, [pool])
+        rec = [budget._retire_struct().unpack_from(budget._tree_shm.buf, budget._retire_at(k))
+               for k in range(budget.RETIRE_SLOTS)]
+        self.assertIn(self.me, [r[0] for r in rec], "(the request published)")
+        self.assertEqual([r[1] for r in rec if r[0] == self.me], [4000], "with the birth sampled, not read later")
+        self.assertIsNone(budget.shed_asked(5000.0))
+        self.assertFalse(budget.maybe_shed())
+        self.assertEqual(self.log, [])
+
+    def test_pending_through_the_cooldown(self):
+        """A request met within ASKED_MIN_S of the last shed is kept, answered by the first shed after it, once."""
+        import time as _t
+        self.assertTrue(budget.shed_retired([(self.me, 5000)]))
+        budget._last_shed = _t.monotonic()
+        self.assertFalse(budget.maybe_shed())
+        self.assertFalse(budget.asked_idle_shed())
+        self.assertEqual(self.log, [], "cooling down")
+        budget._last_shed = _t.monotonic() - budget.ASKED_MIN_S - 1
+        self.assertTrue(budget.maybe_shed(), "still pending after the cooldown")
+        self.assertEqual(self.log, ["shed"])
+        budget._last_shed = _t.monotonic() - 10 * budget.ASKED_MIN_S
+        self.assertFalse(budget.maybe_shed())
         self.assertIsNone(budget.shed_asked(5000.0), "answered once")
+        self.assertEqual(self.log, ["shed"])
+
+    def test_under_the_floor_kept_pending(self):
+        self.assertTrue(budget.shed_retired([(self.me, 5000)]))
+        self.assertIsNone(budget.shed_asked(budget.SHED_FLOOR_MB - 1))
+        self.assertIsNotNone(budget.shed_asked(5000.0), "kept: over the floor later")
+        self.assertTrue(budget.maybe_shed())
+        self.assertIsNone(budget.shed_asked(5000.0), "answered by the shed")
 
     def test_memwatch_asks_the_replaced_executors_processes(self):
-        class Pool:
-            def __init__(self, pids):
-                self.cell, self.pids, self.rotated = object(), list(pids), []
-                self.inflight, self.workers, self.name = 0, len(pids), "road tile"
-
-            def sample(self):
-                return self.cell, list(self.pids)
-
-            def rotate(self, why, now=None, cell=None, no_backlog=False):
-                self.rotated.append(why)
-                self.cell, self.pids = object(), [p + 100 for p in self.pids]
-                return True
         asked = []
-        w = memwatch._Watch(clock=lambda: 1000.0)
-        own, other = Pool([12, 13]), Pool([21])
-        with mock.patch.object(budget, "shed_retired", side_effect=lambda pids: asked.append(list(pids))), \
-                mock.patch.object(memwatch, "_state", dict(memwatch._state, limit=0.0, setting=0.0, peak=0.0,
-                                                           sheds=0, rotations=0)):
+        w, state = self.watch()
+        own, other = _Pool([12, 13]), _Pool([21])
+        self.births.update({12: 1, 13: 2, 21: 3})
+        with mock.patch.object(budget, "shed_retired", side_effect=lambda procs: asked.append(list(procs))), state:
             w.step({1: 100, 12: 100, 13: 100, 21: 100}, 400, 8000, [own, other])
             self.assertEqual(asked, [], "nothing replaced: nothing asked")
             other.rotate("the pool's own memory watch")
             w.step({1: 100, 12: 100, 13: 100, 121: 100}, 400, 8000, [own, other])
-            self.assertEqual(asked, [[21]], "the replaced executor's processes, once")
+            self.assertEqual(asked, [[(21, 3)]], "the replaced executor's processes with their births, once")
             w.step({1: 100, 12: 100, 13: 100, 121: 100}, 400, 8000, [own, other])
-            self.assertEqual(asked, [[21]])
+            self.assertEqual(asked, [[(21, 3)]])
+
+    def test_memwatch_keeps_snapshots_of_the_sampled_pools_only(self):
+        """A stopped burst (no longer sampled) leaves no executor snapshot behind (its cell, its processes)."""
+        w, state = self.watch()
+        base, burst = _Pool([12]), _Pool([31], name="far tile")
+        burst_cell = burst.cell
+        with state:
+            w.step({12: 100, 31: 100}, 200, 8000, [base, burst])
+            self.assertEqual(len(w.execs), 2)
+            w.step({12: 100}, 100, 8000, [base])
+        self.assertEqual(len(w.execs), 1)
+        self.assertFalse(any(v is burst or burst_cell in (v if isinstance(v, tuple) else ())
+                             for v in [x for e in w.execs.values() for x in e]), "the burst's snapshot let go")
+
+    def test_zero_cost_with_the_controls_off(self):
+        """SHED_MB, LOW_FREE_GB and TREE_MB all 0: memwatch neither snapshots executors nor reads births nor asks;
+        a worker never scans the retire records (after a job or idle)."""
+        budget.SHED_MB = budget.LOW_FREE_GB = budget.TREE_MB = 0
+        w, state = self.watch()
+        pool = _Pool([12])
+        with mock.patch.object(budget, "shed_retired") as ask, state:
+            w.step({12: 100}, 100, 8000, [pool])
+            pool.rotate("the pool's own memory watch")
+            w.step({112: 100}, 100, 8000, [pool])
+            ask.assert_not_called()
+        budget.proc_birth.assert_not_called()
+        self.assertEqual(w.execs, {})
+        budget.shed_retired([(self.me, 5000)])
+        with mock.patch.object(budget, "_retired_ask") as scan:
+            self.assertIsNone(budget.shed_asked(5000.0))
+            self.assertFalse(budget.maybe_shed())
+            self.assertFalse(budget.asked_idle_shed())
+            pools._call(lambda: None, (), {})
+            scan.assert_not_called()
+        self.assertEqual(self.log, [])
 
 
 if __name__ == "__main__":
