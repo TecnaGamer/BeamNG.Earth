@@ -583,7 +583,11 @@ class DeckGroundTest(unittest.TestCase):
         la, lo, _e, _n = grid([10.0, 40.0, 70.0], [0.0])
         fla, flo, _e, _n = grid([10.0, 40.0, 70.0], [-60.0, 60.0])
         base = ground(la, lo)
-        with mock.patch.object(grading, "DECK_GROUND_ON", True):
+        # (smoothing on and the default raceway branch whatever the environment says: BNE_RACEWAY_SMOOTH and
+        # BNE_RACEWAY_DIG are read once, at import; with smoothing off the check passes on the unfixed code too)
+        import racedig
+        with mock.patch.object(grading, "DECK_GROUND_ON", True), \
+                mock.patch.object(grading, "RACEWAY_SMOOTH_ON", True), mock.patch.object(racedig, "ON", False):
             cold = grading.Grader(FRAME, FakeMD(f), ground).apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
             g = grading.Grader(FRAME, FakeMD(f), ground)
             g.apply(fla, flo, ground(fla, flo))         # (off the band: plans the cells, their kept carriageways)
