@@ -5608,29 +5608,27 @@ class _Planner:
 
     def _decks_in(self, keys, seen=None):
         """({key: (line, half width)} of the decks of cells keys, each once (the first cell's copy); whether a cell was
-        missing). seen, a dict: filled with {key: (faults, lidar rule faults)} of the read of the cell whose copy each
-        deck is, where it was short of something (for _deck_patches(decks, seen): a deck's line found short and made
-        into a patch while its home cell no longer holds it, tq428)."""
+        missing). seen, a dict: where the read was short of anything (a cell faulted, missing or short), filled with
+        {key: (faults, lidar rule faults)} of the whole read for EVERY deck found (for _deck_patches(decks, seen)): which
+        cell's copy of a deck is found, and so its home and its line, depends on every cell read (a short cell may have
+        left out the copy a clean read takes first), tq428."""
         import revisit
         out, short = {}, False
-        if ENU_AHEAD_ON:
-            self._enu_ahead(keys)
-        for k in keys:
-            if seen is None:
+        with revisit.scope() as read:       # (the outer scopes count it too)
+            if ENU_AHEAD_ON:
+                self._enu_ahead(keys)
+            for k in keys:
                 rows = self._deck_rows_of(k)
-            else:
-                with revisit.scope() as read:       # (the outer scopes count it too)
-                    rows = self._deck_rows_of(k)
-            if rows is None:
-                short = True
-                continue
-            for key, line, half in rows:
-                if key not in out:
-                    out[key] = (line, half)
-                    if seen is not None and (read.n or read.lidar):
-                        seen[key] = (read.n, read.lidar)
-        if short:       # (a cell's decks left out, also one that failed a moment ago and is not asked again yet: who
-            revisit.fault(here=True)        # reads these, with or without any deck in them, is short of that cell)
+                if rows is None:
+                    short = True
+                    continue
+                for key, line, half in rows:
+                    out.setdefault(key, (line, half))
+            if short:       # (a cell's decks left out, also one that failed a moment ago and is not asked again yet:
+                revisit.fault(here=True)    # who reads these, with or without any deck in them, is short of that cell)
+        if seen is not None and (read.n or read.lidar):
+            for key in out:
+                seen[key] = (read.n, read.lidar)
         return out, short
 
     def _deck_rows_of(self, k):
@@ -5686,6 +5684,8 @@ class _Planner:
         for k, home in zip(keys, homes):
             with revisit.scope() as read:       # (each deck's own read: the outer scopes count it too)
                 rows = self._deck_rows_of(home)
+            # (a clean finding whose home misses the deck (its first point within ~1e-5 m of a cell edge) uses the line
+            # found, kept complete: an order dependence without a fault, tq row 'clean-edge deck home')
             out.append(next(((ln, h) for kk, ln, h in rows or () if kk == k), decks[k]))
             sn, sl = (seen or {}).get(k, (0, 0))
             faults.append((read.n + sn, read.lidar + sl))
@@ -6065,7 +6065,8 @@ class _Planner:
             # (and the faults of their finding, where a deck's line came from a short read: _near_decks keeps none)
             fn = b.n or any(seen.get(k, (0, 0))[0] for k in mk)
             fl = b.lidar or any(seen.get(k, (0, 0))[1] for k in mk)
-            whole = all(k in dm for k in mk) and not (fn or fl or found.n or found.lidar)
+            fn, fl = fn or found.n, fl or found.lidar
+            whole = all(k in dm for k in mk) and not (fn or fl)
             memo[mk] = (pack, None if whole else time.monotonic(), (bool(fn), bool(fl)))
             while len(memo) > DECK_GROUND_PACKS_KEPT:
                 memo.popitem(last=False)

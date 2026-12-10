@@ -1240,10 +1240,108 @@ class RoadStageTest(unittest.TestCase):
         self.assert_deck_short(pl, K)
         self.assert_portal_as_cold(pl, X, K)
 
+    def edge_case(self):
+        """(planner, west, east, K, {cell: its copy of K}, state): tq428 (Codex r3) fixture. Two copies of deck K (one
+        deck_key) start 2e-5 m apart across the edge of cells west and east (each copy's home its own cell). West is
+        made short (its road data read short: no rows) until state["broken"] is cleared, which the first finding with
+        seen does right after its read (west evicted from the ENU cache: it is made again clean at its next read). The
+        finding that read west short found only east's copy, homed in east (clean): the correction depends on west's
+        short read, as a cold clean read takes west's copy."""
+        import revisit
+        pl, west, _k, line, _lc, state = self.fallback_case("clean")
+        east = state["W"]
+        e0, n = line[0] - np.array([20.0, 0.0])
+
+        def home(e):
+            lat, lon, _ = pl.frame.enu_to_geodetic(float(e), float(n), 0.0)
+            return mapcells.cell_of(float(lat), float(lon))
+        low, high = e0 - 20.0, e0 + 20.0
+        for _ in range(40):
+            mid = (low + high) / 2.0
+            if home(mid) == west:
+                low = mid
+            else:
+                high = mid
+        edge = (low + high) / 2.0
+        lines = {west: np.array([[edge - 0.00001, n], [e0 - 220.0, n]]),
+                 east: np.array([[edge + 0.00001, n], [e0 - 220.0, n]])}
+        key = grading.deck_key(lines[west], 4.0)
+        self.assertEqual(key, grading.deck_key(lines[east], 4.0))
+        self.assertEqual((home(lines[west][0][0]), home(lines[east][0][0])), (west, east))
+        real = grading._Planner._decks_in
+        st = {"broken": True}
+
+        def calc(planner, cell, ground):
+            short = st["broken"] and cell == west
+            if short:
+                revisit.fault(here=True)
+            return {"cell": cell, "short": short}
+
+        def rows(planner, c):
+            cell = c["cell"]
+            return [] if c["short"] or cell not in lines else [(key, lines[cell], 4.0)]
+
+        def discover(planner, cells, seen=None):
+            result = real(planner, cells, seen)
+            if st["broken"] and seen is not None:
+                st["broken"] = False
+                planner.enu_cache.pop((str(west), False), None)
+            return result
+        for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
+                                 (grading._Planner, "_decks_in", discover)):
+            pch = mock.patch.object(target, name, fn)
+            pch.start()
+            self.addCleanup(pch.stop)
+        return pl, west, east, key, lines, st
+
+    def test_a_deck_found_while_another_cell_was_short_is_short(self):
+        """tq428 (Codex r3), _cell_deck_patches' route: the finding read west short (no rows) and found K only in
+        east's copy, homed in east and read clean. K's correction is short (every deck of a finding with a fault, a
+        missing or a short cell, is short of it): not memoized; read again (west clean now) within its retry time, it
+        is short; later a clean portal read keeps the same bytes as a cold clean read."""
+        import revisit
+        pl, west, east, K, lines, st = self.edge_case()
+        with mock.patch.object(grading, "DECK_GROUND_RETRY_S", 20.0):
+            with revisit.scope() as b1:
+                dg = pl._cell_deck_patches(west)
+            self.assertFalse(st["broken"])
+            self.assertTrue(b1.n, "west read short")
+            self.assertTrue([d for d in dg if d[0] == K], "a correction made (the ridge)")
+            self.assert_deck_short(pl, K)
+            with revisit.scope() as b2:
+                pl._cell_deck_patches(west)
+            self.assertTrue(b2.n, "read again in its retry time: short")
+        self.assert_portal_as_cold(pl, west, K)
+
+    def test_a_near_pack_found_while_another_cell_was_short_is_short_at_every_read(self):
+        """tq428 (Codex r3), _near_pack's route of the case above: the pack is not whole and its record says the
+        finding's faults, so its reuse in the retry time is short; made again later, its bytes are a cold clean read's."""
+        import revisit
+        pl, west, east, K, lines, st = self.edge_case()
+        query = self.near_points(pl, lines[west])
+        with mock.patch.object(grading, "DECK_GROUND_RETRY_S", 20.0):
+            with revisit.scope() as b1:
+                first = pl._near_pack(*query)
+            self.assertTrue(b1.n, "west read short")
+            self.assertIsNotNone(first, "a correction made (the ridge)")
+            self.assert_pack_short(pl, K)
+            self.assertTrue(pl.__dict__["_dg_near_packs"][(K,)][2][0], "the record says the finding's fault")
+            with revisit.scope() as b2:
+                pl._near_pack(*query)
+            self.assertTrue(b2.n, "reused in its retry time: short")
+        with revisit.scope() as b3:
+            later = pl._near_pack(*query)
+        self.assertEqual((b3.n, b3.lidar), (0, 0))
+        self.forget_decks(pl)
+        with revisit.scope():
+            cold = pl._near_pack(*query)
+        for a_, b_ in zip(later, cold):
+            np.testing.assert_array_equal(np.asarray(a_), np.asarray(b_), "made again: a cold clean read's bytes")
+
     def test_a_near_pack_found_with_a_cell_missing_is_not_whole(self):
         """tq428 audit: _near_pack's decks found while a cell round the points was missing (W in its retry time): the
-        pack (of the decks found, each complete) is used but not kept whole (made again later), as the decks of the
-        missing cell may be among those that reach the points; the deck's own correction stays complete."""
+        pack is used but not kept whole (made again later), as the decks of the missing cell may be among those that
+        reach the points; the deck's own correction is short too (every deck of a short finding, Codex r3)."""
         import revisit
         pl, X, K, ls, lc, state = self.fallback_case("clean")
         import time as _time
@@ -1254,7 +1352,7 @@ class RoadStageTest(unittest.TestCase):
             pack = pl._near_pack(pla, plo)
         self.assertTrue(b1.n, "W missing: the reader is short")
         self.assertIsNotNone(pack, "a correction made (the ridge)")
-        self.assertIn(K, pl.__dict__["_dg_memo"], "K's own correction is complete")
+        self.assert_deck_short(pl, K)
         packs = pl.__dict__["_dg_near_packs"]
         self.assertFalse([mk for mk, v in packs.items() if v[1] is None], [(mk, v[1]) for mk, v in packs.items()])
 
