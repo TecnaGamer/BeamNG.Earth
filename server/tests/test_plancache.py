@@ -563,7 +563,7 @@ class RoadStageTest(unittest.TestCase):
         def make(todo, decks_, now, fail):
             if fail:
                 revisit.fault()
-            return {k: (None, True, ()) for k in todo}, ((1, 0) if fail else (0, 0))
+            return {k: (None, True, (0, 0)) for k in todo}, ((1, 0) if fail else (0, 0))
         with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n: make(t, d, n, True)):
             with revisit.scope() as b1:
                 pl._deck_patches(decks)
@@ -605,7 +605,7 @@ class RoadStageTest(unittest.TestCase):
             fail = state["fail"] and (state["fail_keys"] is None or any(k in state["fail_keys"] for k in todo))
             if fail:
                 revisit.fault()
-            return {k: (None, True, ()) for k in todo}, ((1, 0) if fail else (0, 0))
+            return {k: (None, True, (0, 0)) for k in todo}, ((1, 0) if fail else (0, 0))
         for name, fn in (("_decks_in", decks_in), ("_deck_patches_make", make)):
             pch = mock.patch.object(grading._Planner, name, fn)
             pch.start()
@@ -899,22 +899,23 @@ class RoadStageTest(unittest.TestCase):
             self.addCleanup(pch.stop)
         return g.store.planner_of_cell(key), key, state
 
-    # -- tq428 (~/bnge-aiops/handoffs/tq428/investigation.md): _deck_patches decides whether a deck's correction is
+    # -- tq428 (~/bnge-aiops/handoffs/tq428/investigation.md): _deck_patches decided whether a deck's correction was
     # complete by looking its cells' fault marks up in the shared enu_short table AFTER the make (_enu_marks), not by
     # what the make read. Between the read and that look-up a mark can go: route 1, the faulted cell X is evicted from
     # the ENU LRU (its mark popped with it); route 2, a timed-out waiter published X short, then the slow original maker
     # publishes X clean (its mark popped). With another deck of the batch faulted (B in Y), the batch's backstop does
-    # not fire, so deck A (made from X's short geometry) is memoized complete and every later read of it is clean. The
-    # expectedFailure tests fail today for exactly that; the fix (fault captured at read time) makes them pass (an
-    # unexpected success then fails the run: drop the marks).
+    # not fire, so deck A (made from X's short geometry) was memoized complete and every later read of it clean. The
+    # fix: each deck's faults are captured as its kept geometry is read (_home_copies, _decks_in per cell set).
 
-    def enu_mark_case(self, route):
+    def enu_mark_case(self, route, y_short=True, shared=False):
         """One batch of two decks, A in cell X and B in cell Y, both cells' kept geometry made short (here); the
         elevation clean. At the batch's elevation read (_deck_patches_make, elev_raw: after the kept geometry was read,
         before _deck_patches looks the marks up), as another thread would: route None, nothing; "evict", Y is touched
         and a clean Z inserted with ENU_CACHE_MAX 2: X evicted, its mark popped; "remade", X's kept copy is published
         again clean (the slow original maker after a timed-out waiter's short copy): its mark popped. What it returns:
-        the batch's and a later read's (n, lidar), the memo and faulted keys, the marked and kept cells after it."""
+        the batch's and a later read's (n, lidar), the memo and faulted keys, the marked and kept cells after it.
+        y_short False: Y's geometry is made clean. shared: two more decks D, each with its first point (its home) in
+        the clean cell W east of X and lying in X too (one cell set, {W, X}, read once for both), and W's own deck."""
         import revisit
         state = {"hook": None, "fired": 0}
 
@@ -933,7 +934,16 @@ class RoadStageTest(unittest.TestCase):
         pl, ks = max(by.values(), key=lambda v: len(v[1]))
         self.assertGreaterEqual(len(ks), 3)
         X, Y, Z = sorted(ks, key=str)[:3]
-        bad = {str(X), str(Y)}
+        bad = {str(X), str(Y)} if y_short else {str(X)}
+        W, D = None, []
+        if shared:
+            W = type(X)(X.z, X.x + 1, X.y)
+            self.assertIn(W, ks)
+            Z = [k for k in sorted(ks, key=str) if k not in (X, Y, W)][0]
+            lat_c = X.center()[0]
+            eb, nb, _ = pl.frame.geodetic_to_enu(lat_c, X.bounds()[2], 0.0)       # (X's east edge, W's west)
+            D = [(("deck", str(W), j), np.array([[float(eb) + 30, float(nb) + 9 * j], [float(eb) - 30, float(nb) + 9 * j]]),
+                  4.0) for j in (1, 2)]
 
         def calc(planner, k, ground):
             if str(k) in bad:
@@ -942,7 +952,8 @@ class RoadStageTest(unittest.TestCase):
 
         def rows(planner, c):
             e, n, _ = planner.frame.geodetic_to_enu(*c["cell"].center(), 0.0)
-            return [(("deck", str(c["cell"]), 0), np.array([[float(e) - 20, float(n)], [float(e) + 20, float(n)]]), 4.0)]
+            return [(("deck", str(c["cell"]), 0), np.array([[float(e) - 20, float(n)], [float(e) + 20, float(n)]]), 4.0)
+                    ] + (D if c["cell"] in (X, W) else [])
 
         def other_thread():
             if route == "evict":
@@ -965,10 +976,10 @@ class RoadStageTest(unittest.TestCase):
             pch.start()
             self.addCleanup(pch.stop)
         with revisit.scope() as b0:
-            decks = pl._decks_in([X, Y])[0]
+            decks = pl._decks_in([X, Y] + ([W] if shared else []))[0]
         A = [k for k in decks if k[1] == str(X)]
         B = [k for k in decks if k[1] == str(Y)]
-        self.assertEqual((len(A), len(B), len(decks)), (1, 1, 2), sorted(decks))
+        self.assertEqual((len(A), len(B), len(decks)), (1, 1, 5 if shared else 2), sorted(decks))
         A, B = A[0], B[0]
         primed = sorted({k[0] for k in pl.__dict__.get("enu_short", {})})
         state["hook"] = other_thread
@@ -980,7 +991,7 @@ class RoadStageTest(unittest.TestCase):
                  "kept": sorted({k[0] for k in pl.enu_cache}), "alone": pl.__dict__["_dg_stats"]["alone"]}
         with revisit.scope() as b2:
             pl._deck_patches({A: decks[A]})
-        return {"X": str(X), "Y": str(Y), "A": A, "B": B, "primed": primed, "prime_n": b0.n, "fired": state["fired"],
+        return {"X": str(X), "Y": str(Y), "A": A, "B": B, "D": [d[0] for d in D], "primed": primed, "prime_n": b0.n, "fired": state["fired"],
                 "batch": (b1.n, b1.lidar), "later": (b2.n, b2.lidar), **after}
 
     def assert_enu_mark_fixture(self, c, x_kept):
@@ -996,7 +1007,7 @@ class RoadStageTest(unittest.TestCase):
         self.assertEqual(c["X"] in c["kept"], x_kept)
 
     def test_enu_mark_fixture_without_a_lost_mark_faults_both(self):
-        """(the control of the expectedFailures below: no mark lost, A is faulted and a later read of it is short)"""
+        """(the control of the tq428 tests below: no mark lost, A is faulted and a later read of it is short)"""
         c = self.enu_mark_case(None)
         self.assertEqual((c["fired"], c["alone"]), (1, 0))
         self.assertEqual(c["faulted"], {c["A"], c["B"]})
@@ -1004,12 +1015,12 @@ class RoadStageTest(unittest.TestCase):
         self.assertTrue(c["later"][0])
 
     def test_enu_mark_fixture_evicted(self):
-        """(the fixture of the expectedFailure below, route 1: X evicted from the ENU cache with its mark)"""
+        """(the fixture of the tq428 test below, route 1: X evicted from the ENU cache with its mark)"""
         c = self.enu_mark_case("evict")
         self.assert_enu_mark_fixture(c, x_kept=False)
 
     def test_enu_mark_fixture_remade_clean(self):
-        """(the fixture of the expectedFailure below, route 2: X made again clean, its mark popped)"""
+        """(the fixture of the tq428 test below, route 2: X made again clean, its mark popped)"""
         c = self.enu_mark_case("remade")
         self.assert_enu_mark_fixture(c, x_kept=True)
 
@@ -1018,27 +1029,49 @@ class RoadStageTest(unittest.TestCase):
         return (f"A {c['A']}: in memo {c['A'] in c['memo']}, in faulted {c['A'] in c['faulted']}; "
                 f"later read n {c['later'][0]} lidar {c['later'][1]}; batch n {c['batch'][0]}")
 
-    @unittest.expectedFailure
     def test_deck_made_from_an_evicted_short_cell_is_not_kept_complete(self):
         """tq428 route 1: deck A, made from cell X's short kept geometry, stays short after X (and its mark) is evicted
-        from the ENU cache before the marks are looked up. Today: A is memoized complete (in _dg_memo, not in
-        _dg_faulted) and a later read of A says nothing (n 0, lidar 0)."""
+        from the ENU cache before the batch ends: its fault is said as X is read, not looked up after (before the fix A
+        was memoized complete, in _dg_memo, and a later read of A said nothing)."""
         c = self.enu_mark_case("evict")
         msg = self.enu_mark_msg(c)
         self.assertNotIn(c["A"], c["memo"], msg)
         self.assertIn(c["A"], c["faulted"], msg)
         self.assertTrue(c["later"][0], msg)
 
-    @unittest.expectedFailure
     def test_deck_made_from_a_short_cell_remade_clean_is_not_kept_complete(self):
         """tq428 route 2: deck A, made from cell X's short kept geometry, stays short after X is published again clean
-        (a slow original maker after a timed-out waiter's short copy) before the marks are looked up. Today: A is
-        memoized complete and a later read of A says nothing (n 0, lidar 0)."""
+        (a slow original maker after a timed-out waiter's short copy) before the batch ends (before the fix A was
+        memoized complete and a later read of A said nothing)."""
         c = self.enu_mark_case("remade")
         msg = self.enu_mark_msg(c)
         self.assertNotIn(c["A"], c["memo"], msg)
         self.assertIn(c["A"], c["faulted"], msg)
         self.assertTrue(c["later"][0], msg)
+
+    def test_only_the_deck_made_from_a_short_cell_is_short(self):
+        """tq428, nothing mocked in the making: X short, Y clean, no mark lost. Deck A (in X) is short, deck B (in Y)
+        is kept complete: each deck's faults are its own reads', not the batch's."""
+        c = self.enu_mark_case(None, y_short=False)
+        msg = self.enu_mark_msg(c)
+        self.assertEqual((c["fired"], c["alone"]), (1, 0))
+        self.assertIn(c["A"], c["faulted"], msg)
+        self.assertNotIn(c["A"], c["memo"], msg)
+        self.assertIn(c["B"], c["memo"], msg)
+        self.assertNotIn(c["B"], c["faulted"], msg)
+        self.assertTrue(c["later"][0], msg)
+
+    def test_every_deck_of_a_cell_set_with_a_short_cell_is_short(self):
+        """tq428: two decks D whose home is a clean cell W and which lie in short X too: the cell set {W, X} is read
+        once for both (by_cells); both are short of X, not only the first one made, also with X's mark gone (evicted)
+        by the batch's end and another deck (B, in short Y) short, so that the batch's backstop does not fire."""
+        c = self.enu_mark_case("evict", shared=True)
+        self.assertEqual(len(c["D"]), 2)
+        self.assertIn(c["B"], c["faulted"])
+        for d in c["D"]:
+            self.assertIn(d, c["faulted"], f"{d}: memo {sorted(c['memo'])}, faulted {sorted(c['faulted'])}")
+            self.assertNotIn(d, c["memo"])
+        self.assertIn(c["A"], c["faulted"])
 
     def test_a_short_near_pack_is_short_for_every_reader(self):
         """The pack of the corrected decks round some points (_near_pack), made of corrections whose elevation read
