@@ -472,6 +472,42 @@ class SurveyDataError(ValueError):
     not used, and read again from the source (a ValueError, as the callers of Lines.load expect)."""
 
 
+def _count(v):
+    """A WFS count member as an int, or None (absent, WFS 2.0's "unknown", not an integer)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def wfs_page(d, start, count):
+    """(features, numberMatched or None) of one Geoplateforme WFS GetFeature page (GeoJSON) asked at STARTINDEX start
+    with COUNT count, or SurveyDataError when it is not a whole feature page: not a FeatureCollection with a features
+    list (RFC 7946 3.3), an exception or error member, numberReturned (when given) not its features' count, or fewer
+    features than numberMatched (when an integer) leaves from start: max(0, min(count, numberMatched - start)) (a page
+    asked past the end is empty and valid: the service's own answer, captured 2026-12-10, tests/fixtures/
+    ign_wfs_pages.json). The caller checks numberMatched stays the same across a cell's pages. Its failure is not a
+    FetchError (no netfetch fault): the reader's handler counts it (roadz lines(), bdtopo load()); tq457."""
+    if not isinstance(d, dict) or d.get("type") != "FeatureCollection":
+        raise SurveyDataError("WFS: not a FeatureCollection")
+    feats = d.get("features")
+    if not isinstance(feats, list):
+        raise SurveyDataError("WFS: no features list")
+    if any(k in d for k in ("exception", "exceptions", "error")):
+        raise SurveyDataError("WFS: an exception answer")
+    if "numberReturned" in d and _count(d["numberReturned"]) != len(feats):
+        raise SurveyDataError(f"WFS: numberReturned {d['numberReturned']!r}, {len(feats)} features")
+    nm = _count(d.get("numberMatched"))
+    if nm is not None and len(feats) != max(0, min(int(count), nm - int(start))):
+        raise SurveyDataError(f"WFS: {len(feats)} features at {start} of {nm} matched (COUNT {count})")
+    return feats, nm
+
+
+def wfs_matched(prev, nm):
+    """numberMatched of a cell's pages so far: SurveyDataError when this page's differs (the data changed between
+    them, or a page of another answer)."""
+    if prev is not None and nm is not None and nm != prev:
+        raise SurveyDataError(f"WFS: numberMatched {nm} after {prev}")
+    return nm if prev is None else prev
+
+
 class Lines:
     """3D road lines of one cell and source: lonlat (n, 2) and z (n,) (m; NaN: none) of every vertex, off (L + 1,) the
     lines' vertex ranges, level (L,) int8 (>0 bridge, 0 ground, <0 tunnel), ref / name (L,) text, corrected: the
@@ -1032,8 +1068,10 @@ class RoadZ:
             revisit.fault(lidar=True)
         return hit[0]
 
-    def _fetch(self, url, headers=None, lane=None):
-        res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane)
+    def _fetch(self, url, headers=None, lane=None, retry_fault=None):
+        # (retry_fault: netfetch's, passed only when set: the IGN WFS lane's "final", its pages checked, wfs_page)
+        kw = {"retry_fault": retry_fault} if retry_fault else {}
+        res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane, **kw)
         with self._lock:
             self.stats["requests"] += 1
             self.stats["bytes"] += len(res.body)
@@ -1291,23 +1329,27 @@ class RoadZ:
         except OSError:
             pass
 
-    def _get_json(self, url, headers=None, lane=None):
-        return json.loads(self._fetch(url, headers, lane).decode("utf-8"))
+    def _get_json(self, url, headers=None, lane=None, retry_fault=None):
+        return json.loads(self._fetch(url, headers, lane, retry_fault).decode("utf-8"))
 
     def _ign(self, key):
         lon0, lat0, lon1, lat1 = key.bounds()
         rows = []
+        nm = None
         props = "geometrie,position_par_rapport_au_sol,cpx_numero,nom_collaboratif_gauche,fictif"
         for page in range(WFS_PAGES):
             url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:troncon_de_route"
                    f"&PROPERTYNAME={props}&BBOX={lon0:.6f},{lat0:.6f},{lon1:.6f},{lat1:.6f},CRS:84&SRSNAME=CRS:84"
                    f"&OUTPUTFORMAT=application/json&COUNT={WFS_PAGE}&STARTINDEX={page * WFS_PAGE}&SORTBY=cleabs")
+            # (a retry that answers counts for nothing; a failed request, or a page that is not a whole one
+            # (wfs_page: SurveyDataError), fails the cell: none of it saved, the build short; tq457)
             if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: this page's attempts, errors, seconds, outcome: "roadz_wfs")
-                d = jobtrace.wfs_get(self._get_json, url, WFS_LANE, key, page, WFS_PAGES, WFS_PAGE,
-                                     getattr(_tl, "prefetch", False))
+                d = jobtrace.wfs_get(lambda u, lane: self._get_json(u, lane=lane, retry_fault="final"), url,
+                                     WFS_LANE, key, page, WFS_PAGES, WFS_PAGE, getattr(_tl, "prefetch", False))
             else:
-                d = self._get_json(url, lane=WFS_LANE)
-            feats = d.get("features") or []
+                d = self._get_json(url, lane=WFS_LANE, retry_fault="final")
+            feats, got = wfs_page(d, page * WFS_PAGE, WFS_PAGE)
+            nm = wfs_matched(nm, got)
             rows += parse_ign(feats)
             if len(feats) < WFS_PAGE:
                 break
