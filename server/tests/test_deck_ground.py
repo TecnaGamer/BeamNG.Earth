@@ -170,49 +170,71 @@ class DeckGroundTest(unittest.TestCase):
 
     def roads_only_three(self):
         """apply(roads_only) at points beside and under the deck: cold (nothing planned), warm (after a full apply
-        planned the cells here) and from a second Grader reading the first's plan cache."""
+        planned the cells here) and from a second Grader reading the first's plan cache; and what that read did:
+        {"loads": [(key, read, with its corrected decks)] of the cache's full-plan loads, "stages": [key] of the road
+        stages made instead (_road_stage), "map": the map's road data fetched}."""
         import shutil
         import tempfile
         import plancache
         root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, root, True)
-        os.environ[plancache.RUN_ENV] = "deckground-roadsonly"
-        self.addCleanup(os.environ.pop, plancache.RUN_ENV, None)
         la, lo, _e, _n = grid(np.arange(-150.0, 151.0, 30.0), [-15.0, 0.0, 15.0])
         base = ridge(la, lo)
-        with mock.patch.object(grading, "DECK_GROUND_ON", True):
+        loads, stages = [], []
+        real_stage = grading._Planner._road_stage
+
+        def road_stage(pl, key):
+            stages.append(key)
+            return real_stage(pl, key)
+        env = mock.patch.dict(os.environ, {plancache.RUN_ENV: "deckground-roadsonly"})
+        with env, mock.patch.object(grading, "DECK_GROUND_ON", True):
             a = grading.Grader(FRAME, FakeMD(deck_road()), ridge)
             a.shared = plancache.for_grader(root, a, None, None)
             cold = a.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
             a.apply(la, lo, base)       # (plans the points' cells here: their corrected decks into dgcells)
             warm = a.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
-            b = grading.Grader(FRAME, FakeMD(deck_road()), ridge)
+            md = FakeMD(deck_road())
+            b = grading.Grader(FRAME, md, ridge)
             b.shared = plancache.for_grader(root, b, None, None)
-            disk = b.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
-        return cold, warm, disk
+            real_load = b.shared.load
+
+            def load(key):
+                got = real_load(key)
+                loads.append((key, got is not None, got is not None and got[4] is not None))
+                return got
+            b.shared.load = load
+            with mock.patch.object(grading._Planner, "_road_stage", road_stage):
+                disk = b.apply(la, lo, base, grading.ROAD_LIFT, roads_only=True)
+        return cold, warm, disk, {"loads": loads, "stages": stages, "map": md.calls}
 
     def test_roads_only_warm_reads_the_ground_under_the_deck(self):
-        """(the fixture of the expectedFailure below: planned here, roads_only reads the marsh, not the ridge)"""
-        _cold, warm, _disk = self.roads_only_three()
+        """(the fixture of the expectedFailure below: planned here, roads_only reads the marsh, not the ridge; the
+        second Grader read every cell's full plans, with their corrected decks, from the cache: no road stage made
+        again, no map data fetched)"""
+        _cold, warm, _disk, read = self.roads_only_three()
         np.testing.assert_allclose(warm, MARSH, atol=0.05)
+        self.assertTrue(read["loads"], "the disk case read the plan cache")
+        self.assertTrue(all(ok and decks for _k, ok, decks in read["loads"]), read["loads"])
+        self.assertEqual(read["stages"], [], "no road stage made instead of the cache's plans")
+        self.assertEqual(read["map"], 0, "no road data fetched")
 
     @unittest.expectedFailure
     def test_roads_only_same_cold_warm_and_from_disk(self):
         """tq425: apply(roads_only) bitwise the same whatever this process planned before and whichever process
         planned the cells. Today: cold and from the plan cache 48 m beside the deck (15 m off) and 108 m under it, warm
         8 m (the marsh) everywhere."""
-        cold, warm, disk = self.roads_only_three()
+        cold, warm, disk, _read = self.roads_only_three()
         msg = "; ".join(f"{k} {float(np.min(v)):.2f}..{float(np.max(v)):.2f} m"
                         for k, v in (("cold", cold), ("warm", warm), ("disk", disk)))
         np.testing.assert_array_equal(cold, warm, "cold vs warm (after planning here): " + msg)
         np.testing.assert_array_equal(disk, warm, "from the plan cache vs warm: " + msg)
 
     def portal_plans(self, order, raw=True):
-        """{fid: z} of cell K's tunnel plans (TUNNEL_TAG) with cells K (the tube's, north of the deck's line) and N (its
-        neighbour south, the deck only) planned in order, in a fresh Grader (one process) on a fresh plan cache. The
-        tube starts under the deck (x 60, y -5: in K, 7 m from N) and runs 300 m north under a hill; raw: the tunnels'
-        ground is the raw elevation (tunnel_raw), as earthd and the block workers set it; None: the plans' own (decked)
-        elevation, as the other tests' Graders."""
+        """{fid: (z, xy in FRAME)} of cell K's tunnel plans (TUNNEL_TAG) with cells K (the tube's, north of the deck's
+        line) and N (its neighbour south, the deck only) planned in order, in a fresh Grader (one process) on a fresh
+        plan cache. The tube starts under the deck (x 60, y -5: in K, 7 m from N) and runs 300 m north under a hill;
+        raw: the tunnels' ground is the raw elevation (tunnel_raw), as earthd and the block workers set it; None: the
+        plans' own (decked) elevation, as the other tests' Graders."""
         import shutil
         import tempfile
         import plancache
@@ -245,19 +267,34 @@ class DeckGroundTest(unittest.TestCase):
             g.shared = plancache.for_grader(root, g, None, None)
             for key in {"KN": (k, n), "NK": (n, k)}[order]:
                 g.store.planner_of_cell(key)._cell_plans(key)
-            got = {fid: np.array(p.z, np.float64) for fid, p in g.store.planner_of_cell(k)._cell_plans(k)
-                   if grading.TUNNEL_TAG in fid}
-        self.assertTrue(got, "the fixture's tube has tunnel plans")
+            pl = g.store.planner_of_cell(k)
+            got = {}
+            for fid, p in pl._cell_plans(k):
+                if grading.TUNNEL_TAG in fid:
+                    xy = np.asarray(p.xy, np.float64)
+                    la, lo, _ = pl.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+                    got[fid] = (np.array(p.z, np.float64), np.stack(enu(la, lo), axis=1))
         return got
+
+    def test_portal_plans_reach_the_south_portal_in_both_orders(self):
+        """(the fixture of the expectedFailure below, as it runs: with tunnel_raw, either order plans the tube's
+        tunnel plans in K, from its south portal under the deck, x 60 y -5)"""
+        for order in ("KN", "NK"):
+            got = self.portal_plans(order)
+            self.assertTrue(got, f"{order}: the fixture's tube has tunnel plans")
+            xy = np.concatenate([v[1] for v in got.values()])
+            south = xy[np.argmin(xy[:, 1])]
+            np.testing.assert_allclose(south, [60.0, -5.0], atol=1.0, err_msg=order)
 
     def test_portal_plans_order_free_on_the_decked_ground(self):
         """(the fixture of the expectedFailure below: without tunnel_raw the tunnels' ground is the decked elevation,
         _elev_decked, which hides the bug: the same plans in both orders, the portal on the marsh)"""
         kn, nk = self.portal_plans("KN", raw=False), self.portal_plans("NK", raw=False)
+        self.assertTrue(kn)
         self.assertEqual(sorted(kn), sorted(nk))
         for fid in kn:
-            np.testing.assert_array_equal(kn[fid], nk[fid], fid)
-        self.assertLess(min(float(z.min()) for z in kn.values()), MARSH + 1.0)
+            np.testing.assert_array_equal(kn[fid][0], nk[fid][0], fid)
+        self.assertLess(min(float(v[0].min()) for v in kn.values()), MARSH + 1.0)
 
     @unittest.expectedFailure
     def test_portal_plans_the_same_whichever_cell_is_planned_first(self):
@@ -266,11 +303,12 @@ class DeckGroundTest(unittest.TestCase):
         ridge (the mouth's first z 88.09 m, the section after it 19 points); N first, N's corrected decks are in dgcells
         when the tube is solved: the mouth at 8.15 m (the marsh), ~80 m lower, the section 18 points."""
         kn, nk = self.portal_plans("KN"), self.portal_plans("NK")
-        firsts = "; ".join(f"{o} " + ", ".join(f"{f.split('#', 1)[-1]} {float(z[0]):.2f}" for f, z in sorted(p.items()))
+        firsts = "; ".join(f"{o} " + ", ".join(f"{f.split('#', 1)[-1]} {float(v[0][0]):.2f}"
+                                               for f, v in sorted(p.items()))
                            for o, p in (("K first", kn), ("N first", nk)))
         self.assertEqual(sorted(kn), sorted(nk), "the tunnel plans' ids: " + firsts)
         for fid in kn:
-            np.testing.assert_array_equal(kn[fid], nk[fid], f"{fid}: " + firsts)
+            np.testing.assert_array_equal(kn[fid][0], nk[fid][0], f"{fid}: " + firsts)
 
     def test_points_asked_apart_or_together_agree(self):
         g = self.grader(ridge)
