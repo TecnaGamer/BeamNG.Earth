@@ -2551,12 +2551,12 @@ class _Planner:
     def _import(self, src, key):
         """Cell key planned by src (another region's planner), its vertices mapped exactly into this frame."""
         plans = src._cell_plans(key)
+        # (src.lock released before self.lock is taken: two regions importing from each other never nest them in
+        # opposite orders, tq460)
         with src.lock:
             if key not in src.cells:            # (its fetch failed: asked again later)
                 return []
-            if key in src.short:
-                with self.lock:
-                    self.short.add(key)
+            short = key in src.short
             keeps, covers, opens = src.keeps.get(key, []), src.covers.get(key, []), src.opens.get(key, [])
             dg = src.dgcells.get(key, [])
             stage = src.stages.get(key)
@@ -2568,6 +2568,8 @@ class _Planner:
                [(m(xy), w) for xy, w in covers], [(m(xy), sp) for xy, sp in opens],
                [(dk, m(line), half, rows) for dk, line, half, rows in dg])
         with self.lock:
+            if short:
+                self.short.add(key)
             if stage is not None:
                 self.stages.setdefault(key, [(fid, mapped_plan(p, m)) for fid, p in stage])
             self.cells.setdefault(key, got[0])
