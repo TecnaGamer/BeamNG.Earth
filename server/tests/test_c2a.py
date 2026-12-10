@@ -380,10 +380,12 @@ class GapAnswersShort(Base):
         rz._enu, rz._off, rz._dropped, rz.dir = OrderedDict(), {}, set(), d
         return rz
 
-    def ask(self, d, dec, during=None):
+    def ask(self, d, dec, during=None, holder=None):
         """gap_answers([key]) of a short fit (its _lidar faults in the build thread; during() run inside it)."""
         key = mapcells.CellKey(14, 1, 2)
         rz = self.rz(d)
+        if holder is not None:
+            holder["rz"] = rz
         lines = roadz.Lines.build([], corrected=True)
         lines.gaps = [("w1", (0.0, 0.0), (0.001, 0.001))]
 
@@ -409,6 +411,45 @@ class GapAnswersShort(Base):
         self.assertIn(key, getattr(got, "short", ()), "a short fit's key not said short")
         self.assertEqual(set(getattr(got, "short", ())), {key})
         self.assertGreater(b.lidar, 0)
+
+    def test_decision_evicted_after_check(self):
+        """The decision file seen, then gone (evicted / unreadable) before it is read: no committed decision, so the
+        None is this short fit's own (.short), and no new decision is written for it."""
+        with tempfile.TemporaryDirectory() as d:
+            dec = os.path.join(d, "lidar_14_1_2.json")
+            real, fit = os.path.exists, []         # (seen there once the fit has run)
+            with mock.patch.object(os.path, "exists", lambda q: True if q == dec and fit else real(q)):
+                key, got, b = self.ask(d, dec, during=lambda: fit.append(1))
+            self.assertFalse(real(dec), "a decision written for a short fit")
+        self.assertIsNone(got[key])
+        self.assertIn(key, getattr(got, "short", ()), "a failed decision read taken for the session's rule")
+
+    def test_decision_evicted_before_decide(self):
+        """The decision seen at the check, evicted before xproc.decide looks: no new null written, the short fit's."""
+        with tempfile.TemporaryDirectory() as d:
+            dec = os.path.join(d, "lidar_14_1_2.json")
+            real, seen, fit = os.path.exists, [], []
+
+            def exists(q):
+                if q == dec and fit and not seen:   # (the first look once the fit has run: there; then gone)
+                    seen.append(1)
+                    return True
+                return real(q)
+            with mock.patch.object(os.path, "exists", exists):
+                key, got, b = self.ask(d, dec, during=lambda: fit.append(1))
+            self.assertFalse(real(dec), "a short fit wrote the session's rule")
+        self.assertIn(key, getattr(got, "short", ()))
+
+    def test_same_process_decision_not_short(self):
+        """This process's own decision for the cell (another call's, in _off) made while the fit ran: the session's."""
+        with tempfile.TemporaryDirectory() as d:
+            holder = {}
+
+            def decided():
+                holder["rz"]._off[("gapans", "lidar", "14/1/2")] = None
+            key, got, b = self.ask(d, None, during=decided, holder=holder)
+        self.assertIsNone(got[key])
+        self.assertNotIn(key, getattr(got, "short", ()), "this process's committed rule said short")
 
     def test_committed_rule_not_short(self):
         """Another process commits the session's rule (gaps null) while this short fit runs: gap_answers takes that
@@ -444,6 +485,24 @@ class CopyProv(Prov):
         return super().gap_answers(keys)
 
 
+class SpyLock:
+    """The layer's answers lock, saying whether the reader thread (tq481-t2) went in (past the first cache check)."""
+
+    def __init__(self, box):
+        self.lock, self.box = threading.Lock(), box
+
+    def __enter__(self):
+        if threading.current_thread().name == "tq481-t2":
+            self.box["t2_locked"] = True
+            self.box["at_lock"].set()
+        self.lock.acquire()
+        return self
+
+    def __exit__(self, *a):
+        self.lock.release()
+        return False
+
+
 class CachedRuleAnswer(Base):
     """A reader that hits the layer's cached lidar answer made on the session's rule builds on the rule: it replays
     the rule's lidar fault, so its rows are not shared clean (a join copy taken before the flag would read them as
@@ -452,7 +511,8 @@ class CachedRuleAnswer(Base):
     def run_owner(self, start_reader_in_ask):
         lay = layer()
         st = lay.__dict__
-        box = {}
+        box = {"at_lock": threading.Event()}
+        st["_lidar_answers_lock"] = SpyLock(box)    # (which cache-hit branch the reader takes)
         lon, lat = (float(v) for v in np.asarray(lay.lonlat, np.float64).reshape(-1, 2)[0])
         cands = [(str(lay.ids[0]), np.array([[lon, lat], [lon + 1e-4, lat]]), 3.0)]
         roads.LIDAR_GAPS_ON = True              # (Base puts it back)
@@ -466,6 +526,8 @@ class CachedRuleAnswer(Base):
             t = threading.Thread(target=t2, name="tq481-t2")
             t.start()
             box["t2"] = t
+            if start_reader_in_ask:
+                self.assertTrue(box["at_lock"].wait(10), "the fixture: the reader at the answers' lock")
         prov = CopyProv(lay, box, on_ask=start_t2 if start_reader_in_ask else None, gaps=None)
         real = roads._level_many
 
@@ -495,14 +557,17 @@ class CachedRuleAnswer(Base):
                 roads.bridge_specs(c)
             self.assertFalse(revisit.saveable(b), "the copy's bridge_specs read rows built on the rule as clean")
             self.assertNotIn(mk, roads._FACTS_MEM, "bridge_specs built on the rule kept under the copy's cell key")
+        self.box_locked = bool(box.get("t2_locked"))
         return prov
 
     def test_source_reader_in_owner_window(self):
         prov = self.run_owner(False)
+        self.assertFalse(self.box_locked, "the fixture: the reader took the hit before the lock")
         self.assertEqual(prov.calls, 2, "the fixture: the reader hit the cached answer, the copy made its own")
 
     def test_reader_waits_on_answers_lock(self):
         self.run_owner(True)
+        self.assertTrue(self.box_locked, "the fixture: the reader took the hit inside the lock")
 
 
 class PortalMoved(Base):
@@ -552,6 +617,26 @@ class PortalMoved(Base):
             self.assertGreater(b2.lidar, 0, "tunnel_parts on the short index did not replay its rule")
             self.assertNotIn((0, "tunnel+"), st.get("_parts_by_level", {}), "a tunnel+ on the short index published")
             self.assertFalse(roads._marked(st))
+
+
+class BridgeReadiness(Base):
+    def test_short_snapshot_flag_does_not_cover_clean_bridges(self):
+        """A reader on a short LevelLayer with no bridges says its (no) bridges' widths made; a reader on the clean
+        snapshot whose bridges include an inferred one still makes that bridge's width (the kernel needs it)."""
+        e = gk.east_edge()
+        lay = gk.far_layer(gk.FarMd(clean_east()), lines=[[(e - 600, 400), (e - 560, 400)],
+                                                         [(e - 596, 370), (e - 596, 430)]])
+        st = lay.__dict__
+        tup = roads._level_layer(lay)
+        raw0 = list(roads._raw_all(lay)[0])
+        clean = st["_level_layer"] = (tup[0], [1]) + tuple(tup[2:])       # (the clean snapshot: 1 a bridge)
+        short = (tup[0], []) + tuple(tup[2:])                              # (a short snapshot: none)
+        with mock.patch.object(roads, "_level_layer", faulting(lambda f: short)):
+            with revisit.scope():
+                roads._level_steps(lay, [0], [raw0], roads._STEP_SKEW)
+        self.assertIs(st["_level_layer"], clean)
+        roads._level_steps(lay, [0], [raw0], roads._STEP_SKEW)
+        self.assertNotEqual(int(st["_structure_w"][0][1]), 0, "the clean snapshot's bridge width skipped")
 
 
 class HookDict(dict):

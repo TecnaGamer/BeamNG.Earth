@@ -552,6 +552,17 @@ def run_dir(root):
     return got
 
 
+def decided(path):
+    """(True, the decision kept at path) when it is there and reads as a JSON object, else (False, None): a look only
+    (decide makes one)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return False, None
+    return (True, got) if isinstance(got, dict) else (False, None)
+
+
 def decide(path, value):
     """The decision kept at path (JSON): value when this process makes it first, else the one another process made (a
     file made once: os.link fails when it is there); value itself when it cannot be kept or read."""

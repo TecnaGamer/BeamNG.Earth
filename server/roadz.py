@@ -1994,6 +1994,19 @@ class RoadZ:
         except (KeyError, TypeError, ValueError):
             return gaps
 
+    def _committed(self, src, key):
+        """The decision a process committed for cell key's source src (gaps or None: the rule), read only; ... when
+        there is none (or it cannot be read)."""
+        p = self._decision(src, key)
+        ok, got = xproc.decided(p) if p else (False, None)
+        if not ok:
+            return ...
+        try:
+            got = got["gaps"]
+            return None if got is None else [(str(f), tuple(a), tuple(b)) for f, a, b in got]
+        except (KeyError, TypeError, ValueError):
+            return ...
+
     def gap_answers(self, keys, src="lidar"):
         """{key: [(fid, lon / lat from, lon / lat to)] the cell's elevated ground stretches, or None: the rule} for the
         cells keys (the cells holding the deck ends of a roads layer's candidates), the same in every process of this
@@ -2119,14 +2132,20 @@ class RoadZ:
                     # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
                     # brief elevation failure would otherwise leave the cell on the rule in every process for the
                     # whole run; another process's decision, when there is one, is taken; tq187 final review #1)
-                    p = self._decision(src, key)
-                    committed = bool(p and os.path.exists(p))
-                    got = self._decide(key, None, src) if committed else None
-                    if got is None:
-                        import revisit
+                    # (this process's decision, or another's read as it is (nothing written): the session's; none: the
+                    # short fit's own None, said in .short; Codex C2a r2)
+                    with self._lock:
+                        got = self._off.get(("gapans", src, str(key)), ...)
+                    if got is ...:
+                        got = self._committed(src, key)
+                    import revisit
+                    if got is ...:
                         revisit.fault(lidar=True)
-                        if not committed:                   # (this call's rule; a committed None is the session's)
-                            out.short = out.short | {key}
+                        out.short = out.short | {key}
+                        out[key] = None
+                        continue
+                    if got is None:
+                        revisit.fault(lidar=True)
                     out[key] = got
                     continue
                 got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)

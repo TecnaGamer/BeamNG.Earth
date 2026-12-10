@@ -1466,10 +1466,10 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
         tup = _level_layer(feats)
         specs = _road_specs_kept(feats)
         short = False
-        if steps & _STEP_SKEW and not st.get("_structure_w_bridges"):
+        if steps & _STEP_SKEW and not _bridges_ready(st.get("_structure_w_bridges"), tup[1]):
             bsk, _bsw, short = _structure_pair(feats, tup[1])     # (_bridge_reach's of the bridges joined at an end)
             if not short and (st.get("_structure_w") or (None,))[0] is bsk:
-                st["_structure_w_bridges"] = True       # (said of the installed pair only)
+                st["_structure_w_bridges"] = (tup[1], frozenset(tup[1]))    # (the installed pair, these bridges)
         sk, sw, _s = _structure_pair(feats, idx, short)
     layer = tup[0] if mk.reason is None else _level_twin(st, feats, tup, mk.reason)
     if lidar is None:
@@ -1480,6 +1480,12 @@ def _level_steps(feats, idx, inputs, steps, lidar=None):
     return _ranges_lists(*layer.rules(_spec_mask(feats, specs), _spec_widths(feats, specs), sk, sw,
                                       np.asarray(idx, np.int64), *_ranges_flat(inputs), lid_off, lid_pts, steps,
                                       _level_prm()))
+
+
+def _bridges_ready(done, bridges):
+    """Are the widths of bridges (a LevelLayer tuple's) in the installed pair? done: _structure_w_bridges, (the
+    bridges list, their set) of the last fill (another snapshot's may lack some of these: made again)."""
+    return done is not None and (done[0] is bridges or done[1].issuperset(bridges))
 
 
 def _level_twin(st, feats, tup, reason):
