@@ -929,7 +929,7 @@ class _Sampler:
 
     def __init__(self):
         self.t, self.pc = time.monotonic(), time.process_time()
-        self.last = {}          # ntid -> (cpu s, rq s, its window's entry)
+        self.tr_prev = {}       # ntid -> (cpu s, rq s, its window's entry)
 
     def sample(self):
         """One "cpu" record (fields: above); its fields returned. Never raises."""
@@ -956,7 +956,7 @@ class _Sampler:
                     continue        # (its window closed while it was read)
                 cpu = rq = None
                 if st is not None:
-                    prev = self.last.get(ntid)
+                    prev = self.tr_prev.get(ntid)
                     ref = prev[:2] if prev is not None and prev[2] is w else base
                     if ref is not None:
                         cpu, rq = round(max(0.0, st[0] - ref[0]), 4), round(max(0.0, st[1] - ref[1]), 4)
@@ -966,7 +966,7 @@ class _Sampler:
                 except IndexError:
                     continue
                 plans.append([ntid, cell, cpu, rq, _waiting.get(ident), name])
-            self.last = last
+            self.tr_prev = last
             if plans:
                 f["plans"] = plans
             if len(wins) > TRACK_MAX:
