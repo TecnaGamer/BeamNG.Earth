@@ -4405,11 +4405,14 @@ def _wall_capped(feats, specs, widths):
 
 def _cell_memo(feats, name, make):
     """make() of a layer, remembered on it and in _FACTS_MEM by its cell (another copy of the layer, after the map
-    data's memory cache reloaded it, takes it: 2026-11-02) when made with no fault of this thread."""
+    data's memory cache reloaded it, takes it: 2026-11-02) when made with no fault of this thread. Kept on the layer as
+    ONE tuple (value, rule) under name, put in one statement: a reader never sees the value without its lidar-rule
+    flag (tq456 C0: the value went in before a separate name@rule flag, and a reader between the two took it clean)."""
     st = feats.__dict__
-    got = st.get(name)
-    if got is not None:
-        if st.get(name + "@rule"):
+    kept = st.get(name)
+    if kept is not None:
+        got, rule = kept
+        if rule:
             import revisit              # (made on the lidar rule: whatever reads it is not kept either)
             revisit.fault(lidar=True)
         return got
@@ -4418,17 +4421,16 @@ def _cell_memo(feats, name, make):
         with _FACTS_LOCK:
             got = _FACTS_MEM.get(mk)
         if got is not None and len(got) == len(feats):
-            st[name] = got
+            st[name] = (got, False)
             return got
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     got = make()
     if revisit.thread_faults() != f0:
         return got
-    st[name] = got
-    if revisit.thread_lidar_faults() != l0:
-        st[name + "@rule"] = True       # (on the lidar rule: not shared with another copy, read as short: above)
-    elif mk is not None and revisit.thread_faults() == f0:
+    rule = revisit.thread_lidar_faults() != l0
+    st[name] = (got, rule)              # (rule: on the lidar rule, not shared with another copy, read as short: above)
+    if not rule and mk is not None and revisit.thread_faults() == f0:
         with _FACTS_LOCK:
             _FACTS_MEM[mk] = got
             while len(_FACTS_MEM) > FACTS_MEM_KEPT:

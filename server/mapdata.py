@@ -353,7 +353,16 @@ def slim_places(f):
     cid = f.__dict__.get("_bnge_cell")
     if cid is not None:     # (its own facts' key: the whole layer's findings are by its rows)
         out.__dict__["_bnge_cell"] = (cid[0], "places_slim", cid[2])
+    if "_bnge_fallback" in f.__dict__:     # (a stand-in's slim is one too, from the same time: _fact_cell, _stand_in_stale)
+        out.__dict__["_bnge_fallback"] = f.__dict__["_bnge_fallback"]
     return out
+
+
+def _slim_taken(slim):
+    """places_slim's slim as its caller takes it: a stand-in's faults the taker, as cell()'s memory hit of one."""
+    if getattr(slim, "__dict__", {}).get("_bnge_fallback") is not None:
+        revisit.fault(here=True)
+    return slim
 
 
 def _slim_nbytes(f):
@@ -2180,18 +2189,16 @@ class MapData:
         key = _key(key)
         k = str(key)
         with self._mem_lock:
-            got = self._slim.get(k)
-            if got is not None:
-                self._slim.move_to_end(k)
-                return got[0]
+            got = self._slim_get(k)
+        if got is not None:
+            return _slim_taken(got[0])
         with self._slim_locks[hash(k) % len(self._slim_locks)]:
             with self._mem_lock:
-                got = self._slim.get(k)
-                if got is not None:
-                    self._slim.move_to_end(k)
-                    return got[0]
-                full = self._mem.get((k, "places"))
-            if full is not None:
+                got = self._slim_get(k)
+                full = self._mem.get((k, "places")) if got is None else None
+            if got is not None:
+                return _slim_taken(got[0])
+            if full is not None and not _stand_in_stale(full[0]):
                 f = full[0]
             else:
                 lat_c, lon_c = key.center()
@@ -2210,7 +2217,19 @@ class MapData:
                 while self._slim_bytes > PLACES_SLIM_MB * 1e6 and len(self._slim) > 1:
                     _, (_, m) = self._slim.popitem(last=False)
                     self._slim_bytes -= m
-            return slim
+            return _slim_taken(slim)
+
+    def _slim_get(self, k):
+        """places_slim's kept (slim, bytes) of cell k, or None; a stand-in's dropped once it is STAND_IN_S old (the
+        tiles asked again, as cell()). Under _mem_lock."""
+        got = self._slim.get(k)
+        if got is not None and _stand_in_stale(got[0]):
+            del self._slim[k]
+            self._slim_bytes -= got[1]
+            return None
+        if got is not None:
+            self._slim.move_to_end(k)
+        return got
 
     def clear_memory(self):
         """Drop the decoded layers kept in memory (budget.maybe_shed); the cells load again from disk when asked."""
