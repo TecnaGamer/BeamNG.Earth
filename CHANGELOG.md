@@ -5,7 +5,7 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Improved
-- Low-memory machines should now receive roads and trees sooner and distant buildings later; not measured outside Paris.
+- Low-memory machines on the compact small tier now schedule their shared road processes by job type, so they should receive roads and trees sooner and distant buildings later. The Paris baseline run was measured before this change; the change itself is not yet measured.
 
 ### Fixed
 - Tunnel entrance heights near bridges should be more consistent across build orders and saved areas. Roads near such tunnel entrances may be planned again once after the update. Some differences at tunnel entrances may remain.

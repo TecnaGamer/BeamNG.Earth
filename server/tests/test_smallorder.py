@@ -54,9 +54,9 @@ def simulate(lanes, script, slots=2, until=None):
             starts[name] = (now, how, len(starts))
             running.append((now + dur, name, how))
             running.sort()
-            soon_now = sum(1 for r in running if r[2] == "soon")
-            if lanes.queued(N):
-                assert soon_now <= 1, f"two soon jobs while normal ones wait at {now}"
+            soon_now = sum(1 for r in running if r[2] in ("soon", "soon-fall"))     # (every tree batch: rv1-3 F3)
+            if lanes.queued(N) and how == "soon":
+                assert soon_now <= 1, f"a tree batch jumped normal jobs while another runs at {now}"
         if len(running) < slots:
             assert lanes.empty(), f"a slot idle while a job waits at {now}"
     return starts
@@ -163,7 +163,7 @@ class LanesTest(unittest.TestCase):
         """A second teleport: the first place's queued far geotiles and its trees batches leave the queue (their
         waiters released), prebuilds and normal jobs stay, another anchor's trees stay."""
         lanes = smallorder.Lanes()
-        lanes.put("farA", F, 0.0)
+        lanes.put("farA", F, 0.0, 1)
         lanes.put("pre", L, 0.0)
         lanes.put("treeA", S, 0.0, 1)
         lanes.put("treeB", S, 0.0, 2)
@@ -171,7 +171,7 @@ class LanesTest(unittest.TestCase):
         gone = lanes.drop([1])
         self.assertEqual(sorted(gone), ["farA", "treeA"])
         lanes.put("roadB", N, 1.0)
-        lanes.put("farB", F, 1.0)
+        lanes.put("farB", F, 1.0, 3)
         got = []
         while not lanes.empty():
             item, how = lanes.pick(2.0)
@@ -181,6 +181,60 @@ class LanesTest(unittest.TestCase):
         self.assertLess(got.index("farB"), len(got))
         self.assertEqual(set(got), {"pre", "treeB", "roadA", "roadB", "farB"})
         self.assertLess(got.index("roadB"), got.index("farB"))
+
+    def test_teleport_keeps_another_anchors_far_jobs(self):
+        """F1 (BeamMP: a player on another anchor): a teleport from anchor 1 drops anchor 1's queued far geotiles
+        and trees batches only; anchor 2's (and an unowned far job's) keep their place and age."""
+        lanes = smallorder.Lanes()
+        lanes.put("farA", F, 0.0, 1)
+        lanes.put("farB", F, 0.0, 2)
+        lanes.put("farX", F, 0.0, None)
+        lanes.put("treeA", S, 0.0, 1)
+        lanes.put("treeB", S, 0.0, 2)
+        lanes.put("pre", L, 0.0)
+        self.assertEqual(sorted(lanes.drop([1])), ["farA", "treeA"])
+        got = []
+        while not lanes.empty():
+            item, how = lanes.pick(500.0)
+            got.append(item)
+            lanes.done(how)
+        self.assertEqual(sorted(got), ["farB", "farX", "pre", "treeB"])
+
+    def test_fallback_tree_batch_counts_as_running(self):
+        """F3 (rv3's sequence): two tree batches start with no road queued (the second through the fall-through),
+        roads arrive, the short batch ends and K roads start: a third batch must not jump the waiting roads while the
+        fallback batch still runs."""
+        script = [(0.0, "treeS", S, 2.0, 1), (0.0, "treeL", S, 22.0, 1)]
+        script += [(0.5, f"road{k:02d}", N, 1.0, None) for k in range(30)]
+        script += [(1.0, "treeC", S, 2.0, 1)]
+        st = simulate(smallorder.Lanes(), script)
+        self.assertEqual((st["treeS"][1], st["treeL"][1]), ("soon", "soon-fall"))
+        self.assertGreaterEqual(st["treeC"][0], 22.0, "a second tree batch jumped roads while the fallback ran")
+        self.assertEqual(st["treeC"][1], "soon")
+
+    def test_aging_with_no_normal_job_one_worker(self):
+        """F4 (--road-processes 1, trees keeping the slot busy, no normal job): an expired low head takes the slot
+        before the soon lane; without normal work there is no AGE_EVERY spacing."""
+        X = smallorder.AGE_S
+        script = [(0.0, "far0", F, 1.0, None), (0.0, "far1", F, 1.0, None)]
+        script += [(float(k), f"tree{k:03d}", S, 1.0, 1) for k in range(int(X) + 100)]
+        st = simulate(smallorder.Lanes(), script, slots=1, until=X + 50)
+        self.assertIn("far0", st, "the far head starved behind the trees")
+        self.assertLessEqual(st["far0"][0], X + 1.0)
+        self.assertIn("far1", st)
+        self.assertLessEqual(st["far1"][0], X + 3.0)
+        self.assertTrue(any(st[n][0] > st["far1"][0] for n in st if n.startswith("tree")), "trees go on after")
+
+    def test_expired_low_without_normal_holds_back_an_aged_jump(self):
+        """F4: an expired low job started while no normal job waited counts as the one aged job running: roads that
+        arrive meanwhile are not jumped by a second aged job."""
+        X = smallorder.AGE_S
+        lanes = smallorder.Lanes()
+        lanes.put("far0", F, 0.0)
+        lanes.put("far1", F, 0.0)
+        self.assertEqual(lanes.pick(X + 1.0), ("far0", "late"))
+        lanes.put("road", N, X + 2.0)
+        self.assertEqual(lanes.pick(X + 2.0), ("road", N))
 
     def test_dead_entries_skipped_without_counting(self):
         lanes = smallorder.Lanes()
@@ -230,7 +284,7 @@ class ClassedPoolTest(unittest.TestCase):
         first = p.submit(gate.wait, 30)
         while not first.running():
             threading.Event().wait(0.01)
-        far = p.submit_far(lambda: got.append("far") or "far")
+        far = p.submit_far(None, lambda: got.append("far") or "far")
         tree = p.submit_soon_lazy(lambda x: got.append("tree") or x, lambda: ((7,), {}), tag=1)
         pre = p.submit_low_lazy(lambda: got.append("pre") or "pre", lambda: ((), {}))
         road = p.submit(lambda: got.append("road") or "road")
@@ -248,14 +302,33 @@ class ClassedPoolTest(unittest.TestCase):
         first = p.submit(gate.wait, 30)
         while not first.running():
             threading.Event().wait(0.01)
-        far = p.submit_far(abs, -1)
+        far = p.submit_far(5, abs, -1)
         tree_old = p.submit_soon_lazy(abs, lambda: ((-2,), {}), tag=5)
         tree_other = p.submit_soon_lazy(abs, lambda: ((-3,), {}), tag=6)
         pre = p.submit_low(abs, -4)
+        far_other = p.submit_far(6, abs, -5)
         self.assertEqual(p.place_left([5]), 2)
         self.assertTrue(far.cancelled() and tree_old.cancelled())
         gate.set()
-        self.assertEqual((tree_other.result(timeout=30), pre.result(timeout=30)), (3, 4))
+        self.assertEqual((tree_other.result(timeout=30), pre.result(timeout=30), far_other.result(timeout=30)),
+                         (3, 4, 5))
+        self.assertEqual(p.inflight, 0)
+
+    def test_late_submit_after_place_left_is_cancelled(self):
+        """F2: a tracker thread that captured anchor 5 before the teleport and submits after place_left([5]) gets a
+        cancelled future (its waiter returns None); other anchors' and unowned jobs run; place_back (the teleport
+        rolled back) makes anchor 5's submits run again."""
+        p = self.make(1)
+        p.place_left([5])
+        late_far = p.submit_far(5, abs, -1)
+        late_tree = p.submit_soon_lazy(abs, lambda: ((-2,), {}), tag=5)
+        self.assertTrue(late_far.cancelled() and late_tree.cancelled())
+        with self.assertRaises(concurrent.futures.CancelledError):
+            pools.result_running(late_tree, None, [])
+        other, unowned = p.submit_far(6, abs, -3), p.submit_far(None, abs, -4)
+        self.assertEqual((other.result(timeout=30), unowned.result(timeout=30)), (3, 4))
+        p.place_back([5])
+        self.assertEqual(p.submit_far(5, abs, -5).result(timeout=30), 5)
         self.assertEqual(p.inflight, 0)
 
     def test_shutdown_cancel_futures_drains_every_lane(self):
@@ -264,7 +337,7 @@ class ClassedPoolTest(unittest.TestCase):
         first = p.submit(gate.wait, 30)
         while not first.running():
             threading.Event().wait(0.01)
-        q = [p.submit_far(abs, -1), p.submit_soon_lazy(abs, lambda: ((-2,), {}), tag=1), p.submit_low(abs, -3),
+        q = [p.submit_far(None, abs, -1), p.submit_soon_lazy(abs, lambda: ((-2,), {}), tag=1), p.submit_low(abs, -3),
              p.submit(abs, -4)]
         gate.set()
         p.shutdown(wait=True, cancel_futures=True)
@@ -290,6 +363,12 @@ class FarStub:
         return call
 
 
+def done_future(v=None):
+    f = concurrent.futures.Future()
+    f.set_result(v)
+    return f
+
+
 def far_server(pool):
     return SimpleNamespace(far_bld_pool=pool, mapdata=object(), out_dir="/o", vfs_dir="/v",
                            geo_rules=lambda gx, gy, z: (True, False, 0, "lamps", "xx", 13))
@@ -307,10 +386,31 @@ class CallSitesTest(unittest.TestCase):
                                            {})])
 
     def test_far_geo_classed_route_same_args(self):
-        pool = FarStub(("submit", "submit_low", "submit_low_lazy", "submit_far", "submit_soon_lazy"))
-        earthd.Server.build_far_geo(far_server(pool), "bldsky", 3, 4)
-        self.assertEqual(pool.calls, [("submit_far", blockworker.far_geo, ("bldsky", 3, 4, 13, "/o", "/v", "lamps"),
-                                       {})])
+        """The classed pool gets the requesting anchor as queue metadata (submit_far's first argument), the worker the
+        same function and arguments as before (the tag in neither)."""
+        pool = FarStub(("submit", "submit_low", "submit_low_lazy", "submit_soon_lazy"))
+        pool.submit_far = lambda tag, fn, *a, **k: pool.calls.append(("submit_far", tag, fn, a, k)) or done_future()
+        earthd.Server.build_far_geo(far_server(pool), "bldsky", 3, 4, owner=9)
+        earthd.Server.build_far_geo(far_server(pool), "bldsky", 5, 6)
+        self.assertEqual(pool.calls, [
+            ("submit_far", 9, blockworker.far_geo, ("bldsky", 3, 4, 13, "/o", "/v", "lamps"), {}),
+            ("submit_far", None, blockworker.far_geo, ("bldsky", 5, 6, 13, "/o", "/v", "lamps"), {})])
+
+    def test_far_geo_default_route_ignores_owner(self):
+        pool = FarStub(("submit", "submit_low", "submit_low_lazy"))
+        earthd.Server.build_far_geo(far_server(pool), "bldfar", 3, 4, owner=9)
+        self.assertEqual(pool.calls, [("submit", blockworker.far_geo, ("bldfar", 3, 4, 13, "/o", "/v", "lamps"), {})])
+
+    def test_far_builder_captures_the_pose_anchor(self):
+        """F1/F2: the far tracker's builder (made per pose, earthfast pose.rs) carries the pose's anchor, read when it
+        is made, not when the tracker's thread runs (after a teleport that would be the new place's)."""
+        calls = []
+        s = SimpleNamespace(build_far_geo=lambda kind, gx, gy, owner=None: calls.append((kind, gx, gy, owner)))
+        conn = SimpleNamespace(s=s, active=7)
+        b = earthd.Connection.build_far_geo(conn, "bldfar")
+        conn.active = 8
+        b(3, 4)
+        self.assertEqual(calls, [("bldfar", 3, 4, 7)])
 
     def test_far_geo_dropped_returns_none(self):
         """A teleport dropped the job (cancelled): the tracker's thread gets None (asked again on a later pose), its
@@ -351,6 +451,19 @@ class CallSitesTest(unittest.TestCase):
         # (made at handover: the tile joined after the submit)
         self.assertEqual(calls[1](), ((3, 1.0, 2.0, 15, [(5, 6)], "/o", "/v", False), {}))
 
+    def test_trees_cancelled_at_submit_not_kept_for_joins(self):
+        """A late submit for a left anchor comes back cancelled (smallorder place_left): no _veg_jobs record kept."""
+        def soon(fn, mk, tag=None):
+            f = concurrent.futures.Future()
+            f.cancel()
+            return f
+        classed = SimpleNamespace(submit=None, submit_low=None, submit_low_lazy=None, submit_soon_lazy=soon)
+        s = SimpleNamespace(road_pool=classed, _veg_jobs={}, _veg_job_lock=threading.Lock(), out_dir="/o",
+                            vfs_dir="/v")
+        fut, i = earthd.Server._veg_geo_job(s, SimpleNamespace(id=3, lat=1.0, lon=2.0), 15, 5, 6, False)
+        self.assertTrue(fut.cancelled())
+        self.assertEqual((i, s._veg_jobs), (0, {}))
+
     def test_activation_table(self):
         """Bound once at startup: the small tier's compact layout on the local SlotPool route only."""
         w = smallorder.wanted
@@ -388,6 +501,45 @@ class CallSitesTest(unittest.TestCase):
         with unittest.mock.patch.object(earthd.Server, "set_abandoned", lambda *a, **k: True):
             earthd.Connection.abandon_old(conn, 5)
 
+    def test_abandon_old_forgets_the_left_anchors_tree_batches(self):
+        """P3: the left anchor's cancelled trees batch records go (one per abandoned batch key otherwise kept)."""
+        gone, live = concurrent.futures.Future(), concurrent.futures.Future()
+        gone.cancel()
+        jobs = {(4, 15, False, False): (gone, []), (6, 15, False, False): (live, [])}
+        pool = SimpleNamespace(place_left=lambda aids: 1)
+        s = SimpleNamespace(connections=[], warm_cv=threading.Condition(), warm_want=[], road_pool=pool,
+                            _veg_jobs=jobs, _veg_job_lock=threading.Lock())
+        with unittest.mock.patch.object(earthd.Server, "set_abandoned", lambda *a, **k: True):
+            earthd.Connection.abandon_old(SimpleNamespace(s=s), 4)
+        self.assertEqual(list(jobs), [(6, 15, False, False)])
+
+    def test_unabandon_old_puts_the_place_back(self):
+        """F2: a teleport rolled back (unabandon_old): the pool takes the old anchors' submits again."""
+        back = []
+        s = SimpleNamespace(road_pool=SimpleNamespace(place_back=lambda aids: back.append(list(aids))))
+        conn = SimpleNamespace(s=s, abandoned_from=[4, 5])
+        with unittest.mock.patch.object(earthd.Server, "set_abandoned", lambda *a, **k: True):
+            earthd.Connection.unabandon_old(conn)
+        self.assertEqual(back, [[4, 5]])
+        s.road_pool = SimpleNamespace()         # (a plain pool: nothing called)
+        conn.abandoned_from = [6]
+        with unittest.mock.patch.object(earthd.Server, "set_abandoned", lambda *a, **k: True):
+            earthd.Connection.unabandon_old(conn)
+
+    def test_main_async_binds_activation_once(self):
+        """T2 (rv2 P3): main_async binds the classed pool from wanted(tier, the actual compact layout, BNE_V2_HOST,
+        BNGE_ROAD_SLOTS) once and hands exactly that flag to the road pool (no other classed= anywhere)."""
+        import inspect
+        src = inspect.getsource(earthd.main_async)
+        self.assertRegex(src, r"small_order = smallordermod\.wanted\(getattr\(args, \"tier\", None\), compact, "
+                              r"v2host\.ON, ROAD_SLOTS\)")
+        self.assertRegex(src, r"compact = lean or \(getattr\(args, \"tier\", None\) == \"small\" and SMALL_COMPACT\)")
+        self.assertEqual(len(re.findall(r"\bclassed=", src)), 1)
+        self.assertRegex(src, r"road_pool = v2_pool\(.*\n\s*\"road tile\", args\.road_processes, v2host\.P1, "
+                              r"slots=ROAD_SLOTS, classed=small_order,")
+        whole = inspect.getsource(earthd)
+        self.assertEqual(len(re.findall(r"\bclassed=small_order\b", whole)), 1)
+
 
 class ClosureTest(unittest.TestCase):
     """T4: the files this change touches are outside revisit.source_closure (its code key, the kept roads, trees,
@@ -406,6 +558,19 @@ class ClosureTest(unittest.TestCase):
         with open(os.path.join(SERVER, "smallorder.py"), encoding="utf-8") as f:
             src = f.read()
         self.assertIsNone(re.search(r"\benviron\b|getenv|import os\b", src))
+
+    def test_changed_earthd_parts_read_no_environment(self):
+        """T4 (rv2 P3): every earthd function this change touches reads no environment (no new keyed env knob);
+        ROAD_SLOTS and SMALL_COMPACT are existing knobs read at import."""
+        import inspect
+        parts = [earthd.v2_pool, earthd.Server.build_far_geo, earthd.Server._veg_geo_job, earthd.Server.build_veg_geo,
+                 earthd.Server.forget_left_veg_jobs, earthd.Connection.build_far_geo, earthd.Connection.abandon_old,
+                 earthd.Connection.unabandon_old]
+        for fn in parts:
+            self.assertIsNone(re.search(r"\benviron\b|getenv", inspect.getsource(fn)), fn.__qualname__)
+        src = inspect.getsource(earthd.main_async)
+        i = src.index("small_order = ")
+        self.assertIsNone(re.search(r"\benviron\b|getenv", src[i - 300:i + 900]))
 
 
 if __name__ == "__main__":

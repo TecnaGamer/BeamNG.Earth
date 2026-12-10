@@ -2629,9 +2629,22 @@ class Server:
                         if self._veg_jobs.get(key, (None, None))[1] is tiles:
                             del self._veg_jobs[key]
                         return (a.id, a.lat, a.lon, zoom, list(tiles), self.out_dir, self.vfs_dir, flat), {}
-                job = self._veg_jobs[key] = (submit(vfn, make_args), tiles)
+                job = (submit(vfn, make_args), tiles)
+                if job[0].cancelled():      # (a late submit for an anchor a teleport left, smallorder: no joins)
+                    return job[0], 0
+                self._veg_jobs[key] = job
             job[1].append((gx, gy))
             return job[0], len(job[1]) - 1
+
+    def forget_left_veg_jobs(self, aid):
+        """A teleport left anchor aid (Connection.abandon_old, the classed road processes): its trees batches dropped
+        while queued (cancelled) leave _veg_jobs (they never reached make_args, which removes a batch's record)."""
+        jobs = getattr(self, "_veg_jobs", None)
+        if not jobs:
+            return
+        with self._veg_job_lock:
+            for key in [k for k, job in jobs.items() if k[0] == aid and job[0].cancelled()]:
+                del jobs[key]
 
     def place_names(self):
         """The status bar's town / state / country lookup (placenames.PlaceNames), made at its first use: it shares the
@@ -3155,11 +3168,12 @@ class Server:
 
     FAR_GEO_KEPT = 20000        # far geotiles of this session remembered (build_far_geo: sent again from the files)
 
-    def build_far_geo(self, kind, gx, gy):
+    def build_far_geo(self, kind, gx, gy, owner=None):
         """blockworker.far_geo in the far buildings' process: far geotile (gx, gy) of kind ("bldfar", "bldsky",
         "brfar"), anchor-free (its own place's rules and DEM zoom); one built before in this session comes from its
         files. (vfs path, n, frame, pivot, shapes) or None (its cells not at hand yet). Worker threads
-        (vegetation.Tracker geo)."""
+        (vegetation.Tracker geo). owner: the anchor whose pose asked for it (the small tier's classed road processes
+        drop it when a teleport leaves that anchor; never in the job's arguments)."""
         if self.far_bld_pool is None or self.mapdata is None:
             return None
         import geotiles
@@ -3172,7 +3186,8 @@ class Server:
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
         t0 = time.perf_counter()
         # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
-        submit = getattr(self.far_bld_pool, "submit_far", None) or self.far_bld_pool.submit
+        far = getattr(self.far_bld_pool, "submit_far", None)
+        submit = functools.partial(far, owner) if far is not None else self.far_bld_pool.submit
         try:
             got = submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir, lamps).result()
         except concurrent.futures.CancelledError:
@@ -10743,8 +10758,10 @@ class Connection:
             self.wake.set()
 
     def build_far_geo(self, kind):
-        """The far geotile tracker's build(gx, gy) of kind (Server.build_far_geo)."""
-        return lambda gx, gy: self.s.build_far_geo(kind, gx, gy)
+        """The far geotile tracker's build(gx, gy) of kind (Server.build_far_geo), its jobs owned by this pose's anchor
+        (the small tier's classed road processes drop them when a teleport leaves it)."""
+        a = self.active         # (the pose's anchor, made per pose: not the one when the tracker's thread runs)
+        return lambda gx, gy: self.s.build_far_geo(kind, gx, gy, owner=a)
 
     def build_veg_geo(self, gx, gy):
         """Server.build_veg_geo in this mod's format (veg_flat): the geotile tracker's worker threads."""
@@ -11614,6 +11631,7 @@ class Connection:
         left = getattr(getattr(self.s, "road_pool", None), "place_left", None)
         if left is not None:            # (the small tier's road processes: its queued far geotiles and trees, smallorder)
             n = left([aid])
+            Server.forget_left_veg_jobs(self.s, aid)
             if n:
                 log.info("teleport: anchor %d: %d queued far geotile and trees jobs dropped", aid, n)
         got = self.s.__dict__.pop("v2_cancelled", None)
@@ -11628,6 +11646,9 @@ class Connection:
         aids = getattr(self, "abandoned_from", None)
         if aids:
             Server.set_abandoned(self.s, remove=aids)
+            back = getattr(getattr(self.s, "road_pool", None), "place_back", None)
+            if back is not None:        # (the small tier's road processes take the old place's submits again)
+                back(aids)
             self.abandoned_from = None
 
     async def prepare_anchor(self, msg):
