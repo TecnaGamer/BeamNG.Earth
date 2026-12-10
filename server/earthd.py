@@ -13986,6 +13986,8 @@ async def main_async(args, restart=None):
         if mapdata is not None:
             budget.register_shed(mapdata.clear_memory)
         budget.register_shed(rangeread.clear_memory)
+        import roadcorners          # (its entries pin road cells the map data let go: 645 MB at the floor, tq444)
+        budget.register_shed(roadcorners.clear_memory)
     if hasattr(getattr(server.far_pool, "local", server.far_pool), "want"):
         getattr(server.far_pool, "local", server.far_pool).want = server.far_limit     # (ElasticPool: extras on a boost)
     server.update_check = args.update_check == "on"

@@ -228,6 +228,16 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         raise
 
 
+def clear_memory():
+    """The kept entries let go (budget.register_shed: the workers' list and the server's own, on its mem-table thread):
+    each pins its cells, which the map data's own drop let go of, and an asker of those cells' copies brings new ids
+    that never hit them (the server's process held 645 MB here at its floor, tq444). The builds in flight (_PENDING)
+    are left alone: their askers wait on them; a whole one is kept after the clear. The next ask builds again: the
+    same entry (pure in the cells)."""
+    with _LOCK:
+        _CACHE.clear()
+
+
 def _with_ends(entry, rows, frame):
     """entry ([frame, rows, corners]) with the road ends' fills (BNE_ROAD_ENDS: the turning circles' bulbs and passing
     places, roadends.py)."""

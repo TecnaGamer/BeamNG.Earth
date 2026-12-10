@@ -307,6 +307,7 @@ class _Watch:
         self.last_log = clock()
         self.too_low_said = False
         self.gate = _Gate()
+        self.execs = {}             # id(pool) -> (its executor at the last sample, that executor's pids)
 
     def step(self, mbs, total, avail, pools, bursts=()):
         """One check: the native step's action carried out. pools: [RespawningPool]; bursts: the ElasticPools (their
@@ -316,9 +317,16 @@ class _Watch:
         with _lock:                 # (the limit and the setting it was made from: one read, set_setting changes both)
             limit, auto = floored(_state["limit"]), not _state["setting"]
         reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
-        cands, cells, sizes = [], [], {}
+        cands, cells, sizes, pidss = [], [], {}, []
         for p in pools:             # (one sample a pool: its rotation asked for on the executor sampled, rotate(cell=))
             cell, pids = _sample(p)
+            # (an executor replaced since the last sample, by a rotation here or the pool's own memory watch: its
+            # processes still run their queued jobs beside the new ones; they drop their caches between jobs, tq448)
+            prev = self.execs.get(id(p))
+            if prev is not None and prev[0] is not None and cell is not None and prev[0] is not cell and prev[1]:
+                budget.shed_retired(prev[1])
+            self.execs[id(p)] = (cell, list(pids))
+            pidss.append(list(pids))
             big = max([mbs.get(pid, 0.0) for pid in pids] or [0.0])
             cands.append((big, p.inflight > p.workers))     # (advisory: re-read under pools._L, rotate(no_backlog=))
             cells.append(cell)
@@ -390,6 +398,8 @@ class _Watch:
                 action = "wait"         # (refused: a broken pool, a stopped burst still alive; asked again)
             else:
                 self.last_rotate = now
+                budget.shed_retired(pidss[idx])         # (now, not at the next sample: asked once)
+                self.execs[id(p)] = (None, [])
         with _lock:
             _state.update(total=total, eff=eff, processes=len(mbs), avail=avail, action=action,
                           peak=max(_state["peak"], total), tooLow=self.too_low_said)

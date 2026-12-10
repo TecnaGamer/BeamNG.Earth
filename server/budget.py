@@ -876,6 +876,61 @@ def _tree_struct():
 # holds at least the target (the server's limit shared out by process) and SHED_FLOOR_MB, at most every ASKED_MIN_S.
 ASKED_MIN_S = 20.0
 _asked_seen = 0
+# ... and the processes of a replaced (retired) executor (memwatch: its pool sampled on another executor than before)
+# in RETIRE_SLOTS records after it, (pid, 0, time) each, newest over oldest: such a process still runs its queued jobs
+# for 40-90 s beside its replacement, holding all it had (1.4-1.6 GB at the peak of a small machine's first visit,
+# tq444); it drops its caches once, between jobs, as for the epoch above. A record older than this process's import of
+# budget (_STARTED) is another process's that had its pid before: not answered.
+RETIRE_SLOTS = 16
+_STARTED = (os.getpid(), __import__("time").time())     # (a forked process's taken again at its first look: _retired_ask)
+_retire_next = 0
+_retire_done = False
+
+
+def _retire_at(k):
+    """Byte offset of retire record k in the block (after the slots and the watchdog's header)."""
+    return (TREE_SLOTS + 1 + k) * _tree_struct().size
+
+
+def shed_retired(pids):
+    """The server's main process: the processes of a replaced executor (pids) are asked to drop their caches once,
+    between jobs. False without the block."""
+    global _retire_next
+    shm = _tree_attach()
+    if shm is None:
+        return False
+    import time
+    st, now = _tree_struct(), time.time()
+    try:
+        for pid in pids:
+            st.pack_into(shm.buf, _retire_at(_retire_next % RETIRE_SLOTS), int(pid), 0.0, now)
+            _retire_next += 1
+        return True
+    except Exception:
+        return False
+
+
+def _retired_ask(shm, mb):
+    """A worker: the reason when its executor was replaced since it started and it has not answered that yet (answered
+    once, whatever mb: _retire_done) and it holds SHED_FLOOR_MB, else None."""
+    global _retire_done, _STARTED
+    st, pid = _tree_struct(), os.getpid()
+    if _STARTED[0] != pid:          # (forked: the parent's import; neither its answer nor its start are this one's)
+        import time
+        _STARTED, _retire_done = (pid, time.time()), False
+    if _retire_done:
+        return None
+    try:
+        asked = any(p == pid and t > _STARTED[1]
+                    for p, _, t in (st.unpack_from(shm.buf, _retire_at(k)) for k in range(RETIRE_SLOTS)))
+    except Exception:
+        return None
+    if not asked:
+        return None
+    _retire_done = True
+    if mb < SHED_FLOOR_MB:
+        return None
+    return "its pool replaced: it finishes its jobs and exits"
 
 
 def shed_ask(target_mb):
@@ -896,21 +951,22 @@ def shed_ask(target_mb):
 
 def shed_asked(mb):
     """A worker holding mb: the reason when the watchdog asked for a shed it has not answered and mb is over its
-    target, else None (the epoch is taken as seen either way)."""
+    target, else None (the epoch is taken as seen either way); or when its executor was replaced (_retired_ask)."""
     global _asked_seen
     shm = _tree_attach() if os.environ.get(TREE_ENV) else None
     if shm is None:
         return None
+    retired = _retired_ask(shm, mb)
     st = _tree_struct()
     try:
         epoch, target, _t = st.unpack_from(shm.buf, TREE_SLOTS * st.size)
     except Exception:
-        return None
+        return retired
     if epoch <= _asked_seen:
-        return None
+        return retired
     _asked_seen = epoch
     if mb < max(SHED_FLOOR_MB, target):
-        return None
+        return retired
     return f"the server over its memory limit, this process over {target:.0f} MB"
 
 
@@ -920,7 +976,7 @@ def tree_init():
     global _tree_shm, _tree_owner
     try:
         from multiprocessing import shared_memory
-        size = (TREE_SLOTS + 1) * _tree_struct().size
+        size = (TREE_SLOTS + 1 + RETIRE_SLOTS) * _tree_struct().size
         _tree_shm = shared_memory.SharedMemory(create=True, size=size)
         _tree_shm.buf[:size] = bytes(size)
         _tree_owner = True
