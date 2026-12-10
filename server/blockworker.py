@@ -43,6 +43,7 @@ import geodesy
 import embankfield
 import grading as gradingmod
 import heightmap
+import jobtrace
 import l0roads
 import mapdata as mapdatamod
 import mappedpoles
@@ -777,6 +778,8 @@ def plan_ahead(g, frame, cx, cy, half):
             g.prepare(np.asarray(la), np.asarray(lo))
         except Exception as e:      # the builder plans them itself then
             log.debug("plans ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
+    if jobtrace.ON:     # (BNGE_JOBTRACE: its plan waits count for the job that started it; tq420 S0)
+        run = jobtrace.carry(run)
     t = threading.Thread(target=run, daemon=True, name="block-plans")
     t.start()
     return t

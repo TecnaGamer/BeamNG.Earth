@@ -816,6 +816,16 @@ def sharing_machine():
     return False
 
 
+def _first_fanout_closed(anchor, gate, cpus=None, lanes=None):
+    """(Server.plan_first) 0, its cells left to the block's process, and one line saying which gate kept them: switch_off
+    (BNE_FIRST_FANOUT=off), no_grading, no_run (no run plan cache), no_lanes (no other worker process), few_cpus
+    (server_threads under FIRST_FANOUT_CPUS), sharing_off (sharing_machine false: the default since 2026-11-13).
+    A log line only (tq420 S0): nothing about the gate changes."""
+    log.info("anchor %s: first block's cells not handed out: gate %s (cpus %s, lanes %s)", getattr(anchor, "id", "?"),
+             gate, "?" if cpus is None else cpus, "?" if lanes is None else lanes)
+    return 0
+
+
 def v2_warm_dir():
     """BNE_V2_HOST: this server's folder for the block lanes' WarmBoard files (system temp, removed at exit)."""
     global _V2_WARM_DIR
@@ -4456,9 +4466,15 @@ class Server:
         all of them itself, once the provisional block was out, on one interpreter lock: 4 cells' 23 CPU-s took it
         20 s of a cold Fells Point visit's 30 s while the other processes waited for them (2026-11-13). It and the
         road tiles read the plans from the run's plan cache (plancache claim: they wait for the cell's planner). A
-        cell no process is free for is planned by the block's process as before. BNE_FIRST_FANOUT=off: none."""
-        if not FIRST_FANOUT or not self.grading or not os.environ.get(plancachemod.RUN_ENV):
-            return 0
+        cell no process is free for is planned by the block's process as before. BNE_FIRST_FANOUT=off: none.
+        Returns the cells tried (as before); logs once a call which gate kept them (_first_fanout_closed), or how many
+        were submitted (tq420 S0: the gate was silent, and is closed by default since sharing_machine went off)."""
+        if not FIRST_FANOUT:
+            return _first_fanout_closed(anchor, "switch_off")
+        if not self.grading:
+            return _first_fanout_closed(anchor, "no_grading")
+        if not os.environ.get(plancachemod.RUN_ENV):
+            return _first_fanout_closed(anchor, "no_run")
         bp = self.block_pools
         lanes = []                  # (pool, processes)
         if len(bp) > LANE_PREFETCH and bp[LANE_PREFETCH][0] is not bp[LANE_REQUEST][0]:
@@ -4466,18 +4482,20 @@ class Server:
         if self.road_pool is not None:
             lanes.append((self.road_pool, int(getattr(self.road_pool, "workers", 1) or 1)))
         if not lanes:
-            return 0
+            return _first_fanout_closed(anchor, "no_lanes")
         # (not on a machine whose server has few threads: the cells' planners would only take them from the provisional
         # block, which starts now too. A Steam Deck's server on 4 threads: the provisional block 1.1 s later
         # (9.4 for 8.3 s) in two pairs, the graded one no sooner, 2026-11-13. Its road stages are shared all the same)
         cpus = server_threads()
-        if cpus < FIRST_FANOUT_CPUS or not sharing_machine():
-            return 0
+        if cpus < FIRST_FANOUT_CPUS:
+            return _first_fanout_closed(anchor, "few_cpus", cpus, len(lanes))
+        if not sharing_machine():
+            return _first_fanout_closed(anchor, "sharing_off", cpus, len(lanes))
         half = self.layout.block * heightmap.SQUARE / 2
         keys = blockworker.first_cells(anchor.lat, anchor.lon, cx, cy, half)
         # (not more at once than half of those threads: the provisional block and the far field start now too)
         room = max(1, cpus // 2)
-        n = 0
+        n = sent = 0
         for pool, procs in lanes:
             for _ in range(procs):
                 if n >= len(keys) or n >= room:
@@ -4488,9 +4506,13 @@ class Server:
                     fut = pool.submit(blockworker.plan_first, anchor.id, anchor.lat, anchor.lon,
                                       (int(k[0]), int(k[1]), int(k[2])), self.out_dir)
                     fut.add_done_callback(lambda f: f.cancelled() or f.exception())    # (its plans are read from disk)
+                    sent += 1
                 except Exception as e:      # (the block's process plans it)
                     log.debug("first block's cell %s not handed out: %s: %s", k, type(e).__name__, e)
-        log.info("anchor %d: %d of the first block's %d cells handed to worker processes", anchor.id, n, len(keys))
+        # (n: the cells tried, the return as before; sent: the submissions that went through. A worker can still skip a
+        # cell another process planned or is planning: blockworker.plan_first)
+        log.info("anchor %d: %d of the first block's %d cells handed to worker processes (gate open, cpus %d, lanes %d, "
+                 "%d submitted)", anchor.id, n, len(keys), cpus, len(lanes), sent)
         return n
 
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):

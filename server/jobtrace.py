@@ -17,7 +17,10 @@ Events (ev; every line also has t (unix us), pid, tid, run, seq):
   dispatch    (parent) a job handed to slot i's process: pool, slot, kind, key, take (s waiting for a free slot)
   finish      (parent) its result back: pool, slot, kind, key, outcome, pids (the slot's worker pids after the
               submit and at the finish); wall
-  job         (worker) a job's real run in its process: pool, kind, key, outcome, cpu (thread CPU s); wall, waits
+  job         (worker) a job's real run in its process: pool, kind, key, outcome, cpu (thread CPU s); wall, waits;
+              plan_wait (s the job waited for another process's cell plans: the union of its genuine plan-claim
+              waits, its own thread's and those of the threads it started (carry), overlapping waits counted once),
+              plan_waits (how many such waits; tq420 S0)
   wait        a wait for another process's work (xproc.once): kind (w_plans / w_<folder> / lidar_join ...), lock (its
               file name), ld (its folder's salted id: lock_dir_id), cls, outcome, s; ago (s between the wait's end and
               the record: the lidar join's, made after its decisions)
@@ -205,10 +208,65 @@ def proc(pool):
     emit("proc", pool=_pool)
 
 
+_owner = threading.local()      # .acc: the plan waits (a list of (t0, t1)) of the job this thread works for (job, carry)
+PLAN_WAIT_MIN_S = 0.05          # s: a plan claim's wait this long or more is a genuine one (xproc.POLL_S: it slept once)
+
+
+def union_s(spans):
+    """The seconds the (t0, t1) spans cover together: overlapping ones (a job's threads waiting at once) counted once."""
+    tot = 0.0
+    a = b = None
+    for s0, s1 in sorted(spans):
+        if b is None or s0 > b:
+            if b is not None:
+                tot += b - a
+            a, b = s0, s1
+        elif s1 > b:
+            b = s1
+    if b is not None:
+        tot += b - a
+    return tot
+
+
+def carry(fn):
+    """(only while ON: runtimeprofiler's thread pools, blockworker.plan_ahead's thread) fn to run on another thread for
+    the job this thread works for: that thread's plan waits count for the same job. fn as it is when this thread works
+    for none (the server's own process, a thread serving no job: roads ahead)."""
+    acc = getattr(_owner, "acc", None)
+    if acc is None:
+        return fn
+
+    def run(*a, **k):
+        prev = getattr(_owner, "acc", None)
+        _owner.acc = acc
+        try:
+            return fn(*a, **k)
+        finally:
+            _owner.acc = prev
+    try:
+        import functools
+        functools.update_wrapper(run, fn)      # (its name for the runtime profiler's job list)
+    except Exception:
+        pass
+    return run
+
+
+def _plan_wait(kind, t0, t1):
+    """(once_wait) a wait of this thread from t0 to t1 (monotonic s), kept for the job it works for when it is a
+    genuine plan claim's wait (kind w_plans, PLAN_WAIT_MIN_S or longer)."""
+    acc = getattr(_owner, "acc", None)
+    if acc is not None and kind == "w_plans" and t1 - t0 >= PLAN_WAIT_MIN_S:
+        acc.append((t0, t1))       # (list.append: one call, no lock; read whole at the job's end)
+
+
 def job(fn, args, kwargs):
-    """(pools._call, in the worker) fn(*args, **kwargs) as it is, its run recorded: a "job" line."""
+    """(pools._call, in the worker) fn(*args, **kwargs) as it is, its run recorded: a "job" line, with its plan waits
+    (plan_wait, plan_waits: _plan_wait, carry)."""
     tok = begin()
     out = "ok"
+    acc = []
+    prev = getattr(_owner, "acc", None)
+    _owner.acc = acc
     try:
         r = fn(*args, **kwargs)
         if r is None:
@@ -218,8 +276,14 @@ def job(fn, args, kwargs):
         out = type(e).__name__
         raise
     finally:
+        _owner.acc = prev
+        try:
+            spans = list(acc)       # (a thread it started still waiting: its wait not ended, not in)
+            pw, npw = round(union_s(spans), 4), len(spans)
+        except Exception:
+            pw, npw = None, None
         jf, ja = unwrap(fn, args)
-        end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out)
+        end(tok, "job", pool=_pool, kind=kind_of(jf), key=key(ja), outcome=out, plan_wait=pw, plan_waits=npw)
 
 
 def drain_admit():
@@ -408,9 +472,12 @@ def once_wait(wait_fn, lock, *a):
         raise
     finally:
         try:
-            wait(_lock_kind(lock), time.monotonic() - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
+            t1 = time.monotonic()
+            lk = _lock_kind(lock)
+            wait(lk, t1 - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
                  cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
                  outcome=out)     # (a: ready, wait_s, kind, ...)
+            _plan_wait(lk, t0, t1)
         except Exception:
             pass
 
