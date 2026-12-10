@@ -1354,8 +1354,7 @@ def _level_layer(feats):
         import fast
         fast.require(185, "LevelLayer")
         raw = _raw_all(feats)
-        off, rng = _raw_flat(feats)
-        kinds = feats.__dict__["_raw_flat_kinds"]
+        off, rng, kinds = _raw_flat(feats)
         ll = np.ascontiguousarray(feats.lonlat, np.float64)
         got = feats.__dict__["_level_layer"] = (fast._ef.LevelLayer(
             ll if ll.ndim == 2 else ll.reshape(-1, 2), np.ascontiguousarray(feats.coord_off, np.int64),
@@ -1521,15 +1520,12 @@ LIDAR_GAP_REACH_M = 150.0   # m of a ground piece measured from that end at most
 def rule_level_ranges_near(feats):
     """{i: rule_level_ranges} of the features that can have a bridge range by the rule: one of their own (raw) or a
     bridge ending near them (_skew_decks / _deck_gaps add none elsewhere). Kept on feats."""
-    got = feats.__dict__.get("_rule_near")
-    if got is not None:
-        return got
-    near = _near_bridge_ends(feats)
-    raw = _raw_all(feats)
-    idx = [i for i in range(len(feats)) if any(r[2] == "bridge" for r in raw[i]) or near is None or near[i]]
-    got = {i: list(r) for i, r in zip(idx, _rule_many(feats, idx))}
-    feats.__dict__["_rule_near"] = got
-    return got
+    def make():
+        near = _near_bridge_ends(feats)
+        raw = _raw_all(feats)
+        idx = [i for i in range(len(feats)) if any(r[2] == "bridge" for r in raw[i]) or near is None or near[i]]
+        return {i: list(r) for i, r in zip(idx, _rule_many(feats, idx))}
+    return _layer_memo(feats, "_rule_near", make)
 
 
 def _level_rows(feats):
@@ -1550,21 +1546,19 @@ def lidar_gap_candidates(feats):
     """[(fid, line lon/lat (k, 2) from the deck's end outward, LIDAR_GAP_REACH_M at most, half width m)] of the drawn
     roads' ground pieces (rule_level_ranges) with an end within LIDAR_GAP_TOUCH_M of a bridge piece's end (any road's).
     Pure given feats (earthfast.LevelLayer.lidar_lines); kept on it."""
-    got = feats.__dict__.get("_lidar_gap_candidates")
-    if got is not None:
-        return got
-    n = len(feats)
-    rules = rule_level_ranges_near(feats)       # (the others: no bridge of their own, none ending at them)
-    have = np.zeros(n, np.uint8)
-    have[list(rules)] = 1
-    off, rng, kinds = _ranges_flat([rules.get(i, ()) for i in range(n)])
-    sk, sw = _structure_widths(feats, list(rules))
-    cf, co, pts, half = _level_layer(feats)[0].lidar_lines(off, rng, kinds, have, sk, sw, *_level_rows(feats),
-                                                           np.array([MIN_PART, LIDAR_GAP_TOUCH_M, LIDAR_GAP_REACH_M]))
-    co = co.tolist()
-    got = [(str(feats.ids[f]), pts[co[c]:co[c + 1]], float(half[c])) for c, f in enumerate(cf.tolist())]
-    feats.__dict__["_lidar_gap_candidates"] = got
-    return got
+    def make():
+        n = len(feats)
+        rules = rule_level_ranges_near(feats)       # (the others: no bridge of their own, none ending at them)
+        have = np.zeros(n, np.uint8)
+        have[list(rules)] = 1
+        off, rng, kinds = _ranges_flat([rules.get(i, ()) for i in range(n)])
+        sk, sw = _structure_widths(feats, list(rules))
+        cf, co, pts, half = _level_layer(feats)[0].lidar_lines(off, rng, kinds, have, sk, sw, *_level_rows(feats),
+                                                               np.array([MIN_PART, LIDAR_GAP_TOUCH_M,
+                                                                         LIDAR_GAP_REACH_M]))
+        co = co.tolist()
+        return [(str(feats.ids[f]), pts[co[c]:co[c + 1]], float(half[c])) for c, f in enumerate(cf.tolist())]
+    return _layer_memo(feats, "_lidar_gap_candidates", make)
 
 
 def _lidar_cell(cid):
@@ -1970,10 +1964,10 @@ def height_limit_lines(feats, on_bridges=True):
 
 
 def _parts_by_level(feats, i, want):
-    memo = feats.__dict__.setdefault("_parts_by_level", {})      # remembered: cells stay decoded (mapdata)
-    got = memo.get((i, want))
+    memo = feats.__dict__.get("_parts_by_level")                # remembered: cells stay decoded (mapdata)
+    got = memo.get((i, want)) if memo is not None else None
     if got is None:
-        got = memo[(i, want)] = _parts_by_level_new(feats, i, want)
+        got = _layer_memo_keyed(feats, "_parts_by_level", (i, want), lambda: _parts_by_level_new(feats, i, want))
     return list(got)
 
 
@@ -2122,11 +2116,13 @@ def tunnel_parts(feats, i):
     """The tunnel pieces of feature i (lon/lat polylines), each end made longer where its portal would stand on a road
     it passes under (_clear_portals); under MAPPED_RANGES the map's own ranges, as every other level's (an underpass's
     portals were carried 11 m on past their mapped ends over the road beside them, Mysen's E18, t1k)."""
-    memo = feats.__dict__.setdefault("_parts_by_level", {})
-    got = memo.get((i, "tunnel+"))
+    memo = feats.__dict__.get("_parts_by_level")
+    got = memo.get((i, "tunnel+")) if memo is not None else None
     if got is None:
-        parts = _parts_by_level(feats, i, "tunnel")
-        got = memo[(i, "tunnel+")] = list(parts) if MAPPED_RANGES() else _clear_portals(feats, i, parts)
+        def make():
+            parts = _parts_by_level(feats, i, "tunnel")
+            return list(parts) if MAPPED_RANGES() else _clear_portals(feats, i, parts)
+        got = _layer_memo_keyed(feats, "_parts_by_level", (i, "tunnel+"), make)
     return list(got)
 
 
@@ -3755,7 +3751,7 @@ def _road_specs(feats, urban_fn, left_hand, towns=None):
 
     european = europewalks.enabled()
     inp = _spec_inputs(feats)
-    off, rng = _raw_flat(feats)
+    off, rng, _k = _raw_flat(feats)
     uf = None if urban_fn is None else (lambda la, lo: np.asarray(urban_fn(la, lo), bool))   # (one call: per-call cost)
     d = _road_rules().road_specs(inp["geo"], inp["cols"], inp["built"], off, rng, _flow_fn(feats, inp),
                                  lambda: sorted(regional_unpaved(feats)), uf, _spec_prm(), european, bool(left_hand),
@@ -4110,14 +4106,9 @@ def _lengths_all(feats):
 
 
 def _raw_flat(feats):
-    """(off (n + 1,), ranges (m, 2)) of every feature's raw_level_ranges, and their kinds (m,): _ranges_flat of
-    _raw_all, kept on feats."""
-    got = feats.__dict__.get("_raw_flat")
-    if got is None:
-        off, rng, kinds = _ranges_flat(_raw_all(feats))
-        got = feats.__dict__["_raw_flat"] = (off, rng)
-        feats.__dict__["_raw_flat_kinds"] = kinds
-    return got
+    """(off (n + 1,), ranges (m, 2), kinds (m,)) of every feature's raw_level_ranges: _ranges_flat of _raw_all, kept on
+    feats (one value: _layer_memo, tq456 C1)."""
+    return _layer_memo(feats, "_raw_flat", lambda: _ranges_flat(_raw_all(feats)))
 
 
 def _spec_inputs(feats):

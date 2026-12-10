@@ -479,6 +479,18 @@ def _stand_in_stale(f):
     return t is not None and time.monotonic() - t >= STAND_IN_S   # (>=: a coarse clock (Windows: 15.6 ms ticks) can read 0.0 since)
 
 
+def _short_mark_stale(f):
+    """Is decoded layer f marked short (roads._mark: _bnge_short, the time of its first short making) since STAND_IN_S
+    or longer? (tq456 C1: nothing made on it is kept, so the map data decodes it again when it is next asked)"""
+    h = getattr(f, "__dict__", {}).get("_bnge_short")
+    return h is not None and h[0] is not None and time.monotonic() - h[0] >= STAND_IN_S
+
+
+def _layer_stale(f):
+    """_stand_in_stale(f), or f marked short since STAND_IN_S (_short_mark_stale)."""
+    return _stand_in_stale(f) or _short_mark_stale(f)
+
+
 _fell = threading.local()      # (.on: this thread's _build found the tiles failed and fell back to the parquet files)
 
 
@@ -681,6 +693,7 @@ class MapData:
         if layer != "roads" or feats is None or not len(feats) or not self._joins_due(feats):
             return feats
         import copy
+        feats.__dict__.setdefault("_bnge_short", [None])   # (the short mark's holder, shared with the copy: tq456 C1)
         c = copy.copy(feats)                # (its own __dict__, attrs and rules; the arrays shared, never changed)
         c.attrs, c.rules = dict(feats.attrs), dict(feats.rules)
         self._rails(key, layer, c)
@@ -2066,7 +2079,7 @@ class MapData:
         key = _key(key)
         with self._mem_lock:
             got = self._mem.get((str(key), layer))
-        if got is None or _stand_in_stale(got[0]):
+        if got is None or _layer_stale(got[0]):
             lat_c, lon_c = key.center()
             got, _hit, _dt = self._decoded_layer(key, layer, kind, geodesy.EnuFrame(lat_c, lon_c, 0.0), remember=False)
         if getattr(got[0], "__dict__", {}).get("_bnge_fallback"):
@@ -2101,7 +2114,9 @@ class MapData:
             for layer in layers:
                 k = (str(key), layer)
                 got = self._mem.get(k)
-                if got is not None and _stand_in_stale(got[0]):
+                if got is not None and _layer_stale(got[0]):
+                    if not _stand_in_stale(got[0]):             # (dropped for its short mark alone: age-out's price)
+                        self._cell_stats["short_drops"] = self._cell_stats.get("short_drops", 0) + 1
                     self._mem_bytes -= self._mem.pop(k)[2]      # (the tiles asked again)
                     got = None
                 if got is not None:

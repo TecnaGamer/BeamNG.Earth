@@ -6904,7 +6904,9 @@ class _Planner:
                 short = not mapped and any(lay.__dict__.get("_ranges_state") != "done"
                                            or lay.__dict__.get("_ranges_short_until") is not None
                                            for lay in layers.values())
-            if not mapped and any(lay.__dict__.get("_lidar_rule") for lay in layers.values()):
+                snaps = {lid: lay.__dict__.get("_rows") for lid, lay in layers.items()}    # (tq456 C1: one each)
+            if not mapped and any(lay.__dict__.get("_lidar_rule") or (snaps[lid] is not None and snaps[lid].rule)
+                                  for lid, lay in layers.items()):
                 import revisit          # (the rule for want of the lidar, as level_ranges says: nothing on it kept)
                 revisit.fault(lidar=True)
                 short = True
@@ -6923,7 +6925,8 @@ class _Planner:
                 if roadsmod.MAPPED_RANGES():      # (BNE_ROADSYS=surface: the map's own ranges, roads.MAPPED_RANGES)
                     rngs = roadsmod.tag_level_ranges(f, i)
                 else:
-                    row = src.__dict__.get("_level_ranges", {}).get(j)
+                    snap = snaps.get(id(src))
+                    row = snap.lvl.get(j) if snap is not None else None
                     if row is None:
                         short = True        # (not published: never made here)
                         continue

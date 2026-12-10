@@ -174,8 +174,9 @@ def neighbours_hook(md, key):
             got = [r() if r is not None and r is not _UNREAD else None for r in refs]
             # (a held stand-in past its time, asked for, is read again: roads._gradesep_many refuses the spans of
             # one in reach, and the map data drops it only when its own key is asked. tq440 A, L8b)
-            todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and (got[i] is None or (
-                    "_bnge_fallback" in got[i].__dict__ and _stand_in_stale(got[i])))))
+            # (and one marked short since STAND_IN_S, mapdata._layer_stale: tq456 C1)
+            todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and (got[i] is None or
+                    _layer_stale(got[i]))))
                     and (want is None or names[i] in want)]
             if todo:
                 for i, f in zip(todo, _neighbours(md, key, [keys[i] for i in todo])):
@@ -192,6 +193,11 @@ _UNREAD = object()
 def _stand_in_stale(f):
     import mapdata
     return mapdata._stand_in_stale(f)
+
+
+def _layer_stale(f):
+    import mapdata
+    return mapdata._layer_stale(f)
 
 
 def _neighbour_keys(key):
