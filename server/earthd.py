@@ -124,6 +124,7 @@ import runtimeprofiler
 import streamleases
 import pools as poolsmod  # noqa: E402
 import v2host  # noqa: E402
+import smallorder as smallordermod  # noqa: E402
 import memwatch as memwatchmod  # noqa: E402
 import serverlog  # noqa: E402
 import srvrestart as srvrestartmod  # noqa: E402
@@ -848,13 +849,14 @@ _V2_WARM_DIR = None
 ROAD_SLOTS = os.environ.get("BNGE_ROAD_SLOTS", "on").lower() not in ("off", "0", "false", "no")
 
 
-def v2_pool(name, n, cls, lane=None, slots=False, **kwargs):
+def v2_pool(name, n, cls, lane=None, slots=False, classed=False, **kwargs):
     """A worker process pool of n processes: pools.RespawningPool (slots: a pools.SlotPool of n single-process pools,
-    its jobs in order), or with BNE_V2_HOST (v2host.py) a pools.SlotPool whose jobs the Rust scheduler starts by class
-    and deadline (cls: its lane's own class; lane: the lane's name)."""
+    its jobs in order; classed too: smallorder.ClassedSlotPool, its jobs by class), or with BNE_V2_HOST (v2host.py) a
+    pools.SlotPool whose jobs the Rust scheduler starts by class and deadline (cls: its lane's own class; lane: the
+    lane's name)."""
     if not v2host.ON:
         if slots:
-            return poolsmod.SlotPool(None, name, n, **kwargs)
+            return (smallordermod.ClassedSlotPool if classed else poolsmod.SlotPool)(None, name, n, **kwargs)
         return poolsmod.RespawningPool(name, n, **kwargs)
     return poolsmod.SlotPool(v2host.sched(), name, n, cls=cls, lane=lane or name, **kwargs)
 
@@ -2571,7 +2573,10 @@ class Server:
             # (in a road tile process: here they took the server's one interpreter from the far textures and plans)
             t0, waited = time.perf_counter(), []
             fut, i = self._veg_geo_job(anchor, zoom, gx, gy, flat)
-            got = poolsmod.result_running(fut, None, waited)
+            try:
+                got = poolsmod.result_running(fut, None, waited)
+            except concurrent.futures.CancelledError:
+                return None             # (a teleport dropped its batch queued, smallorder.py: asked for again if wanted)
             n = len(got)
             got = got[i]
             if time.perf_counter() - t0 > ROAD_GEO_SLOW_S:
@@ -2605,6 +2610,9 @@ class Server:
         road tiles for its ~10 ms of work, and the trees fell behind the car (533 tree tiles pending, 22 s each,
         2026-11-08)."""
         submit = getattr(self.road_pool, "submit_low_lazy", None)
+        soon = getattr(self.road_pool, "submit_soon_lazy", None)
+        if soon is not None:                # (the small tier's road processes: the trees' bounded lane, smallorder.py)
+            submit = functools.partial(soon, tag=anchor.id)
         st = Server.stale_of(self, anchor)      # (an older version's trees with its ground, where there are)
         vfn = revisitmod.StaleJob(blockworker.veg_geo_many, st) if st else blockworker.veg_geo_many
         if submit is None:                  # (a plain executor: one tile a job)
@@ -3163,8 +3171,12 @@ class Server:
             return got
         _lh, _mph, _buried, lamps, _country, gzoom = self.geo_rules(gx, gy, z)
         t0 = time.perf_counter()
-        got = self.far_bld_pool.submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir,
-                                       lamps).result()
+        # (the small tier's road processes (smallorder.py): after the road tiles, dropped at a teleport; else as ever)
+        submit = getattr(self.far_bld_pool, "submit_far", None) or self.far_bld_pool.submit
+        try:
+            got = submit(blockworker.far_geo, kind, gx, gy, gzoom, self.out_dir, self.vfs_dir, lamps).result()
+        except concurrent.futures.CancelledError:
+            return None                 # (a teleport dropped it queued: asked for again on a later pose if wanted)
         dt = time.perf_counter() - t0
         st = self.__dict__.setdefault("_far_geo_time", {})      # kind -> [n, s] (far_geo_summary)
         e = st.setdefault(kind, [0, 0.0])
@@ -11599,6 +11611,11 @@ class Connection:
         self.abandoned_from = (getattr(self, "abandoned_from", None) or []) + [aid]
         with self.s.warm_cv:
             self.s.warm_want = []
+        left = getattr(getattr(self.s, "road_pool", None), "place_left", None)
+        if left is not None:            # (the small tier's road processes: its queued far geotiles and trees, smallorder)
+            n = left([aid])
+            if n:
+                log.info("teleport: anchor %d: %d queued far geotile and trees jobs dropped", aid, n)
         got = self.s.__dict__.pop("v2_cancelled", None)
         if got is not None:             # (BNE_V2_HOST: its scheduler jobs, set_abandoned)
             log.info("teleport: anchor %d's queued work dropped (scheduler: %d queued jobs dropped, %d running "
@@ -13790,9 +13807,14 @@ async def main_async(args, restart=None):
         except airportsmod.AirportsUnavailable as e:
             log.warning("airports: no runway grading (%s)", e)
     road_pool = None
+    # (bound once: the small tier's compact layout on the local SlotPool route takes its jobs by class, smallorder.py)
+    small_order = smallordermod.wanted(getattr(args, "tier", None), compact, v2host.ON, ROAD_SLOTS)
     if ctx is not None and args.roads == "on" and args.road_processes > 0:
+        if small_order:
+            log.info("road processes: road tiles first, a trees batch soon, far geotiles after (the small tier)")
         road_pool = v2_pool(      # road tiles (blockworker.roads_tile)
-            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, mp_context=ctx, initializer=blockworker.init,
+            "road tile", args.road_processes, v2host.P1, slots=ROAD_SLOTS, classed=small_order, mp_context=ctx,
+            initializer=blockworker.init,
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,

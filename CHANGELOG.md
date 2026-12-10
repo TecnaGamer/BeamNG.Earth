@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Improved
+- Low-memory machines should now receive roads and trees sooner and distant buildings later; not measured outside Paris.
+
 ### Fixed
 - Tunnel entrance heights near bridges should be more consistent across build orders and saved areas. Roads near such tunnel entrances may be planned again once after the update. Some differences at tunnel entrances may remain.
 - Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
