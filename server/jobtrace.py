@@ -251,11 +251,11 @@ def carry(fn):
     return run
 
 
-def _plan_wait(kind, t0, t1):
-    """(once_wait) a wait of this thread from t0 to t1 (monotonic s), kept for the job it works for when it is a
-    genuine plan claim's wait (kind w_plans, PLAN_WAIT_MIN_S or longer)."""
+def _plan_wait(t0, t1):
+    """(once_wait, a plan claim's: its trace tag, never the lock's path) this thread blocked from t0 to t1 (monotonic
+    s) on another planner, kept for the job it works for when PLAN_WAIT_MIN_S or longer (a genuine wait)."""
     acc = getattr(_owner, "acc", None)
-    if acc is not None and kind == "w_plans" and t1 - t0 >= PLAN_WAIT_MIN_S:
+    if acc is not None and t1 - t0 >= PLAN_WAIT_MIN_S:
         acc.append((t0, t1))       # (list.append: one call, no lock; read whole at the job's end)
 
 
@@ -453,13 +453,23 @@ def lock_dir_id(lock):
         return None
 
 
-def once_wait(wait_fn, lock, *a):
+def once_wait(wait_fn, lock, *a, trace=None):
     """(xproc.once, past its first look) wait_fn(lock, *a) as it is, timed: a "wait" record with the lock's file name,
     its folder's kind and the outcome: came (another process's result), mine (this process took the claim: the
     holder; the analysis joins its later "plan" record by cell), local (built here without the lock), or the
-    exception's name. The lock file itself is never opened here (on Windows a reader blocks its holder's release)."""
+    exception's name. The lock file itself is never opened here (on Windows a reader blocks its holder's release).
+    trace "plan" (plancache.claim): also the job's plan wait (_plan_wait), up to the start of the look that gave the
+    result or followed the lock's taking (a[0] is ready: wrapped to note when it starts, called as it is)."""
     t0 = time.monotonic()
     out = "?"
+    look = [None]           # (monotonic s the last look began)
+    if trace == "plan" and a and callable(a[0]):
+        ready = a[0]
+
+        def looked():
+            look[0] = time.monotonic()
+            return ready()
+        a = (looked,) + a[1:]
     try:
         r = wait_fn(lock, *a)
         try:
@@ -477,7 +487,11 @@ def once_wait(wait_fn, lock, *a):
             wait(lk, t1 - t0, lock=os.path.basename(str(lock)), ld=lock_dir_id(lock),
                  cls=wait_kind(str(lock)), rank=str(a[2]) if len(a) > 2 else None,
                  outcome=out)     # (a: ready, wait_s, kind, ...)
-            _plan_wait(lk, t0, t1)
+            if trace == "plan":
+                # (came / mine: the last look was the result's read or the one right after taking the lock: not a
+                # wait for another planner. local: a wait given up, to its end)
+                tb = look[0]
+                _plan_wait(t0, tb if out in ("came", "mine") and tb is not None and t0 <= tb <= t1 else t1)
         except Exception:
             pass
 

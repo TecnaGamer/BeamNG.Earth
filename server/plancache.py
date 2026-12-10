@@ -578,7 +578,7 @@ class PlanCache:
             h = xproc._holder(self._path(key) + ".lock")
             holder.append(h[2] if h else None)
         got, mine = xproc.once(self._path(key) + ".lock", lambda: self.load(key), WAIT_S, on_wait=waiting,
-                               live_s=LIVE_WAIT_S, live_note=f"cell {key}'s plans")
+                               live_s=LIVE_WAIT_S, live_note=f"cell {key}'s plans", trace="plan")
         if got is None:                     # (planned here: with the versions now, store's check)
             self._note_planning(key)
         waited = time.monotonic() - t0

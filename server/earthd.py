@@ -4511,8 +4511,8 @@ class Server:
                     log.debug("first block's cell %s not handed out: %s: %s", k, type(e).__name__, e)
         # (n: the cells tried, the return as before; sent: the submissions that went through. A worker can still skip a
         # cell another process planned or is planning: blockworker.plan_first)
-        log.info("anchor %d: %d of the first block's %d cells handed to worker processes (gate open, cpus %d, lanes %d, "
-                 "%d submitted)", anchor.id, n, len(keys), cpus, len(lanes), sent)
+        log.info("anchor %d: first block's cells: %d of %d attempted, %d handed to worker processes (gate open, cpus %d, "
+                 "lanes %d)", anchor.id, n, len(keys), sent, cpus, len(lanes))
         return n
 
     def warm_roads(self, anchor, x, y, vx, vy, tree=None, first=None):
