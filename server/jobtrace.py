@@ -952,6 +952,8 @@ class _Sampler:
             for ident, w in wins[:TRACK_MAX]:
                 ntid, name, cells, base = w[0], w[1], w[2], w[3]
                 st = _sched(ntid)
+                if not cells or _windows.get(ident) is not w:
+                    continue        # (its window closed while it was read)
                 cpu = rq = None
                 if st is not None:
                     prev = self.last.get(ntid)
@@ -959,7 +961,11 @@ class _Sampler:
                     if ref is not None:
                         cpu, rq = round(max(0.0, st[0] - ref[0]), 4), round(max(0.0, st[1] - ref[1]), 4)
                     last[ntid] = (st[0], st[1], w)
-                plans.append([ntid, cells[-1] if cells else None, cpu, rq, _waiting.get(ident), name])
+                try:
+                    cell = cells[-1]
+                except IndexError:
+                    continue
+                plans.append([ntid, cell, cpu, rq, _waiting.get(ident), name])
             self.last = last
             if plans:
                 f["plans"] = plans
@@ -1089,10 +1095,17 @@ class locked:
         w = _into(self.kind)
         if w is None:
             return self.lk.acquire()
+        got = False
         try:
-            return self.lk.acquire()
+            got = self.lk.acquire()
         finally:
-            _blocked(w[0], self.kind, w[1], w[2])
+            try:
+                _blocked(w[0], self.kind, w[1], w[2])
+            except BaseException:
+                if got:             # (an interrupt in the bookkeeping: the lock let go, as `with lk:` holds none)
+                    self.lk.release()
+                raise
+        return got
 
     def __exit__(self, *exc):
         self.lk.release()

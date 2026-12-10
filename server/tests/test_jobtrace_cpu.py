@@ -246,6 +246,37 @@ class HelperWaitTest(Traced):
         self.assertGreater(w["l_test"][0], 0.1)
         self.assertNotIn("l_free", w, "a lock taken at once: no wait")
 
+    def test_interrupt_in_the_bookkeeping_leaves_the_lock_free(self):
+        """(Codex P2) an exception (KeyboardInterrupt) raised by the wait's bookkeeping after the lock was taken leaves
+        the lock free, as `with lk:` would: never a key lock held with no `with` body to release it."""
+        lk, tok = threading.Lock(), jobtrace.plan_begin((14, 5, 5))
+        lk.acquire()
+        threading.Timer(0.05, lk.release).start()
+
+        def boom(*a):
+            raise KeyboardInterrupt
+        with mock.patch.object(jobtrace, "_blocked", boom):
+            with self.assertRaises(KeyboardInterrupt):
+                with jobtrace.locked("l_test", lk):
+                    self.fail("the body runs only with the lock taken and its bookkeeping done")
+        self.assertTrue(lk.acquire(False), "the lock was left held")
+        lk.release()
+        jobtrace.plan_end(tok, (14, 5, 5), True, mock.Mock(n=0, lidar=0), [])
+
+    def test_sample_skips_a_window_closed_while_read(self):
+        """(Codex P3) a plan window closed while the sample read its thread: no entry for it (no cell None)."""
+        ident, w = 12345, [threading.get_native_id(), "plans_x", ["14_6_6"], None]
+        jobtrace._windows[ident] = w
+        real = jobtrace._sched
+
+        def closing(ntid):
+            w[2].pop()
+            jobtrace._windows.pop(ident, None)
+            return real(ntid)
+        with mock.patch.object(jobtrace, "_sched", closing):
+            f = jobtrace._Sampler().sample()
+        self.assertNotIn("plans", f)
+
     def test_sampler_sees_the_wait(self):
         fut = Future()
         seen = []
@@ -266,9 +297,12 @@ NEW_HOOKS = {"plan_begin", "fut_result", "ev_wait", "locked"}
 
 def _guarded(node, parents):
     """Whether a call sits in an `if jobtrace.ON` branch or the true arm of `... if jobtrace.ON else ...`."""
-    def is_on(t):
-        return any(isinstance(n, ast.Attribute) and n.attr == "ON" and isinstance(n.value, ast.Name)
-                   and n.value.id == "jobtrace" for n in ast.walk(t))
+    def flag(n):
+        return (isinstance(n, ast.Attribute) and n.attr == "ON" and isinstance(n.value, ast.Name)
+                and n.value.id == "jobtrace")
+
+    def is_on(t):       # (the test is jobtrace.ON, or an `and` with it an operand: never `not jobtrace.ON`)
+        return flag(t) or (isinstance(t, ast.BoolOp) and isinstance(t.op, ast.And) and any(flag(v) for v in t.values))
     child = node
     for p in reversed(parents):
         if isinstance(p, ast.If) and is_on(p.test) and child in p.body:
@@ -307,6 +341,23 @@ class OffPathTest(unittest.TestCase):
         self.assertGreaterEqual(len(found), 9, found)
         self.assertTrue(any(x.startswith("grading.py") for x in found))
 
+    def test_guard_check_rejects_an_inverted_flag(self):
+        """(Codex P3) `if not jobtrace.ON` / `x if not jobtrace.ON else y` is no guard; `if jobtrace.ON and x` is."""
+        def calls(src):
+            tree, out = ast.parse(src), []
+
+            def visit(n, stack):
+                if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == "plan_begin":
+                    out.append(_guarded(n, stack))
+                for c in ast.iter_child_nodes(n):
+                    visit(c, stack + [n])
+            visit(tree, [])
+            return out
+        self.assertEqual(calls("if not jobtrace.ON:\n    jobtrace.plan_begin(k)\n"), [False])
+        self.assertEqual(calls("x = jobtrace.plan_begin(k) if not jobtrace.ON else None\n"), [False])
+        self.assertEqual(calls("if jobtrace.ON and k:\n    jobtrace.plan_begin(k)\n"), [True])
+        self.assertEqual(calls("x = jobtrace.plan_begin(k) if jobtrace.ON else None\n"), [True])
+
     def test_off_starts_no_sampler_and_calls_nothing(self):
         """Off (the flag unset): importing the modules with hooks starts no thread; the hooks and the readers patched
         to raise, the dem and overture future waits run as before."""
@@ -315,8 +366,12 @@ import threading, sys
 n0 = {t.name for t in threading.enumerate()}
 import jobtrace
 assert not jobtrace.ON
+called = []
+class Called(BaseException):    # (not an Exception: the dem / overture waits' `except Exception` cannot swallow it)
+    pass
 def boom(*a, **k):
-    raise AssertionError("called with the trace off")
+    called.append(a)
+    raise Called("called with the trace off")
 for name in ("plan_begin", "fut_result", "ev_wait", "locked", "_tick_ensure", "_sched", "_blocked"):
     setattr(jobtrace, name, boom)
 import dem, overture, rangeread, pmtiles, mapdata, decisions, grading, roadz
@@ -342,6 +397,7 @@ assert g._cell_plans((14, 3, 4)) == [] and made == [(14, 3, 4)], made
 assert jobtrace._windows == {} and jobtrace._waiting == {}
 assert jobtrace.census_start(object()) is None
 assert not [t for t in threading.enumerate() if t.name.startswith("jobtrace")], threading.enumerate()
+assert not called, called
 print("ok")
 '''
         env = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_JOBTRACE")}
