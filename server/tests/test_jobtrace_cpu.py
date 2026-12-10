@@ -84,6 +84,43 @@ def _spin(stop):
 
 
 class SamplerTest(Traced):
+    def test_no_frame_cycle_after_a_sample(self):
+        """tq456 (D1c's swallowed BufferError): a sample that read every thread's frames (a plan thread in no recorded
+        wait) leaves no reference cycle: the frames dict and the sampler's own frames freed at once, never by the cycle
+        collector (which kept other threads' returned locals alive till then); stacks_more the same."""
+        import gc
+        import types
+        ev, ready = threading.Event(), threading.Event()
+        t = threading.Thread(target=lambda: (ready.set(), ev.wait(10)), daemon=True)
+        t.start()
+        ready.wait(5)
+        mine = {jobtrace._Sampler.sample.__code__, jobtrace._frames.__code__, jobtrace.stacks_more.__code__}
+        try:
+            jobtrace._windows[t.ident] = [t.native_id, "plans", ["14_1_1"], None]
+            gc.collect()
+            gc.disable()
+            flags = gc.get_debug()
+            gc.set_debug(gc.DEBUG_SAVEALL)
+            try:
+                f = jobtrace._Sampler().sample()
+                dump = jobtrace.stacks_more("")
+                gc.collect()
+                bad = [o for o in gc.garbage if isinstance(o, types.FrameType) and o.f_code in mine]
+                dicts = sum(1 for o in gc.garbage if isinstance(o, dict) and t.ident in o
+                            and isinstance(o.get(t.ident), types.FrameType))
+            finally:
+                gc.set_debug(flags)
+                gc.garbage.clear()
+                gc.enable()
+        finally:
+            ev.set()
+            t.join(5)
+        self.assertEqual(len(f["plans"][0]) > 6, True, f)    # (the frames read: where it was)
+        self.assertEqual((bad, dicts), ([], 0))
+        self.assertIn("14_1_1", dump, dump)                  # (stacks_more really captured the parked plan thread)
+        self.assertNotIn(threading.get_ident(), jobtrace._frames())     # (the sampler's: not its own tick thread)
+        self.assertIn(threading.get_ident(), jobtrace._frames(True))    # (stacks_more's: the dumping thread kept)
+
     def test_busy_and_sleeping_plan_threads(self):
         """A plan window's busy thread shows its CPU in the samples, a sleeping one ~0; both plan records carry the
         process CPU over the window, the OS thread id and (Linux) the run-queue wait."""

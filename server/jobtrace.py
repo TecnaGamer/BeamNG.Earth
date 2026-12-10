@@ -1242,9 +1242,19 @@ STACKS_CHARS = 256 * 1024       # characters stacks_more writes at most
 _HERE = None                    # (the server's folder: set at the first _own, made only with the trace on)
 
 
-def _frames():
+def _frames(keep_own=False):
+    """Every thread's top frame (this one's too with keep_own): sys._current_frames() holds the caller's own frame, and
+    a caller that keeps the dict in a local (the sampler, stacks_more) made a reference cycle with it (dict ->
+    _frames' frame -> f_back -> the caller's frame -> dict), so other threads' frames (and what they hold: a queue
+    feeder's memoryview over a BytesIO) stayed alive until the cycle collector ran, anywhere (D1c run 1: a swallowed
+    BufferError in a BytesIO's finalizer; tq456). The sampler (its own tick thread, never a sampled one) drops its own
+    entry; stacks_more keeps it (the dumping thread may be one faulthandler's 100-thread cap left out) and clears its
+    dict when done."""
     try:
-        return sys._current_frames()
+        d = sys._current_frames()
+        if not keep_own:
+            d.pop(threading.get_ident(), None)
+        return d
     except Exception:
         return {}
 
@@ -1733,9 +1743,10 @@ def stacks_more(text):
     dict too), no source file is read (no linecache: _stack_text), at most STACK_DEPTH frames a thread, STACKS_S
     seconds and STACKS_CHARS characters in all; paths in the repository or the home folder redacted (_redact_path).
     "" on any error."""
+    frames = {}
     try:
         t_end = time.monotonic() + STACKS_S
-        frames = _frames()
+        frames = _frames(True)
         try:
             names = {i: t.name for i, t in list(threading._active.items())}    # (no lock: threading.enumerate's)
         except Exception:
@@ -1786,6 +1797,11 @@ def stacks_more(text):
         return "\n".join(out)
     except Exception:
         return ""
+    finally:
+        try:
+            frames.clear()          # (the frames dict and its closure's cell: no cycle back to this call's frame)
+        except Exception:
+            pass
 
 
 _start()
