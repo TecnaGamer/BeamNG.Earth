@@ -638,16 +638,30 @@ _quiet = threading.local()      # set while a "predownload" request runs: its er
 class FetchError(IOError):
     """A request that did not give data. retry_after: s before asking this host again helps."""
 
-    def __init__(self, msg, url=None, host=None, retry_after=0.0, status=None):
+    def __init__(self, msg, url=None, host=None, retry_after=0.0, status=None, fault=True):
         super().__init__(msg)
         self.url, self.host, self.retry_after, self.status = url, host, retry_after, status
+        self.faulted = False            # (fault False: one attempt's error of a get(retry_fault="final"): _fault_final)
         # (no data there, a dropped prefetch: as it should be; a saved area's download ahead: no build waited on it)
-        fault = not isinstance(self, (NotFound, Deferred)) and not getattr(_quiet, "on", False)
+        fault = fault and not isinstance(self, (NotFound, Deferred)) and not getattr(_quiet, "on", False)
         if fault:
             import revisit
             revisit.fault()             # (a build that goes on without it is not kept)
+            self.faulted = True
         if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: this error, a retried attempt's or the request's, and its fault)
             jobtrace.nf_error(self, fault)
+
+
+def _fault_final(e):
+    """The one fault of a failed get(retry_fault="final") (tq457): at the logical call's exit, for its last error e
+    (None: it failed before any attempt failed, nothing to count), unless e already faulted (an admission error,
+    HostUnavailable between attempts: built faulting) or is no build's failure (NotFound, Deferred, a quiet request)."""
+    if (not isinstance(e, FetchError) or e.faulted or isinstance(e, (NotFound, Deferred))
+            or getattr(_quiet, "on", False)):
+        return
+    import revisit
+    revisit.fault()
+    e.faulted = True
 
 
 class NotFound(FetchError):
@@ -1973,24 +1987,31 @@ class Fetcher:
         with self._rng_lock:
             return self.rng.uniform(0.0, min(p.max_delay, p.base_delay * 2 ** attempt))
 
-    def get(self, url, *, kind="demand", headers=None, lane=None, max_bytes=None):
+    def get(self, url, *, kind="demand", headers=None, lane=None, max_bytes=None, retry_fault="attempt"):
         """GET url under its host's policy: a Response with status 2xx, or one of the errors above. lane: a name of
         its own (its own rate bucket, breaker and day's count under the host's policy): one kind of request whose
         failures must not shut another out (the status bar's town lookups and the map's search, GitHub #350).
         max_bytes: a body longer than this, on the wire or decoded, raises TooLarge (no more than one byte past it is
-        read; a small document from a host we do not control: the switch file)."""
+        read; a small document from a host we do not control: the switch file).
+        retry_fault: when a failure marks the running builds incomplete (revisit.fault). "attempt" (the default):
+        every failed attempt, a retry that then succeeds included. "final" (tq457; the IGN WFS lane, whose callers
+        check the page they get, roadz.wfs_page): once, when the logical request fails (its last attempt, a cancel
+        after a failed attempt); an attempt a later 2xx makes good faults nothing."""
+        if retry_fault not in ("attempt", "final"):
+            raise ValueError(f"retry_fault {retry_fault!r}: 'attempt' or 'final'")
         if jobtrace.ON:     # (BNGE_JOBTRACE: the same request, timed by host; no path, query or header written)
-            return jobtrace.net(self._get_kind, url, kind, headers, lane, max_bytes)
-        return self._get_kind(url, kind, headers, lane, max_bytes)
+            return jobtrace.net(self._get_kind, url, kind, headers, lane, max_bytes, retry_fault)
+        return self._get_kind(url, kind, headers, lane, max_bytes, retry_fault)
 
-    def _get_kind(self, url, kind, headers, lane, max_bytes):
+    def _get_kind(self, url, kind, headers, lane, max_bytes, retry_fault="attempt"):
         """get() under its kind: a predownload quiet (its failures mark no build incomplete)."""
+        final = retry_fault == "final"
         if kind != "predownload":
-            return self._get(url, kind, headers, lane, max_bytes)
+            return self._get(url, kind, headers, lane, max_bytes, final=final)
         prev = getattr(_quiet, "on", False)
         _quiet.on = True        # (its failures mark no build incomplete: revisit.fault)
         try:
-            return self._get(url, kind, headers, lane, max_bytes)
+            return self._get(url, kind, headers, lane, max_bytes, final=final)
         finally:
             _quiet.on = prev
 
@@ -1998,7 +2019,7 @@ class Fetcher:
         """Budgeted metadata probe. Return the redirect header to the caller without following it."""
         return self._get(url, "demand", None, None, 0, head=True)
 
-    def _get(self, url, kind, headers, lane, max_bytes=None, head=False):
+    def _get(self, url, kind, headers, lane, max_bytes=None, head=False, final=False):
         window = _window.get()
         if window is not None:
             window.remaining()
@@ -2064,14 +2085,14 @@ class Fetcher:
                         if max_bytes is None:       # (a gzip bomb: a failed attempt, as before)
                             self._failed(h, gate)
                             probe = False
-                            err = FetchFailed(f"{url}: {type(e).__name__}: {e}", url, h.name)
+                            err = FetchFailed(f"{url}: {type(e).__name__}: {e}", url, h.name, fault=not final)
                             continue
                         raise TooLarge(f"{url}: {e}", url, h.name, status=status) from None
                     except (http.client.HTTPException, OSError) as e:
                         self._count(h, "errors")
                         self._failed(h, gate)
                         probe = False
-                        err = FetchFailed(f"{url}: {type(e).__name__}: {e}", url, h.name)
+                        err = FetchFailed(f"{url}: {type(e).__name__}: {e}", url, h.name, fault=not final)
                         continue
                     elapsed = self.clock() - t0
                     if TEST_MBPS > 0 or TEST_LATENCY_S > 0:       # (testing: a slow connection)
@@ -2089,7 +2110,7 @@ class Fetcher:
                     self._succeeded(h)
                     return Response(status, b"", rh, elapsed)
                 res = self._classify(h, url, status, {k.lower(): v for k, v in (rh or {}).items()}, body, elapsed,
-                                     len(wire or b""))
+                                     len(wire or b""), fault=not final)
                 probe = False               # the breaker has its verdict
                 if gate is not None:        # (the others hold off too: its Retry-After, its breaker opened here)
                     if isinstance(res, RateLimited) and res.retry_after:
@@ -2107,6 +2128,10 @@ class Fetcher:
         except BaseException as e:
             if nf is not None:              # (the request's own failure: its record's stage "logical", nf_end)
                 nf["exc"] = e
+            # (final: the logical request's one fault, here at its exit: its own error's, or for an exit that is no
+            # FetchError (a cancelled request window) the last failed attempt's, if any; tq457)
+            if final:
+                _fault_final(e if isinstance(e, FetchError) else err)
             raise
         finally:
             if probe:                       # dropped before the network answered: let the next one probe
@@ -2114,9 +2139,10 @@ class Fetcher:
             if jobtrace.ON and nf is not None:
                 jobtrace.nf_end(nf)
 
-    def _classify(self, h, url, status, rh, body, elapsed, nbytes=None):
+    def _classify(self, h, url, status, rh, body, elapsed, nbytes=None, fault=True):
         """A Response (success) or the error for this attempt; updates counters and the breaker. nbytes: the bytes on
-        the wire (a gzip answer's, before decoding; default len(body))."""
+        the wire (a gzip answer's, before decoding; default len(body)). fault: the error built faulting (revisit.fault);
+        False from a get(retry_fault="final") only, whose exit faults once (_fault_final); session() keeps True."""
         p = h.policy
         self._count(h, "bytes", len(body or b"") if nbytes is None else nbytes)
         cls = f"s{status // 100}xx" if 200 <= status < 600 else "errors"
@@ -2130,7 +2156,7 @@ class Fetcher:
                     self._succeeded(h)      # (the host answered, with no file there: html_missing)
                 else:
                     self._failed(h)
-                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status)
+                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status, fault=fault)
             if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
                 self._failed(h)
             else:
@@ -2142,7 +2168,7 @@ class Fetcher:
         if status in (404, 410):
             self._count(h, "s404")
             self._succeeded(h)              # the host answered: it is healthy
-            return NotFound(f"{url}: HTTP {status}", url, h.name, status=status)
+            return NotFound(f"{url}: HTTP {status}", url, h.name, status=status, fault=fault)
         ra = parse_retry_after(rh.get("retry-after"), self.wall()) if status in (429, 503) else None
         if status == 429:
             self._count(h, "s429")
@@ -2152,15 +2178,15 @@ class Fetcher:
             self._count(h, "trips")
             log.warning("net: %s answered %d, Retry-After %.0f s: paused", h.name, status, ra)
             return RateLimited(f"{url}: HTTP {status}, retry after {ra:.0f} s", url, h.name, retry_after=ra,
-                               status=status)
+                               status=status, fault=fault)
         if 300 <= status < 400 and p.redirect_limited:
             self._failed(h)
-            return RateLimited(f"{url}: HTTP {status} redirect (rate limited)", url, h.name, status=status)
+            return RateLimited(f"{url}: HTTP {status} redirect (rate limited)", url, h.name, status=status, fault=fault)
         if status == 429:
             self._failed(h)
-            return RateLimited(f"{url}: HTTP 429", url, h.name, status=status)
+            return RateLimited(f"{url}: HTTP 429", url, h.name, status=status, fault=fault)
         self._failed(h)
-        return FetchFailed(f"{url}: HTTP {status}", url, h.name, status=status)
+        return FetchFailed(f"{url}: HTTP {status}", url, h.name, status=status, fault=fault)
 
     def _gate_admit(self, h, gate, url, kind):
         """The shared gate's slot for one attempt (None: no gate, or its files failed: this process's own limits
