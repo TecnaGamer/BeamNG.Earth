@@ -564,14 +564,14 @@ class RoadStageTest(unittest.TestCase):
             if fail:
                 revisit.fault()
             return {k: (None, True, (0, 0)) for k in todo}, ((1, 0) if fail else (0, 0))
-        with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n: make(t, d, n, True)):
+        with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n, s=None: make(t, d, n, True)):
             with revisit.scope() as b1:
                 pl._deck_patches(decks)
             with revisit.scope() as b2:         # (read again: from the short ones' memo, said again)
                 pl._deck_patches(decks)
         self.assertTrue(b1.n and b2.n)
         other = {("d", 2): (np.array([[0.0, 9.0], [30.0, 9.0]]), 4.0)}
-        with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n: make(t, d, n, False)):
+        with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n, s=None: make(t, d, n, False)):
             with revisit.scope() as b3:
                 pl._deck_patches(other)
                 pl._deck_patches(other)
@@ -591,7 +591,7 @@ class RoadStageTest(unittest.TestCase):
         g = self.grader(FakeMD(f))
         state = {"fail": True, "made": 0, "fail_keys": None, "stores": []}
 
-        def decks_in(planner, keys):
+        def decks_in(planner, keys, seen=None):
             out = {}
             for k in keys:
                 e, n, _ = planner.frame.geodetic_to_enu(*k.center(), 0.0)
@@ -599,7 +599,7 @@ class RoadStageTest(unittest.TestCase):
                     out[("deck", str(k), j)] = (np.array([[float(e) - 20, float(n) + 9 * j], [float(e) + 20, float(n) + 9 * j]]), 4.0)
             return out, False
 
-        def make(planner, todo, decks, now):
+        def make(planner, todo, decks, now, seen=None):
             state["made"] += len(todo)
             state["stores"].append(planner.store)
             fail = state["fail"] and (state["fail_keys"] is None or any(k in state["fail_keys"] for k in todo))
@@ -1072,6 +1072,116 @@ class RoadStageTest(unittest.TestCase):
             self.assertIn(d, c["faulted"], f"{d}: memo {sorted(c['memo'])}, faulted {sorted(c['faulted'])}")
             self.assertNotIn(d, c["memo"])
         self.assertIn(c["A"], c["faulted"])
+
+    def fallback_case(self):
+        """(planner, X, K, short line, clean line, state): tq428 (Codex P1) fixture. Deck K's line in cell X's short
+        kept geometry starts in the clean cell W east of X (W's own parts do not hold K) and runs into X; X's clean copy
+        has K wholly inside X. A ridge under both lines (the elevation holds the bridge: a correction is made).
+        state["swap"]: right after the next _decks_in (the decks' discovery) X is made again clean, as another thread
+        would, before the patches are made: K's home (W) then has no row for it, and its patch falls back to the line
+        found short."""
+        import revisit
+        geo = {}
+
+        def elev(la_, lo_):
+            z = 10.0 + 0.0 * np.asarray(la_, np.float64)
+            if not geo:
+                return z
+            e, n, _ = geo["frame"].geodetic_to_enu(np.asarray(la_, np.float64), np.asarray(lo_, np.float64), 0.0)
+            e, n = np.asarray(e, np.float64), np.asarray(n, np.float64)
+            return z + 100.0 * np.clip(1.0 - np.abs(n - geo["n"]) / 25.0, 0.0, None) * (np.abs(e - geo["e"]) < 200.0)
+        f = features([[(-300, 20), (300, 20)]], ["residential"])
+        g = grading.Grader(FRAME, FakeMD(f), elev)
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-6000, 6000, 400), np.zeros(400), 0.0)
+        by = {}
+        for pl_, idx in g.store.planners_of(np.asarray(la), np.asarray(lo)):
+            by.setdefault(id(pl_), (pl_, set()))[1].update(pl_._keys(np.asarray(la)[idx], np.asarray(lo)[idx]))
+        pl, ks = max(by.values(), key=lambda v: len(v[1]))
+        X = sorted(ks, key=str)[0]
+        W = type(X)(X.z, X.x + 1, X.y)
+        eb, nb, _ = pl.frame.geodetic_to_enu(X.center()[0], X.bounds()[2], 0.0)     # (X's east edge, W's west)
+        eb, nb = float(eb), float(nb)
+        geo.update(frame=pl.frame, e=eb - 100.0, n=nb)
+        K = ("deck", str(X), 7)
+        ls = np.array([[eb + 20.0, nb], [eb - 220.0, nb]])
+        lc = np.array([[eb - 220.0, nb], [eb - 20.0, nb]])
+        bad = {str(X)}
+        state = {"swap": False, "swapped": 0}
+
+        def calc(planner, k, ground):
+            short = str(k) in bad
+            if short:
+                revisit.fault(here=True)
+            return {"cell": k, "short": short}
+
+        def rows(planner, c):
+            if c["cell"] != X:
+                return []
+            return [(K, (ls if c["short"] else lc).copy(), 4.0)]
+        real = grading._Planner._decks_in
+
+        def decks_in(planner, keys, *a, **kw):
+            out = real(planner, keys, *a, **kw)
+            if state["swap"]:
+                state["swap"] = False
+                state["swapped"] += 1
+                with planner.lock:
+                    gone = [k for k in planner.enu_cache if k[0] == str(X)]
+                    for k in gone:
+                        del planner.enu_cache[k]
+                bad.discard(str(X))
+                for k in gone:
+                    planner._cell_enu(X, ground=k[1])
+            return out
+        for target, name, fn in ((grading._Planner, "_cell_enu_calc", calc), (grading._Planner, "_deck_rows", rows),
+                                 (grading._Planner, "_decks_in", decks_in), (grading, "ENU_AHEAD_ON", False),
+                                 (grading, "DECK_GROUND_ON", True), (grading, "DECK_GROUND_RETRY_S", 0.0)):
+            pch = mock.patch.object(target, name, fn)
+            pch.start()
+            self.addCleanup(pch.stop)
+        return pl, X, K, ls, lc, state
+
+    def test_a_deck_found_short_whose_home_misses_it_is_not_kept(self):
+        """tq428 (Codex P1): deck K found in X's short geometry (_cell_deck_patches' discovery), X made again clean
+        before the patches are made. K's home (W) has no row for it: its patch is made from the line found short, whose
+        read was short, so it is not kept complete (before: memoized, and a later clean portal read of X took that
+        stale correction and kept it)."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case()
+        state["swap"] = True
+        with revisit.scope() as b1:
+            dg = pl._cell_deck_patches(X)
+        self.assertEqual(state["swapped"], 1)
+        self.assertTrue(b1.n, "the discovery read X short")
+        self.assertTrue([d for d in dg if d[0] == K], "a correction made (the ridge)")
+        msg = f"memo {list(pl.__dict__['_dg_memo'])}, faulted {list(pl.__dict__['_dg_faulted'])}"
+        self.assertNotIn(K, pl.__dict__["_dg_memo"], msg)
+        self.assertIn(K, pl.__dict__["_dg_faulted"], msg)
+        with revisit.scope() as b2:                     # (later, X clean: a portal's read keeps what it makes)
+            dg, kept = pl._portal_cell_decks(X)
+        self.assertEqual((b2.n, b2.lidar, kept), (0, 0, True))
+        got = [d for d in dg if d[0] == K]
+        self.assertEqual(len(got), 1)
+        np.testing.assert_array_equal(got[0][1], lc, "kept from X's clean line, not the stale short one")
+
+    def test_a_near_pack_of_a_deck_found_short_whose_home_misses_it_is_not_whole(self):
+        """tq428 (Codex P1), _near_pack's route: the same deck found short by _near_decks, X made again clean before
+        its patch; the patch (from the line found short) is not memoized complete and the pack is not kept whole."""
+        import revisit
+        pl, X, K, ls, lc, state = self.fallback_case()
+        pla, plo, _ = pl.frame.enu_to_geodetic(ls[:, 0] - np.array([5.0, -5.0]), ls[:, 1] + 3.0, 0.0)
+        pla, plo = np.asarray(pla, np.float64), np.asarray(plo, np.float64)
+        state["swap"] = True
+        with revisit.scope() as b1:
+            pack = pl._near_pack(pla, plo)
+        self.assertEqual(state["swapped"], 1)
+        self.assertTrue(b1.n, "the discovery read X short")
+        self.assertIsNotNone(pack, "a correction made (the ridge)")
+        packs = pl.__dict__["_dg_near_packs"]
+        msg = f"memo {list(pl.__dict__['_dg_memo'])}, packs {[(mk, v[1]) for mk, v in packs.items()]}"
+        self.assertNotIn(K, pl.__dict__["_dg_memo"], msg)
+        self.assertFalse([mk for mk, v in packs.items() if K in mk and v[1] is None], msg)
+        self.assertTrue(packs[(K,)][2][0], msg)
 
     def test_near_decks_read_from_a_short_cell_are_not_kept(self):
         """tq428 sibling: _near_decks keeps a cell set's deck lines for _near_pack. Read from cell X's short kept

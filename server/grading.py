@@ -5606,22 +5606,31 @@ class _Planner:
             got = list(ex.map(one, todo))
         revisit.carry(sum(n for n, _ in got), sum(m for _, m in got))
 
-    def _decks_in(self, keys):
+    def _decks_in(self, keys, seen=None):
         """({key: (line, half width)} of the decks of cells keys, each once (the first cell's copy); whether a cell was
-        missing)."""
+        missing). seen, a dict: filled with {key: (faults, lidar rule faults)} of the read of the cell whose copy each
+        deck is, where it was short of something (for _deck_patches(decks, seen): a deck's line found short and made
+        into a patch while its home cell no longer holds it, tq428)."""
+        import revisit
         out, short = {}, False
         if ENU_AHEAD_ON:
             self._enu_ahead(keys)
         for k in keys:
-            rows = self._deck_rows_of(k)
+            if seen is None:
+                rows = self._deck_rows_of(k)
+            else:
+                with revisit.scope() as read:       # (the outer scopes count it too)
+                    rows = self._deck_rows_of(k)
             if rows is None:
                 short = True
                 continue
             for key, line, half in rows:
-                out.setdefault(key, (line, half))
+                if key not in out:
+                    out[key] = (line, half)
+                    if seen is not None and (read.n or read.lidar):
+                        seen[key] = (read.n, read.lidar)
         if short:       # (a cell's decks left out, also one that failed a moment ago and is not asked again yet: who
-            import revisit      # reads these, with or without any deck in them, is short of that cell)
-            revisit.fault(here=True)
+            revisit.fault(here=True)        # reads these, with or without any deck in them, is short of that cell)
         return out, short
 
     def _deck_rows_of(self, k):
@@ -5656,13 +5665,14 @@ class _Planner:
             keys = mapcells.cells_near_points(lat, lon, pad, padlon)
         return keys
 
-    def _home_copies(self, keys, decks):
+    def _home_copies(self, keys, decks, seen=None):
         """[(line, half width)] of the decks keys of decks {key: (line, half)}: each its home cell's copy (the cell holding
         its first point, one of the cells it lies in, which its patch reads anyway), else the one given. Every cell
         decodes its own copy of a road (~1e-5 m from the others'), and a deck's correction (kept per deck) was made from
         the copy of whichever cell asked first: plans depended on the order cells were planned in (2026-11-12).
         Also [(faults, lidar rule faults)] of each one's read, said as it was read (tq428: a mark looked up later in
-        the shared enu_short table can be gone by then, evicted or popped by a clean copy made since)."""
+        the shared enu_short table can be gone by then, evicted or popped by a clean copy made since). Where the home
+        cell no longer holds the deck, the one given is used and its finding's faults (seen, _decks_in) are its too."""
         import revisit
         firsts = np.array([decks[k][0][0] for k in keys], np.float64).reshape(-1, 2)
         la, lo, _ = self.frame.enu_to_geodetic(firsts[:, 0], firsts[:, 1], 0.0)
@@ -5671,15 +5681,21 @@ class _Planner:
         for k, home in zip(keys, homes):
             with revisit.scope() as read:       # (each deck's own read: the outer scopes count it too)
                 rows = self._deck_rows_of(home)
-            out.append(next(((ln, h) for kk, ln, h in rows or () if kk == k), decks[k]))
-            faults.append((read.n, read.lidar))
+            got = next(((ln, h) for kk, ln, h in rows or () if kk == k), None)
+            n, lidar = read.n, read.lidar
+            if got is None:     # (the line given: made from what its finding read, short or not)
+                got = decks[k]
+                sn, sl = (seen or {}).get(k, (0, 0))
+                n, lidar = n + sn, lidar + sl
+            out.append(got)
+            faults.append((n, lidar))
         return out, faults
 
-    def _deck_patches(self, decks):
+    def _deck_patches(self, decks, seen=None):
         """{key: patch or None} of decks {key: (line, half width)}: a patch (line, half, rows (m, 6): station arc, ground
         left, ground right, foot left, foot right, weight) where the elevation holds a bridge under the deck, else None.
         Each deck's own (its samples and the decks round it within DECK_GROUND_REACH_M, whatever cell asks), made once;
-        the missing ones in one probe."""
+        the missing ones in one probe. seen: _decks_in's faults of the decks' finding (where it was short)."""
         memo = self.__dict__.setdefault("_dg_memo", OrderedDict())
         short_memo = self.__dict__.setdefault("_dg_short", {})     # key -> (monotonic time, patch): made short
         out, todo = {}, []
@@ -5712,7 +5728,7 @@ class _Planner:
         if not todo:
             return out
         with revisit.scope() as made:       # (what making them reads short: its faults reach the reader's scope too)
-            got, elev = self._deck_patches_make(todo, decks, now)
+            got, elev = self._deck_patches_make(todo, decks, now, seen)
         stats["batches"] += 1
         # Which of them are short of something, each by what its own making depends on: the cells whose kept geometry
         # it was made from (its home cell's and those it lies in: short ones say so as they are read, _cell_enu,
@@ -5723,7 +5739,7 @@ class _Planner:
             stats["faulted"] += 1
             for k in todo:
                 with revisit.scope():
-                    one, own[k] = self._deck_patches_make([k], decks, now)
+                    one, own[k] = self._deck_patches_make([k], decks, now, seen)
                 got[k] = one[k]
                 stats["alone"] += 1
         marks = {k: (bool(own[k][0] or got[k][2][0]), bool(own[k][1] or got[k][2][1])) for k in todo}
@@ -5754,13 +5770,13 @@ class _Planner:
         out.update({k: patch for k, (patch, _ok, _d) in got.items()})
         return out
 
-    def _deck_patches_make(self, todo, decks, now):
+    def _deck_patches_make(self, todo, decks, now, seen=None):
         """({key: (patch or None, whether every cell round it was read, (faults, lidar rule faults) of the kept geometry
         its making read: its home cell's and those it lies in, said as they were read)}, (faults, lidar rule faults) of
         the elevation read) of the decks todo (_deck_patches)."""
         import fast
         import revisit
-        lines, home_faults = self._home_copies(todo, decks)
+        lines, home_faults = self._home_copies(todo, decks, seen)
         read_faults = []
         # each deck's neighbours (the decks of the cells it lies in: no cells read past them): their footprints are
         # left out of its side samples
@@ -5848,7 +5864,8 @@ class _Planner:
             lon0, lat0, lon1, lat1 = (float(v) for v in key.bounds())
             keys = self._cells_round(np.array([lat0, lat1]), np.array([lon0, lon1]),
                                      DECK_GROUND_REACH_M + DECK_GROUND_END_M + DECK_GROUND_BLEND_M)
-            decks, _short = self._decks_in(keys)
+            seen = {}
+            decks, _short = self._decks_in(keys, seen)
             # (only the decks within reach of the cell: the other decks of those cells lie in further cells, whose
             # parts their side samples' neighbours would be read from; 18 more cells per Baltimore cell, 2026-11-10)
             r = DECK_GROUND_REACH_M + DECK_GROUND_END_M + DECK_GROUND_BLEND_M
@@ -5858,7 +5875,7 @@ class _Planner:
             x0, y0, x1, y1 = ce.min() - r, cn.min() - r, ce.max() + r, cn.max() + r
             decks = {k: (ln, h) for k, (ln, h) in decks.items()
                      if ln[:, 0].max() >= x0 and ln[:, 1].max() >= y0 and ln[:, 0].min() <= x1 and ln[:, 1].min() <= y1}
-            patches = self._deck_patches(decks)
+            patches = self._deck_patches(decks, seen)
         except Exception as e:      # (the elevation as it is there rather than no plans; what is planned on it short)
             if type(e).__name__ == "Abandoned":
                 raise
@@ -6004,7 +6021,8 @@ class _Planner:
         r = DECK_GROUND_REACH_M + DECK_GROUND_END_M + DECK_GROUND_BLEND_M
         pad = r / 111320.0          # (the cells within r of each point, not of their box: no cells read for nothing)
         cells = mapcells.cells_near_points(lat, lon, pad, pad / max(0.05, dmath.cos(math.radians(float(np.mean(lat))))))
-        keys, lines, boxes = self._near_decks(cells)
+        seen = {}
+        keys, lines, boxes = self._near_decks(cells, seen)
         if not keys:
             return None
         e, n, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
@@ -6036,23 +6054,26 @@ class _Planner:
                 revisit.fault(lidar=True)
             return got[0]
         with revisit.scope() as b:
-            patches = self._deck_patches({keys[i]: lines[i] for i in hit})
+            patches = self._deck_patches({keys[i]: lines[i] for i in hit}, seen)
         act = [p for _k, p in sorted(patches.items()) if p is not None]
         pack = self._pack_of(act) if act else None
         dm = self.__dict__.get("_dg_memo", {})
         with self.lock:
             # (of corrections short of something, or made from a missing cell's neighbours: made again after
             # DECK_GROUND_RETRY_S, as _deck_patches makes them again)
-            whole = all(k in dm for k in mk) and not (b.n or b.lidar)
-            memo[mk] = (pack, None if whole else time.monotonic(), (bool(b.n), bool(b.lidar)))
+            # (and the faults of their finding, where a deck's line came from a short read: _near_decks keeps none)
+            fn = b.n or any(seen.get(k, (0, 0))[0] for k in mk)
+            fl = b.lidar or any(seen.get(k, (0, 0))[1] for k in mk)
+            whole = all(k in dm for k in mk) and not (fn or fl)
+            memo[mk] = (pack, None if whole else time.monotonic(), (bool(fn), bool(fl)))
             while len(memo) > DECK_GROUND_PACKS_KEPT:
                 memo.popitem(last=False)
         return pack
 
-    def _near_decks(self, keys):
+    def _near_decks(self, keys, seen=None):
         """(deck keys, [(line, half width)], boxes (n, 4): min e, min n, max e, max n) of the decks of cells keys
         (_decks_in), kept per cell set while every cell was read and none of them short of something (_near_pack asks
-        for the same few sets all along)."""
+        for the same few sets all along). seen: as _decks_in's (nothing on a kept set's read: kept only clean)."""
         import revisit
         mk = tuple(str(k) for k in keys)
         memo = self.__dict__.setdefault("_dg_near_cells", OrderedDict())
@@ -6064,7 +6085,7 @@ class _Planner:
         # handed to later packs silently, and once the cell was made again clean, a stale deck's patch, its home cell
         # no longer holding it, was made with nothing short and kept whole, tq428)
         with revisit.scope() as read:
-            decks, short = self._decks_in(keys)
+            decks, short = self._decks_in(keys, seen)
         ks = list(decks)
         got = (ks, [decks[k] for k in ks],
                np.array([(*decks[k][0].min(0), *decks[k][0].max(0)) for k in ks], np.float64).reshape(-1, 4))
