@@ -162,6 +162,36 @@ def _sample(p):
         return None, []
 
 
+def _births(cell, pids):
+    """[(pid, birth)] of a sampled executor's processes pids (tq448: its replacement asks them to drop their caches).
+    sample() gives bare pids, and _L is released before a birth is read: a sampled process could end, be reaped and
+    its pid be taken by another (a new executor's) in between, its birth then read against the old executor (Codex
+    rv2 P2). So each pid's process object is looked up in that executor (under pools._L, as sample() reads it), its
+    birth read, and kept only when that object has still not ended after the read (its sentinel not ready: a process
+    not ended is not reaped, its pid still its own through the read). Windows: the birth read through the object's
+    own handle, which keeps its pid from being reused. Not found, ended or not checkable: left out (never asked)."""
+    if cell is None or not hasattr(cell, "running"):
+        return []
+    import pools
+    from multiprocessing import connection
+    try:
+        with pools._L:
+            procs = {q.pid: q for q in cell.running()}
+    except Exception:
+        return []
+    out = []
+    for pid in pids:
+        q = procs.get(pid)
+        try:
+            h = q.sentinel                  # (ValueError once the process object is closed)
+            b = budget.proc_birth(pid, handle=h) if sys.platform == "win32" else budget.proc_birth(pid)
+            if b is not None and not connection.wait([h], 0):
+                out.append((pid, b))
+        except Exception:
+            continue
+    return out
+
+
 class _Published:
     """pools._L held while the budget values a pool's decision reads are set (pools.py rule 1: ElasticPool.submit reads
     budget.OVER / OVER_LIMIT / ROOM_MB / POOL_MB with its decision under it); computed before, outside it."""
@@ -330,8 +360,7 @@ class _Watch:
                 if prev is not None and prev[0] is p and prev[1] is not None and cell is not None \
                         and prev[1] is not cell and prev[2]:
                     budget.shed_retired(prev[2])
-                execs[id(p)] = (p, cell, [(pid, b) for pid, b in ((q, budget.proc_birth(q)) for q in pids)
-                                          if b is not None])
+                execs[id(p)] = (p, cell, _births(cell, pids))
             big = max([mbs.get(pid, 0.0) for pid in pids] or [0.0])
             cands.append((big, p.inflight > p.workers))     # (advisory: re-read under pools._L, rotate(no_backlog=))
             cells.append(cell)

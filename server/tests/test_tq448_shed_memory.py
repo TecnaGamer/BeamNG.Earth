@@ -184,11 +184,45 @@ class CornerShedTest(_Shedding):
             self.assertEqual(outputs(f), before, make.__name__)
 
 
+_FDS = []
+
+
+def _close_fds():
+    while _FDS:
+        try:
+            os.close(_FDS.pop())
+        except OSError:
+            pass
+
+
+class _Proc:
+    """A pool process: its pid and its sentinel (a pipe's read end, ready once the process has ended: end())."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.sentinel, self._w = os.pipe()
+        _FDS.extend((self.sentinel, self._w))
+
+    def end(self):
+        os.close(self._w)
+
+
+class _Cell:
+    """A pools._Cell's running() (under pools._L)."""
+
+    def __init__(self, pids):
+        self.procs = [_Proc(pid) for pid in pids]
+
+    def running(self):
+        assert pools._L.held(), "looked up under pools._L, like sample()"
+        return list(self.procs)
+
+
 class _Pool:
     """A RespawningPool's sample / rotate (memwatch)."""
 
     def __init__(self, pids, name="road tile"):
-        self.cell, self.pids, self.rotated = object(), list(pids), []
+        self.cell, self.pids, self.rotated = _Cell(pids), list(pids), []
         self.inflight, self.workers, self.name = 0, len(pids), name
 
     def sample(self):
@@ -196,7 +230,8 @@ class _Pool:
 
     def rotate(self, why, now=None, cell=None, no_backlog=False):
         self.rotated.append(why)
-        self.cell, self.pids = object(), [p + 100 for p in self.pids]
+        self.pids = [p + 100 for p in self.pids]
+        self.cell = _Cell(self.pids)
         return True
 
 
@@ -221,12 +256,13 @@ class RetiredShedTest(unittest.TestCase):
         self.births = {self.me: 5000}
         for name, kw in (("memory_mb", {"return_value": 1000.0}), ("trim", {}), ("tree_publish", {}),
                          ("IDLE_SHED_S", {"new": 0}),       # (no idle watcher thread started by job_ended)
-                         ("proc_birth", {"side_effect": lambda pid: self.births.get(pid)})):
+                         ("proc_birth", {"side_effect": lambda pid, handle=None: self.births.get(pid)})):
             p = mock.patch.object(budget, name, **kw)
             p.start()
             self.addCleanup(p.stop)
 
     def tearDown(self):
+        _close_fds()
         budget.tree_close()
         (budget._tree_shm, budget._tree_owner, budget._asked_seen, env, budget._shedders[:], budget._last_shed,
          budget.SHED_MB, budget.LOW_FREE_GB, budget.TREE_MB, budget._retire, budget._retire_next) = self.saved
@@ -283,6 +319,66 @@ class RetiredShedTest(unittest.TestCase):
         self.assertIsNone(budget.shed_asked(5000.0))
         self.assertFalse(budget.maybe_shed())
         self.assertEqual(self.log, [])
+
+    def records(self):
+        return [budget._retire_struct().unpack_from(budget._tree_shm.buf, budget._retire_at(k))
+                for k in range(budget.RETIRE_SLOTS)]
+
+    def test_a_pid_reused_between_the_sample_and_the_birth_read_is_not_asked(self):
+        """(Codex rv2 P2) sample() returned pid P of worker W1; before memwatch read its birth W1 exited, was reaped,
+        and W2 (this process, born 5000) took P: the birth read is W2's. It is rejected (W1 seen ended after the
+        read), and the executor's replacement later publishes no request W2 answers."""
+        w, state = self.watch()
+        pool = _Pool([self.me])
+        w1 = pool.cell.procs[0]
+
+        def reused(pid, handle=None):
+            w1.end()                                    # (W1 ended and reaped, W2 given its pid)
+            return 5000
+        with state:
+            budget.proc_birth.side_effect = reused
+            w.step({self.me: 100}, 100, 8000, [pool])
+            self.assertEqual(w.execs[id(pool)][2], [], "the birth read after the sampled process ended: rejected")
+            budget.proc_birth.side_effect = lambda pid, handle=None: self.births.get(pid)
+            pool.rotate("the pool's own memory watch")
+            w.step({self.me + 100: 100}, 100, 8000, [pool])
+        self.assertNotIn((self.me, 5000), [r[:2] for r in self.records()])
+        self.assertIsNone(budget.shed_asked(5000.0))
+        self.assertFalse(budget.maybe_shed())
+        self.assertEqual(self.log, [])
+
+    def test_a_met_request_is_not_scanned_again(self):
+        """Met once (under the floor, then in the cooldown), the request is kept by the worker itself: the records
+        overwritten after (16 newer requests) it still sheds once, and never meets it again after."""
+        import time as _t
+        self.assertTrue(budget.shed_retired([(self.me, 5000)]))
+        self.assertIsNone(budget.shed_asked(budget.SHED_FLOOR_MB - 1), "met, under the floor")
+        self.assertTrue(budget.shed_retired([(1, 1)] * budget.RETIRE_SLOTS))
+        self.assertNotIn(self.me, [r[0] for r in self.records()], "(the record overwritten)")
+        budget._last_shed = _t.monotonic()
+        self.assertFalse(budget.maybe_shed(), "cooling down")
+        with mock.patch.object(budget, "_retire_struct", side_effect=AssertionError("records scanned again")):
+            budget._last_shed = _t.monotonic() - budget.ASKED_MIN_S - 1
+            self.assertTrue(budget.maybe_shed(), "still pending, from its own state")
+            self.assertEqual(self.log, ["shed"])
+            budget._last_shed = _t.monotonic() - 10 * budget.ASKED_MIN_S
+            self.assertFalse(budget.maybe_shed(), "answered: not met again")
+        self.assertEqual(self.log, ["shed"])
+
+    def test_memwatch_asks_right_after_its_own_rotation(self):
+        """Memwatch's own rotation: the replaced executor's processes asked in the same step, once (not again at the
+        next sample, which sees the new executor)."""
+        asked = []
+        w, state = self.watch()
+        pool = _Pool([12, 13])
+        self.births.update({12: 1, 13: 2})
+        with mock.patch.object(budget, "shed_retired", side_effect=lambda procs: asked.append(list(procs))), \
+                mock.patch.object(memwatch.fast, "ram_watch", return_value=("rotate", 0, 0.0)), state:
+            self.assertEqual(w.step({12: 100, 13: 100}, 200, 8000, [pool]), "rotate")
+            self.assertEqual(pool.rotated and asked, [[(12, 1), (13, 2)]], "asked in the rotating step")
+        with mock.patch.object(budget, "shed_retired", side_effect=lambda procs: asked.append(list(procs))), state:
+            w.step({112: 100, 113: 100}, 200, 8000, [pool])
+        self.assertEqual(asked, [[(12, 1), (13, 2)]], "once")
 
     def test_pending_through_the_cooldown(self):
         """A request met within ASKED_MIN_S of the last shed is kept, answered by the first shed after it, once."""

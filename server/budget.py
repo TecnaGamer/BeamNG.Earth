@@ -897,8 +897,9 @@ def shed_on():
     return bool(SHED_MB or LOW_FREE_GB or TREE_MB)
 
 
-def _win_birth(pid):
-    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None."""
+def _win_birth(pid, handle=None):
+    """A Windows process's creation time (GetProcessTimes, 100 ns units since 1601), or None. handle: one the caller
+    holds open for it (a multiprocessing Process's sentinel: its pid not reused while open), read through, not closed."""
     import ctypes
     from ctypes import wintypes
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -907,7 +908,8 @@ def _win_birth(pid):
     k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
     k32.GetProcessTimes.restype = wintypes.BOOL
     k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-    h = k32.OpenProcess(0x1000, False, int(pid))       # PROCESS_QUERY_LIMITED_INFORMATION
+    own = handle is None
+    h = k32.OpenProcess(0x1000, False, int(pid)) if own else int(handle)     # PROCESS_QUERY_LIMITED_INFORMATION
     if not h:
         return None
     try:
@@ -916,15 +918,17 @@ def _win_birth(pid):
             return None
         return t[0].dwHighDateTime << 32 | t[0].dwLowDateTime
     finally:
-        k32.CloseHandle(h)
+        if own:
+            k32.CloseHandle(h)
 
 
-def proc_birth(pid):
+def proc_birth(pid, handle=None):
     """A process's birth, an int naming it with its pid (another process given the pid later has another), or None:
-    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time."""
+    Linux its start time (/proc/<pid>/stat field 22, clock ticks after boot), Windows its creation time (through
+    handle when given: _win_birth)."""
     try:
         if sys.platform == "win32":
-            return _win_birth(pid)
+            return _win_birth(pid, handle)
         with open(f"/proc/{int(pid)}/stat", "rb") as fh:
             return int(fh.read().rsplit(b")", 1)[1].split()[19])     # (fields from the 3rd, after the name)
     except Exception:
