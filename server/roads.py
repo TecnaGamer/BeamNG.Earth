@@ -2503,10 +2503,12 @@ def regional_unpaved(feats):
     """The REGIONAL_CLASSES whose surfaced roads in feats' cell and the eight around it (mapdata's _bnge_neighbours)
     are mostly unpaved (REGIONAL_*): a class by its own roads when it has REGIONAL_MIN_M of them on REGIONAL_MIN_ROADS
     roads, else (or when its unpaved ones are fewer roads than that) by the minor classes' together; the unpaved ones
-    REGIONAL_MIN_ROADS roads or more either way. Each feature once. Kept on feats."""
-    got = feats.__dict__.get("_regional_unpaved")
-    if got is not None:
-        return got
+    REGIONAL_MIN_ROADS roads or more either way. Each feature once. Kept on feats (_layer_memo: one made on a short
+    layer's rows kept on the short side)."""
+    return _layer_memo(feats, "_regional_unpaved", lambda: _regional_unpaved_made(feats))
+
+
+def _regional_unpaved_made(feats):
     layers = [feats]
     hook = feats.__dict__.get("_bnge_neighbours")
     if hook is not None:
@@ -2515,10 +2517,8 @@ def regional_unpaved(feats):
         except Exception as e:          # (this cell alone)
             log.debug("regional surface: neighbours: %s: %s", type(e).__name__, e)
     fast.require(664, "regional_unpaved")
-    got = frozenset(fast._ef.regional_unpaved([_regional_rows(f) for f in layers], list(REGIONAL_CLASSES),
-                                              REGIONAL_SHARE, REGIONAL_MIN_M, REGIONAL_POOL_MIN_M, REGIONAL_MIN_ROADS))
-    feats.__dict__["_regional_unpaved"] = got
-    return got
+    return frozenset(fast._ef.regional_unpaved([_regional_rows(f) for f in layers], list(REGIONAL_CLASSES),
+                                               REGIONAL_SHARE, REGIONAL_MIN_M, REGIONAL_POOL_MIN_M, REGIONAL_MIN_ROADS))
 
 
 
@@ -2546,14 +2546,18 @@ RAMP_JOIN_DEG = 1e-5        # (~1 m) a ramp's end this close to a road's end: th
 def _ramp_junction(feats):
     """Per feature: a motorway / trunk (not a ramp) one of whose ends meets both a ramp's end and another through
     motorway / trunk's (a merge or a split), in this cell. Pure; once per Features (earthfast.RoadRules.ramp_junction:
-    road_specs' lane counts make it there)."""
-    got = feats.__dict__.get("_ramp_junction")
-    if got is not None and len(got) == len(feats):
-        return got
-    inp = _spec_inputs(feats)
-    got = feats.__dict__["_ramp_junction"] = np.asarray(_road_rules().ramp_junction(inp["geo"], inp["cols"],
-                                                                                    inp["built"]), bool)
-    return got
+    road_specs' lane counts make it there). A kept one of another length made again; _layer_memo."""
+    st = feats.__dict__
+    got = st.get("_ramp_junction")
+    if got is not None:
+        if len(got) == len(feats):
+            return got
+        st.pop("_ramp_junction", None)
+
+    def make():
+        inp = _spec_inputs(feats)
+        return np.asarray(_road_rules().ramp_junction(inp["geo"], inp["cols"], inp["built"]), bool)
+    return _layer_memo(feats, "_ramp_junction", make)
 
 
 # A motorway link mapped with more lanes than its diverge gives takes what it gives (earthfast lane_flow_cells,
@@ -2565,17 +2569,15 @@ RAMP_LANE_RULE = os.environ.get("BNE_RAMP_LANE_RULE", "on") != "off"
 
 def _lane_overrides(feats):
     """{feature: lanes} of the ramp lane rule (RAMP_LANE_RULE): its home cell's copy's (as lane_flow), once per
-    Features; {} where no road of the layer is one the rule checks (no neighbour read)."""
-    d = feats.__dict__.get("_lane_overrides")
-    if d is None:
-        d = {}
-        if RAMP_LANE_RULE:          # (earthfast roadnet::flowhome::lane_overrides)
-            import fast
-            fast.require(400, "lane_overrides")
-            d = fast._ef.lane_overrides(_lane_flow_rows(feats)[2],
-                                        lambda: _cell_memo(feats, "_ramp_rule_home", lambda: _lane_flow_home(feats, 1)))
-        feats.__dict__["_lane_overrides"] = d
-    return d
+    Features; {} where no road of the layer is one the rule checks (no neighbour read). _layer_memo."""
+    def make():
+        if not RAMP_LANE_RULE:
+            return {}
+        import fast                 # (earthfast roadnet::flowhome::lane_overrides)
+        fast.require(400, "lane_overrides")
+        return fast._ef.lane_overrides(_lane_flow_rows(feats)[2],
+                                       lambda: _cell_memo(feats, "_ramp_rule_home", lambda: _lane_flow_home(feats, 1)))
+    return _layer_memo(feats, "_lane_overrides", make)
 
 
 def rural_motorway(spec):

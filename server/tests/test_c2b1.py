@@ -5,6 +5,7 @@ layer makes and keeps it as dev did); home_copy faults where its neighbour read 
 copy."""
 import os
 import sys
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
@@ -196,6 +197,62 @@ class HomeCopy(Base):
                 roads.width_rejected(f)
         self.assertGreater(b.n, 0)
         self.assertNotIn("_width_rejected", f.__dict__)
+
+
+class GroupB(Gate):
+    """The layer memos the road specs / tapers / shifts / ground read (r4 row 4a, group B)."""
+
+    def test_lane_overrides(self):
+        """S388 _lane_overrides: the layer's lane flow rows read short."""
+        self.check(ramp, roads._lane_overrides, "_lane_flow_rows", lambda st: st.get("_lane_overrides"))
+
+    def test_ramp_junction(self):
+        """S387 _ramp_junction: the spec inputs read short."""
+        self.check(ramp, roads._ramp_junction, "_spec_inputs", lambda st: st.get("_ramp_junction"))
+
+    def test_ramp_junction_wrong_length(self):
+        """S387: a kept value of another length (a layer grown in place) made again, as dev."""
+        f = ramp()
+        f.__dict__["_ramp_junction"] = np.zeros(5, bool)
+        got = roads._ramp_junction(f)
+        self.assertEqual(len(got), len(f))
+        self.assertIs(f.__dict__["_ramp_junction"], got)
+
+    def test_regional_unpaved(self):
+        """S386 regional_unpaved: a layer's regional rows read short."""
+        self.check(ramp, roads.regional_unpaved, "_regional_rows", lambda st: st.get("_regional_unpaved"))
+
+    def test_road_tapers(self):
+        """S393/394 road_tapers: the road specs read short."""
+        k = roads._street_spec_key(None, None, False)
+        self.check(ramp, roads.road_tapers, "road_specs", lambda st: (st.get("_road_tapers") or {}).get(k))
+
+    def test_deck_tapers(self):
+        """S396 deck_tapers: the road specs read short."""
+        self.check(ramp, roads.deck_tapers, "road_specs", lambda st: st.get("_deck_tapers"))
+
+    def test_lane_shifts(self):
+        """S402/403 lane_shifts: the bridge specs read short."""
+        k = roads._street_spec_key(None, None, False)
+        self.check(ramp, roads.lane_shifts, "bridge_specs", lambda st: (st.get("_lane_shifts") or {}).get(k))
+
+    def test_unplaced_ground(self):
+        """S433/434 + S520/521 _unplaced_ground (BridgeProfiles._cell_entries and roadshape's one helper): the
+        ground parts read inside the making, short."""
+        self.check(layer, lambda f: roads.unplaced_ground(f, 0), "ground_parts",
+                   lambda st: (st.get("_unplaced_ground") or {}).get(0))
+
+    def test_roadsys_rails_xy(self):
+        """S534/535 roadsys._rails_in: the ceiling rails read short."""
+        import roadsys
+        frame = SimpleNamespace(lat0=1.0, lon0=2.0, geodetic_to_enu=lambda lat, lon, h: (lon * 1e3, lat * 1e3, h))
+        rail = [np.array([[2.0, 1.0], [2.001, 1.001]])]
+        fk = roadsys._frame_key(frame)
+        with mock.patch.object(roadsys, "_ceil_rails", lambda f: rail):
+            first, second, clean = self.check(ramp, lambda f: roadsys._rails_in(f, frame), "_ceil_rails",
+                                              lambda st: (st.get("_roadsys_rails_xy") or {}).get(fk), mod=roadsys)
+        self.assertEqual(len(clean), 1)
+        self.assertTrue(np.array_equal(first[0], clean[0]))
 
 
 if __name__ == "__main__":
