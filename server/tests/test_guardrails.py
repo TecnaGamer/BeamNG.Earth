@@ -87,7 +87,7 @@ class GuardrailStockAssetTest(unittest.TestCase):
         self.assertIn("M.GROUP_MAX_M.guardrail = 4000", source)
         # (its basis: one reused vec3, column by column; a road geotile's turned by its placement)
         self.assertIn("itemVec:set(vx, vy, vz); m:setColumn(c, itemVec)", source)
-        self.assertIn("local isGuardrail = M.isBarrier(g)", source)
+        self.assertIn("rules.barrier, rules.farOnly, rules.known = M.isBarrier(g)", source)
         # the median barriers' and mapped jersey / cable barriers' groups (guardrails.GROUPS)
         for g in guardrails.GROUPS:
             if not g.startswith("se_"):     # (a table's, test_sesigns)
