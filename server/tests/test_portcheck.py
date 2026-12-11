@@ -18,6 +18,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "portcheck"))
 sys.path.insert(0, str(ROOT))
+import build  # noqa: E402
 import factcmp  # noqa: E402
 import msgs  # noqa: E402
 import pcommon  # noqa: E402
@@ -336,6 +337,100 @@ class SetupTest(unittest.TestCase):
                                  "zermatt", "tromso", "laramie"])
         for _n, p in pcommon.places():
             self.assertTrue({"lat", "lon", "plan_half_m", "view_m", "why"} <= set(p))
+
+
+# A stand-in for build.py's cell process (--fanout --cell): a "plan" of its cell into the shared run folder and its
+# record as _fan_cell writes it; FAKE_ORDER_DEP=1: the plan (and a fact every process makes) counts the other cells'
+# plans already there, an order dependence the fan-out guard must show
+FAKE_CELL = r"""
+import json, os, sys, time
+sys.path.insert(0, sys.argv[5])
+import build, pcommon
+import numpy as np
+cell, run, fan, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+t0 = time.time()
+key = tuple(int(v) for v in cell.split("/"))
+name = build._cell_name(key)
+together = None
+if n:           # (parallel: every cell's process is up before any plans)
+    open(os.path.join(fan, name + ".up"), "w").close()
+    while time.time() - t0 < 30 and len([f for f in os.listdir(fan) if f.endswith(".up")]) < n:
+        time.sleep(0.01)
+    together = len([f for f in os.listdir(fan) if f.endswith(".up")]) == n
+seen = len([f for f in os.listdir(run) if f.endswith(".npz")]) if os.environ.get("FAKE_ORDER_DEP") == "1" else 0
+path = os.path.join(run, name + ".npz")
+meta = np.frombuffer(json.dumps({"plans": [{"fid": "w1", "half": 3.5}]}).encode(), np.uint8)
+with open(path + ".tmp", "wb") as fh:
+    np.savez(fh, meta=meta, z=np.array([1.0 + seen]), p_n=np.array([1], np.int64))
+os.replace(path + ".tmp", path)
+pcommon.write_json(os.path.join(fan, name, "facts", "ranges_14_9_9_0.json"), {"data": seen})
+rec = build._made_record({key: (path, True)}, cell, {"v": 1})
+rec.update(cell=cell, skipped=False, start=t0, together=together, end=time.time())
+pcommon.write_json(os.path.join(fan, name + ".json"), rec)
+"""
+
+
+class FanoutTest(Base):
+    """build.py --fanout's schedules (run_schedule, merge_fanout) on a stand-in planner: one fresh process per cell, in
+    the stated order, serial ones one after another and parallel ones all at once; an order-dependent planner differs
+    between schedules (plancmp) and its processes' facts conflict, an order-independent one is identical."""
+    CELLS = ["14/1/1", "14/2/1", "14/1/2", "14/2/2"]
+
+    def schedule(self, out, schedule, dep):
+        stage = os.path.join(self.tmp, "stage-" + os.path.basename(out))
+        run, fan = os.path.join(stage, "run"), os.path.join(stage, "fanout", "p")
+        os.makedirs(run)
+        os.makedirs(fan)
+        script = os.path.join(self.tmp, "fake_cell.py")
+        with open(script, "w") as f:
+            f.write(FAKE_CELL)
+        n = len(self.CELLS) if schedule == "parallel" else 0
+        cells = self.CELLS[::-1] if schedule == "reverse" else list(self.CELLS)
+        env = dict(os.environ, FAKE_ORDER_DEP="1" if dep else "0")
+        with open(os.path.join(self.tmp, "log"), "a") as log:
+            done = build.run_schedule(cells, schedule, lambda c: [sys.executable, script, c, run, fan, str(n),
+                                                                  str(ROOT / "tools" / "portcheck")],
+                                      len(self.CELLS), log, env=env)
+        self.assertEqual([d["rc"] for d in done], [0] * len(cells))
+        recs = [pcommon.read_json(os.path.join(fan, build._cell_name(c) + ".json")) for c in cells]
+        out_plans, out_facts = os.path.join(out, "plans", "p"), os.path.join(out, "facts", "p")
+        os.makedirs(out_plans)
+        os.makedirs(out_facts)
+        got = build.merge_fanout(recs, fan, out_plans, out_facts)
+        pcommon.write_json(os.path.join(out_plans, "index.json"), {"cells": self.CELLS, "plans": got["index"],
+                                                                         "road_features": dict.fromkeys(self.CELLS, 0)})
+        return done, recs, got
+
+    def test_schedules(self):
+        for schedule in ("forward", "reverse", "parallel"):
+            done, recs, got = self.schedule(os.path.join(self.tmp, schedule), schedule, False)
+            order = self.CELLS[::-1] if schedule == "reverse" else self.CELLS
+            self.assertEqual([d["cell"] for d in done], order, schedule)
+            pids = [r["pid"] for r in recs]
+            self.assertEqual(len(set(pids)), len(order), "a fresh process per cell")
+            self.assertEqual(pids, [d["pid"] for d in done])
+            self.assertNotIn(os.getpid(), pids)
+            if schedule == "parallel":
+                self.assertTrue(all(r["together"] for r in recs), "all cells' processes up at once")
+            else:
+                for r0, r1 in zip(recs, recs[1:]):
+                    self.assertLessEqual(r0["end"], r1["start"], f"{schedule}: one after another")
+            self.assertEqual(got["conflicts"], [])
+            self.assertEqual(sorted(got["index"]), sorted(build._cell_name(c) for c in self.CELLS))
+        for other in ("reverse", "parallel"):
+            self.assertEqual(quiet(plancmp.main, [os.path.join(self.tmp, "forward"), os.path.join(self.tmp, other),
+                                                  "--places", "p"])[0], 0, other)
+            self.assertEqual(quiet(factcmp.main, [os.path.join(self.tmp, "forward"), os.path.join(self.tmp, other),
+                                                  "--places", "p"])[0], 0, other)
+
+    def test_order_dependence_shows(self):
+        self.schedule(os.path.join(self.tmp, "fwd"), "forward", True)
+        _d, _r, got = self.schedule(os.path.join(self.tmp, "rev"), "reverse", True)
+        code, out = quiet(plancmp.main, [os.path.join(self.tmp, "fwd"), os.path.join(self.tmp, "rev"), "--places", "p"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("z: 1 of 1 values differ", out)
+        self.assertTrue(got["conflicts"] and all(c.startswith("fact ranges_14_9_9_0.json") for c in got["conflicts"]),
+                        got["conflicts"])
 
 
 if __name__ == "__main__":
