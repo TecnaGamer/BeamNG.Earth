@@ -174,7 +174,7 @@ class BorrowSettingTest(unittest.TestCase):
     the page's other server choices; on or absent (an old file) = as before."""
     KEY = "serverBorrowCores"
 
-    def start(self, settings, env=None, load_boost="on"):
+    def start(self, settings, env=None, load_boost=None):   # (None: --load-boost not given, the parser's default)
         args = types.SimpleNamespace(max_ram_gb=None, telemetry=None, offline=True, user_dir=None, nice=earthd.NICE,
                                      pin="off", load_boost=load_boost)
         with mock.patch.dict(os.environ, {}, clear=False), \
@@ -214,12 +214,37 @@ class BorrowSettingTest(unittest.TestCase):
             self.assertEqual(earthd.lend_sets("off", {6, 7}, {0, 1, 2, 3, 4, 5}), (None, None))
 
     def test_set_by_hand_wins(self):
-        args, env, share = self.start({self.KEY: True}, env={"BNGE_CATCHUP_LEND": "0.5"})
-        self.assertEqual((args.load_boost, env, share), ("on", "0.5", 0.5))
-        self.assertIn(self.KEY, args.hand, "the page cannot change it")
-        args, env, share = self.start({}, load_boost="off")
-        self.assertEqual((args.load_boost, env), ("off", None))
-        self.assertIn(self.KEY, args.hand)
-        # (the page's off still lends nothing: --load-boost off whatever the share given by hand)
-        args, env, share = self.start({self.KEY: False}, env={"BNGE_CATCHUP_LEND": "0.5"})
-        self.assertEqual((args.load_boost, env), ("off", "0.5"))
+        # (Codex r1 P2-1 / P2-2: any lend set by hand, --load-boost on or off or BNGE_CATCHUP_LEND of any value, beats
+        # the page, which then changes nothing, and is fixed on the restart page: the effect and the page agree)
+        cases = (({self.KEY: False}, {}, "on", ("on", None, 0.25)),            # flag on + setting off
+                 ({self.KEY: True}, {}, "off", ("off", None, 0.25)),           # flag off + setting on
+                 ({}, {}, "off", ("off", None, 0.25)),
+                 ({self.KEY: False}, {"BNGE_CATCHUP_LEND": "0.5"}, None, ("on", "0.5", 0.5)),   # env 0.5 + off
+                 ({self.KEY: True}, {"BNGE_CATCHUP_LEND": "0.5"}, None, ("on", "0.5", 0.5)),
+                 ({self.KEY: True}, {"BNGE_CATCHUP_LEND": "0"}, None, ("on", "0", 0.0)),       # env 0 + setting on
+                 ({self.KEY: False}, {"BNGE_CATCHUP_LEND": "0"}, "on", ("on", "0", 0.0)))
+        for d, env, flag, want in cases:
+            with self.subTest(d=d, env=env, flag=flag), \
+                    mock.patch.object(earthd, "_catchup_lend_share",
+                                      lambda e: float(e.get("BNGE_CATCHUP_LEND", "0.25"))):
+                args, got_env, share = self.start(d, env=env, load_boost=flag)
+                self.assertEqual((args.load_boost, got_env, share), want)
+                self.assertIn(self.KEY, args.hand, "fixed on the restart page")
+                self.assertNotIn("no game cores borrowed", args.chosen, "the page changed nothing")
+
+    def test_parser_default_is_not_given(self):
+        # (the sentinel: an explicit --load-boost on is told from the default, the help's default on unchanged)
+        ap = earthd.earthargs.build_parser(earthd.parser_spec(), "/nonexistent-home")
+        self.assertIsNone(ap.parse_args([]).load_boost)
+        self.assertEqual(ap.parse_args(["--load-boost", "on"]).load_boost, "on")
+        self.assertEqual(ap.parse_args(["--load-boost", "off"]).load_boost, "off")
+
+    def test_failed_read_keeps_the_default_on(self):
+        args = types.SimpleNamespace(max_ram_gb=None, telemetry=None, offline=True, user_dir=None, nice=earthd.NICE,
+                                     pin="off", load_boost=None)
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(earthd.cpupin, "start_snapshot", side_effect=RuntimeError("x")), \
+                mock.patch.object(earthd, "CATCHUP_LEND_SHARE", earthd.CATCHUP_LEND_SHARE):
+            earthd.start_cores(args)
+        self.assertIsNotNone(args.settings_error)
+        self.assertEqual(args.load_boost, "on")

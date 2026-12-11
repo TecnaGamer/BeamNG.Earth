@@ -14587,6 +14587,10 @@ def start_cores(args):
     Logs nothing (the log is not set up yet): run() says what was chosen (args.chosen, args.settings_error,
     args.cpu_split and cpupin.describe())."""
     global CATCHUP_LEND_SHARE
+    # (--load-boost as given, None when not: given, it beats the page's "Borrow game cores when behind"; until the
+    # page's choice is read, and when that read fails, the default on)
+    given_boost = getattr(args, "load_boost", None)
+    args.load_boost = given_boost or "on"
     if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
         import budget as _b
         os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
@@ -14606,11 +14610,11 @@ def start_cores(args):
         else:
             os.environ.pop("BNGE_USER_DIR", None)
         # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
+        lend_hand = cpupin.lend_by_hand(os.environ, given_boost)    # (before apply_player_settings sets it)
         args.hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
                                      ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
                                      ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE),
-                                     (cpupin.LEND_KEY, os.environ.get(cpupin.LEND_ENV)
-                                      or getattr(args, "load_boost", "on") != "on"))
+                                     (cpupin.LEND_KEY, lend_hand))
                      if on]
         # (the file read once: the split and the restart page's start-time view, srvrestart.start_view, see one read;
         # under a supervisor its read, passed in cpupin.SNAPSHOT_ENV ({} of a failed one too), and no read here: one
@@ -14618,10 +14622,11 @@ def start_cores(args):
         snap = cpupin.start_snapshot()
         os.environ.pop(cpupin.SNAPSHOT_ENV, None)       # (this start's alone: never inherited by what it starts)
         args.settings_file = cpupin.settings_file(args.user_dir) if snap is None else snap
-        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file)
-        # ("Borrow game cores when behind" off, GitHub #1643: no teleport boost either, as --load-boost off; the
-        # catch-up's share as apply_player_settings left it, LEND_ENV=0 unless set by hand. Read once, here)
-        if not cpupin.lends(args.settings_file):
+        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file,
+                                                              load_boost=given_boost)
+        # ("Borrow game cores when behind" off, GitHub #1643: no teleport boost either, as --load-boost off, and
+        # LEND_ENV=0 from apply_player_settings; a lend set by hand, either of them, and the page changes nothing)
+        if not lend_hand and not cpupin.lends(args.settings_file):
             args.load_boost = "off"
         CATCHUP_LEND_SHARE = _catchup_lend_share(os.environ)
     except Exception as e:          # (the defaults then)

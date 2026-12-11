@@ -299,9 +299,15 @@ class PlayerSettingsTest(unittest.TestCase):
                 env = {}
                 self.assertEqual(cpupin.apply_player_settings(self.write(d), 10, 10, env), (10, []))
                 self.assertEqual(env, {}, "on or absent: nothing set")
-        env = {"BNGE_CATCHUP_LEND": "0.5"}                  # set by hand: it wins
-        cpupin.apply_player_settings(self.write({key: False}), 10, 10, env)
-        self.assertEqual(env, {"BNGE_CATCHUP_LEND": "0.5"})
+        for env, flag in (({"BNGE_CATCHUP_LEND": "0.5"}, None), ({"BNGE_CATCHUP_LEND": "0"}, None),
+                          ({"BNGE_CATCHUP_LEND": ""}, None), ({}, "on"), ({}, "off")):
+            with self.subTest(env=env, flag=flag):      # set by hand (any value, or --load-boost given): it wins
+                before = dict(env)
+                self.assertTrue(cpupin.lend_by_hand(env, flag))
+                self.assertEqual(cpupin.apply_player_settings(self.write({key: False}), 10, 10, env, load_boost=flag),
+                                 (10, []), "the page changes nothing")
+                self.assertEqual(env, before)
+        self.assertFalse(cpupin.lend_by_hand({}, None))
         import srvrestart
         self.assertIn(key, srvrestart.SERVER_KEYS)
         self.assertIs(srvrestart.view({key: False})[key], False)

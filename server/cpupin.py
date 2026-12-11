@@ -683,10 +683,18 @@ def start_snapshot(environ=None):
 
 # The settings page's "Borrow game cores when behind" (GitHub #1643, tq498; on by default: as before): off, the server
 # lends itself none of the game's cores, neither the teleport's half boost (earthd --load-boost off, start_cores) nor
-# the catch-up lend while a driving player is behind (LEND_ENV=0, apply_player_settings). Full priority loading
-# (teleportPriority, full_split) is a choice of its own and stays as it is
+# the catch-up lend while a driving player is behind (LEND_ENV=0, apply_player_settings), unless either was set by hand
+# (lend_by_hand: then the page changes nothing). Full priority loading (teleportPriority, full_split) is a choice of
+# its own and stays as it is
 LEND_KEY = "serverBorrowCores"
 LEND_ENV = "BNGE_CATCHUP_LEND"          # (earthd.CATCHUP_LEND_SHARE: the catch-up's share of the game's cores, 0 none)
+
+
+def lend_by_hand(environ, load_boost=None):
+    """The lend set by hand (LEND_ENV in environ with any value, or earthd's --load-boost given: load_boost not None):
+    it beats the page's "Borrow game cores when behind", which then changes nothing, and the restart page shows the
+    setting as fixed (earthd.start_cores)."""
+    return environ.get(LEND_ENV) is not None or load_boost is not None
 
 
 def lends(d):
@@ -757,12 +765,13 @@ def player_settings(user_dir, d=None):
     return out
 
 
-def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
+def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None, load_boost=None):
     """The settings page's choices (player_settings) applied where the player set nothing by hand: the cores as
     BNGE_SERVER_CORES in environ (default os.environ; split reads it), the core type as BNGE_SERVER_CORE_CLASS, "normal" priority as niceness 0 when nice is
     still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled), no game cores
-    borrowed as LEND_ENV=0 (earthd.CATCHUP_LEND_SHARE; earthd.start_cores turns --load-boost off for it too). Returns
-    (the niceness to use, [what changed] for the log)."""
+    borrowed as LEND_ENV=0 (earthd.CATCHUP_LEND_SHARE; earthd.start_cores turns --load-boost off for it too) unless
+    the lend was set by hand (lend_by_hand; load_boost: earthd's --load-boost as given, None when not). Returns (the
+    niceness to use, [what changed] for the log)."""
     environ = os.environ if environ is None else environ
     chosen, notes = player_settings(user_dir, d), []
     if chosen.get("cores") and not environ.get("BNGE_SERVER_CORES"):
@@ -780,9 +789,8 @@ def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
     if chosen.get("models3dmr") is False and not environ.get("BNE_3DMR"):
         environ["BNE_3DMR"] = "off"            # (threedmr.enabled; the worker processes inherit it)
         notes.append("no 3dmr.eu models")
-    if chosen.get("lend") is False:
-        if not environ.get(LEND_ENV):
-            environ[LEND_ENV] = "0"             # (no catch-up lend; read by earthd after this, start_cores)
+    if chosen.get("lend") is False and not lend_by_hand(environ, load_boost):
+        environ[LEND_ENV] = "0"                 # (no catch-up lend; read by earthd after this, start_cores)
         notes.append("no game cores borrowed")
     return nice, notes
 

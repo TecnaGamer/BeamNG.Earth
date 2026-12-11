@@ -324,7 +324,8 @@ M.SCHEMA = {
   serverPriority = { kind = 'enum', default = 'low', values = { 'low', 'normal' }, label = 'World server priority' },
   -- the server's loading boosts on some of the game's cores, on top of serverCores (its baseline): after a teleport
   -- and while a driving player's world is behind (server cpupin.lends: off = --load-boost off and BNGE_CATCHUP_LEND=0,
-  -- read when it starts; GitHub #1643). A file without it (from before): on, as before
+  -- read when it starts, unless either is set by hand: then this changes nothing; GitHub #1643). A file without it
+  -- (from before): on, as before
   serverBorrowCores = { kind = 'bool', default = true, label = 'Borrow game cores when behind' },
   -- after a teleport the server on every CPU core and the game on two, until the new place is loaded (server
   -- cpupin.full_split, read at each teleport; the user, 2026-10-31)
