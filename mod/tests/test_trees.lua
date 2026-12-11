@@ -295,6 +295,38 @@ do
 end
 trees.REACH = false
 
+-- the restore flag on the REACH path is kept by the SOLID_M distance, not the speed's reach radius: a tile behind
+-- the car within reachRadius but past SOLID_M has every item past SOLID_M too (the late points cover those), so
+-- the flag must not stay set there
+do
+  trees.REACH = true
+  local realRoads = package.loaded['beamngEarth/roads']
+  local dir = { x = 1, y = 0 }
+  package.loaded['beamngEarth/roads'] = {
+    behindDir = function() return dir end,
+    behindBy = function(p, d, cx, cy, half)
+      return -((cx - p.x) * d.x + (cy - p.y) * d.y) - half * (math.abs(d.x) + math.abs(d.y))
+    end,
+    requestCollision = function() end,
+    requestLate = function() end }
+  files['/t/rst.json'] = '{ groups = {}, items = { {0, 128, 128, 5, 0, 1, 12, 0.1} } }'
+  trees.onTile({ anchorId = 11, key = '0_0', path = '/t/rst.json', n = 1 }, 11)
+  local t = trees.debugTiles()['11:0_0']
+  -- 30 m/s: reachRadius 240 m. The tile behind the car by 44 m, within SOLID_M: the flag set
+  trees.update(11, { x = 300, y = 128, vx = 30, vy = 0, speed = 30 })
+  T.check(t.restore == true, 'reach: behind within SOLID_M (44 m): restore set')
+  -- behind by 214 m: within the speed radius (240) but past SOLID_M + hysteresis: cleared, not stale
+  trees.update(11, { x = 470, y = 128, vx = 30, vy = 0, speed = 30 })
+  T.check(t.restore == nil, 'reach: behind within reachRadius but past SOLID_M (214 m): restore cleared')
+  -- and back within SOLID_M: set again
+  trees.update(11, { x = 300, y = 128, vx = 30, vy = 0, speed = 30 })
+  T.check(t.restore == true, 'reach: back within SOLID_M: restore set again')
+  package.loaded['beamngEarth/roads'] = realRoads
+  trees.REACH = false
+  trees.onDrop({ anchorId = 11, key = '0_0' })
+  trees.update(11, { x = 50, y = 50 })
+end
+
 trees.onDrop({ anchorId = 1, key = '0_0' })
 trees.update(1, { x = 50, y = 50 })
 T.check(count() == 0 and trees.status().tiles == 0 and forests == 1, 'dropped: its items removed, its Forest kept')
@@ -1251,6 +1283,32 @@ do -- PROP_LEAD_S: at speed the furniture tiles ahead count nearer for the group
   T.check(doors() == 1, 'PROP_LEAD_S 4 at 30 m/s: shown (120 m nearer)')
   trees.update(7, { x = 120, y = 128, vx = -30, vy = 0, speed = 30 })
   T.check(doors() == 0, '... not for a tile behind the car')
+  trees.PROP_LEAD_S = 0
+  trees.dropKey('7:p1_0')
+  trees.update(7, { x = 130, y = 128 })
+end
+do -- the furniture cap's own boundary and the speed lead's boundaries (GROUP_MAX_M vs capD; PROP_LEAD_MIN_MS, PROP_LEAD_MAX_M)
+  trees.onRows(7, 'p1_0', { { 0, 300, 128, 0, 0, 1, 2.2, 0.0 } }, { 'door' })   -- (a door's GROUP_MAX_M: 120)
+  local function doors() local n = 0; for it in pairs(items) do if it.m.p.x == 300 and it.m.p.y == 128 then n = n + 1 end end; return n end
+  local recheck = trees.RECHECK_M
+  trees.RECHECK_M = 0        -- (the 1 m steps below: every update a pass)
+  -- at rest the cap is the tile's distance itself: at the cap shown, past it not
+  trees.update(7, { x = 136, y = 128 })      -- (the tile's near edge 120 m off)
+  T.check(doors() == 1, 'at rest, a door tile at its 120 m cap: shown')
+  trees.update(7, { x = 135, y = 128 })      -- (121 m)
+  T.check(doors() == 0, 'at rest, past the cap (121 m): not shown')
+  -- the lead starts only above PROP_LEAD_MIN_MS (12 m/s)
+  trees.PROP_LEAD_S = 4
+  trees.update(7, { x = 100, y = 128, vx = 12, vy = 0, speed = 12 })     -- (156 m out; 12 is not over 12: no lead)
+  T.check(doors() == 0, 'at exactly PROP_LEAD_MIN_MS: no lead, 156 m: not shown')
+  trees.update(7, { x = 100, y = 128, vx = 13, vy = 0, speed = 13 })     -- (lead 52: capD 104)
+  T.check(doors() == 1, 'just over PROP_LEAD_MIN_MS: lead 52 m, capD 104 within the cap: shown')
+  -- the lead saturates at PROP_LEAD_MAX_M (400 m); it does not grow with speed beyond it
+  trees.update(7, { x = -250, y = 128, vx = 100, vy = 0, speed = 100 }) -- (506 m out; lead 400: capD 106)
+  T.check(doors() == 1, '100 m/s: lead 400 m (100 * 4), capD 106: shown')
+  trees.update(7, { x = -300, y = 128, vx = 120, vy = 0, speed = 120 }) -- (556 m out; lead capped at 400: capD 156)
+  T.check(doors() == 0, '120 m/s: lead still 400 m (not 480), capD 156 past the cap: not shown')
+  trees.RECHECK_M = recheck
   trees.PROP_LEAD_S = 0
   trees.dropKey('7:p1_0')
   trees.update(7, { x = 130, y = 128 })
