@@ -3155,16 +3155,18 @@ def _lane_flow_rows(f):
     mapped lanes and nothing else saying it is that wide: no mapped width (OpenStreetMap's, Overture's width rule) and
     no turn:lanes (its own, or a way's along it); tapers::ramp_lane_rule). Each cell's solve covers the 3 x 3 around
     it, so every layer's rows were made again for each of its neighbours' solves: 6 of lane_flow's 7 CPU-s in
-    Manhattan's first visit, the solve itself 0.3 (2026-11-02). (earthfast roadnet::laneflow::lane_flow_rows)"""
-    got = f.__dict__.get("_lane_flow_rows")
-    if got is not None:
-        return got
+    Manhattan's first visit, the solve itself 0.3 (2026-11-02). (earthfast roadnet::laneflow::lane_flow_rows) Rows
+    made on a short input (the ramp rule's widths) kept on the short side (_layer_memo)."""
+    return _layer_memo(f, "_lane_flow_rows", lambda: _lane_flow_rows_made(f))
+
+
+def _lane_flow_rows_made(f):
     import fast
     import railtags
     import roadlanes
     fast.require(382, "lane_flow_rows")
     a = f.attrs
-    got = f.__dict__["_lane_flow_rows"] = fast._ef.lane_flow_rows(
+    return fast._ef.lane_flow_rows(
         np.ascontiguousarray(f.part_off, np.int64), np.ascontiguousarray(f.ring_off, np.int64),
         np.ascontiguousarray(f.coord_off, np.int64), np.ascontiguousarray(f.lonlat, np.float64).reshape(-1, 2),
         a.get("class"), a.get("subtype"), list(roadlanes.generated_counts(f)), f.rules.get("oneway"),
@@ -3172,7 +3174,6 @@ def _lane_flow_rows(f):
         bool(RAMP_LANE_RULE), lambda: (width_table(f), _osm_widths(f, None, None)),
         [a.get("osm_" + k) for k in _TURN_LANES],
         a.get(railtags.LANE_PARTS))
-    return got
 
 
 def _lane_flow_default(c):
@@ -3189,18 +3190,19 @@ _TURN_LANES = ("turn_lanes", "turn_lanes_forward", "turn_lanes_backward", "turn_
 
 def _lane_flow_local(feats):
     """lane_flow solved over this cell and the eight around it (mapdata's _bnge_neighbours), per feature of this
-    cell: earthfast.lane_flow_cells (each road id once, this cell's first). Remembered on feats."""
-    got = feats.__dict__.get("_lane_flow")
-    if got is not None:
-        return got
+    cell: earthfast.lane_flow_cells (each road id once, this cell's first). Remembered on feats (_layer_memo: one made
+    on a short layer's rows kept on the short side; a later call never hands it back clean)."""
+    return _layer_memo(feats, "_lane_flow", lambda: _lane_flow_local_made(feats))
+
+
+def _lane_flow_local_made(feats):
     import fast
     fast.require(340, "lane_flow_cells (the ramp lane rule)")
     if not _lane_flow_counted(feats).any():
         # (the solve gives a count only to this layer's counted roads: none here, none found, whatever the cells round
         # it hold; their roads layers were read for it anyway, most of a cold first block's halo: every cell asked
         # for its decks or road specs read the eight round it, and their home cells the eight round those, 2026-11-11)
-        got = feats.__dict__["_lane_flow"] = ([None] * len(feats), [None] * len(feats))
-        return got
+        return [None] * len(feats), [None] * len(feats)
     layers = [feats]
     hook = feats.__dict__.get("_bnge_neighbours")
     if hook is not None:
@@ -3213,9 +3215,8 @@ def _lane_flow_local(feats):
     got, ramp = fast._ef.lane_flow_cells(ids, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows],
                                          float(LANE_FLOW_MAX))
     fast.require(382, "lane_flow_lists")
-    got = feats.__dict__["_lane_flow"] = fast._ef.lane_flow_lists(np.ascontiguousarray(got, np.float64),
-                                                                  np.ascontiguousarray(ramp, np.float64), rows[0][2])
-    return got
+    return fast._ef.lane_flow_lists(np.ascontiguousarray(got, np.float64), np.ascontiguousarray(ramp, np.float64),
+                                    rows[0][2])
 
 
 # Lane lines through merges and splits (the user, 2026-10-31, I-95 by the Middle Branch): each piece painted its lines
