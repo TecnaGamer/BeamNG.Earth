@@ -1566,8 +1566,10 @@ local function buildPick(cam)
     local inst = mainQ[i]
     if pending[inst.key] == inst and inst.queued then
       local d = pickKey(inst, cam, fx, fy, cosmax, screen, pen2, cov2)
-      -- the PICK_KEEP smallest, ascending (ties keep the scan order, as the old rescan's `d < bd` did)
-      if pickN < M.PICK_KEEP or d < pickD[pickN] then
+      -- the PICK_KEEP smallest, ascending (ties keep the scan order, as the old rescan's `d < bd` did). Only a
+      -- finite key is eligible, as in the old rescan (bd started at huge): a camera at math.huge (or NaN)
+      -- selects nothing rather than importing in scan order
+      if d < huge and (pickN < M.PICK_KEEP or d < pickD[pickN]) then
         if pickN < M.PICK_KEEP then pickN = pickN + 1 end
         local p = pickN
         while p > 1 and pickD[p - 1] > d do

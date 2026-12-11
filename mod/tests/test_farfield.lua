@@ -699,6 +699,18 @@ do
     farfield.update(free, DT, camN)
     T.check(pB.loaded and pB.mat == 'bngEarthFar_busy55', 'the next unblocked frame refs and imports it')
   end
+  -- a camera at math.huge (core's camera sampling accepts any number) gives every tile an infinite key: the old
+  -- rescan's `d < bd` (bd = huge) selected nothing, and the ranked picker keeps that eligibility (it must not
+  -- import in scan order); a finite camera next frame imports the tile
+  do
+    farfield.setNearVisual('mesh')
+    farfield.switchAnchor(56, false, { cx = 100000, cy = 0 })
+    farfield.onTile(tile(56, -2, 4, 0))
+    farfield.update(free, DT, { x = math.huge, y = 0, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 })
+    T.check(not farfield._pending(key(-2, 4, 0)).loaded, 'camera at math.huge: nothing imports (finite keys only)')
+    farfield.update(free, DT, camN)
+    T.check(farfield._pending(key(-2, 4, 0)).loaded, 'a finite camera next frame imports the tile')
+  end
   -- ... and what is on screen first: behind the camera a tile counts VIEW_PENALTY times as far
   farfield.setNearVisual('mesh')
   farfield.switchAnchor(51, false, { cx = 100000, cy = 0 })
