@@ -99,13 +99,19 @@ def _worker(args):
             if os.path.exists(path):
                 with open(path, "rb") as f:
                     old = f.read()
-            if old is not None and lidarz.record_ok(rz, old):
+            reuse = False
+            if old is not None:
+                fr = lidarz.thread_faults()
+                # (reused only on a clean replay: one that read the DEM short is not trusted, digest same or not)
+                reuse = lidarz.record_ok(rz, old) and lidarz.thread_faults() == fr
+            if reuse:
                 row["made"] = False         # (made before from the same inputs, and the DEM where it read it the same)
             else:
                 r0, b0 = rz.stats["requests"], rz.stats["bytes"]
-                # (measured along the inputs keyed above, not read again; lidarz.Refused when they or the measuring
-                # read something short: left out, no work record written)
-                got, rec, ikey2 = lidarz.record_for(rz, key, inputs, since=f0)
+                # (measured along the inputs keyed above, not read again; lidarz.Refused when the measuring read
+                # something short: left out, no work record written. The inputs' read was checked clean above; the
+                # baseline is taken now, so a discarded replay's faults do not refuse a clean measure)
+                got, rec, ikey2 = lidarz.record_for(rz, key, inputs, since=lidarz.thread_faults())
                 if ikey2 != ikey:
                     raise RuntimeError("the cell's inputs changed during its build")
                 if not same_lines(got, lidarz.decode(rec)[0]):
