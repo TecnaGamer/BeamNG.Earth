@@ -2794,9 +2794,10 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             import revisit
             f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
             towns = [] if widths is None and urban_fn is not None else None
-            got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
-                   _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
-            clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
+            with revisit.scope(local=True) as rd:   # (a TTL answer read in it: until, not a fault; tq427 S5)
+                got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
+                       _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
+            clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0 and rd.until is None
                      and not feats.__dict__.get("_lidar_rule"))
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:
                 # (their stored form only where it is kept)
@@ -4809,8 +4810,9 @@ def _cell_memo(feats, name, make):
             return got
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
-    got = make()
-    if revisit.thread_faults() != f0:
+    with revisit.scope(local=True) as rd:   # (its own scope: a TTL answer read in the making sets only the scopes'
+        got = make()                        # until, never the thread's count: tq427 S5, as _making)
+    if revisit.thread_faults() != f0 or rd.until is not None:
         return got
     rule = revisit.thread_lidar_faults() != l0
     st[name] = (got, rule)              # (rule: on the lidar rule, not shared with another copy, read as short: above)
