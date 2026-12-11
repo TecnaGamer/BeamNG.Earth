@@ -182,7 +182,13 @@ def neighbours_hook(md, key):
                 for i, f in zip(todo, _neighbours(md, key, [keys[i] for i in todo])):
                     got[i] = f
                     refs[i] = weakref.ref(f) if f is not None else None
-            return got
+        # (a stand-in asked for, fresh or held, faults its reader on every read: its first taker's fault was the
+        # pool task's, a held one had none; tq503 R1)
+        if any(f is not None and "_bnge_fallback" in f.__dict__ for i, f in enumerate(got)
+               if want is None or names[i] in want):
+            import revisit
+            revisit.fault(here=True)
+        return got
     run.names = names
     return run
 

@@ -2531,8 +2531,10 @@ def _regional_unpaved_made(feats):
     if hook is not None:
         try:
             layers += [f for f in hook() if f is not None and len(f)]
-        except Exception as e:          # (this cell alone)
+        except Exception as e:          # (this cell alone: not kept, tq503)
             log.debug("regional surface: neighbours: %s: %s", type(e).__name__, e)
+            import revisit
+            revisit.fault(here=True)
     fast.require(664, "regional_unpaved")
     return frozenset(fast._ef.regional_unpaved([_regional_rows(f) for f in layers], list(REGIONAL_CLASSES),
                                                REGIONAL_SHARE, REGIONAL_MIN_M, REGIONAL_POOL_MIN_M, REGIONAL_MIN_ROADS))
@@ -3144,8 +3146,10 @@ def _lane_flow_home(feats, which=0):
         try:
             return {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, away)
                     if f is not None and f.__dict__.get("_bnge_cell")}
-        except Exception as e:          # (this cell's own)
+        except Exception as e:          # (this cell's own: not kept, tq503)
             log.debug("lane flow: neighbours: %s: %s", type(e).__name__, e)
+            import revisit
+            revisit.fault(here=True)
             return {}
     fast.require(400, "lane_flow_home")
     return fast._ef.lane_flow_home(local, counted, (lambda: _home_cells(feats)) if me is not None and hook is not None
@@ -3224,9 +3228,11 @@ def _lane_flow_local_made(feats):
     if hook is not None:
         try:
             layers += [f for f in hook() if f is not None and len(f)]
-        except Exception as e:          # (this cell alone)
+        except Exception as e:          # (this cell alone: not kept, tq503)
             log.debug("lane flow: neighbours: %s: %s", type(e).__name__, e)
-    rows = [_lane_flow_rows(f) for f in layers]
+            import revisit
+            revisit.fault(here=True)
+    rows =[_lane_flow_rows(f) for f in layers]
     ids = [_lane_flow_ids(f) for f in layers]
     got, ramp = fast._ef.lane_flow_cells(ids, [r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows],
                                          float(LANE_FLOW_MAX))
