@@ -180,6 +180,40 @@ class ApplyCutsBitsTest(unittest.TestCase):
         self.assertEqual(_bits(old_apply_cuts(line, cuts)), _bits(got))
         self.assertTrue(np.signbit(got[0][0][-1, 0]) and np.signbit(got[1][0][0, 0]))
 
+    def test_selected_cut_weight_minus_zero_codex(self):
+        # Codex r1 P1: the selected cut's weight is -0.0; the loop's min(1.0, max(0.0, w)) makes it +0.0
+        line = np.c_[[-1.0, -0.5, -0.0, 0.5, 1.0], np.full(5, -1.0), [0.0, 0.0, -0.0, 0.0, 0.0]]
+        cuts = [(np.array([0.0, 0.0]), np.array([1.0, 0.0]), 0.0)]
+        self.assertEqual(_bits(old_apply_cuts(line, cuts)), _bits(junctions.apply_cuts(line, cuts)))
+
+    def test_clamp_edge_weights_fuzz(self):
+        # knots on the 0.5 m grid (the densified samples are the knots), cut positions at / next to knots, signed
+        # zeros in x, y and z, reversed lines, rotated and flipped branches: weights of -0.0, 0.0, 1.0, just outside
+        # [0, 1] and -tiny
+        rng = np.random.default_rng(99)
+        tiny = [0.0, -0.0, 1e-300, -1e-300, 1e-16, -1e-16]
+        n = 0
+        for i in range(4000):
+            k = int(rng.integers(3, 9))
+            x = -2.0 + 0.5 * np.arange(k)
+            if i % 3 == 0:
+                x = x[::-1].copy()
+            zero = rng.random(k) < 0.4
+            x = np.where(zero & (np.abs(x) == 0.0), -0.0, x)
+            y = np.where(rng.random(k) < 0.5, -0.0, rng.choice([0.0, -1.0, 2.0], k))
+            z = np.where(rng.random(k) < 0.5, -0.0, 0.0)
+            line = np.c_[x, y, z]
+            cuts = []
+            for _ in range(int(rng.integers(1, 4))):
+                u = np.array(rng.choice([[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [-0.0, 1.0], [0.6, 0.8]]))
+                X = np.array([rng.choice([0.0, -0.0, 0.5, -0.5, 1.0]) + rng.choice(tiny), rng.choice([0.0, -0.0, 1.0])])
+                tc = float(rng.choice([0.0, -0.0, 0.5, 1.0, -0.5, 1.0 + 1e-15, 0.5 - 1e-15, 1e-300, -1e-300]))
+                cuts.append((X, u, tc))
+            a, b = old_apply_cuts(line, cuts), junctions.apply_cuts(line, cuts)
+            self.assertEqual(_bits(a), _bits(b))
+            n += len(a)
+        self.assertGreater(n, 1000)
+
 
 class RampRangesBitsTest(unittest.TestCase):
     def test_random_cases_bit_identical(self):

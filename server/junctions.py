@@ -268,7 +268,10 @@ def apply_cuts(line, cuts, near=40.0):
         j = np.argmax(cond, axis=1)              # the first cut in order, as the loop took it
         denom = f[1] - f[0]
         w = f[1] / np.where(denom != 0.0, denom, 1.0)
-        w = np.where(has, np.minimum(1.0, np.maximum(0.0, w[np.arange(B), j])), 0.0)
+        ws = w[np.arange(B), j]
+        ws = np.where(ws > 0.0, ws, 0.0)         # max(0.0, w) as the loop's built-in: -0.0 and NaN give +0.0 on every CPU
+        ws = np.where(ws < 1.0, ws, 1.0)         # min(1.0, w) likewise (np.maximum/np.minimum differ on a zero tie between x86 and ARM)
+        w = np.where(has, ws, 0.0)
         pt = d[ki] + w[:, None] * (d[ko] - d[ki])
         pt = np.where(has[:, None], pt, d[ki])   # no cut gives an exact point: the kept sample itself, as the loop (w = 0 would turn -0.0 into +0.0)
         for b, (ri, which) in enumerate(at):
