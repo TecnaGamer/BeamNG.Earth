@@ -93,14 +93,39 @@ def _limits(feats, i, spec, mph, face):
 def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
     """{fid: (lon/lat line, xy line, meta [half width, dir, rank, urban, link], [(fraction, connector)],
     [(fraction, value)], [(start, end)] off the ground, (zone km/h or 0, class without _link))} of a decoded map cell in
-    frame (kept on the cell, made again when the lane shards join it later: their zones, mapdata._lanes)."""
+    frame (kept on the cell, made again when the lane shards join it later: their zones, mapdata._lanes). Rows made
+    short of something (a level_ranges fault: a stand-in home copy, the lidar rule) are kept on the layer's short side
+    instead (roads._short_put: their fault replayed to every reader), CELL_FRAMES of them at most."""
     key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face,
            feats.__dict__.get("_lanes_built"))
+    st = feats.__dict__
     with _lock:
-        memo = feats.__dict__.setdefault('_speed_rows', {})
+        memo = st.setdefault('_speed_rows', {})
         got = memo.get(key)
     if got is not None:
         return got
+    got = roads._short_get(st, '_speed_rows', key)
+    if got is not roads._MISS:
+        return got
+    with roads._making(st) as mk:
+        got = _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face)
+    with _lock:
+        if mk.reason is not None:
+            # (the short side capped too: a lidar-rule layer is never marked nor aged out; a dropped entry is made
+            # again, with its fault again)
+            fa = st.get("_faulty") or {}
+            old = [k for k in list(fa) if type(k) is tuple and k[0] == '_speed_rows']
+            for k in old[:max(0, len(old) - CELL_FRAMES + 1)]:
+                fa.pop(k, None)
+            return roads._short_put(st, '_speed_rows', got, mk.reason, key)
+        if len(memo) >= CELL_FRAMES:
+            memo.pop(next(iter(memo)))
+        memo[key] = got
+    return got
+
+
+def _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face):
+    """_cell_rows' rows, made now."""
     specs = signroads.cell_specs(feats, urban, widths, left_hand)
     bspecs = roads.bridge_specs(feats)
     con = feats.rules.get("connectors")
@@ -136,10 +161,6 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
             z = zone_kmh.get(zone[i]) if zone is not None and isinstance(zone[i], str) else None
             got[str(feats.ids[i])] = (line, pts, meta, cons, _limits(feats, i, sp, mph, face), skips,
                                       (z or 0, str(sp.cls).removesuffix("_link")))
-    with _lock:
-        if len(memo) >= CELL_FRAMES:
-            memo.pop(next(iter(memo)))
-        memo[key] = got
     return got
 
 

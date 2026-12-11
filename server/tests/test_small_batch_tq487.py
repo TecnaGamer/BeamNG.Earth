@@ -18,9 +18,13 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
+import geodesy  # noqa: E402
 import mapcells  # noqa: E402
 import revisit  # noqa: E402
+import roads  # noqa: E402
 import roadz  # noqa: E402
+import speedsigns  # noqa: E402
+from test_roads import features, FRAME, LAT, LON  # noqa: E402
 
 
 def _session(on):
@@ -120,6 +124,73 @@ class DecidedFileGone(unittest.TestCase):
         self.assertIn(("gapans", "lidar", str(key)), rz._off)
         self.assertGreater(b.lidar, 0)
         self.assertEqual(b.n, 0)
+
+
+def _layer():
+    return features([[(0, 0), (400, 0)], [(0, 50), (400, 50)]], ["primary", "secondary"])
+
+
+def _faulting_level(lidar):
+    real = roads.level_ranges
+
+    def fn(*a, **k):
+        revisit.fault(lidar=True) if lidar else revisit.fault(here=True)
+        return real(*a, **k)
+    return fn
+
+
+class SpeedRowsShort(unittest.TestCase):
+    """speedsigns._cell_rows made short of something: the fault reaches every reader, never a clean hit."""
+
+    def rows(self, f, frame=FRAME):
+        return speedsigns._cell_rows(f, frame, None, None, False, True)
+
+    def test_clean_rows_kept(self):
+        """Rows made clean: kept (the same object to the next reader), no fault anywhere."""
+        f = _layer()
+        a, b1 = in_thread(lambda: self.rows(f))
+        b, b2 = in_thread(lambda: self.rows(f))
+        self.assertIs(a, b)
+        self.assertEqual((b1.n, b1.lidar, b2.n, b2.lidar), (0, 0, 0, 0))
+
+    def test_stand_in_skips_not_kept_clean(self):
+        """level_ranges faulted (a stand-in or stale home copy: fault(here=True)) while the rows were made: the first
+        reader's scope faulted, and the next reader's too (replayed), not a clean hit."""
+        f = _layer()
+        with mock.patch.object(roads, "level_ranges", _faulting_level(False)):
+            _, b1 = in_thread(lambda: self.rows(f))
+        self.assertGreater(b1.n, 0, "the fixture: the first reader faulted")
+        got, b2 = in_thread(lambda: self.rows(f))
+        self.assertGreater(b2.n, 0, "rows made on a stand-in's skips handed to a later reader clean")
+        self.assertFalse(any(len(v) for v in f.__dict__.get("_speed_rows", {}).values()),
+                         "short rows kept in the clean memo")
+        self.assertEqual(sorted(got), [str(i) for i in f.ids])
+
+    def test_lidar_rule_replayed(self):
+        """Rows made on the lidar rule (level_ranges' lidar fault): every later reader gets the lidar fault."""
+        f = _layer()
+        f.__dict__["_lidar_rule"] = True
+        with mock.patch.object(roads, "level_ranges", _faulting_level(True)):
+            _, b1 = in_thread(lambda: self.rows(f))
+        self.assertGreater(b1.lidar, 0)
+        _, b2 = in_thread(lambda: self.rows(f))
+        self.assertGreater(b2.lidar, 0, "rows made on the lidar rule handed to a later reader without its fault")
+
+    def test_short_side_capped(self):
+        """Short rows of many frames on a lidar-rule layer (never marked, never aged out): at most CELL_FRAMES kept."""
+        f = _layer()
+        f.__dict__["_lidar_rule"] = True
+        frames = [geodesy.EnuFrame(LAT + k * 0.01, LON, 0.0) for k in range(12)]
+        with mock.patch.object(roads, "level_ranges", _faulting_level(True)):
+            with revisit.scope():
+                for fr in frames:
+                    self.rows(f, fr)
+        fa = f.__dict__.get("_faulty") or {}
+        kept = [k for k in fa if type(k) is tuple and k[0] == "_speed_rows"]
+        self.assertGreater(len(kept), 0, "the fixture: short rows kept on the short side")
+        self.assertLessEqual(len(kept), speedsigns.CELL_FRAMES)
+        last = frames[-1]
+        self.assertTrue(any(k[1][:2] == (last.lat0, last.lon0) for k in kept), "the frame just made dropped")
 
 
 if __name__ == "__main__":
