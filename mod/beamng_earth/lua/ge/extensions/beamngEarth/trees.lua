@@ -807,9 +807,11 @@ end
 -- keys: the distance in quarter metres times ORDER_SLOTS plus the entry's index (plain numbers: the default sort)
 local ORDER_SLOTS = 2 ^ 20
 local passOrder = { keys = {}, d = {}, sort = {}, want = {}, band = {}, near = {}, capd = {}, n = 0 }
+local scanRules, scanRulePool = {}, {}
 function M.orderKey(d, i) return math.floor(math.min(d, 1e7) * 4) * ORDER_SLOTS + i end
 local foci = {}         -- other vehicles' collision foci { x, y, r, trees } (M.setFoci, collisionfoci.lua)
 local dirty = true      -- a tree pass has work (M.update: a pass with none is skipped)
+local retirePending, retireAnchor = false, nil
 local lastPass = nil    -- { anchor, x, y, vx, vy, clock } of the last full pass (M.update)
 local ghostSince = nil               -- since the last rebase that left ghost tiles (M.transform)
 local types = {}        -- "shape" / "shape#n" (not solid) -> TSForestItemData
@@ -907,17 +909,22 @@ function M.setDistance(level)
 end
 
 function M.setGroupEnabled(groups, on)
-  local changed = false
+  local changed, cliffChanged
   for _, g in ipairs(groups) do
-    if (M.groupOff[g] == true) == (on == true) then M.groupOff[g] = (not on) or nil; changed = true end
+    if (M.groupOff[g] == true) == (on == true) then
+      M.groupOff[g] = (not on) or nil
+      changed = changed or {}
+      changed[#changed + 1] = g
+      if g == 'cliff_rock' then cliffChanged = true end  -- also controls procedural talus groups
+    end
   end
   if changed then
-    M.refresh()
+    M.refresh(not cliffChanged and changed or nil)
     -- (their colliding items near the car: a collision rebuild once they are gone)
     local ok, roads = pcall(require, 'beamngEarth/roads')
     if ok and roads.requestCollision then roads.requestCollision() end
   end
-  return changed
+  return changed ~= nil
 end
 
 -- Pure: the n-th pool Forest's name.
@@ -1376,6 +1383,7 @@ local function addTile(anchorId, tileKey, flat, stride, groups, geo, count)
   -- (the pass's quick-reject flag starts nil for every payload: t.farScan is set only when this payload's row
   -- pass completes, so a tile sent again under the same key - new rows, the old Forest items kept - is always
   -- scanned again and the new rows applied, not skipped with the previous payload's flag)
+  if not t.geo and anchorId ~= retireAnchor then retirePending = true end
   setTile(key, t)
   dirty = true
   if M.onKeepupTile then M.onKeepupTile(key, t) end       -- (keepup.lua: a debug recorder, off unless a tool starts it)
@@ -1473,13 +1481,12 @@ end
 -- The tile "anchorId:key" goes (roads.lua's furniture).
 function M.dropKey(key)
   local t = tiles[key]
-  if t then t.drop = true; dirty = true end
+  if t then t.drop, dirty, retirePending = true, true, true end
 end
 
 -- A 'veg_drop' message: the tile's items go.
 function M.onDrop(msg)
-  local t = tiles[(geotile.isKey(msg.key) and 'g' or msg.anchorId) .. ':' .. tostring(msg.key)]
-  if t then t.drop = true; dirty = true end
+  M.dropKey((geotile.isKey(msg.key) and 'g' or msg.anchorId) .. ':' .. tostring(msg.key))
 end
 
 local function threshold(d)
@@ -1551,11 +1558,14 @@ function M.tileHasGroup(t, g)
   if has == nil then
     has = false
     local names, f, s = t.groups or GROUPS, t.f, t.s
-    local gi = nil
-    for i, name in ipairs(names) do if name == g then gi = i - 1 end end
-    if gi ~= nil and f and s then
-      for i = 1, t.n or 0 do
-        if f[(i - 1) * s + F_GROUP] == gi then has = true; break end
+    if f and s then
+      for _, name in pairs(names) do
+        if name == g then
+          for i = 1, t.n or 0 do
+            if names[f[(i - 1) * s + F_GROUP] + 1] == g then has = true; break end
+          end
+          break
+        end
       end
     end
     t.hasGroup[g] = has
@@ -1563,8 +1573,17 @@ function M.tileHasGroup(t, g)
   return has
 end
 function M.refresh(group)
+  local multiple = type(group) == 'table'
   for _, t in pairs(tiles) do
-    if group == nil or M.tileHasGroup(t, group) then t.pending, t.scan = true, nil end   -- (every row again)
+    local matches = group == nil
+    if multiple then
+      for _, name in ipairs(group) do
+        if M.tileHasGroup(t, name) then matches = true; break end
+      end
+    elseif group then
+      matches = M.tileHasGroup(t, group)
+    end
+    if matches then t.pending, t.scan = true, nil end
   end
   dirty = true
 end
@@ -1660,7 +1679,7 @@ function M.transform(xf, geodesy, newAnchor)
     if t.geo and not t.drop and newAnchor then
       M.replaceGeo(t, newAnchor)
     elseif t.geo then
-      t.drop = true; dirty = true       -- (no anchor to place it in: the server sends it again)
+      t.drop, dirty, retirePending = true, true, true  -- (no anchor to place it in: the server sends it again)
     elseif not t.drop then
       local q = t.fq or { 0, 0, 0, 1 }
       local x, y, z, w = geodesy.quatMul(q[1], q[2], q[3], q[4], bx, by, bz, bw)
@@ -1744,7 +1763,7 @@ releaseGhosts = function(anchorId, player)
           end
         end
       end
-      if ok then t.drop = true else left = true end
+      if ok then t.drop, retirePending = true, true else left = true end
     end
   end
   if not left then ghostSince = nil end
@@ -1964,34 +1983,42 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
   newShapeCap = frameMs == nil and math.huge or (fill and M.NEW_SHAPES_FILL or M.NEW_SHAPES_PER_FRAME)
   releaseGhosts(anchorId, player)
   bandCapsUpdate()
-  for li = #tileList, 1, -1 do               -- (backwards: a tile removed takes the last one's place, already seen)
-    local key = tileList[li]
-    local t = tiles[key]
-    if (not t.geo and t.anchor ~= anchorId and not t.ghost) or t.drop or t.flush then
-      local f = t.forestId and scenetree.findObjectById(t.forestId)
-      local fd = f and f:getData()
-      local left = false
-      for i, it in pairs(t.made) do
-        if budget <= 0 or elapsed() > limit then dirty = true; return end
-        local sh = t.madeShape[i]
-        if not sh or allow(sh) then
-          if fd then removeItem(fd, it, sh) end
-          t.made[i], t.solid[i], t.madeShape[i] = nil, nil, nil
-          liveItems = liveItems - 1
-          budget = budget - 1
-        else left = true end
+  -- Most passes have no tiles to retire. Preserve the reverse drain order when work is pending.
+  if retirePending or retireAnchor ~= anchorId then
+    retirePending, retireAnchor = false, anchorId
+    for li = #tileList, 1, -1 do               -- (a tile removed takes the last one's place, already seen)
+      local key = tileList[li]
+      local t = tiles[key]
+      local stale = not t.geo and t.anchor ~= anchorId and not t.ghost
+      if stale or t.drop or t.flush then
+        local f = t.forestId and scenetree.findObjectById(t.forestId)
+        local fd = f and f:getData()
+        local left = false
+        for i, it in pairs(t.made) do
+          if budget <= 0 or elapsed() > limit then dirty, retirePending = true, true; return end
+          local sh = t.madeShape[i]
+          if not sh or allow(sh) then
+            if fd then removeItem(fd, it, sh) end
+            t.made[i], t.solid[i], t.madeShape[i] = nil, nil, nil
+            liveItems = liveItems - 1
+            budget = budget - 1
+          else left = true end
+        end
+        if left then
+          dirty, retirePending = true, true
+        elseif t.flush and not t.drop then
+          -- (a moved geotile emptied: made again at its placement, the Forest back where it was made)
+          if f then f:setPosRot(0, 0, 0, 0, 0, 0, 1) end
+          t.flush, t.moved, t.madePl, t.madeYaw = nil, nil, t.pl, nil
+          t.shown, t.band, t.near, t.pending, t.scan, t.farScan = 0, nil, nil, true, nil, nil
+          M.geoFlushed = M.geoFlushed + 1
+          dirty = true
+          if stale then retirePending = true end
+        else
+          releaseForest(t)
+          setTile(key, nil)
+        end
       end
-      if not left and t.flush and not t.drop then
-        -- (a moved geotile emptied: made again at its placement, the Forest back where it was made)
-        if f then f:setPosRot(0, 0, 0, 0, 0, 0, 1) end
-        t.flush, t.moved, t.madePl, t.madeYaw = nil, nil, t.pl, nil
-        t.shown, t.band, t.near, t.pending, t.scan, t.farScan = 0, nil, nil, true, nil, nil
-        M.geoFlushed = M.geoFlushed + 1
-        dirty = true
-      elseif not left then
-        releaseForest(t)
-        setTile(key, nil)
-      else dirty = true end
     end
   end
   if not player then return end
@@ -2199,6 +2226,9 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
     end
     return fd
   end
+  local haveHiders = M.suppress or next(M.hiders)
+  for group in pairs(scanRules) do scanRules[group] = nil end
+  local ruleCount = 0
   for oi = 1, nOrder do
     local at = oSort[oi] % ORDER_SLOTS
     local dist = oD[at]
@@ -2209,8 +2239,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       -- a moved geotile: its items made again at its placement (the first loop, next pass). Near, it must collide;
       -- far, the engine draws its items' distant impostors without the Forest's transform: a rebase's 767 m shift
       -- left whole tiles of rocks and shrubs floating over the valley as specks (the user, 2026-11-01)
-      t.flush = true
-      dirty = true
+      t.flush, dirty, retirePending = true, true, true
       goto nexttile
     end
     if want ~= t.shown or band ~= t.band or near ~= t.near or t.pending then
@@ -2230,45 +2259,66 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       end
       rowsScanned = rowsScanned + math.max(0, t.n - from + 1)
       local skipped = nil
+      local far = dist > M.CLUMP_M
+      local rowCap, groupIndex, g, capped, isGuardrail, farOnly, isCliff, known
       for i = from, t.n do
         if (i - from) % CHECK_ROWS == CHECK_ROWS - 1 and elapsed() > limit then
           stop(t, i, skipped, want, band, near); return
         end
         local b = (i - 1) * s
         local r = f[b + F_RANK]
-        local g = names[f[b + F_GROUP] + 1]
-        local cap = g and (M.capsNow[g] or ((clifftalus.enabled and clifftalus.isGroup(g)) and clifftalus.MAX_DISTANCE_M))
-        local isGuardrail = M.isBarrier(g)
+        -- Resolve each group's catalogue and distance rules once per pass.
+        local index = f[b + F_GROUP] + 1
+        if index ~= groupIndex then
+          groupIndex, g = index, names[index]
+          if g then
+            local rules = scanRules[g]
+            if not rules then
+              ruleCount = ruleCount + 1
+              rules = scanRulePool[ruleCount] or {}
+              scanRules[g], scanRulePool[ruleCount] = rules, rules
+              rules.cliff = clifftalus.enabled and clifftalus.isGroup(g)
+              rules.cap = M.capsNow[g] or (rules.cliff and clifftalus.MAX_DISTANCE_M)
+              rules.barrier, rules.farOnly, rules.known = M.isBarrier(g), M.FAR_ONLY[g], M.CATALOG[g] ~= nil
+            end
+            capped, isGuardrail, farOnly, isCliff, known = rules.cap and capDist > rules.cap,
+              rules.barrier, rules.farOnly, rules.cliff, rules.known
+          else
+            capped, isGuardrail, farOnly, isCliff, known = false, false, false, false, false
+          end
+        end
         if isGuardrail then
           -- Preserve continuous 3 m runs until a tile cap actually requires thinning.
-          local rowCap
-          for _, limit in ipairs(M.TILE_CAP) do
-            if dist <= limit[1] then rowCap = limit[2]; break end
+          if rowCap == nil then
+            rowCap = math.huge
+            for _, limit in ipairs(M.TILE_CAP) do
+              if dist <= limit[1] then rowCap = limit[2]; break end
+            end
           end
-          if cap and capDist > cap then
+          if capped then
             r = 2
-          elseif not rowCap or t.n <= rowCap then
+          elseif t.n <= rowCap then
             r = 0
           end
-        elseif cap and capDist > cap then
+        elseif capped then
           r = 2     -- this group is not shown this far out
         end
         -- the far clumps beyond CLUMP_M, the trees they stand for within it
-        if g and M.FAR_ONLY[g] then
-          if dist <= M.CLUMP_M then r = 2 end
-        elseif f[b + F_SCALE] < 0 and dist > M.CLUMP_M then
+        if farOnly then
+          if not far then r = 2 end
+        elseif far and f[b + F_SCALE] < 0 then
           r = 2
         end
         if g and M.groupOff[g] then r = 2 end    -- a group the player turned off (setGroupEnabled)
         -- a group this mod has no shapes for (a newer server's): left out, not drawn as a tree
-        if g and not M.CATALOG[g] and not (clifftalus.enabled and clifftalus.isGroup(g)) then
+        if g and not known and not isCliff then
           r = 2
           if not M.unknownGroups[g] then M.unknownGroups[g] = true; log('W', 'beamngEarth.trees', 'no shapes for group ' .. g) end
         end
         -- an item something else stands in for (navgraph.lua's switchable signal heads), or one in the way of
         -- something (townsigns.lua: a tree in front of a town sign); no call at all when nothing hides (every row)
-        if g and (M.suppress or next(M.hiders)) and hidden(g, f[b + F_X], f[b + F_Y], t.anchor, t, f[b + F_Z]) then r = 2 end
-        if (clifftalus.enabled and clifftalus.isGroup(g)) then
+        if r < want and haveHiders and g and hidden(g, f[b + F_X], f[b + F_Y], t.anchor, t, f[b + F_Z]) then r = 2 end
+        if isCliff then
           if not clifftalus.available(g) or M.groupOff.cliff_rock then r = 2 end
           if r < want and not t.made[i] then
             cliffSupport = cliffSupport or {}
@@ -2277,7 +2327,7 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
               r = 2
             end
           end
-          if r < want and not M.CATALOG[g] then
+          if r < want and not known then
             -- One private material/model preparation step, under the existing
             -- loading budget. Model import still uses the usual Forest budget.
             local ok, catalog = pcall(clifftalus.catalog, g, true)
@@ -2393,6 +2443,7 @@ function M.clear()
     releaseForest(t)
   end
   tiles, tileList, tileAt, frameN, dirty, lastPass = {}, {}, {}, 0, true, nil
+  retirePending, retireAnchor = false, nil
   liveItems = 0
 end
 
@@ -2402,6 +2453,7 @@ function M.reset()
   basePop, warmForestId = {}, nil
   everMade, everN, savedN = {}, 0, 0
   dirty, lastPass = true, nil
+  retirePending, retireAnchor = false, nil
   liveItems = 0
 end
 
