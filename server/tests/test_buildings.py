@@ -400,6 +400,26 @@ class SplitTest(unittest.TestCase):
             self.assertEqual(shape["names"][1:], [f"detail{int(bld.BLD_LOD_PX)}", "detail2"])
             self.assertEqual(len(shape["meshes"]), 2)
 
+    def test_batched_coarse_shape_matches_individual_meshes(self):
+        import shells
+
+        classes = ("house", "commercial", "industrial", "garage", "shed", "apartments", "office", "bridge")
+        items = [(bld.plan(rect(i * 30, 0, 20, 12), {"class": cls, "height": 12.3}, lat=35.0, lon=-85.0),
+                  -.4, .5) for i, cls in enumerate(classes)]
+        for watertight in (False, True):
+            with self.subTest(watertight=watertight), mock.patch.object(shells, "ON", watertight):
+                expected = bld._concat([bld.build([item], lite=True) for item in items])
+                with mock.patch.object(bld, "build", wraps=bld.build) as build:
+                    (part,) = bld.build_parts(items, with_lod=True)
+                coarse_calls = [call for call in build.call_args_list if call.kwargs.get("lite") is True]
+                self.assertEqual(len(coarse_calls), len(items) if watertight else 1)
+                for i, (before, after) in enumerate(zip(expected, part[6])):
+                    if i == 4:  # material names
+                        self.assertEqual(before, after)
+                    else:
+                        self.assertEqual((before.shape, before.dtype), (after.shape, after.dtype))
+                        self.assertEqual(before.tobytes(), after.tobytes())
+
 
 def _round(x, y, r=15.0, n=48):
     a = np.linspace(0, 2 * np.pi, n, endpoint=False)

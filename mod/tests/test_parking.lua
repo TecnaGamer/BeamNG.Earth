@@ -26,9 +26,9 @@ package.preload['/lua/ge/extensions/gameplay/sites/sites'] = function()
     return s
   end
 end
-local setupCalls, scatterCalls, active, given, lastAmount = 0, 0, false, nil, nil
+local setupCalls, scatterCalls, active, given, lastAmount, publishes = 0, 0, false, nil, nil, 0
 gameplay_parking = {
-  setSites = function(s) given = s end,
+  setSites = function(s) given = s; publishes = publishes + 1 end,
   getState = function() return active end,
   setupVehicles = function(amount) setupCalls = setupCalls + 1; active = true; lastAmount = amount end,
   scatterParkedCars = function() scatterCalls = scatterCalls + 1 end,
@@ -61,6 +61,18 @@ local s1 = given.parkingSpots.sorted[1]
 T.check(s1.scl.x == 2.5 and s1.scl.y == 6.0 and s1.customFields.tags.street and s1.customFields.tags.forwards,
   'stock spot size, street + forwards tags')
 T.check(setupCalls == 1, 'parked cars started (the player chose them)')
+local published = publishes
+P.onRows(1, '1:9_9', rows(10, 6000, 0))
+clock = clock + 3
+P.update(1, player)
+T.check(given.finalized == 1 and publishes == published, 'a distant tile change skips the identical site rebuild')
+local oldParking = gameplay_parking
+gameplay_parking = setmetatable({}, {__index = oldParking})
+P.onRows(1, '1:9_9', rows(5, 5000, 0))
+clock = clock + 3
+P.update(1, player)
+T.check(given.finalized == 1 and publishes == published + 1, 'replacement parking extension receives the existing site')
+gameplay_parking = oldParking
 P.onRows(1, '1:0_1', { { 50, 50, 1.0, 0, 1, 2.2, 5.0 } })
 clock = clock + 3
 P.update(1, player)

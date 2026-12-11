@@ -144,7 +144,7 @@ class _State:
         self.cache_dir = cache_dir
         import revisit
         revisit.CACHE_DIR = cache_dir
-        self.imagery = None         # (its settings, imagery.Imagery from the disk alone): far_tile's textures
+        self.image_sources = {}     # imagery settings -> worker's photo cache, usually from disk alone
         net = netfetch.Fetcher(offline=offline)
         self.dem = demmod.Dem(os.path.join(cache_dir, "dem"), fetcher=net)
         if _TRACE:          # (BNGE_FARTRACE: the DEM's share of a far tile's time, _far_tile)
@@ -207,6 +207,7 @@ class _State:
         import paintlist            # (the photos' paint lists: they hold their cells' layers)
         budget.register_shed(paintlist.clear)
         budget.register_shed(self._clear_chunks)
+        budget.register_shed(self._clear_scene_memory)
         import rangeread            # (the remote files' block LRU, up to rangeread.MEM_BYTES: kept by a shed before)
         budget.register_shed(rangeread.clear_memory)
         # (the memos that hold map features or native objects past the map data's own drop: a shed left a Baltimore
@@ -224,6 +225,13 @@ class _State:
         with self.lock:
             for c in self.chunks.values():
                 c.clear()
+
+    def _clear_scene_memory(self):
+        for im in tuple(self.image_sources.values()):
+            im.clear_memory()
+        with _geo_lock:
+            _geo_inputs.clear()        # reread the skin inputs from their session files on demand
+            _geo_graders.clear()       # the PlanStore retains the shared plans
 
     def late_reset(self):
         """A late process drops its whole planning state (late_job): the plan store with every planner's memory (cells'
@@ -2948,15 +2956,19 @@ def _skin_inputs(key, out_dir, content):
             return None
         with _geo_lock:
             cached = _geo_inputs.get(key)
-        if cached is not None and cached[0] == sig:
-            return cached[1]
+            if cached is not None and cached[0] == sig:
+                _geo_inputs[key] = _geo_inputs.pop(key)
+                return cached[1]
         try:
             with open(p, "rb") as f:
                 st = os.fstat(f.fileno())
                 got = pickle.load(f)
         except (OSError, EOFError, pickle.UnpicklingError):
             return None
+        if not isinstance(got, dict):
+            return None
         with _geo_lock:
+            _geo_inputs.pop(key, None)
             _geo_inputs[key] = ((st.st_mtime_ns, st.st_size, st.st_ino), got)
             while len(_geo_inputs) > GEO_INPUTS_KEPT:
                 _geo_inputs.pop(next(iter(_geo_inputs)))
@@ -4809,7 +4821,7 @@ def _imagery(tex):
     online = bool(tex.get("online"))
     fin = tuple(sorted((tex.get("fin") or {}).items()))
     key = (tuple(tex["chain"]), tex["tone"], tex["leaf_on"], tex["season_mode"], online, fin)
-    ims = _s.imagery if isinstance(_s.imagery, dict) else {}
+    ims = _s.image_sources
     if key not in ims:
         while len(ims) >= 2:            # (with the analyses on: its finished-only one and a plain one, _base_elsewhere)
             ims.pop(next(iter(ims)))
@@ -4821,7 +4833,6 @@ def _imagery(tex):
             im._fin_sigs.update(dict(fin))
             im.finished_only = True
         ims[key] = im
-        _s.imagery = ims
     return ims[key]
 
 

@@ -336,6 +336,28 @@ class SkinInputsTest(unittest.TestCase):
         self.assertIsNone(blockworker._skin_inputs(key, out, lambda: built.append(1)), "gone: built again")
         self.assertEqual(built, [1])
 
+    def test_used_inputs_survive_capacity_and_can_be_shed(self):
+        import pickle
+
+        rebuild = mock.Mock(side_effect=AssertionError("skin file already present"))
+        with tempfile.TemporaryDirectory() as out, mock.patch.object(blockworker, "_geo_inputs", {}), \
+                mock.patch.object(blockworker, "_geo_graders", {"frame": object()}), \
+                mock.patch.object(blockworker, "GEO_INPUTS_KEPT", 2):
+            for key in ("a", "b", "c"):
+                p = os.path.join(out, blockworker.geo_names(key)["inputs"])
+                blockworker._write_bytes(p, pickle.dumps({"h": key}))
+            used = blockworker._skin_inputs("a", out, rebuild)
+            blockworker._skin_inputs("b", out, rebuild)
+            self.assertIs(blockworker._skin_inputs("a", out, rebuild), used)
+            blockworker._skin_inputs("c", out, rebuild)
+            self.assertEqual(list(blockworker._geo_inputs), ["a", "c"])
+            im = mock.Mock()
+            blockworker._State._clear_scene_memory(SimpleNamespace(image_sources={"chain": im}))
+            im.clear_memory.assert_called_once_with()
+            self.assertFalse(blockworker._geo_inputs or blockworker._geo_graders)
+            self.assertEqual(blockworker._skin_inputs("a", out, rebuild), used)
+            rebuild.assert_not_called()
+
 
 class GermanCacheKeyTest(unittest.TestCase):
     """The revisit keys of a road tile and of a geotile's content with the German junction signs: off, or on away
@@ -433,7 +455,7 @@ class FarTileTest(unittest.TestCase):
         px = 128
         with tempfile.TemporaryDirectory() as cache, tempfile.TemporaryDirectory() as out:
             blockworker._s = SimpleNamespace(dem=FakeDem(), md=None, widths=None, surface=None, airports=None, sea=None,
-                                             cache_dir=cache, imagery=None,
+                                             cache_dir=cache, image_sources={},
                                              anchor=lambda aid, lat, lon: (None, None))
             tex = {"path": os.path.join(out, "worker.dds"), "px": px, "chain": ["usgs"], "tone": 1.0,
                    "leaf_on": True, "season_mode": "off"}
@@ -465,7 +487,7 @@ class BasePhotoTest(unittest.TestCase):
         x0, y0, size, px = -512.0, -512.0, 1024.0, 256
         with tempfile.TemporaryDirectory() as cache, tempfile.TemporaryDirectory() as out, \
                 tempfile.TemporaryDirectory() as user:
-            blockworker._s = SimpleNamespace(dem=FakeDem(), md=None, cache_dir=cache, imagery=None)
+            blockworker._s = SimpleNamespace(dem=FakeDem(), md=None, cache_dir=cache, image_sources={})
             tex = {"chain": ["usgs"], "tone": 1.0, "leaf_on": True, "season_mode": "off"}
             args = (LAT, LON, x0, y0, size, px, tex, True, 15, os.path.join(out, "worker.png"),
                     (user, "/temp/x/worker.png", "/levels/x/ao.png", 251))

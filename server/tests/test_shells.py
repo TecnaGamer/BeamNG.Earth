@@ -29,6 +29,15 @@ class Close(unittest.TestCase):
         P2, T2, _, _ = shells.close(P, T)
         self.assertEqual(len(T2), len(T))
 
+    def test_welded_shared_edge_keeps_first_surplus_occurrences(self):
+        # Three triangles use the same edge forwards after welding, one uses it backwards.
+        P = np.array([(0., 0., 0.), (1., 0., 0.), (.1, 1., 0.), (.4, 1., 0.), (.7, 1., 0.),
+                      (.0001, 0., 0.), (1.0001, 0., 0.), (.3, -1., 0.), (-.0001, 0., 0.), (.9999, 0., 0.)])
+        T = np.array([(0, 1, 2), (5, 6, 3), (8, 9, 4), (1, 0, 7)])
+        expected = [[0, 7, 9, 4], [5, 6, 3], [0, 1, 2]]
+        self.assertEqual(shells.loops(P, T), expected)
+        self.assertEqual(shells.open_loops(P, T), expected)
+
     def test_open_bottom_gets_a_sunk_bottom(self):
         P, T = box_without(("bottom",))
         P2, T2, _, (uv,) = shells.close(P, T, per_vertex=(np.zeros((len(P), 2)),))

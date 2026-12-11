@@ -2001,6 +2001,74 @@ class OverLimitTest(unittest.TestCase):
         b.ROOM_MB = None
         self.assertTrue(pools.burst_fits("far tile", 7), "no limit or no check yet: as before")
 
+    def test_far_burst_leaves_room_for_other_pools(self):
+        self.budget.ROOM_MB = 32768.0 - 21554.0
+        self.budget.POOL_MB = {"far tile": 1192.0}
+        self.assertTrue(pools.burst_fits("far tile", 7), "all seven fit only when reserving nothing")
+        with stand_in() as made:
+            made.procs = True
+            p = pools.ElasticPool("far tile", 3, 7, idle_s=0, burst_room_fraction=0.5)
+            jobs = [p.submit(abs, -i) for i in range(10)]
+            self.assertEqual(len(p.base._pool.workers), 3)
+            self.assertEqual(p.extra.workers, 4)
+            self.assertEqual(len(p.extra._pool.workers), 4)
+            for ex in made.made:
+                ex.finish()
+            self.assertEqual([job.result(timeout=1) for job in jobs], list(range(10)))
+            p.shutdown()
+        self.budget.ROOM_MB = 20000.0
+        self.assertEqual(pools.burst_capacity("far tile", 7, 0.5), 7, "a full burst with ample room")
+        self.budget.ROOM_MB = 2500.0
+        self.assertEqual(pools.burst_capacity("far tile", 7, 0.5), 0, "keep the base alone near the cap")
+
+    def test_partial_burst_rechecks_headroom_before_starting(self):
+        self.budget.ROOM_MB = 12000.0
+        self.budget.POOL_MB = {}
+        with stand_in() as made:
+            p = pools.ElasticPool("far tile", 1, 7, idle_s=0, burst_room_fraction=0.5)
+            first = p.submit(abs, -1)
+            make = pools.RespawningPool._make
+
+            def with_less_room(pool):
+                executor = make(pool)
+                self.budget.ROOM_MB = 4000.0
+                return executor
+
+            with unittest.mock.patch.object(pools.RespawningPool, "_make", with_less_room):
+                second = p.submit(abs, -2)
+            self.assertIsNone(p.extra, "reject the unstarted executor after headroom changed")
+            self.assertEqual(p.base.inflight, 2)
+            self.assertEqual(len(made.made), 2)
+            self.assertTrue(made.made[1].shut)
+            p.base._pool.finish()
+            self.assertEqual((first.result(timeout=1), second.result(timeout=1)), (1, 2))
+            p.shutdown()
+
+    def test_idle_burst_reaps_immediately_when_headroom_runs_out(self):
+        self.budget.OVER = False
+        with stand_in():
+            p = pools.ElasticPool("far tile", 1, 2, idle_s=3600.0)
+            try:
+                first, during_burst = p.submit(abs, -1), p.submit(abs, -2)
+                extra = p.extra
+                self.assertEqual(extra.inflight, 1)
+
+                def out_of_room():
+                    self.budget.OVER = True
+                    return 3
+
+                p.want = out_of_room
+                during_pressure = p.submit(abs, -3)
+                self.assertEqual((p.base.inflight, extra.inflight), (2, 1))
+                self.assertFalse(p.reap_step(1000.0), "a running burst job is left in place")
+                extra._pool.finish()
+                self.assertTrue(p.reap_step(1000.0), "release the idle burst without waiting for idle_s")
+                self.assertIsNone(p.extra)
+                p.base._pool.finish()
+                self.assertEqual([f.result(timeout=1) for f in (first, during_burst, during_pressure)], [1, 2, 3])
+            finally:
+                p.shutdown()
+
     def test_one_job_at_a_time_while_over(self):
         import time
         p = pools.RespawningPool("test", 2, mp_context=SPAWN, over_limit_gate=True)

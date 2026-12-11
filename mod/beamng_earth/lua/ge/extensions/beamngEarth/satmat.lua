@@ -16,8 +16,9 @@
 -- Tiles without `material` (protocol 3, `--imagery off`) keep the static far-tile material and
 -- never come here.
 -- Pooled names (bngEarthFar_<session>_<n>, server/matslots.py, 2026-10-16): the server hands a name to
--- another tile once no tile of ours uses it, so such a Material is never deleted; unused, it waits for
--- its next tile and then switches to that tile's texture (ref). The engine's per-frame cost grows with
+-- another tile once no tile of ours uses it, so such a Material is never deleted. The most recently
+-- used Materials keep their textures; older idle Materials release their bindings through the delete
+-- budget and attach the next tile's texture when re-used. The engine's per-frame cost grows with
 -- every Material ever created, deleted ones included (2026-10-16: the far field's per-tile Materials
 -- slowed the game with every teleport).
 --
@@ -90,10 +91,44 @@ end
 -- from before) keeps the 1.0 Material it always had.
 M.SRGB_V15 = true
 local srgbOf, nSrgb = {}, 0     -- texture path -> its DDS header says sRGB (read once a path)
+local userPath
+
+local function readHeader(path, length)
+  local ok, file = pcall(io.open, path, 'rb')
+  if not (ok and file) then return nil end
+  local data = file:read(length)
+  file:close()
+  if data and #data == length then return data end
+end
+
+local function ddsHeader(texture)
+  if type(texture) ~= 'string' then return nil end
+  local length = 88 -- DDS FourCC ends at byte 88
+  if io and io.open and texture:find('/temp/beamngEarth/', 1, true) == 1
+      and not texture:find('..', 1, true) and not texture:find('\\', 1, true)
+      and not texture:find('\0', 1, true) then
+    if userPath == nil then
+      userPath = false
+      if FS and FS.getUserPath then
+        local ok, path = pcall(FS.getUserPath, FS)
+        if ok and type(path) == 'string' and #path > 0 then userPath = path:gsub('[/\\]+$', '') end
+      end
+    end
+    if userPath then
+      local data = readHeader(userPath .. texture, length)
+      if data then return data end
+    end
+    local data = readHeader(texture, length)
+    if data then return data end
+  end
+  return readFile and readFile(texture)
+end
+
 function M.isSrgb(texture)
+  if type(texture) ~= 'string' then return false end
   local v = srgbOf[texture]
   if v ~= nil then return v end
-  local data = type(texture) == 'string' and readFile and readFile(texture)
+  local data = ddsHeader(texture)
   v = type(data) == 'string' and data:sub(85, 88) == 'DX10'
   if nSrgb >= 8192 then srgbOf, nSrgb = {}, 0 end
   srgbOf[texture], nSrgb = v, nSrgb + 1
@@ -110,8 +145,15 @@ local function setTexture(m, texture, detail)
   local on = M.ASPHALT_LAYER and detail ~= false and mask ~= nil and FS:fileExists(mask)
   local srgb = M.SRGB_V15 and M.isSrgb(texture)
   local v15 = tostring(m:getField('version', 0)) == '1.5'
+  if not on and tostring(m:getField('activeLayers', 0)) == '2' then
+    m:setField('opacityMap', 1, '')
+  end
   if not on and not srgb then
-    if v15 then m:setField('version', 0, '1') ; m:setField('activeLayers', 0, '1') end
+    if v15 then
+      m:setField('baseColorMap', 0, '')
+      m:setField('version', 0, '1')
+      m:setField('activeLayers', 0, '1')
+    end
     return
   end
   m:setField('version', 0, '1.5')
@@ -126,15 +168,32 @@ local function setTexture(m, texture, detail)
 end
 M._setTexture = setTexture  -- (tests)
 
-local mats = {}       -- name -> { refs = n, texture = path, fallback = diffuse set for a missing file }
-local delQ = {}       -- names whose refs reached 0, to delete (FIFO); checked again when run
-local queued = {}     -- name -> true while in delQ
+M.IDLE_TEXTURES = 24  -- most recently used, unreferenced pooled textures kept for quick reuse
+local mats = {}       -- name -> material record
+local delQ = { n = 0 }
+local idleQ = { n = 0 }
 local nMats = 0
 local retexQ, rqH, rqT = {}, 1, 0 -- names with a texture switch to run (FIFO)
 local retexWant = {}  -- name -> the texture to switch to (the newest asked for)
+local retexAt = {}
 local nRetex = 0      -- switches done
 local detailChecked, detailOk = false, false
 local warned = {}
+
+local function unqueue(e)
+  local q, prev, next = e.queue, e.prev, e.next
+  if not q then return end
+  if prev then prev.next = next else q.first = next end
+  if next then next.prev = prev else q.last = prev end
+  e.queue, e.prev, e.next = nil, nil, nil
+  q.n = q.n - 1
+end
+
+local function enqueue(q, e)
+  if q.last then q.last.next = e else q.first = e end
+  e.queue, e.prev, q.last = q, q.last, e
+  q.n = q.n + 1
+end
 
 -- Is the name a pooled one (kept and re-used, never deleted)?
 function M.pooled(name) return type(name) == 'string' and name:find('^bngEarthFar_') ~= nil end
@@ -204,7 +263,7 @@ function M.create(name, texture, detail)
     m.canSave = false
     m:registerObject(name)
   end
-  mats[name] = { refs = 0, texture = texture, fallback = fallback, detail = detail }
+  mats[name] = { name = name, refs = 0, texture = texture, fallback = fallback, detail = detail, pooled = M.pooled(name) }
   nMats = nMats + 1
   return true
 end
@@ -220,7 +279,8 @@ end
 function M.ref(name, texture)
   local e = mats[name]
   if not e then return false end
-  if M.pooled(name) and texture and e.texture and texture ~= e.texture and e.refs > 0
+  unqueue(e)
+  if e.pooled and texture and e.texture and texture ~= e.texture and e.refs > 0
     and not M.isNewer(texture, e.texture) and not M.isNewer(e.texture, texture) then
     -- a pooled name the server gave to another tile while ours still shows it (the swap that removes
     -- it is late): the new tile's texture, time-sliced; the leaving one shows it until it goes
@@ -234,21 +294,22 @@ function M.ref(name, texture)
     e.refs = e.refs + 1
     return true
   end
-  if texture and e.texture and texture ~= e.texture then
-    local gone = not FS:fileExists(e.texture)
+  if texture and (texture ~= e.texture or e.fallback) then
+    local gone = e.texture ~= nil and not FS:fileExists(e.texture)
     local m = (e.refs == 0 or gone) and scenetree.findObject(name)
+    if e.parked and not m then m = scenetree.findObject(name) end
     if m and FS:fileExists(texture) then
       setTexture(m, texture, e.detail)
       if e.fallback then -- created without its file: the fallback colour would tint the imagery
         m:setField('diffuseColor', 0, '1 1 1 1')
         e.fallback = false
       end
-      if (gone and e.refs > 0) or M.pooled(name) then -- a pooled name shown before: another tile's now
+      if (gone and e.refs > 0) or e.pooled then -- a pooled name shown before: another tile's now
         pcall(function() m:flush() end)
         pcall(function() m:reload() end)
       end
-      if e.refs == 0 then retexWant[name] = nil end -- a switch queued for the tile that had it is stale
-      e.texture = texture
+      if e.refs == 0 then retexWant[name], retexAt[name] = nil, nil end -- a switch for the previous tile is stale
+      e.texture, e.parked = texture, nil
     else
       warnOnce('retex:' .. name, 'material ' .. name .. ' re-sent with another texture; keeping ' .. tostring(e.texture))
     end
@@ -260,14 +321,14 @@ end
 -- An instance using the material is gone (its object deleted, or it never spawned).
 function M.unref(name)
   local e = mats[name]
-  if not e then return end
+  if not e or e.refs == 0 then return end
   e.refs = e.refs - 1
-  if e.refs <= 0 then
-    e.refs = 0
-    retexWant[name] = nil -- nobody shows it: a queued switch is dropped when it comes up
-    if not queued[name] and not M.pooled(name) then
-      queued[name] = true
-      delQ[#delQ + 1] = name
+  if e.refs == 0 then
+    retexWant[name], retexAt[name] = nil, nil -- nobody shows it: a queued switch is dropped when it comes up
+    if e.pooled then
+      if e.texture then enqueue(idleQ, e) end
+    else
+      enqueue(delQ, e)
     end
   end
 end
@@ -281,7 +342,6 @@ end
 -- the switch waits instead (the age counts from the last request for that material).
 M.RETEX_MIN_AGE_S = 1.0
 M._now = function() return (os.clockhp or os.clock)() end
-local retexAt = {}
 function M.requestRetex(name, texture)
   local e = mats[name]
   if not e or type(texture) ~= 'string' or texture == '' then return false end
@@ -316,7 +376,7 @@ function M.retexNext()
   local want = retexWant[name]
   retexWant[name], retexAt[name] = nil, nil
   local e = mats[name]
-  if not e or not want or want == e.texture then return false end
+  if not e or not want or want == e.texture or (e.parked and e.refs == 0) then return false end
   -- the material took a later revision meanwhile (re-sent while unused: ref points it at the file at
   -- once): the queued switch is stale, never back to an older file
   if M.isNewer(want, e.texture) then return false end
@@ -333,7 +393,7 @@ function M.retexNext()
   end
   pcall(function() m:flush() end)
   pcall(function() m:reload() end)
-  e.texture = want
+  e.texture, e.parked = want, nil
   nRetex = nRetex + 1
   return true
 end
@@ -342,30 +402,39 @@ end
 function M.texture(name) local e = mats[name]; return e and e.texture end
 function M.retexCount() return nRetex end
 
--- Materials waiting for deletion that nobody uses again.
+-- Work for the cleanup budget after the last object using each material is gone.
 function M.hasDeletes()
-  for _, name in ipairs(delQ) do
-    local e = mats[name]
-    if e and e.refs == 0 then return true end
-  end
-  return false
+  return delQ.n > 0 or idleQ.n > M.IDLE_TEXTURES
 end
 
--- Delete the next unused material (a governor unit). Returns true if one was deleted, false if
--- the queue held only re-used names (they are dropped from it).
+-- Remove one unused material or clear one idle pooled material's texture bindings.
 function M.deleteNext()
-  while #delQ > 0 do
-    local name = table.remove(delQ, 1)
-    queued[name] = nil
-    local e = mats[name]
-    if e and e.refs == 0 then
-      mats[name] = nil
-      retexWant[name] = nil -- its queued switch (if any) is dropped when it comes up
-      nMats = nMats - 1
-      local m = scenetree.findObject(name)
-      if m then m:delete() end -- editor/api/material.lua:234 deletes Materials the same way
-      return true
+  local e = delQ.first
+  if e then
+    unqueue(e)
+    mats[e.name], retexWant[e.name], retexAt[e.name] = nil, nil, nil
+    nMats = nMats - 1
+    local m = scenetree.findObject(e.name)
+    if m then m:delete() end
+    return true
+  end
+  if idleQ.n > M.IDLE_TEXTURES then
+    e = idleQ.first
+    unqueue(e)
+    local m = scenetree.findObject(e.name)
+    if m then
+      m:setField('colorMap', 0, '')
+      m:setField('baseColorMap', 0, '')
+      m:setField('opacityMap', 1, '')
+      m:setField('activeLayers', 0, '1')
+      m:setField('version', 0, '1')
+      m:setField('diffuseColor', 0, M.FALLBACK_COLOR)
+      pcall(function() m:flush() end)
+      pcall(function() m:reload() end)
     end
+    e.texture, e.fallback, e.parked = nil, true, true
+    retexWant[e.name], retexAt[e.name] = nil, nil
+    return true
   end
   return false
 end
@@ -377,10 +446,11 @@ function M.clearAll()
     local m = scenetree.findObject(name)
     if m then m:delete() end
   end
-  mats, delQ, queued, nMats = {}, {}, {}, 0
+  mats, delQ, idleQ, nMats = {}, { n = 0 }, { n = 0 }, 0
   retexQ, rqH, rqT, retexWant, retexAt = {}, 1, 0, {}, {}
   detailChecked = false
   srgbOf, nSrgb = {}, 0
+  userPath = nil
 end
 
 function M.count() return nMats end
@@ -393,7 +463,7 @@ function M.count() return nMats end
 -- the switch has run or been dropped (retexNext checks the file, then points the material at it).
 function M.eachTexture(fn)
   for name, e in pairs(mats) do
-    if e.texture and not (e.refs == 0 and M.pooled(name)) then fn(e.texture) end -- an unused pooled one needs no file
+    if e.texture and not (e.refs == 0 and e.pooled) then fn(e.texture) end -- an unused pooled one needs no file
     local want = retexWant[name]
     if want and want ~= e.texture then fn(want) end
   end

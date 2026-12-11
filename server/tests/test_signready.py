@@ -30,6 +30,22 @@ class SignReadyTest(unittest.TestCase):
         g.retry = {k: 0.0 for k in under}
         self.assertIn((0, 0), g.ready_tiles(frame, 0.0, 0.0, 300.0))
 
+    def test_ahead_signs_wait_for_their_geotiles(self):
+        frame = geodesy.EnuFrame(39.2950, -76.6100)
+        g = roads.GeoTracker()
+        self.addCleanup(g.close)
+        target = (3, 0)
+        reach = roads.TILE / 2 * 2 ** .5
+        under = {(a, b) for a, b, _ in geotiles.tiles_near(
+            frame, (target[0] + .5) * roads.TILE, (target[1] + .5) * roads.TILE, reach, exact=True)}
+        g.sent |= under
+        g.skins |= under
+        self.assertNotIn(target, g.ready_tiles(frame, 0., 0., roads.SEND_M))
+        g.sign_heading = (1., 0., 50.)
+        self.assertIn(target, g.ready_tiles(frame, 0., 0., roads.SEND_M))
+        g.skins.clear()
+        self.assertNotIn(target, g.ready_tiles(frame, 0., 0., roads.SEND_M))
+
 
 if __name__ == "__main__":
     unittest.main()

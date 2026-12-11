@@ -571,7 +571,8 @@ end
 -- it last; standing, by distance (the user, 2026-10-19: at 100+ mph the road texture went first)
 do
   files['/t/e.json'] = '{ chunks = { } }'
-  for _, k in ipairs({ '2_0', '0_1', '0_2', '-2_0', '0_0' }) do roads.onTile({ anchorId = 2, key = k, path = '/t/e.json', n = 0 }, 2) end
+  local orderTiles = { '2_0', '0_1', '0_2', '-2_0', '0_0', 's2_0', 's9_0', 's-2_0' }
+  for _, k in ipairs(orderTiles) do roads.onTile({ anchorId = 2, key = k, path = '/t/e.json', n = 0 }, 2) end
   car.pos = vec3(128, 128, 0.5)
   function car:getVelocity() return vec3(45, 0, 0) end
   roads.update(gov, 2)              -- (the motion read: updateCollideRange)
@@ -619,12 +620,40 @@ do
   T.check(q[roads.nextWalk(q)].what == 'bldcol', 'SURFACE_FIRST: drawn buildings still after the colliders')
   local _, _, nearest = roads.nextWalk({ { key = '2:0_2', what = 'bldcol' }, { key = '2:2_0', what = 'bld', renderOnly = true } })
   T.check(nearest and math.abs(nearest - 340) < 1e-6, 'nearest: the way ahead before the render penalty, the tile behind left out')
+  local board = { key = '2:s2_0', what = 'exits', renderOnly = true }
+  local scenery = { key = '2:2_0', what = 'bld', renderOnly = true }
+  q = { scenery, board }
+  local signPick, signPriority, signGap = roads.nextWalk(q)
+  T.check(signPick == 2 and signPriority == signGap + roads.SIGN_RENDER_AFTER_M,
+    'a nearby board gets a render slot before equally distant scenery')
+  scenery.what = 'signs'
+  T.check(roads.nextWalk(q) == 1, 'permanent signs share the priority and retain queue order')
+  scenery.what = 'road'
+  T.check(roads.nextWalk(q) == 1, 'the road surface loads before a sign at the same distance')
+  scenery.what, scenery.renderOnly = 'walkcol', false
+  T.check(roads.nextWalk(q) == 1, 'the road collider loads before a sign at the same distance')
+  for _, key in ipairs({ '2:s9_0', '2:s-2_0' }) do
+    local _, signKey = roads.nextWalk({ { key = key, what = 'exits', renderOnly = true } })
+    local _, normalKey = roads.nextWalk({ { key = key, what = 'bld', renderOnly = true } })
+    T.check(signKey == normalKey, 'far and behind signs keep the normal import priority')
+  end
+  roads.update(gov, 2, nil, { x = 128, y = 128 })
+  local behind = { key = '2:0_0', what = 'walkcol' }
+  local building = { key = behind.key, what = 'bld', renderOnly = true }
+  local wire = { key = behind.key, what = 'wire' }
+  local ahead = { key = '2:2_0', what = 'walkcol' }
+  q = { behind, building, wire, behind, ahead }
+  local cameraPick, cameraPriority, cameraGap = roads.nextWalk(q)
+  T.check(cameraPick == 2 and cameraPriority == roads.RENDER_AFTER_M and cameraGap == 0,
+    'adjacent pieces share camera distance for rendering and retain arrival order')
+  q[2], q[3] = behind, behind
+  T.check(roads.nextWalk(q) == 5, 'camera distance does not promote colliders from the same tile')
   roads.SURFACE_FIRST = false
   function car:getVelocity() return vec3(0, 0, 0) end
   roads.update(gov, 2)
   q = { { key = '2:2_0' }, { key = '2:0_1' } }
   T.check(q[roads.nextWalk(q)].key == '2:0_1', 'standing: the nearer tile first')
-  for _, k in ipairs({ '2_0', '0_1', '0_2', '-2_0', '0_0' }) do roads.onDrop({ anchorId = 2, key = k }) end
+  for _, k in ipairs(orderTiles) do roads.onDrop({ anchorId = 2, key = k }) end
   roads.update(gov, 2)
   car.getVelocity = nil
 end

@@ -139,15 +139,27 @@ local function platform(name)
   return P and try(P[name])
 end
 
+-- Reuse stable device descriptions between captures. Memory and display settings are live.
+local deviceInfo = {}
+local function device(name)
+  local P = rawget(_G, 'Engine') and Engine.Platform
+  local query = P and P[name]
+  local cached = deviceInfo[name]
+  if cached and cached.query == query then return scalars(cached.info) end
+  local info = scalars(try(query))
+  if info then deviceInfo[name] = { query = query, info = info } end
+  return scalars(info)
+end
+
 -- What the game can tell about the machine, the game and its graphics settings, the mod and the server
 -- (hardware.json). The engine calls are those of the game's own hardware page and screenshot metadata
 -- (lua/ge/extensions/core/hardwareinfo.lua getInfo(), lua/ge/screenshot.lua getMetadataJson()); every
 -- one may be missing: the field is then left out.
 function M.collectHardware()
   local hw = {}
-  hw.os = scalars(platform('getOSInfo'))
-  hw.cpu = scalars(platform('getCPUInfo'))
-  hw.gpu = scalars(platform('getGPUInfo'))
+  hw.os = device('getOSInfo')
+  hw.cpu = device('getCPUInfo')
+  hw.gpu = device('getGPUInfo')
   local mem = scalars(platform('getMemoryInfo'))
   if mem then hw.mem = { osPhysAvailable = mem.osPhysAvailable, osPhysUsed = mem.osPhysUsed,
     processPhysUsed = mem.processPhysUsed } end
@@ -334,15 +346,9 @@ local function profFrame(dtMs)
     local p = veh and veh:getPosition()
     local s = { t = math.floor(t), pos = p and { p.x, p.y, p.z } or nil,
       speedMph = veh and veh:getVelocity():length() * 2.23694 or nil }
-    if core and core.status then
-      local ok, st = pcall(function() return loadstring('return ' .. core.status())() end)
-      if ok and type(st) == 'table' then
-        s.lat, s.lon = st.player and st.player.lat, st.player and st.player.lon
-        s.far = st.far and { live = st.far.live, queued = st.far.queued } or nil
-        s.trees = st.trees and st.trees.items or nil
-        s.sea = st.sea and st.sea.tiles or nil
-        s.pacerWait = st.pacer and st.pacer.wait or nil     -- (the frame pacer's sleep, inside the engine's LuaPre)
-      end
+    if core and core.profileSample then
+      local ok, sample = pcall(core.profileSample)
+      if ok and type(sample) == 'table' then for key, value in pairs(sample) do s[key] = value end end
     end
     local m = {}
     if Engine.Debug and Engine.Debug.getLastPerformanceMetrics then pcall(Engine.Debug.getLastPerformanceMetrics, m) end

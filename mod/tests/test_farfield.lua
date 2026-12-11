@@ -620,6 +620,34 @@ do
   farfield.update(oneImport, DT, { x = 0, y = 0, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 })
   T.check(farfield._pending(key(-2, 0, 5)).loaded and not farfield._pending(key(-2, 0, -3)).loaded,
     'mesh: the tile ahead (on screen) imported before the nearer one behind')
+  -- A distant live head can outlast many withdrawals and imports further into the same queue.
+  farfield.switchAnchor(52, false, { cx = 100000, cy = 0 })
+  local head, first, second = tile(52, -2, 90, 0), tile(52, -2, -1, 0), tile(52, -2, 0, 0)
+  local prefetched = tile(52, -2, 0, 1, { state = 'prefetch' })
+  farfield.onTile(head)
+  farfield.onTile(first)
+  for i = 1, 80 do
+    local withdrawn = tile(52, -2, 100 + i, 0)
+    farfield.onTile(withdrawn)
+    farfield.onRemove(withdrawn)
+  end
+  farfield.onTile(prefetched)
+  farfield.onTile(second)
+  local camTie = { x = 0, y = 32, z = 100, fx = 0, fy = 1, fz = 0, fovDeg = 60 }
+  oneImport.n = 0
+  step(oneImport, camTie)
+  local firstObj = S.objects[farfield._pending(first.key).id]
+  T.check(firstObj and firstObj.hidden and firstObj.fields.collisionType == 'None',
+    'compacting the mesh queue keeps arrival ties, hidden preload and render-only collision')
+  T.check(not farfield._pending(second.key).loaded and not farfield._pending(prefetched.key).loaded,
+    'compaction keeps the import budget and defers prefetch')
+  farfield.onSwap(swap(52, 2, { first.key, prefetched.key }))
+  local queued = farfield.queuedTiles()
+  T.check(#queued == 3 and queued[1].key == head.key and queued[2].key == second.key and queued[3].key == prefetched.key,
+    'FIFO order is retained when promotion appends to the compacted queue')
+  step(free, camTie, 2)
+  T.check(visible(obj(first.key)) and visible(obj(prefetched.key)),
+    'promoted work still reveals only through its ready swap group')
   -- terrain mode: unchanged (old tiles wait for their far_remove or far_done)
   setup(40, 'terrain')
   for _, k in ipairs(quarter) do
@@ -1029,6 +1057,18 @@ do
   local later = tile(74, 0, 2, 18)
   farfield.onTile(later); step()
   T.check(not farfield._pending(later.key).loaded, 'ordinary imports respect the remaining cooldown after the rebase')
+
+  farfield.switchAnchor(75, false, false)
+  local first, second = tile(75, 0, 0, 20), tile(75, 0, 1, 20)
+  first.material, first.texture = 'bngEarthFar_pace75', '/temp/beamngEarth/t/pace75.dds'
+  farfield.onTile(first)
+  farfield.onTile(second)
+  spawnCost = farfield.SLOW_WAIT_MS + 1
+  step(free)
+  spawnCost = 1.5
+  local pending = farfield._pending(first.key)
+  T.check(pending.mat and not pending.loaded and not farfield._pending(second.key).loaded,
+    'a slow material stops ordinary imports immediately even with budget available')
 end
 
 -- tq263 r263a: setPreview(false) records the preview off only after its tiles were hidden again: a failure part way

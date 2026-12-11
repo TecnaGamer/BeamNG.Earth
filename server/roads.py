@@ -73,6 +73,7 @@ FAST_MS = 25.0          # m/s (56 mph)
 # (10 before), block times and holds the same; the user: "the world should generate far ahead")
 LEAD_S = float(os.environ.get("BNE_ROADS_LEAD_S", "30"))         # s of driving ahead
 LEAD_MAX_M = float(os.environ.get("BNE_ROADS_LEAD_M", "5000"))
+SIGN_LEAD_S = 6.0       # the signs can use a short part of the road tracker's existing lead
 CORRIDOR_M = 160.0      # m either side of the path
 SIDE_PENALTY = 4.0      # a tile off the path counts this many times its sideways distance (path_key)
 # Below FAST_MS with the car's time-to-reach tree (reach.MIN_V up: GeoTracker.on_pose) the tiles within SEND_M are built
@@ -17413,13 +17414,18 @@ class GeoTracker:
         Before (2026-10-29) the signs waited until every road geotile round the car was in, which while driving it
         seldom was: signs came only once the car slowed down or stopped, one tile at a time, right next to it."""
         fast.require(551, "road_ready")
-        held = self.reskinning
-        if not held:
-            return fast._ef.road_ready(self, frame, (x, y), r, TILE)
         skins = self.skins                  # (a skin reskin asked for again: the mod has its old one, still ready)
-        self.skins = skins | held
+        if self.reskinning:
+            self.skins = skins | self.reskinning
         try:
-            return fast._ef.road_ready(self, frame, (x, y), r, TILE)
+            ready = fast._ef.road_ready(self, frame, (x, y), r, TILE)
+            heading = getattr(self, "sign_heading", None)
+            if heading is not None and r == SEND_M and DROP_M > r:
+                ux, uy, speed = heading
+                reach = min(TILE, speed * SIGN_LEAD_S, DROP_M - r) / 2
+                ahead = r + reach
+                ready.update(fast._ef.road_ready(self, frame, (x + ux * ahead, y + uy * ahead), reach, TILE))
+            return ready
         finally:
             self.skins = skins
 
@@ -17469,6 +17475,10 @@ class GeoTracker:
                 frame=None, tree=None):
         """tree: the car's time-to-reach tree (reach.Tree; None: the straight corridor and distance order): the tiles
         along the roads it is likely to take wanted ahead, all of them built in the order of their time to reach."""
+        velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
+        speed = math.hypot(*velocity)
+        self.sign_heading = ((velocity[0] / speed, velocity[1] / speed, speed)
+                             if speed >= FAST_MS and getattr(conn, "signs_on", False) else None)
         if frame is None or self.swap_sealed or self.swap_error:
             return
         if aid != self.aid:
@@ -17549,7 +17559,6 @@ class GeoTracker:
                     _stuck_dump(f"road geotile {k} of anchor {aid} not ready after {now - t0:.0f} s")
 
         fast.require(588, "road_geo")
-        velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
         fast._ef.road_geo(self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree,
                           ground_busy, now, start, stuck, functools.partial(self._drop_tile, conn, aid))
         if self.__dict__.get("short_due"):

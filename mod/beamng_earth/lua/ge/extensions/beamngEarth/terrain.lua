@@ -347,11 +347,35 @@ end
 -- free camera 30 m up looking up a slope: the block 97 luma, the same ground as far tiles 72, the block with its
 -- shadows 76; ~/bnge-tests/texlayer).
 M.castShadows = true
-local function shadowsField() return (M.castShadows and renderOn() ~= false) and '1' or '0' end
+local softTerrainSwaps = false
+local function shadowsWanted() return M.castShadows and renderOn() ~= false end
+local function shadowsHeld(tb) return M.shadowHoldId ~= nil and tb and tb:getID() == M.shadowHoldId end
+local function shadowsField(tb) return (shadowsWanted() and not shadowsHeld(tb)) and '1' or '0' end
+
+-- Keep the TerrainBlock out of the shadow pass through the swap frame. Restoring it in the
+-- same frame still incurs the redraw that this option defers.
+function M.finishShadowFrame()
+  if M.shadowHoldId == nil then return end
+  local tb = M.get()
+  if shadowsHeld(tb) then
+    local ok, err = pcall(tb.setField, tb, 'castShadows', 0, shadowsWanted() and '1' or '0')
+    if not ok then
+      log('W', 'beamngEarth', 'could not restore ground shadows: ' .. tostring(err))
+      return
+    end
+  end
+  M.shadowHoldId = nil
+end
+
+function M.setSoftTerrainSwaps(on)
+  softTerrainSwaps = on == true
+  if not softTerrainSwaps then M.finishShadowFrame() end
+end
+
 function M.setCastShadows(on)
   M.castShadows = on and true or false
   local tb = M.get()
-  if tb then tb:setField('castShadows', 0, shadowsField()) end
+  if tb then tb:setField('castShadows', 0, shadowsField(tb)) end
   return M.castShadows
 end
 local tilesChecked = false
@@ -505,7 +529,7 @@ end
 -- before (keeps the v1.2 path untouched).
 local function applyRender(tb, force)
   if (force or not renderEnabled) and tb.setRenderEnabled then tb:setRenderEnabled(renderEnabled) end
-  tb:setField('castShadows', 0, shadowsField())
+  if not shadowsHeld(tb) then tb:setField('castShadows', 0, shadowsField(tb)) end
 end
 
 -- Draw the block (terrain mode) or not (mesh mode: physics only).
@@ -578,7 +602,7 @@ function M.load(path, squareSize, maxHeight, x, y, z, layers, base, baseSize)
     ok, err = importMaps(tb, path, squareSize, maxHeight, false)
     if not ok then return false, err end
   end
-  tb:setField('castShadows', 0, shadowsField())     -- (kept across imports, set again to be sure)
+  tb:setField('castShadows', 0, shadowsField(tb))   -- (kept across imports, set again to be sure)
   tb:setPosition(vec3(x, y, z))
   applyRender(tb) -- mesh mode: hidden again after every import
   if base ~= nil then M.setBase(base or nil, baseSize) end
@@ -592,7 +616,7 @@ end
 -- importMaps (the block exists with its material set-up) and at the same square size: returns false
 -- (nothing changed) otherwise, and the caller imports. The .ter names its materials (server
 -- surface.write_ter: layers.materials, or M.MATERIAL alone). The caller does NOT rebuild collision.
-function M.swap(terPath, squareSize, maxHeight, x, y, z, layers, base, baseSize)
+function M.swap(terPath, squareSize, maxHeight, x, y, z, layers, base, baseSize, allowShadowSkip)
   require('beamngEarth/texdbg').log('swap', terPath, base)
   local tb = M.get()
   local sq = tonumber(squareSize)
@@ -610,6 +634,7 @@ function M.swap(terPath, squareSize, maxHeight, x, y, z, layers, base, baseSize)
   end
   local sw = stopwatch.new()
   local saved = {}
+  local heldThisSwap = false
   local ok, err = pcall(function()
     M.applyWet(slots)        -- (the wet look of the paved layers rides on the swap's own rebind: weather phase C)
     if base ~= nil then
@@ -626,6 +651,11 @@ function M.swap(terPath, squareSize, maxHeight, x, y, z, layers, base, baseSize)
         end
       end
     end
+    if allowShadowSkip and softTerrainSwaps and shadowsWanted() and not shadowsHeld(tb) then
+      M.shadowHoldId = tb:getID()
+      heldThisSwap = true
+      tb:setField('castShadows', 0, '0')
+    end
     tb:setField('maxHeight', 0, tostring(maxHeight))
     tb:setPosition(vec3(x, y, z))
     -- The file setter binds all material slices itself. Prepare their photo first: updateMaterial
@@ -636,6 +666,7 @@ function M.swap(terPath, squareSize, maxHeight, x, y, z, layers, base, baseSize)
   end)
   local tApply = sw()
   if not ok then
+    if heldThisSwap then M.finishShadowFrame() end
     for name, old in pairs(saved) do
       pcall(function() old.material:setField('baseColorBaseTex', 0, old.tex) end)
       pcall(function() old.material:setField('baseColorBaseTexSize', 0, old.size) end)
@@ -700,8 +731,10 @@ function M.hideGroundPlanes()
 end
 
 function M.delete()
+  M.finishShadowFrame()
   local tb = M.get()
   if tb then tb:delete() end
+  M.shadowHoldId = nil
 end
 
 -- Wet carriageways (weather phase C, the weather plan 4.4 route 1): the city's roads are terrain layers under the
@@ -875,6 +908,7 @@ function M.applyWet(slots)
 end
 
 function M.onLevelChanged()
+  M.finishShadowFrame()
   materialsChecked = false
   wetHave, wetOrig = {}, {}
   M.wetDirty = false

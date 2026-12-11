@@ -12,6 +12,7 @@
 -- once there are enough near the player (a rebase moves every vehicle with the world: nothing to do).
 local M = {}
 local stopwatch = require('beamngEarth/stopwatch')
+local clear = table.clear or function(t) for k in pairs(t) do t[k] = nil end end
 
 M.REBUILD_S = 2.0
 M.REBUILD_OFF_S = 60.0   -- ... with no parked cars on (update; turning them on rebuilds first: hookSetup)
@@ -68,6 +69,7 @@ local anchorId = nil
 local dirty = false
 local lastBuild = -math.huge   -- os.clock() of the last rebuild
 local sites = nil
+local publishedTo = nil        -- parking extension that has the current site object
 local box = nil          -- the block's ground box {x0, y0, x1, y1} the sites were built for
 local lastGuard = -math.huge
 local started = false   -- the parked cars were started once this level (the player may remove them)
@@ -166,13 +168,20 @@ end
 
 -- Rebuilds the sites from the spots near the player; returns the number of spots within START_M.
 local newAnchor = false   -- the next rebuild is the first of an anchor
+local candidateRows, candidateDistances, candidateOrder = {}, {}, {}
+local function closer(a, b) return candidateDistances[a] < candidateDistances[b] end
+
 local function rebuild(player)
   sites = sites or newSites()
   local list = sites.parkingSpots
   local keep, near, mappedNear = {}, 0, 0
+  local changed = newAnchor
   local k2, s2 = M.KEEP_M * M.KEEP_M, M.START_M * M.START_M
   local kx, ky = M.KEEP_M, M.KEEP_M
-  local cand, nc = {}, 0           -- rows within KEEP_M on the block, then the MAX_SPOTS nearest of them
+  local nc = 0
+  clear(candidateRows)
+  clear(candidateDistances)
+  clear(candidateOrder)
   for _, t in pairs(spots) do
     if t.anchor == anchorId and not (t.x0 and (t.x0 > player.x + kx or t.x1 < player.x - kx
         or t.y0 > player.y + ky or t.y1 < player.y - ky)) then
@@ -181,7 +190,7 @@ local function rebuild(player)
         local d2 = dx * dx + dy * dy
         if d2 < k2 and M.inside(box, r[1], r[2], M.EDGE_M) then
           nc = nc + 1
-          cand[nc] = { d2, r }
+          candidateRows[nc], candidateDistances[nc], candidateOrder[nc] = r, d2, nc
           if d2 < s2 then
             near = near + 1
             if r[6] and r[7] then mappedNear = mappedNear + 1 end
@@ -191,25 +200,36 @@ local function rebuild(player)
     end
   end
   if nc > M.MAX_SPOTS then
-    table.sort(cand, function(a, b) return a[1] < b[1] end)
+    table.sort(candidateOrder, closer)
   end
   for i = 1, math.min(nc, M.MAX_SPOTS) do
-    local r = cand[i][2]
+    local r = candidateRows[candidateOrder[i]]
     local key = r.key or M.spotKey(r)   -- (the key kept on the row: one string.format per spot, not per rebuild)
     r.key = key
-    keep[key] = objs[key] or makeSpot(r)
+    local ps = objs[key]
+    if not ps then
+      ps = makeSpot(r)
+      changed = true
+    end
+    keep[key] = ps
   end
+  clear(candidateRows)
   for key, ps in pairs(objs) do
-    if not keep[key] and ps.vehicle then keep[key] = ps end   -- a car stands on it
+    if not keep[key] then
+      if ps.vehicle then keep[key] = ps else changed = true end
+    end
   end
-  objs = keep
-  table.clear(list.objects)          -- (its metatable answers unknown ids with a "missing" spot)
-  for _, ps in pairs(keep) do list.objects[ps.id] = ps end
-  list:sort()
-  sites:finalizeSites()
+  if changed then
+    clear(list.objects)       -- (its metatable answers unknown ids with a "missing" spot)
+    for _, ps in pairs(keep) do list.objects[ps.id] = ps end
+    list:sort()
+    sites:finalizeSites()
+    objs, publishedTo = keep, nil
+  end
   local gp = parkingSystem()
-  if gp then
+  if gp and (changed or gp ~= publishedTo) then
     gp.setSites(sites)
+    publishedTo = gp
     if newAnchor and gp.getState() and gp.onVehicleResetted and be then
       -- the stock system caches the spots it found near the player (currParkingSpots): an anchor's spots are
       -- in another frame, so it looks again (its player-reset path)
@@ -415,7 +435,7 @@ local function hookSetup()
     if M.enabled and lastPlayer and next(spots) and (dirty or not sites) then
       lastBuild, dirty = os.clock(), false
       local ok, err = pcall(rebuild, lastPlayer)
-      if not ok then log('W', 'beamngEarth', 'parking: ' .. tostring(err)) end
+      if not ok then dirty = true; log('W', 'beamngEarth', 'parking: ' .. tostring(err)) end
     end
     return orig(...)
   end
@@ -477,6 +497,7 @@ function M.update(aid, player, blk, gov)
   local ok, near, mappedNear = pcall(rebuild, player)
   if gov and gov.noteFrame then gov:noteFrame(sw()) end
   if not ok then
+    dirty = true
     log('W', 'beamngEarth', 'parking: ' .. tostring(near))
     return
   end
@@ -522,6 +543,8 @@ function M.reset()
   box, lastGuard, heldActive = nil, -math.huge, nil
   started, scatterPending = false, false
   lastPlayer = nil
+  publishedTo, newAnchor = nil, false
+  clear(candidateRows)
 end
 
 return M

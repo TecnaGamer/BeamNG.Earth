@@ -7377,6 +7377,13 @@ class Server:
         return self.map_on() or any(c.eye_clearance() > FLY_TEX_EYE_M for c in self.connections
                                     if hasattr(c, "eye_clearance"))
 
+    def clear_imagery_memory(self):
+        """Shed the active imagery caches, including a coarse view or separate map source if opened."""
+        images = (self.imagery, getattr(self, "_coarse_im", None), getattr(self.map_tiles, "imagery", None))
+        for im in dict.fromkeys(images):
+            if im:
+                im.clear_memory()
+
     def far_limit(self):
         """Far tiles built at once (far_gate): far_drive while driving (the game needs its cores), every worker with
         the 3D map open (the game paused) or while the loading boost is on (the player waits)."""
@@ -13901,7 +13908,8 @@ async def main_async(args, restart=None):
                                 roadsmod.ROADS_IN_GROUND))
         # the processes beyond the driving ones (the 3D map, the loading boost: Server.far_limit) only while used
         # (pools.ElasticPool; BNGE_FAR_ELASTIC=off: all of them for the session, as from 1.9.0 to 1.9.1)
-        far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, **far_kw)
+        # Road, block and photo workers can grow during the same teleport. Leave them part of the current headroom.
+        far_pool = (poolsmod.ElasticPool("far tile", far_base, far_n - far_base, burst_room_fraction=0.5, **far_kw)
                     if FAR_ELASTIC and far_n > far_base else poolsmod.RespawningPool("far tile", far_n, **far_kw))
     airports_db = None
     if args.airports == "on":       # before any worker process starts: they read this copy
@@ -13990,9 +13998,18 @@ async def main_async(args, restart=None):
         server.start_late(late_pool)
     if budget.TREE_MB or budget.LOW_FREE_GB:    # (this process's own caches: dropped by the free memory / the budget)
         import rangeread
+        import weakref
+
+        server_ref = weakref.ref(server)
+
+        def shed_imagery():
+            if (live := server_ref()) is not None:
+                live.clear_imagery_memory()
+
         budget.register_shed(server.dem.clear_memory)
         if mapdata is not None:
             budget.register_shed(mapdata.clear_memory)
+        budget.register_shed(shed_imagery)
         budget.register_shed(rangeread.clear_memory)
         import roadcorners          # (its entries pin road cells the map data let go: 645 MB at the floor, tq444)
         budget.register_shed(roadcorners.clear_memory)

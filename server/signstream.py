@@ -9,9 +9,11 @@ each region's style) are built everywhere. On German Autobahnen the German guide
 the RWBA chain at every exit, Kreuz and Dreieck from the sign text mapped in OpenStreetMap) where Germany's shards
 carry it."""
 from runtimeprofiler import TileJobs
+from heapq import nsmallest
 import fast
 import json
 import logging
+import math
 import os
 import time
 
@@ -32,6 +34,21 @@ log = logging.getLogger('earthd.signs')
 KINDS = ('exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn')
 WORKERS = 1                     # sign tiles in flight per connection (Tracker): a road tile waits behind one at most
 WORLD = os.environ.get("BNE_SIGNS_WORLD") == "1"
+ORDER_MS = 5.0
+
+
+def _order(x, y, vx, vy, speed):
+    """Keep nearby signs first, then favour ready tiles along a short driving projection."""
+    lead = min(roads.SIGN_LEAD_S, roads.TILE / speed)
+    px, py = x + vx * lead, y + vy * lead
+
+    def key(tile):
+        d = roads.tile_distance(*tile, x, y)
+        if d <= roads.INSURE_M:
+            return 0, d, tile
+        return 1, roads.tile_distance(*tile, px, py), tile
+
+    return key
 
 
 def _short():
@@ -262,8 +279,17 @@ class Tracker:
         """ready: the road tiles the mod has (roads.Tracker.sent); version: the sign data's build known now
         (SignTags.known(): no network): a new one rebuilds the tiles sent."""
         fast.require(551, "sign_tiles")
+        vx, vy = getattr(conn, "vel", (0.0, 0.0))
+        speed = math.hypot(vx, vy)
+        available = WORKERS - len(self.jobs)
+        moving = speed >= ORDER_MS and available > 0
+        # The native tracker owns retention and retries. Ask for every eligible key only when a
+        # worker can start and it matters to order those keys along the player's direction.
+        limit = len(ready) + len(self.sent) + len(self.jobs) if moving else WORKERS
         jobs, drops = fast._ef.sign_tiles(self, aid, (x, y), ready, version, roads.TILE, roads.DROP_M,
-                                          WORKERS, time.monotonic())
+                                          limit, time.monotonic())
+        if moving:
+            jobs = nsmallest(available, jobs, key=_order(x, y, vx, vy, speed))
         for key in drops:
             conn.send({'type': 'roads_drop', 'anchorId': aid, 'key': f's{key[0]}_{key[1]}'})
         if jobs and self.pool is None:
