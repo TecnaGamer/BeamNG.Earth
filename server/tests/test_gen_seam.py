@@ -246,13 +246,71 @@ class Redecode(Base):
         self.assertEqual(b.n, 3, "the stand-in taker's fault alone")
 
     def test_join_raised_not_retried_per_hit(self):
+        # (tq503 r1 P1: a join that raised makes a stand-in, served faulted from memory until STAND_IN_S, not joined
+        # per hit; JoinRaised: decoded again after it)
         md = self.md(ret="raise")
         f = self.roads(md)
-        self.assertNotIn("_bnge_fallback", f.__dict__)
+        self.assertIn("_bnge_fallback", f.__dict__)
         n = md.lane_tags.joins
-        for _ in range(3):
-            self.assertIs(self.roads(md), f)
+        with revisit.scope() as b:
+            for _ in range(3):
+                self.assertIs(self.roads(md), f)
         self.assertEqual(md.lane_tags.joins, n)
+        self.assertEqual(b.n, 3)
+
+
+class ShardOnce(Tags):
+    """A lane build whose first join raises (an OSError writing its shard: railtags.py's open / os.replace) and whose
+    next one tags the roads five lanes."""
+
+    def join(self, feats, key):
+        self.joins += 1
+        if self.joins == 1:
+            raise OSError(28, "No space left on device")
+        feats.attrs[self.col] = np.full(len(feats), 5, object)
+
+
+class JoinRaised(Base):
+    """(tq503 r1 P1) A rail, lane or drive join that raised leaves no clean layer short of its tags in memory: the
+    decode is its reader's stand-in (a fault where it is read, _bnge_fallback, not stored), so a later reader decodes
+    again and gets the tags once the shard is there (dev's _joined retried it on the next memory hit)."""
+
+    def first_then_recovered(self, md, tags, col, want):
+        with revisit.scope() as b:
+            f = self.roads(md)
+        self.assertGreater(b.n, 0, "the read whose join raised is not kept")
+        self.assertIn("_bnge_fallback", f.__dict__, "not kept clean in memory")
+        self.assertNotIn(col, f.attrs)
+        tags.ret = None             # (the shard is there again)
+        with mock.patch.object(mapdata, "STAND_IN_S", 0.0):
+            with revisit.scope() as b:
+                g = self.roads(md)
+            self.assertIsNot(g, f)
+            self.assertEqual((b.n, "_bnge_fallback" in g.__dict__, list(g.attrs[col])), (0, False, want))
+            with revisit.scope() as b:
+                self.assertIs(self.roads(md), g, "then a clean memory hit")
+            self.assertEqual(b.n, 0)
+
+    def test_rails(self):
+        md = self.md()
+        md.rail_tags.ret = "raise"
+        self.first_then_recovered(md, md.rail_tags, "r", ["A", "A"])
+
+    def test_lanes(self):
+        md = self.md(ret="raise")
+        self.first_then_recovered(md, md.lane_tags, "l", ["A", "A"])
+
+    def test_drive(self):
+        md = self.md()
+        md.drive_tags.ret = "raise"
+        self.first_then_recovered(md, md.drive_tags, "d", ["A", "A"])
+
+    def test_five_lanes_recovered_on_the_second_read(self):
+        # (Codex's witness: the real MapData.cell() path; dev joined again on the memory hit and got the five lanes)
+        md = self.md()
+        md.lane_tags = ShardOnce("l", "A")
+        self.first_then_recovered(md, md.lane_tags, "l", [5, 5])
+        self.assertEqual(md.lane_tags.joins, 2)
 
     def test_spans_of_the_old_generation_missed(self):
         md = self.md()
@@ -385,6 +443,41 @@ class Generation(Base):
         self.assertEqual((self.stat(md, "loads") - l0, self.stat(md, "gen_drops") - d0), (1, 1))
         self.assertIs(self.roads(md), got, "then a memory hit")
         self.assertEqual(self.stat(md, "loads") - l0, 1)
+
+    def test_r4_sequence_one_instance(self):
+        # (tq503 r1 P2) T4-T6 through one MapData's state: three B readers share one replacement decode, then A's late
+        # publication lands over B, then B reads with the stand-in TTL 0 and no eviction: clean B, one decode again
+        md = self.md()
+        k = (str(KEY), "roads")
+        old = self.roads(md)
+        a_entry = md._mem[k]
+        gate = threading.Event()
+
+        def slow(key, layer, kind):
+            gate.wait(5)
+            return arrays(key, layer, kind)
+        md.layer_arrays.side_effect = slow
+        md.lane_tags.b = "B"
+        l0, c0, d0 = self.stat(md, "loads"), self.stat(md, "coalesced"), self.stat(md, "gen_drops")
+        with revisit.scope() as b:
+            sts = [md._cell_submit(KEY, ROADS, "demand") for _ in range(3)]
+            gate.set()
+            got = [md._cell_collect(st).layers["roads"] for st in sts]
+        self.assertEqual((self.stat(md, "loads") - l0, self.stat(md, "coalesced") - c0), (1, 2))
+        self.assertTrue(got[0] is got[1] is got[2] and got[0] is not old)
+        self.assertEqual((lanes(got[0]), cidgen(got[0]), b.n), (["B", "B"], "B", 0))
+        self.assertIs(md._mem[k][0], got[0])
+        md._remember(k, a_entry)        # (A's decode passed its end test before B published; its _remember now)
+        self.assertIs(md._mem[k][0], old, "the fixture: A's layer over B's")
+        n = md.layer_arrays.call_count
+        with mock.patch.object(mapdata, "STAND_IN_S", 0.0), revisit.scope() as b:
+            for _ in range(50):
+                f = self.roads(md)
+                self.assertEqual((lanes(f), cidgen(f), "_bnge_fallback" in f.__dict__), (["B", "B"], "B", False))
+        self.assertEqual(b.n, 0, "no B read faulted")
+        self.assertEqual((md.layer_arrays.call_count - n, self.stat(md, "loads") - l0,
+                          self.stat(md, "gen_drops") - d0), (1, 2, 2), "A dropped at each flip back, B decoded once again")
+        self.assertIsNot(md._mem[k][0], old)
 
     def test_reader_never_gets_another_generation_clean(self):
         # T7: a fixed-seed walk of flips, reads and late publications of the other generation's layer

@@ -654,7 +654,8 @@ class MapData:
         try:
             if rt.join(feats, key) is not False:    # (False: its shard unreachable, joined again next time)
                 feats.__dict__["_rails_built"] = built
-        except Exception as e:      # (Overture's classes alone)
+        except Exception as e:      # (Overture's classes alone: its reader's stand-in, decoded again, tq503 r1)
+            revisit.fault(here=True)
             log.debug("railtags join %s: %s: %s", key, type(e).__name__, e)
 
     def _lanes(self, key, layer, feats, built=_ASK):
@@ -669,7 +670,8 @@ class MapData:
         try:
             if lt.join(feats, key) is not False:    # (False: its shard unreachable, joined again next time)
                 feats.__dict__["_lanes_built"] = built
-        except Exception as e:      # (no lane data: the markings' guesses)
+        except Exception as e:      # (no lane data: the markings' guesses; its reader's stand-in, decoded again)
+            revisit.fault(here=True)
             log.debug("lanetags join %s: %s: %s", key, type(e).__name__, e)
 
     def _drive(self, key, layer, feats):
@@ -686,7 +688,8 @@ class MapData:
         try:
             if drivetags.join(t, feats, key) is not False:
                 feats.__dict__["_drive_built"] = built
-        except Exception as e:      # (the roads as they are)
+        except Exception as e:      # (the roads as they are; its reader's stand-in, decoded again)
+            revisit.fault(here=True)
             log.debug("drivetags join %s: %s: %s", key, type(e).__name__, e)
 
     # --- the roads layer as decoded, on disk (roadlayercache.py) ---------------------------------
