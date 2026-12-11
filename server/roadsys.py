@@ -2072,21 +2072,22 @@ def _ceil_rails(feats):
 
 def _rails_in(feats, frame):
     """[(n, 2)] a cell's railways at ground level (_ceil_rails) in frame, memoised on the cell's features per frame
-    (each ceiling's box reads its 3 x 3 cells again)."""
-    memo = feats.__dict__.setdefault("_roadsys_rails_xy", {})
+    (each ceiling's box reads its 3 x 3 cells again; roads._layer_memo_keyed: rails read short kept on the short side)."""
+    import roads
     fk = _frame_key(frame)
-    got = memo.get(fk)
-    if got is None:
+    memo = feats.__dict__.get("_roadsys_rails_xy")
+    if memo is not None and len(memo) > 8 and fk not in memo:
+        memo.clear()
+
+    def make():
         got = []
         for ll in _ceil_rails(feats):
             e, nn, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
             xy = np.ascontiguousarray(np.column_stack((np.asarray(e, np.float64), np.asarray(nn, np.float64))))
             if len(xy) >= 2:
                 got.append(xy)
-        if len(memo) > 8:
-            memo.clear()
-        memo[fk] = got
-    return got
+        return got
+    return roads._layer_memo_keyed(feats, "_roadsys_rails_xy", fk, make)
 
 
 def _ceil_half_width(spec, cross_section):

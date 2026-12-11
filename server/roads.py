@@ -2172,6 +2172,15 @@ def _keyed(keys_of, parts_of, feats, i):
     return keyed(keys_of(feats, i) if keys_of is not None else None, parts_of(feats, i))
 
 
+def unplaced_ground(feats, i):
+    """lanesections.unplaced of feature i's ground_parts (a placed lane section's on the map's line, as its decks are),
+    remembered on feats per feature (_layer_memo_keyed: the parts read inside the making; BridgeProfiles._cell_entries
+    and roadshape's cell ground share it)."""
+    import lanesections
+    return _layer_memo_keyed(feats, "_unplaced_ground", i,
+                             lambda: lanesections.unplaced(feats, i, ground_parts(feats, i)))
+
+
 def part_keys(feats, i, want):
     """_part_keys_new remembered on feats (bridge_parts' and tunnel_parts' keys: want "bridge" or "tunnel"); keys made
     on short ranges kept on the short side (_layer_memo_keyed: a later hit replays the fault)."""
@@ -2855,25 +2864,25 @@ _SPEED_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiar
 
 def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
     """Per feature: its tapers ((lon, lat, width at the joint m, length m), ...) (TAPER_*), with the widths of
-    road_specs(feats, urban_fn, widths, left_hand); () none. Pure; remembered on feats."""
-    memo = feats.__dict__.setdefault("_road_tapers", {})
-    k = _street_spec_key(urban_fn, widths, left_hand)
-    got = memo.get(k)
-    if got is None:
-        specs = road_specs(feats, urban_fn, widths, left_hand)
-        got = _tapers(feats, specs)
-        for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
-            if sp is not None and sp.mountain:
-                a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
-                b = feats.coord_off[feats.ring_off[feats.part_off[i] + 1]]
-                hp = hairpin_tapers(feats.lonlat[a:b], sp.width)
-                if hp:
-                    got[i] = tuple(got[i] or ()) + hp
-        if flares_enabled():                    # (a service way's entrance into a bigger road: entrance_flares)
-            for i, fl in enumerate(entrance_flares(feats, specs, got)):
-                if fl:
-                    got[i] = tuple(got[i] or ()) + fl
-        memo[k] = got
+    road_specs(feats, urban_fn, widths, left_hand); () none. Pure; remembered on feats (_layer_memo_keyed)."""
+    return _layer_memo_keyed(feats, "_road_tapers", _street_spec_key(urban_fn, widths, left_hand),
+                             lambda: _road_tapers_made(feats, urban_fn, widths, left_hand))
+
+
+def _road_tapers_made(feats, urban_fn, widths, left_hand):
+    specs = road_specs(feats, urban_fn, widths, left_hand)
+    got = _tapers(feats, specs)
+    for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
+        if sp is not None and sp.mountain:
+            a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
+            b = feats.coord_off[feats.ring_off[feats.part_off[i] + 1]]
+            hp = hairpin_tapers(feats.lonlat[a:b], sp.width)
+            if hp:
+                got[i] = tuple(got[i] or ()) + hp
+    if flares_enabled():                    # (a service way's entrance into a bigger road: entrance_flares)
+        for i, fl in enumerate(entrance_flares(feats, specs, got)):
+            if fl:
+                got[i] = tuple(got[i] or ()) + fl
     return got
 
 
@@ -3011,11 +3020,8 @@ def deck_tapers(feats):
     """Per feature: the tapers of its deck where it meets another deck end to end at another width (both run to half
     way: _tapers' deck mode), as road_tapers. A deck kept its width at such a joint: the I-95 viaduct by the Middle
     Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31). Pure;
-    remembered on feats."""
-    got = feats.__dict__.get("_deck_tapers")
-    if got is None:
-        got = feats.__dict__["_deck_tapers"] = _tapers(feats, road_specs(feats), decks=True)
-    return got
+    remembered on feats (_layer_memo)."""
+    return _layer_memo(feats, "_deck_tapers", lambda: _tapers(feats, road_specs(feats), decks=True))
 
 
 def deck_width_fn(frame, cells):
@@ -3234,12 +3240,12 @@ SHIFT_MIN_M = 0.5
 def lane_shifts(feats, urban_fn=None, widths=None, left_hand=False):
     """Per feature: its lane-line shifts ((lon, lat, shift m + left of its geometry, length m), ...) at merges and
     splits (SHIFT_*), with the widths of road_specs(feats, urban_fn, widths, left_hand) (its deck's where it has no
-    ground spec); () none. Pure; remembered on feats."""
-    memo = feats.__dict__.setdefault("_lane_shifts", {})
-    k = _street_spec_key(urban_fn, widths, left_hand)
-    got = memo.get(k)
-    if got is not None:
-        return got
+    ground spec); () none. Pure; remembered on feats (_layer_memo_keyed)."""
+    return _layer_memo_keyed(feats, "_lane_shifts", _street_spec_key(urban_fn, widths, left_hand),
+                             lambda: _lane_shifts_made(feats, urban_fn, widths, left_hand))
+
+
+def _lane_shifts_made(feats, urban_fn, widths, left_hand):
     import fast
     fast.require(119, "lane_shifts")
     specs = road_specs(feats, urban_fn, widths, left_hand)
@@ -3282,7 +3288,6 @@ def lane_shifts(feats, urban_fn=None, widths=None, left_hand=False):
         for i in range(n):
             if lanesections.profile(feats, i):
                 out[i] = ()                 # (a lane section's placement is in its line already: lanesections.split)
-    memo[k] = out
     return out
 
 
@@ -8791,11 +8796,7 @@ class BridgeProfiles:
                         # joint it goes on from, lanesections.unplaced)
                         rings = ground_parts(feats, i)
                         if placed is not None and placed[i]:    # (once per layer: every chain store reads the cell)
-                            memo = feats.__dict__.setdefault("_unplaced_ground", {})
-                            got = memo.get(i)
-                            if got is None:
-                                got = memo[i] = lanesections.unplaced(feats, i, rings)
-                            rings = got
+                            rings = unplaced_ground(feats, i)
                         lines += mapgeom.enu_rings(feats, self.frame, rings)
                         roads_.append(((fid, "g"), lines))
                         self.__dict__.setdefault("_gcls", {})[(fid, "g")] = rs[i].cls     # (LEVEL_SPACING)
