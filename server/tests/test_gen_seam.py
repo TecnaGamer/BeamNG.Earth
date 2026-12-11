@@ -26,6 +26,7 @@ import gradesep
 import lanesections
 import mapcells
 import mapdata
+import mapgeom
 import netfetch
 import railtags
 import revisit
@@ -577,6 +578,117 @@ class SpansGeneration(unittest.TestCase):
 
     def test_same_generation_kept(self):
         self.assertEqual(self.spans(("A", "A", None), "tq503-k2"), (0, 0, True))
+
+
+class Stub:
+    """A neighbour's roads layer as Features.from_arrays gives it (len, __dict__ and its subtypes: all the lane
+    context reads)."""
+
+    def __init__(self, n):
+        self.n, self.attrs = n, {"subtype": np.array(["road"] * n)}
+
+    def __len__(self):
+        return self.n
+
+
+class StubLaneTags:
+    def __init__(self, ok=True, versions=("lt1",)):
+        self.ok, self.versions, self.asked = ok, list(versions), 0
+
+    def version(self):
+        v = self.versions[min(self.asked, len(self.versions) - 1)]
+        self.asked += 1
+        return v
+
+    def join(self, feats, key):
+        return None if self.ok else False
+
+
+class LaneContext(unittest.TestCase):
+    """Commit 3 (tq492 C3 2/3 + fix 3, mapdata part): mapdata._lane_sections' neighbour (the lane context) is kept,
+    and said read (ctx: what roadlayercache's store judges), only when its arrays are not a StandIn and a nonempty
+    one's lane join is made with the build the context is keyed by (read once); else, or when its read raised, the
+    owner is a stand-in reason (the decode carries _bnge_fallback) and _dec_store writes nothing."""
+    KEY = mapcells.CellKey(14, 100, 200)
+    OWNER = mapcells.CellKey(14, 101, 200)
+
+    def lanes(self, n=5, standin=False, lt=None, osm_ok=True, raises=False):
+        md = mapdata.MapData.__new__(mapdata.MapData)
+        md._lock = threading.Lock()
+        md.lane_tags = lt or StubLaneTags()
+        md.osm_tags_build = lambda: "osm1"
+        md._osm_join = lambda owner, other, kind, osm: (other, osm_ok, False)
+        made = []
+
+        def arrays(owner, layer, kind):
+            if raises:
+                raise OSError("tiles and parquet both failed")
+            return (mapdata.StandIn({"x": 1}) if standin else {"x": 1}), not standin
+
+        def from_arrays(layer, ar, name):
+            made.append(Stub(n))
+            return made[-1]
+        md.layer_arrays = arrays
+        f = SimpleNamespace(attrs={railtags.LANE_PARTS: None})
+        ctx, bad, stored = [], [], []
+        with mock.patch.object(lanesections, "ON", True), \
+                mock.patch.object(lanesections, "split", lambda f, frame, fn: (fn(0.0, 0.0), f)[1]), \
+                mock.patch.object(mapcells, "cell_of", lambda lat, lon: self.OWNER), \
+                mock.patch.object(mapgeom.Features, "from_arrays", staticmethod(from_arrays)):
+            md._lane_sections(self.KEY, "roads", "demand", None, f, ctx, bad)
+        kept = list(md.__dict__.get("_lane_context") or {})
+        md._dec_stamp = lambda layer, cell: "stamp"
+        md._dec_dir = lambda key, layer: "dir"
+        with mock.patch.object(roadlayercache, "has", lambda d, dec: False), \
+                mock.patch.object(roadlayercache, "pending", lambda d, dec: False), \
+                mock.patch.object(roadlayercache, "store_later", lambda *a: stored.append(a)):
+            md._dec_store(self.KEY, "roads", "dec", SimpleNamespace(_lanes_built="lt1", _osm_built="osm1"), ctx, {})
+        return ctx, bad, kept, stored, (made[0] if made else None)
+
+    def assert_standin(self, got):
+        ctx, bad, kept, stored, _o = got
+        own = str(self.OWNER)
+        self.assertEqual([c[:2] for c in ctx], [(own, False)], "said read")
+        self.assertEqual(bad, [own], "the owner not a stand-in reason (the decode would not carry _bnge_fallback)")
+        self.assertEqual(kept, [], "kept for the next cells' decodes")
+        self.assertEqual(stored, [], "the decode stored on it")
+
+    def test_standin_arrays(self):
+        self.assert_standin(self.lanes(standin=True))
+
+    def test_failed_lane_join_nonempty(self):
+        got = self.lanes(lt=StubLaneTags(ok=False))
+        self.assertNotIn("_lanes_built", got[4].__dict__)
+        self.assert_standin(got)
+
+    def test_raise(self):
+        self.assert_standin(self.lanes(raises=True))
+
+    def test_raise_after_osm_join(self):
+        def boom(*a, **k):
+            raise RuntimeError("injected")
+        with mock.patch.object(mapdata.MapData, "_lanes", boom):
+            self.assert_standin(self.lanes())
+
+    def test_osm_join_failed(self):
+        self.assert_standin(self.lanes(osm_ok=False))
+
+    def test_empty_neighbour_kept_and_stored(self):
+        ctx, bad, kept, stored, o = self.lanes(n=0)
+        self.assertNotIn("_lanes_built", o.__dict__, "the fixture: an empty layer is never stamped")
+        self.assertEqual(([c[:2] for c in ctx], bad, len(kept), len(stored)), ([(str(self.OWNER), True)], [], 1, 1))
+
+    def test_clean_kept_and_stored(self):
+        ctx, bad, kept, stored, o = self.lanes()
+        self.assertEqual(o.__dict__.get("_lanes_built"), "lt1")
+        self.assertEqual(([c[:2] for c in ctx], bad, len(kept), len(stored)), ([(str(self.OWNER), True)], [], 1, 1))
+
+    def test_built_read_once(self):
+        # (a new lane-tags build between two reads: the join is stamped with, and judged against, the context's key's)
+        lt = StubLaneTags(versions=("lt1", "lt2"))
+        ctx, bad, kept, stored, o = self.lanes(lt=lt)
+        self.assertEqual((lt.asked, o.__dict__.get("_lanes_built")), (1, "lt1"))
+        self.assertEqual([c[:2] for c in ctx], [(str(self.OWNER), True)])
 
 
 if __name__ == "__main__":

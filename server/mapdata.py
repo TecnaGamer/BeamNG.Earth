@@ -880,22 +880,29 @@ class MapData:
                     if other is not None:
                         kept.move_to_end(ck)
                 if other is None:
+                    ok = False
                     try:
                         ar, _hit = self.layer_arrays(owner, layer, kind)
                         other = mapgeom.Features.from_arrays(layer, {k: v for k, v in ar.items()
                                                                      if k not in ("provenance", "en.local")}, "")
                         # (its OSM road tags, as its own decode joins them: the file is Overture's alone)
                         other, ok, _moved = self._osm_join(owner, other, kind, osm)
-                        self._lanes(owner, layer, other)
-                        if not ok and stand_in is not None:
-                            stand_in.append(str(owner))
-                        if ok:              # (tags of another build: used this once, not kept, not stored on)
+                        self._lanes(owner, layer, other, built)     # (the build ck names, read once)
+                        # (a stand-in's arrays, or a nonempty layer's lane join not made (an empty one is never
+                        # stamped): like tags of another build, used this once, not kept, not stored on)
+                        ok = ok and not isinstance(ar, StandIn) and (
+                            built is None or layer != "roads" or not len(other)
+                            or other.__dict__.get("_lanes_built") == built)
+                        if ok:
                             with self._lock:
                                 kept[ck] = other
                                 while len(kept) > LANE_CONTEXT_CELLS:
                                     kept.popitem(last=False)
                     except Exception as e:
+                        ok = False          # (whatever raised, after the OSM join too: a stand-in reason)
                         log.debug("lane mouth context %s: %s", owner, e)
+                    if not ok and stand_in is not None:
+                        stand_in.append(str(owner))
                 context[owner] = other
                 if ctx is not None:         # (what this layer's lane sections read: roadlayercache's validity)
                     ctx.append((str(owner), other is not None and ok))
