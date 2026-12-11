@@ -94,8 +94,9 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
     """{fid: (lon/lat line, xy line, meta [half width, dir, rank, urban, link], [(fraction, connector)],
     [(fraction, value)], [(start, end)] off the ground, (zone km/h or 0, class without _link))} of a decoded map cell in
     frame (kept on the cell, made again when the lane shards join it later: their zones, mapdata._lanes). Rows made
-    short of something (a level_ranges fault: a stand-in home copy, the lidar rule) are kept on the layer's short side
-    instead (roads._short_put: their fault replayed to every reader), CELL_FRAMES of them at most."""
+    short of something (a level_ranges fault: a stand-in home copy, the lidar rule; a stand-in layer itself) are kept on
+    the layer's short side instead (roads._short_put: their fault replayed to every reader), CELL_FRAMES of them at
+    most."""
     key = (frame.lat0, frame.lon0, frame.h0, bool(left_hand), urban, widths, bool(mph), face,
            feats.__dict__.get("_lanes_built"))
     st = feats.__dict__
@@ -109,15 +110,22 @@ def _cell_rows(feats, frame, urban, widths, left_hand, mph, face=STYLE_VIENNA):
         return got
     with roads._making(st) as mk:
         got = _cell_rows_made(feats, frame, urban, widths, left_hand, mph, face)
+    reason = mk.reason
+    if reason is None and "_bnge_fallback" in st:
+        # (a stand-in layer: mapdata faulted its taker before this making began, so the making itself may end clean;
+        # its rows are not the real layer's: short, faulted here as on a marked layer, mapdata._cell_collect)
+        import revisit
+        reason = "layer"
+        revisit.fault(here=True)
     with _lock:
-        if mk.reason is not None:
+        if reason is not None:
             # (the short side capped too: a lidar-rule layer is never marked nor aged out; a dropped entry is made
             # again, with its fault again)
             fa = st.get("_faulty") or {}
             old = [k for k in list(fa) if type(k) is tuple and k[0] == '_speed_rows']
             for k in old[:max(0, len(old) - CELL_FRAMES + 1)]:
                 fa.pop(k, None)
-            return roads._short_put(st, '_speed_rows', got, mk.reason, key)
+            return roads._short_put(st, '_speed_rows', got, reason, key)
         if len(memo) >= CELL_FRAMES:
             memo.pop(next(iter(memo)))
         memo[key] = got

@@ -176,6 +176,21 @@ class SpeedRowsShort(unittest.TestCase):
         _, b2 = in_thread(lambda: self.rows(f))
         self.assertGreater(b2.lidar, 0, "rows made on the lidar rule handed to a later reader without its fault")
 
+    def test_stand_in_layer_not_kept_clean(self):
+        """A fresh stand-in layer (_bnge_fallback, the parquet cell standing in for the tiles': mapdata faulted its
+        taker before any making began) whose rows read nothing else short (the map's tags alone, MAPPED_RANGES): not
+        kept in the clean memo, and a later reader gets the fault replayed (Codex r2 P2)."""
+        import time
+        f = _layer()
+        f.__dict__["_bnge_fallback"] = time.monotonic()
+        with mock.patch.object(roads, "MAPPED_RANGES", return_value=True):
+            _, b1 = in_thread(lambda: self.rows(f))
+            self.assertFalse(any(len(v) for v in f.__dict__.get("_speed_rows", {}).values()),
+                             "a stand-in layer's rows kept in the clean memo")
+            got, b2 = in_thread(lambda: self.rows(f))
+        self.assertGreater(b2.n, 0, "a stand-in layer's rows handed to a later reader clean")
+        self.assertEqual(sorted(got), [str(i) for i in f.ids])
+
     def test_short_side_capped(self):
         """Short rows of many frames on a lidar-rule layer (never marked, never aged out): at most CELL_FRAMES kept."""
         f = _layer()
