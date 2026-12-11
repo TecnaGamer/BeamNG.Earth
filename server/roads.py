@@ -4233,11 +4233,12 @@ def _raw_flat(feats):
 def _spec_inputs(feats):
     """A layer's columns as the spec kernels read them (earthfast.RoadRules): geometry, class codes, the rules' and
     OpenStreetMap's values, lane evidence, surface kinds (surface_kind of each class and surface value), the sidewalk
-    tag, Sweden's and the European tests; kept on feats."""
-    st = feats.__dict__
-    got = st.get("_spec_inputs")
-    if got is not None:
-        return got
+    tag, Sweden's and the European tests; kept on feats (_layer_memo: columns made on a short input kept on the short
+    side)."""
+    return _layer_memo(feats, "_spec_inputs", lambda: _spec_inputs_made(feats))
+
+
+def _spec_inputs_made(feats):
     import europewalks
     import roadlanes
     import sweden
@@ -4303,7 +4304,6 @@ def _spec_inputs(feats):
             "region": _width_regions(feats)}
     got = {"geo": (ll, co, ro, po), "cols": cols, "built": [k in BUILT for k in _KINDS], "names": names, "pos": pos,
            "tokens": tokens}
-    st["_spec_inputs"] = got
     return got
 
 
