@@ -981,9 +981,13 @@ class MapData:
         years' and colours' builds too ("osmyears": osmyears.identity, "osmcolours": osmcolours.identity, each frozen
         per process; "off" / "none" without one)."""
         if buildings:
+            import lod2roofs
             import osmcolours
             import osmyears
-            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self))
+            # ("lod2": the measured roofs' shard revisions and builds, lod2roofs.identity: tiles built with another
+            # revision's or build's roofs are not served, the review of PR #1577, 2026-12-01)
+            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
+                        lod2=lod2roofs.identity(self))
         import europewalks
 
         rails = getattr(self, "rail_tags", None)
@@ -1040,8 +1044,8 @@ class MapData:
     def freeze_manifests(self, wait_s=None):
         """The server's main process, before its workers start: the run's build of every weekly dataset decided now
         (pagesdata.Manifest's session: rails, lanes, stations, signs, drive, FRA crossings, the OSM tag / year / colour /
-        area archives, the tall buildings, the regional scenery), each in a thread of its own: the pin on disk at once,
-        a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
+        area archives, the measured roofs' revisions, the tall buildings, the regional scenery), each in a thread of
+        its own: the pin on disk at once, a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
         those (the workers inherit the session's folder), so the tiles, plans and cell facts of one session are of one
         build each, and a first run's are keyed with the builds from its first tile on (versions). Returns a function
         that waits for them (wait_s at most; None: FETCH_WAIT_S and a little): called before the worker processes
@@ -1075,6 +1079,13 @@ class MapData:
                 import dedom
                 import types
                 out.append(types.SimpleNamespace(name="dedecks", frozen=lambda: dedom.manifest().current()))
+            roofs = getattr(self, "lod2_roofs", None)
+            if roofs is not None and not roofs.local:   # (the measured roofs' revisions: their builds are in the
+                import lod2roofs                        # building tiles' key, lod2roofs.identity)
+                import types
+                for c in lod2roofs.SOURCES:
+                    ns = lod2roofs.namespace(c)
+                    out.append(types.SimpleNamespace(name=ns, frozen=lambda ns=ns: roofs.build(ns)))
             try:
                 import bldhz            # (the horizon ring's tall buildings, the same way)
                 tall = bldhz.source(self)
