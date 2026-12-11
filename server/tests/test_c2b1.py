@@ -255,6 +255,104 @@ class GroupB(Gate):
         self.assertTrue(np.array_equal(first[0], clean[0]))
 
 
+class LevelLists(Base):
+    """P2 (Opus ruling): _level_lists, home_copy's batch twin, faults the same way."""
+    HOME = HomeCopy.HOME
+    far = HomeCopy.far
+    other = HomeCopy.other
+
+    def lists(self, f):
+        with mock.patch.object(roads, "_home_cells", lambda feats: [self.HOME] * len(feats)), \
+                mock.patch.object(roads, "MAPPED_RANGES", lambda: False), mock.patch.object(roads, "HOME_RANGES_ON", True):
+            with revisit.scope() as b:
+                got = roads._level_lists(f, [0])
+        return got, b
+
+    def test_ll_raises(self):
+        def hook():
+            raise OSError("neighbours not at hand")
+        got, b = self.lists(self.far(hook))
+        self.assertIn(0, got)
+        self.assertGreater(b.n, 0, "a neighbour read that raised gave no fault")
+
+    def test_ll_standin(self):
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = self.other(f, _bnge_fallback=0.0)
+        got, b = self.lists(f)
+        self.assertIn(0, got)
+        self.assertGreater(b.n, 0, "a stand-in home copy gave no fault")
+
+    def test_ll_stale(self):
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = o = self.other(f)
+        with mock.patch.object(mapdata, "_layer_stale", lambda lay: lay is o):
+            got, b = self.lists(f)
+        self.assertGreater(b.n, 0, "a stale home copy gave no fault")
+
+    def test_ll_clean(self):
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = self.other(f)
+        got, b = self.lists(f)
+        self.assertTrue(revisit.saveable(b), "a clean home copy faulted")
+
+    def test_ll_bridge_specs_not_kept(self):
+        """a bridge_specs-like cell memo made from a stand-in home copy is not kept clean."""
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = self.other(f, _bnge_fallback=0.0)
+        with mock.patch.object(roads, "_home_cells", lambda feats: [self.HOME] * len(feats)), \
+                mock.patch.object(roads, "MAPPED_RANGES", lambda: False), mock.patch.object(roads, "HOME_RANGES_ON", True):
+            with revisit.scope() as b:
+                roads._cell_memo(f, "_bridge_specs_t", lambda: list(roads._level_lists(f, [0])))
+        self.assertGreater(b.n, 0)
+        self.assertNotIn("_bridge_specs_t", f.__dict__, "made on a stand-in home copy, kept clean")
+
+
+class RailsCap(Base):
+    """D2 (Opus ruling): the short entries of _roadsys_rails_xy capped at 8 like the clean memo."""
+
+    def test_short_entries_capped(self):
+        import roadsys
+        import geodesy
+        f = ramp()
+        f.__dict__["_lidar_rule"] = True
+        rail = [np.array([[2.0, 1.0], [2.001, 1.001]])]
+
+        def ceil(feats):
+            revisit.fault(lidar=True)
+            return rail
+        frames = [geodesy.EnuFrame(1.0 + k * 0.01, 2.0) for k in range(20)]
+        with mock.patch.object(roadsys, "_ceil_rails", ceil):
+            for fr in frames:
+                with revisit.scope():
+                    roadsys._rails_in(f, fr)
+            fa = f.__dict__.get("_faulty") or {}
+            keys = [k for k in fa if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+            self.assertLessEqual(len(keys), 9, "short rails entries unbounded: %d" % len(keys))
+            self.assertIn(("_roadsys_rails_xy", roadsys._frame_key(frames[-1])), fa)
+            with revisit.scope():
+                a = roadsys._rails_in(f, frames[-1])
+                b = roadsys._rails_in(f, frames[-1])
+            self.assertIs(a, b)
+        self.assertFalse(f.__dict__.get("_roadsys_rails_xy"))
+
+    def test_short_hit_keeps_clean_memo(self):
+        import roadsys
+        f = ramp()
+        clean = {("x", 1): [1]}
+        for i in range(9):
+            clean[("c", i)] = []
+        f.__dict__["_roadsys_rails_xy"] = clean
+        frame = SimpleNamespace(lat0=1.0, lon0=2.0, geodetic_to_enu=lambda lat, lon, h: (lon, lat, h))
+        fk = roadsys._frame_key(frame)
+        f.__dict__["_faulty"] = {("_roadsys_rails_xy", fk): ([], "lidar-rule")}
+        roadsys._rails_in(f, frame)
+        self.assertEqual(len(f.__dict__["_roadsys_rails_xy"]), 10)
+
+
 if __name__ == "__main__":
     import unittest
     unittest.main()

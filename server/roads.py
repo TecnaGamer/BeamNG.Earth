@@ -567,6 +567,8 @@ def _level_lists(feats, idx):
     home copies' (home_copy) and this layer's each made at once, the neighbours asked once."""
     if MAPPED_RANGES():
         return {i: tag_level_ranges(feats, i) for i in idx}
+    import mapdata
+    import revisit
     out, own, by = {}, [], {}
     me = feats.__dict__.get("_bnge_cell")
     hook = feats.__dict__.get("_bnge_neighbours")
@@ -578,12 +580,16 @@ def _level_lists(feats, idx):
             try:
                 near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, away)
                         if f is not None and f.__dict__.get("_bnge_cell")}
-            except Exception as e:          # (this cell's own)
+            except Exception as e:          # (this cell's own; not kept: made again with them, as home_copy)
                 log.debug("home copy: neighbours: %s: %s", type(e).__name__, e)
+                revisit.fault()
+        standin = False
         for i in idx:
             other = near.get(homes[i]) if homes[i] != me[0] else None
             j = None
             if other is not None:
+                if "_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other):
+                    standin = True          # (a stand-in or stale home copy, held: its first taker had the fault)
                 pos = other.__dict__.get("_id_pos")
                 if pos is None:
                     pos = other.__dict__["_id_pos"] = {fid: k for k, fid in enumerate(other.ids.tolist())}
@@ -592,6 +598,8 @@ def _level_lists(feats, idx):
                 own.append(i)
             else:
                 by.setdefault(id(other), (other, []))[1].append((i, j))
+        if standin:
+            revisit.fault(here=True)
     else:
         own = list(idx)
     for other, pairs in by.values():
