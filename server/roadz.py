@@ -2046,7 +2046,7 @@ class RoadZ:
                 continue
             todo.append(key)
         if todo:
-            done, short = {}, set()
+            done, short, seen = {}, set(), set()
 
             def build(key):
                 try:
@@ -2089,7 +2089,8 @@ class RoadZ:
             for key in todo:
                 p = self._decision(src, key)
                 if p and os.path.exists(p):
-                    continue                # (decided already: _decide reads it)
+                    seen.add(str(key))      # (decided already: read below, never decided again here)
+                    continue
                 if pre:
                     f = self._path(src, key)
                     if f and (os.path.exists(f) or self._cip_fill(src, key, f)):     # (or its CIP cell's: CIP on)
@@ -2148,7 +2149,19 @@ class RoadZ:
                         revisit.fault(lidar=True)
                     out[key] = got
                     continue
-                got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)
+                if str(key) in seen:
+                    got = self._committed(src, key)
+                    if got is ...:
+                        # (seen decided above, gone or unreadable now (its run folder pruned, the folder itself still
+                        # there): not decided again here, which would commit the rule over another process's decision;
+                        # the rule for this call alone, faulted, said short, nothing kept: the next call looks again)
+                        import revisit
+                        revisit.fault(lidar=True)
+                        out.short = out.short | {key}
+                        out[key] = None
+                        continue
+                else:
+                    got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)
                 if got is None:
                     import revisit
                     revisit.fault(lidar=True)
