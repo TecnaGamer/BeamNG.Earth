@@ -309,6 +309,23 @@ class ApplyCutsTest(unittest.TestCase):
             np.testing.assert_array_equal(p[:, 1], 3.0)
             np.testing.assert_array_equal(p[:, 2], 0.0)
 
+    def test_no_cut_endpoint_fallback_copies_the_kept_sample(self):
+        # (a run boundary no cut crosses - the line leaves the cut by its side, |x - 0.5| < near, not across t:
+        # the per-cut loop's exact() fell back to the kept sample itself. The vectorized fallback must copy it:
+        # blending with w = 0 adds a signed zero and flips a -0.0 in the sample to +0.0, and the output would not
+        # be bit-identical to the loop's. The kept sample here is the line's own vertex (1, -0.0), which the
+        # densifier keeps exactly.)
+        import junctions
+        line = np.array([[0.0, -0.0, 0.0], [1.0, -0.0, 0.0], [1.0, -1.0, 0.0], [2.0, -1.0, 0.0],
+                         [2.0, -2.0, 0.0], [3.0, -2.0, 0.0], [3.0, -3.0, 0.0], [4.0, -3.0, 0.0]])
+        cuts = [(np.array([0.5, 0.0]), np.array([0.0, 1.0]), 1000.0)]   # along = y < 1000 always: inside is the side
+        pieces = junctions.apply_cuts(line, cuts, near=0.4)
+        self.assertEqual([f for _, f in pieces], [(True, False)])
+        p = pieces[0][0]
+        self.assertEqual(float(p[0, 0]), 1.0)
+        self.assertTrue(np.signbit(p[0, 1]),
+                        "the no-cut fallback copied the kept sample: its -0.0 stayed -0.0, not +0.0")
+
     def test_ramp_ranges_pinned(self):
         import junctions
         run = np.c_[np.linspace(0.0, 60.0, 13), np.zeros(13), np.zeros(13)]

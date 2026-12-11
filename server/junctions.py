@@ -270,6 +270,10 @@ def apply_cuts(line, cuts, near=40.0):
         w = f[1] / np.where(denom != 0.0, denom, 1.0)
         w = np.where(has, np.minimum(1.0, np.maximum(0.0, w[np.arange(B), j])), 0.0)
         pt = d[ki] + w[:, None] * (d[ko] - d[ki])
+        # (no cut crosses this boundary - the line leaves it by its side or behind the node: the per-cut loop's
+        # exact() returned the kept sample itself, so copy it; the blend above would add a signed zero and
+        # flip a -0.0 to +0.0, and the output would not be bit-identical to the loop's)
+        pt[~has] = d[ki][~has]
         for b, (ri, which) in enumerate(at):
             if which == 0:
                 runs[ri][0][0] = pt[b]
