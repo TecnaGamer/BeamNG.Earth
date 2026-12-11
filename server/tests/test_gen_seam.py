@@ -1,8 +1,17 @@
 """tq503 (handoffs/tq503/plan-r1.md, "Rule G"): the stand-in / re-decode seam of the roads layer.
 HeldStandIn (R1): a neighbours hook faults its reader whenever a cell it was asked for is a stand-in, fresh or held by
-weak reference; a neighbour read that raised faults the making that went on without it."""
+weak reference; a neighbour read that raised faults the making that went on without it.
+Generation (R2, R3, D): a roads layer's join generation (rails, lanes, drive) is part of its identity in memory and in a
+decode under way; a decode is made for its reader's generation, and one whose generation is not the live one when it
+ends is a stand-in and is not kept. The assertions read behaviour (the lane data a reader gets, its cell id's
+generation, its faults, the decodes), not the new attributes, so they fail on cef540ea3 for the behaviour."""
+from concurrent.futures import wait
+import json
 from pathlib import Path
+import random
 import sys
+import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -10,14 +19,23 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import cip
+import drivefeat
+import drivetags
 import gradesep
+import lanesections
 import mapcells
+import mapdata
+import netfetch
+import railtags
 import revisit
+import roadlayercache
 import roads
 from test_roads import LAT, LON, M_LON, features, rules
 
 KEY = mapcells.cell_of(LAT, LON)
 EAST = mapcells.CellKey(KEY.z, KEY.x + 1, KEY.y)
+ROADS = ("roads",)
 
 
 class Lay:
@@ -98,6 +116,467 @@ class HeldStandIn(unittest.TestCase):
         with mock.patch.object(roads, "_lane_flow_local", lambda feats: ([None] * n, [None] * n)):
             _got, here, scoped = faults(roads._lane_flow_home, f)
         self.assertEqual((here, scoped), (1, 1), "the home lookup made without the home cell is not kept")
+
+
+class Tags:
+    """A tag build the test flips (b): known() / version() name it; join() writes a column of the build it read first
+    on the layer (gate: (entered, release) events it waits on once, inside the join), or fails as an unreachable shard
+    (False, a fault) or raises (ret); flip: another build in use from just after this join."""
+
+    def __init__(self, col, b, ret=None):
+        self.col, self.b, self.ret, self.joins, self.asked, self.flip, self.gate = col, b, ret, 0, 0, None, None
+
+    def known(self):
+        return self.b
+
+    def version(self):
+        self.asked += 1
+        return self.b
+
+    def join(self, feats, key):
+        self.joins += 1
+        b = self.b
+        if self.gate is not None:
+            (entered, release), self.gate = self.gate, None
+            entered.set()
+            release.wait(5)
+        if self.ret == "raise":
+            raise RuntimeError("join raised")
+        if self.ret is False:
+            revisit.fault()
+            return False
+        feats.attrs[self.col] = np.full(len(feats), b, object)
+        if self.flip is not None:
+            self.b, self.flip = self.flip, None
+
+
+def arrays(key, layer, kind):
+    f = features([[(-300, 20), (300, 20)], [(-300, -40), (300, -40)]], ["residential", "standard_gauge"],
+                 subtypes=["road", "rail"])
+    a = f.to_arrays("")
+    a["provenance"] = "{}"
+    return a, True
+
+
+def lanes(f):
+    return list(f.attrs["l"])
+
+
+def cidgen(f):
+    """The lane build f's cell id names (its _bnge_cell's versions)."""
+    return json.loads(f.__dict__["_bnge_cell"][2])["lanes"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        for p in (mock.patch.object(drivefeat, "identity", lambda md: ("dv", md.drive_tags.known())),
+                  mock.patch.object(drivetags, "join", lambda t, feats, key: t.join(feats, key)),
+                  mock.patch.object(roadlayercache, "ON", False)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def md(self, rails="A", lanes="A", drive="A", ret=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        md = mapdata.MapData(tmp.name, fetcher=netfetch.Fetcher(offline=True))
+        self.addCleanup(md.close)
+        self.addCleanup(lambda: md.pool.shutdown(wait=True))
+        md.rail_tags, md.lane_tags, md.drive_tags = Tags("r", rails), Tags("l", lanes, ret), Tags("d", drive)
+        md._osm_join = lambda key, f, kind, osm: (f, True, False)
+        md.layer_arrays = mock.Mock(side_effect=arrays)
+        return md
+
+    @staticmethod
+    def roads(md):
+        return md.cell(KEY, ROADS).layers["roads"]
+
+    @staticmethod
+    def stat(md, name):
+        return md.cell_stats().get(name, 0)
+
+
+class Redecode(Base):
+    """tq493's: a roads layer in memory of other join builds than the run's is decoded again, never joined or copied."""
+
+    def test_t12_flips_equal_a_fresh_decode(self):
+        md = self.md(lanes=None, drive=None)
+        old = self.roads(md)
+        md.lane_tags.b = "B"
+        mid = self.roads(md)
+        md.drive_tags.b = "B"
+        got_cd = md.cell(KEY, ROADS)
+        got = got_cd.layers["roads"]
+        fresh_cd = self.md(lanes="B", drive="B").cell(KEY, ROADS)
+        fresh = fresh_cd.layers["roads"]
+        self.assertIsNot(mid, old)
+        self.assertIsNot(got, mid)
+        self.assertEqual(got.__dict__["_bnge_cell"], fresh.__dict__["_bnge_cell"], "the cid of the builds now")
+        self.assertEqual(set(got.__dict__), set(fresh.__dict__))
+        self.assertEqual(got_cd.digest(), fresh_cd.digest())
+        self.assertNotIn("l", old.attrs, "the published layer untouched")
+
+    def test_no_stale_memo_and_joints_on_a_drive_flip(self):
+        md = self.md()
+        old = self.roads(md)
+        plant = {k: object() for k in ("_road_specs", "_structure_w", "_faulty", "_parts_by_level",
+                                       "_lane_section_joints")}
+        plant["_bnge_short"] = [None]
+        old.__dict__.update(plant)
+        before, attrs = dict(old.__dict__), dict(old.attrs)
+        md.drive_tags.b = "B"
+        got = self.roads(md)
+        self.assertIsNot(got, old)
+        for k, v in plant.items():
+            self.assertIsNot(got.__dict__.get(k), v, k)
+        self.assertEqual({k: id(v) for k, v in old.__dict__.items()}, {k: id(v) for k, v in before.items()})
+        self.assertEqual({k: id(v) for k, v in old.attrs.items()}, {k: id(v) for k, v in attrs.items()})
+        self.assertNotEqual(got.__dict__["_bnge_cell"], old.__dict__["_bnge_cell"], "the cid covers drive")
+        self.assertEqual(list(got.attrs["d"]), ["B", "B"])
+
+    def test_join_failed_at_decode_not_joined_per_hit(self):
+        md = self.md(ret=False)
+        f = self.roads(md)
+        self.assertIn("_bnge_fallback", f.__dict__, "the fixture: a stand-in")
+        n = md.lane_tags.joins
+        with revisit.scope() as b:
+            for _ in range(3):
+                self.assertIs(self.roads(md), f)
+        self.assertEqual(md.lane_tags.joins, n, "no join on a memory hit")
+        self.assertEqual(b.n, 3, "the stand-in taker's fault alone")
+
+    def test_join_raised_not_retried_per_hit(self):
+        md = self.md(ret="raise")
+        f = self.roads(md)
+        self.assertNotIn("_bnge_fallback", f.__dict__)
+        n = md.lane_tags.joins
+        for _ in range(3):
+            self.assertIs(self.roads(md), f)
+        self.assertEqual(md.lane_tags.joins, n)
+
+    def test_spans_of_the_old_generation_missed(self):
+        md = self.md()
+        old = self.roads(md)
+        mk = lambda f: (f.__dict__["_bnge_cell"], "gradesep", gradesep.MODE, gradesep.VERSION, gradesep.ON,
+                        gradesep.TUNNELS, gradesep.racedig.ON)
+        with roads._FACTS_LOCK:
+            roads._FACTS_MEM[mk(old)] = ("A's spans", None)
+        self.addCleanup(roads._FACTS_MEM.pop, mk(old), None)
+        md.rail_tags.b = "B"
+        got = self.roads(md)
+        self.addCleanup(roads._FACTS_MEM.pop, mk(got), None)
+        with mock.patch.object(gradesep, "_spans", lambda md_, key, f: "B's spans"):
+            self.assertEqual(gradesep._spans_kept(md, KEY, got)[0], "B's spans")
+
+    def test_stale_decoded_again_once(self):
+        md = self.md()
+        old = self.roads(md)
+        md.lane_tags.b = "B"
+        got = self.roads(md)
+        self.assertIsNot(got, old)
+        self.assertIs(self.roads(md), got, "decoded again once, not on every hit")
+        self.assertEqual(md.layer_arrays.call_count, 2)
+        self.assertIs(md._mem[(str(KEY), "roads")][0], got)
+
+    def test_clean_path_unchanged(self):
+        md = self.md()
+        with mock.patch.object(gradesep, "neighbours_hook", wraps=gradesep.neighbours_hook) as nh:
+            f = self.roads(md)
+        jv = ("A", "A", ("dv", "A"))
+        self.assertEqual(f.__dict__["_bnge_joins"], jv)
+        nh.assert_called_once_with(md, KEY, jv)
+        self.assertEqual(f.__dict__["_bnge_cell"], (str(KEY), "roads", json.dumps(md.versions(), sort_keys=True)))
+        asked = [t.asked for t in (md.rail_tags, md.lane_tags, md.drive_tags)]
+        for _ in range(3):
+            self.assertIs(self.roads(md), f)
+        self.assertEqual([t.asked for t in (md.rail_tags, md.lane_tags, md.drive_tags)], asked)
+        self.assertEqual(md.layer_arrays.call_count, 1)
+
+
+class HookGeneration(unittest.TestCase):
+    """A neighbours hook that reads a neighbour of another join generation faults in the reader's thread."""
+    A, B = ("A", "A", None), ("B", "A", None)
+
+    def hook(self, east_joins, joins=None):
+        md = SimpleNamespace(cell=lambda key, layers=(), kind="demand": SimpleNamespace(
+            layers={"roads": Lay(_bnge_joins=east_joins if key == EAST else self.A)}))
+        hook = gradesep.neighbours_hook(md, KEY, joins) if joins is not None else gradesep.neighbours_hook(md, KEY)
+        return hook
+
+    def test_mismatch_faults_on_each_call(self):
+        hook = self.hook(self.B, self.A)
+        self.assertEqual(faults(hook)[1:], (1, 1))
+        self.assertEqual(faults(hook)[1:], (1, 1))
+
+    def test_equal_unwanted_or_two_argument(self):
+        self.assertEqual(faults(self.hook(self.A, self.A))[1:], (0, 0))
+        hook = self.hook(self.B, self.A)
+        self.assertEqual(faults(hook, {n for n in hook.names if n != str(EAST)})[1:], (0, 0))
+        self.assertEqual(faults(self.hook(self.B))[1:], (0, 0))
+
+
+class Generation(Base):
+    """Rule G: a reader gets a roads layer only of its own join generation; a decode is made for its reader's."""
+
+    def test_three_readers_one_decode(self):
+        # T4
+        md = self.md()
+        old = self.roads(md)
+        gate = threading.Event()
+
+        def slow(key, layer, kind):
+            gate.wait(5)
+            return arrays(key, layer, kind)
+        md.layer_arrays.side_effect = slow
+        md.lane_tags.b = "B"
+        l0, c0 = self.stat(md, "loads"), self.stat(md, "coalesced")
+        with revisit.scope() as b:
+            sts = [md._cell_submit(KEY, ROADS, "demand") for _ in range(3)]
+            gate.set()
+            got = [md._cell_collect(st).layers["roads"] for st in sts]
+        self.assertEqual((self.stat(md, "loads") - l0, self.stat(md, "coalesced") - c0), (1, 2),
+                         "three readers of one stale layer: one decode, two share it")
+        self.assertIsNot(got[0], old)
+        self.assertTrue(got[0] is got[1] is got[2], "the same object")
+        self.assertEqual(lanes(got[0]), ["B", "B"])
+        self.assertEqual(b.n, 0)
+
+    def test_late_a_decode_never_publishes(self):
+        # T5
+        md = self.md()
+        entered, release = threading.Event(), threading.Event()
+        md.lane_tags.gate = (entered, release)      # (the first decode's lane join: A's, held open)
+        with revisit.scope() as ba:
+            ra = md._cell_submit(KEY, ROADS, "demand")
+        self.assertTrue(entered.wait(5))
+        md.lane_tags.b = "B"
+        with revisit.scope() as bb:
+            rb = md._cell_submit(KEY, ROADS, "demand")
+            wait([rb[3][0][1]], timeout=2)      # (B's own decode ends while A's is held)
+            release.set()
+            fb = md._cell_collect(rb).layers["roads"]
+        with revisit.scope() as ba2:
+            fa = md._cell_collect(ra).layers["roads"]
+        self.assertTrue(lanes(fb) == ["B", "B"] or bb.n > 0, "B's reader never served A's lanes clean")
+        self.assertEqual((lanes(fb), bb.n), (["B", "B"], 0))
+        self.assertEqual(lanes(fa), ["A", "A"])
+        self.assertGreater(ba.n + ba2.n, 0, "the late A decode's reader is not kept")
+        self.assertIs(md._mem[(str(KEY), "roads")][0], fb, "the late A decode is not in memory")
+        n = md.layer_arrays.call_count
+        with mock.patch.object(mapdata, "STAND_IN_S", 0.0), revisit.scope() as b:
+            for _ in range(50):
+                f = self.roads(md)
+                self.assertEqual((lanes(f), cidgen(f)), (["B", "B"], "B"))
+        self.assertEqual((b.n, md.layer_arrays.call_count), (0, n))
+
+    def test_reinstalled_a_is_evicted(self):
+        # T6: the late publication race (A's end-of-decode test passed, B published, then A's _remember)
+        md = self.md()
+        k = (str(KEY), "roads")
+        self.roads(md)
+        a_entry = md._mem[k]
+        md.lane_tags.b = "B"
+        self.roads(md)
+        md._remember(k, a_entry)
+        l0, d0 = self.stat(md, "loads"), self.stat(md, "gen_drops")
+        with revisit.scope() as b:
+            got = self.roads(md)
+        self.assertEqual((lanes(got), cidgen(got), b.n), (["B", "B"], "B", 0))
+        self.assertEqual((self.stat(md, "loads") - l0, self.stat(md, "gen_drops") - d0), (1, 1))
+        self.assertIs(self.roads(md), got, "then a memory hit")
+        self.assertEqual(self.stat(md, "loads") - l0, 1)
+
+    def test_reader_never_gets_another_generation_clean(self):
+        # T7: a fixed-seed walk of flips, reads and late publications of the other generation's layer
+        md = self.md()
+        k = (str(KEY), "roads")
+        rng = random.Random(503)
+        kept = {"A": [], "B": []}
+        reads = 0
+        for step in range(200):
+            r = rng.random()
+            other = "B" if md.lane_tags.b == "A" else "A"
+            if r < 0.25:
+                md.lane_tags.b = other
+            elif r < 0.4 and kept[other]:
+                md._remember(k, kept[other][rng.randrange(len(kept[other]))])
+            else:
+                with revisit.scope() as b:
+                    cd = md.cell(KEY, ROADS)
+                f = cd.layers["roads"]
+                want = cd.versions["lanes"]
+                reads += 1
+                self.assertTrue((lanes(f) == [want] * 2 and cidgen(f) == want) or b.n > 0,
+                                f"step {step}: reader of {want} got lanes {lanes(f)} cid {cidgen(f)} clean")
+                if b.n == 0:
+                    kept[want].append(md._mem[k])
+        self.assertGreater(reads, 100)
+        self.assertTrue(kept["A"] and kept["B"], "the fixture: both generations read")
+
+    def test_b_reader_does_not_coalesce_on_an_a_load(self):
+        # T8
+        md = self.md()
+        started, gate = threading.Event(), threading.Event()
+
+        def slow(key, layer, kind):
+            started.set()
+            gate.wait(5)
+            return arrays(key, layer, kind)
+        md.layer_arrays.side_effect = slow
+        with revisit.scope() as ba:
+            ra = md._cell_submit(KEY, ROADS, "demand")
+        self.assertTrue(started.wait(5))
+        md.lane_tags.b = "B"
+        l0 = self.stat(md, "loads")
+        with revisit.scope() as bb:
+            rb = md._cell_submit(KEY, ROADS, "demand")
+            loads = self.stat(md, "loads") - l0
+            md.lane_tags.b = "A"        # (and A again before either decode reads a build)
+            gate.set()
+            fb = md._cell_collect(rb).layers["roads"]
+        with revisit.scope() as ba2:
+            fa = md._cell_collect(ra).layers["roads"]
+        self.assertTrue(lanes(fb) == ["B", "B"] or bb.n > 0, "B's reader never served A clean")
+        self.assertEqual(loads, 1, "B's reader decodes for B")
+        self.assertEqual((lanes(fa), cidgen(fa), ba.n + ba2.n), (["A", "A"], "A", 0), "the A reader's A layer: clean")
+
+    def test_pin_between_joins_and_stamp(self):
+        # T9
+        md = self.md()
+        md.lane_tags.flip = "B"         # (A's lanes joined, then B in use before the stamps are taken)
+        with revisit.scope() as b:
+            first = self.roads(md)
+        self.assertTrue(lanes(first) == [cidgen(first)] * 2 or b.n > 0, "A's lane data never under B's cid clean")
+        self.assertGreater(b.n, 0, "the reader of the transition's layer is not kept")
+        with revisit.scope() as b2:
+            got = self.roads(md)
+        fresh = self.md(lanes="B").cell(KEY, ROADS).layers["roads"]
+        self.assertEqual(lanes(got), ["B", "B"], "B's lanes once B is in use")
+        self.assertEqual(got.__dict__["_bnge_cell"], fresh.__dict__["_bnge_cell"])
+        self.assertEqual(b2.n, 0)
+
+    def test_layer_unkept_checks_generation(self):
+        # T11
+        md = self.md()
+        old = self.roads(md)
+        md.lane_tags.b = "B"
+        with revisit.scope() as b:
+            got = md.layer_unkept(KEY, "roads")
+        self.assertEqual((lanes(got), cidgen(got), b.n), (["B", "B"], "B", 0))
+        self.assertIs(md._mem[(str(KEY), "roads")][0], old, "unkept: memory as it was")
+
+    def test_oscillation_cost_is_per_flip(self):
+        # T12
+        md = self.md()
+        self.roads(md)
+        for i in range(6):
+            md.lane_tags.b = "BA"[i % 2]
+            for _ in range(5):
+                with revisit.scope() as b:
+                    f = self.roads(md)
+                self.assertEqual((lanes(f), cidgen(f), b.n), ([md.lane_tags.b] * 2, md.lane_tags.b, 0))
+        self.assertEqual(md.layer_arrays.call_count, 1 + 6, "one decode a flip")
+
+
+class HotPath(Base):
+    def test_memory_hit_no_versions_call(self):
+        # T13
+        md = self.md()
+        self.roads(md)
+        asked = [t.asked for t in (md.rail_tags, md.lane_tags, md.drive_tags)]
+        l0 = self.stat(md, "loads")
+        with mock.patch.object(md, "versions", wraps=md.versions) as v:
+            for _ in range(1000):
+                self.roads(md)
+        self.assertEqual(v.call_count, 1000, "versions() once a cell()")
+        self.assertEqual([t.asked for t in (md.rail_tags, md.lane_tags, md.drive_tags)], asked, "no build asked")
+        self.assertEqual(self.stat(md, "loads"), l0)
+
+
+def _ar(f):
+    a = f.to_arrays("")
+    a["provenance"] = "{}"
+    return a, True
+
+
+class HeldTransition(Base):
+    """T1 (Codex's F1 of tq493 r2): a neighbour decoded while a lane pin appears, held by the owner's hook, is never
+    read clean into a lane flow kept under the owner's id."""
+
+    def lane_flow_of(self, flip):
+        edge = (KEY.bounds()[2] - LON) * M_LON
+
+        def build(key):
+            if key not in (KEY, EAST):
+                return features([], [])
+            ends = (edge - 160, edge) if key == KEY else (edge, edge + 160)
+            f = features([[(ends[0], 0), (ends[1], 0)]], ["motorway"], ids=["owner" if key == KEY else "neighbour"])
+            f.rules["oneway"] = rules([(0, 1)], "float")
+            f.attrs["src_record"] = np.array(["w1" if key == KEY else "w2"])
+            return f
+        md = self.md()
+        md.rail_tags = None
+        lt = md.lane_tags = railtags.LaneTags(md.cache_dir, md.fetcher)
+        lt.manifest.built, lt.manifest.decided = "A", True
+        st = {"ready": False}
+        reader = SimpleNamespace(data_builds=lambda: {"lanes": "B"} if st["ready"] else {})
+        lt.of_cell = lambda key: {"ways": {"2": {"lanes": "5" if lt.version() == "B" else "2"}}}
+        md.layer_arrays = lambda key, *a: _ar(build(key))
+
+        def pin(key, f, kind, osm):
+            if flip and key == EAST:
+                st["ready"] = True          # (the pin appears inside the neighbour's decode, after its reader's snapshot)
+            return f, True, False
+        md._osm_join = pin
+        with mock.patch.object(cip, "any_reader", return_value=reader), mock.patch.object(lanesections, "ON", False):
+            with revisit.scope():
+                f = md.cell(KEY, ROADS).layers["roads"]
+                f._bnge_neighbours(set(f._bnge_neighbours.names) - {str(EAST)})
+            mk = roads._ranges_mem_key(f.__dict__, "_lane_flow_home")
+            roads._FACTS_MEM.pop(mk, None)
+            self.addCleanup(roads._FACTS_MEM.pop, mk, None)
+            with revisit.scope():
+                held = f._bnge_neighbours({str(EAST)})      # (held: the hook keeps it by weak reference)
+            with revisit.scope() as b:
+                out = roads.lane_flow(f)
+        self.assertIsNotNone(held)
+        return f, out, b, mk
+
+    def test_transition_lane_flow_not_kept(self):
+        f, out, b, mk = self.lane_flow_of(True)
+        self.assertGreater(b.n, 0, f"lane flow {out} made on a neighbour of another lane build is not kept")
+        self.assertNotIn("_lane_flow", f.__dict__)
+        self.assertNotIn(mk, roads._FACTS_MEM)
+
+    def test_control_one_build_kept(self):
+        f, out, b, mk = self.lane_flow_of(False)
+        self.assertEqual((out, b.n), ([2], 0))
+        self.assertIn(mk, roads._FACTS_MEM)
+
+
+class SpansGeneration(unittest.TestCase):
+    """T10: _spans' own neighbours of another join generation: the spans are not kept under the owner's id."""
+
+    def spans(self, nb_joins, name):
+        own = features([[(-300, 20), (300, 20)]], ["residential"], subtypes=["road"])
+        nb = features([[(-300, 20), (300, 20)]], ["residential"], subtypes=["road"])
+        own.__dict__.update(_bnge_joins=("A", "A", None), _bnge_cell=(name, "roads", "A"))
+        nb.__dict__["_bnge_joins"] = nb_joins
+        with mock.patch.object(gradesep, "ON", True), mock.patch.object(gradesep, "_rows", lambda fr, lays: None), \
+                mock.patch.object(gradesep, "_neighbours", lambda md, key: [nb]), revisit.scope() as b:
+            mk = (own.__dict__["_bnge_cell"], "gradesep", gradesep.MODE, gradesep.VERSION, gradesep.ON,
+                  gradesep.TUNNELS, gradesep.racedig.ON)
+            self.addCleanup(roads._FACTS_MEM.pop, mk, None)
+            _spans, n = gradesep._spans_kept(None, KEY, own)
+        return n, b.n, mk in roads._FACTS_MEM
+
+    def test_mixed_neighbour_not_kept(self):
+        n, scoped, kept = self.spans(("B", "A", None), "tq503-k1")
+        self.assertGreater(n, 0)
+        self.assertGreater(scoped, 0)
+        self.assertFalse(kept, "the mixed spans not kept under A's id")
+
+    def test_same_generation_kept(self):
+        self.assertEqual(self.spans(("A", "A", None), "tq503-k2"), (0, 0, True))
 
 
 if __name__ == "__main__":

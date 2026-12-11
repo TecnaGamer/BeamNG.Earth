@@ -356,23 +356,6 @@ class MarkedLayer(Base):
         self.assertNotIn((str(key), "roads"), md._mem)
         self.assertEqual(md._cell_stats.get("short_drops"), 1)
 
-    def test_join_copy_shares_the_mark(self):
-        f = gk.east_layer(["x"])
-        md = mapdata.MapData.__new__(mapdata.MapData)
-        md._mem_lock, md._mem = threading.Lock(), {}
-        md._joins_due = lambda feats: True
-        md._rails = lambda key, layer, c: c.__dict__.__setitem__("_rails_built", 1)
-        md._lanes = md._drive = lambda key, layer, c: None
-        c = md._joined(mapcells.CellKey(14, 100, 100), "roads", f)
-        self.assertIsNot(c, f)
-        roads._mark(f.__dict__)                         # (marked after the copy)
-        self.assertTrue(roads._marked(c.__dict__), "the copy shares the source's mark")
-        with revisit.scope() as b:                      # (a making on the copy: ends "layer", faulted here)
-            with roads._making(c.__dict__) as mk:
-                pass
-        self.assertEqual(mk.reason, "layer")
-        self.assertGreater(b.n, 0)
-
 
 class RuleRowsJoinCopy(Base):
     """tq480 P1 a (Codex C1+ review): a join copy made while the owner waits for the lidar shares the Rows snapshot

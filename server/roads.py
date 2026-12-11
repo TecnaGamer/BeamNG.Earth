@@ -638,11 +638,11 @@ def _level_memo(feats, idx):
 # one assignment (the loaders) or grown with setdefault under _FACTS_LOCK while it is still the layer's snapshot (a
 # clean making's rows). A row made short of something (revisit: this thread's faults moved, a remembered miss's until,
 # the layer marked) never goes there: it goes to the layer's short side (_faulty), read back by the next reader only
-# with the fault replayed in ITS thread. A short put marks the layer (_mark: _bnge_short, a one-slot holder its join
-# copies share, mapdata._joined): no making on it ends clean again, no facts key is made through it (_fact_cell), and
-# the map data decodes it again once STAND_IN_S has passed (mapdata._layer_stale). Rows made on the layer's own lidar
-# rule go to the short side too, unmarked, and replay lidar (tq480 option C: a join copy shares the snapshot but not the
-# flag); only a loader's Rows(..., rule=True) shares rows built on the rule.
+# with the fault replayed in ITS thread. A short put marks the layer (_mark: _bnge_short, a one-slot holder; a published
+# layer is never joined or copied since tq503, mapdata rule G): no making on it ends clean again, no facts key is made
+# through it (_fact_cell), and the map data decodes it again once STAND_IN_S has passed (mapdata._layer_stale). Rows
+# made on the layer's own lidar rule go to the short side too, unmarked, and replay lidar (tq480 option C); only a
+# loader's Rows(..., rule=True) shares rows built on the rule.
 Rows = namedtuple("Rows", "raw rul lvl rule")
 _MISS = object()
 _ROWS_OK = (None,)                  # (making reasons whose rows are shared: clean only)

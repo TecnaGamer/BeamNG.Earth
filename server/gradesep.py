@@ -154,13 +154,22 @@ _POOL = None
 _POOL_LOCK = threading.Lock()
 
 
-def neighbours_hook(md, key):
+def _mixed(joins, lays):
+    """Fault the reader (revisit.fault(here=True)) when a layer of lays is of another join generation than joins (the
+    owner's _bnge_joins; None: not checked): two generations read together are not kept (tq456 D, tq503)."""
+    if joins is not None and any(f is not None and f.__dict__.get("_bnge_joins", joins) != joins for f in lays):
+        import revisit
+        revisit.fault(here=True)
+
+
+def neighbours_hook(md, key, joins=None):
     """The callable a cell's roads layer carries (roads.lane_flow): the roads layers of the eight cells round it
     (_neighbours), held weakly: handed back while the map data (or a caller) still has them, asked again once gone; a
     cell without one is not asked again. A plain list made every layer keep its neighbours alive, and those theirs, so
     no roads layer a server process decoded was ever freed by MapData's memory cap (GitHub #893: 270 cells driven three
     times at MEM_MB 192, 647 layers alive for the 175 it kept and 500 MB of private memory, still growing; now 180 for
-    180 and 241 MB, flat, in the same time)."""
+    180 and 241 MB, flat, in the same time). joins: the owner's join generation (mapdata._joins): a cell asked for whose
+    layer is of another (one held from before the run's builds changed) faults the reader."""
     lock = threading.Lock()
     keys = _neighbour_keys(key)
     names = [str(k) for k in keys]
@@ -184,10 +193,11 @@ def neighbours_hook(md, key):
                     refs[i] = weakref.ref(f) if f is not None else None
         # (a stand-in asked for, fresh or held, faults its reader on every read: its first taker's fault was the
         # pool task's, a held one had none; tq503 R1)
-        if any(f is not None and "_bnge_fallback" in f.__dict__ for i, f in enumerate(got)
-               if want is None or names[i] in want):
+        asked = [f for i, f in enumerate(got) if want is None or names[i] in want]
+        if any(f is not None and "_bnge_fallback" in f.__dict__ for f in asked):
             import revisit
             revisit.fault(here=True)
+        _mixed(joins, asked)
         return got
     run.names = names
     return run
@@ -304,6 +314,7 @@ def _spans(md, key, feats):
         log.debug("gradesep %s neighbours: %s: %s", key, type(e).__name__, e)
         revisit.fault()
         return {}
+    _mixed(feats.__dict__.get("_bnge_joins"), others)   # (its own neighbours too: not kept when mixed, tq503)
     lat_c, lon_c = key.center()
     import geodesy
     frame = geodesy.EnuFrame(lat_c, lon_c, 0.0)
