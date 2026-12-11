@@ -1572,13 +1572,29 @@ function M.tileHasGroup(t, g)
   end
   return has
 end
+-- No row reads: true when tile t certainly holds no item of group g (its cached answer, or g is not among the tile's
+-- group names: cached then). setGroupEnabled's refresh asks only this. Asking tileHasGroup there read every row of
+-- every tile for each changed group inside the settings callback, in one frame: the server's name lists carry rock
+-- and desert_rock for tiles with neither (Rocks toggle: 1,000 tiles of 1,000 rows, two million reads). A tile it
+-- cannot rule out is flagged as dev flagged every tile, its rows left to the budgeted pass (Codex, tq506 S4 P2).
+function M.tileLacksGroup(t, g)
+  local has = t.hasGroup and t.hasGroup[g]
+  if has ~= nil then return not has end
+  local names = t.groups or GROUPS
+  for i = 1, #names do
+    if names[i] == g then return false end
+  end
+  t.hasGroup = t.hasGroup or {}
+  t.hasGroup[g] = false
+  return true
+end
 function M.refresh(group)
   local multiple = type(group) == 'table'
   for _, t in pairs(tiles) do
     local matches = group == nil
     if multiple then
       for _, name in ipairs(group) do
-        if M.tileHasGroup(t, name) then matches = true; break end
+        if not M.tileLacksGroup(t, name) then matches = true; break end
       end
     elseif group then
       matches = M.tileHasGroup(t, group)

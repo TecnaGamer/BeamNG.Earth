@@ -1337,4 +1337,24 @@ do -- Refresh the tiles with changed groups, including an earlier index of a rep
   trees.clear()
 end
 
+do -- The Rocks toggle reads no rows in its callback: a tile whose names list rock is flagged, its rows left to the pass.
+  trees.clear()
+  local rows = {}
+  for i = 1, 200 do rows[i] = {2, i, 10, 0, 0, 1, 12, 0} end           -- (deciduous only; rock is only named)
+  trees.onRows(33, '0_0', rows, {'rock', 'desert_rock', 'deciduous'})
+  trees.onRows(33, '1_0', {{0, 10, 10, 0, 0, 1, 12, 0}}, {'conifer'})
+  local tiles = trees.debugTiles()
+  local a, b = tiles['33:0_0'], tiles['33:1_0']
+  local reads, real = 0, a.f
+  a.f = setmetatable({}, { __index = function(_, k) reads = reads + 1; return real[k] end })
+  T.check(trees.setGroupEnabled({'rock', 'desert_rock'}, false), 'rocks off')
+  a.f = real
+  T.check(reads == 0, 'the rocks callback reads no rows: ' .. reads)
+  T.check(a.pending == true and not b.pending, 'the tile naming rock is flagged, the one without is not')
+  for _ = 1, 30 do trees.update(33, { x = 128, y = 128 }) end
+  T.check(count() > 0 and not a.pending, 'the budgeted pass still runs the flagged tile')
+  trees.setGroupEnabled({'rock', 'desert_rock'}, true)
+  trees.clear()
+end
+
 T.done('test_trees')
