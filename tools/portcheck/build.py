@@ -27,6 +27,30 @@ place (Grader.prepare, the block's process: the fan-out's cells read from disk) 
 schedule's order. The same OUT layout (plancmp / factcmp against a one-process --stage-share off build); index.json's
 "fanout" holds each process's pid and times, the cells each stored and every plan or fact two processes made
 differently ("conflicts": a nonzero exit).
+
+--revisit live (with --fanout): the revisit cache is read and written as players have it (the work copy's, emptied
+before each place), not bypassed; the plans each process read from it are outputs too (index "kept"). Baked packs and
+decision archives stay off.
+
+--warm all|replan (with --fanout; revisit live; tq420 FINAL "again with warm revisit"): each place's schedule runs twice
+on the same work copy: a first pass fills the revisit cache (published as OUT/warm1: a cold build with the cache live),
+then a second pass in a fresh run plan folder reads it (published as OUT). all: everything the first pass kept is
+read (the fan-out's cells are skipped as plan_first skips a kept cell; the plans and facts are the ones served); replan:
+the first pass's plans of the place's plan_cells are hidden from the second (the fan-out plans them again with every
+other kept item warm: kept facts, the neighbours' plans from the cache).
+
+--script LAYER:short|ttl[:SECONDS] (with --fanout; revisit live; the C1 / slice C path): the first read of LAYER of one
+cell (--script-cell: an index into the place's plan_cells) in the whole run, by any process, answers a stand-in: the
+layer's coordinates moved ~1 m (other data, as a parquet cell standing in for the tiles' differs), with short: the
+server's stand-in mark (_bnge_fallback) and revisit.fault(here=True) in the reader's thread, as mapdata._cell_collect
+says a stand-in; ttl: revisit.expires(now + SECONDS) instead (an answer that holds for a while). Plans stored short
+are then planned again as the late pool does (blockworker.late_plan in a fresh process of the late run, at most
+RETRY_ROUNDS rounds), before the place's last process. The outputs must be the clean ones: any plan or fact that
+differs from a clean build, a short plan left, two complete versions of a plan that differ, or the scripted cell's plan
+stored complete by the process whose read was scripted ("kept short") is a finding. (ttl on a whole layer has no
+producer in the server: the stand-in object carries no mark of its expiry, so what another scope makes of it (a cell's
+road specs, kept in the revisit cache) is kept without one; such a difference shows in plancmp / factcmp only, not as a
+conflict.)
 """
 import argparse
 import json
@@ -41,6 +65,66 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pcommon  # noqa: E402
 
 PASSES = 2                  # (online: cells short of a download planned again in a second pass)
+RETRY_ROUNDS = 2            # (--script: rounds of late-pool retries of the plans stored short)
+SHIFT_DEG = 1e-5            # (--script: the stand-in's coordinates moved, ~1 m)
+SHIFT_M = 1.0
+# (the stand-in keeps the layer's identity and hooks, never the real layer's memos)
+STAND_IN_KEYS = ("_bnge_cell", "_bnge_gradesep", "_bnge_joins", "_bnge_neighbours")
+
+
+def parse_script(spec):
+    """--script LAYER:short|ttl[:SECONDS] as {"layer", "mode", "ttl"}."""
+    parts = spec.split(":")
+    if len(parts) not in (2, 3) or parts[1] not in ("short", "ttl") or not parts[0]:
+        raise ValueError(f"--script {spec!r}: LAYER:short|ttl[:SECONDS]")
+    return {"layer": parts[0], "mode": parts[1], "ttl": float(parts[2]) if len(parts) == 3 else 3600.0}
+
+
+def _claim_once(path):
+    """True for the one process (and thread) that makes the file at path first."""
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w") as f:
+        f.write(str(os.getpid()))
+    return True
+
+
+def stand_in(f, mode):
+    """A stand-in of decoded vector layer f: its features moved SHIFT_DEG / SHIFT_M (other data), its identity and
+    hooks kept (STAND_IN_KEYS), none of f's memos; short: marked as the server marks a stand-in (_bnge_fallback)."""
+    g = type(f)(f.layer, f.ids, f.kind, f.part_off, f.ring_off, f.coord_off, f.lonlat + SHIFT_DEG,
+                None if f.en is None else f.en + SHIFT_M, f.own, f.clipped, dict(f.attrs), dict(f.rules))
+    for k in STAND_IN_KEYS:
+        if k in f.__dict__:
+            g.__dict__[k] = f.__dict__[k]
+    if mode == "short":
+        g.__dict__["_bnge_fallback"] = time.monotonic()
+    return g
+
+
+def install_script(mapdata, revisit, cell, script, once, fired):
+    """--script in this process: MapData._cell_collect (cell() and cells()) hands the first reader in the run (once:
+    the run's marker file) of script["layer"] of cell a stand-in, saying so in the reader's thread: short,
+    revisit.fault(here=True) (as _cell_collect for a stand-in); ttl, revisit.expires. fired: filled with who and when."""
+    orig = mapdata.MapData._cell_collect
+    layer, mode = script["layer"], script["mode"]
+
+    def collect(self, state):
+        cd = orig(self, state)
+        f = cd.layers.get(layer)
+        if f is not None and "at" not in fired and str(state[0]) == cell and hasattr(f, "lonlat") and _claim_once(once):
+            import threading
+            cd.layers[layer] = stand_in(f, mode)
+            if mode == "short":
+                revisit.fault(here=True)
+            else:
+                revisit.expires(time.time() + script["ttl"])
+            fired.update(at=time.time(), thread=threading.current_thread().name, features=len(f))
+        return cd
+    mapdata.MapData._cell_collect = collect
+    return orig
 
 
 def _recording_store(orig_store, made):
@@ -82,24 +166,29 @@ def child(a):
     out_plans = os.path.join(a.out, "plans", name)
     out_facts = os.path.join(a.out, "facts", name)
     fan = os.path.join(a.out, "fanout", name)
-    if a.cell:          # (a fan-out cell's facts: merged by the place's last process)
-        out_facts = os.path.join(fan, _cell_name(a.cell), "facts")
+    who = a.cell or (f"retry{a.retry_round}:{a.retry}" if a.retry else "last")
+    whodir = _cell_name(a.cell) if a.cell else (f"retry{a.retry_round}-{_cell_name(a.retry)}" if a.retry else "last")
+    if a.cell or a.retry:   # (a fan-out cell's or a retry's facts: merged by the place's last process)
+        out_facts = os.path.join(fan, whodir, "facts")
     import shutil
     for d in (out_plans, out_facts):         # (an earlier build's items into this folder: never mixed in)
-        if a.cell and d == out_plans:
+        if (a.cell or a.retry) and d == out_plans:
             continue
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
 
-    # (nothing kept is read: every plan and fact made by this tree's code)
-    revisit.load = lambda *x, **k: None
-    revisit.has = lambda *x, **k: False
-    revisit.locate = lambda *x, **k: None
-    revisit.store = lambda *x, **k: None
-    roads._facts_load = lambda feats, kind, extra: None
+    live = a.revisit == "live"
+    if not live:        # (nothing kept is read: every plan and fact made by this tree's code)
+        revisit.load = lambda *x, **k: None
+        revisit.has = lambda *x, **k: False
+        revisit.locate = lambda *x, **k: None
+        revisit.store = lambda *x, **k: None
+        roads._facts_load = lambda feats, kind, extra: None
+    else:               # (the revisit cache as players have it; no baked pack nor decision archive)
+        roads._facts_baked = lambda feats, kind, extra: None
     plancache.PlanCache._baked = lambda self, key: None
     plancache.PlanCache._decided = lambda self, key: None
-    made = {}
+    made, kept, written, twice = {}, {}, {}, []
 
     orig_store = plancache.PlanCache.store
 
@@ -109,11 +198,46 @@ def child(a):
             return
         cell = _cell_name(cid[0])
         h = pcommon.sha(repr(extra).encode())[:10]
-        pcommon.write_json(os.path.join(out_facts, f"{kind}_{cell}_{h}.json"),
-                           {"kind": kind, "cell": str(cid[0]), "extra": repr(extra), "versions": cid[2],
-                            "data": data})
+        item = {"kind": kind, "cell": str(cid[0]), "extra": repr(extra), "versions": cid[2], "data": data}
+        fname = f"{kind}_{cell}_{h}.json"
+        digest = pcommon.sha(json.dumps(item, sort_keys=True).encode())
+        if written.setdefault(fname, digest) != digest:     # (this process gave one fact two values)
+            twice.append(fname)
+        pcommon.write_json(os.path.join(out_facts, fname), item)
     plancache.PlanCache.store = _recording_store(orig_store, made)
-    roads._facts_store = facts
+    if not live:
+        roads._facts_store = facts
+    else:               # (kept as players keep them, and noted; the facts read back from the cache are outputs too)
+        orig_fstore, orig_fload = roads._facts_store, roads._facts_load
+
+        def fstore(feats, kind, extra, data):
+            facts(feats, kind, extra, data)
+            return orig_fstore(feats, kind, extra, data)
+
+        def fload(feats, kind, extra):
+            got = orig_fload(feats, kind, extra)
+            if got is not None:
+                facts(feats, kind, extra, got)
+            return got
+        roads._facts_store, roads._facts_load = fstore, fload
+        orig_kept = plancache.PlanCache._kept
+
+        def kept_rec(self, key):
+            got = orig_kept(self, key)
+            if got is not None:
+                cell = "_".join(str(int(v)) for v in key)
+                data = got.getvalue()
+                path = os.path.join(fan, whodir, "kept", cell + ".npz")
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "wb") as fh:
+                    fh.write(data)
+                kept[cell] = [path, True, pcommon.sha(data)]
+            return got
+        plancache.PlanCache._kept = kept_rec
+    fired = {"cell": a.script_at} if a.script else {}
+    if a.script:
+        import mapdata
+        install_script(mapdata, revisit, a.script_at, parse_script(a.script), a.script_once, fired)
 
     if a.online:            # (the server's main process downloads the airports table; the workers read the copy)
         import airports as airportsmod
@@ -122,16 +246,36 @@ def child(a):
             airportsmod.Store(a.cache, netfetch.Fetcher(offline=False)).load()
         except Exception as ex:
             print(f"{name}: airports: {type(ex).__name__}: {ex}", flush=True)
-    bw.init(a.cache, not a.online, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    initargs = (a.cache, not a.online, True, True, True, True, None, logging.WARNING, True, True, 0, None, True)
+    (bw.init_late if a.retry else bw.init)(*initargs)      # (a retry: a process of the late pool, its own run)
     frame = geodesy.EnuFrame(place["lat"], place["lon"])
     h = float(place["plan_half_m"])
     la, lo, _ = frame.enu_to_geodetic(np.array([-h, h]), np.array([-h, h]), 0.0)
     keys = mapcells.cells_for_bbox(float(min(la)), float(min(lo)), float(max(la)), float(max(lo)))
     g, _ = bw._s.anchor(1, place["lat"], place["lon"])
     md = bw._s.md
+    if a.hide:          # (--warm replan: the first pass's plans of these cells not read from the cache)
+        _hide_plans(revisit, {g.shared._revisit_key(mapcells.CellKey(*(int(v) for v in c.split("/"))))
+                              for c in a.hide.split(",")})
     t0 = time.time()
+    extra = {"kept": kept, "twice": twice, "script": fired if a.script else None}
     if a.cell:
-        return _fan_cell(a, g, mapcells, made, fan, md, t0)
+        return _fan_cell(a, g, mapcells, made, fan, md, t0, extra)
+    if a.retry:
+        k = mapcells.CellKey(*(int(v) for v in a.retry.split("/")))
+        got = bw.late_plan(*k)
+        rec = _made_record(made, who, json.loads(json.dumps(md.versions(), sort_keys=True)), **extra)
+        rec.update(cell=a.retry, late_plan=got, start=t0, end=time.time())
+        pcommon.write_json(os.path.join(fan, whodir + ".json"), rec)
+        print(f"{a.places}: {who}: late_plan {got}, stored {sorted(rec['made'])}, {time.time() - t0:.1f} s", flush=True)
+        return 0
+
+    def make_facts(f):
+        for i in range(len(f)):
+            roads.level_ranges(f, i)
+        for lh in (False, True):
+            roads.road_specs(f, None, bw._s.widths, lh)
+            roads.road_specs(f, None, None, lh)
     road_features = {}
     for pass_ in range(PASSES if a.online else 1):
         for k in (keys[::-1] if a.fanout == "reverse" else keys):     # (the schedule's order: the block's process)
@@ -139,31 +283,42 @@ def child(a):
             LA, LO = np.meshgrid(np.linspace(s, n, 3), np.linspace(w, e, 3))
             try:
                 g.prepare(LA.ravel(), LO.ravel())
-                with revisit.scope() as inputs:
-                    f = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
-                if f is None or not inputs.complete or getattr(f, "_bnge_fallback", None) is not None:
+                for attempt in range(2 if a.script else 1):
+                    with revisit.scope() as inputs:
+                        f = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+                        short = (f is None or not inputs.complete
+                                 or getattr(f, "_bnge_fallback", None) is not None)
+                        if short and f is not None and a.script and not attempt:
+                            make_facts(f)       # (on the scripted answer, in its read's scope: kept by nothing)
+                    if not short:
+                        break
+                if short:
                     raise RuntimeError(f"missing or provisional road input for {k}")
                 road_features[str(k)] = len(f)
                 if len(f):
-                    for i in range(len(f)):
-                        roads.level_ranges(f, i)
-                    for lh in (False, True):
-                        roads.road_specs(f, None, bw._s.widths, lh)
-                        roads.road_specs(f, None, None, lh)
+                    make_facts(f)
             except Exception as ex:      # (a cell short of something: reported, the comparison shows it)
                 if not a.online or pass_ == PASSES - 1:
                     raise RuntimeError(f"{name}: failed to build cell {k}") from ex
                 print(f"{name}: cell {k}: {type(ex).__name__}: {ex}", flush=True)
+    if a.served_from:   # (--warm: every plan the first pass made, as the cache serves it now)
+        have = set(made) | {tuple(int(v) for v in c.split("_")) for c in kept}
+        for c in sorted(pcommon.read_json(a.served_from)["plans"]):
+            key = tuple(int(v) for v in c.split("_"))
+            if key not in have:
+                g.shared._kept(key)
     versions = json.loads(json.dumps(md.versions(), sort_keys=True))
     fanout = None
     if a.fanout:        # (each cell's process's stores and facts with this one's)
-        records = [_made_record(made, "last", versions)] + [pcommon.read_json(os.path.join(fan, f))
-                                                            for f in sorted(os.listdir(fan)) if f.endswith(".json")]
-        fanout = merge_fanout(records, fan, out_plans, out_facts)
+        records = [_made_record(made, "last", versions, **extra)] + [
+            pcommon.read_json(os.path.join(fan, f)) for f in sorted(os.listdir(fan)) if f.endswith(".json")]
+        fanout = merge_fanout(records, fan, out_plans, out_facts, retries=bool(a.script),
+                              script=_cell_name(a.script_at) if a.script else None)
         fanout["schedule"] = a.fanout
         fanout["run"] = pcommon.read_json(os.path.join(os.path.dirname(fan), name + ".schedule.json"))
         fanout["versions_differ"] = sorted(r["who"] for r in records if r["versions"] != versions)
         fanout["conflicts"] += [f"versions: {w}" for w in fanout["versions_differ"]]
+        fanout["revisit"] = a.revisit
         index = fanout.pop("index")
     else:
         index = {}
@@ -177,6 +332,10 @@ def child(a):
                 "stage_share": bool(plancache.STAGE_ON), **({"fanout": fanout} if fanout else {})}
     errors = pcommon.coverage_errors(manifest, place["plan_cells"])
     errors.extend(pcommon.missing_fact_cells(manifest["cells"], road_features, out_facts))
+    if a.script:        # (a short plan left after the retries: a finding, the build still published to compare)
+        left = [e for e in errors if e.endswith(": short plan")]
+        errors = [e for e in errors if e not in left]
+        fanout["conflicts"] += left
     if errors:
         raise RuntimeError(f"{name}: {errors[:5]}")
     pcommon.write_json(os.path.join(out_plans, "index.json"), manifest)
@@ -187,17 +346,34 @@ def child(a):
     return 3 if fanout and fanout["conflicts"] else 0
 
 
-def _made_record(made, who, versions):
-    """What one process stored in the run's plan folder: {cell: [path, complete, sha256 of the file then]}."""
+def _made_record(made, who, versions, kept=None, twice=None, script=None):
+    """What one process stored in the run's plan folder: {cell: [path, complete, sha256 of the file then]}; with the
+    revisit cache live also the plans it read from it (kept, same form), the facts it gave two values (twice) and
+    --script's firing in it (script: {cell, at, thread, features} once fired)."""
     got = {}
     for key, (path, complete) in sorted(made.items()):
         with open(path, "rb") as f:
             got["_".join(map(str, key))] = [path, bool(complete and not os.path.exists(path + ".short")),
                                             pcommon.sha(f.read())]
-    return {"who": who, "pid": os.getpid(), "versions": versions, "made": got}
+    return {"who": who, "pid": os.getpid(), "versions": versions, "made": got, "kept": dict(sorted((kept or {}).items())),
+            "twice": sorted(set(twice or ())), "script": script}
 
 
-def _fan_cell(a, g, mapcells, made, fan, md, t0):
+def _hide_plans(revisit, keys):
+    """--warm replan: the revisit cache's plans under keys (revisit keys) are not there for this process (has / load /
+    locate answer a miss); every other item as kept."""
+    keys = set(keys)
+    for name in ("has", "load", "locate"):
+        orig = getattr(revisit, name)
+
+        def hidden(cache_dir, kind, k, *x, _orig=orig, _miss=(False if name == "has" else None), **kw):
+            if kind == "plans" and k in keys:
+                return _miss
+            return _orig(cache_dir, kind, k, *x, **kw)
+        setattr(revisit, name, hidden)
+
+
+def _fan_cell(a, g, mapcells, made, fan, md, t0, extra):
     """A fan-out cell planned as blockworker.plan_first plans it (none: planned or being planned already)."""
     import contextlib
     import xproc
@@ -207,28 +383,49 @@ def _fan_cell(a, g, mapcells, made, fan, md, t0):
         urgent = getattr(getattr(g, "dem", None), "urgent", None)
         with xproc.favoured(), (urgent() if urgent is not None else contextlib.nullcontext()):
             g.store.planner_of_cell(k)._cell_plans(k)
-    rec = _made_record(made, a.cell, json.loads(json.dumps(md.versions(), sort_keys=True)))
+    rec = _made_record(made, a.cell, json.loads(json.dumps(md.versions(), sort_keys=True)), **extra)
     rec.update(cell=a.cell, skipped=skipped, start=t0, end=time.time())
     pcommon.write_json(os.path.join(fan, _cell_name(a.cell) + ".json"), rec)
     print(f"{a.places}: cell {a.cell}: {'skipped' if skipped else 'planned'}, stored {sorted(rec['made'])}, "
           f"{time.time() - t0:.1f} s", flush=True)
 
 
-def merge_fanout(records, fan, out_plans, out_facts):
-    """The fan-out's processes' plans (records: _made_record's) and facts (fan/<cell>/facts, beside the last process's
-    in out_facts) as one build's outputs; a cell or fact made by two processes with other bytes is a conflict."""
+def merge_fanout(records, fan, out_plans, out_facts, retries=False, script=None):
+    """The fan-out's processes' plans (records: _made_record's; the plans each stored, and the ones each read from the
+    revisit cache) and facts (fan/<who>/facts, beside the last process's in out_facts) as one build's outputs.
+    Conflicts: retries False, a cell or fact made by two processes with other bytes or other completeness; retries True
+    (--script: plans stored short, then planned again), two complete versions of a cell that differ (a short version
+    is not published while a complete one is there), the scripted cell's plan stored complete by the process whose read
+    was scripted (script: its cell name, "kept short"), and a fact one process gave two values ("twice")."""
     import shutil
-    index, by, conflicts = {}, {}, []
+    index, by, conflicts, versions = {}, {}, [], {}
     for r in records:
-        for cell, (path, complete, digest) in sorted(r["made"].items()):
-            if cell in by:
-                if by[cell][1] != digest or index[cell]["complete"] != complete:
-                    conflicts.append(f"plan {cell}: {by[cell][0]} and {r['who']} differ")
-                index[cell]["complete"] &= complete
-                continue
-            by[cell] = (r["who"], digest)
-            shutil.copyfile(path, os.path.join(out_plans, cell + ".npz"))
-            index[cell] = {"complete": complete}
+        for src in ("made", "kept"):
+            for cell, (path, complete, digest) in sorted((r.get(src) or {}).items()):
+                versions.setdefault(cell, []).append((r["who"] + (" (kept)" if src == "kept" else ""), path,
+                                                      bool(complete), digest))
+    for cell, vs in sorted(versions.items()):
+        if retries:
+            done = [v for v in vs if v[2]]
+            pick = (done or vs)[0]
+            for v in done[1:]:
+                if v[3] != pick[3]:
+                    conflicts.append(f"plan {cell}: {pick[0]} and {v[0]} differ (complete both)")
+        else:
+            pick = vs[0]
+            for v in vs[1:]:
+                if v[3] != pick[3] or v[2] != pick[2]:
+                    conflicts.append(f"plan {cell}: {pick[0]} and {v[0]} differ")
+        by[cell] = pick[0]
+        shutil.copyfile(pick[1], os.path.join(out_plans, cell + ".npz"))
+        index[cell] = {"complete": all(v[2] for v in vs) if not retries else pick[2]}
+        if retries:
+            index[cell]["versions"] = [[v[0], v[2], v[3][:12]] for v in vs]
+    for r in records:
+        sc = r.get("script") or {}
+        if script and sc.get("at") and (r.get("made") or {}).get(script, [None, False])[1]:
+            conflicts.append(f"kept short: {r['who']} stored {script} complete after its read of it was scripted")
+        conflicts += [f"fact {f}: {r['who']} gave it two values" for f in r.get("twice") or ()]
     with_facts = sorted(d for d in os.listdir(fan) if os.path.isdir(os.path.join(fan, d, "facts")))
     for d in with_facts:
         for f in sorted(os.listdir(os.path.join(fan, d, "facts"))):
@@ -237,9 +434,23 @@ def merge_fanout(records, fan, out_plans, out_facts):
                 shutil.copyfile(src, dst)
             elif pcommon.file_diff(src, dst):
                 conflicts.append(f"fact {f}: {d} and another process differ")
-    return {"index": index, "conflicts": conflicts,
+    fired = [dict(r["script"], who=r["who"]) for r in records if (r.get("script") or {}).get("at")]
+    return {"index": index, "conflicts": conflicts, "published_from": by,
             "stored_by": {r["who"]: sorted(r["made"]) for r in records},
-            "processes": [{k: r.get(k) for k in ("who", "pid", "skipped", "start", "end")} for r in records]}
+            "kept_by": {r["who"]: sorted(r.get("kept") or ()) for r in records if r.get("kept")},
+            **({"script_fired": fired} if script else {}),
+            "processes": [{k: r.get(k) for k in ("who", "pid", "skipped", "late_plan", "start", "end")}
+                          for r in records]}
+
+
+def short_cells(records):
+    """Cells the records hold only short versions of (stored short, none complete nor kept)."""
+    got = {}
+    for r in records:
+        for src in ("made", "kept"):
+            for cell, (_p, complete, _d) in (r.get(src) or {}).items():
+                got[cell] = got.get(cell, False) or bool(complete)
+    return sorted(c for c, ok in got.items() if not ok)
 
 
 def run_schedule(cells, schedule, cmd_of, jobs, log, env=None):
@@ -275,14 +486,37 @@ def main():
     ap.add_argument("--fanout", choices=("forward", "reverse", "parallel"),
                     help="each plan cell in a fresh process of its own, one run plan folder (offline; stages off)")
     ap.add_argument("--jobs", type=int, default=4, help="--fanout parallel: processes at once at most")
+    ap.add_argument("--revisit", choices=("off", "live"), default="off",
+                    help="--fanout: the revisit cache bypassed (default) or read and written as players have it")
+    ap.add_argument("--warm", choices=("all", "replan"),
+                    help="--fanout: a second pass reading what the first kept (replan: the plan cells planned again)")
+    ap.add_argument("--script", help="--fanout: LAYER:short|ttl[:SECONDS], the first read of LAYER of one cell a stand-in")
+    ap.add_argument("--script-cell", type=int, default=0, help="--script: the index of the cell in plan_cells")
     ap.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--cell", help=argparse.SUPPRESS)
     ap.add_argument("--run", help=argparse.SUPPRESS)
+    ap.add_argument("--retry", help=argparse.SUPPRESS)
+    ap.add_argument("--retry-round", type=int, default=0, help=argparse.SUPPRESS)
+    ap.add_argument("--script-at", help=argparse.SUPPRESS)
+    ap.add_argument("--script-once", help=argparse.SUPPRESS)
+    ap.add_argument("--hide", help=argparse.SUPPRESS)
+    ap.add_argument("--served-from", help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.fanout:
         if a.online or a.stage_share == "on":
             ap.error("--fanout is offline, with the road stages each process's own (players' default)")
         a.stage_share = "off"
+    if (a.warm or a.script) and not a.fanout:
+        ap.error("--warm and --script need --fanout")
+    if a.warm == "replan" and a.script:
+        ap.error("--warm replan with --script: the hidden plans would hide the retries' too")
+    if a.script:
+        try:
+            parse_script(a.script)
+        except ValueError as ex:
+            ap.error(str(ex))
+    if (a.warm or a.script) and not a.one:
+        a.revisit = "live"
     a.cache, a.out = os.path.abspath(os.path.expanduser(a.cache)), os.path.abspath(os.path.expanduser(a.out))
     a.server_dir = os.path.abspath(a.server_dir)
     pcommon.check_cache(a.cache)
@@ -303,6 +537,39 @@ def main():
         return build(a, stage)
 
 
+def _fan_pass(a, stage, name, place, cmd, log, t0, extra=()):
+    """One fan-out pass of place: the plan cells' processes in the schedule, with --script the late pool's retries of
+    the plans they stored short (at most RETRY_ROUNDS rounds), then the place's last process. Its CompletedProcess."""
+    cmd = cmd + ["--fanout", a.fanout, "--run", f"portcheck_fanout_{os.getpid()}_{int(time.time())}_{name}"] + list(extra)
+    fan = os.path.join(stage, "fanout", name)
+    cells = place["plan_cells"][::-1] if a.fanout == "reverse" else list(place["plan_cells"])
+    log.write(f"schedule {a.fanout}: {cells}{' ' + ' '.join(extra) if extra else ''}\n")
+    log.flush()
+    os.makedirs(fan)
+    done = run_schedule(cells, a.fanout, lambda c: cmd + ["--cell", c], a.jobs, log)
+    bad = [d["cell"] for d in done if d["rc"]]
+    times = [(d["cell"], d["pid"], round(d["end"] - d["start"], 1)) for d in done]
+    log.write(f"schedule {a.fanout}: {times}, {time.time() - t0:.1f} s\n")
+    log.flush()
+    for n in range(1, RETRY_ROUNDS + 1 if a.script else 1):
+        if bad:
+            break
+        records = [pcommon.read_json(os.path.join(fan, f)) for f in sorted(os.listdir(fan)) if f.endswith(".json")]
+        short = [c.replace("_", "/") for c in short_cells(records)]
+        if not short:
+            break
+        log.write(f"retry round {n}: {short}\n")
+        log.flush()
+        got = run_schedule(short, a.fanout, lambda c: cmd + ["--retry", c, "--retry-round", str(n)], a.jobs, log)
+        done += [dict(d, retry=n) for d in got]
+        bad = [d["cell"] for d in got if d["rc"]]
+    pcommon.write_json(os.path.join(stage, "fanout", name + ".schedule.json"), done)
+    if bad:
+        log.write(f"failed: {bad}\n")
+        return subprocess.CompletedProcess(cmd, 1)
+    return subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
+
+
 def build(a, stage):
     if a.online:
         os.makedirs(a.cache, exist_ok=True)
@@ -311,27 +578,44 @@ def build(a, stage):
         open(os.path.join(a.out, f"build-{name}.pending"), "w").close()
     work = a.cache if a.online else pcommon.work_copy(a.cache, os.path.join(stage, "work-cache"))
     failed = []
+    warm1 = os.path.join(a.out, "warm1")
     try:
         for name, place in selected:
             cmd = [sys.executable, os.path.abspath(__file__), "--one", "--places", name, "--cache", work, "--out",
                    stage, "--server-dir", a.server_dir] + (["--online"] if a.online else []) \
-                + (["--stage-share", a.stage_share] if a.stage_share else [])
+                + (["--stage-share", a.stage_share] if a.stage_share else []) + ["--revisit", a.revisit]
             t0 = time.time()
             with open(os.path.join(a.out, f"build-{name}.log"), "w") as log:
-                if a.fanout:        # (one run plan folder for the place's processes: the server's own run's)
-                    cmd += ["--fanout", a.fanout, "--run", f"portcheck_fanout_{os.getpid()}_{int(time.time())}_{name}"]
-                    cells = place["plan_cells"][::-1] if a.fanout == "reverse" else list(place["plan_cells"])
-                    log.write(f"schedule {a.fanout}: {cells}\n")
-                    log.flush()
-                    os.makedirs(os.path.join(stage, "fanout", name))
-                    done = run_schedule(cells, a.fanout, lambda c: cmd + ["--cell", c], a.jobs, log)
-                    pcommon.write_json(os.path.join(stage, "fanout", name + ".schedule.json"), done)
-                    bad = [d["cell"] for d in done if d["rc"]]
-                    times = [(d["cell"], d["pid"], round(d["end"] - d["start"], 1)) for d in done]
-                    log.write(f"schedule {a.fanout}: {times}, {time.time() - t0:.1f} s\n")
-                    log.flush()
-                r = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT) if not a.fanout or not bad else \
-                    subprocess.CompletedProcess(cmd, 1)
+                if not a.fanout:
+                    r = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
+                else:
+                    if a.revisit == "live":     # (each place from an empty revisit cache: what it keeps its own)
+                        import shutil
+                        shutil.rmtree(os.path.join(work, "revisit"), ignore_errors=True)
+                    script = []
+                    if a.script:
+                        script = ["--script", a.script, "--script-at", place["plan_cells"][a.script_cell],
+                                  "--script-once", os.path.join(stage, "fanout", name + ".script.once")]
+                    if a.warm:      # (pass 1: fills the revisit cache, published as OUT/warm1)
+                        log.write("warm pass 1\n")
+                        r = _fan_pass(a, stage, name, place, cmd, log, t0)
+                        if r.returncode not in (0, 3):
+                            failed.append(name)
+                            continue
+                        if r.returncode:
+                            failed.append(name + " (warm1)")
+                        pcommon.publish_place(stage, warm1, name, ("plans", "facts"))
+                        import shutil
+                        shutil.rmtree(os.path.join(stage, "fanout", name))
+                        os.remove(os.path.join(stage, "fanout", name + ".schedule.json"))
+                        log.write(f"warm pass 2 ({a.warm}), {time.time() - t0:.1f} s\n")
+                        log.flush()
+                        extra = ["--served-from", os.path.join(warm1, "plans", name, "index.json")] + script
+                        if a.warm == "replan":
+                            extra += ["--hide", ",".join(place["plan_cells"])]
+                        r = _fan_pass(a, stage, name, place, cmd, log, t0, extra)
+                    else:
+                        r = _fan_pass(a, stage, name, place, cmd, log, t0, script)
             with open(os.path.join(a.out, f"build-{name}.log")) as log:
                 last = [ln for ln in log.read().splitlines() if ln.startswith(name + ":")]
             print((last[-1] if last else f"{name}: no result (exit {r.returncode}, see build-{name}.log)")
@@ -349,6 +633,8 @@ def build(a, stage):
             shutil.rmtree(work, ignore_errors=True)
         else:       # (the fill's own plans run: derived, not part of the frozen inputs)
             pcommon.prune_derived(a.cache)
+    if failed:
+        print(f"failed or with conflicts: {failed}", flush=True)
     return 1 if failed else 0
 
 

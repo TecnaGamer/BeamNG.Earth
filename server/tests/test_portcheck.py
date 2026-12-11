@@ -358,15 +358,29 @@ if n:           # (parallel: every cell's process is up before any plans)
         time.sleep(0.01)
     together = len([f for f in os.listdir(fan) if f.endswith(".up")]) == n
 seen = len([f for f in os.listdir(run) if f.endswith(".npz")]) if os.environ.get("FAKE_ORDER_DEP") == "1" else 0
+retry = os.environ.get("FAKE_RETRY", "")          # (a late pool's retry: round n, a run folder of its own)
+if retry:
+    run += "_late"
+    os.makedirs(run, exist_ok=True)
+script, fired, complete = os.environ.get("FAKE_SCRIPT", ""), None, True
+if script == cell and build._claim_once(os.path.join(fan, "script.once")):
+    # (its first read of the cell's layer in the run answered a stand-in: other data; stored short as the server does,
+    # FAKE_KEEP_SHORT=1: stored complete, the bug the guard must show)
+    seen, fired = 0.5, {"cell": cell, "at": time.time()}
+    complete = os.environ.get("FAKE_KEEP_SHORT") == "1"
 path = os.path.join(run, name + ".npz")
 meta = np.frombuffer(json.dumps({"plans": [{"fid": "w1", "half": 3.5}]}).encode(), np.uint8)
 with open(path + ".tmp", "wb") as fh:
     np.savez(fh, meta=meta, z=np.array([1.0 + seen]), p_n=np.array([1], np.int64))
 os.replace(path + ".tmp", path)
-pcommon.write_json(os.path.join(fan, name, "facts", "ranges_14_9_9_0.json"), {"data": seen})
-rec = build._made_record({key: (path, True)}, cell, {"v": 1})
+if not complete:
+    open(path + ".short", "wb").close()
+who, whodir = (f"retry{retry}:{cell}", f"retry{retry}-{name}") if retry else (cell, name)
+if complete:
+    pcommon.write_json(os.path.join(fan, whodir, "facts", "ranges_14_9_9_0.json"), {"data": seen})
+rec = build._made_record({key: (path, True)}, who, {"v": 1}, script=fired or ({"cell": script} if script else None))
 rec.update(cell=cell, skipped=False, start=t0, together=together, end=time.time())
-pcommon.write_json(os.path.join(fan, name + ".json"), rec)
+pcommon.write_json(os.path.join(fan, whodir + ".json"), rec)
 """
 
 
@@ -376,7 +390,7 @@ class FanoutTest(Base):
     between schedules (plancmp) and its processes' facts conflict, an order-independent one is identical."""
     CELLS = ["14/1/1", "14/2/1", "14/1/2", "14/2/2"]
 
-    def schedule(self, out, schedule, dep):
+    def schedule(self, out, schedule, dep, script_env=None):
         stage = os.path.join(self.tmp, "stage-" + os.path.basename(out))
         run, fan = os.path.join(stage, "run"), os.path.join(stage, "fanout", "p")
         os.makedirs(run)
@@ -386,17 +400,27 @@ class FanoutTest(Base):
             f.write(FAKE_CELL)
         n = len(self.CELLS) if schedule == "parallel" else 0
         cells = self.CELLS[::-1] if schedule == "reverse" else list(self.CELLS)
-        env = dict(os.environ, FAKE_ORDER_DEP="1" if dep else "0")
+        env = dict(os.environ, FAKE_ORDER_DEP="1" if dep else "0", **(script_env or {}))
+
+        def cmd(c):
+            return [sys.executable, script, c, run, fan, str(n), str(ROOT / "tools" / "portcheck")]
         with open(os.path.join(self.tmp, "log"), "a") as log:
-            done = build.run_schedule(cells, schedule, lambda c: [sys.executable, script, c, run, fan, str(n),
-                                                                  str(ROOT / "tools" / "portcheck")],
-                                      len(self.CELLS), log, env=env)
-        self.assertEqual([d["rc"] for d in done], [0] * len(cells))
-        recs = [pcommon.read_json(os.path.join(fan, build._cell_name(c) + ".json")) for c in cells]
+            done = build.run_schedule(cells, schedule, cmd, len(self.CELLS), log, env=env)
+            self.assertEqual([d["rc"] for d in done], [0] * len(cells))
+            recs = [pcommon.read_json(os.path.join(fan, build._cell_name(c) + ".json")) for c in cells]
+            for rnd in range(1, build.RETRY_ROUNDS + 1 if script_env else 1):    # (as build._fan_pass)
+                short = [c.replace("_", "/") for c in build.short_cells(recs)]
+                if not short:
+                    break
+                got = build.run_schedule(short, schedule, cmd, len(self.CELLS), log, env=dict(env, FAKE_RETRY=str(rnd)))
+                self.assertEqual([d["rc"] for d in got], [0] * len(short))
+                done += got
+                recs += [pcommon.read_json(os.path.join(fan, f"retry{rnd}-{build._cell_name(c)}.json")) for c in short]
         out_plans, out_facts = os.path.join(out, "plans", "p"), os.path.join(out, "facts", "p")
         os.makedirs(out_plans)
         os.makedirs(out_facts)
-        got = build.merge_fanout(recs, fan, out_plans, out_facts)
+        sc = (script_env or {}).get("FAKE_SCRIPT")
+        got = build.merge_fanout(recs, fan, out_plans, out_facts, retries=bool(sc), script=sc and build._cell_name(sc))
         pcommon.write_json(os.path.join(out_plans, "index.json"), {"cells": self.CELLS, "plans": got["index"],
                                                                          "road_features": dict.fromkeys(self.CELLS, 0)})
         return done, recs, got
@@ -431,6 +455,133 @@ class FanoutTest(Base):
         self.assertIn("z: 1 of 1 values differ", out)
         self.assertTrue(got["conflicts"] and all(c.startswith("fact ranges_14_9_9_0.json") for c in got["conflicts"]),
                         got["conflicts"])
+
+    def test_script_short_retried(self):
+        """--script's stand-in: the firer stores its plan short, the late pool's retry plans it again clean: the
+        merged build is the clean one (no conflicts, plancmp / factcmp 0 against a clean forward build) in every
+        schedule; a firer that keeps the stand-in's plan as complete is a "kept short" conflict and plancmp shows it."""
+        self.schedule(os.path.join(self.tmp, "clean"), "forward", False)
+        sc = self.CELLS[1]
+        for schedule in ("forward", "reverse", "parallel"):
+            out = os.path.join(self.tmp, "s-" + schedule)
+            done, recs, got = self.schedule(out, schedule, False, {"FAKE_SCRIPT": sc})
+            fired = [r for r in recs if (r.get("script") or {}).get("at")]
+            self.assertEqual([r["who"] for r in fired], [sc], "the hook fires once, in the scripted cell's process")
+            self.assertEqual([d["cell"] for d in done[len(self.CELLS):]], [sc], "one retry, of the short plan")
+            self.assertEqual(got["conflicts"], [], schedule)
+            self.assertEqual(got["published_from"][build._cell_name(sc)], f"retry1:{sc}")
+            self.assertTrue(all(v["complete"] for v in got["index"].values()))
+            for tool in (plancmp, factcmp):
+                self.assertEqual(quiet(tool.main, [os.path.join(self.tmp, "clean"), out, "--places", "p"])[0], 0,
+                                 (schedule, tool.__name__))
+        out = os.path.join(self.tmp, "kept")
+        done, recs, got = self.schedule(out, "forward", False, {"FAKE_SCRIPT": sc, "FAKE_KEEP_SHORT": "1"})
+        self.assertEqual(len(done), len(self.CELLS), "nothing stored short: no retry")
+        self.assertIn(f"kept short: {sc} stored {build._cell_name(sc)} complete after its read of it was scripted",
+                      got["conflicts"])
+        code, text = quiet(plancmp.main, [os.path.join(self.tmp, "clean"), out, "--places", "p"])
+        self.assertEqual(code, 1, text)
+
+    def test_merge_retries(self):
+        """merge_fanout(retries=True): the first complete version published, a short one never while a complete one
+        is there; two complete versions that differ are a conflict, a cell with only short versions stays short."""
+        fan, op, of = (os.path.join(self.tmp, d) for d in ("fan", "op", "of"))
+        for d in (fan, op, of):
+            os.makedirs(d)
+        files = {}
+        for n in ("a", "b", "c"):
+            files[n] = os.path.join(self.tmp, n + ".npz")
+            with open(files[n], "wb") as fh:
+                fh.write(n.encode())
+        recs = [{"who": "x", "made": {"1_1_1": [files["a"], False, "A"], "1_1_2": [files["a"], False, "A"]}},
+                {"who": "y", "made": {"1_1_1": [files["b"], True, "B"]}, "kept": {"1_1_3": [files["b"], True, "B"]}},
+                {"who": "z", "made": {"1_1_3": [files["c"], True, "C"]}, "twice": ["f.json"]}]
+        got = build.merge_fanout(recs, fan, op, of, retries=True)
+        self.assertEqual(got["published_from"], {"1_1_1": "y", "1_1_2": "x", "1_1_3": "y (kept)"})
+        self.assertEqual({c: v["complete"] for c, v in got["index"].items()},
+                         {"1_1_1": True, "1_1_2": False, "1_1_3": True})
+        self.assertEqual(got["conflicts"], ["plan 1_1_3: y (kept) and z differ (complete both)",
+                                            "fact f.json: z gave it two values"])
+        self.assertEqual(build.short_cells(recs), ["1_1_2"])
+        got = build.merge_fanout(recs[:2], fan, op, of)          # (no retries: other completeness is a conflict)
+        self.assertEqual(got["conflicts"], ["plan 1_1_1: x and y differ"])
+
+
+class ScriptHookTest(Base):
+    """build.install_script: the first read of the layer of the scripted cell in the whole run (a marker file) answers a
+    moved stand-in and says so in the reader's thread; other cells, later reads and other processes' hooks untouched."""
+
+    def features(self):
+        import mapgeom
+        f = mapgeom.Features(layer="roads", ids=np.array(["w1"]), kind=np.array([2], np.uint8),
+                             part_off=np.array([0, 1]), ring_off=np.array([0, 1]), coord_off=np.array([0, 2]),
+                             lonlat=np.array([[1.0, 2.0], [1.001, 2.0]]), en=np.array([[0.0, 0.0], [100.0, 0.0]]))
+        f.__dict__["_bnge_cell"] = ("14/1/1", "roads", "{}")
+        f.__dict__["_memo"] = "the real layer's"
+        return f
+
+    def fake(self, f):
+        import types
+
+        class MD:
+            def _cell_collect(self, state):
+                return types.SimpleNamespace(layers={"roads": f})
+        return types.SimpleNamespace(MapData=MD)
+
+    def test_short_once(self):
+        import revisit
+        f = self.features()
+        md = self.fake(f)
+        once = os.path.join(self.tmp, "once")
+        fired = {"cell": "14/1/1"}
+        build.install_script(md, revisit, "14/1/1", build.parse_script("roads:short"), once, fired)
+        m = md.MapData()
+        n0 = revisit.thread_faults()
+        with revisit.scope() as b:
+            self.assertIs(m._cell_collect(("14/2/1",)).layers["roads"], f, "another cell untouched")
+            g = m._cell_collect(("14/1/1",)).layers["roads"]
+            self.assertFalse(b.complete)
+        self.assertEqual(revisit.thread_faults(), n0 + 1)
+        self.assertIsNot(g, f)
+        np.testing.assert_array_equal(g.lonlat, f.lonlat + build.SHIFT_DEG)
+        np.testing.assert_array_equal(g.en, f.en + build.SHIFT_M)
+        self.assertIsNotNone(g.__dict__.get("_bnge_fallback"))
+        self.assertEqual(g.__dict__["_bnge_cell"], f.__dict__["_bnge_cell"])
+        self.assertNotIn("_memo", g.__dict__)
+        self.assertNotIn("_bnge_fallback", f.__dict__)
+        self.assertEqual((fired["cell"], fired["features"]), ("14/1/1", 1))
+        with revisit.scope() as b:
+            self.assertIs(m._cell_collect(("14/1/1",)).layers["roads"], f, "fires once")
+            self.assertTrue(b.complete)
+        md2 = self.fake(f)      # (another process of the run: the marker is there)
+        fired2 = {}
+        build.install_script(md2, revisit, "14/1/1", build.parse_script("roads:short"), once, fired2)
+        self.assertIs(md2.MapData()._cell_collect(("14/1/1",)).layers["roads"], f)
+        self.assertEqual(fired2, {})
+        self.assertEqual(revisit.thread_faults(), n0 + 1)
+
+    def test_ttl(self):
+        import time
+        import revisit
+        f = self.features()
+        md = self.fake(f)
+        fired = {}
+        build.install_script(md, revisit, "14/1/1", build.parse_script("roads:ttl:60"), os.path.join(self.tmp, "o"),
+                             fired)
+        n0 = revisit.thread_faults()
+        with revisit.scope() as b:
+            g = md.MapData()._cell_collect(("14/1/1",)).layers["roads"]
+            self.assertTrue(b.kept_until()[0])
+            self.assertAlmostEqual(b.until, time.time() + 60, delta=5)
+        self.assertEqual(revisit.thread_faults(), n0)
+        self.assertIsNot(g, f)
+        self.assertNotIn("_bnge_fallback", g.__dict__)
+
+    def test_parse(self):
+        self.assertEqual(build.parse_script("roads:ttl:5"), {"layer": "roads", "mode": "ttl", "ttl": 5.0})
+        for bad in ("roads", "roads:long", ":short", "a:short:1:2"):
+            with self.assertRaises(ValueError):
+                build.parse_script(bad)
 
 
 if __name__ == "__main__":
