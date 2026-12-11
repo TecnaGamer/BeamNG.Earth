@@ -681,9 +681,25 @@ def start_snapshot(environ=None):
     return d if isinstance(d, dict) else {}
 
 
+# The settings page's "Borrow game cores when behind" (GitHub #1643, tq498; on by default: as before): off, the server
+# lends itself none of the game's cores, neither the teleport's half boost (earthd --load-boost off, start_cores) nor
+# the catch-up lend while a driving player is behind (LEND_ENV=0, apply_player_settings). Full priority loading
+# (teleportPriority, full_split) is a choice of its own and stays as it is
+LEND_KEY = "serverBorrowCores"
+LEND_ENV = "BNGE_CATCHUP_LEND"          # (earthd.CATCHUP_LEND_SHARE: the catch-up's share of the game's cores, 0 none)
+
+
+def lends(d):
+    """The settings page's "Borrow game cores when behind" of a settings file's dict: False only for an off by the one
+    grammar of saved values (experimental.saved_bool: false, "false", 0); anything else, a file without the key (one
+    from before the setting) or no file, True: the default, as before."""
+    from experimental import saved_bool
+    return not isinstance(d, dict) or saved_bool(d.get(LEND_KEY)) is not False
+
+
 def player_settings(user_dir, d=None):
-    """{"cores": n, "priority": "normal", "models3dmr": False} of the player's choices on the settings page (absent:
-    "auto" / "low" / on, or no settings file). d: the file as settings_file read it (earthd.start_cores: one read for
+    """{"cores": n, "priority": "normal", "models3dmr": False, "lend": False} of the player's choices on the settings
+    page (absent: "auto" / "low" / on, or no settings file). d: the file as settings_file read it (earthd.start_cores: one read for
     the split and the restart page's start-time view), else it is read now."""
     out = {}
     if d is None:
@@ -722,6 +738,8 @@ def player_settings(user_dir, d=None):
         out["teleport_full"] = env == "1"
     if saved_bool(d.get("models3dmr")) is False:
         out["models3dmr"] = False
+    if not lends(d):
+        out["lend"] = False
     ram = d.get("maxRamGb")                    # the settings page's Max RAM for BeamNG.Earth (budget.SETTING_ENV)
     ram = ram if isinstance(ram, str) else "auto"   # (an enum of strings in the mod: the number 4 is not "4")
     try:
@@ -742,8 +760,9 @@ def player_settings(user_dir, d=None):
 def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
     """The settings page's choices (player_settings) applied where the player set nothing by hand: the cores as
     BNGE_SERVER_CORES in environ (default os.environ; split reads it), the core type as BNGE_SERVER_CORE_CLASS, "normal" priority as niceness 0 when nice is
-    still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled). Returns (the
-    niceness to use, [what changed] for the log)."""
+    still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled), no game cores
+    borrowed as LEND_ENV=0 (earthd.CATCHUP_LEND_SHARE; earthd.start_cores turns --load-boost off for it too). Returns
+    (the niceness to use, [what changed] for the log)."""
     environ = os.environ if environ is None else environ
     chosen, notes = player_settings(user_dir, d), []
     if chosen.get("cores") and not environ.get("BNGE_SERVER_CORES"):
@@ -761,6 +780,10 @@ def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
     if chosen.get("models3dmr") is False and not environ.get("BNE_3DMR"):
         environ["BNE_3DMR"] = "off"            # (threedmr.enabled; the worker processes inherit it)
         notes.append("no 3dmr.eu models")
+    if chosen.get("lend") is False:
+        if not environ.get(LEND_ENV):
+            environ[LEND_ENV] = "0"             # (no catch-up lend; read by earthd after this, start_cores)
+        notes.append("no game cores borrowed")
     return nice, notes
 
 # --- the split, put on the whole server process once at its start (tq259) ----------------------------------------------

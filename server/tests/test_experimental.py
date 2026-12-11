@@ -206,6 +206,8 @@ class ChoiceTest(unittest.TestCase):
                 self.assertEqual(ps.get("priority", "low"), view["serverPriority"])
                 self.assertEqual(ps.get("core_class", "auto"), view["serverCoreClass"])
                 self.assertEqual(ps.get("models3dmr", True), view["models3dmr"])
+                self.assertEqual(ps.get("lend", True), view["serverBorrowCores"])
+                self.assertEqual(cpupin.lends(d), view["serverBorrowCores"])
                 self.assertEqual(ps.get("ground_square", "1"), view["groundGrid"])
 
     def test_saved_value_grammar(self):

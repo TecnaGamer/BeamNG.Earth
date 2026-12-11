@@ -542,6 +542,24 @@ do
   T.check(on.models3dmr, 'models3dmr on the settings page')
 end
 
+-- "Borrow game cores when behind" (GitHub #1643): on the page, on by default (= as before), a restart setting (server
+-- cpupin.player_settings reads it when it starts); a value outside the grammar keeps the default
+do
+  local st = require('beamngEarth/settings')
+  local s = st.SCHEMA.serverBorrowCores
+  T.check(s and s.kind == 'bool' and s.default == true, 'serverBorrowCores: on by default')
+  T.check(st.defaults().serverBorrowCores == true, 'serverBorrowCores: in the defaults')
+  local on, restart = {}, {}
+  for _, k in ipairs(st.ORDER) do on[k] = true end
+  for _, k in ipairs(st.RESTART_KEYS) do restart[k] = true end
+  T.check(on.serverBorrowCores and not st.HIDDEN.serverBorrowCores, 'serverBorrowCores on the settings page')
+  T.check(restart.serverBorrowCores, 'serverBorrowCores needs a server restart')
+  T.check(st.validate('serverBorrowCores', false) == false and st.validate('serverBorrowCores', 'false') == false
+    and st.validate('serverBorrowCores', 0) == false, 'serverBorrowCores: off by the grammar')
+  T.check(st.validate('serverBorrowCores', 'no') == nil and st.validate('serverBorrowCores', '0') == nil
+    and st.validate('serverBorrowCores', 2) == nil, 'serverBorrowCores: other values refused (the default kept)')
+end
+
 -- the map holds off the car's controls (the user, 2026-10-21: the controller drove the car behind the map): the stock
 -- groups and every driving action by name
 do

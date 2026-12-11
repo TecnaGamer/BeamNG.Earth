@@ -9268,7 +9268,15 @@ BAKE_FETCH = os.environ.get("BNGE_BAKE_FETCH", "off") == "on"   # the data repo'
 # there are any (the user, 2026-11-02: no cloud baking while world gen changes daily; local packs, BeamMP servers, later)
 CATCHUP_MORE_S = 10.0       # s behind all along before the catch-up boost lends half the game's cores
 HOLD_BOOST_CALM_S = 2.0     # s after an edge hold ends before its boost does (Connection.hold_boost)
-CATCHUP_LEND_SHARE = float(os.environ.get("BNGE_CATCHUP_LEND", "0.25"))     # of the game's cores (cpupin.boosted)
+
+
+def _catchup_lend_share(environ):
+    """The catch-up's share of the game's cores (cpupin.boosted) by BNGE_CATCHUP_LEND (0: none; the settings page's
+    "Borrow game cores when behind" off sets it, cpupin.apply_player_settings)."""
+    return float(environ.get("BNGE_CATCHUP_LEND", "0.25"))
+
+
+CATCHUP_LEND_SHARE = _catchup_lend_share(os.environ)  # (read again at the start: start_cores, after the page's choice)
 CATCHUP_LEND_AT_NORMAL = os.environ.get("BNGE_CATCHUP_LEND_NORMAL", "0") == "1"   # ... also at normal priority
 BELOW_GAME = True               # (main: the server below the game's priority, --nice > 0; tests: as by default)
 CATCHUP_MIN_MS = 8.0        # m/s: only while driving (a parked player's work waits as before)
@@ -14033,12 +14041,8 @@ async def main_async(args, restart=None):
     memwatchmod.start()
     if jobtrace.ON:     # (BNGE_JOBTRACE: this process's memory census, a "mem" record every jobtrace.CENSUS_S)
         jobtrace.census_start(server)
-    server.boost_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus)
-                         if getattr(args, "load_boost", "on") == "on" else None)
-    # (a driving player's catch-up lends less: half the game's cores for the whole of a 150 mph drive took its frame
-    # rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02)
-    server.catchup_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus, CATCHUP_LEND_SHARE)
-                           if server.boost_cpus else None) or server.boost_cpus
+    server.boost_cpus, server.catchup_cpus = lend_sets(getattr(args, "load_boost", "on"), server.server_cpus,
+                                                       server.game_cpus)
 
     async def net_log():
         while True:
@@ -14554,6 +14558,16 @@ def fast_pool_size(cpus=None, gb=None, free=None):
     return max(2, min(FAST_POOL_MAX, cpus - FAST_POOL_KEEP, int(gb / FAST_POOL_GB), by_free))
 
 
+def lend_sets(load_boost, server_cpus, game_cpus):
+    """(the teleport's boost set, the catch-up's set) of the game's cores the server may borrow (cpupin.boosted), both
+    None with --load-boost off (also the settings page's "Borrow game cores when behind" off: start_cores) or nothing
+    to lend. The catch-up lends less (CATCHUP_LEND_SHARE): half the game's cores for the whole of a 150 mph drive
+    took its frame rate from ~52 to ~40 fps, nyc_speed.py 2026-11-02."""
+    boost = cpupin.boosted(server_cpus, game_cpus) if load_boost == "on" else None
+    catchup = (cpupin.boosted(server_cpus, game_cpus, CATCHUP_LEND_SHARE) if boost else None) or boost
+    return boost, catchup
+
+
 def START_GUARD():
     """Started right after start_cores (launcher.run_server sets it: the packaged app's parent watch, a thread)."""
 
@@ -14572,6 +14586,7 @@ def start_cores(args):
     (tq259: cpupin.start_split puts the split on the whole process; a thread already running would keep every CPU).
     Logs nothing (the log is not set up yet): run() says what was chosen (args.chosen, args.settings_error,
     args.cpu_split and cpupin.describe())."""
+    global CATCHUP_LEND_SHARE
     if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
         import budget as _b
         os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
@@ -14593,7 +14608,9 @@ def start_cores(args):
         # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
         args.hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
                                      ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
-                                     ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE))
+                                     ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE),
+                                     (cpupin.LEND_KEY, os.environ.get(cpupin.LEND_ENV)
+                                      or getattr(args, "load_boost", "on") != "on"))
                      if on]
         # (the file read once: the split and the restart page's start-time view, srvrestart.start_view, see one read;
         # under a supervisor its read, passed in cpupin.SNAPSHOT_ENV ({} of a failed one too), and no read here: one
@@ -14602,6 +14619,11 @@ def start_cores(args):
         os.environ.pop(cpupin.SNAPSHOT_ENV, None)       # (this start's alone: never inherited by what it starts)
         args.settings_file = cpupin.settings_file(args.user_dir) if snap is None else snap
         args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file)
+        # ("Borrow game cores when behind" off, GitHub #1643: no teleport boost either, as --load-boost off; the
+        # catch-up's share as apply_player_settings left it, LEND_ENV=0 unless set by hand. Read once, here)
+        if not cpupin.lends(args.settings_file):
+            args.load_boost = "off"
+        CATCHUP_LEND_SHARE = _catchup_lend_share(os.environ)
     except Exception as e:          # (the defaults then)
         args.settings_error = e
     args.cpu_split = cpupin.NO_SPLIT

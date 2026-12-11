@@ -4,6 +4,9 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- A setting "Borrow game cores when behind" (Performance page; on by default, as before) lets players stop the world server from borrowing the game's CPU cores on top of its own core count, after a teleport or while driving with the world behind (GitHub #1643). Turning it off may keep the game smoother on busy CPUs but may make the world load more slowly, mostly at high speed; it takes effect when the world server restarts. Full priority loading is a separate setting and works as before. Not yet tested in a game.
+
 ### Improved
 - World generation may be faster on repeat reads of the same map data, for machines with about 14 GB of RAM or more (measured on a Steam Deck and a PC): the server now keeps more decoded map data in each process, using up to about 224 MB more memory per server process for it (we saw no rise in the main process in our tests). In our Paris test on a Steam Deck and on a PC, the first minutes of a new place settled about 40% sooner; it is not measured on every machine, and with the automatic memory setting, machines with less than 14 GB are unchanged. The first visit after updating rebuilds already cached areas once.
 - Low-memory machines on the compact small tier now schedule their shared road processes by job type, so they should receive roads and trees sooner and distant buildings later. The Paris baseline run was measured before this change; the change itself is not yet measured.
