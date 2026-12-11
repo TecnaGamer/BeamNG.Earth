@@ -5,6 +5,8 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **Smooth ground swaps** under Graphics (off by default) pauses nearby terrain shadows for one frame during eligible swaps. This may reduce hitches. Hills may briefly look brighter in low sun. Requires **Ground shadows**. Not yet tested in a game.
+- **Use available RAM** under Max RAM for BeamNG.Earth adjusts the server's memory limit as system memory changes. It budgets for the game and operating system and falls back to Auto when available memory cannot be read. Auto remains the default.
 - A setting "Borrow game cores when behind" (Performance page; on by default, as before) lets players stop the world server from borrowing the game's CPU cores on top of its own core count, after a teleport or while driving with the world behind (GitHub #1643). Turning it off may keep the game smoother on busy CPUs but may make the world load more slowly, mostly at high speed; it takes effect when the world server restarts. Full priority loading is a separate setting and works as before. Not yet tested in a game.
 
 ### Improved

@@ -116,6 +116,7 @@ def tasks_per_child():
 # ceilings by it (desktop_sizes), and the watchdog that holds the server to it (memwatch.py). LIMIT_MB: this process's
 # (apply()); 0 while the RAM is unknown and the setting Auto (no limit, the desktop sizes, as before).
 SETTING_ENV = "BNGE_MAX_RAM_GB"
+AVAILABLE_RAM = -1.0       # size the live limit by host memory available to the server
 LIMIT_MB = 0.0
 OVER = False                # (memwatch.py: the server over its limit; no far-tile burst processes start)
 # (memwatch.py, each check: the server at or over the limit in force for two checks running, until it is 3 % under it
@@ -130,16 +131,20 @@ ROOM_MB = None
 POOL_MB = {}
 
 
-def setting_gb():
-    """The player's Max RAM in GB (2^30 bytes) from SETTING_ENV; 0.0 for Auto (unset, "auto", 0 or unreadable)."""
-    v = os.environ.get(SETTING_ENV, "").strip().lower()
-    if v in ("", "auto"):
-        return 0.0
+def parse_ram_setting(value):
+    """Parse a fixed GiB limit, Auto (0), or Use available RAM (-1)."""
+    if isinstance(value, str) and value.strip().lower() == "available":
+        return AVAILABLE_RAM
     try:
-        x = float(v)
-    except ValueError:
+        gb = float(value)
+    except (TypeError, ValueError, OverflowError):
         return 0.0
-    return x if 0 < x < 1e6 else 0.0
+    return gb if gb == AVAILABLE_RAM or 0 < gb < 1e6 else 0.0
+
+
+def setting_gb():
+    """The player's Max RAM choice from the environment inherited by the workers."""
+    return parse_ram_setting(os.environ.get(SETTING_ENV))
 
 
 def total_mb(gb=None):
@@ -150,12 +155,15 @@ def total_mb(gb=None):
 
 def limit_mb(gb=None, setting=None):
     """The whole server's RAM limit in MB for RAM gb (None: this machine's) and the setting in GB (None: SETTING_ENV;
-    0: Auto); 0.0 when the RAM is unknown and the setting Auto."""
+    0: Auto; -1: Use available RAM). Auto returns zero when the machine's RAM is unknown."""
     setting = setting_gb() if setting is None else setting
     mb = total_mb(gb)
     if not mb and not setting:
         return 0.0
     import fast
+    if setting == AVAILABLE_RAM:
+        # Desktop sizes follow the native hardware ceiling. Smaller machines keep their Auto sizes.
+        setting = mb / 1024.0 if mb >= total_mb(SMALL_GB) else 0.0
     return float(fast.ram_limit_mb(setting, mb))
 
 

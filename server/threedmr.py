@@ -41,7 +41,7 @@ import subprocess
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 
 import numpy as np
 import dmath
@@ -554,6 +554,14 @@ def _latlon_dist_m(lat1, lon1, lat2, lon2):
     return math.hypot(de, dn)
 
 
+# Each road tile checks the region's models, even if none of them belong to that tile. Reuse recently resolved tagged
+# positions in this worker. API and description fallbacks are left uncached so an OSM lookup can still correct them.
+POSITION_MEMO_SIZE = 256
+POSITION_MEMO_TTL_S = 300.0
+_position_memo = OrderedDict()
+_position_lock = threading.Lock()
+
+
 def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False):
     """(lat, lon, corrected, source) of a model, in order: POSITION_OVERRIDES (source "override", level 1, no
     network - the model's own api AND desc data are both wrong, so neither is worth even fetching); else
@@ -579,16 +587,31 @@ def model_position(model_id, cache_dir, iface=None, timeout=30.0, offline=False)
     if fix is not None:
         flat, flon = fix
         return flat, flon, True, "fix"
+    key = None
+    if not os.environ.get(NO_REPOSITION_ENV):
+        key = (os.fspath(cache_dir), model_id)
+        with _position_lock:
+            hit = _position_memo.get(key)
+            if hit is not None and time.monotonic() < hit[0]:
+                _position_memo.move_to_end(key)
+                return hit[1]
     info = model_info(model_id, cache_dir, iface=iface, timeout=timeout)
     lat, lon = float(info["lat"]), float(info["lon"])
     poly = osm_polygon_position(lat, lon, model_id, cache_dir, iface=iface, timeout=timeout, offline=offline)
     if poly is not None:
         plat, plon = poly
+        position = (plat, plon, True, "osm")
+        if key is not None:
+            with _position_lock:
+                _position_memo[key] = (time.monotonic() + POSITION_MEMO_TTL_S, position)
+                _position_memo.move_to_end(key)
+                if len(_position_memo) > POSITION_MEMO_SIZE:
+                    _position_memo.popitem(last=False)
         log.info(
             "3dmr model %s: positioned by its tagged OSM way (api point was %.5f,%.5f)",
             model_id, lat, lon,
         )
-        return plat, plon, True, "osm"
+        return position
     desc_ll = desc_position(info)
     if desc_ll is not None:
         dlat, dlon = desc_ll

@@ -257,21 +257,31 @@ do -- the default start's anchor on its grid (geodesy.snapAnchor), the car at it
 end
 
 scenetree.PostFxMotionBlur = { strength = 0.3 } -- the player's motion blur setting
+local refinedStart = terrainMsg(0, 0, '/temp/beamngEarth/s1/hm_1_0_0_g.png', 1100)
+refinedStart.type, refinedStart.anchorId, refinedStart.terrainTicket = 'terrain_refresh', 1, 2
+local originalStart = terrainMsg(0, 0, '/temp/beamngEarth/s1/hm_1_0_0.png', 1100)
+originalStart.terrainTicket = 1
+local getStartHeight = tb.getHeight
+tb.getHeight = function() return 1190 end
+serverSend(refinedStart)
 serverSend({ type = 'anchor_ready', requestId = req.requestId, anchorId = 1, lat = req.lat, lon = req.lon, groundZ = 1180,
-  terrain = terrainMsg(0, 0, '/temp/beamngEarth/s1/hm_1_0_0.png', 1100) })
+  terrain = originalStart })
 T.check(pumpUntil(function() return #received('commit_anchor') == 1 end), 'commit_anchor sent')
+tb.getHeight = getStartHeight
+T.check(tb.lastImport.path == refinedStart.heightmap and core._state().blockMsg.terrainTicket == 2,
+  'teleport installs the already-ready refined block and retains its lease')
 T.check(scenetree.PostFxMotionBlur.strength == 0, 'teleport: motion blur off in the commit frame (no full-screen smear)')
 T.check(received('commit_anchor')[1].anchorId == 1, 'commit anchorId')
 local ct = last('commit_terrain')
 T.check(ct and ct.anchorId == 1 and ct.cx == 0 and ct.cy == 0, 'commit_terrain for the anchor terrain')
-T.check(veh.pos.x == 0 and veh.pos.y == 0 and veh.pos.z > 1181, 'player lifted above the new origin in the commit frame')
+T.check(veh.pos.x == 0 and veh.pos.y == 0 and veh.pos.z > 1191, 'player lifted above the new origin in the commit frame')
 T.check(calls.zeroVelocity == 1, 'lifted player has zero velocity')
 frames(5)
 T.check(scenetree.PostFxMotionBlur.strength == 0.3, 'teleport: motion blur restored a few frames later')
 T.check(tb.pos.x == -1024 and tb.pos.y == -1024 and tb.pos.z == 1100, 'block position = (cx-1024, cy-1024, zBase)')
 T.check(tb.lastImport.sq == 2.0 and tb.lastImport.maxH == 3500, 'importMaps squareSize 2.0 + height')
 T.check(pumpUntil(function() return calls.safeTeleport == 2 end, 10), 'teleport placement')
-T.near(veh.pos.z, 1181, 1e-9, 'placed at groundZ + 1')
+T.near(veh.pos.z, 1191, 1e-9, 'placed one metre above the installed refined block')
 
 do  -- the deck guard (deckguard.lua): the server's spans for the current anchor taken, its frame step without an error
   local st = core._state()
@@ -502,10 +512,15 @@ veh.vel = vec3(58, 0, 0)
 serverSend({ type = 'block_base', anchorId = 1, cx = 0, cy = 0, base = '/old.jpg', baseSize = 2048 })
 frames(2)
 T.check(not tb.renderEnabled, 'late photo of the previous block leaves the far tiles visible')
+local photosBefore = core._state().baseRefreshes or 0
+serverSend({ type = 'block_base', anchorId = 1, cx = 256, cy = 0, base = '/intermediate.jpg', baseSize = 2048 })
 serverSend({ type = 'block_base', anchorId = 1, cx = 256, cy = 0, base = '/current.jpg', baseSize = 2048 })
-frames(2)
+T.check(pumpUntil(function() return terrainmod.base() == '/current.jpg' end, 80),
+  'the first aerial gets a heavy slot even while driving fast')
 T.check(tb.renderEnabled and not farfield.rawView() and require('beamngEarth/terrain').base() == '/current.jpg',
   'first photo replaces the far ground even at 130 mph')
+T.check(core._state().baseRefreshes == photosBefore + 1 and core._governor():isHeavyFrame(),
+  'a burst of photos binds only the newest one in its own heavy slot')
 core.PHOTOLESS_FAR_GROUND = false
 core._blockPhotoInstalled(nil)
 T.check(tb.renderEnabled and not farfield.rawView(), 'by default a photo-less block is drawn, its far tiles covered')
@@ -539,11 +554,16 @@ do
   local tickets = core._terrainFiles.snapshot(core._state(), core._netq, 's1', terrainmod)
   T.check(tickets[1] == 21, 'the queued revision retains its terrain ticket while waiting for imagery')
   local photo = { type = 'block_base', anchorId = 1, cx = 256, cy = 0, base = '/final.jpg', baseSize = 2048 }
+  terrainmod.setSoftTerrainSwaps(true)
   core._netHandle(photo)
   T.check(pumpUntil(function() return tb.applied == latest.ter end, 20), 'late photo unblocks the newest refinement')
   T.check(terrainmod.base() == photo.base and calls.updateMaterial == updates and core._state().baseRefreshes == photos,
     'the terrain swap binds the photo without a second material update')
   T.check(core._state().baseCoalesced == 1, 'the terrain swap counts the joined bind')
+  T.check(tb.fields.castShadows == '0', 'a coalesced refresh holds shadows through its swap frame')
+  frames(1)
+  T.check(tb.fields.castShadows == '1', 'the next core update restores shadows')
+  terrainmod.setSoftTerrainSwaps(false)
   core._netHandle(photo)
   frames(3)
   T.check(calls.updateMaterial == updates and core._baseLater == nil, 'the same photo does not rebind materials')
@@ -945,18 +965,20 @@ T.check(lattice.N == 512 and lattice.HALF == 512 and follow.GRID == 128 and foll
 local rq = last('prepare_anchor')
 T.check(rq.cx % 128 == 0 and rq.cy % 128 == 0 and math.abs(rq.cx - veh.pos.x) <= follow.MIN_LEAD + 64, 'resync hint on the 128 m grid (at most MIN_LEAD ahead)')
 local imp512 = calls.importMaps
--- the graded block (terrain_refresh) can come before its anchor's commit: kept and swapped in after it
+-- The graded block can arrive before its anchor's commit. One import can install it.
 serverSend({ type = 'terrain_refresh', anchorId = 7, cx = rq.cx, cy = rq.cy, heightmap = '/temp/beamngEarth/s5/hm_7g.png',
-  size = 512, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  size = 512, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64, terrainTicket = 3 })
+serverSend({ type = 'terrain_refresh', anchorId = 7, cx = rq.cx, cy = rq.cy, heightmap = '/temp/beamngEarth/s5/hm_7old.png',
+  size = 512, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64, terrainTicket = 2 })
 frames(2)
 T.check(calls.importMaps == imp512, 'a refresh for an anchor not committed yet waits')
 serverSend({ type = 'anchor_ready', requestId = rq.requestId, anchorId = 7, lat = rq.lat, lon = rq.lon, groundZ = 0,
   terrain = { cx = rq.cx, cy = rq.cy, heightmap = '/temp/beamngEarth/s5/hm_7.png', size = 512, squareSize = SQ,
-    zBase = 1120, maxHeight = 1024, q = 1 / 64 } })
+    zBase = 1120, maxHeight = 1024, q = 1 / 64, terrainTicket = 1 } })
 T.check(pumpUntil(function() return calls.importMaps >= imp512 + 1 end, 10), '512: the size-512 anchor terrain is accepted and imported')
-T.check(pumpUntil(function() return calls.importMaps >= imp512 + 2 end, 20)
-  and tb.lastImport.path == '/temp/beamngEarth/s5/hm_7g.png',
-  'the graded block that came first is swapped in once its anchor is committed')
+frames(2)
+T.check(calls.importMaps == imp512 + 1 and tb.lastImport.path == '/temp/beamngEarth/s5/hm_7g.png',
+  'the newest ready block is the only import for the new anchor')
 T.check(last('commit_anchor').anchorId == 7, '512: resync committed')
 T.check(tb.pos.x == rq.cx - 512 and tb.pos.y == rq.cy - 512, '512: block position = (cx-512, cy-512)')
 T.check(tb.lastImport.maps[1].path:match('beamngEarth_layer_512%.png$') ~= nil, '512: the 512 layer map with the 512 heightmap')

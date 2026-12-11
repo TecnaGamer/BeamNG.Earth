@@ -2053,25 +2053,19 @@ class OverLimitTest(unittest.TestCase):
                 extra = p.extra
                 self.assertEqual(extra.inflight, 1)
 
-                def over_limit():
-                    self.budget.OVER_LIMIT = True
+                def out_of_room():
+                    self.budget.OVER = True
                     return 3
 
-                p.want = over_limit
-                during_limit = p.submit(abs, -3)
+                p.want = out_of_room
+                during_pressure = p.submit(abs, -3)
                 self.assertEqual((p.base.inflight, extra.inflight), (2, 1))
-                p.want = None
-                self.budget.OVER_LIMIT = False
-                self.budget.OVER = True
-                during_pressure = p.submit(abs, -4)
-                self.assertEqual((p.base.inflight, extra.inflight), (3, 1))
                 self.assertFalse(p.reap_step(1000.0), "a running burst job is left in place")
                 extra._pool.finish()
                 self.assertTrue(p.reap_step(1000.0), "release the idle burst without waiting for idle_s")
                 self.assertIsNone(p.extra)
                 p.base._pool.finish()
-                self.assertEqual([f.result(timeout=1) for f in (first, during_burst, during_limit, during_pressure)],
-                                 [1, 2, 3, 4])
+                self.assertEqual([f.result(timeout=1) for f in (first, during_burst, during_pressure)], [1, 2, 3])
             finally:
                 p.shutdown()
 

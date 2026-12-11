@@ -126,6 +126,7 @@ M.SCHEMA = {
   -- cast theirs, the block did not, so a ridge's shadow stopped at the block's edge and its shaded slopes were lit). Each
   -- block move redraws the sun's cached shadow map (~6-14 ms once): off on the Low and Medium presets
   terrainShadows = { kind = 'bool', default = true, label = 'Ground shadows' },
+  softTerrainSwaps = { kind = 'bool', default = false, label = 'Smooth ground swaps' },
   -- the grass's reach (groundcover.lua DISTANCE)
   grassDistance = { kind = 'enum', default = 'normal', values = { 'near', 'normal', 'far' }, label = 'Grass draw distance' },
   -- the engine's shape detail in our level (enginepref.lua: $pref::TS::detailAdjust; 'game': the game's Mesh Quality)
@@ -335,7 +336,7 @@ M.SCHEMA = {
   -- the most memory the world server may hold, all its processes together (server budget.py / memwatch.py; read from
   -- this file when it starts, cpupin.player_settings, and sent at once when changed: core.memorySetLimit). 'auto': a
   -- third of the RAM (at least 1.5 GB), 60 % of it on a 24 GB or bigger machine (at most 24 GB)
-  maxRamGb = { kind = 'enum', default = 'auto', values = { 'auto', '3', '4', '6', '8', '12', '16', '24', '32' },
+  maxRamGb = { kind = 'enum', default = 'auto', values = { 'auto', '3', '4', '6', '8', '12', '16', '24', '32', 'available' },
     label = 'Max RAM for BeamNG.Earth' },
   -- the GPS route's data fetched ahead (the server's route_download; sent with each route): none, the next 12 miles
   -- (20 km), or the whole route (up to 300 miles)
@@ -350,7 +351,7 @@ M.SCHEMA = {
   updateDismissed = { kind = 'string', default = '', maxLen = 40, label = 'Update notice dismissed (version)' },
   devNoticeSeen = { kind = 'string', default = '', maxLen = 40, label = 'Development build notice seen (version)' },
 }
-M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'propDistance', 'buildingDistance', 'objectDetail',
+M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'softTerrainSwaps', 'trees', 'treeDistance', 'propDistance', 'buildingDistance', 'objectDetail',
   'grassDistance', 'nightLights', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
@@ -676,20 +677,34 @@ function M.get(key) return values[key] end
 
 -- The download cache's cap for the server: GB, 0 = unlimited.
 function M.cacheCapGb() return math.max(0, tonumber(values.cacheCapGb) or 0) end
--- The world server's memory limit in GB (0: Auto)
-function M.maxRamGb() return math.max(0, tonumber(values.maxRamGb) or 0) end
+-- The world server's memory limit in GB (0: Auto, -1: Use available RAM).
+function M.maxRamGb()
+  if values.maxRamGb == 'available' then return -1 end
+  return math.max(0, tonumber(values.maxRamGb) or 0)
+end
 
 -- The page's "World server memory" line from the server's 'memory' message (core.memoryState()).
 function M.memoryLine(m)
   if type(m) ~= 'table' then return 'no information from the server' end
   local function gb(mb) return string.format('%.1f GB', (tonumber(mb) or 0) / 1024) end
-  local line = gb(m.usedMB) .. ' of ' .. gb(m.limitMB)
-  if (tonumber(m.setting) or 0) > 0 then line = line .. ' (set)' else line = line .. ' (Auto)' end
-  if (tonumber(m.effMB) or 0) > 0 and (tonumber(m.effMB) or 0) < (tonumber(m.limitMB) or 0) - 1 then
+  local setting, limit, effective = tonumber(m.setting) or 0, tonumber(m.limitMB) or 0, tonumber(m.effMB) or 0
+  local available = setting == -1
+  local line = gb(m.usedMB) .. ' of ' .. gb(available and effective > 0 and effective or limit)
+  if available then
+    line = line .. ' (Use available RAM)'
+  elseif setting > 0 then
+    line = line .. ' (set)'
+  else
+    line = line .. ' (Auto)'
+  end
+  if not available and effective > 0 and effective < limit - 1 then
     line = line .. ', lowered to ' .. gb(m.effMB) .. ' while the computer is short of memory'
   end
   line = line .. string.format(', %d processes', tonumber(m.processes) or 0)
-  if m.tooLow then line = line .. '. Too low for this place: the world loads slowly, raise it' end
+  if m.tooLow then
+    line = line .. (available and '. Memory pressure is slowing world loading'
+      or '. Too low for this place: the world loads slowly, raise it')
+  end
   if m.restart then line = line .. '. Restart BeamNG.Earth to resize its caches and processes' end
   return line
 end
@@ -895,6 +910,7 @@ M.APPLY = {
   end,
   grassDistance = function(v) require('beamngEarth/groundcover').setDistance(v) end,
   terrainShadows = function(v) require('beamngEarth/terrain').setCastShadows(v) end,
+  softTerrainSwaps = function(v) require('beamngEarth/terrain').setSoftTerrainSwaps(v) end,
   objectDetail = function(v) require('beamngEarth/enginepref').setLevel(v, inOurLevel()) end,
   nightLights = function(v) require('beamngEarth/nightlights').setLightCount(v) end,
   distantTraffic = function(v) require('beamngEarth/trafficvisuals').setEnabled(v) end,

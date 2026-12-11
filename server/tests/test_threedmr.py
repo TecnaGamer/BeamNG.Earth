@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 import unittest
+from collections import OrderedDict
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -1138,6 +1140,50 @@ class ModelPositionTest(unittest.TestCase):
         self.assertTrue(corrected)
         self.assertEqual(source, "desc")
         self.assertTrue(any("desc coords" in m for m in cm.output))
+
+
+class ModelPositionMemoTest(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(threedmr, '_position_memo', OrderedDict()))
+        stack.enter_context(mock.patch.dict(os.environ))
+        os.environ.pop(threedmr.NO_REPOSITION_ENV, None)
+        self.info = stack.enter_context(mock.patch.object(threedmr, 'model_info', return_value={'lat': 40., 'lon': 10.}))
+        self.polygon = stack.enter_context(mock.patch.object(threedmr, 'osm_polygon_position', return_value=(40.001, 10.)))
+
+    def test_reuses_tagged_position_in_the_same_cache(self):
+        first = threedmr.model_position(99, Path('one'))
+        self.assertEqual(first, (40.001, 10., True, 'osm'))
+        self.assertEqual(threedmr.model_position(99, 'one', offline=True), first)
+        self.info.assert_called_once()
+        self.polygon.assert_called_once()
+        self.polygon.return_value = (40.002, 10.)
+        self.assertEqual(threedmr.model_position(99, 'two'), (40.002, 10., True, 'osm'))
+
+    def test_fallbacks_retry_and_overrides_keep_precedence(self):
+        self.polygon.side_effect = [None, (40.001, 10.), None]
+        self.assertEqual(threedmr.model_position(99, 'one', offline=True), (40., 10., False, 'api'))
+        tagged = threedmr.model_position(99, 'one')
+        self.assertEqual(tagged, (40.001, 10., True, 'osm'))
+        with mock.patch.object(threedmr, 'position_override', return_value=(40.003, 10., None)):
+            self.assertEqual(threedmr.model_position(99, 'one'), (40.003, 10., True, 'override'))
+        with mock.patch.dict(os.environ, {threedmr.NO_REPOSITION_ENV: '1'}):
+            self.assertEqual(threedmr.model_position(99, 'one'), (40., 10., False, 'api'))
+        self.assertEqual(threedmr.model_position(99, 'one'), tagged)
+
+    def test_expiry_and_least_recently_used_eviction(self):
+        with (mock.patch.object(threedmr.time, 'monotonic', return_value=20.) as clock,
+              mock.patch.object(threedmr, 'POSITION_MEMO_SIZE', 2)):
+            threedmr.model_position(99, 'one')
+            threedmr.model_position(99, 'two')
+            threedmr.model_position(99, 'one')
+            threedmr.model_position(99, 'three')
+            self.assertEqual(self.info.call_count, 3)
+            self.assertNotIn(('two', 99), threedmr._position_memo)
+            clock.return_value += threedmr.POSITION_MEMO_TTL_S
+            threedmr.model_position(99, 'one')
+            self.assertEqual(self.info.call_count, 4)
 
 
 class PositionOverrideTest(unittest.TestCase):

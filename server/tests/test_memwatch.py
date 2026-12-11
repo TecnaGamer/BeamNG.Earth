@@ -57,6 +57,15 @@ class LimitTest(unittest.TestCase):
         self.assertLess(small[0], 512)
         self.assertGreaterEqual(small[4], 3)
 
+    def test_available_ram_sizes_large_machines_and_keeps_small_profiles(self):
+        with mock.patch.dict(os.environ, {budget.SETTING_ENV: "available"}):
+            self.assertEqual(budget.setting_gb(), budget.AVAILABLE_RAM)
+            self.assertAlmostEqual(budget.limit_mb(64.0), 0.9 * budget.total_mb(64.0))
+            self.assertEqual(budget.limit_mb(8.0), budget.limit_mb(8.0, setting=0.0))
+            self.assertEqual(budget.tier(8.0), budget.tier(8.0, setting=0.0))
+            with mock.patch.object(budget, "total_gb", return_value=None):
+                self.assertEqual(budget.limit_mb(), 1536.0)
+
 
 class HelpTest(unittest.TestCase):
     def test_server_help(self):
@@ -88,6 +97,18 @@ class SettingsFileTest(unittest.TestCase):
         env = {budget.SETTING_ENV: "3"}         # (--max-ram-gb, or the environment: wins)
         cpupin.apply_player_settings(self._settings({"maxRamGb": "6"}), 10, 10, environ=env)
         self.assertEqual(env[budget.SETTING_ENV], "3")
+
+    def test_available_ram_survives_launch_and_respects_an_override(self):
+        profile = self._settings({"maxRamGb": "available"})
+        self.assertEqual(cpupin.player_settings(profile)["max_ram_gb"], budget.AVAILABLE_RAM)
+        env = {}
+        _, notes = cpupin.apply_player_settings(profile, 10, 10, environ=env)
+        self.assertIn("use available RAM", notes)
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(budget.setting_gb(), budget.AVAILABLE_RAM)
+        env[budget.SETTING_ENV] = "40"
+        cpupin.apply_player_settings(profile, 10, 10, environ=env)
+        self.assertEqual(env[budget.SETTING_ENV], "40")
 
 
 class AskTest(unittest.TestCase):
@@ -191,6 +212,25 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(self.w.step({1: 1000, 11: 1000, 12: 1000}, 3000, 8000, [a, b]), "ok")
         self.assertFalse(budget.OVER)
         self.assertEqual(self.asks, [])
+
+    def test_available_ram_grows_and_shrinks_with_host_headroom(self):
+        mbs, total = {1: 31261.0}, 31261.0
+        memwatch._state.update(limit=56566.0, setting=budget.AVAILABLE_RAM)
+        self.assertEqual(self.w.step(mbs, total, 15545.0, []), "ok")
+        room = 15545.0 - memwatch.AVAILABLE_RESERVE_MB
+        self.assertEqual(memwatch.status()["effMB"], round(total + room))
+        self.assertEqual(budget.ROOM_MB, room)
+        self.assertEqual(self.w.step(mbs, total, 1000.0, []), "shed")
+        self.assertTrue(budget.OVER)
+        self.assertEqual(budget.ROOM_MB, 1000.0 - memwatch.AVAILABLE_RESERVE_MB)
+        self.assertEqual(memwatch.status()["effMB"], round(total + budget.ROOM_MB))
+
+    def test_available_ram_uses_auto_cap_when_host_free_memory_is_unknown(self):
+        memwatch._state.update(limit=56566.0, setting=budget.AVAILABLE_RAM)
+        with mock.patch.object(budget, "total_gb", return_value=64.0):
+            self.assertEqual(self.w.step({1: 18000.0}, 18000.0, -1.0, []), "ok")
+        self.assertEqual(memwatch.status()["effMB"], 24576)
+        self.assertEqual(budget.ROOM_MB, 6576.0)
 
     def test_shed_then_replace_the_largest(self):
         a, b, busy = _Pool([11]), _Pool([12, 13], workers=2), _Pool([14], inflight=5)
@@ -462,6 +502,11 @@ class WatchTest(unittest.TestCase):
             self.assertEqual(os.environ[budget.SETTING_ENV], "6.0")
             memwatch.set_setting("bad")
             self.assertEqual(memwatch.status()["limitMB"], 24576)
+            limit = memwatch.set_setting(budget.AVAILABLE_RAM)
+            s = memwatch.status()
+            self.assertEqual((s["limitMB"], s["setting"]), (round(limit), budget.AVAILABLE_RAM))
+            self.assertTrue(s["restart"])
+            self.assertEqual(budget.setting_gb(), budget.AVAILABLE_RAM)
 
 
 if __name__ == "__main__":

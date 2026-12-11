@@ -86,6 +86,8 @@ M.enabled = true
 -- (signData) to show again at once
 M.signsEnabled = true
 M.SIGN_WHATS = { 'exits', 'mileposts', 'merges', 'speeds', 'dirs', 'rsigns', 'autobahn' }
+local streamedSignParts = {}
+for _, what in ipairs(M.SIGN_WHATS) do streamedSignParts[what] = true end
 -- be:reloadCollision() at most this often: every rebuild is a ~20 ms physics frame (2026-10-13, the
 -- engine's frame metrics), and while driving new sidewalk tiles arrive all the time. They arrive ~640 m
 -- ahead (11 s at 58 m/s), so a few seconds before they collide do not matter. A terrain commit rebuilds
@@ -172,6 +174,8 @@ M.DUE_S = 10
 M.DUE_MIN_M = 150
 M.ORDER_MS = 5
 M.RENDER_AFTER_M = 200
+M.SIGN_PRIORITY_M = 640
+M.SIGN_RENDER_AFTER_M = 40
 M.URGENT_SURFACES = true
 M.URGENT_SURFACE_S = 4
 M.URGENT_SURFACE_MIN_M = 40
@@ -3520,7 +3524,13 @@ function M.nextWalk(q)
     end
     if not behind and (not nearest or k < nearest) then nearest = k end
     if drawn and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
-      k = k + (M.RENDER_AFTER_M or 1e6)
+      local penalty = M.RENDER_AFTER_M
+      -- Near signs use the regular import budget, ahead of other scenery at the same distance.
+      if penalty and M.SURFACE_FIRST and not behind and k <= M.SIGN_PRIORITY_M
+          and (e.what == 'signs' or streamedSignParts[e.what]) then
+        penalty = math.min(penalty, M.SIGN_RENDER_AFTER_M)
+      end
+      k = k + (penalty or 1e6)
     end
     if deckPiece then
       k = k - M.DRIVE_FIRST_M
@@ -4042,10 +4052,8 @@ function M.setSignsEnabled(on)
   on = on and true or false
   if M.signsEnabled == on then return false end
   M.signsEnabled = on
-  local isSign = {}
-  for _, w in ipairs(M.SIGN_WHATS) do isSign[w] = true end
   local keep = {}
-  for _, q in ipairs(walkQ) do if not isSign[q.what] then keep[#keep + 1] = q end end
+  for _, q in ipairs(walkQ) do if not streamedSignParts[q.what] then keep[#keep + 1] = q end end
   walkQ = keep
   for key, t in pairs(tiles) do
     for _, what in ipairs(M.SIGN_WHATS) do

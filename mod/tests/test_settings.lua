@@ -40,6 +40,7 @@ for k, v in pairs(d) do
 end
 T.check(same, 'no file: every value is its default (but the quality, picked from the hardware)')
 T.check(vals.quality == 'high', 'no file, no GPU info: the High preset (= the old defaults)')
+T.check(vals.softTerrainSwaps == false, 'smooth ground swaps are off by default')
 
 -- the quality presets
 T.check(settings.detectQuality({ name = 'AMD Custom GPU 0932 (RADV VANGOGH)', memoryMB = 6144 }) == 'medium',
@@ -183,6 +184,17 @@ local saved = files[settings.FILE]
 vals = settings.load()
 T.check(vals.rebaseDistance == 9000 and vals.skyMode == 'manual' and vals.clouds == false, 'save -> load round trip')
 T.check(saved.hudVisible == false and saved.devOutlineKm == 3, 'every value is written')
+do
+  local terrain = require('beamngEarth/terrain')
+  local original = terrain.setSoftTerrainSwaps
+  local applied
+  terrain.setSoftTerrainSwaps = function(on) applied = on end
+  T.check(settings.set('softTerrainSwaps', true).ok and applied == true
+    and files[settings.FILE].softTerrainSwaps == true, 'smooth ground swaps is applied and saved')
+  T.check(settings.load().softTerrainSwaps == true, 'smooth ground swaps survives a settings reload')
+  T.check(settings.set('softTerrainSwaps', false).ok and applied == false, 'disabling smooth ground swaps is applied')
+  terrain.setSoftTerrainSwaps = original
+end
 -- real weather and gravity: through beamngEarth_weather (defaults = its own: real, gravity on)
 T.check(settings.get('weatherMode') == 'real' and settings.get('realGravity') == true, 'weather defaults: real, real gravity on')
 local wCalls, wMode = {}, 'real'
@@ -1167,5 +1179,20 @@ do
   settings.set('propDistance', 'normal')
   T.check(trees.propDistance == 'normal' and rawequal(trees.capsNow, trees.GROUP_MAX_M), 'back to normal: the registry')
   T.check(files[settings.FILE].version == 5, 'still version 5')
+end
+do
+  local savedCore, limit = beamngEarth_core, nil
+  beamngEarth_core = { memorySetLimit = function(gb) limit = gb end }
+  T.check(settings.SCHEMA.maxRamGb.default == 'auto', 'Auto remains the default memory mode')
+  T.check(settings.set('maxRamGb', 'available').ok and limit == -1, 'available RAM uses the numeric limit message')
+  T.check(settings.load().maxRamGb == 'available' and settings.maxRamGb() == -1, 'available RAM survives reload')
+  local line = settings.memoryLine({ setting = -1, usedMB = 32 * 1024, limitMB = 54 * 1024, effMB = 40 * 1024,
+    processes = 15, tooLow = true, restart = true })
+  T.check(line:find('32.0 GB of 40.0 GB (Use available RAM)', 1, true) ~= nil, 'available RAM shows the effective budget')
+  T.check(line:find('Memory pressure is slowing world loading', 1, true) ~= nil
+    and line:find('Restart BeamNG.Earth', 1, true) ~= nil, 'available RAM describes pressure and restart')
+  T.check(settings.set('maxRamGb', '32').ok and limit == 32, 'fixed RAM limit stays numeric')
+  T.check(settings.set('maxRamGb', 'auto').ok and limit == 0, 'Auto retains its numeric limit message')
+  beamngEarth_core = savedCore
 end
 T.done('test_settings')

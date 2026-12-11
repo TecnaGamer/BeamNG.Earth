@@ -42,6 +42,28 @@ def rectangle(x0, y0, x1, y1):
     return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]])
 
 
+class FootprintProbeTest(unittest.TestCase):
+    def test_bounds_keep_exact_containment_for_overlapping_and_concave_footprints(self):
+        concave = np.array([[0., 0.], [4., 0.], [4., 1.], [1., 1.], [1., 4.], [0., 4.]])
+        rings = [rectangle(30., 30., 32., 32.), concave, rectangle(.5, .5, 1.5, 1.5)]
+        points = np.array([[.25, 3.], [2., 2.], [1.25, 1.25], [3., .5], [np.nan, 1.], [11., 11.]])
+        expected = [True, False, True, True, False, False]
+        np.testing.assert_array_equal(streetfront._inside(points, streetfront._RingBounds(rings)), expected)
+        np.testing.assert_array_equal(streetfront._inside(points, rings), expected)
+
+    def test_quads_detect_crossings_and_contained_footprints_or_barriers(self):
+        rings = [rectangle(1., 1., 2., 2.), rectangle(11., 11., 13., 13.)]
+        lines = [np.array([[20., 20.], [21., 21.]])]
+        quads = np.array([rectangle(0., 0., 3., 3.)[:-1], rectangle(11.5, 11.5, 12., 12.)[:-1],
+                          rectangle(10., 10., 12., 12.)[:-1], rectangle(19., 19., 22., 22.)[:-1],
+                          rectangle(25., 25., 26., 26.)[:-1]])
+        walls = streetfront._walls(rings, lines)
+        expected = [True, True, True, True, False]
+        np.testing.assert_array_equal(streetfront._green_overlap(quads, streetfront._RingBounds(rings), walls, lines),
+                                      expected)
+        np.testing.assert_array_equal(streetfront._green_overlap(quads, rings, walls, lines), expected)
+
+
 class StreetParkingTest(unittest.TestCase):
     def test_narrow_mapped_bays_supply_markings_and_slots_in_the_same_place(self):
         rect = rectangle(1., 3.5, 15.6, 5.66)

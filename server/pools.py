@@ -1711,9 +1711,9 @@ class ElasticPool:
                 make = 0
                 with _L:
                     pool = self.base
-                    if not within and not self._closed and not (budget.OVER or budget.OVER_LIMIT) \
-                            and self.base.inflight >= self.base_n:
-                        if self.extra is None and not failed and not _drain_count(time.monotonic(), self):
+                    if not within and not self._closed and not budget.OVER and self.base.inflight >= self.base_n:
+                        if self.extra is None and not failed and not budget.OVER_LIMIT \
+                                and not _drain_count(time.monotonic(), self):
                             # Headroom can change while an executor is created outside the lock.
                             n = self._burst_capacity()
                             if burst is None:

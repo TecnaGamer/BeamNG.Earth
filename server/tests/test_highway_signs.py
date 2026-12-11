@@ -241,6 +241,21 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.conn.sent[-1]['type'], 'roads_drop')
         self.assertEqual(self.conn.sent[-1]['key'], 's0_0')
 
+    async def test_moving_sign_order_preserves_near_tiles_and_unload_distance(self):
+        self.conn.vel = (50.0, 0.0)
+        self.tracker.sent.add((-4, 0))
+        self.tracker.aid, self.tracker.version = 1, 'test'
+        ready = {(0, 0), (0, 1), (1, 0)}
+        self.pose(ready, y=64.)
+        self.assertEqual(set(self.tracker.jobs), {(1, (0, 0))})
+        self.assertIn((-4, 0), self.tracker.wanted, 'retain existing signs based on the real car position')
+        self.assertEqual(self.conn.sent, [])
+        self.pose(ready, y=64.)
+        self.assertEqual(len(self.pending), signstream.WORKERS)
+        await self.finish()
+        self.pose(ready, y=64.)
+        self.assertEqual(set(self.tracker.jobs), {(1, (1, 0))}, 'after near tiles, the next road ahead wins')
+
     async def test_visible_signs_survive_road_retry_and_refresh(self):
         geo = roads.GeoTracker()
         self.addCleanup(geo.close)

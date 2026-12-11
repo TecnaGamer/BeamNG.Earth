@@ -112,6 +112,35 @@ T.check(terrain.swap('/t/g.ter', 2, 512, 256, 0, 0, { materials = otherMats }, '
   .. tostring((calls.updateMaterial or 0) - before))
 terrain.REBIND_AFTER_SWAP = false
 
+do
+  local function swapShadows(name, eligible)
+    return terrain.swap('/t/' .. name .. '.ter', 2, 512, 256, 0, 0, nil, nil, nil, eligible)
+  end
+  T.check(swapShadows('shadow-default', true) and tb.fields.castShadows == '1',
+    'eligible swaps keep ground shadows by default')
+  terrain.setSoftTerrainSwaps(true)
+  T.check(swapShadows('shadow-ineligible') and tb.fields.castShadows == '1',
+    'the option leaves other swaps alone')
+  T.check(swapShadows('shadow-held', true) and tb.fields.castShadows == '0' and tb.applied == '/t/shadow-held.ter',
+    'an eligible swap holds shadows off through the terrain file apply')
+  terrain.finishShadowFrame()
+  T.check(tb.fields.castShadows == '1', 'the next frame restores ground shadows')
+  T.check(not swapShadows('fail', true) and tb.fields.castShadows == '1',
+    'a failed file setter restores shadows before import fallback')
+  T.check(swapShadows('shadow-user-setting', true), 'another eligible swap holds shadows')
+  terrain.setCastShadows(false)
+  terrain.finishShadowFrame()
+  T.check(tb.fields.castShadows == '0', 'restore honors ground shadows disabled during the hold')
+  terrain.setCastShadows(true)
+  terrain.setRenderEnabled(false)
+  T.check(swapShadows('shadow-hidden', true) and tb.fields.castShadows == '0' and terrain.shadowHoldId == nil,
+    'a hidden collision block does not need a hold')
+  terrain.setRenderEnabled(true)
+  T.check(swapShadows('shadow-disable', true) and tb.fields.castShadows == '0', 'the visible block holds shadows again')
+  terrain.setSoftTerrainSwaps(false)
+  T.check(tb.fields.castShadows == '1', 'disabling the option restores ground shadows immediately')
+end
+
 -- weather phase C: the paved layers' wet base maps ride on the next swap (set before the file, no updateMaterial),
 -- and go back to their own when dry; the other layers are untouched
 T.check(terrain.isWetLayer('bngEarthGroundAsphalt') and terrain.isWetLayer('bngEarthGroundCobble')

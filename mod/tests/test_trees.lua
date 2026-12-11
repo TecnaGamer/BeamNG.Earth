@@ -1283,4 +1283,58 @@ do
   T.check(calls == 2, 'present support is shared within the pass too')
   ground.groundReady, ground.ENABLED, roads.cliffPiecesReady = ready, enabled, pieces
 end
+do -- A late old-anchor tile and an interrupted drop still reach the retirement pass.
+  trees.clear()
+  local player = { x = 50, y = 50 }
+  local rows = {{0, 10, 10, 0, 0, 1, 12, 0}, {0, 11, 10, 0, 0, 1, 12, 0}}
+  trees.onRows(4, '0_0', rows, {'deciduous'})
+  trees.update(4, player)
+  trees.onRows(3, '1_0', rows, {'deciduous'})
+  trees.update(4, player)
+  T.check(count() == 2 and trees.status().tiles == 1, 'retire a late tile from an old anchor')
+  local savedBudget = trees.PER_FRAME
+  trees.PER_FRAME = 1
+  trees.dropKey('4:0_0')
+  trees.update(4, player)
+  T.check(count() == 1 and trees.status().tiles == 1, 'retain the pending drop when the budget is spent')
+  trees.update(4, player)
+  T.check(count() == 0 and trees.status().tiles == 0, 'finish the interrupted drop in the next pass')
+  trees.PER_FRAME = savedBudget
+end
+
+do -- Repeated groups reuse their rules, and only eligible rows ask whether they are hidden.
+  trees.clear()
+  local oldBarrier, checks, hiddenChecks = trees.isBarrier, 0, 0
+  trees.isBarrier = function(g) checks = checks + 1; return oldBarrier(g) end
+  trees.hiders.test = function() hiddenChecks = hiddenChecks + 1; return false end
+  local rows = {}
+  for i = 1, 30 do
+    rows[i] = {i > 10 and i <= 20 and 1 or 0, i, 2, 0, 0, 1, 12, i > 20 and 2 or 0}
+  end
+  trees.onRows(32, '0_0', rows, {'deciduous', 'conifer'})
+  trees.update(32, { x = 0, y = 0 })
+  T.check(checks == 2 and hiddenChecks == 20 and count() == 20,
+    'resolve two groups across three runs and check visibility only for the twenty eligible rows')
+  trees.isBarrier, trees.hiders.test = oldBarrier, nil
+  trees.clear()
+end
+
+do -- Refresh the tiles with changed groups, including an earlier index of a repeated group name.
+  trees.clear()
+  local player = { x = 128, y = 128 }
+  local row = {{0, 10, 10, 0, 0, 1, 12, 0}}
+  trees.onRows(32, '0_0', row, {'deciduous', 'deciduous'})
+  trees.onRows(32, '1_0', row, {'conifer'})
+  trees.update(32, player)
+  T.check(count() == 2 and trees.setGroupEnabled({'deciduous'}, false), 'disable a displayed group')
+  local tiles = trees.debugTiles()
+  T.check(tiles['32:0_0'].pending and not tiles['32:1_0'].pending, 'refresh only the tile with the changed group')
+  trees.update(32, player)
+  T.check(count() == 1, 'other groups stay displayed')
+  trees.setGroupEnabled({'deciduous'}, true)
+  trees.update(32, player)
+  T.check(count() == 2, 'the changed group can be enabled again')
+  trees.clear()
+end
+
 T.done('test_trees')

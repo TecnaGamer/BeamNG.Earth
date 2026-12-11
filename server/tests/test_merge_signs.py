@@ -53,6 +53,26 @@ def fixture(entry=True,reverse=False):
 
 
 class PlacementTest(unittest.TestCase):
+    def test_context_merge_keeps_first_owner_and_rule_order(self):
+        line = [(0, 0), (10, 0)]
+        first = features([line, line], ['primary', 'secondary'], ids=['b', 'c'])
+        second = features([line, line], ['tertiary', 'motorway'], ids=['a', 'c'])
+        first.attrs['lanes'] = np.array([2, 4], np.int16)
+        second.attrs['ref'] = np.array(['A1', 'A2'])
+        first.rules['surface'] = rules([(1, 'gravel', .5, 1), (0, 'paved'), (1, 'asphalt', 0, .5)])
+        second.rules['surface'] = rules([(1, 'chipseal'), (0, 'concrete')])
+
+        merged = signcontext.merge([first, None, second])
+        self.assertEqual(merged.ids.tolist(), ['a', 'b', 'c'])
+        self.assertEqual(merged.attrs['class'].tolist(), ['tertiary', 'primary', 'secondary'])
+        self.assertEqual(merged.attrs['lanes'].tolist(), [0, 2, 4])
+        self.assertEqual(merged.attrs['ref'].tolist(), ['A1', '', ''])
+        surface = merged.rules['surface']
+        self.assertEqual(surface.feature.tolist(), [0, 1, 2, 2])
+        self.assertEqual(surface.value.tolist(), ['concrete', 'paved', 'gravel', 'asphalt'])
+        self.assertEqual(surface.start.tolist(), [0., 0., .5, 0.])
+        self.assertEqual(surface.end.tolist(), [1., 1., 1., .5])
+
     def test_entrance_is_upstream_between_pavements_facing_freeway(self):
         frame,f=fixture()
         plans=mergesigns.plans(frame,[f])
