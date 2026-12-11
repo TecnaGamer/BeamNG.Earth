@@ -835,6 +835,86 @@ do
     roads.update(gov, 2)
   end
 
+  -- removal order, build trigger, the per-entry due flag, the after-frame clear - a two-frame equal-rank test:
+  -- six tiles at the same spot (exact key ties, so the pop order is the queue order); frame 1 admits one (no
+  -- sort), frame 2 admits two (the sort built), frame 3 the rest (the survivors must pop in the original queue
+  -- order - a tail swap would have moved the last entry into the gap)
+  do
+    local ekeys, made4 = {}, {}
+    for i = 1, 6 do
+      local k = (40 + i) .. '_0'
+      ekeys[i] = k
+      files['/t/e' .. i .. '.json'] = '{ chunks = { }, road = { shape = "/t/road_e' .. i .. '.cdae", pos = { 0, 0, 0 } } }'
+      roads.onTile({ anchorId = 2, key = k, path = '/t/e' .. i .. '.json', n = 0 }, 2)
+      tilesUp['2:' .. k].cx, tilesUp['2:' .. k].cy = 100, 0
+    end
+    local realCreate4 = createObject
+    createObject = function(class)
+      local o = realCreate4(class)
+      if class == 'TSStatic' then made4[#made4 + 1] = o end
+      return o
+    end
+    local function names4()
+      local out = {}
+      for i, o in ipairs(made4) do out[i] = (o.fields.shapeName or ''):match('road_(e%d+)') end
+      return out
+    end
+    local g = { n = 0 }
+    function g:try() self.n = self.n + 1; return self.n == 1 end    -- (frame 1: one admitted)
+    function g:charge() end
+    function g:chargeMotion() end
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = 0, false
+    local built0 = roads.selBuilt or 0
+    roads.update(g, 2)
+    T.check(#made4 == 1 and names4()[1] == 'e1', 'frame 1: the single equal-rank import made')
+    T.check((roads.selBuilt or 0) == built0, 'frame 1 admitted a single mesh: no sort built')
+    g.n = 0
+    function g:try() self.n = self.n + 1; return self.n <= 2 end    -- (frame 2: two admitted)
+    roads.update(g, 2)
+    T.check((roads.selBuilt or 0) == built0 + 1, 'frame 2 admitted a second mesh: the sort built once')
+    local n2 = names4()
+    T.check(#n2 == 3 and n2[2] == 'e2' and n2[3] == 'e3',
+      'frame 2: the ties popped in queue order (' .. table.concat(n2, ',') .. ')')
+    -- the per-entry due flag: the survivors (100 m, within the stopped car's 150 m due reach) carry it
+    local wq
+    for i = 1, 40 do
+      local n, v = debug.getupvalue(roads._selBuild, i)
+      if not n then break end
+      if n == 'walkQ' then wq = v end
+    end
+    T.check(wq ~= nil and #wq == 3 and wq[1].key == '2:44_0' and wq[1].due == true,
+      'the due entries carry their own counted flag (e.due)')
+    g.n = 0
+    function g:try() return true end                               -- (frame 3: the rest)
+    roads.update(g, 2)
+    local n3 = names4()
+    T.check(#n3 == 6 and n3[4] == 'e4' and n3[5] == 'e5' and n3[6] == 'e6',
+      'frame 3: the survivors pop in the original queue order, no tail swap (' .. table.concat(n3, ',') .. ')')
+    -- after the frame the selection is cleared
+    local up, dueNup, posOfUp = {}, nil, nil
+    for i = 1, 20 do
+      local n, v = debug.getupvalue(roads._selPeek, i)
+      if not n then break end
+      up[n] = v
+    end
+    for i = 1, 20 do
+      local n, v = debug.getupvalue(roads._selDue, i)
+      if not n then break end
+      if n == 'dueN' then dueNup = v end
+    end
+    for i = 1, 40 do
+      local n, v = debug.getupvalue(roads._selBuild, i)
+      if not n then break end
+      if n == 'posOf' then posOfUp = v end
+    end
+    T.check(up.selN == 0 and dueNup == 0 and next(up.sel) == nil and next(up.rev) == nil and next(posOfUp) == nil,
+      'after the frame: sel, rev, posOf, selN, dueN cleared')
+    roads.WALK_SORT_MIN, roads.URGENT_SURFACES = min0, us0
+    createObject = realCreate4
+    for i = 1, 6 do roads.onDrop({ anchorId = 2, key = ekeys[i] }) end
+    roads.update(gov, 2)
+  end
+
   roads.COLLIDE_M = collide0
   roads.COLLIDE_CHECK_S = check0
   getPlayerVehicle = nil
