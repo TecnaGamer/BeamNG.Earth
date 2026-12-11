@@ -221,10 +221,12 @@ test("settings use current localized names in save and restart notices", () => {
   }
   store.config.value.roadSigns = false
   assert.ok(!store.visibleItems(experimental).some(item => item.id === "expNlRoadSigns"))
-  store.status.value.restart = { fixedParents: { roadSigns: true }, pending: ["roadSigns", "serverCoreClass"], restartable: false }
+  store.status.value.restart = { fixedParents: { roadSigns: true }, pending: ["roadSigns", "serverCoreClass", "serverBorrowCores"], restartable: false }
   assert.ok(store.visibleItems(experimental).some(item => item.id === "expNlRoadSigns"))
   assert.ok(store.restart.value.text.includes(pl["settings.item.roadSigns.name"]))
   assert.ok(store.restart.value.text.includes(pl["settings.item.serverCoreClass.name"]))
+  assert.equal(store.defaultSettings.serverBorrowCores, true)
+  assert.ok(store.restart.value.text.includes(pl["settings.item.serverBorrowCores.name"]))
   store.updateSetting("roadSigns")
   assert.equal(store.saveError.value, pl["settings.item.roadSigns.name"] + ": Write failed.")
   store.config.value.serverCoreClass = "performance"
@@ -235,10 +237,13 @@ test("settings use current localized names in save and restart notices", () => {
 test("new catalog labels follow language switches and detailed help falls back", () => {
   const ui = createTranslator(manifest, en)
   const german = read("de-DE")
-  ui.load("de-DE", german)
+  const partialGerman = { ...german }
+  delete partialGerman["settings.item.serverCoreClass.desc"]
+  ui.load("de-DE", partialGerman)
   ui.load("pl-PL", pl)
   ui.select("de-DE")
   assert.equal(ui.t("settings.airTraffic.starting"), "Wird gestartet…")
+  assert.equal(ui.t("settings.item.serverBorrowCores.desc"), german["settings.item.serverBorrowCores.desc"])
   assert.equal(ui.t("settings.item.airTrafficRoutes.desc"), german["settings.item.airTrafficRoutes.desc"])
   assert.equal(ui.t("map.stops.added", { stop: 3 }), "Stopp 3 hinzugefügt")
   assert.equal(ui.t("settings.item.serverCoreClass.desc"), en["settings.item.serverCoreClass.desc"])
@@ -246,6 +251,7 @@ test("new catalog labels follow language switches and detailed help falls back",
   assert.equal(ui.t("settings.airTraffic.starting"), "Uruchamianie…")
   assert.equal(ui.t("map.stops.added", { stop: 3 }), "Dodano przystanek 3")
   assert.notEqual(ui.t("settings.item.serverCoreClass.desc"), en["settings.item.serverCoreClass.desc"])
+  assert.equal(ui.t("settings.item.serverBorrowCores.desc"), pl["settings.item.serverBorrowCores.desc"])
   const plant = { name: "Test Station", fuel: "N", mw: 1200, closed: true, closedYear: 2040 }
   assert.match(plantTitle(plant, ui.t, ui.number), /Test Station.*jądrowa.*MW.*2040/)
   const plane = { f: "BNG123", t: "B738", g: true }
