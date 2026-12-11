@@ -7,13 +7,18 @@ reach a substation (Overture infrastructure class substation areas; no towers in
 West Coast USA's switchgear (its yard's parts as a kit, a smaller one where it does not fit) and fenced with chain link.
 The layouts in Rust (earthfast.power_line_layout, earthfast.substation_yard).
 """
+from functools import lru_cache
 import logging
+import math
 import os
 
 import numpy as np
 
-import fast
+import dmath
 import dnp
+import fast
+import polishpoles
+import revisit
 
 log = logging.getLogger("earthd.powerlines")
 
@@ -230,24 +235,76 @@ def _off_roads(frame, md, e, n, ll, clear_m=None):
     return e, n
 
 
-def tile_lines(frame, tx, ty, md, elev, props, wires, clearance=None):
+def adjacent_clearance(frame, tx, cell_fn, elev, bridges, urban, widths, left_hand, country, pole_profile):
+    """Use a remote tower's own tile for its road and deck clearance. One index per owner in this build."""
+    import geotiles
+    import poleprofiles
+    import roads
+    import roadsurf3
+
+    geo = hasattr(tx, "box")
+    margin = 200. if poleprofiles.kit_enabled(pole_profile) else roads.OVERLAP
+
+    @lru_cache(maxsize=None)
+    def owner_clearance(i, j):
+        fr, owner, owner_ty, view = frame, i, j, bridges
+        if geo:
+            owner, owner_ty = geotiles.geobox(i, j, tx.z), None
+            fr = owner.frame
+            if bridges is not None:
+                view = roads.ChainView(bridges.cs, fr, bridges.prefer)
+                view.elev = bridges.elev
+        with revisit.scope() as reads:
+            cells = [cell_fn(k) for k in roads.cells_of_tile(fr, owner, owner_ty, margin)]
+            index = roads.build_clearance(fr, owner, owner_ty, cells, elev, urban, bridges=view, widths=widths,
+                                         left_hand=left_hand, country=country,
+                                         v3={"cell_fn": cell_fn} if roadsurf3.ON else None)
+        return index if reads.kept_until()[0] else None, roads._Mapper(frame, fr)
+
+    def clear(group, h, tower):
+        x, y, z, yaw, scale = tower
+        if geo:
+            lat, lon, _ = frame.enu_to_geodetic(x, y, 0.)
+            owner = geotiles.tile_of(lat, lon, tx.z)
+        else:
+            owner = math.floor(x / roads.TILE), math.floor(y / roads.TILE)
+        index, mapper = owner_clearance(*owner)
+        if index is None:
+            return False
+        if geo:
+            x, y, z = mapper.pts([[x, y, z]])[0]
+            angle = math.radians(yaw)
+            dx, dy = mapper.dir2(dmath.cos(angle), dmath.sin(angle))
+            yaw = math.degrees(dmath.atan2(dy, dx))
+        return index.clear(tower_row(group, round(h * scale, 2), x, y, z, yaw))
+
+    return clear
+
+
+def tile_lines(frame, tx, ty, md, elev, props, wires, clearance=None, remote_clear=None):
     """Add road tile (tx, ty)'s towers, gantries, substation yards (props rows, furniture.place's form) and conductors
     (wires polylines) of the power lines near it; elev(lat, lon): the ground. clearance is build_tile's shared
     RoadClearance: sampled tapers and actual shifted / sidewalk-expanded decks, never tunnel vaults. Full stock
     colliders are checked AFTER native layout (which decides tower yaw). Unlike moving a point away from one road,
-    this also covers crossroads, a rotated tower's corners and services. A tower with no safe footprint is omitted;
-    its overhead conductors remain, not cut at a tile boundary.
+    this also covers crossroads, a rotated tower's corners and services. In Poland a rejected support also drops its
+    conductors, including spans owned by a different tile. remote_clear checks the road geometry at a remote support.
 
     A cache read that fails (an OSError: PermissionError opening an Overture infrastructure file on Windows, PR #861's
     review at 50.8468, 7.0975) leaves this tile without power lines instead of dropping it: the caller has already
     built its decks, and an exception here lost the whole road tile (a viaduct never arrived). The rows are added
     only once the whole layout succeeded, never half a line's towers."""
     if md is None:
+        import roads
+        box = roads.tile_bbox(tx, ty)
+        extent = polishpoles.bounds(frame, box, 1.)
+        if extent:
+            _standalone(frame, box, elev, polishpoles.Supports(frame, extent, []), props, clearance)
         return
     got_props, got_wires = [], []
     try:
-        _tile_lines(frame, tx, ty, md, elev, got_props, got_wires, clearance)
+        _tile_lines(frame, tx, ty, md, elev, got_props, got_wires, clearance, remote_clear)
     except OSError as e:
+        revisit.fault()
         log.warning("power lines: tile %s_%s left out: %s: %s", tx, ty, type(e).__name__, e)
         return
     props.extend(got_props)
@@ -436,10 +493,10 @@ def _feeders(frame, md, subs, layers, cells, seen, plan, memo=None):
                 seen.add(fid)
 
 
-def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance):
+def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance, remote_clear):
     """tile_lines' layout, into props / wires (fresh lists: tile_lines adds them on success)."""
     import roads
-    x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
+    box = roads.tile_bbox(tx, ty)
     cells = roads.cells_of_tile(frame, tx, ty, margin=MAX_SPAN_M / 4)
     lines, poles, seen = [], [], set()
     plan, memo = {}, {}             # (BNE_POWER_YARDS: each line ring's runs to lay out; the classes' support cells)
@@ -462,7 +519,7 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance):
                 continue
             seen.add(fid)
             rings = [r for part in f.parts(i) for r in part if len(r)]
-            runs = [(pk, rk, ring, _near_ranges(frame, ring, (x0, y0, x1, y1)))
+            runs = [(pk, rk, ring, _near_ranges(frame, ring, box))
                     for pk, part in enumerate(f.parts(i)) for rk, ring in enumerate(part)
                     for ring in (np.asarray(ring, np.float64),) if len(ring) >= 2]
             if YARDS_ON:                # (one class per line, whichever tile asks: _line_class; only a line laid out)
@@ -491,6 +548,18 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance):
     else:
         subs = _substations(frame, cells, md)
     fast.require(496, "power_line_layout")
+    evidence = None
+    # Standalone poles only need the tile plus the 8 m matching radius for each survey tier.
+    margin = polishpoles.LIVE_MARGIN if lines or poles else 32.
+    extent = polishpoles.bounds(frame, box, margin)
+    if extent:
+        extra = set(roads.cells_of_tile(frame, tx, ty, margin=NEAR_M + 10.)) - set(cells) if lines or poles else ()
+        support_layers = layers.copy()
+        for key in sorted(extra, key=str):
+            layer = md.cell(key, layers=("infrastructure",), kind="demand").layers.get("infrastructure")
+            if layer is not None and "class" in layer.attrs:
+                support_layers.append(layer)
+        evidence = polishpoles.Supports(frame, extent, support_layers)
     ends = np.zeros((0, 7))
     bands = getattr(elev, "content_bands", None)
     # Decide each span with both voltage classes' conductors and supports. An
@@ -498,13 +567,27 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance):
     context = [] if bands is not None and (lines or poles) else None
     for group, h, arms, clear_m, wire_r, these in ((G_PYLON, PYLON_H, ARMS, TOWER_ROAD_CLEAR_M, WIRE_R, lines),
                                                   (G_POLE, POLE_H, POLE_ARMS, POLE_ROAD_CLEAR_M, POLE_WIRE_R, poles)):
-        got = _lay(frame, md, elev, subs, these, group, h, arms, clear_m, wire_r, (x0, y0, x1, y1), props, wires,
-                   clearance, context=context)
+        got = _lay(frame, md, elev, subs, these, group, h, arms, clear_m, wire_r, box, props, wires,
+                   clearance, evidence=evidence, context=context, remote_clear=remote_clear)
         if len(got):
             ends = np.vstack([ends, got])
-    _yards(frame, elev, subs, ends, (x0, y0, x1, y1), props)
+    if evidence is not None:
+        _standalone(frame, box, elev, evidence, props, clearance)
+    _yards(frame, elev, subs, ends, box, props)
     if context:
         bands.clear_wires(props, wires, context)
+
+
+def _standalone(frame, box, elev, evidence, props, clearance):
+    from geotiles import box_owns
+    points = [evidence.points[key] for key in sorted(evidence.standalone - evidence.drawn)]
+    owned = [(x, y, tower) for x, y, tower in points if box_owns(box, x, y)]
+    if owned:
+        x, y, _ = np.asarray(owned).T
+        for (px, py, tower), z in zip(owned, ground_at(frame, elev)(x, y)):
+            row = tower_row(G_PYLON if tower else G_POLE, PYLON_H if tower else POLE_H, px, py, z, 0.)
+            if clearance is None or clearance.clear(row):
+                props.append(row)
 
 
 def _placed(frame, md, ll, clear_m, box):
@@ -549,9 +632,11 @@ def _cell_box(frame, key, margin):
     return (float(e.min()) - margin, float(n.min()) - margin, float(e.max()) + margin, float(n.max()) + margin)
 
 
-def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, props, wires, clearance, context=None):
+def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, props, wires, clearance,
+         evidence=None, context=None, remote_clear=None):
     """The towers (group, h m tall; conductors at arms) and conductors of lines [(fid, lon/lat ring)] (tile_lines);
     returns their ends (n, 7: power_line_layout's, the last their yard: the index into subs) at the substations."""
+    from geotiles import box_owns
     from polygon import Path
     ends = np.zeros((0, 7))
     x0, y0, x1, y1 = box
@@ -559,6 +644,10 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
         lines.sort(key=lambda q: q[0])          # (the same order in every tile: shared towers decided alike)
         ll = np.concatenate([r for _, r in lines])
         e, n = _placed(frame, md, ll, clear_m, box)
+        keep_vertices = None
+        confirmed = {}
+        if evidence is not None:
+            keep_vertices, confirmed = evidence.align(ll, e, n)
         la2, lo2, _ = frame.enu_to_geodetic(e, n, np.zeros(len(e)))
         la2, lo2 = np.asarray(la2, np.float64), np.asarray(lo2, np.float64)
         _, _, z = frame.geodetic_to_enu(la2, lo2, np.asarray(elev(la2, lo2), np.float64))
@@ -570,6 +659,12 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
             for ring in rings:
                 here ^= Path(ring).contains_points(pts[:, :2])
             stop |= here
+        if keep_vertices is not None and not keep_vertices.all():
+            # Substation vertices describe gantries. Only proposed tower sites need evidence.
+            keep_vertices |= stop
+            # Compact each input way before the native minimum-span and tower deduplication passes.
+            off = np.r_[0, np.cumsum(keep_vertices, dtype=np.int64)][off]
+            pts, stop = pts[keep_vertices], stop[keep_vertices]
         # (the yards for the gantries' fit: BNE_POWER_YARDS; none: every end where it is mapped, as before)
         rings = [np.asarray(r, np.float64)[:, :2] for _, rs in subs for r in rs] if YARDS_ON else []
         yard_id = np.array([k for k, (_, rs) in enumerate(subs) for _ in rs] if YARDS_ON else [], np.int64)
@@ -583,20 +678,71 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
                 ground_at(frame, elev) if YARDS_ON else None, ground_at(frame, elev), SPAN_CLEAR_M)
 
         towers, ends, wp, wo, sup = layout(box)
+        candidates = {tuple(tower[:2]): tower for tower in towers}
+        expanded = None
         if context is not None:
             # The native layout emits a span only for its mapped midpoint's owner.
             # A support's owner needs the same conductors, including moved gantries.
             margin = MAX_SPAN_M / 2 + FEED_REACH_M
-            _, _, points, offsets, supports = layout([x0 - margin, y0 - margin, x1 + margin, y1 + margin])
-            context.extend(span_wires(points, offsets, supports, group, h, wire_r, frame))
-        for x, y, zz, yaw, s in towers:
-            row = tower_row(group, round(h * s, 2), x, y, zz, yaw)
-            if clearance is None or clearance.clear(row):
+            expanded = [x0 - margin, y0 - margin, x1 + margin, y1 + margin]
+        elif confirmed and (clearance is not None or remote_clear is not None):
+            # Use the actual model's yaw at a shared tower instead of a branch's wire attachment row.
+            span_sites = {tuple(q[1:3]) for q in sup.reshape(-1, 6) if q[0] == 1}
+            remote = list((span_sites & confirmed.keys()) - candidates.keys())
+            if remote:
+                low = np.minimum(box[:2], np.min(remote, axis=0))
+                high = np.maximum(box[2:], np.max(remote, axis=0) + .01)
+                expanded = [*low, *high]
+        if expanded is not None:
+            extended, _, points, offsets, supports = layout(expanded)
+            for tower in extended:
+                candidates.setdefault(tuple(tower[:2]), tower)
+
+        accepted = {}
+
+        def accepted_row(tower):
+            site = tuple(tower[:2])
+            if site not in accepted:
+                actual = candidates.get(site, tower)
+                x, y, z, yaw, scale = actual
+                row = tower_row(group, round(h * scale, 2), x, y, z, yaw)
+                if site in confirmed and remote_clear is not None and not box_owns(box, x, y):
+                    if not remote_clear(group, h, actual):
+                        row = None
+                elif clearance is not None and not clearance.clear(row):
+                    row = None
+                accepted[site] = row
+            return accepted[site]
+
+        def span_ok(supports):
+            anchors = {tuple(q[1:3]): q[1:] for q in supports.reshape(2, 6) if q[0] == 1}
+            return all(accepted_row(tower) is not None for site, tower in anchors.items() if site in confirmed)
+
+        for tower in towers:
+            row = accepted_row(tower)
+            if row is not None:
                 props.append(row)
+                site = tuple(tower[:2])
+                if site in confirmed:
+                    evidence.drawn.add(confirmed[site])
+        filter_spans = bool(confirmed)
+        keep = [i for i, support in enumerate(sup) if span_ok(support)] if filter_spans else range(len(sup))
+        if context is not None:
+            relevant = None
+            if filter_spans:
+                local = {(tuple(q[:3]), tuple(q[6:9])) for q in sup}
+                relevant = []
+                # Only owned spans and those touching owned props need remote clearance reads.
+                for start in range(0, len(supports), len(arms)):
+                    stop = min(start + len(arms), len(supports))
+                    if any((tuple(q[:3]), tuple(q[6:9])) in local or
+                           any(s[0] and box_owns(box, *s[1:3]) for s in q.reshape(2, 6)) for q in supports[start:stop]):
+                        relevant.extend(i for i in range(start, stop) if span_ok(supports[i]))
+            context.extend(span_wires(points, offsets, supports, group, h, wire_r, frame, keep=relevant))
         if YARDS_ON or getattr(elev, "content_bands", None):
-            wires.extend(span_wires(wp, wo, sup, group, h, wire_r, frame if context is not None else None))
+            wires.extend(span_wires(wp, wo, sup, group, h, wire_r, frame if context is not None else None, keep=keep))
         else:
-            wires.extend((np.asarray(wp[a:b]), wire_r) for a, b in zip(wo[:-1], wo[1:]))
+            wires.extend((np.asarray(wp[wo[i]:wo[i+1]]), wire_r) for i in keep)
     return np.asarray(ends, np.float64).reshape(-1, 7)
 
 
@@ -614,7 +760,7 @@ def tower_row(group, h, x, y, z, yaw):
     return [group, round(float(x), 2), round(float(y), 2), round(float(z), 2), round(yaw, 1), 1.0, h, 0.0]
 
 
-def span_wires(wp, wo, sup, group, h, wire_r, frame=None):
+def span_wires(wp, wo, sup, group, h, wire_r, frame=None, keep=None):
     """power_line_layout's conductors (points wp, offsets wo), each with the rows of the towers at its ends (sup: its
     supports: a tower's row, or at a line end the yard's row of the gantry it hangs on): a span is drawn by one tile,
     the support at its other end by the next, and the wire goes with that support wherever it is culled
@@ -644,7 +790,8 @@ def span_wires(wp, wo, sup, group, h, wire_r, frame=None):
             assembly = (group, tuple(sorted(set(keys[2 * start:2 * stop]))))
             spans[start:stop] = [assembly] * (stop - start)
     out = []
-    for j, (a, b) in enumerate(zip(wo[:-1], wo[1:])):
+    for j in range(len(sup)) if keep is None else keep:
+        a, b = wo[j], wo[j+1]
         out.extend(furniture.with_ends([(np.asarray(wp[a:b]), wire_r)], row(sup[j, 0:6]), row(sup[j, 6:12]),
                                        support_ids=pairs[j], span_id=spans[j]))
     return out
