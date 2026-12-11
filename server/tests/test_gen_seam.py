@@ -691,5 +691,116 @@ class LaneContext(unittest.TestCase):
         self.assertEqual([c[:2] for c in ctx], [(str(self.OWNER), True)])
 
 
+class RoadLay(Lay):
+    def __len__(self):
+        return 1
+
+
+def gen_layer(name):
+    """A clean decode of KEY's roads under join generation name: revision 1 (its lanes join bumped it once), its own
+    identity (_bnge_cell: the data versions)."""
+    return RoadLay(_road_revision=1, _bnge_cell=(str(KEY), "roads", json.dumps({"lanes": name})), name=name)
+
+
+class RoadsysGen(unittest.TestCase):
+    """(T14 and the square pair) roadsys's lane-row tables and squares per cell and generation: two clean decodes of one
+    cell under two join generations have the same road revision; the table memo is keyed by the layer's identity too,
+    and a square's key is the stamp of the very table it was solved from."""
+
+    def setUp(self):
+        import lanegraph
+        import roadsys
+        self.roadsys = roadsys
+        self.made = []
+
+        def table(cell, feats, rows):
+            self.made.append(feats.name)
+            return {"lanes": feats.name, "n": len(self.made)}
+        for p in (mock.patch.object(lanegraph, "_cell_lane_segments", lambda key, fn, memo: ({}, None)),
+                  mock.patch.object(roadsys, "_table", table)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_t14_table_of_the_generation_read(self):
+        cur = {"f": gen_layer("A")}
+        cc = self.roadsys._Cells(cell_fn=lambda k: cur["f"])
+        with revisit.scope() as b:
+            ta = cc.table(KEY)
+        self.assertTrue(b.complete)
+        self.assertEqual(ta["lanes"], "A")
+        cur["f"] = gen_layer("B")       # (a clean decode under another generation: same revision, B's lanes)
+        with revisit.scope() as b:
+            tb = cc.table(KEY)
+        self.assertTrue(b.complete)
+        self.assertEqual(tb["lanes"], "B")
+        self.assertEqual(self.made, ["A", "B"])
+        self.assertIs(cc.table(KEY), tb)    # (and B again: its own memo hit)
+        self.assertEqual(self.made, ["A", "B"])
+
+    def test_square_keyed_by_the_table_it_solved(self):
+        import fast
+        roadsys = self.roadsys
+        cur = {"f": gen_layer("A")}
+        cc = roadsys._Cells(cell_fn=lambda k: cur["f"])
+        other = roadsys._Cells(cell_fn=lambda k: gen_layer("B"))
+        other.table(KEY)
+        entry_b = other.rows[str(KEY)]          # (what a clean B read puts in the shared memo)
+        self.assertEqual(entry_b[1]["lanes"], "B")
+        armed = [False]
+
+        def swap():     # (once, after the square took A's table: another job's clean B read replaces the entry)
+            if armed[0]:
+                armed[0] = False
+                cur["f"] = gen_layer("B")
+                dict.__setitem__(cc.rows, str(KEY), entry_b)
+
+        class Rows(dict):
+            def __setitem__(self, k, v):
+                dict.__setitem__(self, k, v)
+                if v[1] is not None and v[1]["lanes"] == "A":
+                    armed[0] = True
+
+            def get(self, *a):
+                swap()
+                return dict.get(self, *a)
+        cc.rows = Rows()
+
+        class Sq:
+            def __init__(self, segs):
+                self.lanes = [t["lanes"] for t in segs if t is not None]
+
+            def info(self):
+                return ["{}"]
+
+        def solve(segs, sq, g, cut, dump, obs):
+            swap()
+            return Sq(segs)
+        ef = SimpleNamespace(roadsys_square_window=lambda sq: [0.0, 0.0, 1.0, 1.0], roadsys_square=solve, VERSION=0)
+
+        def g(la, lo):
+            return la
+        g.tag = "t14"
+        for p in (mock.patch.object(fast, "_ef", ef), mock.patch.object(fast, "require", lambda *a: None),
+                  mock.patch.object(roadsys, "_cells_for", lambda fn: cc),
+                  mock.patch.object(roadsys, "_cells_of_boxes", lambda frame, boxes: [KEY]),
+                  mock.patch.object(roadsys, "_segments", lambda tables, frame, style: list(tables)),
+                  mock.patch.object(roadsys, "_g", lambda gfn, frame: None),
+                  mock.patch.object(roadsys, "_obs", lambda frame: None),
+                  mock.patch.object(roadsys, "DISK", None), mock.patch.object(roadsys, "DISK_FN", None),
+                  mock.patch.object(roadsys, "DUMP_DIR", None),
+                  mock.patch.dict(roadsys._squares, clear=True), mock.patch.dict(roadsys._short_sq, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+        with revisit.scope() as b:
+            first = roadsys.square("fid-t14", None, (0, 0), None, g)
+        self.assertTrue(b.complete)
+        self.assertEqual(first.lanes, ["A"])
+        self.assertEqual(cur["f"].name, "B", "the fixture: the shared entry was replaced during the first square")
+        with revisit.scope() as b:      # (a clean B read: B's own square, never A's under B's key)
+            second = roadsys.square("fid-t14", None, (0, 0), None, g)
+        self.assertTrue(b.complete)
+        self.assertEqual(second.lanes, ["B"])
+
+
 if __name__ == "__main__":
     unittest.main()

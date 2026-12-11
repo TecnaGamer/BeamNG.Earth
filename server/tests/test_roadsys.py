@@ -222,6 +222,7 @@ class SquareTest(unittest.TestCase):
             return dict(tab, cell=str(key))
         home = mapcells.cell_of(lat0, lon0)
         cc.table = fake_table
+        cc.entry = lambda key, snapshot=None: (None, fake_table(key))   # (roadsys.square reads (stamp, table))
         # rows -> a table in lon / lat (the module's own layout), every row in the home cell
         ids, texts, nums, ints, lls, cons, rng = [], [], [], [], [], [], []
         for fid_, _cell, t, n, i, p, c, r in rows:
@@ -276,6 +277,7 @@ class SquareTest(unittest.TestCase):
             return dict(tab, cell=str(key))
         cc = roadsys._Cells(cell_fn=lambda k: None)
         cc.table = fake_table
+        cc.entry = lambda key, snapshot=None: (None, fake_table(key))   # (roadsys.square reads (stamp, table))
         store = type("S", (), {})()
         store.frame = geotiles.WorldFrame(lat0, lon0)
         store.cell_fn = fake_table
@@ -428,6 +430,7 @@ class EndGroundTest(unittest.TestCase):
             return dict(tab, cell=str(key))
         home = mapcells.cell_of(lat0, lon0)
         cc.table = fake_table
+        cc.entry = lambda key, snapshot=None: (None, fake_table(key))   # (roadsys.square reads (stamp, table))
         ids, texts, nums, ints, lls, cons, rng = [], [], [], [], [], [], []
         for fid_, _cell, t, n, i, p, c, r in rows:
             la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
