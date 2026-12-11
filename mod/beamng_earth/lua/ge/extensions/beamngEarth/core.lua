@@ -3063,9 +3063,9 @@ function M._psum.sample()
   if okS and sc then s.buildings = sc.buildings; loaded.roadTiles = sc.tiles; loaded.buildings = sc.buildings end
   local okR, rs = pcall(roads.status)
   if okR and rs then s.roadsQueued = (rs.queued or 0) + (rs.walksQueued or 0); loaded.farBuildings = rs.farBuildings end
-  local okT, ts = pcall(trees.status)
-  if okT and ts then loaded.trees = ts.items end
-  local okF, fs = pcall(farfield.stats)
+  local okT, items = pcall(trees.itemCount)
+  if okT then loaded.trees = items end
+  local okF, fs = pcall(farfield.brief, true)
   if okF and fs then loaded.farTiles = fs.live end
   local P = rawget(_G, 'beamngEarth_parking') or package.loaded['beamngEarth/parking']
   local okP, ps = pcall(function() return P and P.status() end)
@@ -4024,6 +4024,14 @@ function M.serverHello()
   local c = {}
   for k, v in pairs(lastHello) do c[k] = v end
   return c
+end
+
+-- The once-per-second drive sample needs only these fields. Full snapshots stay at the profile endpoints.
+function M.profileSample()
+  local p, far = st.player, farfield.brief(true)
+  far.done = nil
+  return { lat = p and p.lat, lon = p and p.lon, far = far, trees = trees.itemCount(),
+    sea = sea.status().tiles, pacerWait = M._pacer.stats().wait }
 end
 
 function M.status()

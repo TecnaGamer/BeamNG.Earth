@@ -1982,7 +1982,14 @@ function M.anchorId() return anchorId end
 function M.counters() return counters end -- read-only
 -- The import queue and whether the anchor's tile list is complete, without stats()'s walk over every tile (core's
 -- hitch lines and the status bar's loading line: a frame after a hitch should not add to it).
-function M.brief() return { queued = nQueued, done = doneReceived } end
+function M.brief(withLive)
+  local n
+  if withLive then
+    n = 0
+    for _ in pairs(live) do n = n + 1 end
+  end
+  return { queued = nQueued, done = doneReceived, live = n }
+end
 
 -- Every tile instance with an object (pending, live and previous anchors'; not the delete queue).
 function M.eachTile(fn)

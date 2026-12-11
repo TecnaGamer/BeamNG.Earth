@@ -49,4 +49,48 @@ satmat._setTexture(s, '/temp/s/far_3_3_0_0.dds')
 T.check(s.f['version/0'] == '1' and s.f['colorMap/0'] == '/temp/s/far_3_3_0_0.dds', 'then a plain one: 1.0 again')
 readFile = nil
 
+local direct = '/temp/beamngEarth/abc/far_3_2_0_0.dds'
+local fallback = '/temp/beamngEarth/abc/far_3_3_0_0.dds'
+local oldOpen = io.open
+local opens, bytes, fullReads = 0, 0, {}
+io.open = function(path, mode)
+  opens = opens + 1
+  T.check(mode == 'rb', 'opens streamed DDS in binary mode')
+  if path ~= direct then return nil end
+  return {
+    read = function(_, count)
+      bytes = bytes + count
+      return head['/temp/s/far_3_2_0_0.dds']:sub(1, count)
+    end,
+    close = function() end,
+  }
+end
+readFile = function(path)
+  fullReads[#fullReads + 1] = path
+  if path == fallback then return head['/temp/s/far_3_3_0_0.dds'] end
+end
+T.check(satmat.isSrgb(direct) and satmat.isSrgb(direct) and bytes == 88, 'reads and caches just the DDS header')
+T.check(not satmat.isSrgb(fallback), 'the VFS fallback still reads a legacy texture')
+T.check(opens == 2 and #fullReads == 1 and fullReads[1] == fallback, 'only the unreadable path needs the VFS')
+io.open, readFile = oldOpen, nil
+
+satmat.clearAll()
+local readsUserPath = 0
+FS.getUserPath = function() return 'D:/BeamNG user/current/' end
+io.open = function(path, mode)
+  T.check(path == 'D:/BeamNG user/current' .. direct and mode == 'rb', 'opens the real streamed texture path')
+  return {
+    read = function(_, count)
+      readsUserPath = readsUserPath + count
+      return head['/temp/s/far_3_2_0_0.dds']:sub(1, count)
+    end,
+    close = function() end,
+  }
+end
+readFile = function() error('a readable DDS should never use the full-file VFS path') end
+T.check(satmat.isSrgb(direct) and satmat.isSrgb(direct) and readsUserPath == 88,
+  'the user-folder path reads an 88-byte header once without a Lua copy of the DDS')
+io.open, readFile, FS.getUserPath = oldOpen, nil, nil
+satmat.clearAll()
+
 T.done('test_satmat_layer')

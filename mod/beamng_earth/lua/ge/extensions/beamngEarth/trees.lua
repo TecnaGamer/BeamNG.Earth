@@ -2507,14 +2507,17 @@ function M.itemsNear(px, py, r)
   return out
 end
 
+function M.itemCount()
+  return M.COUNT_ITEMS and liveItems or M.countItems()
+end
+
 function M.status()
-  local n, items, pending = #tileList, 0, 0
+  local n, pending = #tileList, 0
   for li = 1, n do                       -- (a numeric loop: compiled; pairs runs in the interpreter)
     local t = tiles[tileList[li]]
     if t.pending or t.shown == 0 then pending = pending + 1 end
   end
-  if M.COUNT_ITEMS then items = liveItems else items = M.countItems() end
-  return { tiles = n, items = items, pending = pending, made = M.made, removed = M.removed, errors = M.errors,
+  return { tiles = n, items = M.itemCount(), pending = pending, made = M.made, removed = M.removed, errors = M.errors,
     geoMoved = M.geoMoved, geoFlushed = M.geoFlushed }   -- (geotiles: placed again at a rebase, made again)
 end
 
