@@ -22,9 +22,9 @@ processes one job at a time (pools.RespawningPool._admit), half of their process
 pools of the player's own blocks and road tiles are never held. These change when jobs run, never what they make.
 No far-tile burst processes start while the room for them is less than they need (budget.ROOM_MB, at the pool's
 biggest process; budget.OVER: none at all): under the player's own Max RAM the room left under it, under Auto at least
-what the system has free past its reserve and the game's share (native ram_burst_room_mb). The
-limit can change while the server runs (set_setting, the settings page); the process counts and the caches' sizes
-follow it from the next start. Python here is the glue: reading the processes' memory and acting; the rules are native.
+what the system has free past its reserve and the game's share (native ram_burst_room_mb). Every mode preserves the
+system reserve when free memory is known. The limit can change while the server runs (set_setting, the settings page).
+The process counts and cache sizes follow it from the next start.
 """
 import logging
 import multiprocessing
@@ -412,6 +412,8 @@ class _Watch:
         # available on 3 far-tile processes through two teleports, Baltimore 2026-11-26). None room: none
         room = (float(fast._ef.ram_burst_room_mb(eff, total, avail if avail is not None else -1.0, reserve,
                                                  auto)) if limit else None)
+        if room is not None and avail is not None and avail >= 0.0:
+            room = min(room, avail - reserve)
         with _Published():
             budget.OVER_LIMIT, budget.GATE_RELAXED = gate
             budget.ROOM_MB = room

@@ -517,6 +517,52 @@ serverSend({ type = 'terrain_ready', requestId = 999, anchorId = 1, cx = 0, cy =
 frames(5)
 T.check(calls.importMaps == imports + 1, 'stale terrain_ready ignored')
 
+do
+  core.setNearVisual('detail')
+  local function refresh(name, base)
+    local msg = terrainMsg(256, 0, '/temp/beamngEarth/s1/refresh-' .. name .. '.png', 1110)
+    msg.type, msg.anchorId = 'terrain_refresh', 1
+    msg.ter, msg.base, msg.baseSize = '/refresh-' .. name .. '.ter', base, 2048
+    return msg
+  end
+  local first, latest = refresh('queued', '/current.jpg'), refresh('latest', '/ground_base_g10.jpg')
+  local shown, updates, photos = tb.applied, calls.updateMaterial, core._state().baseRefreshes
+  core._netHandle(first)
+  frames(2)
+  T.check(tb.applied == shown and terrainmod.base() == '/current.jpg',
+    'the block and its photo stay visible while the refinement waits for imagery')
+  local deadline = core._state().refreshPhotoUntil
+  latest.terrainTicket = 21
+  core._netHandle(latest)
+  frames(1)
+  T.check(core._state().refreshPhotoUntil == deadline, 'a newer revision does not extend the wait')
+  local tickets = core._terrainFiles.snapshot(core._state(), core._netq, 's1', terrainmod)
+  T.check(tickets[1] == 21, 'the queued revision retains its terrain ticket while waiting for imagery')
+  local photo = { type = 'block_base', anchorId = 1, cx = 256, cy = 0, base = '/final.jpg', baseSize = 2048 }
+  core._netHandle(photo)
+  T.check(pumpUntil(function() return tb.applied == latest.ter end, 20), 'late photo unblocks the newest refinement')
+  T.check(terrainmod.base() == photo.base and calls.updateMaterial == updates and core._state().baseRefreshes == photos,
+    'the terrain swap binds the photo without a second material update')
+  T.check(core._state().baseCoalesced == 1, 'the terrain swap counts the joined bind')
+  core._netHandle(photo)
+  frames(3)
+  T.check(calls.updateMaterial == updates and core._baseLater == nil, 'the same photo does not rebind materials')
+
+  local noPhoto = refresh('timeout', photo.base)
+  core._netHandle(noPhoto)
+  frames(2)
+  T.check(tb.applied == latest.ter, 'the next refinement initially waits for its photo')
+  T.check(pumpUntil(function() return tb.applied == noPhoto.ter end, 20) and terrainmod.base() == photo.base,
+    'the refinement commits with the existing photo at the bounded timeout')
+  local ready = refresh('ready', '/already-ready.jpg')
+  local start = core._state().clock
+  core._netHandle(ready)
+  T.check(pumpUntil(function() return tb.applied == ready.ter end, 20)
+    and core._state().clock - start < core.REFRESH_PHOTO_WAIT_S and terrainmod.base() == ready.base,
+    'a refinement with a new final photo commits without waiting for another')
+  core.setNearVisual('terrain')
+end
+
 ------------------------------------------------------------------------------------------
 -- origin rebase at 10 km (its anchor at the player, unsnapped: the frame change's geometry; snapped below)
 local gpsRebaseStart = #gpsFrames
@@ -908,8 +954,8 @@ serverSend({ type = 'anchor_ready', requestId = rq.requestId, anchorId = 7, lat 
   terrain = { cx = rq.cx, cy = rq.cy, heightmap = '/temp/beamngEarth/s5/hm_7.png', size = 512, squareSize = SQ,
     zBase = 1120, maxHeight = 1024, q = 1 / 64 } })
 T.check(pumpUntil(function() return calls.importMaps >= imp512 + 1 end, 10), '512: the size-512 anchor terrain is accepted and imported')
-frames(2)
-T.check(calls.importMaps == imp512 + 2 and tb.lastImport.path == '/temp/beamngEarth/s5/hm_7g.png',
+T.check(pumpUntil(function() return calls.importMaps >= imp512 + 2 end, 20)
+  and tb.lastImport.path == '/temp/beamngEarth/s5/hm_7g.png',
   'the graded block that came first is swapped in once its anchor is committed')
 T.check(last('commit_anchor').anchorId == 7, '512: resync committed')
 T.check(tb.pos.x == rq.cx - 512 and tb.pos.y == rq.cy - 512, '512: block position = (cx-512, cy-512)')
@@ -1259,7 +1305,7 @@ do
   local st = core._state()
   local was = { st.anchorId, st.block, st.player }
   st.anchorId, st.block = 7, { cx = 512, cy = -512 }
-  core._baseLater = { anchorId = 7, cx = 512, cy = -512, base = '/temp/beamngEarth/s2/base.png', size = 1024 }
+  core._baseLater = { anchorId = 7, cx = 512, cy = -512, base = '/temp/beamngEarth/s2/base.png', size = 1024, deferFast = true }
   st.player = { speed = core.BASE_LATER_MS + 5 }
   T.check(core.applyBaseLater() == false and n == 0 and core._baseLater ~= nil, 'base photo refresh: waits while the car is fast')
   st.player = { speed = (core.BASE_LATER_MS + core.BASE_NOW_MS) / 2 }

@@ -982,6 +982,54 @@ local function commitTerrain(msg, quiet)
   return true
 end
 
+-- A same-block regrade can bind a late photo without a separate material update.
+M.REFRESH_PHOTO_WAIT_S = 0.25
+
+function M._queueTerrainRefresh(msg)
+  local queued = st.deferredRefresh
+  if not queued or queued.anchorId ~= msg.anchorId or queued.cx ~= msg.cx or queued.cy ~= msg.cy then
+    st.refreshPhotoUntil = st.clock + M.REFRESH_PHOTO_WAIT_S
+  elseif queued.terrainTicket and msg.terrainTicket and queued.terrainTicket > msg.terrainTicket then
+    return
+  end
+  st.deferredRefresh = msg
+end
+
+function M._refreshMayUsePhoto(msg, shown, aid, cx, cy)
+  return msg and nearVisual == 'detail' and M.TER_SWAP and type(msg.ter) == 'string'
+    and msg.anchorId == aid and msg.cx == cx and msg.cy == cy and st.anchorSession == st.sessionId
+    and (type(msg.base) ~= 'string' or msg.base == shown or msg.base:match('_base_g%d+%.') or msg.base:match('_base_q%.'))
+end
+
+function M._applyTerrainRefresh()
+  local msg = st.deferredRefresh
+  if not msg then return end
+  local b = st.block
+  if msg.anchorId ~= st.anchorId or not b or msg.cx ~= b.cx or msg.cy ~= b.cy
+      or (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
+    st.deferredRefresh, st.refreshPhotoUntil = nil, nil
+    return
+  end
+  local shown, pl = terrain.base(), st.player
+  local canJoin = M._refreshMayUsePhoto(msg, shown, st.anchorId, b.cx, b.cy)
+  local photo = canJoin and M._baseLater
+  if photo and (photo.anchorId ~= st.anchorId or photo.cx ~= b.cx or photo.cy ~= b.cy or photo.base == shown
+      or (photo.deferFast and (not pl or (pl.speed or 0) > M.BASE_NOW_MS)) or not FS:fileExists(photo.base)) then
+    photo = nil
+  end
+  local urgent = M.heldReason() or M._deckguard.waiting(st.deck)
+  local wait = canJoin and not photo and pl and not urgent and type(shown) == 'string' and not st.photoMissing
+    and st.clock < (st.refreshPhotoUntil or 0) and (pl.speed or 0) <= M.BASE_LATER_MS
+    and follow.cheb(pl.x, pl.y, b.cx, b.cy) + (pl.speed or 0) * M.REFRESH_PHOTO_WAIT_S < follow.COMMIT_DIST
+    and FS:fileExists(shown) and FS:fileExists(msg.ter)
+  if wait or not gov:requestHeavy(urgent) then return end
+  if photo then msg.base, msg.baseSize = photo.base, photo.size end
+  st.deferredRefresh, st.refreshPhotoUntil = nil, nil
+  if commitTerrain(msg, true) and photo and terrain.base() == photo.base then
+    st.baseCoalesced = (st.baseCoalesced or 0) + 1
+  end
+end
+
 -- A generation swap's frame step (server stale_swap; swapgen.lua has the rules, in seconds as st.clock): the skins
 -- staged by roads.lua and the swap's terrain are committed in one frame with the car held, and the server is told only
 -- once the collision of both is in effect; any failure puts the old ground back whole (the old block from its own
@@ -1253,13 +1301,23 @@ M.BASE_LATER_MS, M.BASE_NOW_MS = 35, 30         -- m/s (78 / 67 mph; the server 
 M._baseLater = nil
 function M.applyBaseLater()
   local bl, pl = M._baseLater, st.player
-  if not bl or not pl or (pl.speed or 0) > M.BASE_NOW_MS then return false end
-  M._baseLater = nil
+  if not bl then return false end
   local b = st.block
-  if bl.anchorId ~= st.anchorId or not b or b.cx ~= bl.cx or b.cy ~= bl.cy or not FS:fileExists(bl.base) then return false end
-  terrain.setBase(bl.base, bl.size)
-  st.baseRefreshes = (st.baseRefreshes or 0) + 1
-  return true
+  local shown = terrain.base()
+  if bl.anchorId ~= st.anchorId or not b or b.cx ~= bl.cx or b.cy ~= bl.cy
+      or bl.base == shown or not FS:fileExists(bl.base) then
+    M._baseLater = nil
+    return false
+  end
+  if (bl.deferFast and (not pl or (pl.speed or 0) > M.BASE_NOW_MS))
+      or M._refreshMayUsePhoto(st.deferredRefresh, shown, bl.anchorId, bl.cx, bl.cy) then return false end
+  M._baseLater = nil
+  if terrain.setBase(bl.base, bl.size) then
+    M._blockPhotoInstalled(bl.base)
+    st.baseRefreshes = (st.baseRefreshes or 0) + 1
+    return true
+  end
+  return false
 end
 -- The loading cover after a teleport: the governor's loading mode (its 8 ms budget), every server message handled and
 -- decoded in the frame it came, and the trees' new shapes all at once (trees.lua fill). LOADING_AFTER_TELEPORT_S (3 s)
@@ -1441,6 +1499,7 @@ local function onMessage(msg)
     roads.setGeo(msg.roadGeo == roads.ROAD_GEO)     -- (road tiles as geotiles: roads.lua)
     roads.setFarGeo(msg.farGeo == roads.FAR_GEO)    -- (... and the far buildings, skyline and far bridges)
     if roadsSession ~= msg.sessionId then
+      st.deferredRefresh, st.refreshPhotoUntil, M._baseLater = nil, nil, nil
       -- (road geotiles stay: the new session's content with the same hash keeps them, the rest go once far or old)
       roads.newSession()
       require('beamngEarth/turbinestream').reset() -- the new server does not own the previous far tile keys
@@ -1688,7 +1747,7 @@ local function onMessage(msg)
       -- (not the block loaded already, its .ter a revision's own path: a refresh repeated after its answer took it imported
       -- it again, an extra reloadCollision hitch, tq187 final review #6)
       if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
-        if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+        M._queueTerrainRefresh(msg)
       end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
@@ -1784,8 +1843,13 @@ local function onMessage(msg)
         -- ready at speed) takes its first at once; deferred, the ground stayed brown until the car slowed down)
         local pl, shown = st.player, terrain.base()
         -- A cold teleport can have a slope-coloured ground stand-in before its first aerial.
-        if pl and (pl.speed or 0) > M.BASE_LATER_MS and not st.photoMissing and shown and not shown:match('_base_g%d+%.') then
-          M._baseLater = { anchorId = msg.anchorId, cx = msg.cx, cy = msg.cy, base = msg.base, size = tonumber(msg.baseSize) }
+        local deferFast = pl and (pl.speed or 0) > M.BASE_LATER_MS
+          and not st.photoMissing and shown and not shown:match('_base_g%d+%.')
+        if msg.base == shown then
+          M._baseLater = nil
+        elseif deferFast or M._refreshMayUsePhoto(st.deferredRefresh, shown, msg.anchorId, msg.cx, msg.cy) then
+          M._baseLater = { anchorId = msg.anchorId, cx = msg.cx, cy = msg.cy,
+            base = msg.base, size = tonumber(msg.baseSize), deferFast = deferFast }
         else
           M._baseLater = nil
           if terrain.setBase(msg.base, tonumber(msg.baseSize)) then
@@ -2336,14 +2400,6 @@ local function updateWorld(dt)
     log('I', 'beamngEarth', minimized and 'window minimized: terrain moves wait' or 'window restored: terrain moves resume')
   end
   if minimized then return end
-  M.applyBaseLater()
-  local dr = st.deferredRefresh
-  if dr then
-    st.deferredRefresh = nil
-    if dr.anchorId == st.anchorId and st.block and dr.cx == st.block.cx and dr.cy == st.block.cy then
-      commitTerrain(dr)
-    end
-  end
   if mapOpen and action == 'prefetch' then action = nil end
   if (action == 'commit' or action == 'resync') and st.paused and not mapOpen then
     -- vehicles move only with physics running. A guard pause gives way to it: updateGuard lets go this frame, the commit
@@ -3432,7 +3488,12 @@ local function onUpdate(dtReal, dtSim)
   local rl = st.refreshLater
   if rl and rl.anchorId == st.anchorId then     -- (its anchor committed: see 'terrain_refresh')
     st.refreshLater = nil
-    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then commitTerrain(rl) end
+    if st.block and rl.cx == st.block.cx and rl.cy == st.block.cy and rl.size == terrain.SIZE then
+      local queued = st.deferredRefresh
+      if not queued or queued.anchorId ~= rl.anchorId or queued.cx ~= rl.cx or queued.cy ~= rl.cy then
+        M._queueTerrainRefresh(rl)
+      end
+    end
   end
   if st.recouple then                   -- a rebase's trailers hitched again over a few seconds (rebase.lua)
     local okR, plan = pcall(rebase.recoupleTick, st.recouple, st.clock)
@@ -3455,6 +3516,11 @@ local function onUpdate(dtReal, dtSim)
     end
     t = mark('player', t)
     updateWorld(dtReal)
+    if (st.deferredRefresh or M._baseLater)
+        and not (st.viewFrame or st.rebasing or st.swap or gov.blocked or windowMinimized()) then
+      M._applyTerrainRefresh()
+      if not gov.blocked then M.applyBaseLater() end
+    end
     t = mark('world', t)
     -- the roads before the far tiles: they share the governor's budget and the first to ask gets it; after a
     -- teleport the far field's hundreds of tiles took it frame after frame and the road meshes under the car
@@ -4033,7 +4099,7 @@ function M.status()
     block = st.block, terrainPending = st.terrainPending and { st.terrainPending.cx, st.terrainPending.cy },
     followWait = st.followWait, commits = st.commits,
     followHeld = st.followHeld, followHolds = st.followHolds, groundAhead = st.groundAhead and st.groundAhead.z,
-    baseRefreshes = st.baseRefreshes,
+    baseRefreshes = st.baseRefreshes, baseCoalesced = st.baseCoalesced or 0,
     rebaseDistance = rebase.distance, lastFollowMs = st.lastFollowMs, lastRebaseMs = st.lastRebaseMs,
     lastRebaseWaitFrames = st.lastRebaseWait, rebaseLag = rebaseLag, lastMoveLag = st.lastMoveLag, player = st.player, far = farfield.stats(), governor = gov:snapshot(), status = st.status,
     serverBacklog = st.serverBacklog, followCount = st.followCount, rebaseCount = st.rebaseCount,

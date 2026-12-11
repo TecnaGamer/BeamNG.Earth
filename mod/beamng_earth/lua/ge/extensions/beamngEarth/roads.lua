@@ -3483,32 +3483,46 @@ function M.nextWalk(q)
   if not p then return 1 end
   local dir = orderDir
   local best, bestKey, nearest = 1, math.huge, nil
+  -- Adjacent pieces of a tile share the tile's position costs. Split deck colliders each have their own centre.
+  local previousKey, t, tileCost, tileBehind, cameraCost
   for i, e in ipairs(q) do
-    local t = tiles[e.key]
-    local k = 1e9
-    local behind = false
-    if t and t.cx then
-      local cx, cy = walkCentre(t, e.what)
-      local dx, dy = cx - p.x, cy - p.y
-      k = math.sqrt(dx * dx + dy * dy)
-      if dir then         -- moving: by the way along the path ahead, sideways counting SIDE_PENALTY times (the server's
-        local along = dx * dir.x + dy * dir.y               -- roads.path_key); behind the car after all of those
-        local side = math.abs(dx * dir.y - dy * dir.x)
-        if along < -M.TILE_M / 2 then k, behind = k * 3 + M.LEAD_MAX_M, true     -- (its centre half a tile behind: left behind)
-        elseif M.DECK_PIECE_SET[e.what] then k = k + (M.SIDE_PENALTY - 1) * side
-        else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+    if e.key ~= previousKey then
+      previousKey, t = e.key, tiles[e.key]
+      tileCost, tileBehind, cameraCost = nil, nil, nil
+    end
+    local deckPiece = M.DECK_PIECE_SET[e.what]
+    local k, behind = tileCost, tileBehind
+    if deckPiece or k == nil then
+      k, behind = 1e9, false
+      if t and t.cx then
+        local cx, cy = walkCentre(t, e.what)
+        local dx, dy = cx - p.x, cy - p.y
+        if dir then
+          local along = dx * dir.x + dy * dir.y
+          if along < -M.TILE_M / 2 then
+            k, behind = math.sqrt(dx * dx + dy * dy) * 3 + M.LEAD_MAX_M, true
+          else
+            local side = math.abs(dx * dir.y - dy * dir.x)
+            if deckPiece then k = math.sqrt(dx * dx + dy * dy) + (M.SIDE_PENALTY - 1) * side
+            else k = math.max(0, along) + M.SIDE_PENALTY * math.max(0, side - M.TILE_M / 2) end
+          end
+        else k = math.sqrt(dx * dx + dy * dy) end
       end
-      if viewAt and (e.renderOnly or e.what == 'wire') then
+      if not deckPiece then tileCost, tileBehind = k, behind end
+    end
+    local drawn = e.renderOnly or e.what == 'wire'
+    if viewAt and drawn and t and t.cx then
+      if cameraCost == nil then
         local vx, vy = t.cx - viewAt.x, t.cy - viewAt.y
-        local kv = math.sqrt(vx * vx + vy * vy)
-        if kv < k then k, behind = kv, false end
+        cameraCost = math.sqrt(vx * vx + vy * vy)
       end
+      if cameraCost < k then k, behind = cameraCost, false end
     end
     if not behind and (not nearest or k < nearest) then nearest = k end
-    if (e.renderOnly or e.what == 'wire') and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
+    if drawn and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
       k = k + (M.RENDER_AFTER_M or 1e6)
     end
-    if M.DECK_PIECE_SET[e.what] then
+    if deckPiece then
       k = k - M.DRIVE_FIRST_M
     elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
       k = math.max(0, k - M.DRIVE_FIRST_M)

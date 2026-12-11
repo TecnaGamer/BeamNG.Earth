@@ -179,6 +179,13 @@ class WatchTest(unittest.TestCase):
         self.assertIsNone(budget.ROOM_MB)
         self.assertTrue(pools.burst_fits("far tile", 7), "no limit: no check")
 
+    def test_host_reserve_limits_bursts_before_the_server_hits_its_cap(self):
+        for setting in (4.0, 0.0):
+            memwatch._state["setting"] = setting
+            self.w.step({1: 2400.}, 2400., 2200., [])
+            reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
+            self.assertAlmostEqual(budget.ROOM_MB, 2200.0 - reserve)
+
     def test_under_soft_nothing(self):
         a, b = _Pool([11]), _Pool([12])
         self.assertEqual(self.w.step({1: 1000, 11: 1000, 12: 1000}, 3000, 8000, [a, b]), "ok")
@@ -404,7 +411,8 @@ class WatchTest(unittest.TestCase):
             mbs = {1: 1700, 11: 700}                # (the lean layout: the server and its road process)
             self.assertEqual(w.step(mbs, 2400, avail, [_Pool([11])]), "ok", (limit, avail))
             self.assertEqual(memwatch._state["eff"], memwatch.FLOOR_MB)
-            self.assertFalse(budget.OVER)
+            self.assertFalse(budget.OVER_LIMIT, "the base workers still fit at the floor")
+            self.assertEqual(budget.OVER, avail == 0, "no optional burst when the host has no memory free")
         self.assertEqual(memwatch.status()["limitMB"], round(memwatch.FLOOR_MB), "the settings page: what is held")
         memwatch._state["limit"] = 0.0
         self.assertEqual(memwatch.floored(0.0), 0.0, "no limit: none")

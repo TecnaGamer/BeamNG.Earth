@@ -121,4 +121,73 @@ for _, g in ipairs(gone) do if g[1] == 9 and g[2] == 13 then found = true end en
 T.check(found, 'a never-spawned instance reports its slot gone')
 settle()
 
+-- A repeat of a live pooled tile renews its lease on the one TSStatic that actually holds the path.
+farfield.clear()
+farfield.switchAnchor(3, false, { cx = 0, cy = 0 }, 's1')
+farfield.SPARE_MAX = 0
+farfield.takeSlotsGone('s1')
+local k = key(0, 30, 30)
+farfield.onTile(slotTile(3, 0, 30, 30, 7, 21)); step()
+farfield.onSwap(swap(3, 1, { k })); settle()
+local holder = farfield._tile(k).id
+before = creates()
+farfield.onTile(slotTile(3, 0, 30, 30, 7, 22)); step()
+held = farfield.slotsHeld('s1')
+T.check(farfield._tile(k).id == holder and creates() == before and farfield._pending(k) == nil,
+  'a repeat send does not create a second owner of a live pooled shape')
+T.check(#held == 1 and held[1][1] == 7 and held[1][2] == 22 and farfield.takeSlotsGone('s1') == nil,
+  'the original object holds the newest lease')
+
+-- Even if another tile is incorrectly sent on this path, the active lease stays held until that object is gone.
+farfield.onTile(slotTile(3, 0, 31, 30, 7, 23)); step()
+held = farfield.slotsHeld('s1')
+T.check(creates() == before and farfield._pending(B) == nil and S.objects[holder] ~= nil,
+  'an active slot collision skips the import and leaves its original object intact')
+T.check(#held == 1 and held[1][2] == 23 and farfield.takeSlotsGone('s1') == nil,
+  'a colliding send cannot release a path still held by a visible object')
+farfield.onRemove({ anchorId = 3, key = k }); settle()
+gone = farfield.takeSlotsGone('s1')
+T.check(S.objects[holder] == nil and gone and #gone == 1 and gone[1][2] == 23,
+  'the newest lease is reported once after the object is gone')
+
+-- Size rather than just count limits hidden imagery. Keep three different-sized tiles live before retiring them.
+farfield.clear()
+farfield.switchAnchor(4, false, { cx = 0, cy = 0 }, 's1')
+farfield.SPARE_MAX, farfield.SPARE_TEXELS = 400, 512 * 512 + 256 * 256
+local dims = { 512, 256, 512 }
+local names, ids = {}, {}
+for i, px in ipairs(dims) do
+  local m = tile(4, 0, 30 + i, 30)
+  names[i] = m.key
+  m.material, m.texture, m.tex = 'spare_limit_' .. i, '/temp/beamngEarth/s1/limit_' .. i .. '.dds', px
+  farfield.onTile(m)
+end
+step(); farfield.onSwap(swap(4, 1, names)); settle()
+for i, name in ipairs(names) do
+  ids[i] = farfield._tile(name).id
+  farfield.onRemove({ anchorId = 4, key = name })
+  step()
+end
+local cache = farfield.stats()
+T.check(cache.live == 0 and cache.spares == 2 and cache.spareTexels == farfield.SPARE_TEXELS,
+  'keeps only the inactive images fitting the texel budget')
+T.check(S.objects[ids[1]] == nil and S.objects[ids[2]] ~= nil and S.objects[ids[3]] ~= nil,
+  'retires the oldest spare first, preserving newer revisits')
+
+farfield.clear()
+farfield.switchAnchor(5, false, { cx = 0, cy = 0 }, 's1')
+farfield.takeSlotsGone('s1')
+farfield.onTile(slotTile(5, 0, 30, 30, 7, 31)); step()
+farfield.onSwap(swap(5, 1, { k })); settle()
+holder = farfield._tile(k).id
+farfield.switchAnchor(6, true, { cx = 0, cy = 0 }, 's1')
+farfield.onTile(slotTile(5, 0, 30, 30, 7, 32))
+held = farfield.slotsHeld('s1')
+T.check(S.objects[holder] ~= nil and #held == 1 and held[1][2] == 32 and farfield.takeSlotsGone('s1') == nil,
+  'a late tile of the previous anchor cannot surrender the still-visible shape')
+farfield.onDone({ anchorId = 6 }); settle()
+gone = farfield.takeSlotsGone('s1')
+T.check(S.objects[holder] == nil and gone and #gone == 1 and gone[1][2] == 32,
+  'a renewed previous-anchor lease ends when its object is retired')
+
 T.done('test_farfield_spares')

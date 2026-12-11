@@ -1628,15 +1628,20 @@ def _drain_count(now, pool=None):
     return n
 
 
-def burst_fits(name, n):
-    """Is there room under the server's memory limit for n more processes of pool name (budget.ROOM_MB, POOL_MB: the
-    watchdog's last check)? Each counted as the pool's biggest process, at least BURST_PROCESS_MB. True without a limit
-    or before a check."""
-    import budget
+def burst_capacity(name, n, room_fraction=1.0):
+    """How many of up to n workers fit in the requested share of the watchdog's latest headroom sample.
+
+    The warm pool's largest worker is a better prediction than the size of a process that just spawned.
+    """
     room = budget.ROOM_MB
     if room is None:
-        return True
-    return room >= n * max(budget.POOL_MB.get(name) or 0.0, BURST_PROCESS_MB)
+        return n
+    worker_mb = max(budget.POOL_MB.get(name) or 0.0, BURST_PROCESS_MB)
+    return max(0, int(min(n, room * room_fraction / worker_mb)))
+
+
+def burst_fits(name, n):
+    return burst_capacity(name, n) == n
 
 
 class ElasticPool:
@@ -1646,7 +1651,7 @@ class ElasticPool:
     with its own caches, a desktop's server at 21 processes and ~14 GB after four minutes of a fresh city (GitHub #1114:
     "unplayable at 22 instances"; 2026-11-11). submit / shutdown / inflight / workers as a RespawningPool's."""
 
-    def __init__(self, name, base, extra, *args, idle_s=None, **kwargs):
+    def __init__(self, name, base, extra, *args, idle_s=None, burst_room_fraction=None, **kwargs):
         self.name, self.base_n, self.extra_n = name, max(1, int(base)), max(0, int(extra))
         # (a burst without tasks_per_child's queue: its processes exit when it stops anyway, and no executor is made
         # in a stopped burst's pool (rule 5), so a generation of its that had had its jobs could not be swapped)
@@ -1655,6 +1660,7 @@ class ElasticPool:
         self.extra = None           # the burst's pool while one runs (under _L)
         self.workers = self.base_n + self.extra_n
         self.idle_s = EXTRA_IDLE_S if idle_s is None else idle_s
+        self.burst_room_fraction = burst_room_fraction
         self._idle_since = None
         self._closed = False        # shutdown called: no burst from now on
         self.extra_starts = self.extra_stops = 0
@@ -1699,23 +1705,22 @@ class ElasticPool:
         comes between them (never a submit to a pool shut down)."""
         # (outside _L, rule 3: want is the caller's; it only ever keeps a job in the base)
         within = not self.extra_n or self._within_base()
-        burst, failed, started = None, False, False
+        burst, failed, started = None, False, 0
         try:
             while True:
-                make = False
+                make = 0
                 with _L:
                     pool = self.base
-                    if not within and not self._closed and self.base.inflight >= self.base_n:
-                        # (no burst that would take the server over its memory limit, read here with the decision:
-                        # memwatch publishes them under _L, rule 1; nor one beside a stopped burst's processes still
-                        # finishing their jobs: rule 5)
-                        if self.extra is None and not failed and not (budget.OVER or budget.OVER_LIMIT) \
-                                and burst_fits(self.name, self.extra_n) and not _drain_count(time.monotonic(), self):
+                    if not within and not self._closed and not (budget.OVER or budget.OVER_LIMIT) \
+                            and self.base.inflight >= self.base_n:
+                        if self.extra is None and not failed and not _drain_count(time.monotonic(), self):
+                            # Headroom can change while an executor is created outside the lock.
+                            n = self._burst_capacity()
                             if burst is None:
-                                make = True
-                            else:
+                                make = n
+                            elif burst.workers <= n:
                                 self._start_burst(burst)
-                                burst, started = None, True
+                                started, burst = burst.workers, None
                         if self.extra is not None:
                             pool = self.extra
                             self._idle_since = None
@@ -1724,8 +1729,8 @@ class ElasticPool:
                         self.inflight += 1
                 if not make:
                     break
-                try:                    # (the burst's pool made outside _L, rule 7; installed by the next look)
-                    burst = RespawningPool(self.name, self.extra_n, *self._args, burst=True, **self._kwargs)
+                try:
+                    burst = RespawningPool(self.name, make, *self._args, burst=True, **self._kwargs)
                 except Exception as e:
                     failed = True       # (this job to the base)
                     log.warning("%s: no burst processes (%s: %s)", self.name, type(e).__name__, e)
@@ -1734,7 +1739,7 @@ class ElasticPool:
                 burst.shutdown(wait=False)
         if started:
             log.info("%s: %d more processes for a burst (they stop after %.0f s without a job)", self.name,
-                     self.extra_n, self.idle_s)
+                     started, self.idle_s)
         try:
             fut = pool._handover(got)
         except BaseException:
@@ -1742,6 +1747,12 @@ class ElasticPool:
             raise
         fut.add_done_callback(self._done)
         return fut
+
+    def _burst_capacity(self):
+        """(under _L) Pools with a reserve can add fewer workers if that is all that fits."""
+        if self.burst_room_fraction is None:
+            return self.extra_n if burst_fits(self.name, self.extra_n) else 0
+        return burst_capacity(self.name, self.extra_n, self.burst_room_fraction)
 
     def _start_burst(self, burst):
         """(under _L) burst (a RespawningPool made outside _L) the running burst from now on."""
@@ -1787,7 +1798,7 @@ class ElasticPool:
         return ex
 
     def reap_step(self, now):
-        """The extras stopped when they have had no job in flight for idle_s up to now. True when stopped."""
+        """Stop idle extras after idle_s or as soon as memory headroom runs out."""
         after = []
         with _L:
             ex = self.extra
@@ -1796,16 +1807,19 @@ class ElasticPool:
             if ex.inflight:
                 self._idle_since = None
                 return False
-            if self._idle_since is None:
-                self._idle_since = now
-                return False
-            if now - self._idle_since < self.idle_s:
-                return False
+            pressure = budget.OVER
+            if not pressure:
+                if self._idle_since is None:
+                    self._idle_since = now
+                    return False
+                if now - self._idle_since < self.idle_s:
+                    return False
             self._stop(now, after)
         _after(after)
         if ex._thread is None:      # (else its queue thread, woken by _stop, moves it on)
             ex._pump()
-        log.info("%s: the %d burst processes stopped (idle %.0f s)", self.name, self.extra_n, self.idle_s)
+        reason = "memory pressure" if pressure else f"idle {self.idle_s:.0f} s"
+        log.info("%s: the %d burst processes stopped (%s)", self.name, ex.workers, reason)
         return True
 
     def stop_burst(self, why, burst=None):
