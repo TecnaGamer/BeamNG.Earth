@@ -24,6 +24,67 @@ def rect(x, y, w, d):
     return np.array([(x, y), (x + w, y), (x + w, y + d), (x, y + d)], np.float64)
 
 
+# --- reference: build_parts before PR #1693 (each building's coarse mesh built on its own and joined), kept verbatim to
+# check the batched coarse mesh gives the same bytes
+def _old_build_parts(specs_and_ground, lite=False, max_verts=bld.MAX_MESH_VERTS, with_lod=False):
+    parts, cur, cur_lite, n = [], [], [], 0
+    if not isinstance(specs_and_ground, (list, tuple)):
+        specs_and_ground = list(specs_and_ground)
+    prepared = None
+    if any(item[0].fr_house for item in specs_and_ground) and max_verts == bld.MAX_MESH_VERTS:
+        import francehouse_mesh
+        prepared = francehouse_mesh.prepared_parts(specs_and_ground, lite, with_lod, max_verts)
+
+    def flush():
+        if cur:
+            mesh = bld._concat(cur)
+            parts.append(mesh + (bld._concat(cur_lite) if cur_lite else None,) if with_lod and not lite else mesh)
+
+    for i, item in enumerate(specs_and_ground):
+        one = prepared[i][0] if prepared is not None else bld.build([item], lite)
+        if one is None:
+            continue
+        if cur and n + len(one[0]) > max_verts:
+            flush()
+            cur, cur_lite, n = [], [], 0
+        cur.append(one)
+        n += len(one[0])
+        if with_lod and not lite:
+            o = prepared[i][1] if prepared is not None else bld.build([item], lite=True)
+            if o is not None:
+                cur_lite.append(o)
+    flush()
+    return parts
+
+
+def _lod_corpus(cases, seed=1693):
+    """Fixed-seed tiles of rectangles and L shapes: mixed classes, heights, floors, roofs and ground."""
+    rng = np.random.default_rng(seed)
+    classes = ("", "house", "commercial", "industrial", "garage", "shed", "apartments", "office", "bridge", "church",
+               "retail", "school", "detached")
+    roofs = (None, "flat", "gabled", "hipped", "pyramidal", "skillion")
+    for _ in range(cases):
+        items = []
+        for k in range(int(rng.integers(1, 12))):
+            x, y = k * 40. + rng.uniform(-3., 3.), rng.uniform(-50., 50.)
+            w, d = rng.uniform(4., 30., 2)
+            ring = rect(x, y, w, d)
+            if rng.random() < .3:
+                ring = np.array([(x, y), (x + w, y), (x + w, y + d / 2), (x + w / 2, y + d / 2), (x + w / 2, y + d),
+                                 (x, y + d)], np.float64)
+            attrs = {"class": classes[int(rng.integers(len(classes)))]}
+            if rng.random() < .7:
+                attrs["height"] = float(rng.uniform(2.5, 40.))
+            if rng.random() < .4:
+                attrs["num_floors"] = int(rng.integers(1, 9))
+            roof = roofs[int(rng.integers(len(roofs)))]
+            if roof is not None:
+                attrs["roof_shape"] = roof
+            gmin = float(rng.uniform(-5., 5.))
+            items.append((bld.plan(ring, attrs, lat=35.0, lon=-85.0), gmin, gmin + float(rng.uniform(0., 2.))))
+        yield items
+
+
 class PolygonTest(unittest.TestCase):
     def test_clean_ring_ccw_without_collinear(self):
         p = np.array([(0, 0), (0, 10), (5, 10.1), (10, 10), (10, 0), (0, 0)], np.float64)    # clockwise, closed
@@ -399,6 +460,58 @@ class SplitTest(unittest.TestCase):
             shape = cdae.read(os.path.join(d, "t.cdae"))
             self.assertEqual(shape["names"][1:], [f"detail{int(bld.BLD_LOD_PX)}", "detail2"])
             self.assertEqual(len(shape["meshes"]), 2)
+
+    def test_batched_coarse_shape_matches_individual_meshes(self):
+        import shells
+
+        classes = ("house", "commercial", "industrial", "garage", "shed", "apartments", "office", "bridge")
+        items = [(bld.plan(rect(i * 30, 0, 20, 12), {"class": cls, "height": 12.3}, lat=35.0, lon=-85.0),
+                  -.4, .5) for i, cls in enumerate(classes)]
+        for watertight in (False, True):
+            with self.subTest(watertight=watertight), mock.patch.object(shells, "ON", watertight):
+                expected = bld._concat([bld.build([item], lite=True) for item in items])
+                with mock.patch.object(bld, "build", wraps=bld.build) as build:
+                    (part,) = bld.build_parts(items, with_lod=True)
+                coarse_calls = [call for call in build.call_args_list if call.kwargs.get("lite") is True]
+                self.assertEqual(len(coarse_calls), len(items) if watertight else 1)
+                for i, (before, after) in enumerate(zip(expected, part[6])):
+                    if i == 4:  # material names
+                        self.assertEqual(before, after)
+                    else:
+                        self.assertEqual((before.shape, before.dtype), (after.shape, after.dtype))
+                        self.assertEqual(before.tobytes(), after.tobytes())
+
+    def _same_part(self, new, old):
+        self.assertEqual(len(new), len(old))
+        for i, (a, b) in enumerate(zip(new, old)):
+            if i == 4:                                      # (the material list)
+                self.assertEqual(a, b)
+            elif i == 6 and (a is None or b is None):       # (no coarse mesh)
+                self.assertIs(a, b)
+            elif i == 6:
+                self._same_part(a, b)
+            else:
+                self.assertEqual((a.shape, a.dtype), (b.shape, b.dtype), i)
+                self.assertEqual(a.tobytes(), b.tobytes(), i)
+
+    def test_build_parts_equal_the_old_per_building_coarse_meshes(self):
+        # PR #1693 batched coarse (LOD) meshes: the same parts, bytes and dtypes as joining each building's own,
+        # with the parts split by the vertex budget too; watertight shells keep the per-building path
+        import shells
+
+        for watertight, cases in ((False, 40), (True, 6)):
+            for case, items in enumerate(_lod_corpus(cases, seed=1693 + watertight)):
+                with self.subTest(watertight=watertight, case=case), mock.patch.object(shells, "ON", watertight):
+                    one = bld.build(items)
+                    budgets = [bld.MAX_MESH_VERTS] + ([max(1, len(one[0]) // 3)] if one is not None else [])
+                    for max_verts in budgets:
+                        new = bld.build_parts(items, max_verts=max_verts, with_lod=True)
+                        old = _old_build_parts(items, max_verts=max_verts, with_lod=True)
+                        self.assertEqual(len(new), len(old))
+                        for a, b in zip(new, old):
+                            self._same_part(a, b)
+                        self.assertEqual(len(bld.build_parts(items, lite=True, max_verts=max_verts)),
+                                         len(_old_build_parts(items, lite=True, max_verts=max_verts)))
 
 
 def _round(x, y, r=15.0, n=48):
