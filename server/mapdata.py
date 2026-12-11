@@ -2268,7 +2268,15 @@ class MapData:
 
     def _remember(self, k, entry):
         """Keep a decoded layer for the next cell() of it (at most MEM_MB in all, least recently used out)."""
+        new = getattr(entry[0], "__dict__", {})
         with self._mem_lock:
+            old = self._mem.get(k)
+            had = getattr(old[0], "__dict__", {}) if old is not None else None
+            if (had is not None and "_bnge_fallback" in new and "_bnge_fallback" not in had
+                    and not _layer_stale(old[0]) and had.get("_bnge_joins") == new.get("_bnge_joins")):
+                # (a stand-in published late, a background decode whose join raised after a demand read kept the
+                # clean layer of its generation: its own reader has it, faulted; memory keeps the clean one. tq503 v1)
+                return
             old = self._mem.pop(k, None)
             if old is not None:
                 self._mem_bytes -= old[2]

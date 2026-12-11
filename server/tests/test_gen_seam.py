@@ -351,6 +351,66 @@ class JoinRaised(Base):
         self.assertEqual(md.layer_arrays.call_count, 1)
 
 
+class LateRaise(Tags):
+    """A lane build whose first join waits on its gate (entered, release) and then raises (an OSError writing its
+    shard); every later one tags the roads five lanes."""
+
+    def join(self, feats, key):
+        self.joins += 1
+        if self.joins == 1:
+            entered, release = self.gate
+            entered.set()
+            release.wait(5)
+            raise OSError(28, "No space left on device")
+        feats.attrs[self.col] = np.full(len(feats), 5, object)
+
+
+class LateStandIn(Base):
+    """(tq503 verification r1 P2 B) A stand-in published late (a background decode whose lane join raised after a
+    demand read published the clean layer) does not replace the clean layer of its generation in memory: its own
+    reader gets it faulted, the next reader the clean one (dev returned five lanes)."""
+
+    def test_late_background_stand_in_keeps_the_clean_layer(self):
+        # (Codex's witness: background join paused, demand read publishes five lanes clean, background join raises)
+        md = self.md()
+        entered, release = threading.Event(), threading.Event()
+        md.lane_tags = LateRaise("l", "A")
+        md.lane_tags.gate = (entered, release)
+        with revisit.scope() as bg:
+            rbg = md._cell_submit(KEY, ROADS, "background")
+        self.assertTrue(entered.wait(5))
+        with revisit.scope() as b:
+            clean = self.roads(md)
+        self.assertEqual((lanes(clean), b.n, "_bnge_fallback" in clean.__dict__), ([5, 5], 0, False))
+        release.set()
+        with revisit.scope() as bg2:
+            late = md._cell_collect(rbg).layers["roads"]
+        self.assertIsNot(late, clean)
+        self.assertEqual(("_bnge_fallback" in late.__dict__, "l" in late.attrs), (True, False), "the late stand-in")
+        self.assertGreater(bg.n + bg2.n, 0, "its own reader is faulted")
+        n = md.layer_arrays.call_count
+        with revisit.scope() as b:
+            got = self.roads(md)
+        self.assertEqual((list(got.attrs.get("l", ())), b.n, "_bnge_fallback" in got.__dict__), ([5, 5], 0, False))
+        self.assertIs(got, clean, "the clean layer kept in memory")
+        self.assertEqual(md.layer_arrays.call_count, n, "a memory hit")
+
+    def test_stand_in_of_another_generation_replaces(self):
+        # (control: a clean layer of another join generation is replaced as before, rule G)
+        md = self.md()
+        k = (str(KEY), "roads")
+        self.roads(md)
+        a_entry = md._mem[k]
+        md.lane_tags.b, md.lane_tags.ret = "B", "raise"
+        with revisit.scope():
+            fb = self.roads(md)
+        b_entry = md._mem[k]
+        self.assertTrue(b_entry[0] is fb and "_bnge_fallback" in fb.__dict__, "the fixture: B's stand-in kept")
+        md._remember(k, a_entry)
+        md._remember(k, b_entry)
+        self.assertIs(md._mem[k][0], fb)
+
+
 class HookGeneration(unittest.TestCase):
     """A neighbours hook that reads a neighbour of another join generation faults in the reader's thread."""
     A, B = ("A", "A", None), ("B", "A", None)
