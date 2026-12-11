@@ -10,6 +10,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Low-memory machines should hit their memory limit later while a new place is built, because the server now drops some cached road data when memory runs short and when a worker is replaced. The first visit after updating rebuilds already cached areas once. How much memory this saves is not yet measured.
 
 ### Fixed
+- Road widths, lane counts, ramp lanes and lane tapers next to map data that had not loaded yet (or failed to download) should no longer stay that way for the rest of the session; they are made again once the data is there. Not seen in a game yet; found in a code review.
 - Tunnel entrance heights near bridges should be more consistent across build orders and saved areas. Roads near such tunnel entrances may be planned again once after the update. Some differences at tunnel entrances may remain.
 - Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
 - Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.
