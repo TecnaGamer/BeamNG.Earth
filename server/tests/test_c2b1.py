@@ -339,6 +339,67 @@ class RailsCap(Base):
             self.assertIs(a, b)
         self.assertFalse(f.__dict__.get("_roadsys_rails_xy"))
 
+    def _concurrent(self, lidar):
+        import threading
+        import roadsys
+        import geodesy
+        f = ramp()
+        if lidar:
+            f.__dict__["_lidar_rule"] = True
+        rail = [np.array([[2.0, 1.0], [2.001, 1.001]])]
+        bar = threading.Barrier(4, timeout=20)
+        paused = threading.Event()
+
+        def ceil(feats):
+            if paused.is_set():
+                bar.wait()
+            if lidar:
+                revisit.fault(lidar=True)
+            return rail
+        seed = [geodesy.EnuFrame(1.0 + k * 0.01, 2.0) for k in range(8)]
+        new = [geodesy.EnuFrame(5.0 + k * 0.01, 2.0) for k in range(4)]
+        with mock.patch.object(roadsys, "_ceil_rails", ceil):
+            for fr in seed:
+                with revisit.scope():
+                    roadsys._rails_in(f, fr)
+            paused.set()
+
+            def run(fr):
+                with revisit.scope():
+                    roadsys._rails_in(f, fr)
+            ts = [threading.Thread(target=run, args=(fr,)) for fr in new]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join(30)
+        fa = f.__dict__.get("_faulty") or {}
+        short = [k for k in fa if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+        return len(f.__dict__.get("_roadsys_rails_xy") or {}), len(short)
+
+    def test_concurrent_misses_capped_clean(self):
+        clean, short = self._concurrent(False)
+        self.assertLessEqual(clean, 9, "clean rails entries after 4 concurrent misses: %d" % clean)
+        self.assertEqual(short, 0)
+
+    def test_concurrent_misses_capped_short(self):
+        clean, short = self._concurrent(True)
+        self.assertLessEqual(short, 9, "short rails entries after 4 concurrent misses: %d" % short)
+        self.assertEqual(clean, 0)
+
+    def test_sequential_cap_exact(self):
+        """clean frames: 8 kept; the 9th (a true miss with 8 held) clears them first, so 1 then 2."""
+        import roadsys
+        import geodesy
+        f = ramp()
+        rail = [np.array([[2.0, 1.0], [2.001, 1.001]])]
+        counts = []
+        with mock.patch.object(roadsys, "_ceil_rails", lambda feats: rail):
+            for k in range(10):
+                with revisit.scope():
+                    roadsys._rails_in(f, geodesy.EnuFrame(1.0 + k * 0.01, 2.0))
+                counts.append(len(f.__dict__["_roadsys_rails_xy"]))
+        self.assertEqual(counts, [1, 2, 3, 4, 5, 6, 7, 8, 1, 2])
+
     def test_short_hit_keeps_clean_memo(self):
         import roadsys
         f = ramp()

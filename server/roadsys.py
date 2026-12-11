@@ -2078,7 +2078,8 @@ def _rails_in(feats, frame):
     st = feats.__dict__
     memo = st.get("_roadsys_rails_xy")
     fa = st.get("_faulty")
-    if (memo is None or fk not in memo) and not (fa and ("_roadsys_rails_xy", fk) in fa):
+    miss = (memo is None or fk not in memo) and not (fa and ("_roadsys_rails_xy", fk) in fa)
+    if miss:
         # (a true miss only: the clean entries and the short ones of this name each capped at 8; a dropped entry is
         # made again, with its fault again)
         if memo is not None and len(memo) > 8:
@@ -2097,7 +2098,24 @@ def _rails_in(feats, frame):
             if len(xy) >= 2:
                 got.append(xy)
         return got
-    return roads._layer_memo_keyed(feats, "_roadsys_rails_xy", fk, make)
+    got = roads._layer_memo_keyed(feats, "_roadsys_rails_xy", fk, make)
+    # (the cap holds after the insert too: concurrent misses each passed the trim above before any inserted; all but
+    # the frame just made go, a dropped one is made again, with its fault again)
+    if not miss:
+        return got
+    memo = st.get("_roadsys_rails_xy")
+    if memo is not None and len(memo) > 8:
+        for k in list(memo):
+            if k != fk:
+                memo.pop(k, None)
+    fa = st.get("_faulty")
+    if fa:
+        old = [k for k in list(fa) if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+        if len(old) > 8:
+            for k in old:
+                if k[1] != fk:
+                    fa.pop(k, None)
+    return got
 
 
 def _ceil_half_width(spec, cross_section):
