@@ -74,8 +74,14 @@ def invalidate(feats):
                 "_raw_level_ranges", "_level_ranges", "_ranges_state", "_lane_flow_rows", "_lane_flow",
                 "_lane_flow_home", "_ramp_rule_home", "_lane_shifts", "_road_tapers", "_deck_tapers", "_lane_overrides", "_ramp_junction",
                 "_placement_rows", "_structure_w", "_structure_w_bridges", "_level_layer", "_spec_inputs",
-                "_map_surface_values", "_lengths_all", "_raw_flat", "_raw_flat_kinds", "_lane_section_joints"):
+                "_map_surface_values", "_lengths_all", "_raw_flat", "_raw_flat_kinds", "_lane_section_joints",
+                "_faulty", "_ranges_short_until", "_ranges_owner"):
         feats.__dict__.pop(key, None)
+    # (tq456 C1: the rows snapshot. Its raw and level rows go as the two keys above went; its rule rows stay, as dev
+    # kept _rule_level_ranges (tq480 deviation 4). _bnge_short stays: memos left in place may have been made short)
+    old = feats.__dict__.pop("_rows", None)
+    if old is not None and old.rul:
+        feats.__dict__["_rows"] = roads.Rows({}, old.rul, {}, False)
 
 
 def _direction(feats, i):

@@ -233,6 +233,21 @@ fn read_tiles(dir: &Path) -> Vec<rank::Rec> {
     recs
 }
 
+/// Whether `rank` was given --deck-drop: only in flag position (after OUTDIR, not as a value of --route / --halfwidth).
+fn rank_flag_deck(rest: &[String]) -> bool {
+    let mut deck = false;
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() { "--route" | "--halfwidth" => { it.next(); } "--deck-drop" => deck = true, _ => {} }
+    }
+    deck
+}
+
+/// The first lines of issues.tsv: the stamp, then (only when ranked with --deck-drop) a mode marker, then the header.
+fn issues_head(stamp_line: &str, deck: bool) -> String {
+    format!("{}\n{}{}\n", stamp_line, if deck { "#deck_drop=1\n" } else { "" }, rank::ISSUE_HEADER)
+}
+
 fn cmd_rank(args: &[String]) {
     let dir = PathBuf::from(&args[0]);
     let opt = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
@@ -243,7 +258,7 @@ fn cmd_rank(args: &[String]) {
     let tiles: std::collections::BTreeSet<&str> = recs.iter().map(|r| r.tile.as_str()).collect();
     let n_tiles = std::fs::read_dir(dir.join("tiles")).map(|r| r.filter_map(|e| e.ok())
         .filter(|e| e.path().extension().map_or(false, |x| x == "tsv")).count()).unwrap_or(0);
-    let issues = rank::rank(&recs, route.as_ref(), halfwidth);
+    let issues = rank::rank_opts(&recs, route.as_ref(), halfwidth, rank_flag_deck(&args[1..]));
     let mut by: std::collections::BTreeMap<&str, [usize; 4]> = std::collections::BTreeMap::new();
     for i in &issues { by.entry(i.kind).or_default()[i.sev as usize] += 1; }
     let mut j = format!("{{\"scan_version\":{},\"audit_version\":{},\"tiles\":{},\"tiles_with_findings\":{},\"findings\":{},\"route_miles\":{},\"halfwidth_m\":{},\"by_kind\":{{",
@@ -255,7 +270,7 @@ fn cmd_rank(args: &[String]) {
     j.push_str("},\"issues\":[\n");
     // (issues.tsv's first line: the stamp of the tiles it was ranked from; compare and report refuse it when the tiles
     // have another since)
-    let mut t = format!("{}\n{}\n", st.clone().unwrap_or_else(stamp), rank::ISSUE_HEADER);
+    let mut t = issues_head(&st.clone().unwrap_or_else(stamp), rank_flag_deck(&args[1..]));
     for (k, i) in issues.iter().enumerate() {
         if k > 0 { j.push_str(",\n"); }
         j.push_str(&rank::issue_json(i, k + 1));
@@ -275,7 +290,11 @@ pub(crate) fn read_issues(dir: &Path) -> Vec<rank::Row> { issues_checked(dir).un
 
 /// DIR/issues.tsv's rows, an error unless it is stamped with the stamp of DIR's tiles (ranked before its tiles were
 /// rescanned, or by a rank before version 4: rank again).
-pub(crate) fn issues_checked(dir: &Path) -> Result<Vec<rank::Row>, String> {
+pub(crate) fn issues_checked(dir: &Path) -> Result<Vec<rank::Row>, String> { issues_read(dir).map(|r| r.0) }
+
+/// DIR/issues.tsv read once and validated as above: its rows, and whether it was ranked with --deck-drop (an output
+/// without the marker is flag-off), the mode taken from the same contents the rows are.
+pub(crate) fn issues_read(dir: &Path) -> Result<(Vec<rank::Row>, bool), String> {
     let p = dir.join("issues.tsv");
     let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {}", p.display(), e))?;
     let first = text.lines().next().unwrap_or("");
@@ -288,7 +307,31 @@ pub(crate) fn issues_checked(dir: &Path) -> Result<Vec<rank::Row>, String> {
                                p.display(), first, tiles, dir.display()));
         }
     }
-    Ok(text.lines().filter_map(rank::parse_issue).collect())
+    let deck = text.lines().take(3).any(|l| l == "#deck_drop=1");
+    Ok((text.lines().filter_map(rank::parse_issue).collect(), deck))
+}
+
+pub(crate) enum PairErr { Input(String), Mixed(String) }
+
+/// Two rankings to compare, each read once: an input error (exit 2) first, then a refusal of a flag-on ranking against
+/// a flag-off one (edge_drop and deck_drop would never match: a false regression).
+pub(crate) fn issues_pair(a: &Path, b: &Path) -> Result<(Vec<rank::Row>, Vec<rank::Row>), PairErr> {
+    let ((ra, da), (rb, db)) = (issues_read(a).map_err(PairErr::Input)?, issues_read(b).map_err(PairErr::Input)?);
+    if da != db {
+        let on = |d: bool| if d { "ranked with --deck-drop" } else { "ranked without it" };
+        return Err(PairErr::Mixed(format!("{} was {} but {} was {}: edge_drop and deck_drop would never match; run `roadscan rank` again on one of them with the same --deck-drop setting",
+                                          a.display(), on(da), b.display(), on(db))));
+    }
+    Ok((ra, rb))
+}
+
+/// issues_pair, dying on an input error (exit 2) and exiting 3 on mixed modes (compare's regression exit is 1).
+pub(crate) fn pair_or_exit(a: &Path, b: &Path) -> (Vec<rank::Row>, Vec<rank::Row>) {
+    match issues_pair(a, b) {
+        Ok(p) => p,
+        Err(PairErr::Input(e)) => die(e),
+        Err(PairErr::Mixed(e)) => { eprintln!("roadscan: {}", e); std::process::exit(3) }
+    }
 }
 
 pub(crate) fn scanned(dir: &Path) -> std::collections::BTreeSet<String> {
@@ -315,7 +358,7 @@ fn cmd_compare(args: &[String]) {
     let (a_dir, b_dir, out) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]), PathBuf::from(&args[2]));
     if version_of(&a_dir) != version_of(&b_dir) { die(format!("scan versions differ ({} vs {}): scan both with one scanner", version_of(&a_dir), version_of(&b_dir))); }
     same_versions(&a_dir, &b_dir);
-    let (a, b) = (read_issues(&a_dir), read_issues(&b_dir));
+    let (a, b) = pair_or_exit(&a_dir, &b_dir);
     let (ta, tb) = (scanned(&a_dir), scanned(&b_dir));
     let both = |t: &str| ta.contains(t) && tb.contains(t);
     let (pairs, summary) = rank::compare(&a, &b, &both);
@@ -350,14 +393,15 @@ fn cmd_report(args: &[String]) {
     let against = opt("--against").map(PathBuf::from);
     let st = dir_version(&scan).unwrap_or_else(|e| die(e));
     if let Some(a) = &against { same_versions(a, &scan); }
-    let o = report::Opts { against: against.as_deref(), top: opt("--top").and_then(|v| v.parse().ok()).unwrap_or(30),
+    let mut o = report::Opts { against: against.as_deref(), against_rows: Vec::new(), top: opt("--top").and_then(|v| v.parse().ok()).unwrap_or(30),
                            title: opt("--title").unwrap_or_else(|| scan.to_string_lossy().to_string()),
                            miles: opt("--miles").and_then(|v| v.parse().ok()).unwrap_or(f64::NAN),
                            px: opt("--px").and_then(|v| v.parse().ok()).unwrap_or(480).clamp(64, 2048),
                            audit: st.as_deref().map_or("", stamp_audit).to_string() };
     let ix = pack::read_index(&scan.join("index.bin")).unwrap_or_else(|e| die(e));
     let mut packs = scene::Packs::new(&ix);
-    let rows = read_issues(&scan);
+    let (against_rows, rows) = match &against { Some(a) => pair_or_exit(a, &scan), None => (Vec::new(), read_issues(&scan)) };
+    o.against_rows = against_rows;
     let ix0 = against.as_ref().map(|a| pack::read_index(&a.join("index.bin")).unwrap_or_else(|e| die(e)));
     let mut before = ix0.as_ref().map(scene::Packs::new);
     println!("{}", report::write(&scan, &rows, &o, &mut packs, before.as_mut()).unwrap_or_else(|e| die(e)));
@@ -397,7 +441,7 @@ fn cmd_plan(args: &[String]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: roadscan scan INDEX OUTDIR [--threads N] [--tiles K,..] [--force] [--prune] | rank OUTDIR [--route R.bin] [--halfwidth M] | compare A B OUT | plan INDEX LAT LON HALF PX OUT.ppm [LAT,LON ..]";
+    let usage = "usage: roadscan scan INDEX OUTDIR [--threads N] [--tiles K,..] [--force] [--prune] | rank OUTDIR [--route R.bin] [--halfwidth M] [--deck-drop] | compare A B OUT | plan INDEX LAT LON HALF PX OUT.ppm [LAT,LON ..]";
     match args.get(1).map(String::as_str) {
         Some("scan") if args.len() >= 4 => cmd_scan(&args[2..]),
         Some("rank") if args.len() >= 3 => cmd_rank(&args[2..]),
@@ -533,6 +577,38 @@ mod tests {
         wi(&format!("{}\n", cur));
         assert_eq!(issues_checked(&dir).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rank_mode_marker_and_compare_refusal() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(rank_flag_deck(&s(&["--deck-drop"])));
+        assert!(rank_flag_deck(&s(&["--halfwidth", "30", "--deck-drop"])));
+        assert!(!rank_flag_deck(&s(&["--route", "--deck-drop"])), "a route file named like the flag is not the flag");
+        assert!(!rank_flag_deck(&s(&["--halfwidth", "--deck-drop"])));
+        assert!(!rank_flag_deck(&s(&[])));
+        let cur = stamp();
+        // (flag off: byte-identical to the legacy head; flag on: a marker line between the stamp and the header)
+        assert_eq!(issues_head(&cur, false), format!("{}\n{}\n", cur, rank::ISSUE_HEADER));
+        assert_eq!(issues_head(&cur, true), format!("{}\n#deck_drop=1\n{}\n", cur, rank::ISSUE_HEADER));
+        let base = std::env::temp_dir().join(format!("roadscan-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mk = |n: &str, head: String| { let d = base.join(n); std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("issues.tsv"), head).unwrap(); d };
+        let (legacy1, legacy2) = (mk("l1", issues_head(&cur, false)), mk("l2", issues_head(&cur, false)));
+        let (on1, on2) = (mk("o1", issues_head(&cur, true)), mk("o2", issues_head(&cur, true)));
+        let ok = |a: &Path, b: &Path| issues_pair(a, b).is_ok();
+        assert!(ok(&legacy1, &legacy2) && ok(&on1, &on2));
+        assert!(issues_read(&on1).unwrap().1 && !issues_read(&legacy1).unwrap().1);
+        // (a missing partner is the input error, not a mode mismatch, in either order)
+        let gone = base.join("gone");
+        for (a, b) in [(&on1, &gone), (&gone, &on1), (&legacy1, &gone)] {
+            assert!(matches!(issues_pair(a, b), Err(PairErr::Input(_))));
+        }
+        for (a, b) in [(&on1, &legacy1), (&legacy1, &on1)] {
+            let e = match issues_pair(a, b) { Err(PairErr::Mixed(e)) => e, _ => panic!("mixed modes must be refused") };
+            assert!(e.contains("--deck-drop") && e.contains("rank"), "{}", e);
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

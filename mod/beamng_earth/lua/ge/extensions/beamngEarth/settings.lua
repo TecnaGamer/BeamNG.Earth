@@ -79,6 +79,11 @@ M.SCHEMA = {
     label = 'Tree density' },
   treeDistance = { kind = 'enum', default = 'normal', values = { 'nearest', 'near', 'medium', 'normal', 'far', 'farther', 'max' },
     label = 'Tree draw distance' },
+  -- the small props' draw distance (trees.setPropDistance: shrubs, doors, street furniture, signs, lamps and poles
+  -- shown farther out; tq383 stage 1): opt-in, set by settings.set or a prepared file only. Not in a preset, not on
+  -- the settings page (earthSettingsStore.js has its own list), the file's version unchanged; 'normal' is the old code
+  propDistance = { kind = 'enum', default = 'normal', values = { 'normal', 'far', 'farther' },
+    label = 'Prop draw distance' },
   nightLights = { kind = 'enum', default = 'normal', values = { 'few', 'normal', 'many' }, label = 'Street lamp lights' },
   -- the road surface's wear (server roadwear.py, the message road_wear): off; basic (a concrete road's joints, grassy
   -- edges on country roads); full (also crack lines, patches, potholes, oil spots, autumn leaves; the tyre polish, crack
@@ -317,6 +322,11 @@ M.SCHEMA = {
   serverCoreClass = { kind = 'enum', default = 'auto', values = { 'auto', 'performance', 'efficiency' },
     label = 'World server CPU core type' },
   serverPriority = { kind = 'enum', default = 'low', values = { 'low', 'normal' }, label = 'World server priority' },
+  -- the server's loading boosts on some of the game's cores, on top of serverCores (its baseline): after a teleport
+  -- and while a driving player's world is behind (server cpupin.lends: off = --load-boost off and BNGE_CATCHUP_LEND=0,
+  -- read when it starts, unless either is set by hand: then this changes nothing; GitHub #1643). A file without it
+  -- (from before): on, as before
+  serverBorrowCores = { kind = 'bool', default = true, label = 'Borrow game cores when behind' },
   -- after a teleport the server on every CPU core and the game on two, until the new place is loaded (server
   -- cpupin.full_split, read at each teleport; the user, 2026-10-31)
   teleportPriority = { kind = 'bool', default = false, label = 'Full priority loading (joining, teleports)' },
@@ -340,7 +350,7 @@ M.SCHEMA = {
   updateDismissed = { kind = 'string', default = '', maxLen = 40, label = 'Update notice dismissed (version)' },
   devNoticeSeen = { kind = 'string', default = '', maxLen = 40, label = 'Development build notice seen (version)' },
 }
-M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
+M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'propDistance', 'buildingDistance', 'objectDetail',
   'grassDistance', 'nightLights', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
@@ -349,7 +359,8 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'dashboardSatellite',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
   'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
-  'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'teleportPriority', 'maxRamGb', 'devOutlineKm',
+  'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverCoreClass', 'serverPriority', 'serverBorrowCores',
+  'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
   'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
@@ -460,6 +471,7 @@ M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 -- (M.commit, Codex r279-flip3 #3): the next start reads the file, so a value not in it would be a restart that
 -- applies nothing.
 M.RESTART_KEYS = { 'groundGrid', 'groundSource', 'serverCores', 'serverCoreClass', 'serverPriority', 'models3dmr',
+  'serverBorrowCores',
   'maxRamGb', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'roadSigns', 'expNlRoadSigns',
   'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares',
   'expPriorityStops', 'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps',
@@ -872,6 +884,8 @@ M.APPLY = {
     require('beamngEarth/trees').setDistance(v)
     sendGraphics()          -- (the server's tree tiles reach as far)
   end,
+  -- (draw selection in the mod from rows already sent: no server message; 'normal' leaves trees.lua as it was)
+  propDistance = function(v) require('beamngEarth/trees').setPropDistance(v) end,
   terrainDetail = sendGraphics,
   lodPx = sendGraphics,
   buildingDistance = sendGraphics,

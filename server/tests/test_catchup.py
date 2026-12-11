@@ -166,3 +166,85 @@ class HoldBoostTest(unittest.TestCase):
         s = self.server()
         s.boost_full = True
         self.assertFalse(earthd.Server.split_boost(s, True, "edge hold"))
+
+
+class BorrowSettingTest(unittest.TestCase):
+    """GitHub #1643 (tq498): the settings page's "Borrow game cores when behind" off = no game core lent at all: the
+    teleport's half boost (--load-boost off) and the catch-up lend (BNGE_CATCHUP_LEND=0), applied in start_cores as
+    the page's other server choices; on or absent (an old file) = as before."""
+    KEY = "serverBorrowCores"
+
+    def start(self, settings, env=None, load_boost=None):   # (None: --load-boost not given, the parser's default)
+        args = types.SimpleNamespace(max_ram_gb=None, telemetry=None, offline=True, user_dir=None, nice=earthd.NICE,
+                                     pin="off", load_boost=load_boost)
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(earthd.cpupin, "start_snapshot", return_value=dict(settings)), \
+                mock.patch.object(earthd, "CATCHUP_LEND_SHARE", earthd.CATCHUP_LEND_SHARE):
+            os.environ.pop("BNGE_CATCHUP_LEND", None)
+            os.environ.update(env or {})
+            earthd.start_cores(args)
+            self.assertIsNone(args.settings_error)
+            return args, os.environ.get("BNGE_CATCHUP_LEND"), earthd.CATCHUP_LEND_SHARE
+
+    def test_off_lends_nothing(self):
+        args, env, share = self.start({self.KEY: False})
+        self.assertEqual((args.load_boost, env, share), ("off", "0", 0.0))
+        self.assertNotIn(self.KEY, args.hand)
+        self.assertIn("no game cores borrowed", args.chosen)
+        with mock.patch.object(earthd.cpupin, "boosted", lambda *a, **k: {0, 1, 2, 3, 4, 5, 6, 7}):
+            self.assertEqual(earthd.lend_sets(args.load_boost, {6, 7}, {0, 1, 2, 3, 4, 5}), (None, None),
+                             "no cores to lend: the teleport's boost and the catch-up's")
+        c = conn()
+        c.s.boost_cpus = None
+        with mock.patch.object(earthd, "CATCHUP_LEND_SHARE", share):
+            earthd.Connection.catch_up(c, 40.0)
+        self.assertEqual(c.s.calls, [], "catch_up returns at once: no per-tick work")
+
+    def test_on_or_absent_as_before(self):
+        for d in ({}, {self.KEY: True}, {self.KEY: "no"}, {self.KEY: 2}, {"version": 1}):
+            with self.subTest(d=d):
+                args, env, share = self.start(d)
+                self.assertEqual((args.load_boost, env, share), ("on", None, earthd._catchup_lend_share({})))
+                self.assertNotIn(self.KEY, args.hand)
+        fake = lambda s, g, share=0.5: set(s) | ({3, 4, 5} if share >= 0.5 else {5})    # noqa: E731
+        with mock.patch.object(earthd.cpupin, "boosted", fake), \
+                mock.patch.object(earthd, "CATCHUP_LEND_SHARE", 0.25):
+            self.assertEqual(earthd.lend_sets("on", {6, 7}, {0, 1, 2, 3, 4, 5}), ({3, 4, 5, 6, 7}, {5, 6, 7}),
+                             "both lends as before")
+            self.assertEqual(earthd.lend_sets("off", {6, 7}, {0, 1, 2, 3, 4, 5}), (None, None))
+
+    def test_set_by_hand_wins(self):
+        # (Codex r1 P2-1 / P2-2: any lend set by hand, --load-boost on or off or BNGE_CATCHUP_LEND of any value, beats
+        # the page, which then changes nothing, and is fixed on the restart page: the effect and the page agree)
+        cases = (({self.KEY: False}, {}, "on", ("on", None, 0.25)),            # flag on + setting off
+                 ({self.KEY: True}, {}, "off", ("off", None, 0.25)),           # flag off + setting on
+                 ({}, {}, "off", ("off", None, 0.25)),
+                 ({self.KEY: False}, {"BNGE_CATCHUP_LEND": "0.5"}, None, ("on", "0.5", 0.5)),   # env 0.5 + off
+                 ({self.KEY: True}, {"BNGE_CATCHUP_LEND": "0.5"}, None, ("on", "0.5", 0.5)),
+                 ({self.KEY: True}, {"BNGE_CATCHUP_LEND": "0"}, None, ("on", "0", 0.0)),       # env 0 + setting on
+                 ({self.KEY: False}, {"BNGE_CATCHUP_LEND": "0"}, "on", ("on", "0", 0.0)))
+        for d, env, flag, want in cases:
+            with self.subTest(d=d, env=env, flag=flag), \
+                    mock.patch.object(earthd, "_catchup_lend_share",
+                                      lambda e: float(e.get("BNGE_CATCHUP_LEND", "0.25"))):
+                args, got_env, share = self.start(d, env=env, load_boost=flag)
+                self.assertEqual((args.load_boost, got_env, share), want)
+                self.assertIn(self.KEY, args.hand, "fixed on the restart page")
+                self.assertNotIn("no game cores borrowed", args.chosen, "the page changed nothing")
+
+    def test_parser_default_is_not_given(self):
+        # (the sentinel: an explicit --load-boost on is told from the default, the help's default on unchanged)
+        ap = earthd.earthargs.build_parser(earthd.parser_spec(), "/nonexistent-home")
+        self.assertIsNone(ap.parse_args([]).load_boost)
+        self.assertEqual(ap.parse_args(["--load-boost", "on"]).load_boost, "on")
+        self.assertEqual(ap.parse_args(["--load-boost", "off"]).load_boost, "off")
+
+    def test_failed_read_keeps_the_default_on(self):
+        args = types.SimpleNamespace(max_ram_gb=None, telemetry=None, offline=True, user_dir=None, nice=earthd.NICE,
+                                     pin="off", load_boost=None)
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.object(earthd.cpupin, "start_snapshot", side_effect=RuntimeError("x")), \
+                mock.patch.object(earthd, "CATCHUP_LEND_SHARE", earthd.CATCHUP_LEND_SHARE):
+            earthd.start_cores(args)
+        self.assertIsNotNone(args.settings_error)
+        self.assertEqual(args.load_boost, "on")

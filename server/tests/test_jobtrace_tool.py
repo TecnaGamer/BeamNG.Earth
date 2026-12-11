@@ -2,6 +2,7 @@
 reconcile with their dispatches, jobs and finishes, the slot-seconds parked in plan waits are summed, a waited plan lock is joined
 with its holder's claim and plan, and a dispatch with no job fails the reconciliation."""
 import importlib.util
+import io
 import json
 import os
 import tempfile
@@ -131,6 +132,292 @@ class JobTraceToolTest(unittest.TestCase):
         jt._print(RUN, a, buf)
         self.assertIn("lidar cells:", buf.getvalue())
         self.assertIn("memory census: 3 records", buf.getvalue())
+
+    def test_plan_cpu_attribution(self):
+        """(tq441) a plan window's wall split into its thread's cpu, run-queue wait, recorded waits by group and the
+        rest; the samples' seconds of that thread asleep in no recorded wait; the process's samples summarised. A run
+        without "cpu" records or plan rq / pcpu has no "cpu" entry (older traces read as before)."""
+        self.assertNotIn("cpu", jt.analyse(sorted(scenario(), key=lambda r: r["t"])))
+        recs = scenario() + [
+            rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
+                rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                waits={"net_a": [3.0, 2], "w_plans": [4.0, 1], "lidar_join": [1.0, 1], "f_dem": [5.0, 3],
+                       "l_cell": [2.0, 1], "x": [0.5, 1]}),
+            rec("cpu", 300, 20.0, 31, dt=1.0, pcpu=2.0, threads=28, waiting={"net_a": 3, "f_dem": 1}, run=9,
+                plans=[[77, "14_2_2", 0.01, 0.0, None, "plans_0"]]),
+            rec("cpu", 300, 21.0, 32, dt=1.0, pcpu=1.0, threads=30, run=4,
+                plans=[[77, "14_2_2", 0.02, 0.01, "f_dem", "plans_0"]]),
+            rec("cpu", 300, 22.0, 33, dt=1.0, pcpu=0.5, threads=29,
+                plans=[[77, "14_2_2", 0.9, 0.05, None, "plans_0"]]),
+            rec("cpu", 300, 9.5, 34, dt=1.0, pcpu=0.5, threads=29,      # (before the window: not its)
+                plans=[[77, "14_1_9", 0.0, 0.0, None, "plans_0"]]),
+        ]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        self.assertTrue(a["reconciled"], a["failures"])
+        c = a["cpu"]
+        p = c["procs"]["300"]
+        self.assertEqual((p["n"], p["threads_peak"], p["waiting_peak"], p["run_peak"]), (4, 30, 4, 9))
+        self.assertEqual((p["cores_mean"], p["pcpu_peak"]), (1.0, 2.0))
+        self.assertEqual(c["plans_n"], 1)
+        r = c["plans"][0]
+        self.assertEqual((r["cell"], r["wall"], r["cpu"], r["rq"]), ("14_2_2", 40.0, 8.0, 2.0))
+        self.assertEqual((r["net"], r["parked"], r["helper"], r["other"]), (3.0, 5.0, 7.0, 0.5))
+        self.assertEqual(r["unattributed"], 14.5)
+        self.assertEqual(r["asleep_s"], 1.0, "only the sample asleep in no recorded wait, inside the window")
+        self.assertEqual(r["cores"], 1.5)
+        import io
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("plan windows with cpu attribution: 1, wall 40.0 s = cpu 8.0 + run queue 2.0", buf.getvalue())
+        self.assertIn("cpu samples pid 300: 4", buf.getvalue())
+
+    def test_helper_waits_by_kind(self):
+        """(tq449) the plan windows' helper seconds by kind (f_mtarchive apart from f_dem), the most first; a trace
+        without f_mtarchive waits (every trace before tq449, its f_dem / l_cell helper waits included: the
+        test_plan_cpu_attribution fixture) has no "helper_kinds" and prints as before."""
+        import io
+        old = scenario() + [
+            rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
+                rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                waits={"net_a": [3.0, 2], "w_plans": [4.0, 1], "lidar_join": [1.0, 1], "f_dem": [5.0, 3],
+                       "l_cell": [2.0, 1], "x": [0.5, 1]}),
+            rec("cpu", 300, 21.0, 32, dt=1.0, pcpu=1.0, threads=30, run=4,
+                plans=[[77, "14_2_2", 0.02, 0.01, "f_dem", "plans_0"]]),
+        ]
+        a = jt.analyse(sorted(old, key=lambda r: r["t"]))
+        self.assertNotIn("helper_kinds", a["cpu"])
+        self.assertEqual(a["cpu"]["plans_sum"]["helper"], 7.0)
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertNotIn("by kind", buf.getvalue())
+        # (the printout as the pre-tq449 printer gives it: the same lines, none added)
+        lines = buf.getvalue().splitlines()
+        i = next(n for n, x in enumerate(lines) if x.startswith("  plan windows with cpu attribution:"))
+        self.assertTrue(lines[i + 1].startswith("    14_2_2 pid 300 plans_0: wall 40.0"), lines[i:i + 2])
+        recs = scenario() + [
+            rec("plan", 300, 50.0, 30, cell="14_2_2", mine=True, ok=True, whole=True, short="", cpu=8.0, wall=40.0,
+                rq=2.0, pcpu=60.0, ntid=77, thread="plans_0",
+                waits={"net_a": [3.0, 2], "f_dem": [5.0, 3], "f_mtarchive": [6.5, 4], "l_cell": [2.0, 1]}),
+            rec("plan", 300, 60.0, 31, cell="14_2_3", mine=True, ok=True, whole=True, short="", cpu=4.0, wall=10.0,
+                rq=0.5, pcpu=12.0, ntid=78, thread="plans_1", waits={"f_mtarchive": [1.0, 1]}),
+        ]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        hk = a["cpu"]["helper_kinds"]
+        self.assertEqual(list(hk), ["f_mtarchive", "f_dem", "l_cell"])
+        self.assertEqual(hk["f_mtarchive"], {"s": 7.5, "n": 5})
+        self.assertEqual(hk["f_dem"], {"s": 5.0, "n": 3})
+        self.assertEqual(a["cpu"]["plans_sum"]["helper"], 14.5)
+        buf = io.StringIO()
+        jt._print(RUN, a, buf)
+        self.assertIn("helper waits in plan windows by kind: f_mtarchive 7.5 s (5), f_dem 5.0 s (3), l_cell 2.0 s (1)",
+                      buf.getvalue())
+
+
+class ShortPlanTraceTest(unittest.TestCase):
+    """tq449 slice 2 / tq457: short plans, their reads, stand-ins, sheds and fault sites; the unrecorded-sleep table
+    and the pool threads' CPU. An older trace reads as before (none of these keys or lines)."""
+
+    def test_old_trace_unchanged(self):
+        recs = sorted(scenario(), key=lambda r: r["t"])
+        recs.append(rec("cpu", 300, 6.0, 9, dt=1.0, pcpu=0.5, threads=10,
+                        plans=[[11, "14_1_2", 0.01, 0.0, None, "plans_0"]]))
+        a = jt.analyse(recs)
+        self.assertNotIn("short", a)
+        self.assertNotIn("unrecorded_sleep", a["cpu"])
+        self.assertNotIn("helper_cpu", a["cpu"])
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        self.assertNotIn("short plans:", out.getvalue())
+        self.assertNotIn("no recorded wait (sampled)", out.getvalue())
+        self.assertNotIn("roadz_wfs", a)
+        self.assertNotIn("roadz WFS", out.getvalue())
+        self.assertNotIn("netfaults", a)
+        self.assertNotIn("unrecorded_sleep_transition", a["cpu"])
+        self.assertNotIn("netfetch faults", out.getvalue())
+        self.assertNotIn("transition", out.getvalue())
+
+    def test_transition_not_charged_to_a_frame(self):
+        """fix 1: an asleep sample whose interval saw a recorded wait or plan window begin or end (steady 0) counts as
+        transition, in no frame's or call site's row and not in the plan's asleep_s; a steady one (1) and an older
+        entry (9 fields) as before."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("plan", 300, 10.0, 20, cell="14_8_9", mine=True, ok=True, whole=True, short="", wall=5.0, cpu=0.1,
+                rq=0.0, pcpu=1.0, ntid=11),
+            rec("cpu", 300, 7.0, 29, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:1:wait", "a.py:1:f", "futex", 0]]),
+            rec("cpu", 300, 8.0, 30, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:1:wait", "a.py:1:f", "futex", 1]]),
+            rec("cpu", 300, 9.0, 31, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:1:wait", "a.py:1:f", "futex"]])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        c = a["cpu"]
+        self.assertEqual(c["unrecorded_sleep"], [{"top": "threading.py:1:wait", "wchan": "futex", "s": 2.0, "n": 2}])
+        self.assertEqual(c["unrecorded_sleep_transition"], {"s": 1.0, "n": 1})
+        self.assertEqual(c["plans"][0]["asleep_s"], 2.0)
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        self.assertIn("transition (a recorded wait or plan window began or ended in the sample's interval: no frame "
+                      "charged): 1.0 s (1)", out.getvalue())
+
+    def test_netfaults_summed_and_printed(self):
+        """fix 1: netfetch's errors: retried attempts, logical failures, faults charged (and on retried attempts), by
+        host."""
+        def nf(seq, host, stage, charged):
+            return rec("netfault", 300, 2.0 + seq / 100, 50 + seq, host=host, err="FetchFailed", status=503,
+                       stage=stage, attempt=1, s=0.1, fault=charged is not None, charged=charged, job=None, plan=None)
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            nf(0, "a.example", "attempt", "scope"), nf(1, "a.example", "attempt", "scope"),
+            nf(2, "a.example", "logical", "scope"), nf(3, "b.example", "logical", None),
+            nf(4, "b.example", "attempt", None), nf(5, "b.example", "not_attempted", "scope")]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        n = a["netfaults"]
+        self.assertEqual({k: n[k] for k in ("attempts", "logical", "not_attempted", "charged", "charged_attempts")},
+                         {"attempts": 3, "logical": 2, "not_attempted": 1, "charged": 4, "charged_attempts": 2})
+        self.assertEqual(n["by_host"], {"a.example": {"attempts": 2, "logical": 1, "not_attempted": 0, "charged": 3,
+                                                      "charged_attempts": 2},
+                                        "b.example": {"attempts": 1, "logical": 1, "not_attempted": 1, "charged": 1,
+                                                      "charged_attempts": 0}})
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        self.assertIn("netfetch faults: attempts retried 3, logical failures 2, not attempted 1, faults charged 4 (2 "
+                      "on retried attempts), by host: a.example 2/1/0/3, b.example 1/1/1/1 (retried / logical / not "
+                      "attempted / charged)", out.getvalue())
+
+    def test_roadz_wfs_summed_per_plan_and_printed(self):
+        """tq449: roadz's WFS pages: requests, attempts, retries, errors, failures and cells fallen back, the slowest
+        attempt and request, the timeouts, per plan (its cell, else its job, the prefetch or "-")."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("roadz_wfs", 300, 2.0, 40, cell="14_8250_5630", page=0, attempts=2, retries=1, errors=1,
+                tries=[[0.5, 503], [1.25, 200]], s=3.5, timeout=30.0, status="ok", err=None, feats=1000,
+                cell_status=None, pf=False, job="2,0,0", plan="14_1_2"),
+            rec("roadz_wfs", 300, 3.0, 41, cell="14_8250_5630", page=1, attempts=1, retries=0, errors=0,
+                tries=[[0.4, 200]], s=0.4, timeout=30.0, status="ok", err=None, feats=12, cell_status="ok", pf=False,
+                job="2,0,0", plan="14_1_2"),
+            rec("roadz_wfs", 201, 4.0, 42, cell="14_8251_5630", page=0, attempts=3, retries=2, errors=3,
+                tries=[[2.0, "OSError"], [2.0, "OSError"], [2.5, "OSError"]], s=9.0, timeout=[4.0, 30.0],
+                status="failed", err="FetchFailed", feats=None, cell_status="fallback", pf=False, job="1,0,0",
+                plan=None),
+            rec("roadz_wfs", 100, 5.0, 43, cell="14_8252_5630", page=0, attempts=1, retries=0, errors=0,
+                tries=[[0.2, 200]], s=0.2, timeout=30.0, status="ok", err=None, feats=0, cell_status="ok", pf=True,
+                job=None, plan=None),
+            rec("plan", 300, 10.0, 44, cell="14_8_9", mine=True, ok=True, whole=False, short="12 faults", wall=1.0,
+                sites=[["a.py:1", 5], ["b.py:2", 3]], sites_rest=4)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        wf = a["roadz_wfs"]
+        self.assertEqual({k: wf[k] for k in ("requests", "cells", "attempts", "retries", "errors", "failed",
+                                             "fallback_cells", "s")},
+                         {"requests": 4, "cells": 3, "attempts": 7, "retries": 3, "errors": 4, "failed": 1,
+                          "fallback_cells": 1, "s": 13.1})
+        self.assertEqual(wf["slowest_attempt"], {"s": 2.5, "status": "OSError", "cell": "14_8251_5630", "page": 0})
+        self.assertEqual(wf["slowest_request"]["s"], 9.0)
+        self.assertEqual(wf["timeouts"], ["30.0", "[4.0, 30.0]"])
+        self.assertEqual([(p["plan"], p["requests"], p["attempts"], p["errors"], p["failed"], p["s"])
+                          for p in wf["plans"]],
+                         [("job 1,0,0", 1, 3, 3, 1, 9.0), ("14_1_2", 2, 3, 1, 0, 3.9), ("prefetch", 1, 1, 0, 0, 0.2)])
+        self.assertEqual(a["short"]["first_short"]["sites_rest"], 4)
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("roadz WFS: 4 requests (3 cells), 7 attempts, 3 retries, 4 errors, 1 failed (1 cells fell back), "
+                      "13.1 s; timeouts 30.0, [4.0, 30.0]; slowest attempt 2.5 s (OSError, 14_8251_5630 page 0), "
+                      "slowest request 9.0 s (14_8251_5630 page 0, 3 attempts, failed)", text)
+        self.assertIn("    per plan: job 1,0,0 1 req 3 att 3 err 1 failed 9.0 s, 14_1_2 2 req 3 att 1 err 0 failed "
+                      "3.9 s, prefetch 1 req 1 att 0 err 0 failed 0.2 s", text)
+        self.assertIn("sites [['a.py:1', 5], ['b.py:2', 3]] and 4 more faults at other sites", text)
+
+    def test_new_records_summed_and_printed(self):
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("plan", 300, 10.0, 20, cell="14_8_9", mine=True, ok=True, whole=False, short="3 faults", wall=60.0,
+                cpu=5.0, rq=0.1, pcpu=9.0, ntid=11, sites=[["mapdata.py:2057", 9], ["grading.py:2611", 1]]),
+            rec("plan", 300, 12.0, 21, cell="14_8_10", mine=True, ok=True, whole=False, short="1 faults", wall=1.0),
+            rec("plan_read", 201, 11.0, 22, cell="14_8_9", src="memo", job="2,0,0"),
+            rec("plan_read", 201, 11.1, 23, cell="14_8_9", src="shared", job="2,0,0"),
+            rec("plan_read", 202, 11.2, 24, cell="14_8_10", src="stage", job=None),
+            rec("standin", 300, 5.0, 25, cell="14_8_9", layer="roads", why="fallback"),
+            rec("standin", 300, 5.1, 26, cell="14_8_9", layer="roads", why="osm_tags"),
+            rec("shed", 300, 6.0, 27, what="over 1200", mb=1300.0, during_plan=["14_8_9"]),
+            rec("shed", 300, 13.0, 28, what="idle 30 s", mb=900.0, during_plan=[]),
+            rec("cpu", 300, 7.0, 29, dt=1.0, pcpu=0.5, threads=40, helpers={"gradesep-cells": 0.4, "veg-geo": 0.2},
+                plans=[[11, "14_8_9", 0.05, 0.0, None, "plans_0", "roadlanes.py:170:generated_counts",
+                        "roadlanes.py:170:generated_counts", "futex_wait_queue"]]),
+            rec("cpu", 300, 8.0, 30, dt=1.0, pcpu=0.5, threads=40, helpers={"gradesep-cells": 0.6},
+                plans=[[11, "14_8_9", 0.0, 0.0, None, "plans_0", "threading.py:369:wait", "gradesep.py:213:_neighbours",
+                        "futex_wait_queue"]]),
+            rec("cpu", 300, 9.0, 31, dt=1.0, pcpu=0.5, threads=40,
+                plans=[[11, "14_8_9", 0.9, 0.0, None, "plans_0", "x.py:1:f", "x.py:1:f", "0"],
+                       [11, "14_8_9", 0.0, 0.0, "f_dem", "plans_0"]])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        sh = a["short"]
+        self.assertEqual((sh["plans_short"], sh["cells_short"], sh["reads"], sh["reads_cells"], sh["reads_jobs"]),
+                         (2, 2, 3, 2, 1))
+        self.assertEqual(sh["reads_by_src"], {"memo": 1, "shared": 1, "stage": 1})
+        self.assertEqual(sh["standins_by_why"], {"fallback": 1, "osm_tags": 1})
+        self.assertEqual((sh["sheds"], sh["sheds_during_plan"], sh["sheds_plan_cells"]), (2, 1, ["14_8_9"]))
+        self.assertEqual(sh["first_short"]["cell"], "14_8_9")
+        self.assertEqual(sh["first_short"]["sites"][0], ["mapdata.py:2057", 9])
+        c = a["cpu"]
+        self.assertEqual([(r["top"], r["wchan"], r["s"]) for r in c["unrecorded_sleep"]],
+                         [("threading.py:369:wait", "futex_wait_queue", 1.0),
+                          ("roadlanes.py:170:generated_counts", "futex_wait_queue", 0.95)])
+        self.assertEqual(c["unrecorded_sleep_at"][0], {"at": "gradesep.py:213:_neighbours", "s": 1.0, "n": 1})
+        self.assertEqual(c["helper_cpu"], {"gradesep-cells": 1.0, "veg-geo": 0.2})
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("short plans: 2 (2 cells); reads of short plans 3", text)
+        self.assertIn("first short plan: 14_8_9", text)
+        self.assertIn("1.0 s (1) threading.py:369:wait wchan futex_wait_queue", text)
+        self.assertIn("pool threads' cpu by name prefix: gradesep-cells 1.0 s, veg-geo 0.2 s", text)
+
+
+class PoolThreadsTest(unittest.TestCase):
+    def test_pool_threads_by_prefix_frame_wchan(self):
+        """tq469: the samples' "pool" entries summed as seconds (threads x dt) by (prefix, frame, wchan), the most
+        first, in the analysis and the printout; a trace without them has neither."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("cpu", 300, 7.0, 29, dt=1.0, pcpu=0.5, threads=40,
+                pool=[["mapdata_layer", "mapdata.py:_decoded_layer", "0", 3],
+                      ["gradesep_cells", "threading.py:wait", "futex_wait_queue", 2]]),
+            rec("cpu", 300, 8.0, 30, dt=0.5, pcpu=0.5, threads=40, pool_other=4,
+                pool=[["gradesep_cells", "threading.py:wait", "futex_wait_queue", 8]])]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        c = a["cpu"]
+        self.assertEqual([(r["prefix"], r["frame"], r["wchan"], r["s"], r["n"]) for r in c["pool_threads"]],
+                         [("gradesep_cells", "threading.py:wait", "futex_wait_queue", 6.0, 10),
+                          ("mapdata_layer", "mapdata.py:_decoded_layer", "0", 3.0, 3)])
+        self.assertEqual(c["pool_threads_other"], 4)
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("pool threads: seconds by (prefix, frame, wchan)", text)
+        self.assertIn("6.0 s (10) gradesep_cells threading.py:wait wchan futex_wait_queue", text)
+        json.dumps(a)
+        self.assertNotIn("pool_threads", jt.analyse(sorted(scenario(), key=lambda r: r["t"])).get("cpu", {}))
+
+
+class MapStatsTest(unittest.TestCase):
+    def test_last_mapstats_of_each_pid_in_a_line(self):
+        """tq473: one "map layers" line per process from its last "mapstats" record; a trace without them has none."""
+        recs = sorted(scenario(), key=lambda r: r["t"]) + [
+            rec("mapstats", 200, 5.0, 40, why="sample", md={"loads": 1, "memory_hits": 1}, dec={"roads": 1}),
+            rec("mapstats", 200, 9.5, 41, why="exit", md={"loads": 30, "memory_hits": 900, "coalesced": 4,
+                                                         "stand_in_hits": 2, "load_s": 1.5, "decode_s": 6.25},
+                dec={"roads": 25, "water": 5}, cells={"roads": 9, "water": 5}, capped={"roads": 1},
+                rlc={"loads": 20, "load_s": 1.0, "bytes": 5}, shed=3)]
+        a = jt.analyse(sorted(recs, key=lambda r: r["t"]))
+        m = a["mapstats"]["200"]
+        self.assertEqual((m["why"], m["loads"], m["memory_hits"], m["coalesced"], m["stand_in_hits"]),
+                         ("exit", 30, 900, 4, 2))
+        self.assertEqual((m["decodes"], m["cells"], m["capped"], m["sheds"]),
+                         ({"roads": 25, "water": 5}, {"roads": 9, "water": 5}, ["roads"], 3))
+        out = io.StringIO()
+        jt._print(RUN, a, out)
+        text = out.getvalue()
+        self.assertIn("map layers pid 200: loads 30 / memory hits 900 / coalesced 4 / stand-ins 2, load 1.5 s decode "
+                      "6.2 s, decodes 30 (roads 25), distinct cells (per layer kind, summed) 14 (roads 9, capped roads), roads cache loads 20, "
+                      "sheds 3", text)
+        json.dumps(a)
+        self.assertNotIn("mapstats", jt.analyse(sorted(scenario(), key=lambda r: r["t"])))
 
 
 class ReconcileFixesTest(unittest.TestCase):

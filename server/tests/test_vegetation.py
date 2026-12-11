@@ -541,6 +541,9 @@ class CellKeyTest(unittest.TestCase):
             self.assertNotEqual(self.path(), base, "the roads' facts format")
         with mock.patch.object(roads, "MEASURED_SPECS", "measured-old"):
             self.assertNotEqual(self.path(), base, "the measured widths' specs' version (Codex r384-vegkey r4 P1)")
+        import germanroads
+        with mock.patch.object(germanroads, "VERSION", germanroads.VERSION + "-old"):
+            self.assertNotEqual(self.path(), base, "the German survey specs' version (tq410)")
         self.assertNotEqual(self.path(widths=object()), base, "the measured widths")
         self.assertNotEqual(self.path(surface=object()), base, "the built-up land rule")
         self.assertNotEqual(self.path(dem=object()), base, "the DEM")

@@ -49,6 +49,7 @@ CLI (development):  python3 server/mapdata.py --cell 39.2834,-76.5934 --dump --p
 """
 import argparse
 import hashlib
+import jobtrace
 import json
 import logging
 import os
@@ -302,7 +303,7 @@ _ASK = object()         # (MapData._rails / _lanes: the tag data's version not a
 MIRROR_SMALL = 65536    # bytes: an array this small is read into memory (no mapping)
 MEM_MB = 256        # (192 before 2026-11-10: with places slimmed, a Manhattan 3x3 build still reads ~97 roads layers,
                     # ~341 MB: 256 cut cold road tiles' instructions 3.7 / 2.5 / 1.7 % at Manhattan / Munich / Fells Point
-                    # for +45-57 MB peak RSS; budget.py's small machines keep SMALL_MAPDATA_MB)
+                    # for +45-57 MB peak RSS; budget.py's small machines of 14 GB or more keep SMALL_MAPDATA_MB, the smaller ones SMALL_LOW_MAPDATA_MB / TINY / LEAN)
                     # decoded cell layers kept in memory per process (a road tile reads its ~4 cells, each read by
                     # its neighbours too: ~8 ms of decompression and a coordinate transform each time, 2026-10-15).
                     # A road tile's layers of Baltimore's 4 cells are ~124 MB by _nbytes (the infrastructure 65):
@@ -352,7 +353,16 @@ def slim_places(f):
     cid = f.__dict__.get("_bnge_cell")
     if cid is not None:     # (its own facts' key: the whole layer's findings are by its rows)
         out.__dict__["_bnge_cell"] = (cid[0], "places_slim", cid[2])
+    if "_bnge_fallback" in f.__dict__:     # (a stand-in's slim is one too, from the same time: _fact_cell, _stand_in_stale)
+        out.__dict__["_bnge_fallback"] = f.__dict__["_bnge_fallback"]
     return out
+
+
+def _slim_taken(slim):
+    """places_slim's slim as its caller takes it: a stand-in's faults the taker, as cell()'s memory hit of one."""
+    if getattr(slim, "__dict__", {}).get("_bnge_fallback") is not None:
+        revisit.fault(here=True)
+    return slim
 
 
 def _slim_nbytes(f):
@@ -467,6 +477,18 @@ def _stand_in_stale(f):
     """Is decoded layer f a stand-in (_bnge_fallback: when it was decoded) older than STAND_IN_S?"""
     t = getattr(f, "__dict__", {}).get("_bnge_fallback")
     return t is not None and time.monotonic() - t >= STAND_IN_S   # (>=: a coarse clock (Windows: 15.6 ms ticks) can read 0.0 since)
+
+
+def _short_mark_stale(f):
+    """Is decoded layer f marked short (roads._mark: _bnge_short, the time of its first short making) since STAND_IN_S
+    or longer? (tq456 C1: nothing made on it is kept, so the map data decodes it again when it is next asked)"""
+    h = getattr(f, "__dict__", {}).get("_bnge_short")
+    return h is not None and h[0] is not None and time.monotonic() - h[0] >= STAND_IN_S
+
+
+def _layer_stale(f):
+    """_stand_in_stale(f), or f marked short since STAND_IN_S (_short_mark_stale)."""
+    return _stand_in_stale(f) or _short_mark_stale(f)
 
 
 _fell = threading.local()      # (.on: this thread's _build found the tiles failed and fell back to the parquet files)
@@ -589,6 +611,8 @@ class MapData:
         self._mem_lock = threading.Lock()
         self._loading = {}                 # (cell, layer) -> shared Future, including decode; guarded by _mem_lock
         self._cell_stats = dict(memory_hits=0, loads=0, coalesced=0, wait_s=0.0, load_s=0.0, decode_s=0.0)
+        if jobtrace.ON:                 # (BNGE_JOBTRACE, tq473: this instance's counters go into "mapstats")
+            jobtrace.ms_add(self)
         self._slim = OrderedDict()          # cell -> (slim places, bytes): places_slim's LRU (PLACES_SLIM_MB)
         self._slim_bytes = 0
         self._slim_locks = [threading.Lock() for _ in range(16)]    # (one thread makes a cell's)
@@ -669,6 +693,7 @@ class MapData:
         if layer != "roads" or feats is None or not len(feats) or not self._joins_due(feats):
             return feats
         import copy
+        feats.__dict__.setdefault("_bnge_short", [None])   # (the short mark's holder, shared with the copy: tq456 C1)
         c = copy.copy(feats)                # (its own __dict__, attrs and rules; the arrays shared, never changed)
         c.attrs, c.rules = dict(feats.attrs), dict(feats.rules)
         self._rails(key, layer, c)
@@ -1998,6 +2023,9 @@ class MapData:
                     # (when: STAND_IN_S; a kept fallback's from when it ended, so the tiles are asked again
                     # STAND_IN_S after they failed, as before it was kept)
                     f.__dict__["_bnge_fallback"] = since if since is not None else time.monotonic()
+                    if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: why it stands in; lanes may hide osm_tags too)
+                        jobtrace.standin(key, layer, "fallback" if fallback else "lanes" if locals().get("bad")
+                                         else "osm_tags" if not osm_ok else "decode_fault")
                 if layer == "roads":
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key)
@@ -2028,6 +2056,8 @@ class MapData:
             with self._mem_lock:
                 self._cell_stats["load_s"] += t1 - t0
                 self._cell_stats["decode_s"] += time.perf_counter() - t1
+            if jobtrace.ON:
+                jobtrace.ms_decoded(layer, key)
             return entry, hit, t1 - t0
         finally:
             # Errors are shared by current waiters; a later request can retry. An evicted result
@@ -2049,7 +2079,7 @@ class MapData:
         key = _key(key)
         with self._mem_lock:
             got = self._mem.get((str(key), layer))
-        if got is None or _stand_in_stale(got[0]):
+        if got is None or _layer_stale(got[0]):
             lat_c, lon_c = key.center()
             got, _hit, _dt = self._decoded_layer(key, layer, kind, geodesy.EnuFrame(lat_c, lon_c, 0.0), remember=False)
         if getattr(got[0], "__dict__", {}).get("_bnge_fallback"):
@@ -2084,7 +2114,9 @@ class MapData:
             for layer in layers:
                 k = (str(key), layer)
                 got = self._mem.get(k)
-                if got is not None and _stand_in_stale(got[0]):
+                if got is not None and _layer_stale(got[0]):
+                    if not _stand_in_stale(got[0]):             # (dropped for its short mark alone: age-out's price)
+                        self._cell_stats["short_drops"] = self._cell_stats.get("short_drops", 0) + 1
                     self._mem_bytes -= self._mem.pop(k)[2]      # (the tiles asked again)
                     got = None
                 if got is not None:
@@ -2121,7 +2153,7 @@ class MapData:
         for layer, fut, shared in futs:     # all finish before an error is raised (no stray fetches)
             start = time.perf_counter()
             try:
-                results[layer] = fut.result()
+                results[layer] = jobtrace.fut_result("f_mapdata", fut) if jobtrace.ON else fut.result()
             except Exception as e:
                 err = err or e
             finally:
@@ -2172,18 +2204,16 @@ class MapData:
         key = _key(key)
         k = str(key)
         with self._mem_lock:
-            got = self._slim.get(k)
-            if got is not None:
-                self._slim.move_to_end(k)
-                return got[0]
+            got = self._slim_get(k)
+        if got is not None:
+            return _slim_taken(got[0])
         with self._slim_locks[hash(k) % len(self._slim_locks)]:
             with self._mem_lock:
-                got = self._slim.get(k)
-                if got is not None:
-                    self._slim.move_to_end(k)
-                    return got[0]
-                full = self._mem.get((k, "places"))
-            if full is not None:
+                got = self._slim_get(k)
+                full = self._mem.get((k, "places")) if got is None else None
+            if got is not None:
+                return _slim_taken(got[0])
+            if full is not None and not _stand_in_stale(full[0]):
                 f = full[0]
             else:
                 lat_c, lon_c = key.center()
@@ -2202,10 +2232,24 @@ class MapData:
                 while self._slim_bytes > PLACES_SLIM_MB * 1e6 and len(self._slim) > 1:
                     _, (_, m) = self._slim.popitem(last=False)
                     self._slim_bytes -= m
-            return slim
+            return _slim_taken(slim)
+
+    def _slim_get(self, k):
+        """places_slim's kept (slim, bytes) of cell k, or None; a stand-in's dropped once it is STAND_IN_S old (the
+        tiles asked again, as cell()). Under _mem_lock."""
+        got = self._slim.get(k)
+        if got is not None and _stand_in_stale(got[0]):
+            del self._slim[k]
+            self._slim_bytes -= got[1]
+            return None
+        if got is not None:
+            self._slim.move_to_end(k)
+        return got
 
     def clear_memory(self):
         """Drop the decoded layers kept in memory (budget.maybe_shed); the cells load again from disk when asked."""
+        if jobtrace.ON:                 # (tq473: the counters as they stand before the drop)
+            jobtrace.mapstats("shed")
         with self._mem_lock:
             self._mem.clear()
             self._mem_bytes = 0

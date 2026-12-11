@@ -34,6 +34,7 @@ import threading
 import time
 import zipfile
 
+import jobtrace
 import revisitpack
 
 ON = os.environ.get("BNE_REVISIT", "on") != "off"
@@ -64,11 +65,14 @@ _orphan_sites = {}
 class Build:
     """One build's faults (scope / begin): fault() in the thread it runs in and in the pool tasks it submitted or whose
     results it took (task). complete: none, and no fault of the process's (an uncovered thread's) meanwhile, and
-    nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then."""
-    __slots__ = ("n", "lidar", "orphans0", "sites", "until")
+    nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then. local: a
+    memo's own scope (scope(local=True)), no build: it holds back no fault of the process's (_uncovered)."""
+    # (jt: BNGE_JOBTRACE's fault sites, set only with the trace on: jobtrace.fault_sites)
+    __slots__ = ("n", "lidar", "orphans0", "sites", "until", "local", "jt")
 
     def __init__(self):
         self.n = self.lidar = 0
+        self.local = False
         self.orphans0 = _orphans[0]
         self.sites = {} if SITES else None
         self.until = None
@@ -190,11 +194,17 @@ def received(obj):
 
 
 class scope:
-    """with scope() as b: a build's scope (begin / end); b.complete after it."""
-    __slots__ = ("b",)
+    """with scope() as b: a build's scope (begin / end); b.complete after it. local=True: a memo's own scope round
+    a read it keeps only when whole (tunnellids, tq433): it counts the faults, but in a thread no build scope covers
+    they are still the process's at once, as with no scope (_uncovered)."""
+    __slots__ = ("b", "local")
+
+    def __init__(self, local=False):
+        self.local = local
 
     def __enter__(self):
         self.b = begin()
+        self.b.local = self.local
         return self.b
 
     def __exit__(self, *exc):
@@ -214,6 +224,11 @@ def _site():
     return "<".join(out) or "?"
 
 
+def _uncovered(st):
+    """No build scope covers this thread: none open, or only memos' own (scope(local=True))."""
+    return not st or all(getattr(b, "local", False) for b in st)
+
+
 def fault(lidar=False, here=False):
     """Something a build read failed or was not there yet (lidar: built on the lidar rule for want of the lidar): the
     builds whose scope this thread is in are not kept (and the thread's own count: thread_faults, thread_lidar_faults).
@@ -226,6 +241,9 @@ def fault(lidar=False, here=False):
     else:
         _tl.lidar = getattr(_tl, "lidar", 0) + 1
     st = getattr(_tl, "stack", None)
+    orphan = not (lidar or here) and _uncovered(st)
+    if orphan:                      # (the process's before any site lookup: another thread's build sees it at once)
+        _orphans[0] += 1
     if st:
         site = _site() if SITES else None
         for b in st:
@@ -235,8 +253,9 @@ def fault(lidar=False, here=False):
                 b.n += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
-    elif not (lidar or here):
-        _orphans[0] += 1
+    if jobtrace.ON and st:          # (BNGE_JOBTRACE, tq457: its caller's file:line in each scope's sites, plan_end)
+        jobtrace.fault_sites(st, (Build, _Task))
+    if orphan:
         if SITES:
             k = (threading.current_thread().name.split("_")[0], _site())
             n = _orphan_sites[k] = _orphan_sites.get(k, 0) + 1
@@ -247,7 +266,9 @@ def fault(lidar=False, here=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    __slots__ = ("n", "lidar", "sites", "until")
+    # (jt: BNGE_JOBTRACE's, set only with the trace on: its faults' sites (jobtrace.fault_sites) and its wait's name
+    # (.kind), one slot: 8 bytes a task with the trace off)
+    __slots__ = ("n", "lidar", "sites", "until", "jt")
 
     def __init__(self):
         self.n = self.lidar = 0
@@ -265,7 +286,7 @@ def expires(until):
     store(until=), load: an item past it is not there). In a thread no scope covers: a fault (fault(); nothing could
     carry the time)."""
     st = getattr(_tl, "stack", None)
-    if not st:
+    if _uncovered(st):
         fault()
         return
     for b in st:
@@ -277,6 +298,8 @@ def task(fn):
     own (_Task), whose faults go to every thread that takes its result (bind: a shared download's other waiters)."""
     carried = tuple(getattr(_tl, "stack", None) or ())
     own = _Task()
+    if jobtrace.ON:                 # (BNGE_JOBTRACE, tq449: its result's wait named by its function, bind)
+        own.jt = jobtrace.task_sites(fn)
 
     def run(*a, **k):
         st = _stack()
@@ -295,9 +318,15 @@ def task(fn):
 
 
 def take(own):
-    """This thread took a result of a task with faults own (task): its scopes have them too (and its expiry)."""
+    """This thread took a result of a task with faults own (task): its scopes have them too (and its expiry), and its
+    ordinary faults are its own count's (thread_faults: what this thread made with the result is short too, whatever
+    scope is open, none included. tq456 F0: the keep tests read the thread's count, and a pool's fault never reached
+    it). Its lidar rule faults stay the scopes' only, as before: a neighbour on the lidar rule is no input of what the
+    taker makes (gradesep's spans, the cell's facts: tq411 decision D1)."""
     if not (own.n or own.lidar or own.until is not None):
         return
+    if own.n:
+        _tl.n = getattr(_tl, "n", 0) + own.n
     st = getattr(_tl, "stack", None)
     if not st:
         return
@@ -310,20 +339,29 @@ def take(own):
         if b.sites is not None and own.sites:
             for k, v in own.sites.items():
                 b.sites[k] = b.sites.get(k, 0) + v
+    if jobtrace.ON:                 # (BNGE_JOBTRACE, tq457: own's fault sites in these scopes too, as its counts)
+        jobtrace.take_sites(st, own, (Build, _Task))
 
 
 def bind(fut, own):
-    """fut (a concurrent.futures.Future of task's fn) hands own's faults to whoever takes its result or exception."""
+    """fut (a concurrent.futures.Future of task's fn) hands own's faults to whoever takes its result or exception.
+    BNGE_JOBTRACE (tq449): a plan window's thread blocked on it is in an f_<fn> wait (jobtrace.bound_wait)."""
     result, exception = fut.result, fut.exception
 
     def res(timeout=None):
         try:
+            if jobtrace.ON:
+                return jobtrace.bound_wait(getattr(getattr(own, "jt", None), "kind", None) or "f_job", fut,
+                                           result, timeout)
             return result(timeout)
         finally:
             take(own)
 
     def exc(timeout=None):
         try:
+            if jobtrace.ON:
+                return jobtrace.bound_wait(getattr(getattr(own, "jt", None), "kind", None) or "f_job", fut,
+                                           exception, timeout)
             return exception(timeout)
         finally:
             take(own)
@@ -338,9 +376,12 @@ def carry(n, lidar=0):
         _tl.n = getattr(_tl, "n", 0) + n
     if lidar:
         _tl.lidar = getattr(_tl, "lidar", 0) + lidar
-    for b in getattr(_tl, "stack", None) or ():
+    st = getattr(_tl, "stack", None) or ()
+    for b in st:
         b.n += n
         b.lidar += lidar
+    if jobtrace.ON and st and (n or lidar):     # (BNGE_JOBTRACE, tq457: this call's file:line, its n + lidar faults)
+        jobtrace.fault_sites(st, (Build, _Task), n + lidar)
 
 
 def faults():

@@ -21,6 +21,7 @@ import numpy as np
 
 import fast
 import dnp
+import jobtrace
 import mapcells
 import racedig
 import roads
@@ -70,45 +71,83 @@ RAIL_HALF_M = 2.5       # m: a track's half width (its ballast)
 
 def hook(md, key):
     """The callable a cell's roads layer carries (roads.level_ranges): {feature row: [(from, to, "bridge" | "ground")
-    fractions]} of the bridges found and of the underpasses under them, made once per decoded layer."""
+    fractions]} of the bridges found and of the underpasses under them, made once per decoded layer. A making short of
+    something (n faults: a neighbour or DEM tile not there, the layer itself a stand-in) is kept with its count beside
+    it, one tuple: every asker within roads.FACTS_SHORT_S takes its faults too (revisit.carry), a later one makes it
+    again (tq440 A)."""
+    import time
+    import revisit
     lock = threading.Lock()
     memo = {}
 
     def run(feats):
-        got = memo.get("spans")
-        if got is not None:
-            return got
+        e = memo.get("spans")
+        if e is not None:
+            if not e[1]:
+                return e[0]
+            if time.monotonic() - e[2] < roads.FACTS_SHORT_S:
+                revisit.carry(e[1])
+                return e[0]
         with lock:
-            got = memo.get("spans")
-            if got is None:
-                got = memo["spans"] = _spans_kept(md, key, feats) if TUNNELS else {}
-        return got
+            e = memo.get("spans")
+            if e is not None and e[1] and time.monotonic() - e[2] < roads.FACTS_SHORT_S:
+                revisit.carry(e[1])
+            elif e is None or e[1]:
+                got, n = _spans_kept(md, key, feats) if TUNNELS else ({}, 0)
+                e = memo["spans"] = (got, n, time.monotonic())
+        return e[0]
     return run
 
 
 def _spans_kept(md, key, feats):
-    """_spans through this process's cell cache (roads._FACTS_MEM, by the layer's cell id): the map data reloads a
-    city's layers again and again, and each copy made them again (33 makings of ~0.2 s for 3 Manhattan cells'
-    plans, 2026-11-02). Kept when made with no fault of this thread (a neighbour not there yet)."""
+    """(spans, n): _spans through this process's cell cache (roads._FACTS_MEM, by the layer's cell id): the map data
+    reloads a city's layers again and again, and each copy made them again (33 makings of ~0.2 s for 3 Manhattan
+    cells' plans, 2026-11-02). Kept only when made whole: n, the making's faults in a scope of its own round it (the
+    pool threads' too: a neighbour's or a DEM tile's stand-in is said where it is taken), carried to this thread (its
+    keep tests: roads._cell_ranges); 0 clean. A stand-in layer (_bnge_fallback: its rows are not the real layer's,
+    though its cell id is) neither reads nor writes the shared entry and is a fault of its own (tq440 A)."""
     import revisit
     import roads
-    cid = feats.__dict__.get("_bnge_cell")
+    standin = "_bnge_fallback" in feats.__dict__
+    cid = None if standin else feats.__dict__.get("_bnge_cell")
     mk = (cid, "gradesep", MODE, VERSION, ON, TUNNELS, racedig.ON) if cid is not None else None
+    if jobtrace.ON:                     # (tq411's trace only, admit.py: the shared entry's record kept beside it)
+        import admit as adm
+        adm.enter()
+    else:
+        adm = None
     if mk is not None:
         with roads._FACTS_LOCK:
             got = roads._FACTS_MEM.get(mk)
+            if adm is not None:
+                rec = adm.SIDE.get(mk)
         if got is not None:
             spans, why = got
             feats.__dict__["_gradesep_why"] = why
-            return spans
-    f0 = revisit.thread_faults()
-    spans = _spans(md, key, feats)
-    if mk is not None and revisit.thread_faults() == f0:
+            if adm is not None:
+                adm.reused(feats, rec)
+            return spans, 0
+    with revisit.scope(local=True) as rd:
+        if standin:
+            revisit.fault(here=True)
+        spans = _spans(md, key, feats)
+    n = rd.n or (1 if rd.until is not None else 0)
+    if n:
+        revisit.carry(n)
+    elif mk is not None:
         with roads._FACTS_LOCK:
             roads._FACTS_MEM[mk] = (spans, feats.__dict__.get("_gradesep_why"))
+            if adm is not None:         # (the put done: its record beside it, no event under the lock)
+                rec = adm.kept(feats)
+                if rec is None:
+                    adm.SIDE.pop(mk, None)
+                else:
+                    adm.SIDE[mk] = rec
             while len(roads._FACTS_MEM) > roads.FACTS_MEM_KEPT:
                 roads._FACTS_MEM.popitem(last=False)
-    return spans
+        if adm is not None:
+            adm.put_done(feats)
+    return spans, n
 
 
 _POOL = None
@@ -133,7 +172,11 @@ def neighbours_hook(md, key):
         crosses) does not have the rest decoded, and theirs (2026-11-11: most of a cold first block's halo)."""
         with lock:
             got = [r() if r is not None and r is not _UNREAD else None for r in refs]
-            todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and got[i] is None))
+            # (a held stand-in past its time, asked for, is read again: roads._gradesep_many refuses the spans of
+            # one in reach, and the map data drops it only when its own key is asked. tq440 A, L8b)
+            # (and one marked short since STAND_IN_S, mapdata._layer_stale: tq456 C1)
+            todo = [i for i, r in enumerate(refs) if (r is _UNREAD or (r is not None and (got[i] is None or
+                    _layer_stale(got[i]))))
                     and (want is None or names[i] in want)]
             if todo:
                 for i, f in zip(todo, _neighbours(md, key, [keys[i] for i in todo])):
@@ -145,6 +188,16 @@ def neighbours_hook(md, key):
 
 
 _UNREAD = object()
+
+
+def _stand_in_stale(f):
+    import mapdata
+    return mapdata._stand_in_stale(f)
+
+
+def _layer_stale(f):
+    import mapdata
+    return mapdata._layer_stale(f)
 
 
 def _neighbour_keys(key):
@@ -163,6 +216,8 @@ def _neighbours(md, key, keys=None):
             from runtimeprofiler import ThreadPoolExecutor
             _POOL = ThreadPoolExecutor(8, thread_name_prefix="gradesep-cells")
     futs = [_POOL.submit(lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), k) for k in keys]
+    if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: a plan window's wait for them named, not the bound future's f_lambda)
+        return [jobtrace.fut_result("f_gradesep_cells", f) for f in futs]
     return [f.result() for f in futs]
 
 
@@ -251,6 +306,9 @@ def _spans(md, key, feats):
     if got is None:
         return {}
     row_layer, row, owner = got
+    if jobtrace.ON:                     # (tq411's trace only: a stand-in's rows selected, admit.py)
+        import admit
+        admit.spans_note(feats, lays, row_layer)
     if not len(row):
         return {}
     # the lines: the rows' ground pieces in the frame (earthfast.gradesep_gather_rows, the layers as they are)

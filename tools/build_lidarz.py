@@ -251,7 +251,12 @@ def main():
     import cdn
     import netfetch
     if "BNGE_DEM_CDN" not in os.environ:    # (the DEM packs' release from the switch file, as a player's server)
-        os.environ["BNGE_DEM_CDN"] = cdn.dem_release(netfetch.Fetcher(), a.cache) or "off"
+        rel = cdn.dem_release(netfetch.Fetcher(), a.cache)
+        os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the spawned workers read it at their import of mtrelease)
+        # (this process imported mtrelease above, with no release yet: the same pin here, as earthd does, or this
+        # lkey (dem.source_cache_id) is not the workers' and no place is packed)
+        import mtrelease
+        mtrelease.MT_CDN_RELEASE = rel
     stats = []
     for name, s, w, n, e in places:
         st = build_place(a, re.sub(r"\s+", " ", name), (s, w, n, e), seed)

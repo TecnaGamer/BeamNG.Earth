@@ -3,8 +3,8 @@ we add a button to restart the server without having to close beamng"): the sett
 
 Some settings are read only when the server starts: the Experimental page's switches (experimental.py: BNE_* build
 switches the launcher puts in the server's environment, read at import in every process), the ground grid (the
-terrain block's square, heightmap.SQUARE), the ground's source (generated or the aerial photos, genground.ON), the cores, the priority and the 3dmr.eu models (cpupin.apply_player_settings)
-and the caches' sizes for Max RAM (memwatch.status restart). The flow:
+terrain block's square, heightmap.SQUARE), the ground's source (generated or the aerial photos, genground.ON), the cores, the priority, the borrowed game cores and the 3dmr.eu models
+(cpupin.apply_player_settings) and the caches' sizes for Max RAM (memwatch.status restart). The flow:
 
   1. the server tells the mod, in its hello, the start-time values of those settings (start_view: as applied at this
      start), the ones set by hand that the page cannot change (fixed) and whether a supervisor will start it again
@@ -38,7 +38,7 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
 SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
-SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr")
+SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr", "serverBorrowCores")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
 # default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
@@ -68,6 +68,7 @@ def view(settings, environ=None):
     out["serverCoreClass"] = experimental.saved_enum(d.get("serverCoreClass"), cpupin.CORE_CLASSES) or "auto"
     out["serverPriority"] = experimental.saved_enum(d.get("serverPriority"), ("normal",)) or "low"
     out["models3dmr"] = experimental.saved_bool(d.get("models3dmr")) is not False
+    out[cpupin.LEND_KEY] = cpupin.lends(d)      # ("Borrow game cores when behind": cpupin.apply_player_settings)
     for sid in experimental.IDS:
         # (the one rule: the default-on switches and the v5 migration too; the value in effect, a dependent switch off
         # with Winter off whatever its own choice, as the mod compares it: Codex r279-weather P2)

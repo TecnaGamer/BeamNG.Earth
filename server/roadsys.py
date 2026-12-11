@@ -2072,20 +2072,49 @@ def _ceil_rails(feats):
 
 def _rails_in(feats, frame):
     """[(n, 2)] a cell's railways at ground level (_ceil_rails) in frame, memoised on the cell's features per frame
-    (each ceiling's box reads its 3 x 3 cells again)."""
-    memo = feats.__dict__.setdefault("_roadsys_rails_xy", {})
+    (each ceiling's box reads its 3 x 3 cells again; roads._layer_memo_keyed: rails read short kept on the short side)."""
+    import roads
     fk = _frame_key(frame)
-    got = memo.get(fk)
-    if got is None:
+    st = feats.__dict__
+    memo = st.get("_roadsys_rails_xy")
+    fa = st.get("_faulty")
+    miss = (memo is None or fk not in memo) and not (fa and ("_roadsys_rails_xy", fk) in fa)
+    if miss:
+        # (a true miss only: the clean entries and the short ones of this name each capped at 8; a dropped entry is
+        # made again, with its fault again)
+        if memo is not None and len(memo) > 8:
+            memo.clear()
+        if fa:
+            old = [k for k in list(fa) if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+            if len(old) > 8:
+                for k in old:
+                    fa.pop(k, None)
+
+    def make():
         got = []
         for ll in _ceil_rails(feats):
             e, nn, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
             xy = np.ascontiguousarray(np.column_stack((np.asarray(e, np.float64), np.asarray(nn, np.float64))))
             if len(xy) >= 2:
                 got.append(xy)
-        if len(memo) > 8:
-            memo.clear()
-        memo[fk] = got
+        return got
+    got = roads._layer_memo_keyed(feats, "_roadsys_rails_xy", fk, make)
+    # (the cap holds after the insert too: concurrent misses each passed the trim above before any inserted; all but
+    # the frame just made go, a dropped one is made again, with its fault again)
+    if not miss:
+        return got
+    memo = st.get("_roadsys_rails_xy")
+    if memo is not None and len(memo) > 8:
+        for k in list(memo):
+            if k != fk:
+                memo.pop(k, None)
+    fa = st.get("_faulty")
+    if fa:
+        old = [k for k in list(fa) if type(k) is tuple and k[0] == "_roadsys_rails_xy"]
+        if len(old) > 8:
+            for k in old:
+                if k[1] != fk:
+                    fa.pop(k, None)
     return got
 
 

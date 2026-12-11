@@ -263,6 +263,12 @@ APPROACH_REJOIN_M = 0.3
 APPROACH_MIN_DEV_M = 0.5
 SESSION_ENV = xproc.RUN_ENV
 
+class GapAnswers(dict):
+    """RoadZ.gap_answers' {key: gaps or None}; short: the keys a short fit answered None (the rule for that call alone,
+    not the session's: roads._lidar_answers keeps no _lidar_rule for them, tq456 C2a)."""
+    short = frozenset()
+
+
 class LidarDropped(Exception):
     """A cell's lidar read stopped: this run goes without it (RoadZ._read)."""
 
@@ -470,6 +476,54 @@ def name_ok(map_name, src_name, src_ref):
 class SurveyDataError(ValueError):
     """A survey's arrays do not fit each other (a damaged or cut file, a source's malformed answer): its lines are
     not used, and read again from the source (a ValueError, as the callers of Lines.load expect)."""
+
+
+def _count(v):
+    """A WFS count member as an int, or None (absent, WFS 2.0's "unknown", not an integer)."""
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def wfs_page(d, start, count):
+    """(features, numberMatched or None) of one Geoplateforme WFS GetFeature page (GeoJSON) asked at STARTINDEX start
+    with COUNT count, or SurveyDataError when it is not a whole feature page: not a FeatureCollection with a features
+    list (RFC 7946 3.3), an exception or error member, numberReturned (when given) not its features' count, or fewer
+    features than numberMatched (when an integer) leaves from start: max(0, min(count, numberMatched - start)) (a page
+    asked past the end is empty and valid: the service's own answer, captured 2026-12-10, tests/fixtures/
+    ign_wfs_pages.json). The caller checks numberMatched stays the same across a cell's pages. Its failure is not a
+    FetchError (no netfetch fault): the reader's handler counts it (roadz lines(), bdtopo load()); tq457."""
+    if not isinstance(d, dict) or d.get("type") != "FeatureCollection":
+        raise SurveyDataError("WFS: not a FeatureCollection")
+    feats = d.get("features")
+    if not isinstance(feats, list):
+        raise SurveyDataError("WFS: no features list")
+    if any(k in d for k in ("exception", "exceptions", "error")):
+        raise SurveyDataError("WFS: an exception answer")
+    if "numberReturned" in d and _count(d["numberReturned"]) != len(feats):
+        raise SurveyDataError(f"WFS: numberReturned {d['numberReturned']!r}, {len(feats)} features")
+    nm = _count(d.get("numberMatched"))
+    if nm is not None and len(feats) != max(0, min(int(count), nm - int(start))):
+        raise SurveyDataError(f"WFS: {len(feats)} features at {start} of {nm} matched (COUNT {count})")
+    return feats, nm
+
+
+def wfs_matched(prev, nm, read):
+    """numberMatched of a cell's pages so far (prev: the earlier pages', None while none gave an integer; nm: this
+    page's; read: the cell's features so far, this page's included), or SurveyDataError: once a total is known every
+    later page must give the same integer (none, or another one: the data changed between them, or a page of another
+    answer; without it an empty page would end the read short of the total), and a total is never below the features
+    already read (Codex tq457 rv1)."""
+    if prev is not None and nm != prev:
+        raise SurveyDataError(f"WFS: numberMatched {nm!r} after {prev}")
+    if nm is not None and nm < read:
+        raise SurveyDataError(f"WFS: numberMatched {nm} below the {read} features read")
+    return nm
+
+
+def wfs_done(nm, read):
+    """A cell's read ends (its last page short): SurveyDataError when a total is known and the features read are not
+    it (nothing saved; tq457)."""
+    if nm is not None and read != nm:
+        raise SurveyDataError(f"WFS: the pages ended at {read} features of {nm} matched")
 
 
 class Lines:
@@ -1032,8 +1086,10 @@ class RoadZ:
             revisit.fault(lidar=True)
         return hit[0]
 
-    def _fetch(self, url, headers=None, lane=None):
-        res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane)
+    def _fetch(self, url, headers=None, lane=None, retry_fault=None):
+        # (retry_fault: netfetch's, passed only when set: the IGN WFS lane's "final", its pages checked, wfs_page)
+        kw = {"retry_fault": retry_fault} if retry_fault else {}
+        res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane, **kw)
         with self._lock:
             self.stats["requests"] += 1
             self.stats["bytes"] += len(res.body)
@@ -1291,21 +1347,31 @@ class RoadZ:
         except OSError:
             pass
 
-    def _get_json(self, url, headers=None, lane=None):
-        return json.loads(self._fetch(url, headers, lane).decode("utf-8"))
+    def _get_json(self, url, headers=None, lane=None, retry_fault=None):
+        return json.loads(self._fetch(url, headers, lane, retry_fault).decode("utf-8"))
 
     def _ign(self, key):
         lon0, lat0, lon1, lat1 = key.bounds()
         rows = []
+        nm, read = None, 0
         props = "geometrie,position_par_rapport_au_sol,cpx_numero,nom_collaboratif_gauche,fictif"
         for page in range(WFS_PAGES):
             url = (f"{WFS_URL}?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=BDTOPO_V3:troncon_de_route"
                    f"&PROPERTYNAME={props}&BBOX={lon0:.6f},{lat0:.6f},{lon1:.6f},{lat1:.6f},CRS:84&SRSNAME=CRS:84"
                    f"&OUTPUTFORMAT=application/json&COUNT={WFS_PAGE}&STARTINDEX={page * WFS_PAGE}&SORTBY=cleabs")
-            d = self._get_json(url, lane=WFS_LANE)
-            feats = d.get("features") or []
+            # (a retry that answers counts for nothing; a failed request, or a page that is not a whole one
+            # (wfs_page: SurveyDataError), fails the cell: none of it saved, the build short; tq457)
+            if jobtrace.ON:     # (BNGE_JOBTRACE, tq449: this page's attempts, errors, seconds, outcome: "roadz_wfs")
+                d = jobtrace.wfs_get(lambda u, lane: self._get_json(u, lane=lane, retry_fault="final"), url,
+                                     WFS_LANE, key, page, WFS_PAGES, WFS_PAGE, getattr(_tl, "prefetch", False))
+            else:
+                d = self._get_json(url, lane=WFS_LANE, retry_fault="final")
+            feats, got = wfs_page(d, page * WFS_PAGE, WFS_PAGE)
+            read += len(feats)
+            nm = wfs_matched(nm, got, read)
             rows += parse_ign(feats)
             if len(feats) < WFS_PAGE:
+                wfs_done(nm, read)
                 break
         return Lines.build(rows)
 
@@ -1928,13 +1994,26 @@ class RoadZ:
         except (KeyError, TypeError, ValueError):
             return gaps
 
+    def _committed(self, src, key):
+        """The decision a process committed for cell key's source src (gaps or None: the rule), read only; ... when
+        there is none (or it cannot be read)."""
+        p = self._decision(src, key)
+        ok, got = xproc.decided(p) if p else (False, None)
+        if not ok:
+            return ...
+        try:
+            got = got["gaps"]
+            return None if got is None else [(str(f), tuple(a), tuple(b)) for f, a, b in got]
+        except (KeyError, TypeError, ValueError):
+            return ...
+
     def gap_answers(self, keys, src="lidar"):
         """{key: [(fid, lon / lat from, lon / lat to)] the cell's elevated ground stretches, or None: the rule} for the
         cells keys (the cells holding the deck ends of a roads layer's candidates), the same in every process of this
         server run: the cell's lidar (built if need be, LIDAR_GAPS_WAIT_S at most, in parallel) or this run's decision.
         A cell left to the rule is a revisit fault (no cached ranges from it). [] outside the lidar's reach. src: the
         DEFERRED source asked ("hk": [] once the cell's lines are built, None: the inference)."""
-        out, todo = {}, []
+        out, todo = GapAnswers(), []
         for key in keys:
             key = mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
             if src not in self.lidar_sources(key):
@@ -2053,10 +2132,19 @@ class RoadZ:
                     # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
                     # brief elevation failure would otherwise leave the cell on the rule in every process for the
                     # whole run; another process's decision, when there is one, is taken; tq187 final review #1)
-                    p = self._decision(src, key)
-                    got = self._decide(key, None, src) if p and os.path.exists(p) else None
+                    # (this process's decision, or another's read as it is (nothing written): the session's; none: the
+                    # short fit's own None, said in .short; Codex C2a r2)
+                    with self._lock:
+                        got = self._off.get(("gapans", src, str(key)), ...)
+                    if got is ...:
+                        got = self._committed(src, key)
+                    import revisit
+                    if got is ...:
+                        revisit.fault(lidar=True)
+                        out.short = out.short | {key}
+                        out[key] = None
+                        continue
                     if got is None:
-                        import revisit
                         revisit.fault(lidar=True)
                     out[key] = got
                     continue

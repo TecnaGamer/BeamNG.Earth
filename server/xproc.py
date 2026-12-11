@@ -379,7 +379,7 @@ def check_cancel():
         raise pools.Abandoned()
 
 
-def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_note=None, patient=False):
+def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_note=None, patient=False, trace=None):
     """(result, False): ready() gave it (at once or after waiting for another process); (None, True): this process
     does the work (release(lock) after the result is written); (None, False): do it without the lock (a wait past
     wait_s, or a less urgent holder). on_wait(): called once when this process starts waiting. live_s: past wait_s,
@@ -387,14 +387,16 @@ def once(lock, ready, wait_s, kind="demand", on_wait=None, live_s=None, live_not
     this thread holds no lock itself (no wait of its can close a circle of waits: the holder's own waits for other
     processes stay bounded by their wait_s); such a wait past LIVE_WARN_S is logged once (live_note: what it waits
     for). patient: a less urgent holder is waited for too (work already in flight that ends sooner than the same work
-    started again here: a raw DEM tile's one download, dem.Dem._download)."""
+    started again here: a raw DEM tile's one download, dem.Dem._download). trace: what the job trace books the wait as
+    ("plan": a cell plan claim, plancache.claim; BNGE_JOBTRACE only, nothing else reads it)."""
     got = ready()
     if got is not None:
         return got, False
     import v2host
     with v2host.blocked():          # (BNE_V2_HOST: a scheduler job waiting here gives its slot back)
         if jobtrace.ON:             # (BNGE_JOBTRACE: the same wait, timed; the lock file is never read for it)
-            return jobtrace.once_wait(_once_wait, lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
+            return jobtrace.once_wait(_once_wait, lock, ready, wait_s, kind, on_wait, live_s, live_note, patient,
+                                      trace=trace)
         return _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient)
 
 
@@ -548,6 +550,17 @@ def run_dir(root):
     except OSError:
         pass
     return got
+
+
+def decided(path):
+    """(True, the decision kept at path) when it is there and reads as a JSON object, else (False, None): a look only
+    (decide makes one)."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        return False, None
+    return (True, got) if isinstance(got, dict) else (False, None)
 
 
 def decide(path, value):

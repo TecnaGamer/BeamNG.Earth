@@ -45,7 +45,7 @@ import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 32          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 33          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -59,7 +59,9 @@ VERSION = 32          #(the cached cells hold their groups: 14 for the regional 
                       # _row_fill, a group's outer rows inside the field and off the roads too, the groups end to
                       # end on a slope, _row_cos; 31: the cells keyed by every input that changes them,
                       # Vegetation._folder, and not kept when built short of one, Vegetation._short; 32: the aerial's road
-                      # surface verdicts of their roads' home cells held in the file and checked on read, rs_cells)
+                      # surface verdicts of their roads' home cells held in the file and checked on read, rs_cells;
+                      # 33: a bus station's drive lanes cleared at the map's width, not by which station tile this
+                      # process built first, and the key holds germanroads.VERSION (its specs clear the trees), tq410)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -536,6 +538,7 @@ class Vegetation:
         import roadsurf
         if roadsurf.ON and roadsurf.NOW:
             return None                 # (BNE_ROADSURF_NOW, a test switch: verdicts live, not fixed for the run)
+        import germanroads
         import roads as roadsmod
         widths = None
         if self.widths is not None:
@@ -549,7 +552,8 @@ class Vegetation:
         # ("layers": the map data's own layer versions, MapData.path's roads file: not in MapData.versions; Codex
         # r384-vegkey P1)
         return {"md": versions(), "layers": dict(mapdata.LAYER_VERSIONS), "switches": revisit.switches_key(),
-                "natural": natural.veg_key(), "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS], "widths": widths,
+                "natural": natural.veg_key(), "facts": [roadsmod.FACTS_FORMAT, roadsmod.MEASURED_SPECS, germanroads.VERSION],
+                "widths": widths,
                 "urban": self.surface is not None, "dem": dem_id,
                 "canopy": mapdata._source("canopy", "")[1]}       # (BNE_BC_CANOPY's indexes: Codex r384-vegkey r3 P1)
 
@@ -651,9 +655,8 @@ class Vegetation:
         """roads.road_specs of features f as the roads are drawn (the server's land cover and measured widths)."""
         import roads as roadsmod
         try:
-            # (passages False: a bus station's drive lanes as the map has them; widened by what this process's road
-            # jobs found so far, the trees would follow job order under one key: Codex r384-vegkey r2 P1)
-            return roadsmod.road_specs(f, getattr(self.surface, "urban", None), self.widths, passages=False)
+            # (a bus station's drive lanes as the map has them, as every road spec since tq410)
+            return roadsmod.road_specs(f, getattr(self.surface, "urban", None), self.widths)
         except Exception as e:          # (the class widths alone; the cell not kept)
             log.debug("vegetation: road specs: %s: %s", type(e).__name__, e)
             self._short()
@@ -2002,7 +2005,7 @@ def _mask_corners(road_cells, masks, chm, bounds, urban=None, widths=None, grow=
     if not cells:
         return
     try:
-        pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow, passages=False)
+        pads = roadcorners.pads(cells, urban, widths, lonlat_bounds=tuple(bounds), grow=grow)
     except Exception as e:      # (the roads' masks alone; the cell not kept: the build's scope, Vegetation._load)
         log.debug("vegetation: road corners: %s: %s", type(e).__name__, e)
         revisit.fault(here=True)
@@ -2034,7 +2037,7 @@ def _mask_decks(f, mask, chm, specs):
         return
     if not any(b is not None for b in bspecs):
         return
-    ground = specs(f) if specs is not None else roadsmod.road_specs(f, passages=False)
+    ground = specs(f) if specs is not None else roadsmod.road_specs(f)
     n_r, n_c = mask.shape
     segs, hws = [], []
     for i, b in enumerate(bspecs):

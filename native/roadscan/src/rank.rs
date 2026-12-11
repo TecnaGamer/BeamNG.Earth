@@ -52,6 +52,7 @@ pub fn describe(kind: &str) -> (&'static str, &'static str) {
         "kerb_face_at_lane_edge" => ("a kerb's face (a step) in the outer metre of the mapped lanes", "m"),
         "lip" => ("a lip at a colliding surface's free edge (hand-over to the terrain or the next piece)", "mm"),
         "edge_drop" => ("the real step off a colliding surface's free edge in a lane: the nearest surface over or under it, however far (a lip is its part under 15 cm)", "mm"),
+        "deck_drop" => ("(only with rank --deck-drop) the free edge of an elevated deck: the drop to the nearest surface is more than 2 m, a deck's height over what is below, not a step off the lane's edge", "mm"),
         "open_terrain_hole" => ("a terrain hole nothing covers (sky or void through the ground)", "squares"),
         "open_hole_edge" => ("an open edge of a terrain hole (no floor, roof or wall closing it)", "edges"),
         "crest" => ("a crest a car feels at the class's speed (negative g lifts it; -1 g leaves the road)", "g"),
@@ -67,8 +68,18 @@ pub fn describe(kind: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The issue kind of a finding and its magnitude (None: not an issue).
-pub fn kind_of(r: &Rec) -> Option<(&'static str, f64)> {
+/// With `--deck-drop`, a DROP whose v (mm) is above this is a "deck_drop": the free edge of an elevated deck, whose
+/// distance to the nearest surface is the deck's height over what is below, not a step a car takes. 2000 mm (6.56 ft).
+/// Chosen from the tq391 extreme-corpus spot check (extreme-verify.md): the real or unconfirmed edge drops were at most
+/// about 3.4 ft (1.04 m, Porto), the deck heights 40-104 ft (12-32 m; Houston 52-57 ft, LA 66-68 ft). Not re-checked
+/// against per-cell data (it was removed); a drop in 2-12 m would be a judgement call either way.
+pub const DECK_DROP_MM: f64 = 2000.0;
+
+/// The issue kind of a finding and its magnitude (None: not an issue). The default kinds (no deck split).
+pub fn kind_of(r: &Rec) -> Option<(&'static str, f64)> { kind_of_opts(r, false) }
+
+/// `deck_split`: tag a DROP above DECK_DROP_MM "deck_drop" instead of "edge_drop".
+pub fn kind_of_opts(r: &Rec, deck_split: bool) -> Option<(&'static str, f64)> {
     let deck_or_tunnel = |mask: u32, level: u8| if mask & 1 != 0 || (mask & 4 != 0 && level == 1) { "deck_end_step" }
         else if mask & 2 != 0 || (mask & 4 != 0 && level == 2) { "tunnel_mouth_step" } else { "step" };
     Some(match r.code.as_str() {
@@ -99,7 +110,7 @@ pub fn kind_of(r: &Rec) -> Option<(&'static str, f64)> {
         }
         "BSTEP" | "ENDSTEP" => (if r.mask & 8 != 0 { "kerb_step" } else { deck_or_tunnel(r.mask, r.level) }, r.v),
         "LIP" => ("lip", r.v),
-        "DROP" => ("edge_drop", r.v),
+        "DROP" => (if deck_split && r.v > DECK_DROP_MM { "deck_drop" } else { "edge_drop" }, r.v),
         "HO" => ("open_terrain_hole", 1.0),
         "HE" => ("open_hole_edge", 1.0),
         "MOUTH" => { if r.v <= 0.10 { return None; } ("tunnel_mouth_step", r.v) }
@@ -138,6 +149,8 @@ pub fn severity(kind: &str, m: f64, n: usize) -> u8 {
         "kerb_at_lane_edge" => 1,
         "kerb_face_at_lane_edge" => if n >= 2 { 1 } else { 0 },
         "lip" | "edge_drop" => if a > 60.0 { 3 } else if a > 25.0 { 2 } else if a > 10.0 { 1 } else { 0 },
+        // (a deck's height over what is below it: listed, but never a gate)
+        "deck_drop" => 1,
         "open_terrain_hole" => if n >= 4 { 2 } else { 1 },
         "open_hole_edge" => 1,
         "crest" | "dip" => if a > 1.2 { 3 } else if a > 0.8 { 2 } else { 1 },
@@ -290,9 +303,11 @@ impl Route {
     }
 }
 
-pub fn rank(recs: &[Rec], route: Option<&Route>, halfwidth: f64) -> Vec<Issue> {
+pub fn rank(recs: &[Rec], route: Option<&Route>, halfwidth: f64) -> Vec<Issue> { rank_opts(recs, route, halfwidth, false) }
+
+pub fn rank_opts(recs: &[Rec], route: Option<&Route>, halfwidth: f64, deck_split: bool) -> Vec<Issue> {
     let items: Vec<(usize, &'static str, f64)> = recs.iter().enumerate()
-        .filter_map(|(i, r)| kind_of(r).map(|(k, m)| (i, k, m))).collect();
+        .filter_map(|(i, r)| kind_of_opts(r, deck_split).map(|(k, m)| (i, k, m))).collect();
     let mut out = Vec::new();
     for g in clusters(&items, recs) {
         let worst = *g.iter().max_by(|&&a, &&b| items[a].2.abs().total_cmp(&items[b].2.abs()).then(b.cmp(&a))).unwrap();
@@ -439,6 +454,33 @@ mod tests {
         assert_eq!(is.len(), 1);
         assert_eq!(is[0].kind, "edge_drop");
         assert_eq!(is[0].sev, 3);
+    }
+
+    #[test]
+    fn a_deck_drop_is_split_only_when_asked_and_only_above_the_threshold() {
+        let at = |v: f64, split: bool| kind_of_opts(&rec("DROP", 40.0, -75.0, v), split).map(|k| k.0);
+        // (default: every DROP is an edge_drop, exactly as before)
+        assert_eq!(at(DECK_DROP_MM + 1.0, false), Some("edge_drop"));
+        assert_eq!(at(30000.0, false), Some("edge_drop"));
+        assert_eq!(kind_of(&rec("DROP", 40.0, -75.0, 30000.0)).map(|k| k.0), Some("edge_drop"));
+        // (split: both sides of the threshold; equal stays an edge_drop)
+        assert_eq!(at(DECK_DROP_MM - 1.0, true), Some("edge_drop"));
+        assert_eq!(at(DECK_DROP_MM, true), Some("edge_drop"));
+        assert_eq!(at(DECK_DROP_MM + 1.0, true), Some("deck_drop"));
+        assert_eq!(at(31700.0, true), Some("deck_drop"));
+        // (other kinds untouched)
+        assert_eq!(kind_of_opts(&rec("LIP", 40.0, -75.0, 90000.0), true).map(|k| k.0), Some("lip"));
+        // (a synthetic deck edge: 20 m drop. Off: a critical edge_drop. On: a deck_drop that is no edge_drop; a 1 m one stays)
+        let deck = [rec("DROP", 40.0, -75.0, 20000.0), rec("DROP", 41.0, -75.0, 1000.0)];
+        let off = rank(&deck, None, 40.0);
+        // (1 m is over 60 mm: a critical edge_drop in both modes)
+        assert_eq!(off.iter().map(|i| (i.kind, i.sev)).collect::<Vec<_>>(), vec![("edge_drop", 3), ("edge_drop", 3)]);
+        let on = rank_opts(&deck, None, 40.0, true);
+        assert_eq!(on.iter().filter(|i| i.kind == "edge_drop").map(|i| i.sev).collect::<Vec<_>>(), vec![3]);
+        let d: Vec<_> = on.iter().filter(|i| i.kind == "deck_drop").collect();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].sev, 1, "a deck height is listed as minor and never gates");
+        assert!(!describe("deck_drop").0.is_empty());
     }
 
     #[test]

@@ -97,6 +97,8 @@ NO_OUTPUT = {
     "BNGE_TRACEMALLOC": "memory tracing",
     "BNGE_BRIDGE_LANE": "the bridge-ahead lane: which road tile starts first and the plans-ahead order (scheduling, "
                         "deckspans.LANE_ON; tq304)",
+    "BNGE_SHORT_CLIMB": "tq408's opt-in short-retry climb (roads.SHORT_CLIMB): when a short road tile is built again, "
+                        "never what a build makes or sends",
 }
 
 NAME = re.compile(r"BNGE_[A-Z0-9_]*[A-Z0-9]")
@@ -194,6 +196,7 @@ ENV_INVENTORY = {
     "BNGE_CDN_SWITCH": (ROUTE, "overturepick: where the CDN switch is read"),
     "BNGE_CGROUP_MEM": (ROUTE, "budget: the cgroup's memory limit read or not"),
     "BNGE_DEM_MEM_TILES": (ROUTE, "budget: decoded DEM tiles kept per process (memory)"),
+    "BNGE_MAPDATA_MB": (ROUTE, "budget: decoded map-data layers MB kept per process (memory)"),
     "BNGE_DEM_MIRROR_MB": (ROUTE, "dem: the decoded tiles' disk budget"),
     "BNGE_DEM_MIRROR_ZSTD": (ROUTE, "dem: the decoded tiles' on-disk packing (lossless)"),
     "BNGE_DEM_STATS": (ROUTE, "blockworker: DEM statistics in the log"),
@@ -271,6 +274,7 @@ ENV_INVENTORY = {
     "BNGE_BRIDGE_LANE": (ROUTE, "deckspans.LANE_ON (set by no start): earthd Connection.bridge_lane's pose deckWait (deck_first rank) and warm_roads' first= order of the same cells; no job argument or key reads it (argued, not proven, for block bytes)"),
     "BNGE_JOBTRACE": (ROUTE, "jobtrace.py (tq384 stage 0, set by no start): the opt-in job trace's directory; records only, no job argument, order or output reads it; stripped from BNGE_SERVER_ENV's key too"),
     "BNGE_JOBTRACE_RUN": (ROUTE, "jobtrace.py: the trace's run id, made by its first process and inherited by its workers; records only"),
+    "BNGE_SHORT_CLIMB": (ROUTE, "roads.py (tq408, set by no start): GeoTracker's short-retry climb; only when a short road tile is built again, never what; stripped from BNGE_SERVER_ENV's key too"),
     # --- keyed ---
     "BNGE_3DMR_KEEP_WEDGES": (KEYED, "threedmr: skips the wedge clean-up (model geometry)"),
     "BNGE_3DMR_NO_REPOSITION": (KEYED, "threedmr: skips the model's repositioning (model placement)"),
@@ -396,7 +400,7 @@ IGNORED_UNREAD = {
 }
 # Route-only on this branch, keyed in 1.11.0 (a user who set one by hand gets new keys once; no server start sets one).
 NEW_ROUTE = frozenset({"BNGE_LIVE_LATE", "BNGE_LATE_PROCS", "BNGE_ROAD_SLOTS", "BNGE_BRIDGE_LANE", "BNGE_JOBTRACE",
-                       "BNGE_JOBTRACE_RUN"})
+                       "BNGE_JOBTRACE_RUN", "BNGE_SHORT_CLIMB", "BNGE_MAPDATA_MB"})
 # 1.11.0's _ENV_IGNORED (v1.11.0-beta, a335e9730), frozen: the rest of the set must stay exactly this.
 A335_IGNORED = frozenset({
     "BNGE_AHEAD_BATCH", "BNGE_BAKE_FETCH", "BNGE_BLOCKCACHE", "BNGE_BLOCKCACHE_MB", "BNGE_BLOCK_NOTE_LOG", "BNGE_BUDGET",
@@ -512,6 +516,41 @@ class BlockEnvKeyTest(unittest.TestCase):
                 lz = blockcache.env_key()
             with mock.patch.dict(os.environ, {"BNGE_LIDARZ": "off", **{n: "1" for n in NEW_ROUTE}}):
                 self.assertEqual(blockcache.env_key(), lz)
+
+
+class MapdataMbKeyTest(unittest.TestCase):
+    def test_mapdata_mb_leaves_the_key(self):
+        """tq473 commit 2: BNGE_MAPDATA_MB (an A/B memory knob, like BNGE_DEM_MEM_TILES) is not in the block key."""
+        import blockcache
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("BNGE_", "BNE_"))}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            base = blockcache.env_key()
+            for v in ("160", "384", "", "0"):
+                with mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": v}):
+                    self.assertEqual(blockcache.env_key(), base, v)
+                    self.assertEqual(blockcache.env_key(), blockcache.env_key())
+            with mock.patch.dict(os.environ, {"BNGE_LIDARZ": "off"}):
+                lz = blockcache.env_key()
+            with mock.patch.dict(os.environ, {"BNGE_LIDARZ": "off", "BNGE_MAPDATA_MB": "384"}):
+                self.assertEqual(blockcache.env_key(), lz)
+
+
+class MapdataMbServerEnvTest(unittest.TestCase):
+    def test_inside_server_env_keys_as_unset(self):
+        """tq473 fix 1 (Codex P1): BNGE_MAPDATA_MB through the launcher's BNGE_SERVER_ENV keys as unset too; another
+        item there still keys."""
+        import blockcache
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BNGE_")}
+        with mock.patch.dict(os.environ, base, clear=True):
+            unset = blockcache.env_key()
+            for text in ("BNGE_MAPDATA_MB=384", "  bnge_mapdata_mb=384 ", "BNGE_MAPDATA_MB=1 BNGE_SHORT_CLIMB=1"):
+                with self.subTest(text=text), mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": text}):
+                    self.assertEqual(blockcache.env_key(), unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "MALLOC_CONF=prof:true"}):
+                other = blockcache.env_key()
+            self.assertNotEqual(other, unset)
+            with mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": "BNGE_MAPDATA_MB=384 MALLOC_CONF=prof:true"}):
+                self.assertEqual(blockcache.env_key(), other)
 
 
 class JobTraceKeyTest(unittest.TestCase):

@@ -31,7 +31,17 @@ Every jt-*.jsonl file under DIR (each one process's; never appended across runs)
     not taken (cdn / kept / disk reasons), the cells still being read past a lidar join ("late"), the product blocks'
     downloads by outcome (lzblock: fetched, unavailable, refused_*);
   - the server process's memory census (mem): records, first / last / peak RSS and anonymous MB, peak plan-store
-    cells, the last live-block count and the trace's own dropped records.
+    cells, the last live-block count and the trace's own dropped records;
+  - (tq457, a trace with its records only) short plans: the cells planned short, the reads of short plans
+    (plan_read, by src), the stand-in layers by why (standin), the memory sheds and those during a plan (shed), and
+    the first short plan's fault sites; (tq449) the plan threads' sampled sleep in no recorded wait by top frame and
+    kernel wait (wchan), and by call site, and the pool threads' CPU by name prefix (helpers);
+  - (tq449, a trace with its records only) roadz's IGN WFS requests (roadz_wfs): requests, attempts, retries, errors,
+    failed requests and cells fallen back, the slowest attempt and request, the timeouts used, and the same per plan;
+  - (tq449 fix 1, a trace with its records only) netfetch's errors (netfault): retried attempts, logical failures,
+    errors made with no transport request since the last (fix 2: not attempted, a breaker's refusal of a retry), faults
+    charged (and of them on retried attempts), by host; the plan threads' sampled sleep whose interval saw a
+    recorded wait or plan window begin or end, as "transition" (charged to no frame).
 
 Exit status: 0 when every slot pool's timeline reconciles, 1 when one does not, 2 when there is nothing to read.
 """
@@ -430,6 +440,26 @@ def _mem(recs):
             "trace_dropped": recs[-1].get("trace_dropped")}
 
 
+ADMIT_SENTENCE = "no positive seen; coverage not established"
+ADMIT_POSITIVES = ("stored_short", "kept_spans", "reused_spans")
+
+
+def _admit(recs):
+    """tq411 narrow M (server/admit.py): the positives only (a name absent when none was seen: never a zero, never a
+    coverage claim), and the admit_seq gaps per process (records missing; no coverage guarantee either way)."""
+    pos, seqs = collections.Counter(), collections.defaultdict(list)
+    for r in recs:
+        if r.get("ev") in ADMIT_POSITIVES:
+            pos[r["ev"]] += 1
+        if isinstance(r.get("admit_seq"), int):     # (admit.py's events only carry it)
+            seqs[r.get("pid")].append(r["admit_seq"])
+    lost = 0
+    for v in seqs.values():
+        v.sort()
+        lost += sum(b - a - 1 for a, b in zip(v, v[1:]) if b - a > 1)
+    return {"positives": dict(pos), "lost": lost}
+
+
 def analyse(recs, top=20):
     extra = {}
     rows, fails, open_ = slots(recs, extra)
@@ -438,7 +468,314 @@ def analyse(recs, top=20):
             "open_at_end": open_, "reconciled": not fails, "ambiguous": extra.get("ambiguous", 0),
             "parked_complete": extra.get("parked_complete", True),
             "worker_waits_outside_jobs_s": extra.get("outside_jobs_s", 0.0), "waits": by_kind,
-            "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows)}
+            "longest_waits": longest, "plan_claims_unplanned": unplanned, "totals": totals(recs, rows),
+            "admit": _admit(recs), **_cpu(recs), **_short(recs), **_mapstats(recs), **_wfs(recs), **_netfaults(recs)}
+
+
+def _short(recs):
+    """tq457 (absent when the run has none of its records: plan_read, standin, shed, a plan record's sites): {"short":
+    short plans (cells, records), reads (n, by src, cells), stand-ins (n, by why), sheds (n, during a plan), the first
+    short plan's cell and sites}."""
+    reads = [r for r in recs if r.get("ev") == "plan_read"]
+    stand = [r for r in recs if r.get("ev") == "standin"]
+    sheds = [r for r in recs if r.get("ev") == "shed"]
+    plans = [r for r in recs if r.get("ev") == "plan"]
+    if not (reads or stand or sheds or any("sites" in r for r in plans)):
+        return {}
+    short = [r for r in plans if not r.get("whole")]
+    first = min(short, key=lambda r: (r.get("t", 0), r.get("pid", 0), r.get("seq", 0))) if short else None
+    fs = None if first is None else {"cell": first.get("cell"), "pid": first.get("pid"), "short": first.get("short"),
+                                     "sites": first.get("sites")}
+    if fs is not None and first.get("sites_rest"):
+        fs["sites_rest"] = first.get("sites_rest")     # (the faults at its sites past the record's top 8)
+    return {"short": {
+        "plans_short": len(short), "cells_short": len({str(r.get("cell")) for r in short}),
+        "reads": len(reads), "reads_by_src": dict(collections.Counter(str(r.get("src")) for r in reads).most_common()),
+        "reads_cells": len({str(r.get("cell")) for r in reads}),
+        "reads_jobs": len({str(r.get("job")) for r in reads if r.get("job") is not None}),
+        "standins": len(stand),
+        "standins_by_why": dict(collections.Counter(str(r.get("why")) for r in stand).most_common()),
+        "standins_by_layer": dict(collections.Counter(str(r.get("layer")) for r in stand).most_common()),
+        "sheds": len(sheds), "sheds_during_plan": sum(1 for r in sheds if r.get("during_plan")),
+        "sheds_plan_cells": sorted({str(c) for r in sheds for c in (r.get("during_plan") or ())})[:20],
+        "first_short": fs}}
+
+
+def _mapstats(recs):
+    """tq473 (absent when the trace has no "mapstats" record): {"mapstats": {pid: the process's last record's counts:
+    layer loads, memory hits, coalesced, stand-in hits, load_s, decode_s, decodes and distinct cells by layer kind,
+    the roads layer cache's loads, the sheds so far}}, from each process's last record (by time, then seq)."""
+    last = {}
+    for r in recs:
+        if r.get("ev") == "mapstats":
+            k = r.get("pid")
+            if k not in last or (r.get("t", 0), r.get("seq", 0)) >= (last[k].get("t", 0), last[k].get("seq", 0)):
+                last[k] = r
+    if not last:
+        return {}
+    out = {}
+    for pid, r in sorted(last.items(), key=lambda kv: str(kv[0])):
+        md = r.get("md") or {}
+        out[str(pid)] = {"why": r.get("why"), "loads": md.get("loads", 0), "memory_hits": md.get("memory_hits", 0),
+                         "coalesced": md.get("coalesced", 0), "stand_in_hits": md.get("stand_in_hits", 0),
+                         "load_s": md.get("load_s", 0.0), "decode_s": md.get("decode_s", 0.0),
+                         "decodes": r.get("dec") or {}, "cells": r.get("cells") or {},
+                         "capped": sorted(r.get("capped") or {}), "rlc": r.get("rlc") or {},
+                         "cip": r.get("cip") or {}, "sheds": r.get("shed", 0)}
+    return {"mapstats": out}
+
+
+def _wfs(recs, top=10):
+    """tq449 (absent when the run has no "roadz_wfs" record): roadz's IGN WFS requests (BD TOPO pages): {"roadz_wfs":
+    requests, cells, attempts, retries, errors, failed requests, cells fallen back, seconds, the slowest attempt and
+    request, timeouts used, and the same by plan (its plan window's cell, else "job <key>", "prefetch" or "-"), the
+    most seconds first}."""
+    rs = [r for r in recs if r.get("ev") == "roadz_wfs"]
+    if not rs:
+        return {}
+
+    def num(v):
+        try:
+            return float(v or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def who(r):
+        if r.get("plan"):
+            return str(r["plan"])
+        if r.get("job") is not None:
+            return f"job {r['job']}"
+        return "prefetch" if r.get("pf") else "-"
+    per = collections.defaultdict(lambda: {"requests": 0, "attempts": 0, "errors": 0, "failed": 0, "s": 0.0})
+    slow_try = slow_req = None
+    for r in rs:
+        p = per[who(r)]
+        p["requests"] += 1
+        p["attempts"] += int(num(r.get("attempts")))
+        p["errors"] += int(num(r.get("errors")))
+        p["failed"] += r.get("status") == "failed"
+        p["s"] += num(r.get("s"))
+        if slow_req is None or num(r.get("s")) > slow_req["s"]:
+            slow_req = {"s": round(num(r.get("s")), 3), "cell": r.get("cell"), "page": r.get("page"),
+                        "attempts": r.get("attempts"), "status": r.get("status"), "err": r.get("err")}
+        for t in r.get("tries") or ():
+            try:
+                if slow_try is None or float(t[0]) > slow_try["s"]:
+                    slow_try = {"s": round(float(t[0]), 3), "status": t[1], "cell": r.get("cell"),
+                                "page": r.get("page")}
+            except (IndexError, TypeError, ValueError):
+                continue
+    plans = [{"plan": k, **v, "s": round(v["s"], 3)}
+             for k, v in sorted(per.items(), key=lambda kv: (-kv[1]["s"], kv[0]))]
+    return {"roadz_wfs": {
+        "requests": len(rs), "cells": len({str(r.get("cell")) for r in rs}),
+        "attempts": sum(int(num(r.get("attempts"))) for r in rs),
+        "retries": sum(int(num(r.get("retries"))) for r in rs),
+        "errors": sum(int(num(r.get("errors"))) for r in rs),
+        "failed": sum(1 for r in rs if r.get("status") == "failed"),
+        "fallback_cells": len({str(r.get("cell")) for r in rs if r.get("cell_status") == "fallback"}),
+        "s": round(sum(num(r.get("s")) for r in rs), 3), "slowest_attempt": slow_try, "slowest_request": slow_req,
+        "timeouts": sorted({json.dumps(r.get("timeout")) for r in rs if r.get("timeout") is not None}),
+        "plans": plans[:top], "plans_n": len(plans)}}
+
+
+def _netfaults(recs):
+    """tq449 fix 1 (absent when the run has no "netfault" record): netfetch's errors (netfetch.FetchError made):
+    {"netfaults": attempts (retried attempts' errors: stage attempt, a later transport request followed), logical
+    (requests' final failures and errors made outside a request), not_attempted (fix 2: errors made with no transport
+    request since the request's last error, as a breaker's refusal of the retry: never counted as retried), charged (a
+    revisit.fault said for it: to this thread's build scopes or the process's), charged_attempts (of those, on retried
+    attempts: per-attempt faults counted against builds), by host the same}."""
+    rs = [r for r in recs if r.get("ev") == "netfault"]
+    if not rs:
+        return {}
+    per = collections.defaultdict(lambda: {"attempts": 0, "logical": 0, "not_attempted": 0, "charged": 0,
+                                           "charged_attempts": 0})
+    for r in rs:
+        for k in ("~all", str(r.get("host"))):
+            p = per[k]
+            stage = r.get("stage")
+            att = stage == "attempt"
+            p["attempts" if att else "not_attempted" if stage == "not_attempted" else "logical"] += 1
+            if r.get("charged") is not None:
+                p["charged"] += 1
+                p["charged_attempts"] += att
+    tot = per.pop("~all")
+    return {"netfaults": {**tot, "by_host": dict(sorted(per.items(), key=lambda kv: (-kv[1]["charged"],
+                                                                                    -kv[1]["logical"], kv[0])))}}
+
+
+HELPER = ("f_", "e_", "l_")       # (tq441: a plan window's helper-future / in-flight event / key-lock waits)
+SLEEP_FRAC = 0.5                  # a sampled plan thread with cpu + rq under this share of the interval was asleep
+
+
+def _cpu(recs, top=10):
+    """tq441 (absent from the analysis when the run has no "cpu" records and no plan record with rq / pcpu: an older
+    trace reads as before): {"cpu": {"procs": {pid: the samples' summary}, "plans": the plan windows' wall split into
+    cpu, rq (runnable, no CPU), recorded waits (net_, parked w_ + lidar_join, helper f_ / e_ / l_, other) and the rest
+    (unattributed), the longest first, with asleep_s: the samples' seconds of that thread asleep in no recorded
+    wait}}."""
+    samples = [r for r in recs if r.get("ev") == "cpu"]
+    plans = [r for r in recs if r.get("ev") == "plan" and ("rq" in r or "pcpu" in r)]
+    if not samples and not plans:
+        return {}
+    procs = {}
+    for r in samples:
+        p = procs.setdefault(str(r.get("pid")), {"n": 0, "dt": 0.0, "pcpu": 0.0, "pcpu_peak": 0.0, "threads_peak": 0,
+                                                 "waiting_peak": 0, "run_peak": None, "plans_more": 0})
+        dt, pc = float(r.get("dt") or 0.0), float(r.get("pcpu") or 0.0)
+        p["n"] += 1
+        p["dt"] += dt
+        p["pcpu"] += pc
+        if dt > 0:
+            p["pcpu_peak"] = max(p["pcpu_peak"], pc / dt)
+        p["threads_peak"] = max(p["threads_peak"], int(r.get("threads") or 0))
+        p["waiting_peak"] = max(p["waiting_peak"], sum((r.get("waiting") or {}).values()))
+        if isinstance(r.get("run"), int):
+            p["run_peak"] = max(p["run_peak"] or 0, r["run"])
+        p["plans_more"] = max(p["plans_more"], int(r.get("plans_more") or 0))
+    for p in procs.values():
+        p["cores_mean"] = round(p["pcpu"] / p["dt"], 3) if p["dt"] > 0 else None
+        p["pcpu_peak"] = round(p["pcpu_peak"], 3)
+        del p["pcpu"], p["dt"]
+    by_thread = collections.defaultdict(list)       # (pid, ntid) -> [(t, dt, cpu, rq, wait)]
+    where = collections.defaultdict(lambda: [0.0, 0])   # (tq449) (top, wchan) -> [asleep s, samples]
+    at = collections.defaultdict(lambda: [0.0, 0])      # (tq449) call site -> [asleep s, samples]
+    helpers = collections.Counter()                     # (tq449) pool prefix -> CPU s
+    pool = collections.defaultdict(lambda: [0.0, 0])    # (tq469) (prefix, frame, wchan) -> [s, thread samples]
+    pool_other = 0
+    trans = [0.0, 0]        # (tq449 fix 1) asleep samples whose interval saw a recorded wait or plan window begin / end
+    for r in samples:
+        dt = float(r.get("dt") or 0.0)
+        for e in r.get("plans") or ():
+            # (tq449 fix 1: a 10th field, steady: 1 when the thread was in the same state, no recorded wait and the
+            # same plan window, at the last sample and this one; an older entry has none: read as steady)
+            steady = not (len(e) > 9 and not e[9])
+            try:
+                by_thread[(r.get("pid"), e[0])].append((r["t"], dt, e[2], e[3], e[4], steady))
+            except (KeyError, IndexError, TypeError, ValueError):
+                continue
+            # (tq449: a sample in no recorded wait with where it was: top, at, wchan; an older entry has 6 fields)
+            if len(e) > 8 and e[4] is None and e[2] is not None and e[3] is not None and e[2] + e[3] < SLEEP_FRAC * dt:
+                s = max(0.0, dt - e[2] - e[3])
+                if not steady:      # (its rest not charged to the frame seen at its end: a transition)
+                    trans[0] += s
+                    trans[1] += 1
+                    continue
+                for d, k in ((where, (str(e[6]), str(e[8]))), (at, str(e[7]))):
+                    d[k][0] += s
+                    d[k][1] += 1
+        for k, v in (r.get("helpers") or {}).items():
+            try:
+                helpers[str(k)] += float(v)
+            except (TypeError, ValueError):
+                continue
+        for e in r.get("pool") or ():       # (tq469: [prefix, file.py:func, wchan, n]: n threads there, dt s each)
+            try:
+                k, n = (str(e[0]), str(e[1]), str(e[2])), int(e[3])
+            except (IndexError, TypeError, ValueError):
+                continue
+            pool[k][0] += n * dt
+            pool[k][1] += n
+        try:
+            pool_other += int(r.get("pool_other") or 0)
+        except (TypeError, ValueError):
+            pass
+    rows, tot = [], collections.Counter()
+    hk = collections.defaultdict(lambda: [0.0, 0])     # (tq449) helper wait kind -> [s, n] over the plan windows
+    for r in plans:
+        wall, cpu = float(r.get("wall") or 0.0), float(r.get("cpu") or 0.0)
+        rq = float(r.get("rq") or 0.0)
+        g = collections.Counter()
+        for k, v in (r.get("waits") or {}).items():
+            try:
+                s = float(v[0])
+            except (TypeError, ValueError, IndexError):
+                continue
+            g["parked" if k.startswith(PARKED) else "net" if k.startswith("net_") else
+              "helper" if k.startswith(HELPER) else "other"] += s
+            if k.startswith(HELPER):
+                hk[k][0] += s
+                try:
+                    hk[k][1] += int(v[1])
+                except (TypeError, ValueError, IndexError):
+                    pass
+        a0, a1 = _start(r), r["t"]
+        asleep = 0.0                # (each such sample's interval clipped to the window: s)
+        for t, dt, c, q, wk, steady in by_thread.get((r.get("pid"), r.get("ntid")), ()):
+            if wk is None and steady and c is not None and q is not None and c + q < SLEEP_FRAC * dt:
+                asleep += max(0.0, min(t, a1) - max(t - dt * 1e6, a0)) / 1e6
+        row = {"cell": r.get("cell"), "pid": r.get("pid"), "thread": r.get("thread"), "wall": wall, "cpu": cpu,
+               "rq": rq if "rq" in r else None, "net": g["net"], "parked": g["parked"], "helper": g["helper"],
+               "other": g["other"], "unattributed": wall - cpu - rq - sum(g.values()), "asleep_s": asleep,
+               "cores": float(r["pcpu"]) / wall if "pcpu" in r and wall > 0 else None}
+        for k in ("wall", "cpu", "rq", "net", "parked", "helper", "other", "unattributed", "asleep_s"):
+            tot[k] += row[k] or 0.0
+        rows.append({k: (round(v, 3) if isinstance(v, float) else v) for k, v in row.items()})
+    rows.sort(key=lambda x: -x["wall"])
+    out = {"procs": dict(sorted(procs.items())), "plans_n": len(rows),
+           "plans_sum": {k: round(v, 3) for k, v in sorted(tot.items())}, "plans": rows[:top]}
+    # (the helper seconds by kind, the most first; only in a trace with f_mtarchive waits, tq449's: an older trace's
+    # analysis and printout stay as they were, its f_dem / l_cell waits included)
+    if "f_mtarchive" in hk:
+        out["helper_kinds"] = {k: {"s": round(v[0], 3), "n": v[1]}
+                               for k, v in sorted(hk.items(), key=lambda kv: (-kv[1][0], kv[0]))}
+    # (tq449: only in a trace whose samples have them: an older trace's analysis and printout stay as they were)
+    if where or trans[1]:
+        out["unrecorded_sleep_transition"] = {"s": round(trans[0], 3), "n": trans[1]}
+    if where:
+        out["unrecorded_sleep"] = [{"top": k[0], "wchan": k[1], "s": round(v[0], 3), "n": v[1]}
+                                   for k, v in sorted(where.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
+        out["unrecorded_sleep_at"] = [{"at": k, "s": round(v[0], 3), "n": v[1]}
+                                      for k, v in sorted(at.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 2]]
+    if pool or pool_other:                  # (tq469: only in a trace whose samples have them)
+        out["pool_threads"] = [{"prefix": k[0], "frame": k[1], "wchan": k[2], "s": round(v[0], 3), "n": v[1]}
+                               for k, v in sorted(pool.items(), key=lambda kv: (-kv[1][0], kv[0]))[:top * 4]]
+        out["pool_threads_n"] = len(pool)
+        out["pool_threads_other"] = pool_other
+    if helpers:
+        out["helper_cpu"] = {k: round(v, 3) for k, v in sorted(helpers.items(), key=lambda kv: (-kv[1], kv[0]))}
+    return {"cpu": out}
+
+
+def _print_cpu(c, w):
+    for pid, p in c["procs"].items():
+        w(f"  cpu samples pid {pid}: {p['n']}, cores mean {p['cores_mean']} peak {p['pcpu_peak']}, threads peak "
+          f"{p['threads_peak']}, in a recorded wait peak {p['waiting_peak']}, machine runnable peak {p['run_peak']}"
+          f"{', plan threads past the cap %d' % p['plans_more'] if p['plans_more'] else ''}\n")
+    if c["plans_n"]:
+        s = c["plans_sum"]
+        w(f"  plan windows with cpu attribution: {c['plans_n']}, wall {s.get('wall', 0):.1f} s = cpu "
+          f"{s.get('cpu', 0):.1f} + run queue {s.get('rq', 0):.1f} + net {s.get('net', 0):.1f} + parked "
+          f"{s.get('parked', 0):.1f} + helper {s.get('helper', 0):.1f} + other {s.get('other', 0):.1f} + unattributed "
+          f"{s.get('unattributed', 0):.1f} (sampled asleep in no recorded wait {s.get('asleep_s', 0):.1f})\n")
+        if "f_mtarchive" in (c.get("helper_kinds") or {}):     # (a pre-tq449 trace: no line, as before)
+            w("  helper waits in plan windows by kind: "
+              + ", ".join(f"{k} {v['s']:.1f} s ({v['n']})" for k, v in c["helper_kinds"].items()) + "\n")
+        for r in c["plans"]:
+            w(f"    {r['cell']} pid {r['pid']} {r['thread']}: wall {r['wall']} cpu {r['cpu']} rq {r['rq']} net "
+              f"{r['net']} parked {r['parked']} helper {r['helper']} other {r['other']} unattributed "
+              f"{r['unattributed']} asleep {r['asleep_s']} cores {r['cores']}\n")
+    if c.get("unrecorded_sleep"):
+        w("  plan threads asleep in no recorded wait (sampled), by top frame and kernel wait:\n")
+        for r in c["unrecorded_sleep"]:
+            w(f"    {r['s']:.1f} s ({r['n']}) {r['top']} wchan {r['wchan']}\n")
+        w("  the same by call site (innermost server frame): "
+          + ", ".join(f"{r['at']} {r['s']:.1f} s ({r['n']})" for r in c["unrecorded_sleep_at"]) + "\n")
+    tr = c.get("unrecorded_sleep_transition")
+    if tr and tr["n"]:
+        w(f"  transition (a recorded wait or plan window began or ended in the sample's interval: no frame charged): "
+          f"{tr['s']:.1f} s ({tr['n']})\n")
+    if c.get("pool_threads") or c.get("pool_threads_other"):
+        w("  pool threads: seconds by (prefix, frame, wchan) (sampled):\n")
+        for r in c.get("pool_threads") or ():
+            w(f"    {r['s']:.1f} s ({r['n']}) {r['prefix']} {r['frame']} wchan {r['wchan']}\n")
+        more = c.get("pool_threads_n", 0) - len(c.get("pool_threads") or ())
+        if more > 0 or c.get("pool_threads_other"):
+            w(f"    (+{max(0, more)} more rows; {c.get('pool_threads_other', 0)} thread samples past the record cap)\n")
+    if c.get("helper_cpu"):
+        w("  pool threads' cpu by name prefix: " + ", ".join(f"{k} {v:.1f} s" for k, v in c["helper_cpu"].items())
+          + "\n")
 
 
 def _print(run, a, out=sys.stdout):
@@ -496,6 +833,60 @@ def _print(run, a, out=sys.stdout):
           f"peak {m['server_mb_peak']} MB, trace dropped {m['trace_dropped']}\n")
     if t["lost"]:
         w(f"  records lost: {t['lost']}\n")
+    ad = a.get("admit") or {}
+    pos = ad.get("positives") or {}
+    if pos.get("stored_short"):
+        w(f"  admission (tq411): stored_short {pos['stored_short']} (confirmed: spans made with a stand-in's "
+          f"rows selected, published in a cell's facts)\n")
+    else:
+        w(f"  admission (tq411): {ADMIT_SENTENCE}\n")
+    seen = [f"{k} {pos[k]}" for k in ADMIT_POSITIVES[1:] if pos.get(k)]
+    if seen:
+        w(f"    seen: {', '.join(seen)}\n")
+    if ad.get("lost"):
+        w(f"    admission events lost: {ad['lost']} (admit_seq gaps)\n")
+    if a.get("cpu"):
+        _print_cpu(a["cpu"], w)
+    sh = a.get("short")
+    if sh:
+        w(f"  short plans: {sh['plans_short']} ({sh['cells_short']} cells); reads of short plans {sh['reads']} "
+          f"({sh['reads_cells']} cells, {sh['reads_jobs']} jobs) by src {sh['reads_by_src']}; stand-ins "
+          f"{sh['standins']} by why {sh['standins_by_why']} by layer {sh['standins_by_layer']}; sheds {sh['sheds']}, "
+          f"during a plan {sh['sheds_during_plan']} {sh['sheds_plan_cells']}\n")
+        fs = sh["first_short"]
+        if fs is not None:
+            w(f"    first short plan: {fs['cell']} pid {fs['pid']} ({fs['short']}), sites {fs['sites']}"
+              + (f" and {fs['sites_rest']} more faults at other sites" if fs.get("sites_rest") else "") + "\n")
+    for pid, m in (a.get("mapstats") or {}).items():
+        w(f"  map layers pid {pid}: loads {m['loads']} / memory hits {m['memory_hits']} / coalesced {m['coalesced']} / "
+          f"stand-ins {m['stand_in_hits']}, load {m['load_s']:.1f} s decode {m['decode_s']:.1f} s, decodes "
+          f"{sum(m['decodes'].values())} (roads {m['decodes'].get('roads', 0)}), distinct cells (per layer kind, summed) "
+          f"{sum(m['cells'].values())} (roads {m['cells'].get('roads', 0)}"
+          f"{', capped ' + ','.join(m['capped']) if m['capped'] else ''}), roads cache loads "
+          f"{(m['rlc'] or {}).get('loads', 0)}, sheds {m['sheds']}\n")
+    wf = a.get("roadz_wfs")
+    if wf:
+        st, sr = wf["slowest_attempt"], wf["slowest_request"]
+        w(f"  roadz WFS: {wf['requests']} requests ({wf['cells']} cells), {wf['attempts']} attempts, "
+          f"{wf['retries']} retries, {wf['errors']} errors, {wf['failed']} failed ({wf['fallback_cells']} cells "
+          f"fell back), {wf['s']:.1f} s; timeouts {', '.join(wf['timeouts']) or '-'}; slowest attempt "
+          + (f"{st['s']:.1f} s ({st['status']}, {st['cell']} page {st['page']})" if st else "-")
+          + (f", slowest request {sr['s']:.1f} s ({sr['cell']} page {sr['page']}, {sr['attempts']} attempts, "
+             f"{sr['status']})" if sr else "") + "\n")
+        w("    per plan: " + ", ".join(f"{p['plan']} {p['requests']} req {p['attempts']} att {p['errors']} err "
+                                       f"{p['failed']} failed {p['s']:.1f} s" for p in wf["plans"])
+          + (f" (+{wf['plans_n'] - len(wf['plans'])} more)" if wf["plans_n"] > len(wf["plans"]) else "") + "\n")
+    if a.get("netfaults"):
+        _print_netfaults(a["netfaults"], w)
+
+
+def _print_netfaults(nf, w):
+    w(f"  netfetch faults: attempts retried {nf['attempts']}, logical failures {nf['logical']}, not attempted "
+      f"{nf.get('not_attempted', 0)}, faults charged {nf['charged']} ({nf['charged_attempts']} on retried attempts), "
+      "by host: "
+      + ", ".join(f"{h} {v['attempts']}/{v['logical']}/{v.get('not_attempted', 0)}/{v['charged']}"
+                  for h, v in nf["by_host"].items())
+      + " (retried / logical / not attempted / charged)\n")
 
 
 def main(argv=None):

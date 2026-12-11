@@ -350,6 +350,19 @@ class GermanRoadsTest(unittest.TestCase):
         f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["track"], osm={"osm_surface": ["asphalt"]})
         self.assertEqual(self.specs(f)[0].kind, "paved")
 
+    def test_a_bus_station_lane_takes_the_survey_whatever_this_process_found(self):
+        # (tq396: the specs are remembered in memory and on disk, keyed by nothing of station state; the map-says-
+        # nothing test read busstations.PASSAGE_IDS, so a station's unclassified lane took the survey's setts or not by
+        # job order. tq410 deleted the set: a real find of a station on the lane changes nothing.)
+        from test_tq410_passage_keys import _find
+        write_shard(self.tmp.name, [(EAST, 0.0, 0, 3, 9, 0)])
+        line = [[(-300.0, 0.0), (300.0, 0.0)]]
+        cold = self.specs(features(line, ["unclassified"]))[0]
+        self.assertEqual(_find((300.0, 0.0), [("id000", "unclassified", line[0])]), ["id000"], "the lane is found")
+        found = self.specs(features(line, ["unclassified"]))[0]
+        self.assertEqual(cold.kind, "cobble")
+        self.assertEqual(found, cold)
+
     def test_no_shard_changes_nothing(self):
         f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["secondary"])
         self.assertEqual(self.specs(f)[0].width, roads.carriageway("secondary", "paved", False))

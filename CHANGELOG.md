@@ -4,6 +4,54 @@ What changed in each release of BeamNG.Earth, newest first.
 
 ## Unreleased
 
+### Added
+- A setting "Borrow game cores when behind" (Performance page; on by default, as before) lets players stop the world server from borrowing the game's CPU cores on top of its own core count, after a teleport or while driving with the world behind (GitHub #1643). Turning it off may keep the game smoother on busy CPUs but may make the world load more slowly, mostly at high speed; it takes effect when the world server restarts. Full priority loading is a separate setting and works as before. Not yet tested in a game.
+
+### Improved
+- Junction cut handling is a little faster on dense tiles (305 -> 255 ms on one dense 512 m tile in the author's measurement; thanks Paul-CodeGH), and the curve ends at junctions are now made identical across CPU types (sign of zero). Checked bit for bit against the old code on generated cases; not measured on every machine.
+- World generation may be faster on repeat reads of the same map data, for machines with about 14 GB of RAM or more (measured on a Steam Deck and a PC): the server now keeps more decoded map data in each process, using up to about 224 MB more memory per server process for it (we saw no rise in the main process in our tests). In our Paris test on a Steam Deck and on a PC, the first minutes of a new place settled about 40% sooner; it is not measured on every machine, and with the automatic memory setting, machines with less than 14 GB are unchanged. The first visit after updating rebuilds already cached areas once.
+- Low-memory machines on the compact small tier now schedule their shared road processes by job type, so they should receive roads and trees sooner and distant buildings later. The Paris baseline run was measured before this change; the change itself is not yet measured.
+- Low-memory machines should hit their memory limit later while a new place is built, because the server now drops some cached road data when memory runs short and when a worker is replaced. The first visit after updating rebuilds already cached areas once. How much memory this saves is not yet measured.
+
+### Fixed
+- Road widths, lane counts, ramp lanes and lane tapers next to map data that had not loaded yet (or failed to download) should no longer stay that way for the rest of the session; they are made again once the data is there. Not seen in a game yet; found in a code review.
+- Tunnel entrance heights near bridges should be more consistent across build orders and saved areas. Roads near such tunnel entrances may be planned again once after the update. Some differences at tunnel entrances may remain.
+- Revamped roads (preview): ramps that merge into a motorway at an angle should keep their own lanes up to the merge. Not a full fix; some gaps remain.
+- Road heights at tunnel entrances near places whose map data was briefly incomplete should no longer be saved from that incomplete data; they are built again once the data is complete. Not seen in a game yet; found in a code review.
+- Gas stations and EV chargers near places whose map data was briefly incomplete should no longer be kept in the wrong place afterwards; they are placed again once the data is complete. Not seen in a game yet; found in a code review.
+- In Germany, a drive lane inside a bus station should now get the same road surface every time, instead of sometimes taking the surveyed surface (for example cobbles) and sometimes not, depending on what else was built first. German road details are worked out again once. Not seen in a game yet; found in a code review.
+- Drive lanes inside bus stations are now drawn at the width and surface the map gives them, so they may look narrower than before. In return, bridges, road heights and road paint near bus stations should no longer depend on the order the game happened to build the area in. Not a full fix: the station yard itself can still differ between loads.
+- With road grading on (the default), the saved road plans of a tunnel that passes under a bus station (the ones shared in multiplayer and in downloaded areas) should no longer depend on whether the station was built before the tunnel. Not a full fix: the tunnel's own model near a station can still differ between loads. Not seen in a game yet; found in a code review. Where a station's yard was levelled over a tunnel, the tunnel's roof may now show through the ground there.
+- Rarely, the road heights near a bridge, planned while part of the map data read for it had failed, could be kept as complete; this should be less likely now, and affected roads may be planned again once after the update. Some rare differences at deck edges may remain. Not seen in a game yet; found in a code review.
+- May fix tunnels, bridges or underpasses near the edge of a map-data cell going missing or ending up on the wrong road after a map-data download failed or was slow; that area is now made again once the data is available.
+- May fix flat sea-level ground near the poles staying after a polar elevation file failed to download; it is now fetched again on a later visit.
+- Map-data pages from the French road service that come back malformed are now rejected instead of being saved as an empty area, and a page that fails once but succeeds on retry no longer marks the area as incomplete; this may reduce missing roads in France on slow connections.
+- Roads that OpenStreetMap still marks as under construction (or only proposed) near a railway should now be left out as intended, instead of being drawn as finished roads; a road still tagged construction in OpenStreetMap may be left out even if it is already open. Areas already built may keep the old look until they are rebuilt. Checked on one area by comparing the map data, not seen in a game yet; hard to confirm everywhere.
+- Railway level crossings, overhead line masts (with catenary switched on) and German signposts that OpenStreetMap maps should now also appear in busy road areas where a motorway or main road changes its number of lanes; such areas lost them before. Roads and railways near them are built again once after the update. Not seen in a game yet; found in a code review.
+
+### Behind the scenes
+- A diagnostic that is only active under BNGE_JOBTRACE should now report when road data that was incomplete is reused for a later result. It changes nothing in the world.
+
+## 1.11.3 beta (2026-12-09)
+
+**TLDR: which file do I need?**
+
+| Your system | Download (direct) | Then |
+|---|---|---|
+| Windows PC | [BeamNG.Earth-1.11.3-beta.exe](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.3-beta/BeamNG.Earth-1.11.3-beta.exe) | Start Steam, double-click it (if Windows warns: More info, then Run anyway), keep the console window open. |
+| Linux PC or Steam Deck (Desktop Mode) | [BeamNG.Earth-1.11.3-beta-x86_64.AppImage](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.3-beta/BeamNG.Earth-1.11.3-beta-x86_64.AppImage) | Start Steam, make it executable (`chmod +x`), run it. |
+| Hosting a BeamMP server | [BeamNG.Earth-BeamMP-Server-1.11.3-beta.zip](https://github.com/TecnaGamer/BeamNG.Earth/releases/download/v1.11.3-beta/BeamNG.Earth-BeamMP-Server-1.11.3-beta.zip) | Unzip into your server and add BeamMP's own server program from their releases. |
+
+Not sure? Windows: the `.exe`. Linux or Steam Deck: the `.AppImage`. Then in the game: Freeroam, pick the **BeamNG.Earth**
+level. Step by step: [Install and play](https://github.com/TecnaGamer/BeamNG.Earth#install-and-play).
+Help: [discord.gg/tgf](https://discord.gg/tgf) (#beamng-earth). All files: [the release page](https://github.com/TecnaGamer/BeamNG.Earth/releases/tag/v1.11.3-beta).
+
+Works with BeamNG.drive 0.40.6 (tested on 0.40.6.0.312033 with tools/compat_check.py).
+
+### Added
+- Off-by-default internal server switch `BNGE_SHORT_CLIMB` that should cut road-tile CPU where map data stays incomplete: a road tile that keeps coming back incomplete in the very same way is retried every 2 minutes instead of after shorter waits. Not tested in game yet; it changes when such a tile is retried, never what it builds.
+- Off-by-default setting `propDistance` (`normal`, `far`, `farther`) that should draw small props such as shrubs, doors, street furniture, signs and lamps from farther away. It is not on the settings page or in any quality preset, and the default (`normal`) is meant to leave drawing as before. Frame-rate and memory effects have not been measured in game.
+
 ### Fixed
 - Revamped roads (preview): should reduce missing motorway surface beside some exits and lane changes. Not a full fix; some gaps remain.
 - Roads next to places with incomplete map data should stop re-sending and reloading the same road surface every couple of minutes, which could cause small hitches there.

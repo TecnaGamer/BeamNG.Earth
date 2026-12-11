@@ -96,7 +96,8 @@ class BudgetTest(unittest.TestCase):
 
     def test_desktop_map_data_follows_the_limit(self):
         """A desktop's decoded map data a process by its RAM limit: 384 MB at the 24 GB cap (a 48 GB PC's Auto), 256
-        where the RAM is not known, as before."""
+        where the RAM is not known, as before; below the cap the limit's 160-383 MB, lifted to the small tier's 384
+        (tq473 knee, 2026-12-10: the desktop tier never keeps less than the small one)."""
         for gb, mb in ((48.0, 384), (None, 256)):
             mapdata.MEM_MB = self.saved[2]
             with mock.patch.object(budget, "total_gb", return_value=gb):
@@ -105,7 +106,7 @@ class BudgetTest(unittest.TestCase):
         mapdata.MEM_MB = self.saved[2]
         with mock.patch.object(budget, "total_gb", return_value=24.0):
             budget.apply(False)
-        self.assertLess(mapdata.MEM_MB, 256, "a 24 GB PC: under the full size, as before")
+        self.assertEqual(mapdata.MEM_MB, budget.SMALL_MAPDATA_MB, "a 24 GB PC: the limit's 214 MB lifted to the small tier's")
 
 
 class LeanTierTest(unittest.TestCase):
@@ -126,7 +127,7 @@ class LeanTierTest(unittest.TestCase):
             (budget, "TREE_MB"))]
         self.far = (copy.deepcopy(farfield.K_TABLE), copy.deepcopy(farfield.TEX_DEFAULT))
         p = mock.patch.dict(os.environ, {"BNGE_BUDGET": "", "BNGE_SHED_MB": "", "BNGE_ROTATE_MB": "",
-                                         "BNGE_DEM_MEM_TILES": ""})
+                                         "BNGE_DEM_MEM_TILES": "", "BNGE_MAPDATA_MB": ""})
         p.start()
         self.addCleanup(p.stop)
 
@@ -136,6 +137,68 @@ class LeanTierTest(unittest.TestCase):
             setattr(m, n, v)
         farfield.K_TABLE.clear(), farfield.K_TABLE.update(self.far[0])
         farfield.TEX_DEFAULT.clear(), farfield.TEX_DEFAULT.update(self.far[1])
+
+    def test_mapdata_mb_env_is_an_ab_knob_only(self):
+        """tq473 commit 2: BNGE_MAPDATA_MB sets mapdata.MEM_MB; unset (or empty) the tier's value is untouched, the
+        same as with the knob never read."""
+        for gb in (64.0, 14.5):
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.object(budget, "total_gb", return_value=gb):
+                budget.apply(gb < 20)
+            plain = mapdata.MEM_MB
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.object(budget, "total_gb", return_value=gb), \
+                    mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": ""}):
+                budget.apply(gb < 20)
+            self.assertEqual(mapdata.MEM_MB, plain, gb)
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.object(budget, "total_gb", return_value=gb), \
+                    mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": "777"}):
+                budget.apply(gb < 20)
+            self.assertEqual(mapdata.MEM_MB, 777, gb)
+
+    def test_mapdata_mb_malformed_is_ignored(self):
+        """tq473 fix 2 (Codex P2): a non-integer or non-positive BNGE_MAPDATA_MB keeps the tier's value, no crash."""
+        with mock.patch.object(budget, "total_gb", return_value=64.0):
+            mapdata.MEM_MB = self.mods[4][2]
+            budget.apply(False)
+            plain = mapdata.MEM_MB
+            for v in ("abc", "1.5", "-5", "0", " ", "12MB"):
+                mapdata.MEM_MB = self.mods[4][2]
+                with mock.patch.dict(os.environ, {"BNGE_MAPDATA_MB": v}):
+                    budget.apply(False)
+                self.assertEqual(mapdata.MEM_MB, plain, v)
+
+    def test_mapdata_mb_per_tier_pinned(self):
+        """tq473 knee (PC 160/256/384/512, Deck ABBA): the small tier keeps 384 MB of decoded map-data layers from 14 GB of RAM (13-14 GB: 160); the
+        lean tiers stay as they were and the desktop tier never keeps less than the small tier (Codex P3: by the
+        automatic profile selection, the environment the runner has set out of the way, the 13 GB boundary)."""
+        got = {}
+        env = {"BNGE_BUDGET": "", "BNGE_MAX_RAM_GB": "", "BNGE_LEAN": "on", "BNGE_MAPDATA_MB": "", "BNGE_LOW_FREE_GB": "", "BNGE_TREE_MB": ""}
+        for gb in (5.0, 8.3, 12.5, 12.99, 13.0, 13.5, 13.99, 14.0, 14.5, 19.0, 20.0, 24.0, 32.0, 64.0):
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.dict(os.environ, env), mock.patch.object(budget, "total_gb", return_value=gb), \
+                    mock.patch.object(budget, "LEAN_ON", True), mock.patch.object(budget, "LIMIT_MB", 0.0):
+                budget.apply()          # (the profile by the RAM itself: small() decides)
+            got[gb] = mapdata.MEM_MB
+        self.assertEqual((budget.SMALL_MAPDATA_MB, budget.TINY_MAPDATA_MB, budget.LEAN_MAPDATA_MB,
+                          budget.EMERGENCY_MAPDATA_MB), (384, 128, 128, 96))
+        self.assertEqual((got[5.0], got[8.3], got[12.5], got[12.99]), (96, 128, 128, 128),
+                         "emergency, lean, tiny: unchanged")
+        self.assertEqual((got[13.0], got[13.5], got[13.99]), (160, 160, 160), "13-14 GB: today's value (unmeasured)")
+        self.assertEqual((got[14.0], got[14.5], got[19.0]), (384, 384, 384),
+                         "from 14 GB (a Steam Deck, a 16 GB PC): the small tier")
+        self.assertEqual((budget.SMALL_BIG_GB, budget.SMALL_LOW_MAPDATA_MB), (14.0, 160))
+        for gb, want in ((None, 160), (64.0, 384)):         # (BNGE_BUDGET=small forced: unknown RAM / a big PC)
+            mapdata.MEM_MB = self.mods[4][2]
+            with mock.patch.dict(os.environ, dict(env, BNGE_BUDGET="small", BNGE_LOW_FREE_GB="", BNGE_TREE_MB="")), \
+                    mock.patch.object(budget, "total_gb", return_value=gb), mock.patch.object(budget, "LEAN_ON", True), \
+                    mock.patch.object(budget, "LIMIT_MB", 0.0):
+                budget.apply()
+            self.assertEqual(mapdata.MEM_MB, want, ("forced small", gb))
+        for gb in (20.0, 24.0, 32.0, 64.0):
+            self.assertGreaterEqual(got[gb], got[14.5], "the desktop tier keeps at least the small tier's (%s GB)" % gb)
+        self.assertTrue(got[5.0] <= got[8.3] <= got[12.5] <= got[13.5] <= got[14.5], got)
 
     def test_tier_by_ram(self):
         self.assertEqual(budget.tier(64.0), "desktop")

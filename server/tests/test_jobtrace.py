@@ -580,7 +580,7 @@ srv.plan_store = S()
 srv.plan_store.planners = {"a": P(), "b": P()}
 jobtrace.census(srv)
 t = jobtrace.census_start(srv, every=60)
-assert t is not None and t.daemon and t.name == "jobtrace-mem"
+assert t is not None and t.daemon and t.name == "jobtrace-tick"
 assert jobtrace.flush(2000)
 '''
         _run(code, {"BNGE_JOBTRACE": self.dir})

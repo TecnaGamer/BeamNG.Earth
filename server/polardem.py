@@ -25,7 +25,9 @@ tileList.txt, fetched once) are 0 m.
 import logging
 import math
 import os
+import struct
 import threading
+import zlib
 from collections import OrderedDict
 from runtimeprofiler import ThreadPoolExecutor
 
@@ -182,17 +184,24 @@ class PolarDem:
             try:
                 cog = self._cog(name, level, cpd, "cached_only") if cached_only else self._cog(name, level, cpd)
                 win = cog.read_window(b0 - cb, a0 - ra, b1 - b0 + 1, a1 - a0 + 1)
-            except (rangeread.RangeError, cogmod.CogError, OSError) as e:
-                if not cached_only:
+                out[a0 - r0:a1 - r0 + 1, b0 - c0:b1 - c0 + 1] = win
+            except (rangeread.RangeError, cogmod.CogError, OSError,
+                    zlib.error, struct.error, ValueError, IndexError) as e:   # (and a corrupt tile's decode: this
+                if not cached_only:                                         # file's pixels 0 m, the rest kept)
                     log.warning("polar DEM: %s: %s", name, e)
                 return False
-            out[a0 - r0:a1 - r0 + 1, b0 - c0:b1 - c0 + 1] = win
             return True
 
         if len(jobs) > 1:
             got = list(self._pool.map(read, jobs))
         else:
             got = [read(j) for j in jobs]
+        if not cached_only and not all(got):
+            # (a LISTED file failed, its validation or a window read: its pixels stand in as 0 m, so what is made on
+            # them is not kept; said here, in the sampling thread, as the pool above is a plain one. No file listed
+            # there (no job) is the canonical sea level, no fault. tq440 P)
+            import revisit
+            revisit.fault(here=True)
         return out if cached_only or any(got) else None
 
 

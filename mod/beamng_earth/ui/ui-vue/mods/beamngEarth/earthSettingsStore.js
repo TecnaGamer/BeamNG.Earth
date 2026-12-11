@@ -294,6 +294,8 @@ export const settingsSchema = [
       { id: "serverPriority", type: "select", default: "low", name: "settings.item.serverPriority.name", desc: "settings.item.serverPriority.desc",
         note: RESTART_NOTE,
         options: [ { label: "settings.option.low", value: "low" }, { label: "settings.option.normal", value: "normal" } ] },
+      { id: "serverBorrowCores", type: "bool", default: true, name: "settings.item.serverBorrowCores.name", desc: "settings.item.serverBorrowCores.desc",
+        note: RESTART_NOTE },
       { id: "teleportPriority", type: "bool", default: false, name: "settings.item.teleportPriority.name", desc: "settings.item.teleportPriority.desc" },
       { id: "memoryUsage", type: "info", name: "settings.item.memoryUsage.name", desc: "settings.item.memoryUsage.desc" },
       { id: "maxRamGb", type: "select", default: "auto", name: "settings.item.maxRamGb.name", desc: "settings.item.maxRamGb.desc",

@@ -83,6 +83,7 @@ export const CONTRIBUTORS = [
   { login: "whattheheckman", prs: [701] },
   { login: "xstraok", prs: [747] },
   { login: "ydrftgyhujiok", prs: [682] },
+  { login: "CodeWMLandfill", prs: [] },
   { login: "DeRamp", prs: [] },
   { login: "EoDGaming2026", prs: [] }
 ]

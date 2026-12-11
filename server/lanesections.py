@@ -30,6 +30,12 @@ PROFILE = "lane_section_profile"
 LANE_MAX = "lane_evidence_max"  # attrs: the most lanes the map's lane data gave the road before it was split
                                 # (roads._lane_evidence of the unsplit layer): its mapped width is judged by them
                                 # (roads.width_rejected), not by the one section's count
+# the joins' state the new layer keeps (_new_layer): the rail / lane tag builds joined and the joined rail / sign nodes
+# (points, not lines: without them a split cell lost its level crossings, catenary masts and German sign nodes, tq483).
+# Not _road_revision: the new layer is a new object with none of the source's memos, and at 0 it never equals an
+# unsplit layer's of the same cell (>= 1: its joins' roadlanes.invalidate) in the memos keyed by cell and revision
+# (roadsys._Cells.table, paintlist._cell_key)
+KEPT = ("_lanes_built", "_rails_built", "_rail_nodes", "_sign_nodes")
 
 
 def _ease(s, length, reach, ends):
@@ -107,15 +113,16 @@ def _new_layer(f, jobs):
     """The new layer of split's jobs (earthfast roadnet::splitlayer): each job a copy of its feature, or its section's
     (or moved mouth's) line, with its columns (the section's profile, count and lane tags; every road with its road's
     most lanes before the split clears its lane parts, LANE_MAX; the lane tag columns as objects: a section's tag strings
-    may be longer than its road's) and its rule rows (the sections' cut points' connectors after each job's own). Join
-    versions are retained; geometry / specification memos intentionally are not."""
+    may be longer than its road's) and its rule rows (the sections' cut points' connectors after each job's own). The
+    joins' state is retained (KEPT); geometry / specification memos intentionally are not (_lane_section_joints: the
+    source's lines and features, made while it was split)."""
     import roads
     fast.require(403, "lane_split_layer")
     out = fast._ef.lane_split_layer(
         f, jobs, lambda: roads._lane_evidence(f), PROFILE, LANE_MAX,
         [(k, railtags.lane_attr(k)) for k in railtags.LANE_COLUMNS], railtags.lane_attr("lanes"),
         railtags.lane_attr("placement"), railtags.LANE_PARTS, mapgeom.Features, mapgeom.RuleTable)
-    for key in ("_lanes_built", "_rails_built"):
+    for key in KEPT:
         if key in f.__dict__:
             out.__dict__[key] = f.__dict__[key]
     return out

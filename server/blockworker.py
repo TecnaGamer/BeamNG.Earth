@@ -43,6 +43,7 @@ import geodesy
 import embankfield
 import grading as gradingmod
 import heightmap
+import jobtrace
 import l0roads
 import mapdata as mapdatamod
 import mappedpoles
@@ -216,6 +217,8 @@ class _State:
         budget.register_shed(roadsys.clear_memory)
         import railprofile
         budget.register_shed(railprofile.clear_memory)
+        import roadcorners          # (its entries pin their road cells: ~65 MB of a road process, tq444)
+        budget.register_shed(roadcorners.clear_memory)
 
     def _clear_chunks(self):
         with self.lock:
@@ -253,7 +256,7 @@ class _State:
                     grader.wet = self.sea.depth if getattr(self, "sea", None) is not None else None
                     grader.water = self.sea.water if getattr(self, "sea", None) is not None else None
                     grader.tunnel_raw = lambda la, lo: ground(None, la, lo,
-                        self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+                        self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
                     grader.dem = self.dem          # (its urgent lane: _plan_missing)
                     grader.shared = _plan_cache(self.cache_dir, grader, self.widths)
                 self.graders[aid] = grader
@@ -777,6 +780,8 @@ def plan_ahead(g, frame, cx, cy, half):
             g.prepare(np.asarray(la), np.asarray(lo))
         except Exception as e:      # the builder plans them itself then
             log.debug("plans ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
+    if jobtrace.ON:     # (BNGE_JOBTRACE: its plan waits count for the job that started it; tq420 S0)
+        run = jobtrace.carry(run)
     t = threading.Thread(target=run, daemon=True, name="block-plans")
     t.start()
     return t
@@ -809,10 +814,12 @@ def sea_ahead(frame, cx, cy, half):
         log.debug("sea ahead of block (%s, %s): %s: %s", cx, cy, type(e).__name__, e)
 
 
-def ground(frame, la, lo, z, grader=None):
+def ground(frame, la, lo, z, grader=None, yards=True):
     """The DEM heights z at (la, lo) shaped before the road grading: runways graded in (--airports on),
     the sea floor carved in (--sea on), and the land off the roads roughened (grading.terrain_bumps; grader: the
-    Grader that grades it after this, which keeps the bumps off the built roads' sides)."""
+    Grader that grades it after this, which keeps the bumps off the built roads' sides). yards=False: the bus stations'
+    yards left out (the tunnels' raw ground, tunnel_raw: their solve must not read the pads this process's road tiles
+    happened to stream in first, tq410 A2; the terrain itself keeps them levelled)."""
     import grading
     st = _st()          # (the server's own process too: _profile_pins' first stage, _elev_stage1)
     z = np.asarray(z, np.float64) + grading.terrain_bumps(np.asarray(la, np.float64), np.asarray(lo, np.float64),
@@ -821,7 +828,8 @@ def ground(frame, la, lo, z, grader=None):
         z = st.airports.apply(la, lo, z)
     if getattr(st, "lids", None) is not None:
         z = st.lids.apply(la, lo, z)
-    z = _level_yards_of(st, z, la, lo)
+    if yards:
+        z = _level_yards_of(st, z, la, lo)
     if st.sea is not None:
         z = st.sea.carve(la, lo, z)
     return z
@@ -2526,7 +2534,7 @@ def _frame_grader(frame):
     gr = gradingmod.Grader(frame, _s.md, _s.plan_store.elev, _s.widths, store=_s.plan_store)
     gr.wet = _s.sea.depth if getattr(_s, "sea", None) is not None else None
     gr.water = _s.sea.water if getattr(_s, "sea", None) is not None else None
-    gr.tunnel_raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
+    gr.tunnel_raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM), yards=False)
     gr.dem = _s.dem
     if getattr(_s.plan_store, "shared", None) is None:
         gr.shared = _plan_cache(_s.cache_dir, gr, _s.widths)
@@ -4297,7 +4305,8 @@ def tunnel_profiles(aid, frame, elev, g=None):
         sea = getattr(_s, "sea", None)
         t.wet = sea.depth if sea is not None else None
         t.water = sea.water if sea is not None else None
-        t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))  # noqa: E731
+        t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM),  # noqa: E731
+                                      yards=False)
         if g is not None:
             t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
             # (the safety net's road stage: point by point, as the grading's own store reads it)

@@ -273,6 +273,63 @@ class PlayerSettingsTest(unittest.TestCase):
                   encoding="utf-8") as f:
             self.assertTrue(re.search(r'\{ id: "models3dmr", type: "bool", default: true,', f.read()), "the page's row")
 
+    def test_borrow_cores_switch(self):
+        # GitHub #1643 (tq498): the page's "Borrow game cores when behind" (settings.lua serverBorrowCores, on by
+        # default: as before). Off: the catch-up lend off as BNGE_CATCHUP_LEND=0 unless that was set by hand (earthd
+        # start_cores also turns --load-boost off: test_catchup.BorrowSettingTest). By the one grammar of saved values
+        key = cpupin.LEND_KEY
+        self.assertEqual((key, cpupin.LEND_ENV), ("serverBorrowCores", "BNGE_CATCHUP_LEND"))
+        for v in (False, "false", 0):
+            with self.subTest(v=v):
+                self.assertEqual(cpupin.player_settings(self.write({key: v})), {"lend": False})
+                self.assertFalse(cpupin.lends({key: v}))
+        for v in (True, "true", 1, "no", "yes", "False", "0", "off", 2, None, [], {}):
+            with self.subTest(v=v):     # (anything but a boolean of the grammar: the default, on)
+                self.assertEqual(cpupin.player_settings(self.write({key: v})), {})
+                self.assertTrue(cpupin.lends({key: v}))
+        for d in ({}, None, ["not", "a", "dict"], {"version": 1}):
+            with self.subTest(d=d):     # (an old file without the key, none at all: on, as before)
+                self.assertTrue(cpupin.lends(d))
+        env = {}
+        self.assertEqual(cpupin.apply_player_settings(self.write({key: False}), 10, 10, env),
+                         (10, ["no game cores borrowed"]))
+        self.assertEqual(env, {"BNGE_CATCHUP_LEND": "0"})
+        for d in ({}, {key: True}, {key: "maybe"}, {"serverCores": "auto"}):
+            with self.subTest(d=d):
+                env = {}
+                self.assertEqual(cpupin.apply_player_settings(self.write(d), 10, 10, env), (10, []))
+                self.assertEqual(env, {}, "on or absent: nothing set")
+        for env, flag in (({"BNGE_CATCHUP_LEND": "0.5"}, None), ({"BNGE_CATCHUP_LEND": "0"}, None),
+                          ({"BNGE_CATCHUP_LEND": ""}, None), ({}, "on"), ({}, "off")):
+            with self.subTest(env=env, flag=flag):      # set by hand (any value, or --load-boost given): it wins
+                before = dict(env)
+                self.assertTrue(cpupin.lend_by_hand(env, flag))
+                self.assertEqual(cpupin.apply_player_settings(self.write({key: False}), 10, 10, env, load_boost=flag),
+                                 (10, []), "the page changes nothing")
+                self.assertEqual(env, before)
+        self.assertFalse(cpupin.lend_by_hand({}, None))
+        import srvrestart
+        self.assertIn(key, srvrestart.SERVER_KEYS)
+        self.assertIs(srvrestart.view({key: False})[key], False)
+        for d in ({}, {key: True}, {key: "no"}, {key: 2}):
+            with self.subTest(d=d):
+                self.assertIs(srvrestart.view(d)[key], True)
+        out, fixed = srvrestart.start_view(None, environ={}, settings={key: False}, hand=[key])
+        self.assertEqual((out[key], key in fixed), (False, True), "set by hand: the page cannot change it")
+        out, fixed = srvrestart.start_view(None, environ={}, settings={})
+        self.assertEqual((out[key], key in fixed), (True, False))
+        import blockcache
+        self.assertIn(cpupin.LEND_ENV, blockcache._ENV_IGNORED, "scheduling only: in no block's key")
+        import re
+        mod = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "mod",
+                           "beamng_earth")
+        with open(os.path.join(mod, "lua", "ge", "extensions", "beamngEarth", "settings.lua"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), key + r" = \{ kind = 'bool', default = true,")
+        with open(os.path.join(mod, "ui", "ui-vue", "mods", "beamngEarth", "earthSettingsStore.js"),
+                  encoding="utf-8") as f:
+            self.assertTrue(re.search(r'\{ id: "' + key + r'", type: "bool", default: true,[^\n]*\n\s*note: RESTART_NOTE',
+                                      f.read()), "the page's row, a restart setting")
+
 
 class HybridCoresTest(unittest.TestCase):
     """A machine whose cores do not all have the same number of threads (Intel 12th generation and later: performance
