@@ -2113,8 +2113,11 @@ function M.update(anchorId, player, view, frameMs, fill, cover)
       local nearD = dCar <= reachR or (t.near and dCar <= reachR + M.SOLID_HYST_M)
       local isBehind = nearD and behind(t)
       -- (a tile within SOLID_M kept from solid only by BEHIND: its items made solid again are all sent with a box,
-      -- however far, until it leaves SOLID_M: the car turned back to it)
-      if isBehind then t.restore = true elseif not nearD then t.restore = nil end
+      -- however far, until it leaves SOLID_M: the car turned back to it. On the REACH path nearD reaches out to the
+      -- speed's radius, past SOLID_M at speed: the flag is kept by the SOLID_M distance alone, or it stays set for a
+      -- tile far beyond SOLID_M and boxes every item made solid again, however far out)
+      local solidD = dCar <= M.SOLID_M or (t.near and dCar <= M.SOLID_M + M.SOLID_HYST_M)
+      if isBehind and solidD then t.restore = true elseif not solidD then t.restore = nil end
       local mine = nearD and not isBehind
       local focusNear = nearFocus(t)
       local near = mine or focusNear or false
