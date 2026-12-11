@@ -1535,18 +1535,20 @@ class RoadZ:
             names = lidar_datasets(float(mid[1]), float(mid[0]))
         return parts, cands, names[:LIDAR_DATASETS]
 
-    def _lidar(self, key, cdn_only=False):
+    def _lidar(self, key, cdn_only=False, inputs=None):
         """The cell's lidar Lines (.gaps: the elevated stretches' answers). cdn_only: never read the point clouds
         (_NoProduct when the CDN's product has no answer and a read would be needed: gap_answers' planning processes,
-        which leave the reads to the server's prefetch)."""
+        which leave the reads to the server's prefetch). inputs: the (parts, cands, names) of lidar_inputs(key) the
+        caller read (the lidarz builder, lidarz.record_for: it measures along exactly what it keyed); None (a player's
+        server): read here."""
         import geodesy
         lat_c, lon_c = key.center()
         svc = dedom.service_at(lat_c, lon_c) if DE_ON else None
         if svc is not None:     # (Germany: the dedom shards, small files like the CDN's product, read here too)
             if jobtrace.ON:     # (BNGE_JOBTRACE: the source, in this cell's "lidar" record; also below)
                 jobtrace.lz_note(src="dedom")
-            return self._dedom(key, svc)
-        parts, cands, names = self.lidar_inputs(key)
+            return self._dedom(key, svc, inputs)
+        parts, cands, names = self.lidar_inputs(key) if inputs is None else inputs
         if not names:
             if jobtrace.ON:
                 jobtrace.lz_note(src="no_lidar")
@@ -1574,14 +1576,17 @@ class RoadZ:
                 return got
         return Lines.build([], corrected=True)
 
-    def _dedom(self, key, svc):
+    def _dedom(self, key, svc, inputs=None):
         """The cell's decks (and their stretches and approaches, as _lidar_from) measured on a German state's surface
         model: the dedom shards' samples round the cell (made offline along every bridge, tools/build_de_decks.py) are
         the points (class 1), their DGM heights the datum onto our DEM. No samples (outside the state, no bridge, no
-        shard yet): none, the inference stands."""
+        shard yet): none, the inference stands. inputs: _lidar's (its parts and cands measured, not read again)."""
         import geodesy
-        parts = self._bridges(key)
-        cands = self._gap_candidates(key)
+        if inputs is None:
+            parts = self._bridges(key)
+            cands = self._gap_candidates(key)
+        else:
+            parts, cands = inputs[0], inputs[1]
         empty = Lines.build([], corrected=True)
         empty.gaps = []
         if not parts:

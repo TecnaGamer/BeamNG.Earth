@@ -86,9 +86,12 @@ def _worker(args):
         key = mapcells.CellKey(z, x, y)
         row = {"cell": [z, x, y]}
         try:
-            parts, cands, names = rz.lidar_inputs(key)
+            f0 = lidarz.thread_faults()     # (before the inputs' read: a short read of them refuses the cell too)
+            inputs = parts, cands, names = rz.lidar_inputs(key)
             if not parts or not names:
                 continue                    # (nothing a player's server would read)
+            if lidarz.thread_faults() != f0:    # (keyed on a short read: neither a record made before nor a new one)
+                raise lidarz.Refused(f"cell {key}: its inputs were read short: no record")
             ikey = lidarz.item_key((z, x, y), lidarz.inputs_digest(key, parts, cands, names))
             path = record_path(cache, vk, (z, x, y), ikey)
             row.update(key=ikey, path=path, decks=len(parts), candidates=len(cands))
@@ -100,7 +103,9 @@ def _worker(args):
                 row["made"] = False         # (made before from the same inputs, and the DEM where it read it the same)
             else:
                 r0, b0 = rz.stats["requests"], rz.stats["bytes"]
-                got, rec, ikey2 = lidarz.record_for(rz, key)
+                # (measured along the inputs keyed above, not read again; lidarz.Refused when they or the measuring
+                # read something short: left out, no work record written)
+                got, rec, ikey2 = lidarz.record_for(rz, key, inputs, since=f0)
                 if ikey2 != ikey:
                     raise RuntimeError("the cell's inputs changed during its build")
                 if not same_lines(got, lidarz.decode(rec)[0]):

@@ -128,13 +128,14 @@ def inputs_digest(key, parts, cands, names):
                                            [str(n) for n in names]))
 
 
-def measure(rz, key):
+def measure(rz, key, inputs=None):
     """The builder's: (Lines with .gaps, calls, samples (m, 2) lat / lon, dem digest) of cell key measured from the
-    point clouds (rz._lidar), with every DEM read it made (roadz._tl.dem_log) and the digest of what it read."""
+    point clouds (rz._lidar), with every DEM read it made (roadz._tl.dem_log) and the digest of what it read. inputs:
+    the (parts, cands, names) measured along (rz.lidar_inputs(key) as the caller read it; None: read in rz._lidar)."""
     import roadz
     log_ = roadz._tl.dem_log = []
     try:
-        got = rz._lidar(key)
+        got = rz._lidar(key) if inputs is None else rz._lidar(key, inputs=inputs)
     finally:
         roadz._tl.dem_log = None
     calls = [len(la) for la, _lo, _v in log_]
@@ -182,13 +183,32 @@ def decode(buf):
     return got, bytes(dem), [int(c) for c in calls], np.asarray(samples, np.float64)
 
 
-def record_for(rz, key):
-    """The builder's: (Lines, record, item key) of cell key, or None (nothing a server would read there)."""
-    parts, cands, names = rz.lidar_inputs(key)
+class Refused(RuntimeError):
+    """The builder's: a cell whose inputs or measuring read something short (a fault: a short, stand-in or stale road
+    or DEM read, a point-cloud read that failed), so its record would be a short one under its key: none is made."""
+
+
+def thread_faults():
+    """This thread's fault counts (revisit.thread_faults, thread_lidar_faults): record_for's since."""
+    import revisit
+    return revisit.thread_faults(), revisit.thread_lidar_faults()
+
+
+def record_for(rz, key, inputs=None, since=None):
+    """The builder's: (Lines, record, item key) of cell key, or None (nothing a server would read there). inputs: the
+    (parts, cands, names) of rz.lidar_inputs(key) the caller read (None: read here, once); the record is keyed by and
+    measured along exactly these (the roads are not read again for the measuring). since: this thread's fault counts
+    (thread_faults) from before the caller read inputs (None: from now, before this call's own read). Refused when
+    they moved by the end of the measuring: something it keyed or measured was read short."""
+    f0 = thread_faults() if since is None else since
+    parts, cands, names = rz.lidar_inputs(key) if inputs is None else inputs
     if not parts or not names:
         return None
     ikey = item_key((int(key[0]), int(key[1]), int(key[2])), inputs_digest(key, parts, cands, names))
-    got, calls, samples, dem = measure(rz, key)
+    got, calls, samples, dem = measure(rz, key, (parts, cands, names))
+    f1 = thread_faults()
+    if f1 != f0:
+        raise Refused(f"cell {key}: its inputs or measuring read something short (faults {f0} -> {f1}): no record")
     return got, encode(got, dem, calls, samples), ikey
 
 
