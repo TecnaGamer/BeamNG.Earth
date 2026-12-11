@@ -619,6 +619,17 @@ do
   T.check(q[roads.nextWalk(q)].what == 'bldcol', 'SURFACE_FIRST: drawn buildings still after the colliders')
   local _, _, nearest = roads.nextWalk({ { key = '2:0_2', what = 'bldcol' }, { key = '2:2_0', what = 'bld', renderOnly = true } })
   T.check(nearest and math.abs(nearest - 340) < 1e-6, 'nearest: the way ahead before the render penalty, the tile behind left out')
+  roads.update(gov, 2, nil, { x = 128, y = 128 })
+  local behind = { key = '2:0_0', what = 'walkcol' }
+  local building = { key = behind.key, what = 'bld', renderOnly = true }
+  local wire = { key = behind.key, what = 'wire' }
+  local ahead = { key = '2:2_0', what = 'walkcol' }
+  q = { behind, building, wire, behind, ahead }
+  local cameraPick, cameraPriority, cameraGap = roads.nextWalk(q)
+  T.check(cameraPick == 2 and cameraPriority == roads.RENDER_AFTER_M and cameraGap == 0,
+    'adjacent pieces share camera distance for rendering and retain arrival order')
+  q[2], q[3] = behind, behind
+  T.check(roads.nextWalk(q) == 5, 'camera distance does not promote colliders from the same tile')
   roads.SURFACE_FIRST = false
   function car:getVelocity() return vec3(0, 0, 0) end
   roads.update(gov, 2)
