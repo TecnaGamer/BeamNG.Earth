@@ -266,15 +266,23 @@ class FitMemoTest(unittest.TestCase):
         self.addCleanup(gg._fits.clear)
 
     def fit(self, short):
-        class Im:
-            def render(self, frame, x0, y0, size, px, pending=None):
-                if short:
-                    revisit.fault(here=True)
-                return np.full((px, px, 3), 120, np.uint8), {"eox2016": px * px}
+        # ONE stand-in imagery per test, its `short` flipped: genground._imagery_key keys a chain-less stand-in by
+        # id(), so a new object per call hit the memo only when CPython happened to give it the freed one's address
+        # (the train-8 gate missed it 2/2: allocations had shifted)
+        if "_fit_im" not in self.__dict__:
+            class Im:
+                short = False
+
+                def render(im, frame, x0, y0, size, px, pending=None):
+                    if im.short:
+                        revisit.fault(here=True)
+                    return np.full((px, px, 3), 120, np.uint8), {"eox2016": px * px}
+            self._fit_im = Im()
+        self._fit_im.short = short
         key = gg.mapcells.cell_of(40.758, -73.985)
         with mock.patch.object(gg, "fit_disk_on", lambda: False):
             with revisit.scope() as b:
-                gg.cell_sun(key, Im(), None, None, set(), [])
+                gg.cell_sun(key, self._fit_im, None, None, set(), [])
         return b
 
     def test_hit_replays_a_fault(self):
