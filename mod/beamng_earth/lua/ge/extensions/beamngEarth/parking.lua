@@ -172,10 +172,11 @@ local candidateRows, candidateDistances, candidateOrder = {}, {}, {}
 local function closer(a, b) return candidateDistances[a] < candidateDistances[b] end
 
 local function rebuild(player)
+  local fresh = sites == nil      -- (a new site object is finalized and published even with no spots in it)
   sites = sites or newSites()
   local list = sites.parkingSpots
   local keep, near, mappedNear = {}, 0, 0
-  local changed = newAnchor
+  local changed = newAnchor or fresh
   local k2, s2 = M.KEEP_M * M.KEEP_M, M.START_M * M.START_M
   local kx, ky = M.KEEP_M, M.KEEP_M
   local nc = 0
