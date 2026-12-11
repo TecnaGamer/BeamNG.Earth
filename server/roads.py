@@ -4098,17 +4098,19 @@ def width_rejected(feats):
     Input contract (R2a): feats.attrs an exact dict; its class, subtype and osm_width columns and the width rule's
     feature / value columns None, exact lists / tuples or 1-D numpy arrays of a number / text dtype or of objects
     that are None, bool, int, float, str or numpy scalars; the width rule a mapgeom.RuleTable. Anything else raises
-    TypeError."""
-    got = feats.__dict__.get("_width_rejected")
-    if got is not None:
-        return got
+    TypeError. Made on a short input (a stand-in home copy, short lane evidence) it is kept on the short side
+    (_layer_memo)."""
+    return _layer_memo(feats, "_width_rejected", lambda: _width_rejected_made(feats))
+
+
+def _width_rejected_made(feats):
+    """width_rejected made (not remembered)."""
     n = len(feats)
     wt = feats.rules.get("width")
     nw = len(wt.feature) if wt is not None else 0
     out = (np.zeros(nw, bool), np.zeros(n, bool))
     ow = feats.attrs.get("osm_width")
     if not n or (not nw and ow is None) or not WIDTH_REPAIR_ON:
-        feats.__dict__["_width_rejected"] = out
         return out
     import fast
     import mapgeom
@@ -4119,20 +4121,19 @@ def width_rejected(feats):
     # float / str / numpy scalars, the width rule a mapgeom.RuleTable; anything else TypeError)
     if nw and type(wt) is not mapgeom.RuleTable:
         raise TypeError(f"width_rejected: a {type(wt).__name__} width rule (the road layer contract: RuleTable)")
-    out = fast._ef.width_rejected(
+    return fast._ef.width_rejected(
         feats, n, list(STYLE), feats.attrs, lambda: _rule_cols(feats.rules.get("oneway"), n)[0],
         lambda: roadlanes.links(feats), _road_rules, wt if nw else None, nw, ow,
         lambda: _osm_values(feats, "width", None, None), float(WIDTH_PLATFORM_X), _lane_evidence, home_copy)
-    feats.__dict__["_width_rejected"] = out
-    return out
 
 
 def width_table(feats):
     """The layer's width rule table without the rows width_rejected takes out (the table itself where none).
-    Remembered on feats."""
-    got = feats.__dict__.get("_width_table")
-    if got is not None:
-        return got
+    Remembered on feats (_layer_memo: one made on a short width_rejected kept on the short side)."""
+    return _layer_memo(feats, "_width_table", lambda: _width_table_made(feats))
+
+
+def _width_table_made(feats):
     wt = feats.rules.get("width")
     if wt is not None and len(wt.feature):
         bad = width_rejected(feats)[0]
@@ -4141,7 +4142,6 @@ def width_table(feats):
             keep = ~bad
             wt = mapgeom.RuleTable(np.asarray(wt.feature)[keep], np.asarray(wt.value)[keep],
                                    np.asarray(wt.start)[keep], np.asarray(wt.end)[keep])
-    feats.__dict__["_width_table"] = wt
     return wt
 
 
