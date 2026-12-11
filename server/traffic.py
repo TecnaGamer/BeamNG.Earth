@@ -13,6 +13,7 @@ import math
 import dnp
 
 SAMPLE_RADIUS_M = 750.0
+PROX_SCALE_M = 25.0
 SERVER_TARGET_MAX = 999  # Lua applies the actual user's native traffic limit after receiving the graph.
 MAJOR_CLASSES = {"motorway", "trunk", "primary"}
 LOCAL_CLASSES = {"residential", "unclassified", "living_street", "service", "tertiary", "secondary"}
@@ -114,8 +115,110 @@ def is_divided_road(road_class, median_m=0.0, link=False, oneway=False):
     return cls in {"trunk", "primary", "secondary", "tertiary"} and float(median_m or 0) > 0.0
 
 
+ROAD_CLASS_MULTIPLIERS = {
+    "motorway": 2.0,
+    "trunk": 1.6,
+    "primary": 1.3,
+    "secondary": 1.0,
+    "tertiary": 0.75,
+    "residential": 0.40,
+    "unclassified": 0.40,
+    "living_street": 0.15,
+    "service": 0.10,
+    "track": 0.02,
+}
+
+
+def road_multiplier(road_class="unknown", lanes=None, divided=False, link=False):
+    """Capacity multiplier based on road functional classification, lane count, link status, and divided status."""
+    cls = str(road_class or "unknown").lower()
+    if bool(link) or cls.endswith("_link"):
+        return 1.0
+    if cls not in ROAD_CLASS_MULTIPLIERS:
+        return 2.0 if bool(divided) else 1.0
+
+    base = ROAD_CLASS_MULTIPLIERS[cls]
+    try:
+        lane_count = float(lanes) if lanes is not None and not math.isnan(float(lanes)) else None
+    except (ValueError, TypeError):
+        lane_count = None
+
+    if lane_count is not None and lane_count > 0:
+        # Sublinear scaling relative to a standard 2-lane carriageway.
+        lane_factor = math.sqrt(max(0.5, lane_count) / 2.0)
+        mult = base * lane_factor
+    else:
+        mult = base
+
+    if divided and mult < 1.8 and cls in {"trunk", "primary", "secondary"}:
+        mult = max(mult, 1.8 if cls in {"trunk", "primary"} else 1.5)
+
+    return max(0.01, mult)
+
+
+def _parse_lanes(lanes):
+    if lanes is None:
+        return None
+    try:
+        val = float(lanes)
+        if not math.isnan(val) and val > 0:
+            return int(round(val))
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def aggregate_roads(nearby_roads):
+    """Deterministically aggregate capacity multiplier and dominant road metadata across eligible nearby roads."""
+    if not nearby_roads:
+        return None
+    ordered = sorted(
+        nearby_roads,
+        key=lambda r: (
+            str(r.get("id", "")),
+            float(r.get("distanceM", 0.0)),
+            float(r.get("lengthM", 0.0)),
+            str(r.get("roadClass", "unknown")),
+        ),
+    )
+    weights = []
+    weighted_mults = []
+    best = None
+    best_w = -1.0
+    for r in ordered:
+        d = max(0.0, float(r.get("distanceM", 0.0)))
+        length = max(1.0, float(r.get("lengthM", 0.0)))
+        cls = str(r.get("roadClass") or "unknown")
+        lanes = r.get("lanes")
+        link = bool(r.get("link", False)) or cls.lower().endswith("_link")
+        divided = bool(r.get("divided", False)) and not link
+        mult = road_multiplier(cls, lanes=lanes, divided=divided, link=link)
+        prox = 1.0 / (1.0 + dnp.sq(d / PROX_SCALE_M))
+        w = prox * length * mult
+        weights.append(w)
+        weighted_mults.append(w * mult)
+        if w > best_w:
+            best_w = w
+            best = {
+                "roadClass": cls,
+                "lanes": lanes,
+                "divided": divided,
+                "link": link,
+            }
+    total_w = math.fsum(weights)
+    if total_w <= 0.0 or best is None:
+        return None
+    return {
+        "multiplier": math.fsum(weighted_mults) / total_w,
+        "roadClass": best["roadClass"],
+        "lanes": best["lanes"],
+        "divided": best["divided"],
+        "link": best["link"],
+    }
+
+
 def calculate(total_m, urban_m, major_m, local_m, settlement=None, road_class="unknown", divided=False,
-              sample_radius_m=SAMPLE_RADIUS_M, max_traffic=15):
+              sample_radius_m=SAMPLE_RADIUS_M, max_traffic=15, lanes=None, link=False, nearby_roads=None):
     """Build a JSON-safe diagnostic profile and floating desired vehicle population."""
     radius = max(1.0, float(sample_radius_m))
     total = max(0.0, float(total_m))
@@ -147,13 +250,29 @@ def calculate(total_m, urban_m, major_m, local_m, settlement=None, road_class="u
         city_core = cap * smoothstep((density - 7.5) / 3.5)
         nearby = max(nearby, city_core)
     target = max(proximity, nearby)
-    multiplier = 2.0 if bool(divided) else 1.0
+
+    agg = aggregate_roads(nearby_roads) if nearby_roads else None
+    if agg is not None:
+        road_class = agg["roadClass"]
+        lanes = agg["lanes"]
+        divided = agg["divided"]
+        link = agg["link"]
+        multiplier = agg["multiplier"]
+    else:
+        if bool(link) or str(road_class or "").lower().endswith("_link"):
+            link = True
+            divided = False
+        multiplier = road_multiplier(road_class, lanes=lanes, divided=divided, link=link)
+
     target = min(float(cap), target * multiplier)
 
     if place:
         source = "Natural-Earth-populated-places+mapped-roads"
     else:
         source = "mapped-roads-fallback"
+
+    resolved_lanes = _parse_lanes(lanes)
+
     return {
         "band": band,
         "distanceKm": round(distance_km, 2) if distance_km is not None else None,
@@ -163,6 +282,8 @@ def calculate(total_m, urban_m, major_m, local_m, settlement=None, road_class="u
         "settlementLat": float(place["lat"]) if place and place.get("lat") is not None else None,
         "settlementLon": float(place["lon"]) if place and place.get("lon") is not None else None,
         "roadClass": str(road_class or "unknown"),
+        "roadLanes": resolved_lanes,
+        "roadLink": bool(link),
         "carriageway": "freeway" if divided and str(road_class) == "motorway" else
                        ("dual-carriageway" if divided else "single-carriageway"),
         "divided": bool(divided),
@@ -174,7 +295,7 @@ def calculate(total_m, urban_m, major_m, local_m, settlement=None, road_class="u
         "sampleAreaKm2": round(area, 3),
         "settlementTarget": round(proximity, 3),
         "localTarget": round(nearby, 3),
-        "roadMultiplier": multiplier,
+        "roadMultiplier": round(multiplier, 3),
         "target": round(target, 3),
         "source": source,
     }
