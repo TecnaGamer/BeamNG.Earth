@@ -34,6 +34,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Railway level crossings, overhead line masts (with catenary switched on) and German signposts that OpenStreetMap maps should now also appear in busy road areas where a motorway or main road changes its number of lanes; such areas lost them before. Roads and railways near them are built again once after the update. Not seen in a game yet; found in a code review.
 
 ### Behind the scenes
+- Road and lane data cached by earlier versions is rebuilt once after this update, and road and lane data from earlier versions should no longer be mixed with the new data. Not seen in a game yet; found in a code review.
 - Several parts of the world server and the mod now do less work for the same result (thanks wyo-backroads): the road-piece load order, sign placement context, sidewalk frontage checks, closed tile shells, distant building detail meshes, the tree and parked-car updates, the in-game profile sample and the texture installer. The sign placement context, sidewalk frontage checks, closed tile shells and distant building detail meshes are checked against the old code on generated cases and give the same output there; the other parts are not compared that way. The world server's helper processes may also free their cached photos and map inputs when memory runs low. How much time this saves in a game is not yet measured.
 - A diagnostic that is only active under BNGE_JOBTRACE should now report when road data that was incomplete is reused for a later result. It changes nothing in the world.
 

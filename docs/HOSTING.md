@@ -618,8 +618,10 @@ d<FORMAT>/<vkey>/12/<x>/<y>.<h>.bngd    one zoom-12 block (4 x 4 cells, about 8 
 ```
 
 `<vkey>` is a SHA-256 of everything that changes the output besides the place: the plan and fact formats, the build
-switches and the map data versions. Every release has a new `<vkey>`, so a player only ever matches archives built
-for exactly their version.
+switches and the map data versions. It does not change with every release: a release that leaves those inputs alone
+keeps the same `<vkey>`, so its archives still match. `FACTS_FORMAT` (`server/roads.py`) is bumped in the same commit
+as any change to the road items the server stores, which gives a new `<vkey>`; a player only matches archives built
+for exactly their formats, switches and data versions.
 
 The weekly datasets (OSM rail tags, lane tags and stations from the data repo) are **not** part of `<vkey>`.
 Instead, each item's key ends in a digest of what the cells round it read of the rail and lane tags. The block also

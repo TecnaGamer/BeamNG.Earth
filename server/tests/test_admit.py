@@ -49,7 +49,7 @@ GOLDEN_WHOLE = "5ed120dc34166c3301ebc2698f47d0f03b0cad14caa049768b5bddf845c3cc6a
 GOLDEN_BYPASS = "01dd9e01c2243dd79a83c2159906811234de625e3f3a35b33e2d735cdce2c16e"
 GOLDEN_STANDIN = "9ecc3310c85609b4ee666ff2b33e30d3496ad566943d0c0222c44b93eab733c4"
 # The cellfacts key of CID (switches pinned to "s"), as dev computes it: the code_key move does not reach it.
-GOLDEN_FACTS_KEY = "9d9f20a69c93ff556e7f59e97650bc627c635c99"
+GOLDEN_FACTS_KEY = "85905a4e8275de15507278fb127b108542c9736d"
 
 
 def own_layer():
@@ -570,9 +570,9 @@ class Guards(Base):
                 self.assertNotEqual(hashlib.sha256(data).hexdigest(), GOLDEN_STANDIN)
 
     def test_golden_facts_key(self):
-        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 34, the switches), the
+        """code_key_change_is_the_expected_one: the cellfacts key is the format key (FACTS_FORMAT 35, the switches), the
         same as dev's whatever the code key; the code key's closure holds admit.py."""
-        self.assertEqual(roads.FACTS_FORMAT, 34)
+        self.assertEqual(roads.FACTS_FORMAT, 35)
         old_sw, old_code = list(revisit._switches), list(revisit._code)
         try:
             revisit._switches[:] = ["s", "s"]
