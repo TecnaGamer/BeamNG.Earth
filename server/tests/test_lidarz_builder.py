@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 
@@ -141,6 +143,66 @@ class BuilderInputsTest(unittest.TestCase):
         res, left = self.worker(rz, os.path.dirname(os.path.dirname(rz.dir)))
         self.assertEqual(left, [])
         self.assertIn("Refused", res["cells"][0].get("error", ""), res["cells"][0])
+
+    def stand_in_once(self, rz, shift):
+        """rz's DEM reads: the first one a marked stand-in (a fault in this thread, heights + shift), then the tile
+        recovered (the real heights, no fault)."""
+        real = rz._dem_raw
+        hit = [0]
+
+        def dem_raw(la, lo):
+            hit[0] += 1
+            got = real(la, lo)
+            if hit[0] == 1:
+                revisit.fault(here=True)
+                return np.asarray(got, np.float64) + shift
+            return got
+        rz._dem_raw = dem_raw
+        return hit
+
+    def test_builder_rebuilds_after_a_faulted_replay_once_the_dem_recovers(self):
+        """Codex r1 P2: a record made before; its reuse check (record_ok's DEM replay) reads a stand-in tile (a fault,
+        other heights), the tile recovers and the fresh measure is clean: the failed reuse check is discarded and the
+        clean record written (before: record_for's since was from before the replay, so the clean measure was
+        Refused and the old work record stayed)."""
+        rz = self.rz()
+        cache = os.path.dirname(os.path.dirname(rz.dir))
+        res, left = self.worker(rz, cache)
+        row = res["cells"][0]
+        self.assertTrue(row.get("made"), row)
+        with open(row["path"], "rb") as f:
+            clean = f.read()
+        os.utime(row["path"], (1, 1))       # (a rewrite moves its mtime)
+        hit = self.stand_in_once(rz, 1.0)
+        res, left = self.worker(rz, cache)
+        row = res["cells"][0]
+        self.assertGreater(hit[0], 1, "(the replay read the stand-in, the measure the recovered tile)")
+        self.assertNotIn("error", row, row)
+        self.assertTrue(row.get("made"), "the failed reuse check discarded, the cell measured again")
+        self.assertEqual(len(left), 1)
+        self.assertNotEqual(os.stat(row["path"]).st_mtime, 1, "the clean replacement written")
+        with open(row["path"], "rb") as f:
+            self.assertEqual(f.read(), clean, "the clean record, byte for byte")
+
+    def test_builder_does_not_reuse_on_a_faulted_replay_with_the_same_heights(self):
+        """A replay that faulted is not trusted even when its digest matches: the cell is measured again."""
+        rz = self.rz()
+        cache = os.path.dirname(os.path.dirname(rz.dir))
+        self.worker(rz, cache)
+        self.stand_in_once(rz, 0.0)
+        res, left = self.worker(rz, cache)
+        row = res["cells"][0]
+        self.assertNotIn("error", row, row)
+        self.assertTrue(row.get("made"), "a faulted replay is no reuse")
+
+    def test_builder_reuses_a_record_on_a_clean_replay(self):
+        rz = self.rz()
+        cache = os.path.dirname(os.path.dirname(rz.dir))
+        self.worker(rz, cache)
+        res, left = self.worker(rz, cache)
+        row = res["cells"][0]
+        self.assertNotIn("error", row, row)
+        self.assertIs(row.get("made"), False, "same inputs, same DEM, clean replay: reused")
 
     # --- T2: keyed and measured along the same inputs -----------------------------------------------------------------
     def test_record_for_keys_and_measures_the_same_inputs(self):
