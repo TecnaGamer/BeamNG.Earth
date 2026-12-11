@@ -400,6 +400,32 @@ class RailsCap(Base):
                 counts.append(len(f.__dict__["_roadsys_rails_xy"]))
         self.assertEqual(counts, [1, 2, 3, 4, 5, 6, 7, 8, 1, 2])
 
+    def test_hit_made_after_a_concurrent_trim_keeps_the_cap(self):
+        """tq491: a call that saw a hit, its entry dropped by another thread's trim before the make, inserts it with
+        the others (here 9 more arrived meanwhile): the post-insert trim runs for it too."""
+        import roadsys
+        import geodesy
+        import roads
+        f = ramp()
+        rail = [np.array([[2.0, 1.0], [2.001, 1.001]])]
+        frame = geodesy.EnuFrame(1.0, 2.0)
+        fk = roadsys._frame_key(frame)
+        f.__dict__["_roadsys_rails_xy"] = {fk: [], **{("o", i): [] for i in range(3)}}
+        real = roads._layer_memo_keyed
+
+        def racing(feats, name, key, make):
+            memo = feats.__dict__["_roadsys_rails_xy"]
+            memo.pop(fk, None)                       # (the other thread's trim)
+            for i in range(10):
+                memo[("n", i)] = []                  # (and its own inserts)
+            return real(feats, name, key, make)
+        with mock.patch.object(roadsys, "_ceil_rails", lambda feats: rail), \
+                mock.patch.object(roads, "_layer_memo_keyed", racing):
+            with revisit.scope():
+                roadsys._rails_in(f, frame)
+        self.assertLessEqual(len(f.__dict__["_roadsys_rails_xy"]), 9)
+        self.assertIn(fk, f.__dict__["_roadsys_rails_xy"])
+
     def test_short_hit_keeps_clean_memo(self):
         import roadsys
         f = ramp()

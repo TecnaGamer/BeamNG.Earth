@@ -2098,7 +2098,10 @@ def _rails_in(feats, frame):
                 for k in old:
                     fa.pop(k, None)
 
+    ran = []
+
     def make():
+        ran.append(1)
         got = []
         for ll in _ceil_rails(feats):
             e, nn, _u = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], np.zeros(len(ll)))
@@ -2108,8 +2111,9 @@ def _rails_in(feats, frame):
         return got
     got = roads._layer_memo_keyed(feats, "_roadsys_rails_xy", fk, make)
     # (the cap holds after the insert too: concurrent misses each passed the trim above before any inserted; all but
-    # the frame just made go, a dropped one is made again, with its fault again)
-    if not miss:
+    # the frame just made go, a dropped one is made again, with its fault again; also a call that saw a hit and made
+    # the entry anyway, another thread's trim having dropped it in between: tq491)
+    if not (miss or ran):
         return got
     memo = st.get("_roadsys_rails_xy")
     if memo is not None and len(memo) > 8:
