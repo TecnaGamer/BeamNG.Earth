@@ -378,7 +378,12 @@ class StoreClosure(Base):
 class ShortSideLiterals(unittest.TestCase):
     """r2 2.1 / r3 3.1: "_faulty" is read and written only by the short-side helpers (and popped by roadlanes'
     invalidate); the three old row keys no longer exist on a layer (roadlanes' pop list only)."""
-    ALLOWED = {"_faulty": {("roads.py", "_short_get"), ("roads.py", "_short_put"), ("roadlanes.py", "invalidate")},
+    ALLOWED = {"_faulty": {("roads.py", "_short_get"), ("roads.py", "_short_put"), ("roadlanes.py", "invalidate"),
+                           # (the helpers C1+ / C2a / tq487 / tq491 added over the same short side: each one the only
+                           # reader / writer of its own entry, none a second path to a clean publish)
+                           ("roads.py", "_short_rows_entry"), ("roads.py", "_short_rows_get"),
+                           ("roads.py", "_raw_memo"), ("roads.py", "_structure_pair"), ("roads.py", "_level_twin"),
+                           ("roadsys.py", "_rails_in"), ("speedsigns.py", "_cell_rows")},
                "_raw_level_ranges": {("roadlanes.py", "invalidate")},
                "_rule_level_ranges": {("roadlanes.py", "invalidate")},
                "_level_ranges": {("roadlanes.py", "invalidate")}}
