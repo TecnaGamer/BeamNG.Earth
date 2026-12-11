@@ -1781,6 +1781,9 @@ function M.update(gov, dt, cam, player, urgentImports)
   local imported = false
   if slowWait > 0 then slowWait = slowWait - 1 end
   while slowWait == 0 or urgentImports or rebaseFill do
+    -- (a blocked frame (heavy/quiet) refuses every unit: leave the loop before the material step - its
+    -- satmat.ref runs without a try when the material already exists)
+    if gov and (gov.blocked or (gov.isHeavyFrame and gov:isHeavyFrame())) then break end
     local inst, main = peekImport(cam, gov)
     if not inst or (slowWait > 0 and not main) then break end
     if inst.material and not inst.mat and not inst.matFailed then

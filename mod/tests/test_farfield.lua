@@ -678,6 +678,27 @@ do
     T.check(farfield._pending(key(-2, 2, 0)).loaded and not farfield._pending(key(-2, 40, 0)).loaded,
       'one material + one mesh: the nearer textured tile spawns, the farther mesh-only tile waits')
   end
+  -- a blocked (busy/heavy) frame exits the import loop before material handling: a queued textured tile whose
+  -- material already exists is not ref'd there (satmat.ref runs without a gov try when the material exists)
+  do
+    farfield.setNearVisual('mesh')
+    farfield.switchAnchor(55, false, { cx = 100000, cy = 0 })
+    local satmat = require('beamngEarth/satmat')
+    local okc = pcall(satmat.create, 'bngEarthFar_busy55', '/temp/beamngEarth/t/busy55.dds', nil)
+    T.check(okc and satmat.exists('bngEarthFar_busy55'), 'setup: the material exists already')
+    local tB = tile(55, -2, 3, 0)
+    tB.material, tB.texture = 'bngEarthFar_busy55', '/temp/beamngEarth/t/busy55.dds'
+    farfield.onTile(tB)
+    local pB = farfield._pending(key(-2, 3, 0))
+    local refs0 = satmat.refs('bngEarthFar_busy55')
+    T.check(pB and not pB.loaded and pB.mat == nil, 'setup: the tile queued, not refd yet')
+    local blocked = setmetatable({ blocked = true, try = function() return false end }, { __index = free })
+    farfield.update(blocked, DT, camN)                   -- busy frame (heavy/quiet: every unit refused)
+    T.check(pB.mat == nil and satmat.refs('bngEarthFar_busy55') == refs0 and not pB.loaded,
+      'busy frame: the loop exits before material handling - no satmat.ref, no spawn')
+    farfield.update(free, DT, camN)
+    T.check(pB.loaded and pB.mat == 'bngEarthFar_busy55', 'the next unblocked frame refs and imports it')
+  end
   -- ... and what is on screen first: behind the camera a tile counts VIEW_PENALTY times as far
   farfield.setNearVisual('mesh')
   farfield.switchAnchor(51, false, { cx = 100000, cy = 0 })

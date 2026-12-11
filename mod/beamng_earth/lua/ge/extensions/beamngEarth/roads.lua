@@ -236,6 +236,9 @@ M.RELOAD_WAIT_FRAMES = 3
 M.RELOAD_HEAVY_WAIT_FRAMES = 60
 local reloadWaits = 0
 local reloadHeavyFrames = 0    -- frames the current heavy-slot request for a rebuild has been pending
+-- (the heavy wait hitting its cap arms the inline fallback until the rebuild runs; kept on M, not a local:
+-- M.update is at LuaJIT's 60-upvalue cap, one more file-scope local it references and the file fails to load)
+M._reloadFallback = false
 
 local newColliders = {}    -- { id, walkQ entry } of the colliders made since the last reloadCollision
 local extBoxes = {}        -- boxes { x0, y0, z0, x1, y1, z1 } round other modules' colliders made since the last rebuild
@@ -3128,12 +3131,15 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   local heavyReload = false
   M._sampleSpeed()
   local urgent0, due0 = reloadDecision()
-  if due0 and not urgent0 and gov.requestHeavy and not (gov.isHeavyFrame and gov:isHeavyFrame()) then
+  if due0 and not urgent0 and gov.requestHeavy and not (gov.isHeavyFrame and gov:isHeavyFrame()) and not M._reloadFallback then
     if reloadHeavyFrames < M.RELOAD_HEAVY_WAIT_FRAMES then
       reloadHeavyFrames = reloadHeavyFrames + 1
       heavyReload = gov:requestHeavy() and true or false
     else
-      reloadHeavyFrames = 0     -- the slot did not come: run inline at the end of update, a deadline must not wait
+      -- (the cap: the slot did not come in RELOAD_HEAVY_WAIT_FRAMES frames - arm the inline fallback and keep it
+      -- armed until the rebuild runs; do not ask again meanwhile)
+      M._reloadFallback = true
+      reloadHeavyFrames = 0
     end
   end
   if heavyReload or not due0 then reloadHeavyFrames = 0 end
@@ -3318,11 +3324,12 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
     reloadWaits = reloadWaits + 1
     due = false
   end
-  -- (a non-urgent rebuild whose heavy-slot request is pending does not also run inline: the room-for gate and
-  -- the first light frame would otherwise fire it long before the governor grants the slot (a 2 ms budget
-  -- needs ~20 frames). Urgent and swap-forced rebuilds still run inline at once. At the cap the request has
-  -- given up (reloadHeavyFrames == 0) and the inline path is free again.)
-  if due and not urgent and not swapForced and not heavyReload and reloadHeavyFrames > 0 then due = false end
+  -- (a non-urgent rebuild does not run inline while the heavy-slot path owns it: a request pending
+  -- (reloadHeavyFrames > 0) defers it, and one that only became due this frame (it was not due at the frame's
+  -- start, so no request is pending) stays pending for next frame's request at the top. Urgent and swap-forced
+  -- rebuilds still run inline at once; the cap fallback (M._reloadFallback, armed at the wait cap) keeps the
+  -- inline path open until the rebuild runs - a deadline must not wait.)
+  if due and not urgent and not swapForced and not heavyReload and gov.requestHeavy and not M._reloadFallback then due = false end
   -- a committed generation swap: its skins' collision rebuilt as soon as the terrain swap's quiet frames are
   -- over, whatever else would wait (the car is held until it is in effect: swapgen.lua)
   local swapWait = swapState ~= nil and swapState.committed == true
@@ -3330,7 +3337,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
   if swapWait and swapState.reloaded then swapState.frames = swapState.frames + 1 end
   if swapBack and swapBack.reloaded then swapBack.frames = swapBack.frames + 1 end        -- (a rollback's: swapUndo)
   if due then
-    reloadWaits, reloadHeavyFrames = 0, 0
+    reloadWaits, reloadHeavyFrames = 0, 0; M._reloadFallback = false
     local t0 = now()
     logReload(holdActive and 'hold' or urgent and 'urgent' or heavyReload and 'heavy'
       or (collisionDirty and sinceReload() > M.RELOAD_EVERY_S * 1000) and 'due' or 'deletes')
@@ -4041,7 +4048,7 @@ function M.clear()
   M._resetBuildings()
   deleteQ = {}
   walkQ, parked = {}, {}
-  reloadHeavyFrames = 0
+  reloadHeavyFrames = 0; M._reloadFallback = false
   if collisionDirty then be:reloadCollision(); M.collisionRebuilt() end
 end
 
@@ -4071,7 +4078,7 @@ function M.reset()
   held, parked, newColliders, swapQuiet = {}, {}, {}, nil     -- (walkQ entries of objects gone with the level)
   collisionDirty, deletesDirty, dirtyAt, extBoxes, farDeletes = false, false, {}, {}, {}
   M.clearLate()
-  reloadHeavyFrames = 0
+  reloadHeavyFrames = 0; M._reloadFallback = false
   behindState.dir, behindState.slowMs, behindState.x = nil, 0, nil
 end
 

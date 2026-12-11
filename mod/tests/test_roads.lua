@@ -1499,6 +1499,52 @@ do
       'a heavy frame (teleport): no second request, no second rebuild')
     roads.clear()
   end
+  -- newly due non-urgent rebuilds stay pending for next frame's heavy-slot request (no inline run in the frame
+  -- they became due), and the cap fallback stays armed until the rebuild runs (no re-request past the cap)
+  do
+    local waitH = roads.RELOAD_HEAVY_WAIT_FRAMES
+    roads.RELOAD_HEAVY_WAIT_FRAMES = 3
+    roads.clear()
+    S.calls.reloadCollision = 0
+    roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 0, 1e9     -- due as soon as dirty; never urgent
+    files['/t/nb.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_6_0.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 9, key = '6_0', path = '/t/nb.json', n = 1 }, 9)
+    local ng = { tries = 0, heavyCalls = 0, room = true }
+    function ng:try() self.tries = self.tries + 1; return true end
+    function ng:charge() end
+    function ng:chargeMotion() end
+    function ng:roomFor() return self.room end
+    function ng:requestHeavy() self.heavyCalls = self.heavyCalls + 1; return false end   -- never grants
+    upd(ng, 9)                                            -- the collider is made this frame; due at its end
+    T.check(S.calls.reloadCollision == 0 and ng.heavyCalls == 0,
+      "newly due: no inline rebuild in the frame it became due, no request yet (not due at the frame's start)")
+    upd(ng, 9)
+    T.check(ng.heavyCalls == 1 and S.calls.reloadCollision == 0,
+      'next frame: the heavy-slot request is made, the rebuild still pending')
+    upd(ng, 9); upd(ng, 9)
+    T.check(ng.heavyCalls == 3 and S.calls.reloadCollision == 0,
+      'pending to the cap: asked each frame, no inline run even on a light frame')
+    upd(ng, 9)                                            -- past the cap: the fallback arms, no new request
+    T.check(ng.heavyCalls == 3 and S.calls.reloadCollision == 1,
+      'at the cap: no more requests, the light frame runs the rebuild inline (fallback)')
+    -- the fallback stays armed until the rebuild runs: a second rebuild, cap reached while room-for denies -
+    -- no re-request past the cap, the inline run comes once the denial cap is passed
+    files['/t/nb2.json'] = '{ chunks = { }, walk = { shape = "/t/walks_9_6_1.cdae", pos = { 0, 0, 0 } } }'
+    roads.onTile({ anchorId = 9, key = '6_1', path = '/t/nb2.json', n = 1 }, 9)
+    upd(ng, 9)                                            -- made; newly due: pending, no inline run
+    T.check(S.calls.reloadCollision == 1 and ng.heavyCalls == 3, 'second rebuild newly due: pending, no request yet')
+    ng.room = false
+    upd(ng, 9)                                            -- first request for it, room denied
+    T.check(ng.heavyCalls == 4 and S.calls.reloadCollision == 1, 'second rebuild: first request, room denied')
+    upd(ng, 9); upd(ng, 9)                                -- requests to the cap, room denied each time
+    T.check(ng.heavyCalls == 6 and S.calls.reloadCollision == 1, 'asked to the cap, no room: no run yet')
+    upd(ng, 9)                                            -- cap: fallback armed, no re-request; denial cap passed
+    T.check(ng.heavyCalls == 6 and S.calls.reloadCollision == 2,
+      'cap fallback armed until the rebuild runs: no re-request past the cap, inline run once the denial cap passes')
+    roads.RELOAD_HEAVY_WAIT_FRAMES = waitH
+    roads.RELOAD_EVERY_S, roads.URGENT_GAP_S = 1e9, 1e9
+    roads.clear()
+  end
   -- with the real governor: once the request is pending, a light frame does not run the rebuild inline; the
   -- slot is granted (or the cap passes) and exactly one rebuild runs, never two in a frame
   do
