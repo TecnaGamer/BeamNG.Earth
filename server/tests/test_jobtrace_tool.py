@@ -70,6 +70,21 @@ class JobTraceToolTest(unittest.TestCase):
         self.assertEqual(a["plan_claims_unplanned"], 0)
         self.assertEqual(a["totals"]["hosts"]["tiles.example.org"]["bytes"], 1000)
 
+    def test_unsent_requests_are_not_failures(self):
+        """tq511: a request refused before it was sent (Offline: a disk-only worker; Deferred: dropped, not queued) is
+        counted apart; only a request that went out and failed is a failure (a 404 NotFound included)."""
+        recs = scenario()
+        h = dict(host="tiles.example.org", kind="demand", s=0.0002, ok=False, bytes=None)
+        recs += [rec("net", 201, 7.1, 10, status="Offline", **h), rec("net", 201, 7.2, 11, status="Offline", **h),
+                 rec("net", 201, 7.3, 12, status="Deferred", **h), rec("net", 201, 7.4, 13, status="NotFound", **h),
+                 rec("net", 201, 7.5, 14, status="Timeout", **h)]
+        v = jt.analyse(sorted(recs, key=lambda r: r["t"]))["totals"]["hosts"]["tiles.example.org"]
+        self.assertEqual((v["n"], v["fail"], v["unsent"]), (6, 2, 3))
+        buf = io.StringIO()
+        jt._print("r", jt.analyse(sorted(recs, key=lambda r: r["t"])), buf)
+        self.assertIn("host tiles.example.org: 6 requests", buf.getvalue())
+        self.assertIn("2 failed, 3 not sent (Offline/Deferred)", buf.getvalue())
+
     def test_missing_job_fails(self):
         a = jt.analyse(sorted(scenario(with_job=False), key=lambda r: r["t"]))
         self.assertFalse(a["reconciled"])

@@ -343,7 +343,7 @@ def totals(recs, slot_rows):
     procs = {}
     jobs = collections.defaultdict(lambda: {"n": 0, "wall": 0.0, "cpu": 0.0, "parked": 0.0, "fail": 0})
     plans = {"n": 0, "whole": 0, "short": collections.Counter(), "wall": 0.0, "cpu": 0.0}
-    hosts = collections.defaultdict(lambda: {"n": 0, "s": 0.0, "bytes": 0, "fail": 0})
+    hosts = collections.defaultdict(lambda: {"n": 0, "s": 0.0, "bytes": 0, "fail": 0, "unsent": 0})
     geo = {"n": 0, "short": 0, "none": 0, "queue_s": 0.0, "wall_s": 0.0, "stale": 0, "swap": 0, "late": 0,
            "short_parts": collections.Counter()}
     inval = collections.Counter()
@@ -378,7 +378,10 @@ def totals(recs, slot_rows):
             h["n"] += 1
             h["s"] += float(r.get("s") or 0.0)
             h["bytes"] += int(r.get("bytes") or 0)
-            h["fail"] += not r.get("ok")
+            # (tq511: Offline = a disk-only worker's refusal, Deferred = dropped, not queued: no request went out)
+            unsent = not r.get("ok") and r.get("status") in ("Offline", "Deferred")
+            h["unsent"] += unsent
+            h["fail"] += not r.get("ok") and not unsent
         elif ev == "roadgeo":
             geo["n"] += 1
             geo["short"] += bool(r.get("short"))
@@ -817,7 +820,8 @@ def _print(run, a, out=sys.stdout):
     if g["short_parts"]:
         w(f"    short geotiles by part (e exact, c content, s skin): {g['short_parts']}\n")
     for h, v in list(t["hosts"].items())[:15]:
-        w(f"  host {h}: {v['n']} requests, {v['s']:.1f} s, {v['bytes'] / 1e6:.1f} MB, {v['fail']} failed\n")
+        w(f"  host {h}: {v['n']} requests, {v['s']:.1f} s, {v['bytes'] / 1e6:.1f} MB, {v['fail']} failed"
+          + (f", {v['unsent']} not sent (Offline/Deferred)" if v["unsent"] else "") + "\n")
     li = t["lidar"]
     if li["outcome"]:
         w(f"  lidar cells: {li['outcome']}; cdn {li['cdn']}; kept {li['kept']}; disk {li['disk']}\n")
