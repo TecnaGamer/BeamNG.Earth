@@ -711,6 +711,28 @@ do
     farfield.update(free, DT, camN)
     T.check(farfield._pending(key(-2, 4, 0)).loaded, 'a finite camera next frame imports the tile')
   end
+  -- the ranking's cost on a frame that imports nothing: 400 tiles queued in strictly decreasing camera distance
+  -- (the insertion sort's worst case: every new tile is the nearest so far and shifts the whole kept list).
+  -- Kept 16: 0+1+..+15 = 120 shifts filling the list, then 15 for each of the other 384 tiles = 5,880 (kept 64:
+  -- 2,016 + 336*63 = 23,184); the order stays right: the next frame's two imports are the two nearest
+  do
+    farfield.setNearVisual('mesh')
+    farfield.switchAnchor(57, false, { cx = 100000, cy = 0 })
+    for i = 400, 1, -1 do farfield.onTile(tile(57, -2, i, 0)) end   -- 64 m tiles along +x, farthest first
+    local camE = { x = 0, y = 0, z = 100, fx = 1, fy = 0, fz = 0, fovDeg = 60 }   -- facing them: no cone penalty
+    local refuse = setmetatable({ try = function() return false end }, { __index = free })
+    local s0, b0 = farfield._pickShifts(), farfield._pickBuilds()
+    farfield.update(refuse, DT, camE)                    -- unblocked, but the first import is refused
+    T.check(farfield.PICK_KEEP == 16 and farfield._pickBuilds() == b0 + 1,
+      'zero-import frame: one scan, PICK_KEEP 16')
+    T.check(farfield._pickShifts() - s0 == 5880,
+      'reverse-ordered 400-tile queue: 5,880 insertion shifts (' .. (farfield._pickShifts() - s0) .. ')')
+    T.check(not farfield._pending(key(-2, 1, 0)).loaded, 'nothing imported on the refused frame')
+    twoImports.n = 0
+    farfield.update(twoImports, DT, camE)
+    T.check(farfield._pending(key(-2, 1, 0)).loaded and farfield._pending(key(-2, 2, 0)).loaded
+      and not farfield._pending(key(-2, 3, 0)).loaded, 'the next frame imports the two nearest of the 400')
+  end
   -- ... and what is on screen first: behind the camera a tile counts VIEW_PENALTY times as far
   farfield.setNearVisual('mesh')
   farfield.switchAnchor(51, false, { cx = 100000, cy = 0 })

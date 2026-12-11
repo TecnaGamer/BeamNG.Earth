@@ -1545,9 +1545,13 @@ end
 -- them a frame, on top of the imports themselves. The candidate storage (pickD/pickInst) is reused across
 -- scans: no tables are allocated per frame, and a blocked frame (heavy/quiet: the governor refuses every
 -- unit) skips the scan entirely - the queue head is returned unranked, the caller's first try breaks.
-M.PICK_KEEP = 64
+-- PICK_KEEP 16, not 64: the insertion sort's worst case (a queue in reverse camera order) is n*(K-1) shifts a
+-- scan, paid also by a frame that then imports nothing - 400 tiles: ~5.9k shifts at 16, ~23k at 64. A frame
+-- importing more than 16 tiles rescans (the kept list runs out), still far below the old rescan per import.
+M.PICK_KEEP = 16
 local pickD, pickInst, pickN, pickPos, pickFrame = {}, {}, 0, 1, -1
 local pickBuilds = 0          -- scans done (M._pickBuilds: diagnostics/tests - one per frame at most)
+local pickShifts = 0          -- insertion-sort moves, all scans (M._pickShifts: tests - the cost bound)
 local function buildPick(cam)
   pickN, pickPos, pickFrame = 0, 1, frameN
   pickBuilds = pickBuilds + 1
@@ -1576,6 +1580,7 @@ local function buildPick(cam)
           pickD[p], pickInst[p] = pickD[p - 1], pickInst[p - 1]
           p = p - 1
         end
+        pickShifts = pickShifts + (pickN - p)
         pickD[p], pickInst[p] = d, inst
       end
     end
@@ -1583,6 +1588,7 @@ local function buildPick(cam)
 end
 
 function M._pickBuilds() return pickBuilds end
+function M._pickShifts() return pickShifts end
 
 local function popPick()
   while pickPos <= pickN do
