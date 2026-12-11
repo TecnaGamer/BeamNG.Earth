@@ -354,6 +354,39 @@ class ChainTest(ImageryCase):
         rgb, used = self.render(FakeNet(self.tmp.name, serve, tone=0.0))
         self.assertEqual(set(used), {"s2other"})
 
+    def test_memory_shed_keeps_rendered_pixels_and_disk_cache(self):
+        im = FakeNet(self.tmp.name, self.tile, chain=(standins.ALT,), tone=0.0)
+        first = self.render(im)
+        count = len(im.requests)
+        self.assertTrue(im._lru and im._fin and im._fin_rgb)
+        im.clear_memory()
+        self.assertFalse(im._lru or im._fin or im._fin_rgb)
+        self.assertEqual(im._fin_bytes, 0)
+        second = self.render(im)
+        np.testing.assert_array_equal(first[0], second[0])
+        self.assertEqual(first[1], second[1])
+        self.assertEqual(count, len(im.requests))
+        self.assertGreater(im.stats_snapshot().get("finished:disk", 0), 0)
+
+    def test_memory_shed_during_a_batch_keeps_the_selected_overzoom(self):
+        im = FakeNet(self.tmp.name, self.tile, chain=(standins.ALT, "eox2016"))
+        overview, fallback = im.chain
+        parent = overview, 10, 250, 280
+        child = overview, 11, 501, 560
+        other = fallback, 11, 501, 560
+        im.tiles([parent])
+        expected = imagery._overzoom(im._lru[parent], child, 1).rgb
+        result = im._result
+
+        def shed_before_result(*args):
+            im.clear_memory()
+            return result(*args)
+
+        with im.quick(), mock.patch.object(im, "_result", side_effect=shed_before_result):
+            tiles = im.tiles([child, other])
+        self.assertIsNotNone(tiles[other])
+        np.testing.assert_array_equal(tiles[child].rgb, expected)
+
     def test_all_unreachable_raises(self):
         def serve(*a):
             raise OSError("network down")

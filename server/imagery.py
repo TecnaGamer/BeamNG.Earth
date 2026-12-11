@@ -717,6 +717,14 @@ class Imagery:
         self.stats = {}                     # counters ("usgs:net", "eox2016:404", ...), and fetch times
         self.fetch_ms = []                  # network fetch latencies (ms), for the log / measurements
 
+    def clear_memory(self):
+        """Release source pixels and finished textures, keeping their disk files and in-flight work."""
+        with self._lock:
+            self._lru.clear()
+            self._fin.clear()
+            self._fin_rgb.clear()
+            self._fin_bytes = 0
+
     def attribution(self):
         """Attribution line for the sources in use (with --colormatch, its reference layers too:
         their data shape the USGS colours even where they are not in the chain)."""
@@ -1274,7 +1282,7 @@ class Imagery:
         last = self.chain[-1] if self.chain else None
         probes = {k: self._probe_key(k) for k in keys}
         known = self.tiles({p for p in probes.values() if p is not None}, kind) if any(probes.values()) else {}
-        out, futs, over = {}, {}, {}
+        out, futs, over, ancestors = {}, {}, {}, {}
         with self._lock:
             for k in keys:
                 if probes[k] is not None and not self._covered(known[probes[k]]):
@@ -1288,8 +1296,13 @@ class Imagery:
                     anc = self._quick_ancestor(k) if quick and not k[0].lazy else None
                     if anc is not None:
                         over[k] = anc
-                        if anc[0] not in self._lru:
+                        a = self._lru.get(anc[0])
+                        if a is None:
                             futs.setdefault(anc[0], self._future(anc[0], kind))
+                        else:
+                            # Keep this source tile while the other requests finish. Cache eviction or a
+                            # memory shed can remove it from the LRU before the overzoom uses it.
+                            ancestors[anc[0]] = a
                     else:
                         out[k] = None               # not fetched (warm() does, ahead): the next source now
                 else:
@@ -1307,8 +1320,7 @@ class Imagery:
             if k in got:
                 out[k] = got[k]
         for k, (pk, d) in over.items():
-            with self._lock:
-                a = got[pk] if pk in got else self._lru.get(pk)
+            a = got[pk] if pk in got else ancestors.get(pk)
             out[k] = None if a is None else _overzoom(a, k, d)
         return out
 
