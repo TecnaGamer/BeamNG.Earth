@@ -1,0 +1,203 @@
+"""tq490 (tq456 slice C, C2b-1: the layer memos the rules / specs / lane flow read): failing-first tests. Each FAILS on
+the C2a base 229428e69 and passes with C2b-1: a memo whose making read a short / stand-in / faulted input keeps no
+shared entry (the next reader gets the short value with its fault, the input not read again; a clean reader of a fresh
+layer makes and keeps it as dev did); home_copy faults where its neighbour read raised or handed it a stand-in / stale
+copy."""
+import os
+import sys
+from unittest import mock
+
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, HERE)
+import fast  # noqa: E402
+import mapdata  # noqa: E402
+import revisit  # noqa: E402
+import roadlanes  # noqa: E402
+import railtags  # noqa: E402
+import roads  # noqa: E402
+from test_admit import Base  # noqa: E402
+from test_c2a import counting, faulting, in_thread, layer  # noqa: E402
+from test_roads import features  # noqa: E402
+
+
+def wide_trunk():
+    """One two-way trunk with a 30.5 m mapped width (a right-of-way: width_rejected takes it out, #901)."""
+    return features([[(0.0, 0.0), (200.0, 0.0)]], ["trunk"], widths=[(0, 30.5)])
+
+
+def ramp():
+    """A one-way motorway link with four mapped lanes (lane_flow counts it; the ramp lane rule asks its widths)."""
+    f = features([[(0.0, 0.0), (200.0, 0.0)], [(0.0, 50.0), (200.0, 50.0)]], ["motorway", "trunk"])
+    f.attrs["osm_lanes"] = np.array(["4", "2"])
+    return f
+
+
+class Gate(Base):
+    """read(fresh) made with patch (a roads attribute) faulting: no shared entry (shared(st) None); a second reader
+    in another thread gets the short value with its fault, patch not called again; a fresh layer read clean keeps
+    its shared entry (as dev) and is saveable."""
+
+    def check(self, fresh, read, patch, shared, mod=roads):
+        lay = fresh()
+        st = lay.__dict__
+        with mock.patch.object(mod, patch, faulting(getattr(mod, patch))):
+            with revisit.scope() as b1:
+                first = read(lay)
+        self.assertGreater(b1.n, 0, "the fixture: the making faulted")
+        self.assertIsNone(shared(st), "a memo made on a short input kept shared")
+        calls = []
+        with mock.patch.object(mod, patch, counting(getattr(mod, patch), calls)):
+            second, b2 = in_thread(lambda: read(lay))
+        self.assertEqual(calls, [], "the second reader made it again (not the kept short value replayed)")
+        self.assertFalse(revisit.saveable(b2), "the second reader of a short memo read it complete")
+        lay2 = fresh()
+        with revisit.scope() as b3:
+            clean = read(lay2)
+        self.assertTrue(revisit.saveable(b3), "a clean reader faulted")
+        self.assertIsNotNone(shared(lay2.__dict__), "a clean making kept no shared entry")
+        return first, second, clean
+
+
+class PartKeys(Gate):
+    def test_part_keys(self):
+        """S376/377 part_keys: _part_keys_new's raw ranges read short."""
+        first, second, clean = self.check(layer, lambda f: roads.part_keys(f, 0, "bridge"), "raw_level_ranges",
+                                          lambda st: (st.get("_part_keys") or {}).get((0, "bridge")))
+        self.assertEqual(first, second)
+        self.assertEqual(first, clean)
+
+
+class Widths(Gate):
+    def test_width_rejected(self):
+        """S411/412 width_rejected: its lane evidence read short."""
+        first, second, clean = self.check(wide_trunk, roads.width_rejected, "_lane_evidence",
+                                          lambda st: st.get("_width_rejected"))
+        self.assertTrue(bool(clean[0][0]), "the fixture: the 30.5 m right-of-way rejected")
+        self.assertTrue(np.array_equal(first[0], clean[0]) and np.array_equal(second[0], clean[0]))
+
+    def test_width_table(self):
+        """S413 width_table: width_rejected read short (a short rejection never makes the shared table)."""
+        self.check(wide_trunk, roads.width_table, "width_rejected", lambda st: st.get("_width_table"))
+
+    def test_width_table_clean_bytes(self):
+        """The clean table, byte for byte, as dev's width_table made it."""
+        f, g = wide_trunk(), wide_trunk()
+        got = roads.width_table(f)
+        wt = g.rules.get("width")
+        keep = ~roads.width_rejected(g)[0]
+        for col in ("feature", "value", "start", "end"):
+            self.assertEqual(np.asarray(getattr(got, col)).tobytes(), np.asarray(getattr(wt, col))[keep].tobytes())
+        self.assertIs(f.__dict__["_width_table"], got)
+
+
+class LaneFlow(Gate):
+    def test_lane_flow_rows(self):
+        """S399 _lane_flow_rows: a class default read short."""
+        self.check(ramp, roads._lane_flow_rows, "_lane_flow_default", lambda st: st.get("_lane_flow_rows"))
+
+    def test_lane_flow_rows_clean_bytes(self):
+        """The clean rows, byte for byte, as dev's direct earthfast call made them."""
+        f, g = ramp(), ramp()
+        got = roads._lane_flow_rows(f)
+        a = g.attrs
+        old = fast._ef.lane_flow_rows(
+            np.ascontiguousarray(g.part_off, np.int64), np.ascontiguousarray(g.ring_off, np.int64),
+            np.ascontiguousarray(g.coord_off, np.int64), np.ascontiguousarray(g.lonlat, np.float64).reshape(-1, 2),
+            a.get("class"), a.get("subtype"), list(roadlanes.generated_counts(g)), g.rules.get("oneway"),
+            np.ascontiguousarray(roadlanes.links(g), bool),
+            {c: roads._lane_flow_default(c) for c in roads.LANE_FLOW_CLASSES}, bool(roads.RAMP_LANE_RULE),
+            lambda: (roads.width_table(g), roads._osm_widths(g, None, None)),
+            [a.get("osm_" + k) for k in roads._TURN_LANES], a.get(railtags.LANE_PARTS))
+        for x, y in zip(got, old):
+            self.assertEqual(np.asarray(x).tobytes(), np.asarray(y).tobytes())
+        self.assertIs(f.__dict__["_lane_flow_rows"], got)
+
+    def test_lane_flow_local_none_counted(self):
+        """S400 _lane_flow_local (no counted road): the counted test read short."""
+        self.check(wide_trunk, roads._lane_flow_local, "_lane_flow_counted", lambda st: st.get("_lane_flow"))
+
+    def test_lane_flow_local_solved(self):
+        """S401 _lane_flow_local (the solve): a layer's rows read short (a later call never returns it clean into
+        the facts memo)."""
+        with mock.patch.object(roads, "_lane_flow_counted", lambda f: np.ones(len(f), bool)):
+            first, second, clean = self.check(ramp, roads._lane_flow_local, "_lane_flow_rows",
+                                              lambda st: st.get("_lane_flow"))
+        self.assertEqual(first, clean)
+
+
+class SpecInputs(Gate):
+    def test_spec_inputs(self):
+        """S418 _spec_inputs: the OSM widths read short."""
+        self.check(wide_trunk, roads._spec_inputs, "_osm_widths", lambda st: st.get("_spec_inputs"))
+
+
+class HomeCopy(Base):
+    """S413 hole: home_copy's neighbour read raising, or handing it a stand-in / stale home copy, faults."""
+    HOME = "home-cell"
+
+    def far(self, hook):
+        f = wide_trunk()
+        f.__dict__.update(_bnge_cell=("own-cell", "roads", "{}"), _bnge_neighbours=hook)
+        return f
+
+    def other(self, f, **extra):
+        o = wide_trunk()
+        o.__dict__.update(_bnge_cell=(self.HOME, "roads", "{}"), **extra)
+        return o
+
+    def call(self, f):
+        with mock.patch.object(roads, "_home_cells", lambda feats: [self.HOME] * len(feats)):
+            with revisit.scope() as b:
+                got = roads.home_copy(f, 0)
+        return got, b
+
+    def test_raises(self):
+        def hook():
+            raise OSError("neighbours not at hand")
+        got, b = self.call(self.far(hook))
+        self.assertIsNone(got)
+        self.assertGreater(b.n, 0, "a neighbour read that raised gave no fault")
+
+    def test_standin(self):
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = o = self.other(f, _bnge_fallback=0.0)
+        got, b = self.call(f)
+        self.assertEqual(got, (o, 0), "the copy handed back as dev")
+        self.assertGreater(b.n, 0, "a stand-in home copy gave no fault")
+
+    def test_stale(self):
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = o = self.other(f)
+        with mock.patch.object(mapdata, "_layer_stale", lambda lay: lay is o):
+            got, b = self.call(f)
+        self.assertEqual(got, (o, 0))
+        self.assertGreater(b.n, 0, "a stale home copy gave no fault")
+
+    def test_clean(self):
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = o = self.other(f)
+        got, b = self.call(f)
+        self.assertEqual(got, (o, 0))
+        self.assertTrue(revisit.saveable(b), "a clean home copy faulted")
+
+    def test_width_rejected_standin_home(self):
+        """width_rejected reading a stand-in home copy keeps no shared entry."""
+        box = {}
+        f = self.far(lambda: [box["o"]])
+        box["o"] = self.other(f, _bnge_fallback=0.0)
+        with mock.patch.object(roads, "_home_cells", lambda feats: [self.HOME] * len(feats)):
+            with revisit.scope() as b:
+                roads.width_rejected(f)
+        self.assertGreater(b.n, 0)
+        self.assertNotIn("_width_rejected", f.__dict__)
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()

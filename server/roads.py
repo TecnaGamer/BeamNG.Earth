@@ -388,15 +388,20 @@ def home_copy(feats, i):
     home = _home_cells(feats)[i]        # (every feature's at once: _home_cell one by one was 0.5 CPU-s of a cold tile)
     if home == me[0]:
         return None
+    import mapdata
+    import revisit
     try:
         near = {f.__dict__["_bnge_cell"][0]: f for f in _near_layers(hook, {home})
                 if f is not None and f.__dict__.get("_bnge_cell")}
-    except Exception as e:              # (this cell's own)
+    except Exception as e:              # (this cell's own; not kept: made again with them, as _gradesep_many)
         log.debug("home copy: neighbours: %s: %s", type(e).__name__, e)
+        revisit.fault()
         return None
     other = near.get(home)
     if other is None:
         return None
+    if "_bnge_fallback" in other.__dict__ or mapdata._layer_stale(other):
+        revisit.fault(here=True)        # (a stand-in or stale home copy, held: its first taker had the fault)
     pos = other.__dict__.get("_id_pos")
     if pos is None:
         pos = other.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(other.ids.tolist())}
@@ -2168,12 +2173,9 @@ def _keyed(keys_of, parts_of, feats, i):
 
 
 def part_keys(feats, i, want):
-    """_part_keys_new remembered on feats (bridge_parts' and tunnel_parts' keys: want "bridge" or "tunnel")."""
-    memo = feats.__dict__.setdefault("_part_keys", {})
-    got = memo.get((i, want))
-    if got is None:
-        got = memo[(i, want)] = _part_keys_new(feats, i, want)
-    return list(got)
+    """_part_keys_new remembered on feats (bridge_parts' and tunnel_parts' keys: want "bridge" or "tunnel"); keys made
+    on short ranges kept on the short side (_layer_memo_keyed: a later hit replays the fault)."""
+    return list(_layer_memo_keyed(feats, "_part_keys", (i, want), lambda: _part_keys_new(feats, i, want)))
 
 
 def _bridge_level_spans(feats, i, rngs=None):
