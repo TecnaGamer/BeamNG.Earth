@@ -115,8 +115,11 @@ def tile_diff(key, u, v):
     if oa != ob:
         return [f"built on one side only (A {oa} {u.get('miss')}, B {ob} {v.get('miss')})"], flags, None
     if oa == "miss":
-        ma, mb = u.get("miss") or {}, v.get("miss") or {}
-        if (ma.get("kind"), ma.get("miss_key")) != (mb.get("kind"), mb.get("miss_key")):   # (identity, not display)
+        ma, mb = u.get("miss"), v.get("miss")
+        if not isinstance(ma, dict) or not isinstance(mb, dict):       # (a hand-edited index: a string, a list)
+            return [f"miss is not a record: A {ma!r} vs B {mb!r}"], flags, None
+        if (ma.get("kind"), ma.get("miss_key"), ma.get("reason")) != \
+                (mb.get("kind"), mb.get("miss_key"), mb.get("reason")):   # (identity first; the reason must agree too)
             return [f"miss differs: A {ma} vs B {mb}"], flags, None
         if ma.get("kind") not in ALLOWED_MISSES:
             return [f"not an allowed miss: {ma}"], flags, None
@@ -151,6 +154,7 @@ def compare(a):
     cov = {"files": 0, "bytes": 0, "tiles": 0, "short": 0, "miss": 0}
     names = [n for n in a.places.split(",") if n] or None
     for name in pcommon.comparison_places(a.a, a.b, "tiles", names):
+        bytes_before = cov["bytes"]
         folders = [os.path.join(root, "tiles", name) for root in (a.a, a.b)]
         idx = [pcommon.read_json(os.path.join(d, "index.json")) if os.path.isfile(os.path.join(d, "index.json"))
                else None for d in folders]
@@ -209,6 +213,8 @@ def compare(a):
             cov["bytes"] += os.path.getsize(pa)
         for n in sorted(fa ^ fb):
             rep.item(f"{name} {n}", [f"file on one side only ({'A' if n in fa else 'B'})"])
+        if (ta or tb) and cov["bytes"] == bytes_before:     # (tiles requested, none compared: all misses on both sides)
+            rep.item(f"{name} coverage", ["this place compared zero tile bytes (its tiles are all allowed misses)"])
     if cov["bytes"] == 0:
         rep.item("coverage", ["the comparison covered zero tile bytes (nothing built on both sides)"])
     for ln in flags:

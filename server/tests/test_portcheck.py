@@ -868,6 +868,37 @@ class GeoTilesTest(Base):
         self.assertIn("the comparison covered zero tile bytes", out)
         self.assertIn("compared 0 files / 0 bytes in 0 tiles (0 short, 1 allowed-DEM-miss)", out)
 
+    def test_miss_reason_must_agree(self):
+        # (tq516 check P3-f: the same miss_key with another reason was exit 0)
+        for r in (self.a, self.b):
+            self.tile(r)
+            self.tile(r, key="g17_10_21", miss=self.MISS)
+        self.tile(self.b, key="g17_10_21", miss=dict(self.MISS, reason="DEM tile 15/1/2: another text"))
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("miss differs", out)
+
+    def test_miss_not_a_record(self):
+        # (tq516 check P3-g: a hand-edited "miss": "DemUnavailable" was an AttributeError)
+        for r in (self.a, self.b):
+            self.tile(r)
+            self.tile(r, key="g17_10_21", miss=self.MISS)
+        self.tile(self.b, key="g17_10_21", miss="DemUnavailable")
+        code, out = self.cmp()
+        self.assertEqual(code, 1, out)
+        self.assertIn("miss is not a record", out)
+
+    def test_zero_bytes_per_place(self):
+        # (tq516 check P3-h: a place whose tiles are all allowed misses passed while another place had bytes)
+        for r in (self.a, self.b):
+            self.tile(r, place="p")
+            self.tile(r, place="q", miss=self.MISS)
+        code, out = quiet(geocmp.main, [self.a, self.b, "--places", "p,q"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("q coverage", out)
+        self.assertIn("this place compared zero tile bytes", out)
+        self.assertNotIn("p coverage", out)
+
     def test_coverage_line(self):
         for r in (self.a, self.b):
             self.tile(r)
@@ -1197,6 +1228,18 @@ class GeoTilesTest(Base):
         finally:
             restore()
         self.assertEqual([g.split(" ")[0] for g in got], ["create_connection", "getaddrinfo", "connect"])
+        self.assertEqual(got, ["create_connection example.org", "getaddrinfo example.org", "connect 127.0.0.1"])
+        self.assertNotIn("443", " ".join(got))              # (tq516 check P3-c: host only, no port)
+        got = []
+        restore = build.install_net_guard(got)
+        try:
+            with self.assertRaises(OSError) as cm:
+                socket.create_connection(("host;token=X", 8443))
+        finally:
+            restore()
+        self.assertEqual(got, ["create_connection <redacted>"])
+        self.assertNotIn("8443", str(cm.exception))
+        self.assertNotIn("token", str(cm.exception))
         self.assertIs(socket.create_connection, orig)       # (restored)
 
     def test_cli_tiles_refused(self):
@@ -1240,6 +1283,17 @@ class GeoTilesTest(Base):
         self.assertEqual(build.sanitize_text(f"DEM: {urls[0]}; AWS: http://u@H.example:8080/p?q=1, done"),
                          "DEM: https://tiles.example.org AWS: http://h.example done")
         self.assertEqual(build.sanitize_text("no url here: x/y"), "no url here: x/y")
+
+    def test_malformed_urls_leak_nothing(self):
+        # (tq516 check P3-a witnesses: urlsplit's hostname kept ';token=', ',c=', a username before '#', '?' ...)
+        for url in ("https://s3.example.org;token=SEMITOK/x", "https://s3.example.org,c=COMMATOK/x",
+                    "https://alice:pa#HASHTOK@host/x", "https://QMTOK?x@host/", "https://HASHTOK#x@host/",
+                    "https://host\\BSLASHTOK?x", "https://h%41TOK/x", "https://ho_stTOK/x"):
+            out = build.sanitize_text(f"DEM: {url}")
+            self.assertRegex(out, r"^DEM: https://(<redacted>|[a-z0-9.-]+)$", url)
+            self.assertNotRegex(out.lower(), r"tok|alice|pa#", url)
+        self.assertEqual(build.sanitize_url("https://[::1]:8443/x"), "https://[::1]")
+        self.assertEqual(build.sanitize_url("HTTP://Tiles.Example.org:80/x"), "http://tiles.example.org")
 
 
 class DepmapTest(Base):

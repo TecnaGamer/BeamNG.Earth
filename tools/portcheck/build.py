@@ -118,15 +118,26 @@ ERROR_CHARS = 300
 URL_RE = None
 
 
+REDACTED_URL = "<redacted>"
+HOST_RE = r"(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])"
+
+
 def sanitize_url(url):
-    """scheme://hostname of url only (urlsplit's hostname: no userinfo, port, path, params, query or fragment, so
-    no credential or token is ever recorded); "<url>" when it does not parse."""
-    from urllib.parse import urlsplit
-    try:
-        u = urlsplit(url)
-        return f"{u.scheme}://{u.hostname or ''}"
-    except ValueError:
-        return "<url>"
+    """scheme://hostname of url only (no userinfo, port, path, params, query or fragment). The text between "://" and
+    the first "/" (the authority as written) must be a plain [userinfo@]host[:port]: a ';', '#', '?' or backslash in
+    it (a malformed URL no client would read as intended), a host outside [a-z0-9.-] (or a bracketed IP) or a bad
+    port gives scheme://<redacted>, so nothing of the original text leaks."""
+    import re
+    scheme, sep, rest = str(url).partition("://")
+    scheme = scheme.lower()
+    if not sep or not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return REDACTED_URL
+    head = rest.split("/", 1)[0]
+    hostport = head.rpartition("@")[2]
+    if re.search(r"[;#?\\\s]", head):
+        return f"{scheme}://{REDACTED_URL}"
+    m = re.fullmatch(rf"({HOST_RE})(?::[0-9]*)?", hostport.lower())
+    return f"{scheme}://{m.group(1)}" if m and m.group(1) else f"{scheme}://{REDACTED_URL}"
 
 
 def sanitize_text(text):
@@ -200,6 +211,17 @@ def tile_files(folder, key, marks=TEMP_MARKS):
     return files, leaks
 
 
+def net_host(addr):
+    """The host of a socket address (a (host, port ...) tuple or a host), as scheme://host's rules allow it
+    (sanitize_url): a plain host name or IP, else "<redacted>"; never the port."""
+    import re
+    host = addr[0] if isinstance(addr, (tuple, list)) and addr else addr
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    host = str(host).lower() if isinstance(host, (str, int)) else ""
+    return host if re.fullmatch(HOST_RE, host) else REDACTED_URL
+
+
 def install_net_guard(got):
     """Python sockets / resolver only: socket connect / connect_ex, getaddrinfo, gethostbyname, create_connection in
     this process (AF_UNIX passes) raise OSError and are noted in got ("<call> <address>"). The restore function."""
@@ -210,8 +232,9 @@ def install_net_guard(got):
     unix = getattr(socket, "AF_UNIX", None)
 
     def blocked(kind, addr):
-        got.append(f"{kind} {addr!r}"[:200])
-        raise OSError(f"network blocked (portcheck --tiles): {kind} {addr!r}")
+        where = net_host(addr)      # (the host only: no port, no userinfo, no raw text)
+        got.append(f"{kind} {where}"[:200])
+        raise OSError(f"network blocked (portcheck --tiles): {kind} {where}")
 
     def connect(self, addr):
         if unix is not None and self.family == unix:
