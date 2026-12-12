@@ -183,6 +183,117 @@ class FaultTest(unittest.TestCase):
             visit(ast.parse((HERE / f).read_text(encoding="utf-8")))
 
 
+def _table_rows(frame, infra_fn, land_fn, box, elev, osm_fn=None, bld_fn=None):
+    """picnic.rows with the real read (osm_fn) and one table per feature found at the tile's centre: the content's bytes
+    depend on whether the picnic cell was read (the harness's map has no parks)."""
+    if osm_fn is None:
+        return []
+    found = osm_fn([mapcells.CellKey(14, 1, 2)])
+    cx, cy = (float(box[0]) + float(box[2])) / 2, (float(box[1]) + float(box[3])) / 2
+    return [[picnic.G_TABLE, round(cx, 2), round(cy, 2), 0.0, 0.0, 1.0, picnic.TABLE_H, 0.0] for _ in found]
+
+
+class ConvergenceTest(unittest.TestCase):
+    """Coordinator (tq532): the output a run ends with does not depend on thread timing. Order A: the tile read while the
+    picnic cell's read still runs (not kept), then built again once it settled (kept). Order B: only the settled read.
+    The final content, the kept copy and the skin are the same bytes in both orders, either order first."""
+
+    def setUp(self):
+        GeotileTest.setUp(self)
+        p = mock.patch.object(picnic, "rows", _table_rows)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def build(self, *a):
+        return GeotileTest.build(self, *a)
+
+    def kept(self, cache):
+        return GeotileTest.kept(self, cache)
+
+    def files(self, folder):
+        return {p.name: p.read_bytes() for p in sorted((self.root / folder).iterdir()) if p.is_file()}
+
+    def kept_files(self, cache, folder):
+        bw = self.bw
+        bw._s.cache_dir = str(self.root / cache)
+        (self.root / folder).mkdir()
+        with mock.patch.object(bw, '_tile_parts', side_effect=AssertionError('not kept')):
+            bw._geo_content(self.gx, self.gy, 15, str(self.root / folder), '/test', True, False, False, False, 0., None,
+                            'FR', self.profile)
+        return self.files(folder)
+
+    def skin(self, folder, cache):
+        """The skin of anchor 1 over the content in folder (a skin-only job: its content never built here), kept in
+        cache: (its files, its revisit key)."""
+        import os
+        bw = self.bw
+        bw._s.cache_dir = str(self.root / cache)
+        before = set(self.files(folder))
+        ckey = bw._geo_content_key(self.tile.key, 15, True, False, False, False, 0., None, 'FR',
+                                   pole_profile=self.profile, models_dir=os.path.dirname(str(self.root / folder)))
+        lat, lon = self.tile.frame.lat0, self.tile.frame.lon0
+        res = bw._geo_skin(1, lat, lon, 15, self.gx, self.gy, str(self.root / folder), '/test', True, 0., 1 / 32,
+                           lambda: self.fail('a skin-only job: the content is there'), ckey)
+        self.assertIsNotNone(res)
+        self.assertIsNot(res[1].get("complete"), False, "the skin is whole")
+        k = bw._skin_key(ckey, lat, lon, 15, True, 0., 1 / 32)
+        self.assertIsNotNone(revisit.load(str(self.root / cache), "rskin", k), "the skin kept")
+        return {n: b for n, b in self.files(folder).items() if n not in before}, k
+
+    def order_a(self, tag):
+        """Read while running (not kept, no table), then settled: built again and kept."""
+        gate = threading.Event()
+        self.addCleanup(gate.set)
+        src = source(lambda key, kind: gate.wait(10) and ["feat"])
+        res, short = self.build(f"a1{tag}", f"ca{tag}", src)
+        self.assertIs(res[2].get("complete"), False)
+        self.assertFalse(self.kept(f"ca{tag}"), "read while running: not kept")
+        short_skin, short_k = self.skin(f"a1{tag}", f"sa{tag}")
+        gate.set()
+        for t in list(src._threads.values()):
+            t.join(5)
+        res, final = self.build(f"a2{tag}", f"ca{tag}", src)
+        self.assertIsNot(res[2].get("complete"), False)
+        return short, final, self.kept_files(f"ca{tag}", f"ka{tag}"), short_skin, short_k, self.skin(f"a2{tag}",
+                                                                                                    f"sa2{tag}")
+
+    def order_b(self, tag):
+        """Only the settled read (its cell read once before, in a build kept elsewhere)."""
+        src = source(lambda key, kind: ["feat"])
+        src.prefetch([mapcells.CellKey(14, 1, 2)])
+        for t in list(src._threads.values()):
+            t.join(5)
+        res, final = self.build(f"b{tag}", f"cb{tag}", src)
+        self.assertIsNot(res[2].get("complete"), False)
+        return final, self.kept_files(f"cb{tag}", f"kb{tag}"), self.skin(f"b{tag}", f"sb{tag}")
+
+    def check(self, a, b):
+        short, final_a, kept_a, short_skin, short_k, (skin_a, k_a) = a
+        final_b, kept_b, (skin_b, k_b) = b
+        self.assertTrue(skin_b, "a skin was written")
+        self.assertNotEqual(short, final_a, "the table is in the content's bytes: the read matters")
+        self.assertEqual(final_a, final_b, "the final content: the same bytes in both orders")
+        self.assertEqual(kept_a, kept_b, "the kept copy: the same bytes in both orders")
+        self.assertEqual(kept_a, final_b)
+        self.assertEqual(skin_a, skin_b, "the skin: the same bytes in both orders")
+        self.assertEqual((short_skin, short_k), (skin_b, k_b),
+                         "the skin over the content read short of its tables: the same bytes and key as the settled "
+                         "one (it reads no props), so keeping it keeps nothing stale")
+        self.assertEqual(k_a, k_b)
+        names = self.bw.geo_names(self.tile.key)
+        ins = [pickle.loads(f[names["inputs"]]) for f in (short, final_b)]
+        self.assertNotEqual(ins[0].get("h"), ins[1].get("h"), "the content digest sees the table")
+        self.assertEqual(*[pickle.dumps({k: v for k, v in i.items() if k != "h"}) for i in ins],
+                         "the skin's inputs (all but the content digest) do not depend on the picnic rows")
+
+    def test_a_then_b(self):
+        self.check(self.order_a("1"), self.order_b("1"))
+
+    def test_b_then_a(self):
+        b = self.order_b("2")
+        self.check(self.order_a("2"), b)
+
+
 class ReportTest(unittest.TestCase):
     def test_report_counts_pending_tiles(self):
         spec = importlib.util.spec_from_file_location("jobtrace_report_tq532", str(HERE.parent / "tools" /
