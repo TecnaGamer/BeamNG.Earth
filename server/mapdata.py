@@ -1939,6 +1939,11 @@ class MapData:
         the reader it is decoded for (a roads layer, _cell_submit): one whose join builds (_joins) are not the run's
         when it ends is that reader's stand-in, stamped v0, and is not stored or kept (rule G, tq503)."""
         k = (str(key), layer)
+        # (the decode's own memo scope, tq510 S5-b: an answer read in it that holds only for a while (revisit.expires,
+        # its pool task's too) sets its until, never the thread's fault count; a roads layer made on one is treated as
+        # one made short: not stored (_dec_store), marked a stand-in. local: it covers no thread, revisit._uncovered)
+        rd = revisit.begin()
+        rd.local = True
         try:
             t0 = time.perf_counter()
             read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
@@ -1984,7 +1989,7 @@ class MapData:
                     if v0 is not None and _joins(self.versions()) != _joins(v0):
                         revisit.fault(here=True)    # (another join build in use since its reader's: not stored)
                     if (dec is not None and osm_ok and revisit.thread_faults() == read_faults
-                            and revisit.thread_lidar_faults() == read_lidar):
+                            and revisit.thread_lidar_faults() == read_lidar and rd.until is None):
                         self._dec_store(key, layer, dec, f, ctx, vers)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
@@ -1999,7 +2004,8 @@ class MapData:
                     # (OpenStreetMap over machine-learned outlines where OSM maps the cell's buildings: osmml.py)
                     f = osmml.apply(f, _key(key))
                 if fallback or not osm_ok or (layer == "roads" and (revisit.thread_faults() != read_faults
-                                                                    or revisit.thread_lidar_faults() != read_lidar)):
+                                                                    or revisit.thread_lidar_faults() != read_lidar
+                                                                    or rd.until is not None)):
                     # (the tiles failed and the parquet cell stood in, a stored one or one built now, empty or not; or
                     # its OSM road tags are not the run's build's, the shards unreachable a moment ago: what is kept
                     # under the tiles' keys is not made from it, roadwidth's walls, widths and clearances; and a build
@@ -2009,7 +2015,9 @@ class MapData:
                     f.__dict__["_bnge_fallback"] = since if since is not None else time.monotonic()
                     if jobtrace.ON:     # (BNGE_JOBTRACE, tq457: why it stands in; lanes may hide osm_tags too)
                         jobtrace.standin(key, layer, "fallback" if fallback else "lanes" if locals().get("bad")
-                                         else "osm_tags" if not osm_ok else "decode_fault")
+                                         else "osm_tags" if not osm_ok else "decode_fault"
+                                         if revisit.thread_faults() != read_faults
+                                         or revisit.thread_lidar_faults() != read_lidar else "expires")
                 if layer == "roads":
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     # (the join builds it was decoded with, of the same versions as its cid: never joined again once
@@ -2047,6 +2055,7 @@ class MapData:
                 jobtrace.ms_decoded(layer, key)
             return entry, hit, t1 - t0
         finally:
+            revisit.end(rd)
             # Errors are shared by current waiters; a later request can retry. An evicted result
             # remains alive in its Future until every admitted caller has consumed it.
             with self._mem_lock:

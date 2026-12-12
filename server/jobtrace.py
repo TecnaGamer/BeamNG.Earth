@@ -1518,7 +1518,8 @@ def plan_read(key, src):
 def standin(key, layer, why):
     """(mapdata._decoded_layer: a layer decoded as a stand-in, _bnge_fallback) a "standin" record: cell, layer, why
     (fallback: the tiles failed, the parquet cell stood in; lanes: its lane sections not the run's, osm_tags maybe
-    too; osm_tags: its OSM road tags not the run's build's; decode_fault: a fault said while it was decoded)."""
+    too; osm_tags: its OSM road tags not the run's build's; decode_fault: a fault said while it was decoded; expires: an
+    answer read in its decode holds only for a while, revisit.expires, tq510 S5-b)."""
     try:
         _out("standin", {"cell": cell_name(key), "layer": str(layer), "why": str(why)})
     except Exception:
