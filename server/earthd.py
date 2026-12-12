@@ -1325,6 +1325,10 @@ class _SentLog(deque):
         super().append(key)
 
 
+
+PICNIC_TILES_MAX = 4096         # geotiles whose picnic-pending builds are counted at once (Server.picnic_budget, tq532)
+_PICNIC_LOCK = threading.Lock()
+
 class Server:
     FAR_LEASE_ABI = farowner.FAR_LEASE_ABI      # (native restore / renewal check it: the far lease interface)
     host = None                 # the game connection's protocol.HostServer (BNGE_HOST=on, main_async), else None
@@ -3438,12 +3442,14 @@ class Server:
             raise
         if res is None and st and (content or skin):
             anchor.stale_missing.add((gx, gy))      # (built behind, shown at the swap)
+        if res is not None:
+            Server.picnic_budget(self, gx, gy, res)     # (before anything reads its "complete")
         if res is not None and res.get("content") is not None:
             self.keep_fuel_pads(res["content"][3])
             Server.keep_fuel_tried(self, (res["content"][2] or {}).get("fuel_tried"))
             late = getattr(self, "late", None)
-            if content and late is not None:    # (built again later if it was not kept: latework.py)
-                late.note(gx, gy)
+            if content and late is not None and not (res["content"][2] or {}).get("picnic_spent"):
+                late.note(gx, gy)               # (built again later if it was not kept: latework.py)
         if res is not None:
             short = (res.get("exact_short") or (res.get("content") and (res["content"][2] or {}).get("complete") is False) or
                      (res.get("skin") and res["skin"][1].get("complete") is False))
@@ -3459,6 +3465,36 @@ class Server:
                              queue=waited[0] if waited else 0.0, wall=time.perf_counter() - t0,
                              vfs_dir=self.vfs_dir, out_dir=self.out_dir)
         return res
+
+    def picnic_budget(self, gx, gy, res):
+        """tq532: a geotile content short of its OSM picnic cells alone (info "picnic_pending": their reads still ran
+        at its read, so it was not kept) is built again (the live tracker's redo, the late route) latework.LATE_TRIES
+        times at most per tile this run. Past that its result is whole for the scheduling ("complete" True,
+        "picnic_spent": not noted for the late pool): served as built, without those tables, and still not kept (the
+        next run tries again). The tries per tile (gx, gy) are this server's, across anchors, live and late routes
+        and re-enqueues, in an LRU of PICNIC_TILES_MAX tiles; a tile's entry goes when its content comes back
+        otherwise (whole, or short of something else)."""
+        c = res.get("content") if isinstance(res, dict) else None
+        info = c[2] if isinstance(c, (tuple, list)) and len(c) > 2 and isinstance(c[2], dict) else None
+        if info is None:
+            return
+        with _PICNIC_LOCK:
+            tries = self.__dict__.get("picnic_tries")
+            if tries is None:
+                tries = self.picnic_tries = OrderedDict()
+            if not info.get("picnic_pending"):
+                tries.pop((gx, gy), None)
+                return
+            n = tries.pop((gx, gy), 0) + 1
+            tries[(gx, gy)] = n
+            while len(tries) > PICNIC_TILES_MAX:
+                tries.popitem(last=False)
+        if n > latework.LATE_TRIES:
+            info["complete"] = True
+            info["picnic_spent"] = True
+            if n == latework.LATE_TRIES + 1:
+                log.info("road geotile %d_%d: its picnic cells still being read after %d builds: served without "
+                         "them, not kept", gx, gy, n)
 
     def geo_content_key(self, gx, gy):
         """The revisit key geotile (gx, gy)'s road content has with this server's settings (blockworker._geo_content_key,

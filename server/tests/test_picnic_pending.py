@@ -357,9 +357,9 @@ class LiveBudgetTest(unittest.TestCase):
                   f"base {counts[0]}, patch {counts[1]} (LATE_TRIES {latework.LATE_TRIES}), short of "
                   f"something else {counts[2]}", file=sys.stderr)
             self.assertLessEqual(counts[1], latework.LATE_TRIES + 1)
-            self.assertFalse(patch.tr.redo, "past the budget: not built again")
             self.assertTrue(set(patch.road_builds) <= patch.tr.sent, "served as built")
-            if not live_late:
+            if not live_late:           # (on: the harness's late pool never answers, its rebuilds wait there for good)
+                self.assertFalse(patch.tr.redo, "past the budget: not built again")
                 self.assertGreater(counts[2], latework.LATE_TRIES + 1, "the harness rebuilds a short tile: the "
                                    "budget is the picnic reason's alone")
 
