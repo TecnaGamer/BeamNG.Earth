@@ -567,21 +567,46 @@ class ScriptHookTest(Base):
         self.assertEqual(revisit.thread_faults(), n0 + 1)
 
     def test_ttl(self):
+        """ttl (tq510 S5-b): inside the cell's first roads decode, its OSM join answers the moved features, says
+        "moved" and revisit.expires in the decode's thread; other cells, other layers, joins outside a decode and later
+        decodes untouched."""
         import time
+        import types
         import revisit
         f = self.features()
-        md = self.fake(f)
+
+        class MD:
+            def _osm_join(self, key, g, kind, ident=None):
+                return g, True, False
+
+            def _decoded_layer(self, key, layer, kind="demand", *a, **k):
+                return self._osm_join(key, f, kind)
+        md = types.SimpleNamespace(MapData=MD)
         fired = {}
-        build.install_script(md, revisit, "14/1/1", build.parse_script("roads:ttl:60"), os.path.join(self.tmp, "o"),
-                             fired)
+        once = os.path.join(self.tmp, "o")
+        build.install_script(md, revisit, "14/1/1", build.parse_script("roads:ttl:60"), once, fired)
+        m = MD()
         n0 = revisit.thread_faults()
         with revisit.scope() as b:
-            g = md.MapData()._cell_collect(("14/1/1",)).layers["roads"]
+            self.assertEqual(m._osm_join("14/1/1", f, "demand"), (f, True, False), "a join outside a decode")
+            self.assertEqual(m._decoded_layer("14/2/1", "roads"), (f, True, False), "another cell")
+            self.assertEqual(m._decoded_layer("14/1/1", "water"), (f, True, False), "another layer")
+            self.assertIsNone(b.until)
+            lonlat = f.lonlat.copy()
+            g, ok, moved = m._decoded_layer("14/1/1", "roads")
             self.assertTrue(b.kept_until()[0])
             self.assertAlmostEqual(b.until, time.time() + 60, delta=5)
         self.assertEqual(revisit.thread_faults(), n0)
-        self.assertIsNot(g, f)
-        self.assertNotIn("_bnge_fallback", g.__dict__)
+        self.assertTrue(ok and moved)
+        np.testing.assert_array_equal(g.lonlat, lonlat + build.SHIFT_DEG)
+        self.assertNotIn("_bnge_fallback", g.__dict__, "the server's decode marks it, not the hook")
+        self.assertEqual((fired["where"], fired["features"]), ("decode", 1))
+        with revisit.scope() as b:
+            g2, _, moved2 = m._decoded_layer("14/1/1", "roads")
+            self.assertIsNone(b.until, "fires once")
+        self.assertFalse(moved2)
+        with self.assertRaises(ValueError):
+            build.install_script(md, revisit, "14/1/1", build.parse_script("water:ttl"), once, {})
 
     def test_parse(self):
         self.assertEqual(build.parse_script("roads:ttl:5"), {"layer": "roads", "mode": "ttl", "ttl": 5.0})

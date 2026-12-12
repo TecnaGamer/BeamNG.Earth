@@ -43,14 +43,16 @@ other kept item warm: kept facts, the neighbours' plans from the cache).
 cell (--script-cell: an index into the place's plan_cells) in the whole run, by any process, answers a stand-in: the
 layer's coordinates moved ~1 m (other data, as a parquet cell standing in for the tiles' differs), with short: the
 server's stand-in mark (_bnge_fallback) and revisit.fault(here=True) in the reader's thread, as mapdata._cell_collect
-says a stand-in; ttl: revisit.expires(now + SECONDS) instead (an answer that holds for a while). Plans stored short
+says a stand-in; ttl (roads only; tq510 S5-b): inside the cell's first roads decode of the run, its OSM tag read
+(_osm_join) answers the moved features and says revisit.expires(now + SECONDS) in the decode's thread (an answer that
+holds for a while, as a remembered miss would), so the server's own decode decides what is kept of it. Plans stored short
 are then planned again as the late pool does (blockworker.late_plan in a fresh process of the late run, at most
 RETRY_ROUNDS rounds), before the place's last process. The outputs must be the clean ones: any plan or fact that
 differs from a clean build, a short plan left, two complete versions of a plan that differ, or the scripted cell's plan
-stored complete by the process whose read was scripted ("kept short") is a finding. (ttl on a whole layer has no
-producer in the server: the stand-in object carries no mark of its expiry, so what another scope makes of it (a cell's
-road specs, kept in the revisit cache) is kept without one; such a difference shows in plancmp / factcmp only, not as a
-conflict.)
+stored complete by the process whose read was scripted ("kept short") is a finding. (A layer kept clean although made
+on a TTL answer is kept by every process alike: such a difference shows in plancmp / factcmp only, not as a conflict.
+Before S5-b the ttl hook swapped the layer after _cell_collect and said expires in the reader's thread, outside any
+decode: no server code could see it, the stand-in object carried no mark.)
 """
 import argparse
 import json
@@ -105,9 +107,11 @@ def stand_in(f, mode):
 
 
 def install_script(mapdata, revisit, cell, script, once, fired):
-    """--script in this process: MapData._cell_collect (cell() and cells()) hands the first reader in the run (once:
-    the run's marker file) of script["layer"] of cell a stand-in, saying so in the reader's thread: short,
-    revisit.fault(here=True) (as _cell_collect for a stand-in); ttl, revisit.expires. fired: filled with who and when."""
+    """--script in this process. short: MapData._cell_collect (cell() and cells()) hands the first reader in the run
+    (once: the run's marker file) of script["layer"] of cell a stand-in, with revisit.fault(here=True) in the reader's
+    thread (as _cell_collect for a stand-in). ttl: _install_ttl. fired: filled with who and when."""
+    if script["mode"] == "ttl":
+        return _install_ttl(mapdata, revisit, cell, script, once, fired)
     orig = mapdata.MapData._cell_collect
     layer, mode = script["layer"], script["mode"]
 
@@ -117,14 +121,43 @@ def install_script(mapdata, revisit, cell, script, once, fired):
         if f is not None and "at" not in fired and str(state[0]) == cell and hasattr(f, "lonlat") and _claim_once(once):
             import threading
             cd.layers[layer] = stand_in(f, mode)
-            if mode == "short":
-                revisit.fault(here=True)
-            else:
-                revisit.expires(time.time() + script["ttl"])
+            revisit.fault(here=True)
             fired.update(at=time.time(), thread=threading.current_thread().name, features=len(f))
         return cd
     mapdata.MapData._cell_collect = collect
     return orig
+
+
+def _install_ttl(mapdata, revisit, cell, script, once, fired):
+    """--script roads:ttl: the first roads decode of cell in the run (once) gets its OSM road tags (MapData._osm_join,
+    called by _decoded_layer only for a decode it makes) with the features moved SHIFT_DEG (other data; "moved", so the
+    decode localizes them again) and revisit.expires(now + ttl) said in the decode's own thread, where a TTL answer of
+    the tag read would be said. What is kept of the layer is then the server's decode's decision (tq510 S5-b)."""
+    import threading
+    if script["layer"] != "roads":
+        raise ValueError(f"--script {script['layer']}:ttl: roads only (the OSM tag read of its decode)")
+    tl = threading.local()
+    orig_dec, orig_join = mapdata.MapData._decoded_layer, mapdata.MapData._osm_join
+
+    def decoded(self, key, layer, *a, **k):
+        prev = getattr(tl, "cell", None)
+        tl.cell = str(key) if layer == "roads" else None
+        try:
+            return orig_dec(self, key, layer, *a, **k)
+        finally:
+            tl.cell = prev
+
+    def join(self, key, f, *a, **k):
+        f, ok, moved = orig_join(self, key, f, *a, **k)
+        if (getattr(tl, "cell", None) == cell and str(key) == cell and "at" not in fired
+                and getattr(f, "lonlat", None) is not None and _claim_once(once)):
+            f.lonlat = f.lonlat + SHIFT_DEG     # (a new array: the decode's may be a mirror's read-only view)
+            revisit.expires(time.time() + script["ttl"])
+            fired.update(at=time.time(), thread=threading.current_thread().name, features=len(f), where="decode")
+            moved = True
+        return f, ok, moved
+    mapdata.MapData._decoded_layer, mapdata.MapData._osm_join = decoded, join
+    return orig_dec, orig_join
 
 
 def _recording_store(orig_store, made):
