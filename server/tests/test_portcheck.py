@@ -482,6 +482,15 @@ class FanoutTest(Base):
         code, text = quiet(plancmp.main, [os.path.join(self.tmp, "clean"), out, "--places", "p"])
         self.assertEqual(code, 1, text)
 
+    def test_script_unfired(self):
+        """A script no process fired (roads:ttl whose cell's decode was served from roadlayercache: the hook's join never
+        ran) is a conflict, first in the list ("script did not fire"): an unexercised guard is not a green one (r1)."""
+        _d, recs, got = self.schedule(os.path.join(self.tmp, "u"), "forward", False, {"FAKE_SCRIPT": "14/9/9"})
+        self.assertEqual([r["who"] for r in recs if (r.get("script") or {}).get("at")], [], "the fixture: none fired")
+        self.assertEqual(got["script_fired"], [])
+        self.assertTrue(got["conflicts"] and got["conflicts"][0].startswith("script did not fire: no process took the "
+                                                                            "scripted read of 14_9_9"), got["conflicts"])
+
     def test_merge_retries(self):
         """merge_fanout(retries=True): the first complete version published, a short one never while a complete one
         is there; two complete versions that differ are a conflict, a cell with only short versions stays short."""
@@ -608,11 +617,75 @@ class ScriptHookTest(Base):
         with self.assertRaises(ValueError):
             build.install_script(md, revisit, "14/1/1", build.parse_script("water:ttl"), once, {})
 
+    def test_ttl_warm_unfired(self):
+        """A roads decode served from roadlayercache never calls _osm_join: the ttl hook does not fire, says no expiry,
+        and the merge reports the unfired script as a conflict (r1: it was zero conflicts with script_fired [])."""
+        import types
+        import revisit
+        f = self.features()
+        joins = []
+
+        class MD:
+            def _osm_join(self, key, g, kind, ident=None):
+                joins.append(key)
+                return g, True, False
+
+            def _decoded_layer(self, key, layer, kind="demand", *a, **k):
+                return f, True, False       # (a roadlayercache hit: the decode's join skipped)
+        md = types.SimpleNamespace(MapData=MD)
+        fired = {"cell": "14/1/1"}
+        build.install_script(md, revisit, "14/1/1", build.parse_script("roads:ttl:60"), os.path.join(self.tmp, "o"),
+                             fired)
+        with revisit.scope() as b:
+            MD()._decoded_layer("14/1/1", "roads")
+            self.assertIsNone(b.until)
+        self.assertEqual((joins, fired), ([], {"cell": "14/1/1"}))
+        fan, op, of = (os.path.join(self.tmp, d) for d in ("fan", "op", "of"))
+        for d in (fan, op, of):
+            os.makedirs(d)
+        got = build.merge_fanout([build._made_record({}, "14/1/1", {}, script=fired)], fan, op, of, retries=True,
+                                 script="14_1_1")
+        self.assertEqual(got["script_fired"], [])
+        self.assertEqual(len(got["conflicts"]), 1)
+        self.assertTrue(got["conflicts"][0].startswith("script did not fire: "), got["conflicts"])
+
+    def test_drop_decoded_roads(self):
+        """--script roads:ttl's work copy: roadlayercache's .dec folders removed, the mirrored layer arrays kept."""
+        mirror = os.path.join(self.tmp, "w", "mapdata-mirror", "v2", "overture", "roads", "14", "1")
+        for d in ("2.dec", "2", "3.dec"):
+            os.makedirs(os.path.join(mirror, d))
+            with open(os.path.join(mirror, d, "ok"), "w") as fh:
+                fh.write("k")
+        self.assertEqual(build.drop_decoded_roads(os.path.join(self.tmp, "w")), 2)
+        self.assertEqual(sorted(os.listdir(mirror)), ["2"])
+        self.assertEqual(build.drop_decoded_roads(os.path.join(self.tmp, "none")), 0)
+
     def test_parse(self):
         self.assertEqual(build.parse_script("roads:ttl:5"), {"layer": "roads", "mode": "ttl", "ttl": 5.0})
-        for bad in ("roads", "roads:long", ":short", "a:short:1:2"):
+        self.assertEqual(build.parse_script("water:short")["mode"], "short")
+        for bad in ("roads", "roads:long", ":short", "a:short:1:2", "water:ttl", "buildings:ttl:5"):
             with self.assertRaises(ValueError):
                 build.parse_script(bad)
+
+    def test_cli_refuses(self):
+        """--warm all with roads:ttl is refused (pass 2's cell processes skip: the ttl fires in the place's last
+        process, whose retry reads the marked layer again), as a ttl of another layer; the help names roads:ttl alone."""
+        import contextlib
+        base = ["build.py", "--cache", os.path.join(self.tmp, "c"), "--out", os.path.join(self.tmp, "o"), "--fanout",
+                "forward"]
+        for extra, says in ((["--warm", "all", "--script", "roads:ttl"], "--warm all with --script roads:ttl"),
+                            (["--script", "water:ttl"], "ttl is roads only")):
+            err = io.StringIO()
+            with mock.patch.object(sys, "argv", base + extra), contextlib.redirect_stderr(err), \
+                    self.assertRaises(SystemExit) as cm:
+                build.main()
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn(says, err.getvalue())
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["build.py", "--help"]), redirect_stdout(out), self.assertRaises(SystemExit):
+            build.main()
+        self.assertIn("LAYER:short|roads:ttl[:SECONDS]", out.getvalue())
+        self.assertNotIn("LAYER:short|ttl", out.getvalue())
 
 
 if __name__ == "__main__":

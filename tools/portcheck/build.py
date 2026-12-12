@@ -39,20 +39,27 @@ read (the fan-out's cells are skipped as plan_first skips a kept cell; the plans
 the first pass's plans of the place's plan_cells are hidden from the second (the fan-out plans them again with every
 other kept item warm: kept facts, the neighbours' plans from the cache).
 
---script LAYER:short|ttl[:SECONDS] (with --fanout; revisit live; the C1 / slice C path): the first read of LAYER of one
-cell (--script-cell: an index into the place's plan_cells) in the whole run, by any process, answers a stand-in: the
+--script LAYER:short|roads:ttl[:SECONDS] (with --fanout; revisit live; the C1 / slice C path): the first read of LAYER
+of one cell (--script-cell: an index into the place's plan_cells) in the whole run, by any process, answers a stand-in: the
 layer's coordinates moved ~1 m (other data, as a parquet cell standing in for the tiles' differs), with short: the
 server's stand-in mark (_bnge_fallback) and revisit.fault(here=True) in the reader's thread, as mapdata._cell_collect
 says a stand-in; ttl (roads only; tq510 S5-b): inside the cell's first roads decode of the run, its OSM tag read
 (_osm_join) answers the moved features and says revisit.expires(now + SECONDS) in the decode's thread (an answer that
-holds for a while, as a remembered miss would), so the server's own decode decides what is kept of it. Plans stored short
-are then planned again as the late pool does (blockworker.late_plan in a fresh process of the late run, at most
-RETRY_ROUNDS rounds), before the place's last process. The outputs must be the clean ones: any plan or fact that
-differs from a clean build, a short plan left, two complete versions of a plan that differ, or the scripted cell's plan
-stored complete by the process whose read was scripted ("kept short") is a finding. (A layer kept clean although made
-on a TTL answer is kept by every process alike: such a difference shows in plancmp / factcmp only, not as a conflict.
+holds for a while, where a future expiring source would say it: no roads source says one today), so the server's own
+decode decides what is kept of it. Plans stored short are then planned again as the late pool does
+(blockworker.late_plan in a fresh process of the late run, at most RETRY_ROUNDS rounds), before the place's last
+process. The outputs must be the clean ones: any plan or fact that
+differs from a clean build, a short plan left, two complete versions of a plan that differ, the scripted cell's plan
+stored complete by the process whose read was scripted ("kept short"), or a script that fired in no process of the
+place ("script did not fire": an unexercised guard, never a green one) is a finding. ttl fires only in a decode the run
+makes, never on the decoded roads kept on disk (roadlayercache: <cache>/mapdata-mirror/.../*.dec): before each place
+they are removed from the work copy (made again from the layer files, the store still live). --warm all with ttl is
+refused: pass 2's plan-cell processes skip their kept plans, so the hook fires in the place's last process, whose own
+second read still gets the marked layer (served STAND_IN_S) with no late retry after it: the place fails on "missing
+or provisional road input", no guard result (seen on fells_point, 2026-12-11). (A layer kept clean although made on
+a TTL answer is kept by every process alike: such a difference shows in plancmp / factcmp only, not as a conflict.
 Before S5-b the ttl hook swapped the layer after _cell_collect and said expires in the reader's thread, outside any
-decode: no server code could see it, the stand-in object carried no mark.)
+decode: no layer-level fix could see it, the stand-in object carried no mark.)
 """
 import argparse
 import json
@@ -75,10 +82,12 @@ STAND_IN_KEYS = ("_bnge_cell", "_bnge_gradesep", "_bnge_joins", "_bnge_neighbour
 
 
 def parse_script(spec):
-    """--script LAYER:short|ttl[:SECONDS] as {"layer", "mode", "ttl"}."""
+    """--script LAYER:short|roads:ttl[:SECONDS] as {"layer", "mode", "ttl"}."""
     parts = spec.split(":")
     if len(parts) not in (2, 3) or parts[1] not in ("short", "ttl") or not parts[0]:
-        raise ValueError(f"--script {spec!r}: LAYER:short|ttl[:SECONDS]")
+        raise ValueError(f"--script {spec!r}: LAYER:short|roads:ttl[:SECONDS]")
+    if parts[1] == "ttl" and parts[0] != "roads":
+        raise ValueError(f"--script {spec!r}: ttl is roads only (the OSM tag read of its decode)")
     return {"layer": parts[0], "mode": parts[1], "ttl": float(parts[2]) if len(parts) == 3 else 3600.0}
 
 
@@ -131,8 +140,10 @@ def install_script(mapdata, revisit, cell, script, once, fired):
 def _install_ttl(mapdata, revisit, cell, script, once, fired):
     """--script roads:ttl: the first roads decode of cell in the run (once) gets its OSM road tags (MapData._osm_join,
     called by _decoded_layer only for a decode it makes) with the features moved SHIFT_DEG (other data; "moved", so the
-    decode localizes them again) and revisit.expires(now + ttl) said in the decode's own thread, where a TTL answer of
-    the tag read would be said. What is kept of the layer is then the server's decode's decision (tq510 S5-b)."""
+    decode localizes them again) and revisit.expires(now + ttl) said in the decode's own thread, where a future expiring
+    source would say it (no roads source says one today: revisit.expires is said only after the layer decode,
+    buildings.py and blockworker.py). What is kept of the layer is then the server's decode's decision (tq510 S5-b);
+    the old hook said it in the reader's thread after _cell_collect, where no layer-level fix could see it."""
     import threading
     if script["layer"] != "roads":
         raise ValueError(f"--script {script['layer']}:ttl: roads only (the OSM tag read of its decode)")
@@ -429,7 +440,9 @@ def merge_fanout(records, fan, out_plans, out_facts, retries=False, script=None)
     Conflicts: retries False, a cell or fact made by two processes with other bytes or other completeness; retries True
     (--script: plans stored short, then planned again), two complete versions of a cell that differ (a short version
     is not published while a complete one is there), the scripted cell's plan stored complete by the process whose read
-    was scripted (script: its cell name, "kept short"), and a fact one process gave two values ("twice")."""
+    was scripted (script: its cell name, "kept short"), a fact one process gave two values ("twice"), and with script a
+    run in which no process fired it ("script did not fire": the guard was not exercised, e.g. roads:ttl on a decode
+    served from roadlayercache)."""
     import shutil
     index, by, conflicts, versions = {}, {}, [], {}
     for r in records:
@@ -468,12 +481,29 @@ def merge_fanout(records, fan, out_plans, out_facts, retries=False, script=None)
             elif pcommon.file_diff(src, dst):
                 conflicts.append(f"fact {f}: {d} and another process differ")
     fired = [dict(r["script"], who=r["who"]) for r in records if (r.get("script") or {}).get("at")]
+    if script and not fired:        # (first: the place's result line shows it)
+        conflicts.insert(0, f"script did not fire: no process took the scripted read of {script} (an unexercised "
+                            "guard; roads:ttl fires only in a decode the run makes, not on a roadlayercache hit)")
     return {"index": index, "conflicts": conflicts, "published_from": by,
             "stored_by": {r["who"]: sorted(r["made"]) for r in records},
             "kept_by": {r["who"]: sorted(r.get("kept") or ()) for r in records if r.get("kept")},
             **({"script_fired": fired} if script else {}),
             "processes": [{k: r.get(k) for k in ("who", "pid", "skipped", "late_plan", "start", "end")}
                           for r in records]}
+
+
+def drop_decoded_roads(work):
+    """--script roads:ttl: the decoded roads kept in the work copy (roadlayercache's <y>.dec folders under
+    mapdata-mirror) removed, so the run's roads decodes are made, not read (a kept one skips the decode, so the hook):
+    the number removed. The work copy only, never the corpus."""
+    n = 0
+    import shutil
+    for dirpath, dirnames, _files in os.walk(os.path.join(work, "mapdata-mirror")):
+        for d in [d for d in dirnames if d.endswith(".dec")]:
+            shutil.rmtree(os.path.join(dirpath, d))
+            dirnames.remove(d)
+            n += 1
+    return n
 
 
 def short_cells(records):
@@ -523,7 +553,8 @@ def main():
                     help="--fanout: the revisit cache bypassed (default) or read and written as players have it")
     ap.add_argument("--warm", choices=("all", "replan"),
                     help="--fanout: a second pass reading what the first kept (replan: the plan cells planned again)")
-    ap.add_argument("--script", help="--fanout: LAYER:short|ttl[:SECONDS], the first read of LAYER of one cell a stand-in")
+    ap.add_argument("--script", help="--fanout: LAYER:short|roads:ttl[:SECONDS], the first read of LAYER of one cell a "
+                    "stand-in (ttl: in its first roads decode); a script that fires in no process fails the build")
     ap.add_argument("--script-cell", type=int, default=0, help="--script: the index of the cell in plan_cells")
     ap.add_argument("--one", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--cell", help=argparse.SUPPRESS)
@@ -545,9 +576,12 @@ def main():
         ap.error("--warm replan with --script: the hidden plans would hide the retries' too")
     if a.script:
         try:
-            parse_script(a.script)
+            script = parse_script(a.script)
         except ValueError as ex:
             ap.error(str(ex))
+        if a.warm == "all" and script["mode"] == "ttl":
+            ap.error("--warm all with --script roads:ttl: pass 2's cell processes skip their kept plans, so the ttl "
+                     "fires in the place's last process, whose retry still reads the marked layer: no guard result")
     if (a.warm or a.script) and not a.one:
         a.revisit = "live"
     a.cache, a.out = os.path.abspath(os.path.expanduser(a.cache)), os.path.abspath(os.path.expanduser(a.out))
@@ -625,6 +659,10 @@ def build(a, stage):
                     if a.revisit == "live":     # (each place from an empty revisit cache: what it keeps its own)
                         import shutil
                         shutil.rmtree(os.path.join(work, "revisit"), ignore_errors=True)
+                    if a.script and parse_script(a.script)["mode"] == "ttl":    # (as cold: the decodes made)
+                        log.write(f"--script {a.script}: {drop_decoded_roads(work)} decoded roads layers removed "
+                                  "from the work copy\n")
+                        log.flush()
                     script = []
                     if a.script:
                         script = ["--script", a.script, "--script-at", place["plan_cells"][a.script_cell],
