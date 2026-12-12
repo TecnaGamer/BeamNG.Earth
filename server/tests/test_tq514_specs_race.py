@@ -53,6 +53,9 @@ class SpecsRace(Base):
         p = mock.patch.object(roads, "_facts_store", rec)
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.object(roads, "RANGES_WAIT_S", 0.0)     # (dev's busy reader: BNE_RANGES_WAIT off, tq518)
+        p.start()
+        self.addCleanup(p.stop)
         self.assertIsNotNone(roads._facts_key(home_layer(), "specs", (False, False)),
                              "the fixture: the layer's facts are keyed (revisit on, a cache dir)")
 

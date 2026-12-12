@@ -1174,39 +1174,151 @@ def _rows_load(st, raw, lvl, rule, short=False):
     st["_ranges_state"] = "done"
 
 
-def _cell_ranges(feats, load_only=False):
+def _ranges_wait_env(v):
+    """BNE_RANGES_WAIT's seconds: unset, off, 0, no, false: 0 (no wait, dev's behaviour); on, 1, yes, true: 10; another
+    number: those seconds."""
+    v = (v or "").strip().lower()
+    if v in ("", "off", "0", "no", "false"):
+        return 0.0
+    if v in ("on", "1", "yes", "true"):
+        return 10.0
+    try:
+        return max(0.0, float(v))
+    except ValueError:
+        return 0.0
+
+
+# tq518 S5-c (BNE_RANGES_WAIT, default off): a full reader (level_ranges, _level_memo) of a layer whose ranges another
+# thread is making ("busy" with a claim record) waits for that making instead of making its own rows (and, on the way,
+# the road specs a trivial making never asks for, and a fault of its own that marked the layer under the maker: the
+# order-dependent specs_* fact and short status, handoffs/tq510/specs-adjudication.md). It then reads what the serial
+# order reads: the maker's published rows, or its short rows with their fault replayed. At most RANGES_WAIT_S plus
+# roadz.LIDAR_GAPS_WAIT_S (a making may wait that long for its lidar), then dev's behaviour (counted, logged once a
+# layer). A thread inside any ranges making never waits (_RANGES_TL), nor does a load_only read, grading._raw_lines
+# (wait=False) or a reader of a "busy" with no record (the wait off at the claim). Off (0): no record, no Event, no
+# lock or allocation beyond dev's on any path. Not a build switch (revisit.NOT_SWITCHES): the same rows, ranges and
+# facts in either order.
+RANGES_WAIT_S = _ranges_wait_env(os.environ.get("BNE_RANGES_WAIT"))
+_RANGES_TL = threading.local()      # (depth: the ranges makings this thread is inside)
+_RANGES_SETTLED = threading.Event()     # (a settled claim's record's Event slot: a reader seeing it never waits)
+_RANGES_SETTLED.set()
+RANGES_STATS = {"waits": 0, "wait_s": 0.0, "timeouts": 0, "maker_reads": 0}     # (under _FACTS_LOCK)
+_RANGES_TIMED_OUT = set()           # (the cells whose wait timed out, logged once each)
+
+
+def _ranges_stats_log():
+    if RANGES_STATS["waits"] or RANGES_STATS["timeouts"] or RANGES_STATS["maker_reads"]:
+        log.warning("ranges waits %d (%.2f s), timeouts %d, maker reads %d (pid %d)", RANGES_STATS["waits"],
+                    RANGES_STATS["wait_s"], RANGES_STATS["timeouts"], RANGES_STATS["maker_reads"], os.getpid())
+
+
+if FACTS_LOG and RANGES_WAIT_S > 0:     # (BNGE_FACTS_LOG: the counts at the process's end)
+    import atexit
+    atexit.register(_ranges_stats_log)
+
+
+def _ranges_wait_on(ev, timeout):
+    """A reader's wait for a ranges maker (no lock held): its job slot given back meanwhile (xproc.once's way)."""
+    import v2host
+    with v2host.blocked():
+        ev.wait(timeout)
+
+
+def _cell_ranges(feats, load_only=False, wait=True):
     """Every feature's raw and lengthened level ranges into feats' memos: from the shared facts, or (not load_only)
-    made here and kept there. The thread that claims the layer ("busy", its record _ranges_claim) settles the claim
-    however its making ends (_ranges_settle)."""
+    made here and kept there. The thread that claims the layer ("busy") settles its claim however its making ends.
+    With RANGES_WAIT_S (and wait, not load_only), a reader of another thread's "busy" waits for it first."""
     st = feats.__dict__
     if not load_only and st.get("_ranges_state") == "done":
         return                          # (done stays done until invalidate pops it: no lock for a rule layer's reads)
-    with _FACTS_LOCK:
-        if st.get("_ranges_state") is not None:
-            if load_only or st["_ranges_state"] != "loadable":
+    deadline = w0 = None
+    counted = False
+    while True:
+        ev = timed_out = None
+        with _FACTS_LOCK:
+            if w0 is not None:          # (the wait just ended: its time counted)
+                RANGES_STATS["wait_s"] += time.monotonic() - w0
+                w0 = None
+            state = st.get("_ranges_state")
+            if state is None or (state == "loadable" and not load_only):
+                tried = state           # (the claim)
+                st["_ranges_state"] = "busy"
+                if RANGE_OWNERS:
+                    st["_ranges_owner"] = threading.get_ident()     # (only its rows go into the memo while busy)
+                claim = None            # (the wait off: no record)
+                if RANGES_WAIT_S > 0:
+                    claim = st["_ranges_claim"] = [threading.get_ident(), None]
+                break
+            if load_only or not wait or state != "busy" or RANGES_WAIT_S <= 0:
                 return
-        tried = st.get("_ranges_state")
-        st["_ranges_state"] = "busy"
-        if RANGE_OWNERS:
-            st["_ranges_owner"] = threading.get_ident()     # (only its rows go into the memo while busy)
-        claim = st["_ranges_claim"] = [threading.get_ident(), None]
+            c = st.get("_ranges_claim")
+            if c is None or c[1] is _RANGES_SETTLED:
+                return                  # (no record: the wait off at the claim, or a hand-set "busy")
+            if getattr(_RANGES_TL, "depth", 0):
+                RANGES_STATS["maker_reads"] += 1    # (a maker never waits: no circle of waits)
+                return
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    RANGES_STATS["timeouts"] += 1
+                    cid = st.get("_bnge_cell")
+                    timed_out = cid not in _RANGES_TIMED_OUT
+                    _RANGES_TIMED_OUT.add(cid)
+                else:
+                    ev = c[1]
+                    if ev is None:
+                        ev = c[1] = threading.Event()
+                    if not counted:
+                        RANGES_STATS["waits"] += 1      # (once a reader)
+                        counted = True
+                    w0 = time.monotonic()
+        if timed_out is not None:
+            if timed_out:
+                log.warning("cell facts %s: the ranges maker not done in %.0f s: this reader makes its own rows",
+                            st.get("_bnge_cell"), RANGES_WAIT_S + _lidar_wait_s())
+            return
+        if deadline is None:            # (the first look at a claimed "busy": the deadline, read outside the lock)
+            deadline = time.monotonic() + RANGES_WAIT_S + _lidar_wait_s()
+            continue
+        _ranges_wait_on(ev, left)
+        if FACTS_LOG:
+            log.info("cell facts %s: waited for the ranges maker (pid %d)", st.get("_bnge_cell"), os.getpid())
+    if claim is None:                   # (the wait off: dev's path, an exception's "failed" alone added)
+        try:
+            _cell_ranges_claimed(feats, st, tried, load_only)
+        except BaseException:
+            if st.get("_ranges_state") == "busy" and st.get("_ranges_claim") is None:
+                st["_ranges_state"] = "failed"
+            raise
+        return
+    _RANGES_TL.depth = getattr(_RANGES_TL, "depth", 0) + 1
     try:
         _cell_ranges_claimed(feats, st, tried, load_only)
     finally:
+        _RANGES_TL.depth -= 1
         _ranges_settle(st, claim)
 
 
+def _lidar_wait_s():
+    import roadz
+    return roadz.LIDAR_GAPS_WAIT_S
+
+
 def _ranges_settle(st, claim):
-    """The end of this thread's claim of the layer st's ranges (claim: its record, [thread, None]), made or not,
-    BaseException too: the record dropped, and a layer its claimant left "busy" (an exception between the claim and a
-    state write) said "failed". Readers take "failed" as dev's stuck "busy" (_cell_ranges returns, a reader makes its
-    own rows, grading._raw_lines reads it short), but it is owned by nobody. Terminal for the layer object (roadlanes'
-    invalidate pops it). Only the claimant writes a claimed layer's state and record (a reader of "busy" returns): no
-    lock (tq518 S5-c r1)."""
-    if st.get("_ranges_claim") is claim:
-        del st["_ranges_claim"]
-        if st.get("_ranges_state") == "busy":
-            st["_ranges_state"] = "failed"
+    """The end of this thread's claim of the layer st's ranges (claim: its record, [thread, Event or None]), made or
+    not, BaseException too: the record dropped, a layer its claimant left "busy" (an exception between the claim and a
+    state write) said "failed", and its waiters woken. Readers take "failed" as dev's stuck "busy" (_cell_ranges
+    returns, a reader makes its own rows, grading._raw_lines reads it short), but it is owned by nobody: no reader
+    waits for it. Terminal for the layer object (roadlanes' invalidate pops it). Under the lock: a waiter makes the
+    Event and looks at the state in one step, so it is either woken here or sees the state settled (tq518 S5-c)."""
+    with _FACTS_LOCK:
+        if st.get("_ranges_claim") is claim:
+            del st["_ranges_claim"]
+            if st.get("_ranges_state") == "busy":
+                st["_ranges_state"] = "failed"
+        ev, claim[1] = claim[1], _RANGES_SETTLED
+    if ev is not None:
+        ev.set()
 
 
 def _cell_ranges_claimed(feats, st, tried, load_only):

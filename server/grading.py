@@ -6899,7 +6899,7 @@ class _Planner:
             # heights on those plans by ~0.2 mm, railramp and Seal Beach, M5 round 6)
             mapped = roadsmod.MAPPED_RANGES()
             for _i, lay in ([] if mapped else sorted(layers.items(), key=lambda kv: kv[0])):
-                roadsmod._cell_ranges(lay)
+                roadsmod._cell_ranges(lay, wait=False)     # (its own rule: "not done" is short, no wait)
             with roadsmod._FACTS_LOCK:
                 short = not mapped and any(lay.__dict__.get("_ranges_state") != "done"
                                            or lay.__dict__.get("_ranges_short_until") is not None

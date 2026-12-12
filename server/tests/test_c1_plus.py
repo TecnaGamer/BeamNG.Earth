@@ -97,7 +97,8 @@ class SameLayerRace(Base):
                 out["err"] = e
 
         problems = []
-        with mock.patch.object(xproc, "once", fake_once):
+        # (R reads L while W holds it busy and R makes its own rows: dev's fallthrough, BNE_RANGES_WAIT off, tq518)
+        with mock.patch.object(xproc, "once", fake_once), mock.patch.object(roads, "RANGES_WAIT_S", 0.0):
             w = threading.Thread(target=waiter, name="tq456-waiter")
             w.start()
             self.assertTrue(entered.wait(30), "W reached xproc.once")

@@ -691,7 +691,7 @@ class RawLinesShort(unittest.TestCase):
         k = mapcells.CellKey(*(int(v) for v in key.split("/")))
         g = self.planner(f)
 
-        def claimed(lay, load_only=False):
+        def claimed(lay, load_only=False, wait=True):
             lay.__dict__["_ranges_state"] = "busy"      # (the other thread's claim, its rows not in yet)
             roads._rows_snap(lay.__dict__)
         with mock.patch.object(roads, "LIDAR_GAPS_ON", False), mock.patch.object(roads, "_cell_ranges", claimed):

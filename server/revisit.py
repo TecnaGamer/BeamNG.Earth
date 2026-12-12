@@ -493,6 +493,9 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 # (where the home cells' lane graphs and the decoded roads layers are kept and when they are written:
                 # the same graphs and layers either way, roadsurf3.LANES_DISK, roadlayercache.ASYNC)
                 "BNE_LANES_DISK", "BNE_ROADS_DEC_ASYNC",
+                # (a reader of a layer whose ranges another thread is making waits for them, roads.RANGES_WAIT_S:
+                # the maker's rows, ranges and facts either way; tq518's byte guard on and off)
+                "BNE_RANGES_WAIT",
                 # (where a cell's inputs are read from: its CIP cell holds the arrays its sources give, bit for bit,
                 # cip.py; the weekly data builds a CIP build pins are keyed as such, MapData.versions(). Proof: the
                 # portcheck corpus's plans and facts and the sessions' tiles identical with it on and the sources gone)
