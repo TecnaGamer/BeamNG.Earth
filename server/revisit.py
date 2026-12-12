@@ -48,6 +48,7 @@ WHERE_DIR = "where"
 WHERE_KINDS = ("roads", "roadsg", "plans", "bldfar", "bldsky", "brfar", "bldpack", "bldhz", "fargeo", "far")    # (cellfacts: per cell, no place)
 NEAR_KINDS = ("roads", "roadsg", "plans")    # the drivable world (the road geotiles too); the others the distant view
 COMPACTED = threading.Event()           # set once compact() ran in this process (covermap reads the files after it)
+COMPACT_SOON = threading.Event()        # the map's cache view waits for COMPACTED: the start-up prune at normal speed
 _START = int(time.time())
 
 _faults = [0]
