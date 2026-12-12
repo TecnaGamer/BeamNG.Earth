@@ -52,14 +52,32 @@ local function byName()
 end
 
 -- pure parts
-T.check(W.classOf(1.0, 29.06) == 0 and W.classOf(1.0, 20.1) == 1 and W.classOf(0.9, 15) == 2 and W.classOf(0.8, 11) == 3
-  and W.classOf(0.4, 6.7) == 4 and W.classOf(nil) == 2, 'plow class from drivability and posted speed')
+T.check(W.classOf(1.0, 29.06) == 0 and W.classOf(1.0, 20.1) == 1 and W.classOf(0.9, 15) == 2
+  and W.classOf(0.8, 13.41) == 2 and W.classOf(0.8, 12.5) == 2 and W.classOf(0.8, 11) == 3
+  and W.classOf(0.5, 13.41) == 3 and W.classOf(0.4, 6.7) == 4 and W.classOf(nil) == 2,
+  'plow class from drivability and posted speed')
 local s, sl = W.iceFriction(-1)
-T.near(s, 0.08, 1e-9, 'ice near 0 degC: the most slippery')
-T.near(sl, 0.064, 1e-9, 'sliding 0.8x')
+T.near(s, 0.14, 1e-9, 'ice near 0 degC: the most slippery')
+T.near(sl, 0.112, 1e-9, 'sliding 0.8x')
 T.near((W.iceFriction(-30)), 0.22, 1e-9, 'cold ice (clamped at -15 degC)')
-T.near((W.iceFriction(-8)), 0.15, 1e-9, 'ice at -8 degC')
+T.near((W.iceFriction(-8)), 0.18, 1e-9, 'ice at -8 degC')
 T.check(W.roadValues({ 'dry', 0, 1 }, 0.12) == nil, 'dry: stock')
+local wi0 = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 0 }, 0.12)
+local wi1 = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 1 }, 0.12)
+T.near(wi0[1], 0.13, 1e-9, 'wet ice untracked static')
+T.near(wi0[2], 0.10, 1e-9, 'wet ice untracked sliding')
+T.check(wi0[3] == 0.2 and wi0[4] == 2.0 and wi0[6] == 'ICE', 'wet ice roughness, Stribeck and ICE collision')
+T.near(wi1[1], 0.17, 1e-9, 'wet ice with full wheel tracks gains grip')
+T.near(wi1[2], 0.13, 1e-9, 'wet ice tracked sliding')
+local wiOver = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 0, 2.5 }, 0.12)
+T.near(wiOver[1], 0.17, 1e-9, 'wheel-track share clamped to 1')
+local wiGrit = W.roadValues({ 'wet_ice', 0, 0, 'dry', 0, 1, 0 }, 0.12)
+T.check(wiGrit[1] == 0.25 and wiGrit[2] == 0.22, 'gritted wet ice keeps grit minimum')
+local frGrit = W.roadValues({ 'frost', 0, -2, 'dry', 0, 1, 0 }, 0.12)
+T.check(frGrit[1] == 0.35 and frGrit[2] == 0.28, 'gritted frost keeps at least frost grip')
+local ice1 = W.roadValues({ 'ice', 0, -8, 'dry', 0, 0, 1 }, 0.12)
+T.near(ice1[1], 0.20, 1e-9, 'ice with full wheel tracks gains grip')
+T.near(ice1[2], 0.164, 1e-9, 'ice tracked sliding')
 local v = W.roadValues({ 'loose', 300, -4, 'loose', 300, 0, 0 }, 0.12)
 T.check(v[1] == 0.38 and v[6] == 'SNOW' and v[7] == 0.12, 'loose 30 cm: depth capped at the mesh limit')
 v = W.roadValues({ 'loose', 50, -4, 'loose', 50, 0, 0 }, 0.12)
@@ -132,7 +150,9 @@ for _ = 1, 6 do W.update(1.0) end
 T.check(byName().ASPHALT_OLD == core_environment.groundModels.ASPHALT_OLD.cdata, 'P0 dry: stock cdata back')
 T.check(W.speedFactor() == 1, 'dry: full speed')
 
--- calibration forcing
+-- calibration forcing (untracked base condition)
+W.force('wet_ice')
+T.near(byName().ASPHALT_OLD.staticFrictionCoefficient, 0.13, 1e-9, 'forced wet ice uses untracked base grip')
 W.force('ice')
 T.check(byName().ASPHALT_OLD.collisiontype == 21 and byName().ASPHALT.collisiontype == 21, 'forced ice everywhere')
 T.check(byName().GRASS == core_environment.groundModels.GRASS.cdata, 'forced: open ground stock')
@@ -165,9 +185,11 @@ speeding.winter = nil
 -- the AI's winter margins: the stock AI reads obj:getStaticFrictionCoef(), which ignores live ground models
 T.check(W.aiParamsFor({ 'dry', 0, 5 }) == nil and W.aiParamsFor({ 'damp', 0, 5 }) == nil, 'dry / damp: stock AI')
 T.check(W.aiParamsFor({ 'wet', 0, 5 }).staticFrictionCoefMult > 0.55, 'wet: a little care')
-local ap = W.aiParamsFor({ 'ice', 0, -5, 'dry', 0, 0, 1 })
-T.near(ap.staticFrictionCoefMult, 0.95 * (0.12 / 0.96) * W.AI_MARGIN, 1e-9, 'ice: the AI told of 1/8 the grip, with margin')
-T.check(ap.lookAheadKv > 1.6 and ap.lookAheadKv <= 1.8, 'ice: a longer look-ahead')
+local ap = W.aiParamsFor({ 'ice', 0, -8, 'dry', 0, 0, 0 })
+T.near(ap.staticFrictionCoefMult, 0.95 * (0.18 / 0.96) * W.AI_MARGIN, 1e-9, 'ice: the AI told of the ice grip, with margin')
+T.check(ap.lookAheadKv > 1.3 and ap.lookAheadKv <= 1.8, 'ice: a longer look-ahead')
+T.near(W.aiParamsFor({ 'wet_ice', 0, 0, 'dry', 0, 0, 0 }).staticFrictionCoefMult,
+  0.95 * (0.13 / 0.96) * W.AI_MARGIN, 1e-9, 'wet ice AI grip')
 T.check(W.aiParamsFor({ 'packed', 30, -5 }).staticFrictionCoefMult < 0.3, 'packed snow')
 T.check(speeding.gripCommand(nil) == 'ai.setParameters({staticFrictionCoefMult = 0.950, lookAheadKv = 0.60})',
   'stock command')
@@ -177,8 +199,9 @@ gameplay_traffic.setTrafficVars = function(v) for k, x in pairs(v) do vars[k] = 
 sent = {}
 speeding.winter = { aiParams = function() return ap end, speedFactor = function() return 0.65 end }
 speeding.update(1.0, { rules = { country = 'US' } })
+local wantMult = string.format('staticFrictionCoefMult = %.3f', ap.staticFrictionCoefMult)
 local got = false
-for _, c in ipairs(sent) do if c:find('staticFrictionCoefMult = 0.119', 1, true) then got = true end end
+for _, c in ipairs(sent) do if c:find(wantMult, 1, true) then got = true end end
 T.check(got, 'every AI car told the icy grip')
 local n = #sent
 speeding.update(1.0, { rules = { country = 'US' } })

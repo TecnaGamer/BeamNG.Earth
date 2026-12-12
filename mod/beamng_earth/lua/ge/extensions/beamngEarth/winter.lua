@@ -44,8 +44,8 @@ M.SLOTS = {
   salt_wet   = { 0.72, 0.50, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   frost      = { 0.35, 0.28, 0.1, 1.5, 0, 'ICE' },
   black_ice  = { 0.18, 0.14, 0.1, 1.0, 0, 'ICE' },     -- (0.15 / 0.11 until grip pass 2b: 0.10 g, under VTI's 0.15-0.30)
-  ice        = { 0.12, 0.10, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
-  wet_ice    = { 0.07, 0.05, 0.1, 1.0, 0, 'ICE' },
+  ice        = { 0.14, 0.11, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
+  wet_ice    = { 0.13, 0.10, 0.2, 2.0, 0, 'ICE' },          -- (GitHub #1668: 0.07/0.05 stalled cars on gentle hills)
   slush      = { 0.40, 0.33, 0.6, 2.5, 0.002, 'SNOW', true },
   dusting    = { 0.42, 0.40, 0.4, 2.5, 0, 'SNOW' },
   loose      = { 0.38, 0.33, 0.6, 2.5, 0, 'SNOW', true },
@@ -53,7 +53,9 @@ M.SLOTS = {
   packed_icy = { 0.17, 0.13, 0.3, 1.0, 0, 'ICE' },
 }
 M.GRIT = { 0.25, 0.22 }      -- gritted ice / packed ice: at least this (Nordic minor roads)
-M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement temperature: most slippery near 0 degC
+M.GRIT_COND = { ice = true, black_ice = true, wet_ice = true, frost = true, packed_icy = true, packed = true }
+M.TRACK_BONUS = { wet_ice = { 0.04, 0.03 }, ice = { 0.02, 0.02 }, packed_icy = { 0.02, 0.02 } }
+M.ICE_WARM, M.ICE_COLD = { -1, 0.14 }, { -15, 0.22 }    -- ice by pavement temperature: most slippery near 0 degC
 -- CALIBRATION (2026-11-24, PC, stock pickup, its own tyres (all-season class), full ABS stops, the run's distance
 -- scaled to the exact speed; ~/bnge-tests/winter/w1/calib_runs.jsonl). Terrain carriageway (ASPHALT_OLD), W Colter St,
 -- Glendale AZ, flat; median of 3 (2 for the rest), m (ft):
@@ -119,13 +121,14 @@ local readoutText = ''
 M.calls, M.applies = 0, 0
 
 -- Pure: the plow class 0..4 of a road from navgraph's edge (drivability, posted speed m/s): motorways and trunks P0,
--- the other full-drivability roads (primary, secondary) P1, tertiary P2, residential / unclassified / living streets
--- P3, service roads and tracks P4 (server/navgraph.py DRIVE).
+-- the other full-drivability roads (primary, secondary) P1, tertiary and unclassified P2, residential and living
+-- streets P3, service roads and tracks P4 (server/navgraph.py DRIVE, snowroad.rs plow_class).
 function M.classOf(drivability, posted)
   local d = tonumber(drivability)
   if not d then return 2 end
   if d >= 1.0 then return (tonumber(posted) or 0) >= 24.5 and 0 or 1 end
   if d >= 0.85 then return 2 end
+  if d >= 0.75 and (tonumber(posted) or 0) >= 12.5 then return 2 end
   if d >= 0.5 then return 3 end
   return 4
 end
@@ -147,7 +150,12 @@ function M.roadValues(row, cap)
   if not s then return nil end
   local st, sl = s[1], s[2]
   if cond == 'ice' then st, sl = M.iceFriction(row[3]) end
-  if row[6] == 1 and (cond == 'ice' or cond == 'black_ice' or cond == 'packed_icy' or cond == 'packed') then
+  local tb = M.TRACK_BONUS[cond]
+  if tb then
+    local tr = math.max(0, math.min(1, tonumber(row[7]) or 0))
+    st, sl = st + tb[1] * tr, sl + tb[2] * tr
+  end
+  if row[6] == 1 and M.GRIT_COND[cond] then
     st, sl = math.max(st, M.GRIT[1]), math.max(sl, M.GRIT[2])
   end
   local depth = s[7] and math.min(cap, (tonumber(row[2]) or 0) / 1000) or 0
@@ -291,7 +299,7 @@ end
 -- The road row the slots follow now: { road row, bridge row } of the class under the car, or the forced condition's.
 local function rows()
   if forced then
-    local r = { forced, 30, -5, forced, 30, 0, 1 }
+    local r = { forced, 30, -5, forced, 30, 0, 0 }
     return r, r
   end
   local road, deck = nil, nil
