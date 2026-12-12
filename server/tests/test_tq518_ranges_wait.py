@@ -670,7 +670,11 @@ class Pools(Wait):
         self.assertFalse(tm.is_alive(), "the maker hung")
         self.assertEqual(err, [])
         self.assertTrue(sub_ran.is_set())
-        self.assertEqual((self.stats["waits"], self.stats["timeouts"]), (k, k), "a bounded stall: each waiter timed out")
+        # (under load the first waiters may time out and free their slots before the last one is still parked: the
+        # maker's task then runs and the making ends, and that waiter is released by "done", not by its cap: so at
+        # least one waiter timed out (the stall is bounded by the cap), and not every one has to)
+        self.assertEqual(self.stats["waits"], k)
+        self.assertTrue(1 <= self.stats["timeouts"] <= k, "a bounded stall: the waiters timed out, not hung")
         self.reset()
         ref = home_layer()
         self.assertEqual(rows, [roads.level_ranges(ref, i % len(ref), _home=False) for i in range(k)])
